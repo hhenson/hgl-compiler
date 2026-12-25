@@ -110,6 +110,7 @@ analyser: partial
 analyser: partial
 
 - The Boolean connectives and `!` take bools, reading a fallible or nullable operand where a bool is expected (ERR-12, ERR-15).
+- In value code, `!`, `&&`, `||` and a chain report the tie of their operator's candidates, `operator.ambiguous`, where a program declares one (GEN-5, #1279). Those of a `when` header join its forms and select none (TIME-3). Tests: `operator_symbols`.
 - Composition selects core's Boolean operators, with unparenthesized chains selecting `all_` or `any_` over their operands. A graph instance selects after any deferred operands settle (FN-6, GEN-7, OPS-5).
 - Boolean category probes defer nested scalar-flow retries to the real read, so 24 nested guards can each read the binding they refine without exponential rereading. Scalar subtrees retain their own short-circuit facts inside a temporal outer form (ERR-12, FN-6).
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
@@ -233,7 +234,7 @@ parser: done
 analyser: partial
 
 - A brace entry names a configuration parameter first, then a generic value parameter, then an ordinary parameter. Functions, named operators and symbol operators use this order. Rejects repeated and unknown entries and entries no candidate for the operands declares.
-- Configuration on Boolean connectives and `!` is pending. Configuration after a callable name awaits #363.
+- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The target declines a declared option of one in value code, and of a graph's link of two values. The left operand of a graph's link narrows the right one only where both stay values (EXPR-6, ERR-12, #2669). Tests: `operator_symbols`, `selections`, emit `checked_calls`. Configuration after a callable name awaits #363.
 
 ## EXPR-11
 
@@ -254,6 +255,10 @@ analyser: partial
   `generic.argument_constant` in both the named and symbol forms (GEN-8).
 
 ## EXPR-13
+
+analyser: partial
+
+- The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
 
 hgraph: done
 
@@ -385,9 +390,10 @@ analyser: partial
 
 ## EXPR-20
 
-analyser: unscheduled
+analyser: partial
 
-- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+- Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
+- Left: a configured link in a longer chain selects `and_` or `or_`, not the chain's operator.
 
 ## EXPR-21
 

@@ -1,8 +1,8 @@
 # hgl-rust: the design, from HGL source to a running process
 
 For whoever builds it; the studies beside it hold the proofs and the figures. Labels: **[D n]** decided by the owner
-(README, decision n); **[S]** settled by the architect (comments 170278 and 170601 on hgl-compiler#2929); **[P]**
-proposed; **[O Ak]** answered by the owner, item k of OPEN.md part A. Each part gives first the **behaviour** a program can see (rules,
+(README, decision n); **[S]** settled by the architect (comments 170278 and 170601 on hgl-compiler#2929, review of hgl-compiler#3020); **[P]**
+proposed; **[O Ak]**, **[O Ck]** answered by the owner, item k of OPEN.md part A or C. Each part gives first the **behaviour** a program can see (rules,
 and the test on both targets), then the **mechanism**. The behaviour binds; the mechanism is tuned to Rust and may
 change on a measurement [D 14]. A pattern of hgraph is kept for the behaviour it guarantees [D 13].
 Tests: *pack* = core's and std's conformance cases; *record* = per cycle, time and value or delta of every output of an
@@ -34,7 +34,7 @@ Counted limits fail a build from the first engine slice; times are recorded besi
 | --- | --- | --- | --- | --- |
 | 1 Construction | 10-11 us and 2.3-2.6 KB a node | Allocations at start independent of the number of nodes; plan <= 64 B a node where all differ; frame <= 16 + 16 B a scalar node | First tick 100 ns a node (bench: 91-98 at 10,000,000) | Compiled pieces; the assembler places and links, nothing else |
 | 2 Start and stop of a member | 133 us and 19.8 KB a member of 10 | 0 allocations for a start into a slab with room and for a stop; binds at a start == 0; a template's plan equal at 1 and 100,000 members; host <= 96 B a member | Start of a member of 10 in 500 ns; a stop no more than a start | An image and listed hooks; links are the template's; frees after the cycle |
-| 3 Memory | 1.5 KB a node in a member | The limits above; `reduce` <= 16 B a key; one hint a node; live bytes after adding and removing K keys as before | 256 B a member of 10 | No object per endpoint or input; facts of a template live in its plan |
+| 3 Memory | 1.5 KB a node in a member | The limits above; `reduce` <= 16 B a key; one hint a node; keys that leave and return reuse their slots: a second round adds no chunk | 256 B a member of 10 | No object per endpoint or input; facts of a template live in its plan |
 | 4 Scheduling in `map` | every node of a woken member scanned | Members visited == members due; nodes evaluated == nodes due; a quiet cycle and a tick allocate nothing | One key due of 1,000,000 in 1 us; all due 10 ns a node; a quiet map 10 ns | A due word per instance, a bit per member in its host |
 Acceptance of the `map` slice: the many-member workload (250,000 members of five nodes, 6,705,000 checked events), ours beside
 that workload's own engine and hgraph's on one machine. Growth, frees and stale hints never fall on one event.
@@ -70,7 +70,8 @@ included; a change of C++ text is a pull request of its own. Test: C++ goldens, 
 - The IR holds no `seq` and no piece: wiring can depend on a launch constant, so the assembler gives both at start.
 - The engine reads from it: per output its readers by part; per input passive by declaration or switched; the facts on
   writes (`writes`, `clears`, `read`, `asks_before`); per template the result made or returned; per port value,
-  designation or both; a `ref` result's candidates as lists of steps; hooks and drops; equal calls joined (FN-3).
+  designation or both; a `ref` result's candidates as lists of steps; hooks and drops; equal calls joined (FN-3); which
+  nodes are sinks or send to a service or an adaptor, and which hosts hold one (what the assembler keeps, section 6).
 
 ## 5. The structures, once [S for the shape of R1; P for the rest]
 ```rust
@@ -117,9 +118,16 @@ native code gets `&T` and `&mut T`, never an offset.
 
 ## 6. Assembly at start [D 6]
 **Behaviour.** `const` values are fixed when the graph is built and may come from the launch (FN-1); equal calls are one
-node (FN-3), also where a launch constant makes them equal; nothing fixed changes afterwards. Test: pack; one program
-under two launch sets; count (cost 1).
-**Mechanism.** The generated wiring runs once. For each node it calls the assembler, which gives `seq` (rank first by
+node (FN-3), also where a launch constant makes them equal; nothing fixed changes afterwards. An unused node is wired
+out [O C9] (FN-3 as hgl_spec#643 changes it): a node with a result is in the graph only where that result, directly or
+through other nodes, reaches a sink, the result of the run, the result of a child graph that is itself in the graph, or
+a call that sends to a service or an adaptor. Otherwise it has no `start`, no evaluation, no `stop` and no failure. A
+sink stays, and with it the branch, `map` or `capture` that holds it. `null_sink` keeps a node. Test: pack; one program
+under two launch sets; `invoice` of hgl_spec#643 with and without `null_sink`; count (cost 1; no record for an unused node).
+**Mechanism.** The generated wiring runs once and gives the assembler its nodes. Which are used can depend on a launch
+constant, so the pruning is part of making the plan: one walk back from the sinks, the results and the sends, over every
+link (active, passive, a candidate of a reference), leaves out what it does not reach. An unused node gets no record, no
+place in the frame and no hook, and the running engine knows nothing of it. For each node kept the assembler gives `seq` (rank first by
 TIME-2, then order of wiring [S]; push sources lowest), places the piece's struct after its last input, depth first, so
 that the pieces of one event are neighbours (storage order is apart from `seq`: 36 against 73 ns a warm node), writes
 its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration,
@@ -162,7 +170,8 @@ A structural composite made in a graph is its parts (TYPE-5). Test: pack (END, T
 loses its value (TIME-3, END-4: `when valid([])` then runs), its scheduler delivered now, or its instance started with
 a valid input (TIME-4, CTRL-2); a passive input wakes nothing (END-11); a wake at `0s` asked in `start` is the first
 evaluation (CAP-4); a withdrawn wake makes no cycle (CRUN-4); real time runs a cycle when the clock reaches its time,
-each later than the last (CRUN-3, CRUN-5); an arrival never joins a cycle under way (CSVC-1). Test: pack, record, count.
+each later than the last (CRUN-3, CRUN-5); an arrival never joins a cycle under way (CSVC-1). An item removed or
+invalidated is a change of the input that holds it and wakes as any other [O C8]. Test: pack, record, count.
 **Mechanism.**
 - The walk takes pieces in `seq` order from the due word, calls `run` with the frame split at the piece's offset
   (`Lower` shared, `Upper` its own struct), then ORs into due words the subscriber lists of the outputs in
@@ -193,14 +202,19 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
 `children test` against its model; the many-member workload; count (costs 2, 4).
 **Mechanism.**
 - One mechanism for all hosts; the root is a template with no ports, so slice 1 already runs it. Fixed members (a
-  captured graph, the branches of `switch` and `if`) lie in the host's struct and start inside the host's start.
+  captured graph, the branches of `switch` and `if`) lie in the host's struct. The first part of a `capture` starts
+  inside the host's start; a later one (section 13) and a branch start in the host's turn.
   Dynamic members lie in a slab of equal frames that never move; generation and slot are the host's arrays.
 - Start: slot, copy of the image (which holds nothing that owns memory), the listed `init`s, the listed `start` hooks
   in `seq` order, `start_no`, due bits. Nothing is bound or registered: links are relative, a capture is an
   `OuterOff`. Stop: listed hooks in reverse, due bits cleared, the generation raised in the host's epilogue; drops
-  and page return wait for the drain.
+  wait for the drain. The slot then goes on the free list and is taken again by its number, as in hgraph [O C3].
+  Memory may grow and does not shrink; giving chunks back is not part of version 1.
 - A host's turn has three passes: update the count of sources holding each key from their `touched`; stop the
-  leaving, then start the entering; walk the due members in slot order.
+  leaving, then start the entering; walk the due members in slot order. The order of the stops and starts is this
+  engine's choice and no rule may demand it [O C5].
+- The order of the due members sits in one routine of the host. No frame, plan or link knows it, which is the room left
+  for `mesh` [O C12]; `dynamic-children.md` section 5 says how.
 - The result column is the slab: entry k is the result field of member k. Where a member returns an outer endpoint or
   a reference, the host is the resolver for that entry (section 10).
 - `reduce`, tree form: level arrays of pair results over slot numbers, nothing moves when it grows; `f` is called
@@ -210,10 +224,15 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
 ## 10. References [D 12]
 **Behaviour** (`references.md` section 1 is the table of rows). A reader of a reference observes the designated
 endpoint as if wired to it (END-10). Given the designation it holds, a reader gets no tick; a new one samples the
-target; a flip of `switch` or `if` ticks once with the held value, also to the same connection (CTRL-13), unless
-written `tick_on_change: false` (END-6); a table entry designated expires for good, a selection `d[k]` binds again
-when the key returns or first appears (TIME-10); away and back in one evaluation is nothing (TIME-7). Test: the 19 row
-tests and random graphs against the model, pack, record; Miri: a stale designation never reaches a new occupant.
+target; a flip of `switch` or `if` ticks once with the held value, also to the same connection (CTRL-13). A change from
+one endpoint to another always gives the whole difference, from what the reader held before the cycle to what it holds
+now, at every depth: a child of a list, a tuple or a struct that the new target lacks is removed as a key of a `dict` is;
+a list's size is given only where it differs; two equal sets give a tick that names no change (CTRL-13,
+hgl_spec#648, landed) [O C16, C18]. A designation is weak: when its
+endpoint goes away it designates nothing, it never dangles, and a returning key is a new endpoint (END-10) [O C17]. A
+selection `d[k]` binds again when the key returns or first appears (TIME-10); away and back in one evaluation is
+nothing (TIME-7). Test: `examples.changed_endpoint` (CTRL-13), the 19 row tests and random graphs against the model,
+pack, record; Miri: a stale designation never reaches a new occupant.
 **Mechanism.** No link is ever re-pointed.
 - Known at assembly (a result passed on, an alias, a field, a capture, a member's own key, the pairs of a `reduce`):
   a constant offset, no cell, no cost. That is most of today's `REF` plumbing.
@@ -221,10 +240,13 @@ tests and random graphs against the model, pack, record; Miri: a stale designati
   producer publishes a `RefSlot`; the assembler puts ONE resolver piece after the source and its candidates, below
   every reader. It holds what the reference named and showed, the watch on the target or the wanted key, and copies
   a value of 16 B or less into an ordinary endpoint: readers are plain, in any instance, and none registers. Larger
-  values, collections and windows are read through; such a reader holds the bits of what it showed, so its delta
-  after a move is membership now against membership shown.
+  values, collections and windows are read through. The delta after a move compares the new target with the old one as
+  it was before the cycle, at every depth and only when it is read (`references.md` 4.1) [S].
 - A watch belongs to a resolver or a host: a head a slot and wanted keys by key in Sched, fired from the owner's
   epilogue, 24 B, dropped by generation when met.
+- The runtime's own code holds no designation of its own, and there is no registry of endpoints by name: services are linked
+  at assembly, and `subscribe` is a `d[k]`. Where fixed wiring cannot do it, the fallback is a weak designation: checked at
+  each use, its holder told when the endpoint goes. `mesh` is the one place expected (`references.md` 4.2).
 - One resolver [S]: 6.4 ns a reader with 1,000 readers against 10.5 to 13.8 where each resolves; flat with depth; its
   state is needed by rule (END-4 at a move). It is no node and has no rank of its own, so it moves no order.
 - Through a feedback the value crosses, not the designation: the far reader ticks one step later (CSVC-5) [S].
@@ -261,21 +283,35 @@ request of its own [S]. Text: up to 22 bytes in place; longer in one shared bloc
 **Behaviour.** A failure is (code, file and line of the operation, node, phase) (ERR-4, ERR-17.3). The run reports the
 first in evaluation order: within a body the order of its forms; between nodes of one graph `seq`; a member's nodes
 have their host's rank against nodes outside it; between two nodes of one rank and between members no order exists
-and either report is right (ERR-17). `capture` ends the failed pass, earlier writes stay (ERR-8); the other members
+and either report is right (ERR-17). `capture` ends the captured part: it stops and its state is gone, earlier writes
+stay, and a new part starts when an input ticks again, unless `restart: false` (ERR-8, hgl_spec#645;
+ruled by the owner [O C7]). `capture` of a node means `capture` of a graph with that node alone. The other members
 due in that cycle may have run or not, and what they completed stands (MAP-12). Every node that started is stopped
 (CRUN-6, RUN-4). Test: pack (ERR, CRUN); a seeded wrong cell names the same cycle, node and line on both.
 **Mechanism.** `run` returns `Flow::Fail` with the place; value functions return it. A walk cut short is one routine:
-clear the due words of the failed instance and below, run the failed piece's epilogue without marks, drain. Kept for
-one step later: a first evaluation not reached, and a scheduler wake already delivered to a piece not reached. A
-`map` finishes its due members before the failure leaves it. A panic in node or native code is caught once round the
+clear the due words of the failed instance and below, run the failed piece's epilogue without marks, drain. A
+`map` finishes its due members before the failure leaves it: the entries they wrote are seen in `.value`, and would
+otherwise depend on the order of the members. A panic in node or native code is caught once round the
 walk; the run fails as an engine fault that no `capture` takes, and every `stop` runs [S]. A node whose `start`
 failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported. Stop goes by
 structure [S]: each graph stops its nodes in reverse `seq`, a host its members at its place.
 
+The host of a `capture` (comment 172936 on hgl-compiler#2929):
+| Point | What the engine does |
+| --- | --- |
+| The end | In the host's turn: finish the failed piece's epilogue (what it wrote stays, with its stamps), then stop the part as `switch` stops a branch it leaves. Pending wakes and arrivals of its sources go with it |
+| The start of a new part | In the host's turn, as `switch` starts a branch: fresh image, new generation, inputs sampled |
+| What wakes the host while the part is ended | A tick of any connection the part takes, also one it reads passively. The host joins those readers' lists at the end and leaves them at the new start, as for an input passivated at run time (section 8). A living part pays nothing for this |
+| `restart: false` | The host joins no list. Later input ticks evaluate nothing, and the part's memory may be freed, but for the result |
+| `.value` | It outlasts the part, so the host holds it, not the part's frame. The old value stays until the new part's result holds one. A collection or struct then ticks with the difference between the two, removed keys and children included (section 10). A window of a duration still loses values by age while the part is ended, so that wake is the host's. Where the result is a reference to an endpoint of the part itself, such as `t["a"]` of a `t` made in it, the host takes over the value when the part ends, with no tick (the rule text follows in hgl_spec#652) |
+| `.error` | A cell of the host |
+| A failing `stop` | The other nodes still stop, then the run fails |
+
 ## 14. The loop, adaptors, native code [D 4]
 **Behaviour.** A native adaptor is made once an instance, its `start`, entry and `stop` run one at a time on the
-graph's thread and may not block; offers and status come from any thread (CSVC-9); arrivals are bounded
-(`max_pending`, default 10,000) or conflated, an offer at the bound is refused or waits (CSVC-2, 10, 11); what
+graph's thread and may not block; offers and status come from any thread (CSVC-9). A value from outside gets its time at
+ingress: the evaluation time of the cycle that takes it [O C14]. Back-pressure is the queue and its limits: arrivals are
+bounded (`max_pending`, default 10,000) or conflated, an offer at the bound is refused or waits (CSVC-2, 10, 11). What
 crosses toward the graph is a delta (CSVC-20); sockets carry bytes, pressure is a message, each direction ends with
 `last: true` (hgl_std#88). Test: a connector pack (a script of offers and cycles with expected ticks) on both; pack
 (CSVC) with simulated channels; live tier, path-gated: a busy graph still reads its sockets, the peer's end loses
@@ -329,7 +365,9 @@ built. Operations: static descriptions, a status page and an event ring written 
 1. **Pack** on `--target hgraph|hgl-rust`; per target a list of cases not yet passing, each with its slice;
    a listed case that passes is an error, so the list only shrinks.
 2. **Record**: every test also runs in record mode and the records of both targets are compared; where no order
-   exists either is accepted; a difference is hgl-rust's fault until a rule is quoted; a rule wins over hgraph.
+   exists either is accepted; a difference is hgl-rust's fault until a rule is quoted. Where hgraph and a rule differ,
+   hgl-rust follows the rule and the case goes on the list of differences (OPEN.md part D) with its program. The owner
+   validates each case before it counts as settled, since the rule may be the bad one [O C13].
 3. **Reference** [S]: a trial for scalars, in tests only; no slice waits for it; kept after stage 2 only if it found faults the comparison with hgraph missed.
 4. **Laws and random programs**: nightly, differences reduced and filed by signature.
 5. **Count** and **bench**: section 2, per slice, on the baseline programs and the many-member workload.
@@ -404,4 +442,7 @@ the socket design's pool in the one layout; the proactor is Linux only; no rule 
   how much can be merged unseen (nodes that cannot fail, log, touch the store or call native code); only if that is
   too little does it go to the owner. The contract speaks of pieces from R1, so no answer rebuilds generated code.
 - **Threads in a graph** are later [D 3]; kept possible: no global state, `Send + Sync` values, every effect through `Cx`, members independent.
-- **Not designed:** users' observers (no rules in core), a window through a feedback, `mesh`, slab compaction, a memory budget a run.
+- **`mesh` will come** [O C12]; it is not in version 1. Its members read each other in one cycle, so their ranks change while
+  the program runs. `dynamic-children.md` section 5 says what stays as it is and what is added.
+- **Not designed:** users' observers (no rules in core), a window through a feedback, giving chunks back and slab compaction,
+  a memory budget a run.

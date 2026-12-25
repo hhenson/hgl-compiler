@@ -74,8 +74,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, unsaid,
-    widening_input,
+    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
+    unsaid, widening_input,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
@@ -4994,6 +4994,10 @@ fn candidate_bindings(
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
+    // OPS-2 compares lists "whatever the size of each": core's `eq_<T>` and
+    // `ne_<T>` take such a pair until core has `compare_` of lists (OPS-14).
+    let sizes_compare = Some(module) == typer.env.program.core()
+        && matches!(declaration.name.as_str(), "eq_" | "ne_");
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
     // GEN-5, GEN-17: the result can give a tuple literal its place.
@@ -5086,6 +5090,14 @@ fn candidate_bindings(
             {
                 found[generic] = Some(Argument::Type(actual.clone()));
                 continue;
+            }
+            // GEN-2b, conditions 3 and 5: an argument of another size than the
+            // one that decided the parameter is not admitted.
+            if !given.by_place
+                && !sizes_compare
+                && resized_list(&parameter.ty, actual, generics, &by_argument, &found)
+            {
+                return None;
             }
             if super::inference::has_tuple_equation(&parameter.ty, generics) {
                 tuple_inputs.push((&parameter.ty, actual));

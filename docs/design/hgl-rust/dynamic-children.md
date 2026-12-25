@@ -21,7 +21,8 @@ Follows (inference):
    within (cycle, host). OPEN item 2's part on `map` is settled by this.
 2. CAP-6 already says it for the store: what a node sees of a `put` by a node of the same rank in the same cycle is undefined.
    Members of one host are in that position. Section 6 gives the engine's choice.
-3. "Stops, then starts, then evaluation" (engine-core, F8) is a phase order of the host, not an order between members.
+3. "Stops, then starts, then evaluation" (engine-core, F8) is a phase order of the host, not an order between members. It is
+   this engine's choice, and no rule may demand it (the owner, OPEN.md C5).
 
 ## 1. A member's start and stop against its outputs and references
 Host H at rank r, cycle T. Passes 1 to 3 are engine-core's.
@@ -43,7 +44,8 @@ Host H at rank r, cycle T. Passes 1 to 3 are engine-core's.
 3. H's epilogue: `keys(result)` and `result` name the key removed; watches on the entry fire.
 4. Above r in T: a read through a saved designation says invalid, and its resolver is woken once (S6, END-10); a hint of the
    member is refused when it is met. Nothing above r can read the stopped member.
-5. After T, the drain: drops, pages. The slot may then be taken again.
+5. After T, the drain: drops. The slot then goes on the free list and is taken again by its number. No page is given back in
+   version 1.
 
 **Neither.** An entry without a value (not yet published, or `invalidate(out)`): the key stays, the entry is `-now`, `result`'s
 delta names it removed (MAP-10), `gen` is not raised, so a designation rides through the gap (TIME-10). A key removed and
@@ -81,8 +83,9 @@ restored in one evaluation of the source: neither list runs; the member is woken
   `init`s, hooks; its first evaluation; in H's epilogue the resolver's slot takes the new result or, if the branch gave none,
   loses its value. hgraph withdraws the old value (switch_node.cpp:360-376 (helper); OPEN G12 is with the architect).
 - **Regions, not a block per branch.** Two regions of the largest branch's size, used alternately, as hgraph
-  (switch_node.cpp:543-549 (read)); one region where no branch owns memory, since nothing then waits for the drain and the
-  old bytes have no reader after the hooks. Own links are relative (`scale.md`), so a branch runs in either.
+  (switch_node.cpp:543-549 (read)). One region only where no branch owns memory and the result is no collection, tuple or
+  struct: nothing then waits for the drain, and the old bytes have no reader after the hooks. Otherwise a
+  reader still asks in the cycle of the flip what the old result held (CTRL-13, `references.md` 4.1). Own links are relative (`scale.md`), so a branch runs in either.
 - **A flip every cycle.** The region wanted is the one stopped a cycle ago. If its drain has not run, the host runs it
   before the image copy (bounded by one branch), as the table takes back a slot that awaits the drain.
 - **Flip back:** the image again, fresh (CTRL-2). A repeat of the selector: nothing. Selector without a value: stop, no start,
@@ -123,10 +126,43 @@ Tree shape, bytes and time a change: `scale.md` 3.5 and engine-core 5. Added her
 - **Running total:** stays with OPEN ("later, on a measurement"): core has no `inverse` law (RED-7); over `f64` a subtraction is no regrouping.
 
 ## 5. `mesh` and recursion
-- HGL has no `mesh` (`hgraph-patterns.md` 30: no longer needed). It needs a rank between members and a member reading
-  another's result in the same cycle, which the ruling excludes for `map`: a host kind of its own, never parallel; nothing
-  is reserved for it beyond `SlotMeta.seq` (OPEN C16). One step later it exists already: the map's result fed back and
-  selected by key, a resolver with a watch (`references.md`).
+**`mesh` will come (the owner, 25 December; OPEN.md C12). It is not in version 1 and has no rule text yet.** This part says how
+the design leaves room for it. The architect has agreed it (25 December); nothing is built or run.
+
+What it needs beyond `map`: a member reads another member's result in the same cycle, so members have ranks among themselves,
+and these change while the program runs. In hgraph (mesh_node.cpp (read)) a member that asks for a key that is absent makes
+that member; one that asks for a result not yet settled in this cycle pauses and goes on from the same node once it is; the
+asked member gets a rank below the asking one, and its readers are ranked again; a cycle of members is an error. The rank there
+only avoids needless pauses: the pause is what makes the result right.
+
+What stays as it is, and why it can:
+- **A member has no place in an order.** Links are relative or go up to the host; the image and the plan are the template's;
+  a holder names `(slot, gen)`. So a change of rank rewrites no link, no plan and no frame, and moves no block.
+- **The order is the host's alone.** One routine of the host picks the next due member, by slot for a `map`. The order between
+  a `map`'s members is promised to nobody, so no other code can have come to rely on it.
+- **The due word is the cursor.** A piece's bit is cleared when it runs, and a piece that waits gets its bit back, or it would never
+  run again. A walk that is left keeps the bits of the pieces not yet run, and walking the member again goes on from there.
+- **A host inside a paused member needs more than the bits.** Where the member has a `map` or a `switch` inside, that host's
+  passes 1 and 2 have run and must not run again at the same time, or a key is counted twice; and what its pass 3 needs from
+  them must outlast the pause. The list of what the versions before `mesh` must keep to is comment 173307 on
+  hgl-compiler#3022; rows 8 and 9 are this point.
+- **A result of another member is an entry of the host's result column**, read through a designation and a resolver with a
+  watch or a wanted key (`references.md`), as `d[k]` is.
+
+What `mesh` adds, as a host kind of its own; `map` and the other hosts pay nothing for it:
+| Part | What it is |
+| --- | --- |
+| Rank of a member | An array of the host by slot, beside `gen`; not in the frame. The host's routine takes the due members by (rank, slot) |
+| Who reads whom | Per member the keys and slots that it reads and those that read it, held as weak designations (`references.md` 4.2); a new edge raises the rank of the reader and of its readers, and an edge that closes a circle fails |
+| A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a member's selection gives it, and only the walk and the host read it, so generated code does not change |
+| A key that is absent | The wanted key starts a member in this cycle; it stops when nobody asks for it any more |
+| Two frames at once | The reader's frame exclusive, the other member's result shared: two slots, so two separate blocks of the slab. One new view of the unsafe core, with its own Miri tests |
+
+- To keep from version 1 (PLAN.md section 4): the one routine that picks the next member, bits cleared piece by piece, and no
+  rank or order of members in a frame, a plan or a link.
+- A `mesh` runs its members on one thread, or in parallel only inside one rank; section 6 is for `map`.
+- Until then, one step later it exists already: the map's result fed back and selected by key, a resolver with a watch
+  (`references.md`).
 - Recursion ends on an ordinary value (FN-3, `graph.recursive`): the templates are a finite tree at build, one a call site.
 
 ## 6. A parallel runner: what the layout keeps possible (not built)
@@ -152,7 +188,7 @@ gave up threads inside a graph; this is the one place the owner's ruling opens.
 | # | Engine-core | Here | Reason |
 | --- | --- | --- | --- |
 | 1 | A pair of the tree holds one bit | Two: section 4's table | RED-2: an `f` that ran and gave none lets the other side pass; one that waits does not |
-| 2 | A `switch` holds a block per branch | Two regions of the largest, or one | Bytes in every member that holds a `switch` with many cases; a start is an image copy either way |
+| 2 | A `switch` holds a block per branch | Two regions of the largest, or one (section 3) | Bytes in every member that holds a `switch` with many cases; a start is an image copy either way |
 | 3 | `start_no`, a run counter, 8 B a child, one sort at the end | The cycle of the start, already in the header, then the place in the structure; nothing at all if "For the owner" 3 is b | A shared counter cannot be taken by members in parallel, and the order between members is not promised |
 | 4 | "Removal walks the value" | Not for a stopped member's result; inner `gen`s stay | Section 2: no restore is possible, the outer `gen` closes every path |
 | 5 | Ordered form reads "the last valid step below" | An index of 4 B a position | No search, no copy of the accumulated value |

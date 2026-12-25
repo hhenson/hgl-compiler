@@ -28,8 +28,17 @@ one `Connector`. A client is two pieces of its own template, send and receive.
   included; room goes to the longest wait, threads and tasks in one line. `conflate` holds one arrival, and one beside it while
   a cycle runs, and refuses nothing (CSVC-11); `burst` takes all up to `max_burst`; a call that is not live makes no cycle due
   (CSVC-19); settings go one a cycle (CSVC-13); a token is given up when the cycle that took its offer ends.
-- **Back-pressure never stops a cycle.** Toward the graph: the bound, then refuse or wait: the adaptor's thread parks or its
+- **Time is given at ingress**: a value from outside gets the evaluation time of the cycle that takes it, and no time of its own
+  before (the owner, OPEN.md C14).
+- **Back-pressure is the queue and its limits, and never stops a cycle.** Toward the graph: the bound, then refuse or wait: the adaptor's thread parks or its
   task is suspended, and what it does not read is the pressure on the peer. Outward it is a message (`tcp_pressure`).
+
+**No service holds an endpoint of its own, and there is no registry of endpoints by name.** `feed`, `request`, `publish` and `channel` are
+linked at assembly: nothing is looked up by name while the graph runs. A `subscribe` client is an ordinary `d[k]` on the adaptor's
+dictionary: its resolver has the designation, the watch and the wanted key, as every selection has, and a key that returns is a new
+endpoint, which the client samples (SVC-37). The books hold counts, values, deadlines and the paths of clients, which name readers and
+not endpoints; `Leave` takes a client out. Between processes only names, keys and values travel. A weak designation held by the runtime
+itself is the fallback for what fixed wiring cannot do; no service form needs it, and `references.md` 4.2 names the places.
 ## 2. Service calls from inside `map` members: gathered and answered
 Given: a child runs inside its host at the host's rank; the order between members is not promised.
 1. **Lowering.** `ServicePlan` lists, for each instance, the root nodes whose templates hold a client at any depth, and ranks

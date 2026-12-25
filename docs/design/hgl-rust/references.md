@@ -6,12 +6,11 @@ core `5c2b628` (`fmain`), compiler `1ffba3f` (`fmain`), hgraph `2fbf6ec83`; copi
 rule states; † marks a row where the rules are silent or two readings exist. Section 10 says what was not tested.
 
 **Result in one paragraph.** The designation as a value, read with a generation compare, holds: 19 row tests and 60,000 random
-graphs agree with the model on three designs. Three things in version 2 do not hold up. (1) A reader per reference that resolves and registers for
+graphs agree with the model on three designs. Two things in version 2 do not hold up. (1) A reader per reference that resolves and registers for
 itself costs 10.5 ns a read against 6.3 direct, 20 at depth 4, and 23 to 43 ns a reader at a change that moves its watch; one resolver a
 reference (hgraph's own pattern 4, as a small piece in the plan) costs 16 to 36 ns a reference a tick and leaves every reader a plain
 reader: 6.4 ns, flat with depth, 7 a reader at a change. (2) A reader without state cannot give END-4, a removal by what it held, or "same endpoint,
-no tick" across two references; the resolver holds those bits once. (3) A quiet change (`tick_on_change: false`) marks no value
-reader in version 2, so nobody moves their watch. Re-pointed links (hgraph refined) pass too, after three faults of the kind
+no tick" across two references; the resolver holds those bits once. Re-pointed links (hgraph refined) pass too, after three faults of the kind
 December's fixes show; they are the dearest at a change. Recommended: version 2's `RefSlot`, watches and wanted keys, placed in
 one resolver a reference; inline only where the readers are few and in one instance (a setting: three to ten); no collection copied.
 
@@ -51,15 +50,15 @@ An ordinary reader of a `ref` result. Notation of the tests: number = ticks with
 | --- | --- | --- | --- | --- |
 | 1 | Scalar, `follow(pick(flag, bid, ask))` | Another endpoint: ticks that cycle with the held value, target silent or not. Same designation again: nothing. Endpoint left behind: nothing. New target without a value: not valid; woken once, not modified, only if valid before; ticks at its first publication | FN-16, TIME-10, END-4, END-10 | `r01` (2), core's `[2,3,_,1,4,_]`, `[1,_,7,_,1]`, `[7,-1,_,9]` |
 | 2 | Field, `return q.bid`; `return p.bid` of a `ref` parameter | As 1 on the field; the second follows `p` as it is re-designated | FN-16 | `r02` |
-| 3 | Whole struct or fixed list | At a change: every valid child updated; a child never held is not removed, even if the new target loses it in that cycle. A child held and not valid in the new target is removed † (inference: by what the reader held; the test covers only "never held") | FN-16, CTRL-2, END-3 | `r03` |
+| 3 | Whole struct or fixed list | At a change: every valid child updated; a child never held is not removed, even if the new target loses it in that cycle. A child held and not valid in the new target is removed, by what the reader held before the cycle, at every depth (CTRL-13, hgl_spec#648; the test covers only "never held") | FN-16, CTRL-2, CTRL-13, END-3 | `r03` |
 | 4 | Element: `d[k]` in a graph; `return input[key]` in a node | Selection: designates the entry of now or nothing, first in the cycle its graph starts; live to empty is a change of the reference. In a node: the logical entry, the key as the `return` ran | GEN-21a, FN-16 | `r04` (2) |
 | 5 | Key appears later, is removed, comes back | Logical: `_ 1 2 x 5 31 35 _`. A saved designation: row 11 | FN-16, END-10 | `r04_r05` |
 | 6 | Child of `map` that returns `ref` † | Silent: MAP-7 to MAP-10 have no word on references. Assumed: the entry observes the endpoint as a reader would; `delta_value` holds the entries whose target ticked | - | `r06` |
-| 7 | Result of `switch` or temporal `if` at a flip | Samples: one tick with the held value, also where both branches give one connection; a repeat of the selector: nothing; selector lost: woken once, no tick. `tick_on_change: false`: read at once, no tick, no wake, `last_modified` the target's. Keyed: all updated, removed = shown before less shown now. After a quiet flip the old keys are never reported † | CTRL-13, CTRL-2, END-6 | `r07` (3) |
-| 8 | `ref` through `ref` | A relay that returns its `ref` parameter samples as it runs: `[1,2,3,11,12]`. An ordinary input given a `ref` result and returned follows: `[1,10,11]`. A sampled copy of a logical designation stays logical † (inference). No `ref<ref<T>>` | FN-16, TYPE-12 | `r08` |
+| 7 | Result of `switch` or temporal `if` at a flip | Samples: one tick with the held value, also where both branches give one connection; a repeat of the selector: nothing; selector lost: woken once, no tick. Every collection, tuple and struct: all of the new target updated, removed = held before the cycle less held now, at every depth (section 4.1). A list's size only where it differs; two equal sets give a tick that names no change | CTRL-13, CTRL-2 | `r07` (3) |
+| 8 | `ref` through `ref` | A relay that returns its `ref` parameter samples as it runs: `[1,2,3,11,12]`. An ordinary input given a `ref` result and returned follows: `[1,10,11]`. A designation taken from a selection is weak: when the entry goes away it designates nothing, and the returning key is a new endpoint (the owner, OPEN.md C17; the prototype still had it follow the key). No `ref<ref<T>>` | FN-16, TYPE-12, END-10 | `r08` |
 | 9 | Absent | Never written, or `invalidate(out)`: `valid(param)` false, reader not valid and silent; clearing wakes an active follower once, `modified` false. Empty designation: a valid reference to nothing. A `ref` parameter is passive to its target: `[1,_,_]` | TIME-10, FN-16 | `r09` (2) |
 | 10 | In a struct or collection | No type holds one (TYPE-12). A list literal of connections: each element its own link; one re-pointed, the other reports in place | TYPE-12 | `r10` |
-| 11 | Kept across cycles | Not in `state` (TYPE-12). A relay's saved designation expires with its entry for good; expiry wakes no follower; the first write after wakes the follower once, the reader stays silent; the key back or the slot reused never reaches it | END-10 | `r11` (3 scripts) |
+| 11 | Kept across cycles | Not in `state` (TYPE-12). The designation that a relay's `ref` result keeps is weak: with its entry it goes away, designates nothing from then on and never dangles; expiry wakes no follower; the first write after wakes the follower once, the reader stays silent; the key back or the slot reused never reaches it | END-10 | `r11` (3 scripts) |
 | 12 | Target dies in the cycle | Moves away as the old one dies: one tick, the new value. Moves to an entry removed then: woken once. Removed and restored in one evaluation: no change of membership | END-4, END-5 | `r12` |
 | 13 | In a feedback † | No source text writes one (TIME-2). It "delivers what that input observes one smallest step later" (CSVC-5): the value crosses, the designation does not (inference) | CSVC-5 | `r13` |
 | 14 | Reference changes and target ticks | One tick, the new target's value; the old one's tick is not seen; old ticks and new has no value: woken once | CTRL-13, END-4 | `r14` |
@@ -78,7 +77,7 @@ In the 22 emitter goldens (demo fixtures, no `map` or `reduce`; a count of spell
 (`follow_designation(` 6, `_refs_(` 6, `select_entry(` 4, `designated(` 2). A `switch` whose branches make their own result needs no
 reference here: the result is the child's field (engine-core 5). So most of today's `REF` plumbing disappears (inference from that count).
 The node IR must say, a result: `Ref`, its candidates as lists of steps (`return book[key].bid` is two; Carbon 7c), each logical or
-sampled, and "selected" or "quiet" for a branch; an input: `Value` or `Ref`, and whether its source is a reference; a boundary port:
+sampled, and "selected" for a branch; an input: `Value` or `Ref`, and whether its source is a reference; a boundary port:
 value, designation or both (Carbon 7a: `relay(q)` and `q.bid` of one connection; the cell and the resolver are those two routes).
 
 ## 3. Where hgraph pays
@@ -112,17 +111,111 @@ reader's link re-pointed when it changes, exact subscriber lists, no code inside
 | Unsafe | none new; a typed offset is forged from data in three helpers | same | same |
 Not suited to S: a collection or a window (the copy is by size); those readers resolve inline, with held bits (P).
 
+### 4.1 What a reader held, at every depth
+**Agreed by the architect (25 December); not built.** CTRL-13 (hgl_spec#648) counts a change of endpoint from what the reader held BEFORE the cycle, at every depth:
+with a `dict<str, Quote>` whose entry x stays but has no ask in the new target, the delta is x with `ask` removed. The prototype's
+readers hold a bit a key, which cannot say that. The old target as it is now cannot either: it can change or go in the same cycle.
+
+- **A value that the resolver copies** (16 B or less): its copy is what the readers held. Before it takes the new value it goes over
+  the children; one that was valid and is not in the new target gets the stamp `-now`, as at any loss.
+- **A value that is read through:** the reader keeps nothing a key. In the cycle of a move the resolver holds the old designation
+  beside the new one, and whether it showed a value at all. What was held is then the old target as it was before the cycle, read from
+  the old target's own stamps and marks when the delta is read:
+
+  | A child of the old target, at any depth | Held before the cycle T |
+  | --- | --- |
+  | stamp above 0 and before T | yes |
+  | stamp `-T`: it lost its value in this cycle | yes |
+  | stamp T: it ticked in this cycle | yes, unless it is marked "had no value before" |
+  | stamp 0, or a loss before T | no |
+  | a member of a set, or an entry that has no stamp of its own: held and not `added`, or `removed` | yes |
+
+  `-T` is always "yes" because no writer leaves it on a child that had no value before its evaluation: the epilogue puts back the
+  stamp of a place that was invalid and ends invalid (engine-core 3).
+
+  Two facts are new:
+  1. **The mark "had no value before"** is the lowest bit of the stamp's own word, in every stamp. A mark in a table's slot word would
+     not be enough, even if that word had room: `Quote(bid: bid, ask: ask)` made in a graph has no storage, its children are the
+     outputs of separate nodes, so a plain scalar output needs the mark too. Stamps keep their order, and engine time in microseconds
+     leaves room for the bit. Only `In` and `Out` see it, so R1a does not wait for it: it comes with slice 3a, and 3b.1 uses it. The
+     writer sets it at the end of its evaluation, where it still has the old stamp. It is read only beside a stamp T and written with
+     it, so nothing clears it.
+  2. **A list keeps the size from before the evaluation** beside its size, not the one before its last change: one evaluation can
+     change the size twice. It is read only where the size's stamp is T, and `size_modified` is given only where the two sizes differ.
+     The stamps of a dropped tail stay until the drain, so what the tail held can still be read.
+- **The old side goes through references too.** With `let s = if a { p } else { q }` and `let r = if go { s } else { b }`, `a` and `go`
+  can flip in one cycle. Then `s` already designates its new branch when `r` asks what it held. So every reference on the way, an
+  entry of a `dict` among them, is read by its OLD designation if it moved in this cycle.
+- **A reader whose own instance started in this cycle held nothing.** A `map` member that starts in the cycle of a move reads the same
+  resolver as the others, but its delta removes nothing (CTRL-2).
+- **An old target that goes in the same cycle** is still there: nothing is freed inside a cycle, and its drops wait for the drain. This
+  read has a door of its own, open only to the delta of a move: it takes a generation that is current or was ended in this very cycle,
+  and refuses any older one. By the ordinary door the designation already names nothing. So a `switch` may reuse the region of the
+  branch it leaves only where no reader can ask what its result held (dynamic-children 3).
+- **Cost:** nothing at a tick but the mark, nothing a reader; at a move by the size of the two values, and only if the delta is read.
+- **Not taken:** bits at every depth in each reader. Every reader would pay by the size of the value, at every change, for a move that
+  may never come.
+
+What was never held is not named, even if the new target loses it in that cycle. A first selection, and one after a loss, removes nothing.
+
+**Tests (4e.3 and 4e.4):**
+1. The two flips above: `a` and `go` flip in one cycle, and what `r` removes is counted from the branch that `s` designated before it.
+2. A `map` member that starts in the cycle of a move: its delta removes nothing, while that of a reader that was there does.
+3. A move away from a `Quote` made of two connections, one of which gets its first value in that cycle: that child was not held, so it
+   is not removed.
+4. A list that shrinks and grows in the cycle in which its reader leaves it: what is removed, and whether the size is given, go by the
+   list as it was before the cycle.
+
+### 4.2 The runtime's own code: fixed wiring first, a weak designation as the fallback
+An HGL program cannot store a `ref` (TYPE-12). hgraph's first runtime, in Python, kept outputs in its global state: a context and a mesh
+each put one there under a path at their start and took it out at their stop (`_context_wiring.py`, `_mesh_node.py`), and
+`_context_node.py` looked it up. The owner would allow that only with great care and by a weak pointer, and is open to doing without it
+(25 December). hgl-rust does without it wherever wiring can be fixed at assembly.
+
+**The rule.** The runtime's own code holds no designation of its own, and there is no registry of endpoints by name. Who reads what is
+linked at assembly, or is a selection `d[k]` like any other, with its resolver, watch and wanted key.
+
+| Looked at | How it does without |
+| --- | --- |
+| `feed`, `request`, `publish`, `channel` | Linked at assembly; nothing is looked up by name while the graph runs (services 1) |
+| `subscribe` | An ordinary `d[k]` on the adaptor's dictionary |
+| A link or an adaptor | A pair of adaptors over channels, bound by name when the graph is built; between processes only names, keys and values travel |
+| `record`, `replay` | A sink and a source, wired as any node. A recording holds names and values, never a place |
+
+**The fallback, where fixed wiring cannot do it.** Each such place is named here, with the reason:
+
+| Place | Why wiring cannot be fixed | Holds |
+| --- | --- | --- |
+| `mesh`, when it comes (dynamic-children 5) | Which member reads which is known only while the graph runs, and members come and go | Per edge the key of the member asked for, and its slot and generation |
+
+None is known in version 1. What such a place holds is a weak designation, and three things bind it (the mechanism is agreed by the architect, not built):
+1. **Checked at each use.** It is a place and its generations, never an address and never a count that keeps the endpoint alive. The
+   interface has one door, which compares every generation on the way and gives the endpoint or nothing. The fields are private, so
+   there is no use without the check. The one other door is that of 4.1, for the cycle of a move, and it checks too.
+2. **The holder is told when the endpoint goes.** A designation is taken together with its watch, and there is no way to take one
+   without it. In the epilogue in which the endpoint goes the holder is woken or its entry is cleared, so nothing keeps an old entry.
+   The watch lies at every step that can go, each table entry and each member: the outermost that goes tells the holder, and a stop
+   need not walk what lies inside.
+3. **The key is kept, not the endpoint,** where the endpoint may come back: the wanted key of `d[k]`. The new endpoint is taken when the
+   key returns; the old designation does not come back to life.
+
+A watch, a hint and a request book's client are no such case: they name a READER by its path (`NodeRef`), are checked by generation in
+the same way, and a stale one is dropped when it is met. Native code never gets a designation, only `&T` for the call (engine-core 6).
+**Tests:** with the first such place: the endpoint goes, and its holder is told once, in that cycle; the key returns, and Miri shows that
+the old designation never reaches the new endpoint; an outer member stops, and the holder of an endpoint inside it is told.
+
 ## 5. The prototype and its faults
 `ref-bench/src`: `store.rs` (slot table with `gen`, `pre`, late retire; watches by slot, wanted keys by key), `eng.rs` (designation,
-`RefOut`, resolver, P, S and H readers, `map` host, quiet `switch`), `build.rs` (assembly a design), `model.rs` (no ranks, slots,
+`RefOut`, resolver, P, S and H readers, `map` host, `switch`), `build.rs` (assembly a design), `model.rs` (no ranks, slots,
 generations or watches: recomputes every reader each cycle), `tests.rs`. 19 row tests pass on P, S, H and the model; the random test:
 60,000 graphs of 8 to 23 nodes, 50 cycles, 8.9 million reader-cycles (5.2 million through references), 3.5 million ticks, 232,402
 wakes without a tick, no difference. Mutations: no generation raise, no wake for a wanted key, no sample at a selection: each
-caught by row tests and within 147 seeds. The faults I made:
+caught by row tests and within 147 seeds. The prototype also had the option that hgl_spec#648 drops; faults 3 and 4 belong
+to it. The faults I made:
 1. H: a sample taken while following a `switch` was kept after the reference stopped following it in the same cycle (seed 257).
 2. H: a sampled designation can itself follow another reference; the re-point was missed and the reader held 3 for 1 (seed 1345).
-3. H: a quiet adoption from an intermediate state survived a plain move later in the cycle (seed 5228).
-4. Model: after a quiet flip it reported the old keys removed at the next tick; the rules do not say (decision 5).
+3. H: a change of branch without a tick, from an intermediate state, survived a plain move later in the cycle (seed 5228).
+4. Model: after such a change it reported the old keys removed at the next tick.
 5. First draft: a `dict` valid only while an entry is; END-7 makes an emptied one valid. One test expectation in the wrong order.
 None found in P or S after the first build. They share the resolver, and the model shares my reading: a common error would pass.
 
@@ -175,30 +268,29 @@ against 113), and wins from about three where a change moves watches or the chai
 | --- | --- | --- |
 | R1 structures | rows 11, 12 by hand-written pieces | this prototype's `r11`, `r12` |
 | 4e-1 scalar, resolver | rows 1, 8, 9, 14 | core `reference_ticks.hgl` (pick, relay, wakes); `hgl_cli/tests/hgraph/ref_start.rs` |
-| 4e-2 selections, keys | rows 4, 5, 11, 12 | `reference_children.hgl`, expiry tests of `reference_ticks.hgl`; `dictionary_selection.rs`, `absent_children.rs` |
-| 4e-3 whole struct, list | rows 2, 3, 10 | `list_whole_selection.rs`, `made_of_connections.rs`; Carbon 7's `pick_list` |
-| 4e-4 `switch`, `if`, quiet | rows 7, 15 | `branch_samples.rs`, spec `examples.branch_sample`; Carbon 3's `in_branch` |
+| 4e-2 selections, keys | rows 4, 5, 11, 12 | `reference_children.hgl`, expiry tests of `reference_ticks.hgl`; `dictionary_selection.rs`, `absent_children.rs`; `by_key` of `examples.changed_endpoint` |
+| 4e-3 whole struct, list | rows 2, 3, 10 | `list_whole_selection.rs`, `made_of_connections.rs`; Carbon 7's `pick_list`; `by_reference` of `examples.changed_endpoint` |
+| 4e-4 `switch`, `if` | rows 7, 15 | `branch_samples.rs`, spec `examples.branch_sample`; Carbon 3's `in_branch` with a plain `if`; the rest of `examples.changed_endpoint` |
 | 5 `map`, `reduce` | row 6, readers in children | `keyed_map_key_changes.hgl`, `map_children.rs`; Carbon 3's `in_map`, 4's `nested_read`, `pin_tail` |
 | 6 services | row 13 | `captured_reference.hgl`, service conformance |
 
 ## 8. Against version 2 and Carbon
 - Carbon 3a (reader in a child of an outer reference): with S the child reads the resolver as any outer endpoint; no new path.
-  3b (`map` child returning `ref`): prototyped, the host forwards through watches with an inbox. 3c (`tick_on_change: false`):
-  prototyped as a third fact beside "changed" and "selected"; the resolver adopts with the target's own stamp.
+  3b (`map` child returning `ref`): prototyped, the host forwards through watches with an inbox.
 - Carbon 4a, 4b (`books[v][s]`, `xs[-1]`): steps in the designation; only one keyed step and chains of cells are prototyped.
   4c (first write after expiry): prototyped, `r11`.
 - Finding 1, against "one `RefSlot` read a reader" and "a reader registers": section 6. Finding 2: two stamps on the writer cannot
   tell a reader that was valid from one whose old target first published in that cycle (END-4), nor a child it held (row 3), nor the
   same endpoint through another designation (row 15: the v2 reader ticks with the held value, hgraph and P/S do not).
-  Finding 3: "`changed_at` marks the followers" leaves value readers registered at the old endpoint after a quiet change.
   Finding 4: a `map` result as `RefSlot`s makes every read of the result a read through; copy values of 16 B or less.
 - Confirmed: withdrawing "subscribes to all candidates" (10 to 12 ns a reader a wasted tick); wanted keys; expiry by generation;
   delta of a re-pointed collection by size only when read; watches by the million cost 24 B and 22 to 26 ns each.
 
 ## 9. Decisions for the owner
 
-**Ruled (170601), against item 4.** A sampled copy does not follow a key that comes back: a saved entry expires for good
-(END-10). The selection it was taken from does.
+**Settled by the owner, against the recommendation of item 4** (OPEN.md C17). A designation is weak. When its endpoint goes away it
+designates nothing, it never dangles, and a key that comes back is a new endpoint (END-10; hgraph's TS-23). A selection `d[k]`
+keeps no reference: it selects anew when the key returns (TIME-10).
 
 1. **A `map` child that returns `ref`** (rules silent). `fn child(key: str, n: i64, a: f64, b: f64) -> f64 => pick(key == "a", a, b)`,
    `let r = map(child, ks, a, b)`; `a` ticks. a) `delta_value(r)` holds the keys whose child designates `a`; b) a compile error;
@@ -208,17 +300,16 @@ against 113), and wins from about three where a change moves watches or the chai
    `x` after. a) the reader is not woken, a `ref` follower of `route` is; b) woken, not modified (hgraph); c) ticks with the held
    value (version 2 as written). Recommend a: FN-16 speaks of "another endpoint".
 3. **A child held, not valid in the new target.** `let q = if go { b } else { a }` over `list<i64, 2>`; `a` holds an ask, `b` none.
-   a) the ask is removed in the delta, as a key of a `dict` is; b) nothing removed. Recommend a: one rule for every collection.
-4. **A sampled copy of a logical designation.** `sample_reference(take, select_entry(key, book))`; `book["a"]` is removed and returns.
-   a) the copy follows the key, as its source does; b) it froze at the entry and has expired (END-10). Recommend a: a designation
-   is a value and a copy is equal to it; b makes expiry depend on who made it.
-5. **Keys after a quiet flip.** `changes(if{tick_on_change: false} side { bids } else { asks })` over `dict<str, i64>`; `side` flips.
-   a) the keys only in `bids` are never reported removed ("leaves out that sample and nothing else"); b) removed at the next tick.
-   Recommend a, and say so in CTRL-13: a reader that needs membership must not ask for a quiet selection.
+   a) the ask is removed in the delta, as a key of a `dict` is; b) nothing removed. **Answered: a** (OPEN.md C16).
+4. **A designation taken from a selection.** `sample_reference(take, select_entry(key, book))`; `book["a"]` is removed and returns.
+   a) it follows the key, as the selection does; b) it named the entry and has gone away with it (END-10). The study recommended a.
+   **Answered: b.**
+5. **Keys after a change of branch that gives no tick. Answered:** there is no such change. The owner has dropped the option
+   (OPEN.md C18, hgl_spec#648); a change of endpoint always gives the whole difference, removals included.
 
 ## 10. Not tested
 Several instances: a reader in a child block, a designation into a branch, a freed child, watches across instances. Nested dynamic
-collections, list positions from the end, sets, windows through a reference, several steps in one `return`. Generated code: the
+collections, what was held at more than one depth (4.1), list positions from the end, sets, windows through a reference, several steps in one `return`. Generated code: the
 nodes are hand-written and generic. No run against hgraph cycle by cycle: the expected sequences are the core's tests and the
 spec's examples, copied by hand. Checkpoints, per-requester service references, a real feedback loop, structs above two fields.
 Timings on an idle host; the break-even between inline and resolver comes from two runs at one size of node.

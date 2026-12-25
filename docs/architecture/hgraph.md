@@ -925,7 +925,7 @@ Abseil of its own shares nothing with the library's.
 | `value_text.h` | HGL value text for failures, application publications and traces. `value_form<T>` supplies text for additional types. | TYPE-5, TYPE-7, TYPE-16, CRUN-8, TST-5 |
 | `output.h` | `write` and `Stream`, with ordinary stream buffering and an explicit flush | OUT-1, OUT-2 |
 | `formatting.h` | Core's value formatter and native collection text. Only units that use them include the header. Lowering and emission use the analyser's checked pattern text and selected text conversions. Generated code supplies typed arguments, compiled fmt specifiers and checked chrono directives. | FMT-1 to FMT-5, FMT-7, FMT-9 |
-| `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; core's `Rounding` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
+| `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; `fn_int_in_bytes` and `fn_bytes_of_int` for `i64` and `bytes`; core's `Rounding`, `ByteOrder` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
 | `key_sets.h` | Keys of a dictionary value, hgraph's temporal dictionary-membership projection, and lifecycle key joins for split dictionaries | SET-1, MAP-5, ERR-7 |
@@ -974,7 +974,7 @@ template whose first argument is the type converted to,
 `convert_i64<f64>`, the `T` of `convert<T>(value)`; one that can fail
 takes `invalid` after it, `convert_str<i64, InvalidPolicy::fail>`. Core's
 enums that the natives take or give (`ZeroPolicy`, `CmpResult`,
-`Rounding`, `InvalidPolicy`, `LogLevel`) are the library's, their members
+`Rounding`, `ByteOrder`, `InvalidPolicy`, `LogLevel`) are the library's, their members
 in core's order. One that can fail takes the place it is called from, a defaulted
 `std::source_location`, which its failure carries: the HGL file and line
 where the generated code sets them with `#line`, which `describe` says;
