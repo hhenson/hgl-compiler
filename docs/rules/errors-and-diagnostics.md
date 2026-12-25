@@ -140,6 +140,8 @@ hgraph: partial
   HGL operator candidate, a temporal native candidate whose wiring the runtime
   provides, or a lifted helper and exposes its value and error connections. The
   function given for a captured function parameter is one of these (FN-17, #2391).
+- An anonymous function given for a captured function parameter is called inside the
+  boundary, and what it captures crosses as further inputs (FN-14, FN-17, #2461).
 - hgraph forwards a dictionary's key-set projection through the boundary for
   direct `capture(keys, rows)` and an HGL graph returning `keys(rows)` (SET-1, #897).
 - Captures calls with fixed packs or inferred heterogeneous packs, and emits
@@ -153,7 +155,7 @@ hgraph: partial
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).
 - Left: Capturing an unsupported target or unemitted callable instance (for
-  example, an anonymous function given for a captured function parameter, direct capture of temporal `reduce` or `map`, a native temporal
+  example, direct capture of temporal `reduce` or `map`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.

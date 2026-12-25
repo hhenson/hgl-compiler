@@ -36,7 +36,7 @@ use crate::statement::{self, Ordinary};
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
-use hgl_analyser::{Injectable, LocalKind, Program, Role, Type};
+use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Type};
 use hgl_diagnostics::Location;
 
 /// One step gives this connection and one later operand takes it.
@@ -185,10 +185,11 @@ pub enum Wired {
         /// The connection's type.
         ty: Type,
     },
-    /// An omitted temporal input that never ticks (UNIT-8).
+    /// A connection that never ticks: an omitted temporal input (UNIT-8),
+    /// or the result where a graph returns no value (CTRL-14).
     #[non_exhaustive]
     Silent {
-        /// The parameter's type.
+        /// The parameter's or the result's type.
         ty: Type,
     },
     /// The same publications seen as nullable or as a signal (TYPE-14, TYPE-12).
@@ -299,6 +300,8 @@ pub struct Held<'a> {
     pub defaults: &'a [usize],
     /// Arguments that still need their consumer's read (ERR-12).
     pub raw: &'a [usize],
+    /// Arguments held as a `T` where the parameter is a `T?` (TYPE-14).
+    pub widened: &'a [usize],
 }
 
 /// A call made by a harness or by a child with inputs held already.
@@ -383,6 +386,16 @@ pub(crate) fn statement(
             (
                 *at,
                 builder.connection(value, result)?,
+                Some(Output::Returned(result.clone())),
+            )
+        }
+        // CTRL-14: a `return` with no value in a graph that declares a
+        // result publishes nothing while its path is selected.
+        Stmt::Return { value: None, at } if !in_value && let Some(result) = site.result => {
+            let silent = Wired::Silent { ty: result.clone() };
+            (
+                *at,
+                builder.push(*at, silent, result, false),
                 Some(Output::Returned(result.clone())),
             )
         }
@@ -532,6 +545,35 @@ impl<'a, 'p> Builder<'a, 'p> {
         from
     }
 
+    /// True where `from` is a connection of `atomic<Child>` given where
+    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3, TYPE-9).
+    pub(super) fn widens_atomic_struct(from: &Type, expected: &Type) -> bool {
+        let (Type::Atomic(child), Type::Atomic(parent)) =
+            (from.omission_removed(), expected.omission_removed())
+        else {
+            return false;
+        };
+        matches!(
+            (&**child, &**parent),
+            (
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                },
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ) if child != parent
+        )
+    }
+
+    /// True where `expr` evaluates to a connection in this graph.
+    fn is_connection_expr(&self, expr: &Expr) -> bool {
+        expr.is_connection()
+            || matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if (self.site.is_connection)(local))
+    }
+
     pub(crate) fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
@@ -555,15 +597,33 @@ impl<'a, 'p> Builder<'a, 'p> {
             }
             return Ok(self.push(expr.at, Wired::View { of, ty: ty.clone() }, ty, false));
         }
+        // TYPE-3, TYPE-9: a connection of `atomic<Child>` given where
+        // `atomic<Parent>` is expected converts each whole publication.
+        if self.is_connection_expr(expr) && Self::widens_atomic_struct(&expr.ty, ty) {
+            let target = ty.omission_removed();
+            let of = self.port(expr);
+            if let Err(error) = &of
+                && SELECTION.contains(&error.reason)
+            {
+                return of;
+            }
+            return Ok(self.push(
+                expr.at,
+                Wired::View {
+                    of,
+                    ty: target.clone(),
+                },
+                target,
+                false,
+            ));
+        }
         self.connection_value(expr, ty)
     }
 
     /// [`Builder::connection`] of the value itself, with no widening.
     fn connection_value(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // CTRL-15: a child can take a loop key as a connection.
-        if expr.is_connection()
-            || matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if (self.site.is_connection)(local))
-        {
+        if self.is_connection_expr(expr) {
             return self.port(expr);
         }
         let value = self.ordinary(expr);

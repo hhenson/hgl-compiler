@@ -675,3 +675,48 @@ fn a_fixed_candidate_input_reaches_a_nested_operator_result() {
         ["direct<>: i64", "direct<>: i64", "chosen<>: i64"]
     );
 }
+
+/// GEN-3, GEN-7b: where the operator's signature leaves its result open, a
+/// call that a membership or an equality admits gives the one type that the
+/// candidate of every admitted type gives, and a generic candidate of the
+/// operator it is passed to takes that type (#1495).
+#[test]
+fn a_call_under_an_equality_has_the_result_its_candidate_gives() {
+    let declared = concat!(
+        "enum Cmp { a, b }\n",
+        "operator k3<T, O>(x: T) -> O\n",
+        "impl const fn k3(x: i64) -> Cmp => Cmp.a\n",
+        "impl const fn k3(x: str) -> Cmp => Cmp.b\n",
+        "impl const fn k3(x: f64) -> i64 => 1\n",
+        "operator u_plain<T>(x: T) -> i64\n",
+        "impl const fn u_plain(x: Cmp) -> i64 => 1\n",
+        "operator u_enum<T>(x: T) -> i64\n",
+        "impl const fn u_enum<E>(x: E) -> i64 requires E in enum => 1\n",
+        "operator u_any<T>(x: T) -> i64\n",
+        "impl const fn u_any<E>(x: E) -> i64 => 1\n",
+    );
+    for operator in ["u_plain", "u_enum", "u_any"] {
+        for stated in ["X == i64", "X in {i64, str}"] {
+            let checked = module(&format!(
+                "{declared}const fn f<X>(x: X) -> i64 requires {stated} => {operator}(k3(x))\n\
+                 const fn call() -> i64 => f(1)\n"
+            ));
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{operator} {stated}: {}",
+                checked.report
+            );
+        }
+    }
+    // The `i64` that `k3` gives for an `f64` is no enum.
+    let checked = module(&format!(
+        "{declared}const fn f<X>(x: X) -> i64 requires X == f64 => u_enum(k3(x))\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:13:49 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}

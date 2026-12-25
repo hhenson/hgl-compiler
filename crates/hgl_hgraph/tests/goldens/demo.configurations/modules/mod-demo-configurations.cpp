@@ -21,7 +21,10 @@ struct impl_
     {
         for ([[maybe_unused]] const ::hgraph::Int& member_hgl : members_hgl)
         {
-            co_yield yielded_type_{::hgraph::TimeDelta{1000000}, member_hgl};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{1000000}, member_hgl};
+                co_yield ::std::move(yielded_);
+            }
         }
         co_return;
     }
@@ -116,7 +119,10 @@ struct impl_
     {
         for ([[maybe_unused]] const auto& [key_hgl, value_hgl] : book_hgl)
         {
-            co_yield yielded_type_{::hgraph::TimeDelta{1000000}, value_hgl};
+            {
+                yielded_type_ yielded_{::hgraph::TimeDelta{1000000}, value_hgl};
+                co_yield ::std::move(yielded_);
+            }
         }
         co_return;
     }

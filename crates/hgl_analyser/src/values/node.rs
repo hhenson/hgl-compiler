@@ -943,6 +943,7 @@ impl<'a> Typer<'a> {
             }
             self.take_back(mark, false);
             let value = self.expression(node, Some(&whole));
+            let value = self.relayed(value, &whole);
             return (self.fit(value, &whole, what), Publication::Whole);
         }
         (self.fit(value, &whole, what), Publication::Whole)

@@ -1739,11 +1739,12 @@ impl<'a> RefUseAnalysis<'a> {
             }
             Wired::View { of: Ok(op), ty, .. } => {
                 let node = self.operand_node(op, run, locals, demand);
-                let widens = is_nullable_type(ty) && !operand_nullable(op, scope, locals, demand);
+                // TYPE-14, TYPE-3: widening to nullable or to a parent atomic
+                // struct stops reference demand and needs the value route.
+                let widens = (is_nullable_type(ty) && !operand_nullable(op, scope, locals, demand))
+                    || matches!(ty.omission_removed(), Type::Atomic(_));
                 if let Some(src) = node {
                     if widens {
-                        // TYPE-14: widening stops reference demand and needs
-                        // the plain value route for the nullable-target path.
                         demand.seed_proj(src);
                     } else if let Some(dst) = target {
                         if can_wrap_ref(ty) {

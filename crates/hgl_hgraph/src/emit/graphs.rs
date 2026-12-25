@@ -40,6 +40,7 @@ use super::Emitter;
 use super::anonymous::anonymous_signature;
 use super::expectations::{Guard, Raising};
 use super::forms::Family;
+use super::keyed::holds_dictionary;
 use super::names;
 use super::nodes::{Context, IMPLEMENTATION, Kind, Placed, ResultForm, Role, nested};
 use super::reasons;
@@ -732,7 +733,11 @@ impl Emitter<'_> {
         }) {
             format!("::hglrt::selected_child_result({WIRING}, {port})")
         } else if self.temporal.as_ref().is_some_and(|context| {
-            context.selection_branch && matches!(context.result, Some(Type::Dict { .. }))
+            context.selection_branch
+                && context
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| holds_dictionary(self.program, result))
         }) {
             // SET-1, CTRL-2: the branch before it may have left keys.
             format!("::hglrt::selected_dictionary({WIRING}, {port})")
@@ -1046,7 +1051,16 @@ impl<'a> Printer<'a> {
                     Err(error) => emitter.unwritten_wire(error),
                 };
                 let schema = emitter.temporal_schema(ty, at)?;
-                Some(format!("({port}).as<{schema}>()"))
+                // TYPE-3, TYPE-9: an `atomic<Child>` connection given where
+                // `atomic<Parent>` is expected converts each whole publication.
+                if matches!(ty.omission_removed(), Type::Atomic(_)) {
+                    Some(format!(
+                        "::{}::atomic_parent<{schema}>({WIRING}, {port})",
+                        runtime::NAMESPACE
+                    ))
+                } else {
+                    Some(format!("({port}).as<{schema}>()"))
+                }
             }
             Wired::Child { parent, of, by, .. } => {
                 Some(self.child(emitter, scope, wire, parent, of, by))
