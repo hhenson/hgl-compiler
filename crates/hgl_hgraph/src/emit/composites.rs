@@ -39,7 +39,9 @@ use super::types::{Declaring, cpp_type_in_with, enum_member, enum_name};
 use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
-pub(super) use self::layouts::{Keeps, indirect_payload, names_pack, struct_type};
+pub(super) use self::layouts::{
+    Keeps, indirect_payload, integer_expression, names_pack, struct_type,
+};
 use self::layouts::{inherits, struct_delta_type};
 
 mod collections;

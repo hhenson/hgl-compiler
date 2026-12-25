@@ -1003,9 +1003,8 @@ and a nullable read (ERR-15).
 
 What the pass does not read yet has no type, and nothing is reported of
 it or of what uses it (ERR-9): `&&`, `||` or `!` given configuration,
-an anonymous function's body, a call of a name nothing binds or of an
-operator that has a pack, and a conversion
-written `str(value)`. The arguments of a call that is not
+an anonymous function's body, and a call of a name nothing binds or of
+an operator that has a pack. The arguments of a call that is not
 read are read themselves. After a form that is not read every `var` is
 taken to be assigned. An operand that is a generic parameter has the
 operations its declaration requires: see "Requirements" below.

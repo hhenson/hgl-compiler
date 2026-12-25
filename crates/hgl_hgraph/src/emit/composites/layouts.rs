@@ -164,10 +164,10 @@ pub(super) fn struct_delta_type(
 
 /// `<A, B>` of a struct's generic `arguments`, or nothing for a struct
 /// with no generic parameters. `None` where one is not written yet, and
-/// where the struct takes a pack the target does not write (`pack_of`).
-/// A pack takes the arguments after the struct's other parameters, which
-/// C++'s parameter pack takes in the same way (GEN-10). `delta` where they
-/// are the arguments of the struct's delta ([`delta_argument`]).
+/// where the struct takes a pack the target does not write (`pack_shape`).
+/// Each is written in the template's order (`template_order`), the pack's
+/// types after the others (GEN-10). `delta` where they are the arguments of
+/// the struct's delta ([`delta_argument`]).
 fn template_arguments(
     program: &Program,
     struct_of: (usize, usize),
@@ -183,41 +183,49 @@ fn template_arguments(
     if read.generics.is_empty() {
         return Some(String::new());
     }
-    let shape = pack_shape(program, struct_of, read);
-    let fixed = read.generics.len() - usize::from(shape == PackShape::Last);
+    let shape = pack_shape(read);
+    let fixed = read.generics.len() - usize::from(shape == PackShape::One);
     if shape == PackShape::Unsupported
-        || (shape == PackShape::Last && arguments.len() < fixed)
+        || (shape == PackShape::One && arguments.len() < fixed)
         || (shape == PackShape::Plain && arguments.len() != fixed)
-        || (shape == PackShape::Last && !layout_queries(program, struct_of).is_empty())
+        || (shape == PackShape::One && !layout_queries(program, struct_of).is_empty())
     {
         return None;
     }
-    if !template_keeps(program, struct_of, arguments, keeps) {
+    if program.splits_pack(read, arguments) || !template_keeps(program, struct_of, arguments, keeps)
+    {
         return None;
     }
-    // A pack's arguments each follow the others as a C++ template
-    // argument, so each is written as the pack's own parameter would be.
-    let written: Option<Vec<String>> = (0..arguments.len())
-        .map(|position| {
-            let generic = &read.generics[position.min(read.generics.len() - 1)];
-            (generic, &arguments[position])
+    // Each of a pack's arguments is a C++ template argument, written as
+    // the pack's own parameter would be, and one that is a pack the
+    // template passes on is all its types.
+    let written: Option<Vec<String>> = template_order(&read.generics)
+        .flat_map(|slot| {
+            arguments[read.taken(slot, arguments.len())]
+                .iter()
+                .map(move |argument| (&read.generics[slot], argument))
         })
         .map(|(generic, argument)| match argument {
-            GenericArgument::Type(ty) if delta => delta_argument(program, ty, within, keeps),
-            GenericArgument::Type(ty) => cpp_type_in_with(program, ty, within, keeps),
+            GenericArgument::Type(ty) => {
+                let written = if delta {
+                    delta_argument(program, ty, within, keeps)
+                } else {
+                    cpp_type_in_with(program, ty, within, keeps)
+                }?;
+                Some(if within.is_some() && names_pack(program, ty) {
+                    format!("{written}...")
+                } else {
+                    written
+                })
+            }
             GenericArgument::NoResult => None,
-            GenericArgument::Constant(constant) => constant_argument(
-                program,
-                &constant.value,
-                matches!(generic.kind, GenericKind::Value(Type::Unknown)),
-                queries,
-            ),
+            GenericArgument::Constant(constant) => {
+                constant_argument(program, &constant.value, &generic.kind, queries)
+            }
         })
         .collect();
     let mut written = written?;
-    let bindings: Vec<_> = read.generics.iter().map(|p| p.at).zip(arguments).collect();
-    // A struct with a pack has no layout query (above), so no binding
-    // that a pack's arguments would misplace is read.
+    let bindings = read.single_arguments(arguments);
     for reflected in layout_queries(program, struct_of) {
         let applied = program.checked_layout_query(&reflected, &bindings);
         written.push(type_tag(&applied, queries)?);
@@ -398,7 +406,16 @@ fn template_keeps_body(
     let Some(Detail::Struct(read)) = program.modules[struct_of.0].details.get(struct_of.1) else {
         return true;
     };
-    let (generics, members) = (&read.generics, &read.members);
+    let members = &read.members;
+    // The arguments the parameter declared at `at` takes, a pack's each.
+    let given_to = |at: Location| {
+        read.generics
+            .iter()
+            .position(|generic| generic.at == at)
+            .map_or(&[][..], |slot| {
+                &arguments[read.taken(slot, arguments.len())]
+            })
+    };
     fn holds_window(ty: &Type) -> bool {
         match ty {
             Type::RollingWindow { .. } => true,
@@ -470,26 +487,23 @@ fn template_keeps_body(
     {
         return false;
     }
-    let argument_of = |at: Location| {
-        generics
-            .iter()
-            .position(|generic| generic.at == at)
-            .and_then(|position| arguments.get(position))
-    };
     for ty in members.iter().map(|member| &member.ty).chain(&read.parents) {
         let mut kept = true;
         walk_types(ty, &mut |part| match part {
             Type::Nullable(payload) => {
                 if let Type::Parameter { at, .. } = &**payload
-                    && let Some(GenericArgument::Type(Type::Atomic(_))) = argument_of(*at)
+                    && given_to(*at)
+                        .iter()
+                        .any(|given| matches!(given, GenericArgument::Type(Type::Atomic(_))))
                 {
                     kept = false;
                 }
             }
             Type::Delta(of) => walk_types(of, &mut |inner| {
                 if let Type::Parameter { at, .. } = inner
-                    && let Some(GenericArgument::Type(given)) = argument_of(*at)
-                    && holds_atomic(given)
+                    && given_to(*at).iter().any(
+                        |given| matches!(given, GenericArgument::Type(given) if holds_atomic(given)),
+                    )
                 {
                     kept = false;
                 }
@@ -534,14 +548,10 @@ fn template_keeps_body(
         made_nullable(ty, &mut nullable_of);
     }
     let flattened = nullable_of.iter().any(|at| {
-        generics
-            .iter()
-            .position(|generic| generic.at == *at)
-            .and_then(|position| arguments.get(position))
-            .is_some_and(|argument| match argument {
-                GenericArgument::Type(Type::Atomic(held)) => matches!(**held, Type::Nullable(_)),
-                argument => matches!(argument, GenericArgument::Type(Type::Nullable(_))),
-            })
+        given_to(*at).iter().any(|argument| match argument {
+            GenericArgument::Type(Type::Atomic(held)) => matches!(**held, Type::Nullable(_)),
+            argument => matches!(argument, GenericArgument::Type(Type::Nullable(_))),
+        })
     });
     if flattened {
         return false;
@@ -556,16 +566,10 @@ fn template_keeps_body(
         walk_types(ty, &mut |part| {
             if let Type::Nullable(payload) = part
                 && let Type::Parameter { at, .. } = &**payload
-                && let Some(GenericArgument::Type(Type::Named {
-                    module,
-                    declaration,
-                    kind: NamedKind::Struct,
-                    ..
-                })) = generics
-                    .iter()
-                    .position(|generic| generic.at == *at)
-                    .and_then(|position| arguments.get(position))
-                && holds_itself(program, (*module, *declaration))
+                && given_to(*at).iter().any(|argument| {
+                    matches!(argument, GenericArgument::Type(given)
+                        if indirect_payload(program, given))
+                })
             {
                 indirect = true;
             }
@@ -592,22 +596,25 @@ fn template_keeps_body(
             }
         });
     }
-    let bindings: Vec<_> = generics
-        .iter()
-        .map(|generic| generic.at)
-        .zip(arguments)
-        .collect();
     nested.into_iter().all(|(of, given)| {
-        let given: Vec<GenericArgument> = given
+        let given: Option<Vec<GenericArgument>> = given
             .iter()
-            .map(|argument| match argument {
-                GenericArgument::Type(ty) => {
-                    GenericArgument::Type(program.checked_layout_type(ty, &bindings))
+            .flat_map(|argument| match argument {
+                // The struct's own pack passed on whole, `Base<...Ts>`.
+                GenericArgument::Type(Type::Parameter { at, .. }) => {
+                    given_to(*at).iter().cloned().map(Some).collect()
                 }
-                GenericArgument::Constant(_) | GenericArgument::NoResult => argument.clone(),
+                GenericArgument::Type(ty) => vec![
+                    program
+                        .checked_struct_type(read, arguments, ty)
+                        .map(GenericArgument::Type),
+                ],
+                GenericArgument::Constant(_) | GenericArgument::NoResult => {
+                    vec![Some(argument.clone())]
+                }
             })
             .collect();
-        template_keeps(program, of, &given, keeps)
+        given.is_some_and(|given| template_keeps(program, of, &given, keeps))
     })
 }
 
@@ -655,13 +662,16 @@ fn walk_types(ty: &Type, visit: &mut dyn FnMut(&Type)) {
 /// argument: an integer, a `bool`, an enum's member, an `f64` (C++ tells
 /// `-0.0` from `0.0` as a template argument, as TYPE-3 does an argument
 /// by its value, UNIT-13), a compiled `Type` identity (TYPE-18), or a
-/// generic value parameter of the struct being declared. `None` for any other.
+/// generic value parameter of the struct being declared or an `i64` worked
+/// out from one. `kind` is of the parameter that takes it. `None` for any
+/// other.
 fn constant_argument(
     program: &Program,
     value: &ConstantValue,
-    deduced: bool,
+    kind: &GenericKind,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
+    let deduced = matches!(kind, GenericKind::Value(Type::Unknown));
     match value {
         ConstantValue::Int(number) => {
             let literal = integer_literal(*number);
@@ -687,7 +697,89 @@ fn constant_argument(
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
             Some(names::template_parameter(name))
         }
+        // `Box<N + 1>`, worked out where the template is applied (TYPE-10).
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) if queries.is_some() => {
+            let integer = *kind == GenericKind::Value(Type::Scalar(hgl_analyser::Scalar::I64))
+                || deduced && is_integer(program, value);
+            integer
+                .then(|| integer_expression(program, value))?
+                .map(|written| format!("static_cast<::hgraph::Int>({written})"))
+        }
         _ => None,
+    }
+}
+
+/// An `i64` a struct's template works out from its own generic value
+/// parameters, a field's size or an argument (TYPE-10, GEN-13): `N + 1`, as a
+/// C++ constant expression. The analyser has worked it out for each
+/// application the target writes, so none overflows or divides by zero there.
+/// `value` is known to be an `i64`. `None` for a form not written yet.
+pub(in crate::emit) fn integer_expression(
+    program: &Program,
+    value: &ConstantValue,
+) -> Option<String> {
+    use hgl_analyser::hir::{BinaryOperator, UnaryOperator};
+    let part = |value: &ConstantValue| integer_expression(program, value);
+    match value {
+        ConstantValue::Int(number) => Some(integer_literal(*number)),
+        ConstantValue::Parameter { name, .. } => Some(names::template_parameter(name)),
+        ConstantValue::Unary(UnaryOperator::Negate, operand) => {
+            Some(format!("(-{})", part(operand)?))
+        }
+        ConstantValue::Binary(operator, left, right) => {
+            // An `i64` sum, difference, product or remainder is of two `i64`,
+            // and a quotient may be of two durations (NUM-1), which no C++
+            // value here is.
+            if *operator == BinaryOperator::FloorDivide
+                && !is_integer(program, left)
+                && !is_integer(program, right)
+            {
+                return None;
+            }
+            let (left, right) = (part(left)?, part(right)?);
+            let ns = runtime::NAMESPACE;
+            Some(match operator {
+                BinaryOperator::Add => format!("({left} + {right})"),
+                BinaryOperator::Subtract => format!("({left} - {right})"),
+                BinaryOperator::Multiply => format!("({left} * {right})"),
+                // NUM-1: each rounds down, as the library's does.
+                BinaryOperator::FloorDivide => {
+                    format!("::{ns}::floordiv__i64_i64({left}, {right})")
+                }
+                BinaryOperator::Modulo => format!("::{ns}::mod__i64_i64({left}, {right})"),
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// True where `value` says itself that it is an `i64`: a literal, a
+/// parameter declared `i64`, or arithmetic whose every operand is one. `D *
+/// 2` may be a duration, and `F + 1` an `f64`.
+fn is_integer(program: &Program, value: &ConstantValue) -> bool {
+    use hgl_analyser::hir::{BinaryOperator, UnaryOperator};
+    match value {
+        ConstantValue::Int(_) => true,
+        ConstantValue::Parameter { at, .. } => program.modules.iter().any(|module| {
+            module.details.iter().any(|detail| {
+                matches!(detail, Detail::Struct(read)
+                    if read.generics.iter().any(|generic| generic.at == *at
+                        && generic.kind
+                            == GenericKind::Value(Type::Scalar(hgl_analyser::Scalar::I64))))
+            })
+        }),
+        ConstantValue::Unary(UnaryOperator::Negate, operand) => is_integer(program, operand),
+        ConstantValue::Binary(
+            BinaryOperator::Add
+            | BinaryOperator::Subtract
+            | BinaryOperator::Multiply
+            | BinaryOperator::FloorDivide
+            | BinaryOperator::Modulo,
+            left,
+            right,
+        ) => is_integer(program, left) && is_integer(program, right),
+        _ => false,
     }
 }
 
@@ -807,12 +899,7 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
                 if !nested.is_empty()
                     && let Detail::Struct(target) = &program.modules[*module].details[*declaration]
                 {
-                    let map: Vec<_> = target
-                        .generics
-                        .iter()
-                        .map(|generic| generic.at)
-                        .zip(arguments)
-                        .collect();
+                    let map = target.single_arguments(arguments);
                     for query in nested {
                         record(program.checked_layout_query(&query, &map));
                     }
@@ -950,6 +1037,7 @@ fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Vec<Ty
             ..
         } = &parent
         else {
+            found.push(parent);
             continue;
         };
         if found.contains(&parent) {
@@ -959,15 +1047,13 @@ fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Vec<Ty
             .details
             .get(*parent_declaration)
         {
-            let bindings: Vec<_> = above
-                .generics
-                .iter()
-                .map(|generic| generic.at)
-                .zip(arguments)
-                .collect();
-            for grand in &above.parents {
-                next.push(program.checked_layout_type(grand, &bindings));
-            }
+            // One whose arguments are not known is no type the target
+            // writes, and is refused as the struct's parent.
+            next.extend(above.parents.iter().map(|grand| {
+                program
+                    .checked_struct_type(above, arguments, grand)
+                    .unwrap_or(Type::Unknown)
+            }));
         }
         found.push(parent);
     }
@@ -990,15 +1076,13 @@ pub(in crate::emit) fn inherits(program: &Program, ty: &Type, ancestor: &Type) -
     let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
         return false;
     };
-    let bindings: Vec<_> = read
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .zip(arguments)
-        .collect();
     ancestors(program, (*module, *declaration))
         .iter()
-        .any(|parent| program.checked_layout_type(parent, &bindings) == *ancestor)
+        .any(|parent| {
+            program
+                .checked_struct_type(read, arguments, parent)
+                .is_some_and(|parent| parent == *ancestor)
+        })
 }
 
 /// How a struct's generic parameters take a type pack (GEN-10).
@@ -1006,33 +1090,36 @@ pub(in crate::emit) fn inherits(program: &Program, ty: &Type, ancestor: &Type) -
 enum PackShape {
     /// No pack: each parameter takes one argument.
     Plain,
-    /// One pack, the last parameter, which C++'s `class... Ts_` takes the
-    /// remaining arguments as, and which the struct's fields name only as a
-    /// position of a tuple.
-    Last,
+    /// One pack, C++'s `class... Ts_`, written after the other parameters
+    /// (`template_order`), which the struct's fields name only as a position
+    /// of a tuple, and its parents so or as an argument passed on whole.
+    One,
     /// Any other use of a pack, which the target does not write yet.
     Unsupported,
 }
 
-/// The [`PackShape`] of the struct `read`, the struct `of` of the program.
-fn pack_shape(program: &Program, of: (usize, usize), read: &hgl_analyser::StructType) -> PackShape {
+/// The [`PackShape`] of the struct `read`.
+fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
     let packs: Vec<_> = read
         .generics
         .iter()
-        .enumerate()
-        .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
+        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
         .collect();
-    let Some(&(position, pack)) = packs.first() else {
+    let Some(&pack) = packs.first() else {
         return PackShape::Plain;
     };
-    // A C++ parameter pack ends a class template's parameters, and a
-    // struct with a pack has no parent, and none inherits from it: the
-    // parent mapping and an abstract struct's class are written for
-    // plain parameters alone.
+    let passed_on = |parent: &Type| {
+        matches!(parent, Type::Named { arguments, .. } if arguments.iter().all(|argument| {
+            match argument {
+                GenericArgument::Type(ty) => {
+                    matches!(ty, Type::Parameter { .. }) || pack_only_in_tuples(ty, pack.at)
+                }
+                GenericArgument::Constant(_) | GenericArgument::NoResult => true,
+            }
+        }))
+    };
     if packs.len() > 1
-        || position + 1 != read.generics.len()
-        || !read.parents.is_empty()
-        || inherited(program, of.0, of.1)
+        || !read.parents.iter().all(passed_on)
         || !read
             .members
             .iter()
@@ -1040,7 +1127,19 @@ fn pack_shape(program: &Program, of: (usize, usize), read: &hgl_analyser::Struct
     {
         return PackShape::Unsupported;
     }
-    PackShape::Last
+    PackShape::One
+}
+
+/// The places among `generics` in the order the C++ template declares
+/// them: a parameter pack ends a class template's parameters, so a type
+/// pack (GEN-10) stands after the parameters HGL declares after it. A name
+/// or a schema that shows the arguments keeps HGL's order.
+fn template_order(generics: &[GenericParameter]) -> impl Iterator<Item = usize> + '_ {
+    let places = |pack: bool| {
+        (0..generics.len())
+            .filter(move |&slot| matches!(generics[slot].kind, GenericKind::Pack { .. }) == pack)
+    };
+    places(false).chain(places(true))
 }
 
 /// True where `ty` names the generic parameter declared at `at`, itself
@@ -1116,16 +1215,18 @@ pub(in crate::emit) fn names_pack(program: &Program, ty: &Type) -> bool {
 }
 
 /// The head of the template of a struct with `generics`, `template <class
-/// T_, ::hgraph::Int N_>` and a new line, and the parameters' names, in
-/// order; nothing for a struct with none. `None` for a generic parameter
-/// not written yet: a pack with a layout query, a value of a type no template takes.
+/// T_, ::hgraph::Int N_>` and a new line, its arguments inside itself, `<T_,
+/// N_>`, both in `template_order`, and the parameters' names in the order
+/// HGL declares them; nothing for a struct with none. `None` for a generic
+/// parameter not written yet: a pack with a layout query, a value of a type
+/// no template takes.
 fn template_head(
     program: &Program,
     generics: &[GenericParameter],
     queries: &[ConstantValue],
-) -> Option<(String, Vec<String>)> {
+) -> Option<(String, String, Vec<String>)> {
     if generics.is_empty() {
-        return Some((String::new(), Vec::new()));
+        return Some((String::new(), String::new(), Vec::new()));
     }
     let mut parameters = Vec::new();
     let mut named = Vec::new();
@@ -1177,7 +1278,17 @@ fn template_head(
         parameters.push(format!("auto {name}"));
         named.push(name);
     }
-    Some((format!("template <{}>\n", parameters.join(", ")), named))
+    let ordered = |of: &[String]| {
+        let own = template_order(generics).chain(generics.len()..of.len());
+        own.map(|slot| of[slot].as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some((
+        format!("template <{}>\n", ordered(&parameters)),
+        format!("<{}>", ordered(&named)),
+        named,
+    ))
 }
 
 impl Emitter<'_> {
@@ -1218,8 +1329,9 @@ impl Emitter<'_> {
             return;
         }
         let queries = layout_queries(program, (self.module, index));
-        let Some((template, parameters)) = template_head(program, &read.generics, &queries)
-            .filter(|_| pack_shape(program, (self.module, index), read) != PackShape::Unsupported)
+        let Some((template, arguments, parameters)) =
+            template_head(program, &read.generics, &queries)
+                .filter(|_| pack_shape(read) != PackShape::Unsupported)
         else {
             self.refuse(at, &reasons::STRUCT_GENERIC_PARAMETER);
             return;
@@ -1233,11 +1345,6 @@ impl Emitter<'_> {
         }
         let name = names::declared_type(declaration, index);
         let namespace = module_namespace(&declared.path);
-        let arguments = if parameters.is_empty() {
-            String::new()
-        } else {
-            format!("<{}>", parameters.join(", "))
-        };
         let qualified = format!("{namespace}::{name}{arguments}");
         let delta = format!("{namespace}::d_::{name}{arguments}");
         // TYPE-18, Proposed: these remain ordinary values, but have

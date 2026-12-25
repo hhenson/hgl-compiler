@@ -1705,7 +1705,7 @@ impl<'a> Resolver<'a> {
                     WrittenForm::BindTarget => {
                         self.own_name(*callee, Named::Reference, parent, within)
                     }
-                    // `delta<T>(…)`, `error(…)`, `str(v)` and the `arg_keys`
+                    // `delta<T>(…)`, `error(…)` and the `arg_keys`
                     // of a pack-key membership name a form, and nothing
                     // the scope binds.
                     _ => {}

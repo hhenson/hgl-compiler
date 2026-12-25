@@ -161,6 +161,8 @@ mod source_yields;
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
+#[path = "hgraph/struct_values.rs"]
+mod struct_values;
 #[path = "hgraph/supplied_configuration.rs"]
 mod supplied_configuration;
 #[path = "hgraph/test_candidate_options.rs"]

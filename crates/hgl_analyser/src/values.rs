@@ -27,10 +27,9 @@
 //! * a test's `assert`, `eval` and `run` (TST-3, TST-4, TST-17).
 //!
 //! A form it does not read yet is left [`ExprKind::Unread`], with no
-//! type and no report: configuration given to `!`, `&&` or `||`, and a
-//! conversion written with a type's name, `str(value)`. A type that is
-//! not known is reported once, where
-//! it was found, and never again where it is used (ERR-9).
+//! type and no report: configuration given to `!`, `&&` or `||`. A type
+//! that is not known is reported once, where it was found, and never
+//! again where it is used (ERR-9).
 
 use crate::instance_set::walk_body_calls;
 use std::cell::{Cell, RefCell};
@@ -207,6 +206,7 @@ pub(crate) use reports::TestEqualities;
 mod readings;
 mod requirement_solver;
 mod requirements;
+pub(crate) use requirements::types_may_meet;
 mod selection;
 pub(crate) use crate::instance_set::bounded_instance_key;
 pub(crate) use requirements::check_requirement_operands;

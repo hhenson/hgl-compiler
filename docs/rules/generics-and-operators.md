@@ -47,6 +47,10 @@ hgraph: partial
 
 - Writes each demanded concrete value or temporal function instance and ordinary generic
   struct templates. Keeps references to instances in the declaring module.
+- An instance whose value parameter is a constant held by its name, a struct or what a
+  call computes, or a field of one, reads that constant (UNIT-13, #2476). Two names of
+  equal values are two instances. One declared `T` and given to a `T?` parameter is
+  reported (TYPE-14).
 - Left: An unresolved or unavailable instance is reported. Generic struct template and
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.
@@ -220,6 +224,7 @@ analyser: partial
 - A requirement states a use of its operator whatever options either names (GEN-7b, conditions 4 to 7): the use has the type of the result written by those that name its options, or else by all, and an unknown one where they write several or none. Each instance selects its candidate with the options given (GEN-7e). An option that no candidate of either kind declares is `argument.unknown`. A configuration option that neither a requirement names nor a membership makes known is held to the operator's own parameter where the body is declared (FN-18).
 - One candidate known to take all that the body admits also admits a use where another candidate's `requires` is not told (GEN-7b, #2318). Each instance selects between them, and one that two equally specific candidates take is `operator.ambiguous` at the call that makes it (GEN-7e). It meets a callee's operator requirement so too, but not one under a `!`, and the instance answers with its own candidate (GEN-16, #2771).
 - Under `requires T is S` a T, or an `atomic<T>`, is given where S or a parent of S is expected (GEN-7d), and so is a T of `T in {Round}` or `T == Round` (#2743), the `Ps[k]` of a pack that has the key, and a field in a loop over a struct whose `each` over `field_types` states it. It proves a callee's `requires` only where that holds of S and of every struct that may inherit from it, one not seen included (GEN-7c), and admits an operator call by a candidate that takes S (GEN-7b); each instance selects its own (GEN-7e). An `each` that may be over nothing states nothing of a type parameter of the declaration.
+- A member read through a type parameter or pack member (`value.name`, including through `atomic<T>`, `T?`, `result<T, E>` and `delta<T>`) records an instance obligation (`Entry::ResultUse`), so each instance resolves the field of its own concrete type with that field's type and rejects a missing or mismatched field at the making call (GEN-7, EXPR-7, #2777). In an `expect` line alone it records `Need::Lines` without forcing a body reread.
 - Left: a requirement met by widening an argument, and remaining checks on size-parameter reads.
 
 ## GEN-8
@@ -300,9 +305,9 @@ hgraph: partial
 - C++ uses the analysed argument order, names and types when it writes each pack's
   parameters, including an empty capture.
 - Quantifier verdicts and bindings are settled in the analyser before C++ emission.
-- A struct whose last generic parameter is a pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689).
+- A struct with a type pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689). C++ takes the pack last, so the parameters declared after it stand before it in the template; the struct's name and its nominal schema keep the declared order (#2368).
 - Such a struct with no generic value has hgraph bundle traits, each of the pack's types a bundle argument (`bundle_value<Ts_>...`), so a concrete application is a temporal value (TYPE-9, #1815). An application with no type argument at all is named bare, `Tagged`, as the analyser writes it; a fixed argument stays beside an empty pack, `Fixed<i64>`.
-- Left: reading a pack as a whole and `schemas(pack)`; a struct pack that is not the last parameter, a second one, one named other than as a direct tuple position (`Ts[key]`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), or beside a reflected layout query; a struct with a pack that has a parent (a child passing `...Ts` to a generic parent) or is another struct's parent, refused in its declaration and in each application (`Parent<i64>`); the hgraph bundle traits of such a struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
+- Left: reading a pack as a whole and `schemas(pack)`; a second struct pack, one named other than as a direct tuple position (`Ts[key]`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), one beside a reflected layout query, or one passed on past its parent's own pack (`F<...Us> : Base<...Us>` of `Base<...Ts, U>`); the hgraph bundle traits of an abstract struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
 
 ## GEN-11
 

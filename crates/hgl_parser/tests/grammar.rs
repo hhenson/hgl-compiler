@@ -326,7 +326,8 @@ fn body(
     let quote = Quote<f64>(bid: 1.0)
     let either = a<b>(c)
     let change = delta<list<f64>>(added: values)
-    let text = str(x)
+    let text = convert<str>(x)
+    let failure = error(message: "bad")
     let next = fn(v: i64) -> i64 => v + 1
     let found = other::helper(x)[0].time
     let ratio = x /{zero: .error} y
