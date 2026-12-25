@@ -421,7 +421,9 @@ impl Step<'_, '_, '_> {
                 .table
                 .number(program, one.interface, arguments, path.clone());
             let Some(instance) = number else { continue };
-            if !this.generic && self.may_be_another(instance, this.at) {
+            // Of a generic binding too: the call that makes it is of one of
+            // the interfaces it serves, and only that one is held to the rest.
+            if self.may_be_another(instance, this.at) {
                 continue;
             }
             let other = self.state.plan.serving.get(&instance).copied();

@@ -324,6 +324,7 @@ const N: i64 = two(true)
 const M: i64 = two(false)
 subscribe quotes(symbol: str) -> f64
 subscribe lots<const K: i64>(symbol: str) -> f64
+subscribe second<const K: i64>(symbol: str) -> f64
 channel wire(send: i64) -> i64
 operator score<T>(value: T, s: str) -> f64
 impl fn score(value: i64, s: str) -> f64 => quotes(s)
@@ -364,6 +365,16 @@ fn picked(on: bool, s: str) -> f64 => if on { times<N + 1>(s) } else { 0.0 }
 adaptor fix serves quotes { quotes = all(quotes.keys) }
 adaptor log serves audit { }
 adaptor fix_lots<const K: i64> serves lots<K> { lots = all(lots.keys) }
+adaptor pair<const K: i64> serves lots<K>, second<K> {
+    lots = all(lots.keys)
+    second = all(second.keys)
+}
+adaptor pair_client<const K: i64> serves lots<K>, second<K> {
+    let got = quotes("a")
+    lots = all(lots.keys)
+    second = all(second.keys)
+}
+adaptor fix_second<const K: i64> serves second<K> { second = all(second.keys) }
 adaptor client<const K: i64> serves lots<K> {
     let got = quotes("a")
     lots = all(lots.keys)
@@ -459,6 +470,69 @@ fn an_instance_that_may_be_another_fails() {
         ("bind fix_lots\n    bind fix_lots<2>", "lots<3>(s)"),
     ] {
         assert!(unmade(binds, entry).is_empty(), "{binds}, {entry}");
+    }
+}
+
+/// SVC-3b items 2 and 6, UNIT-13: a generic binding made for one interface
+/// that its adaptor serves is held to what serves the others too, in whatever
+/// order the run calls them.
+#[test]
+fn every_instance_a_generic_binding_makes_is_held_to_the_others() {
+    for pair in ["pair", "pair_client"] {
+        for (written, one, other) in [("2", "2", "N"), ("N", "N", "2"), ("N", "N", "M")] {
+            let binds = format!("bind fix\n    bind {pair}\n    bind fix_second<{written}>");
+            let told = format!("admission.arguments_unread SVC-3b `bind {pair}`");
+            for entry in [
+                format!("second<{one}>(s) + lots<{other}>(s)"),
+                format!("lots<{other}>(s) + second<{one}>(s)"),
+                format!("lots<{other}>(s)"),
+            ] {
+                assert_eq!(unmade(&binds, &entry), [&*told], "{binds}, {entry}");
+            }
+        }
+    }
+}
+
+/// SVC-3b item 6: a binding written for the arguments specialises, and the
+/// generic one leaves it the instance, also where the two are written with one
+/// constant that is not worked out.
+#[test]
+fn a_generic_binding_leaves_the_instance_written_for_its_arguments() {
+    for (size, entry) in [
+        ("2", "lots<2>(s)"),
+        ("2", "second<2>(s) + lots<2>(s)"),
+        ("N", "lots<N>(s)"),
+        ("N", "lots<N>(s) + second<N>(s)"),
+    ] {
+        let text = format!(
+            "{UNMADE}fn entry(s: str) -> f64 => {entry}\n\
+             test t {{\n    bind pair\n    bind fix_second<{size}>\n    \
+             let seen = eval entry([\"x\"])\n}}\n"
+        );
+        planned(&[("m.hgl", &text)], |lowered| {
+            let plan = only(lowered);
+            let names = instances(lowered);
+            let serves: Vec<(&str, bool, bool)> = plan
+                .graphs
+                .iter()
+                .flat_map(|graph| {
+                    let generic = plan.bindings[graph.binding].generic;
+                    let served = graph.serves.iter();
+                    served.map(move |one| (one.instance, generic, one.displaced))
+                })
+                .map(|(instance, generic, displaced)| (&*names[instance], generic, displaced))
+                .collect();
+            let (lots, second) = (format!("lots<{size}>"), format!("second<{size}>"));
+            assert_eq!(
+                serves,
+                [
+                    (&*second, false, false),
+                    (&*lots, true, false),
+                    (&*second, true, true),
+                ],
+                "{entry}"
+            );
+        });
     }
 }
 
