@@ -533,28 +533,19 @@ impl<'c> Lower<'c> {
         }
     }
 
-    /// The output that `link` names in this frame, whatever its level. Panics
-    /// if `link` is of another layout, or not below the split.
+    /// The output that `link` names in this frame, whatever its level. Panics if
+    /// `link` is of another layout, not below the split, or of a split's entry.
     pub(crate) fn output<T: Stored>(&self, link: Link<T>) -> &'c Stamped<T> {
         assert!(link.layout == self.layout, "{OTHER_LAYOUT}");
+        assert!(link.split == WHOLE, "an entry lies in no frame of its own");
         assert!(
             u64::from(link.at) < self.end,
             "a read at or above the split"
         );
-        // SAFETY: the link is of the frame's layout, so the made output of a
+        // SAFETY: the link is of the frame's layout and whole, so the made `T` of a
         // node lies there. The node begins there or lower, so below the split,
         // where another value begins: the output ends below it too. What is
         // written during `'c` is at the split.
         unsafe { &*self.bytes.at(link.at).cast::<Stamped<T>>() }
-    }
-
-    /// The value at `off`. Panics if `off` is of another layout, or not below
-    /// the split.
-    #[cfg(test)]
-    pub(crate) fn at<T: Stored>(&self, off: Off<T>) -> &'c T {
-        assert!(off.layout == self.layout, "{OTHER_LAYOUT}");
-        assert!(u64::from(off.at) < self.end, "a read at or above the split");
-        // SAFETY: as in `output`, for a whole value.
-        unsafe { &*self.bytes.at(off.at).cast::<T>() }
     }
 }

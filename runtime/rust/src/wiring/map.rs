@@ -355,15 +355,16 @@ impl Wiring {
         let split = member.ports().len();
         debug_assert!(split <= MOST_SPLITS);
         let result = inner(&mut member, entries);
+        // First, as it refuses a wire of another wiring.
+        member.result(result);
         let own = |port: &Port| port.node != result.node.index;
         assert!(
             member.ports().iter().all(own),
             "the result of a member is a node of its own graph"
         );
-        member.result(result);
 
-        let edges = member.edges_around(split);
-        let (sink, stops) = (!member.sinks.is_empty(), member.stops);
+        let sink = !member.sinks.is_empty();
+        let (edges, stops) = member.edges_around(split);
         let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<V>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -381,7 +382,9 @@ impl Wiring {
         if sink {
             self.sinks.push(wire.node.index);
         }
-        self.stops |= stops;
+        if stops {
+            self.stops.push(wire.node.index);
+        }
         wire
     }
 
@@ -433,11 +436,12 @@ impl Wiring {
 
     /// What the host of these members reads in the graph around, and how. The
     /// first `split` are dictionaries that it splits. A port after these that no
-    /// used node reads goes (FN-3).
-    fn edges_around(&mut self, split: usize) -> Vec<Edge> {
+    /// used node reads goes (FN-3). Gives too whether a used node has a `stop`.
+    fn edges_around(&mut self, split: usize) -> (Vec<Edge>, bool) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
+        let stops = self.stops.iter().any(|node| used[*node as usize]);
         let mut reads = vec![Reads::default(); used.len()];
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
@@ -458,13 +462,13 @@ impl Wiring {
         });
         for (nth, port) in ports.enumerate() {
             let Reads { active, keys, .. } = reads[port.node as usize];
-            // What only passive inputs read in a member wakes none (END-11).
+            // What only passive inputs read in a member wakes none (TIME-3).
             let passive = nth >= split && !active;
             let keys = nth < split || keys;
             let marks = if passive { Edge::PASSIVE } else { 0 } | if keys { Edge::KEYS } else { 0 };
             edges.push(Edge::new(port.around, marks));
         }
-        edges
+        (edges, stops)
     }
 }
 

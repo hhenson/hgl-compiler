@@ -157,7 +157,8 @@ impl Keys {
         })
     }
 
-    /// Gives the key of a slot another one. The old slot is not used again.
+    /// Gives the key of a slot another one. The old one goes free as any other
+    /// does, if it was [touched](Self::touch).
     pub(crate) fn renew(&mut self, at: u32) -> u32 {
         let key = self.key(at);
         self.index.remove(&key);
@@ -218,9 +219,9 @@ impl Keys {
         if self.keyed > 0 { self.open } else { self.at }
     }
 
-    /// Whether the entry of a slot had a value before this evaluation.
-    pub(crate) fn was_valid(&self, at: u32) -> bool {
-        self.marks[at as usize] & WAS_VALID != 0
+    /// Whether the entry of a slot has a value.
+    pub(crate) fn has_value(&self, at: u32) -> bool {
+        self.marks[at as usize] & VALID != 0
     }
 
     /// What this evaluation did to the entry of a slot that holds a key.
@@ -520,7 +521,7 @@ mod tests {
             out.set(2, 20);
         });
         at(&mut place, 2, &|out| out.remove(2));
-        let view = In::first(&place, 2);
+        let view = In::outside(&place, 2, 2);
         let updated: Vec<_> = view.updated().map(|(key, _)| key).collect();
         assert_eq!((updated, view.removed().count()), (vec![1], 0));
         let entry = view.get(1).expect("the key is there");

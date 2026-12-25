@@ -782,7 +782,7 @@ pub fn steps(failure: &Failure) -> Vec<(&'static str, i64)> {
 }
 
 /// All of the small programs.
-pub const SMALL: [(&str, fn()); 13] = [
+pub const SMALL: [(&str, fn()); 14] = [
     ("life", life),
     ("timed", timed),
     ("soon", soon),
@@ -796,6 +796,7 @@ pub const SMALL: [(&str, fn()); 13] = [
     ("leaving", leaving),
     ("broken", broken),
     ("told", told_at_start),
+    ("ages", ages),
 ];
 
 /// Two graphs further in, what is around is new to a member that starts later,
@@ -837,6 +838,152 @@ node! {
         }
     }
     const PASSIVE: u64 = 0b10;
+}
+
+/// What a node finds at an input, and how long ago it was published.
+fn found(input: In<'_, i64>, now: Time) -> String {
+    let value = input.value().map_or("-".to_owned(), i64::to_string);
+    let since = input.last_modified();
+    let since = since.map_or(String::new(), |since| format!(" {} ago", now - since));
+    let new = if input.modified() { " new" } else { "" };
+    let lost = if input.lost() { " lost" } else { "" };
+    format!("{value}{since}{new}{lost}")
+}
+
+node! {
+    /// Tells what it finds at each input, when it runs and in its `stop`.
+    Finds, 34, {},
+    (key: i64, a: i64, b: i64, base: i64) -> i64,
+    |_own, out, cx| {
+        let [a, b, base] = [a, b, base].map(|input| found(input, cx.now()));
+        let key = key.value().copied().unwrap_or(-1);
+        say(format!("run {key}: {a}, {b}, {base}"));
+        out.write(key);
+    }
+    const STOPS: bool = true;
+
+    fn stop(
+        &mut self,
+        (): &(),
+        (key, a, b, base): (In<'_, i64>, In<'_, i64>, In<'_, i64>, In<'_, i64>),
+        _: In<'_, i64>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let [a, b, base] = [a, b, base].map(|input| found(input, cx.now()));
+        let key = key.value().copied().unwrap_or(-1);
+        say(format!("stop {key}: {a}, {b}, {base}"));
+        Ok(())
+    }
+}
+
+/// What a member counts from its start on is as old as the member, in later
+/// cycles and in its `stop` too (CTRL-2, END-6).
+fn ages() {
+    let mut wiring = Wiring::new();
+    let a = vec![
+        (1, vec![Set(1, 1)]),
+        (5, vec![Set(1, 2), Set(2, 3)]),
+        (8, vec![Remove(1), Remove(2)]),
+    ];
+    let a = dict(&mut wiring, a);
+    let b = dict(
+        &mut wiring,
+        vec![(2, vec![Set(1, 4)]), (3, vec![Set(2, 5)])],
+    );
+    let base = value(&mut wiring, vec![(1, 6)]);
+    let made = wiring.map(MAP, Join::Outer, (a, b), |inner, (a, b)| {
+        let (key, base) = (inner.key(), inner.outer(base));
+        inner.node::<Finds>((), (key, a, b, base))
+    });
+    wiring.result(made);
+    said();
+    gives::<Dict<i64>>(
+        wiring,
+        &[
+            "1 {1: 1}",
+            "2 {1: 1}",
+            "3 {2: 2}",
+            "5 {1: 1, 2: 2}",
+            "8 {1: 1, 2: 2}",
+        ],
+    );
+    let mut told = said();
+    // No order of two members is promised.
+    told[3..5].sort_unstable();
+    told[5..7].sort_unstable();
+    told[7..].sort_unstable();
+    let expected = [
+        "run 1: 1 0 ago new, -, 6 0 ago new",
+        "run 1: 1 1 ago, 4 0 ago new, 6 1 ago",
+        // It starts at 3, and `base` was published at 1.
+        "run 2: -, 5 0 ago new, 6 0 ago new",
+        "run 1: 2 0 ago new, 4 3 ago, 6 4 ago",
+        "run 2: 3 0 ago new, 5 2 ago, 6 2 ago",
+        "run 1: - lost, 4 6 ago, 6 7 ago",
+        "run 2: - lost, 5 5 ago, 6 5 ago",
+        // The graph around ends in the cycle in which the entries left.
+        "stop 1: - lost, 4 6 ago, 6 7 ago",
+        "stop 2: - lost, 5 5 ago, 6 5 ago",
+    ];
+    assert_eq!(told, expected);
+}
+
+node! {
+    /// Ten times the size of a dictionary, and a value.
+    Size, 35, {},
+    (v: i64, d: Dict<i64>) -> i64,
+    |_own, out, _cx| {
+        let size = d.keys().count() as i64;
+        out.write(size * 10 + v.value().copied().unwrap_or(0));
+    }
+}
+
+node! {
+    /// Tells its key 3 us after its start, with what it finds, and when it stops.
+    Later, 36, { wakes: Wakes = Wakes::new() },
+    (key: i64, v: i64) -> i64,
+    |own, out, cx| {
+        let key = key.value().copied().unwrap_or(-1);
+        if own.wakes.delivered() {
+            say(format!("woke {key}: {}", found(v, cx.now())));
+        }
+        out.write(cx.now());
+    }
+    const STARTS: bool = true;
+    const STOPS: bool = true;
+
+    fn wakes(&mut self) -> Option<&mut Wakes> {
+        Some(&mut self.wakes)
+    }
+
+    fn start(&mut self, (): &(), cx: &mut Cx<'_>) -> Result<(), Fault> {
+        self.wakes.at(cx.now() + 3);
+        Ok(())
+    }
+
+    fn stop(
+        &mut self,
+        (): &(),
+        (key, _): (In<'_, i64>, In<'_, i64>),
+        _: In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        say(format!("stop {}", key.value().copied().unwrap_or(-1)));
+        Ok(())
+    }
+}
+
+node! {
+    /// Its input, where 0 clears its value.
+    Clears, 37, {},
+    (v: i64) -> i64,
+    |_own, out, _cx| {
+        match v.value() {
+            Some(0) => out.invalidate(),
+            Some(value) => out.write(*value),
+            None => {}
+        }
+    }
 }
 
 // --- Random runs against a model ---
@@ -979,16 +1126,17 @@ impl Source {
         self.script.push((now, acts));
     }
 
-    /// What a member finds at the entry of a key.
-    fn entry(&self, key: i64, fresh: bool, now: Time) -> Seen {
+    /// What a member that started at `started` finds at the entry of a key.
+    fn entry(&self, key: i64, started: Time, now: Time) -> Seen {
         let Some(&(value, set)) = self.held.get(&key) else {
-            let lost = !fresh && self.gone.contains(&key);
+            let lost = started != now && self.gone.contains(&key);
             return Seen {
                 lost,
                 ..Seen::default()
             };
         };
-        let since = if fresh { now } else { set };
+        // What is older counts from the start (CTRL-2, END-6).
+        let since = started.max(set);
         Seen {
             value: Some(value),
             modified: since == now,
@@ -1001,6 +1149,7 @@ impl Source {
 /// A member of a [`Teller`] and a [`Waiter`], as the model has it.
 #[derive(Default)]
 struct Member {
+    started: Time,
     seen: i64,
     told: Option<i64>,
     wake: Time,
@@ -1008,9 +1157,16 @@ struct Member {
 }
 
 impl Member {
-    fn cycle(&mut self, key: i64, fresh: bool, inputs: &[Seen], now: Time) -> Change {
+    fn new(started: Time) -> Self {
+        Member {
+            started,
+            ..Member::default()
+        }
+    }
+
+    fn cycle(&mut self, key: i64, inputs: &[Seen], now: Time) -> Change {
         let mut told = Change::None;
-        if fresh || inputs.iter().any(|input| input.changed()) {
+        if self.started == now || inputs.iter().any(|input| input.changed()) {
             self.seen += 1;
             match self::told(key, self.seen, inputs) {
                 Told::Writes(value) => {
@@ -1160,15 +1316,15 @@ pub fn random(seed: u64, steps: Time) {
                 }
                 continue;
             }
-            let fresh = !members.contains_key(&key);
-            let member = members.entry(key).or_default();
+            let member = members.entry(key).or_insert_with(|| Member::new(now));
+            let started = member.started;
             let inputs = [
-                a.entry(key, fresh, now),
-                b.entry(key, fresh, now),
-                base.entry(0, fresh, now),
-                base.entry(0, fresh, now),
+                a.entry(key, started, now),
+                b.entry(key, started, now),
+                base.entry(0, started, now),
+                base.entry(0, started, now),
             ];
-            let change = member.cycle(key, fresh, &inputs, now);
+            let change = member.cycle(key, &inputs, now);
             result.note(key, change, || text(member.out));
         }
         let entries = members.values().map(|member| member.out.is_some());
@@ -1258,22 +1414,22 @@ pub fn random_nested(seed: u64, steps: Time) {
                     }
                     continue;
                 }
-                let fresh = !member.members.contains_key(&at);
-                let since = if fresh { now } else { set };
+                let cell = member.members.entry(at).or_insert_with(|| Member::new(now));
+                let started = cell.started;
+                let since = started.max(set);
                 let mine = Seen {
                     value: digit,
                     modified: digit.is_some() && since == now,
-                    lost: digit.is_none() && !fresh && member.row.contains(&at),
+                    lost: digit.is_none() && started != now && member.row.contains(&at),
                     since: digit.map(|_| since),
                 };
                 let inputs = [
                     mine,
-                    side.entry(at, fresh, now),
-                    others.entry(key, fresh, now),
-                    base.entry(0, fresh, now),
+                    side.entry(at, started, now),
+                    others.entry(key, started, now),
+                    base.entry(0, started, now),
                 ];
-                let cell = member.members.entry(at).or_default();
-                let change = cell.cycle(at, fresh, &inputs, now);
+                let change = cell.cycle(at, &inputs, now);
                 member.result.note(at, change, || text(cell.out));
             }
             member.row = row

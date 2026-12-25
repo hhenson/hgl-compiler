@@ -401,8 +401,9 @@ pub struct Wiring {
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
     pub(crate) storage: Storage,
-    /// Whether a node has a `stop`. A `map` with this graph then has one too.
-    stops: bool,
+    /// The nodes with a `stop`. A `map` whose members use one of them has a `stop`
+    /// too.
+    stops: Vec<u32>,
     /// What it has of the wiring around, if it is that of a `map`'s members.
     pub(crate) outer: Option<Outer>,
 }
@@ -423,7 +424,7 @@ impl Wiring {
             sinks: Vec::new(),
             result: None,
             storage: Storage::default(),
-            stops: false,
+            stops: Vec::new(),
             outer: None,
         }
     }
@@ -447,7 +448,9 @@ impl Wiring {
         if P::SINK {
             self.sinks.push(wire.node.index);
         }
-        self.stops |= P::STOPS;
+        if P::STOPS {
+            self.stops.push(wire.node.index);
+        }
         wire
     }
 

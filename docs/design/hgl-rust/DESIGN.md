@@ -202,7 +202,7 @@ A structural composite made in a graph is its parts (TYPE-5). Test: pack (END, T
 ## 8. Waking and the cycle
 **Behaviour.** A node runs at most once a cycle, after all it reads (TIME-2); only if an active input is modified or
 loses its value (TIME-3, END-4: `when valid([])` then runs), its scheduler delivered now, or its instance started with
-a valid input (TIME-4, CTRL-2); a passive input wakes nothing (END-11); a wake at `0s` asked in `start` is the first
+a valid input (TIME-4, CTRL-2); a passive input wakes nothing (TIME-3); a wake at `0s` asked in `start` is the first
 evaluation (CAP-4); a withdrawn wake makes no cycle (CRUN-4); real time runs a cycle when the clock reaches its time,
 each later than the last (CRUN-3, CRUN-5); an arrival never joins a cycle under way (CSVC-1). An item removed or
 invalidated is a change of the input that holds it and wakes as any other [O C8]. Test: pack, record, count.
@@ -247,9 +247,10 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   and what a member left behind goes with the host.
 - **`Flow::Waits`** is the fourth answer: the walk gives the node its due bit back and returns, the host does the same with the member,
   and the caller walks again at the same `now`. Only a test makes one, at random at any depth, and every cell must stay the same.
-- What a member reads: started in this cycle, all that is valid is modified, nothing is lost, and `last_modified` is this
-  cycle (CTRL-2); its entry left one of two dictionaries now, `lost`, not valid, no `last_modified`; else as any reader. "Started
-  in this cycle" compares the frame's `started` with `now`, and never asks for the first walk.
+- What a member reads from around counts from its start: `last_modified` is the later of the publication and the frame's
+  `started`, in every cycle and in `stop`, and `modified` says that this is now. So in the cycle of its start all that is valid is
+  modified, and nothing is lost (CTRL-2). Its entry left one of two dictionaries now: `lost`, not valid, no `last_modified`; an
+  entry that had no value is not `lost` (END-5).
 - Keys and entries tick apart (MAP-10), so the list of an output's readers has two parts: a host that splits the dictionary
   hears also of a key that comes or goes without a value.
 
@@ -288,19 +289,26 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
 - `wiring.map(&MAP, Join::Inner, (prices,), |inner, (v,)| ..)` gives a `Wire<Dict<V>>`. `inner` is a `Wiring`: `inner.outer(wire)` takes a
   connection of the graph around, `inner.key()` the key. The members' plan is made with the host's record, when all around has its place.
 - What a member reads from around is a *port*: a wire, a rank and readers in the inner graph, no place and no record. One
-  that no used node reads goes (FN-3); one that only passive inputs read wakes no member (END-11).
+  that no used node reads goes (FN-3); one that only passive inputs read wakes no member (TIME-3),
+  and the host looks at none for it.
 - The host is a record of the engine's own and no `Piece`. Its turn is `gather` (who has which key, what is new for whom),
   `replace` (stop, then start), `walk_next` (one due member) and `finish` (generations, the host's next wake). The first two run
   once at one `now`, noted in the frame with all that a later step needs. `start_member` needs nothing of the others, and may be
   called while another member waits in the middle of its walk.
 - "Has a live member" and "is a key of the result" are two facts. A slot is free where neither holds and no dictionary has
-  the key. One at its last generation gets no member again: the key takes another slot.
+  the key. One at its last generation gets no member again: the key takes another slot. So does a key
+  whose member stopped in this turn.
 - The first member is made value by value, and its bytes before any hook are the image. A later one copies it and makes
   only the values that own memory, so `init` gives the same for the same `const`s. The slots are started in any order.
 - There is no drain yet: the values of a member that stopped are dropped at the host's next turn, or with the host.
 - A failure in a member leaves the host when its other due members have run (MAP-12); in a `stop` the others still stop; a panic
-  leaves at once. The report names the node inside, and for each host its node and the key.
-- One difference from hgraph: its `stop` still finds the entry of a key that left valid (hgl-compiler#2151). Here it is invalid (MAP-7).
+  leaves at once. The result is settled first and says what they wrote, but wakes nobody. The report names the node
+  inside, and for each host its node and the key.
+- Three intended differences from hgraph:
+  1. Its `stop` still finds the entry of a key that left valid (hgl-compiler#2151). Here it is invalid (MAP-7).
+  2. Its `map_`, where nothing captures the failure, ends at the first member that fails. Here the other due members run first (MAP-12).
+  3. It drops a `map_` whose result nothing reads, also with a sink in its members. Here that one stays and runs (hgl_spec#643
+     item 2; hgl-compiler#3016).
 - Per member beside key and frame 46 to 86 bytes. A tick, a stop, and a start into a slab with room allocate nothing.
 
 ## 10. References [D 12]

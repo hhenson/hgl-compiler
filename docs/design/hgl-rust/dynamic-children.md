@@ -29,8 +29,8 @@ Host H at rank r, cycle T. Passes 1 to 3 are engine-core's.
 
 **A key enters.**
 1. Pass 1: the key is held. From here `keys(result)` has it whatever the member does (MAP-10).
-2. Pass 2, after every leaving member has stopped: slot, image, `init`s, `start` hooks in the member's rank order. A hook sees
-   its inputs as they are at T and `key`; the member's result has no value yet; a hook that schedules sets a due bit (F6).
+2. Pass 2, after every leaving member has stopped: slot, image, `init`s, `start` hooks in the member's rank order. A hook
+   reads no input (TIME-5); the member's result has no value yet; a hook that schedules sets a due bit (F6).
 3. Pass 3: the first evaluation, every valid outside input sampled (CTRL-2). The result field is written or not.
 4. H's epilogue: `keys(result)` ticks; `result` ticks if the entry got a value; a selection that wanted the absent key fires.
 5. Above r in T: key and entry are there. A designation taken from now on names `(slot, gen)`.
@@ -52,7 +52,7 @@ delta names it removed (MAP-10), `gen` is not raised, so a designation rides thr
 restored in one evaluation of the source: neither list runs; the member is woken as for an update (END-5).
 
 **As built (R1b.1, hgl-compiler#3037), for `map`.** As above, with these answers:
-- Entering, 2: the slot is any free one. A hook sees its inputs as a member that started now does: what is valid is modified
+- Entering, 2: the slot is any free one. The first evaluation, not the hook, sees the inputs: what is valid is modified
   (CTRL-2). An `init` or `start` that fails leaves no member, and the key is no key of the result; the others still start.
 - Leaving, 2: the host keeps the member's slot in each dictionary, so in `stop` an entry is invalid only where its own dictionary
   lost the key. Where that dictionary was itself an entry and has left, its entries are invalid too. `gen` is raised at the end of the

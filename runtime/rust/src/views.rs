@@ -51,16 +51,13 @@ impl<T> Stamped<T> {
 pub struct In<'c, T> {
     /// `None` for the entry of a key that its dictionary has not.
     place: Option<&'c Stamped<T>>,
-    /// The time of the cycle and how the reader stands to the place, in one
-    /// word, since every input has one:
-    ///
-    /// | place | `tick` | |
-    /// | --- | --- | --- |
-    /// | some | the time | It has read there before |
-    /// | some | the time, negated | Its graph started in this cycle |
-    /// | none | above 0 | The entry left in this cycle |
-    /// | none | 0 | There was none before either |
-    tick: Time,
+    /// The time of the cycle. Without a place it is that only where the entry
+    /// left in this cycle, and `NEVER` where there was none before either.
+    now: Time,
+    /// Where the place lies outside the reader's graph, the time when that graph
+    /// started: the first that it saw of a value from before (CTRL-2). `NEVER`
+    /// for a place in the reader's own graph.
+    started: Time,
 }
 
 // By hand: `derive` would ask that `T` has them.
@@ -75,23 +72,29 @@ impl<'c, T> In<'c, T> {
     /// The view of `place` in the cycle at `now`, which is above 0.
     pub(crate) fn new(place: &'c Stamped<T>, now: Time) -> Self {
         debug_assert!(now > NEVER, "a cycle's time is above 0");
-        let place = Some(place);
-        In { place, tick: now }
+        In {
+            place: Some(place),
+            now,
+            started: NEVER,
+        }
     }
 
-    /// The view of a reader whose graph started in this cycle. It held nothing
-    /// before, so what is valid is modified (CTRL-2).
-    pub(crate) fn first(place: &'c Stamped<T>, now: Time) -> Self {
-        debug_assert!(now > NEVER, "a cycle's time is above 0");
-        let place = Some(place);
-        In { place, tick: -now }
+    /// The view of a place outside, for a reader whose graph started at
+    /// `started`. In that cycle it held nothing before, so what is valid is
+    /// modified. Later it still counts from there (CTRL-2, END-6).
+    pub(crate) fn outside(place: &'c Stamped<T>, now: Time, started: Time) -> Self {
+        In {
+            started,
+            ..In::new(place, now)
+        }
     }
 
     /// The view of an entry that left its dictionary in the cycle at `now`.
     pub(crate) fn gone(now: Time) -> Self {
         In {
             place: None,
-            tick: now,
+            now,
+            started: NEVER,
         }
     }
 
@@ -114,27 +117,26 @@ impl<'c, T> In<'c, T> {
     /// Whether it was published in this cycle, or is new to a graph that
     /// started in it (CTRL-2). The loss of its value is no publication (END-4).
     pub fn modified(self) -> bool {
-        let first = self.first_seen();
-        self.place
-            .is_some_and(|place| place.stamp == self.tick || (first && place.stamp > NEVER))
+        self.last_modified() == Some(self.now)
     }
 
     /// Whether it lost its value in this cycle, which wakes a reader (END-4).
     pub fn lost(self) -> bool {
-        self.tick > NEVER && self.place.is_none_or(|place| place.stamp == -self.tick)
+        let lost = |place: &Stamped<T>| place.stamp == -self.now;
+        self.now > NEVER && !self.first_seen() && self.place.is_none_or(lost)
     }
 
-    /// When it was last published, or `None` where it is not valid (END-6). For
-    /// a graph that started in this cycle, that is this cycle.
+    /// When it was last published, or `None` where it is not valid (END-6). What
+    /// was published outside before the reader's graph started counts from that
+    /// start on, in later cycles too (CTRL-2).
     pub fn last_modified(self) -> Option<Time> {
-        let first = self.first_seen().then_some(-self.tick);
         let place = self.place.filter(|place| place.stamp > NEVER)?;
-        Some(first.unwrap_or(place.stamp))
+        Some(place.stamp.max(self.started))
     }
 
-    /// Whether the reader's graph started in this cycle.
+    /// Whether this is outside, and the reader's graph started in this cycle.
     pub(crate) fn first_seen(self) -> bool {
-        self.tick < NEVER
+        self.started == self.now
     }
 
     /// What lies there, valid or not. Only the engine sees it.
@@ -144,16 +146,16 @@ impl<'c, T> In<'c, T> {
 
     /// The view that the same reader has of a part.
     pub(crate) fn part<U>(self, part: &'c Stamped<U>) -> In<'c, U> {
-        let place = Some(part);
         In {
-            place,
-            tick: self.tick,
+            place: Some(part),
+            now: self.now,
+            started: self.started,
         }
     }
 
     /// The time of the cycle, where there is a place.
     pub(crate) fn now(self) -> Time {
-        self.tick.abs()
+        self.now
     }
 }
 
@@ -176,7 +178,7 @@ impl<T: Stored> In<'_, T> {
             return News::Value;
         }
         let keys = self.place.map_or(NEVER, |place| place.value.keys_at());
-        if keys != NEVER && (keys == self.tick || self.first_seen()) {
+        if keys != NEVER && (keys == self.now || self.first_seen()) {
             News::Keys
         } else {
             News::None

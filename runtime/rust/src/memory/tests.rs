@@ -6,8 +6,9 @@
 //! passes here may still be undefined.
 //!
 //! The tests are safe code and use nothing private, as the engine's other
-//! modules will. Only the values of `values` need `unsafe`, for their
-//! `Stored`: within the engine itself `stored!` cannot write it.
+//! modules will. Only `values` needs `unsafe`, for the `Stored` of its values,
+//! which `stored!` cannot write within the engine itself, and to read a value as
+//! a whole.
 
 #![deny(unsafe_code)]
 
@@ -33,7 +34,18 @@ mod values {
 
     use std::cell::RefCell;
 
-    use super::super::{Stamped, Stored};
+    use super::super::{Lower, OTHER_LAYOUT, Off, Stamped, Stored};
+
+    impl<'c> Lower<'c> {
+        /// The whole value at `off`, which the engine never reads. Panics if
+        /// `off` is of another layout, or not below the split.
+        pub(crate) fn at<T: Stored>(&self, off: Off<T>) -> &'c T {
+            assert!(off.layout == self.layout, "{OTHER_LAYOUT}");
+            assert!(u64::from(off.at) < self.end, "a read at or above the split");
+            // SAFETY: as in `output`, for a whole value.
+            unsafe { &*self.bytes.at(off.at).cast::<T>() }
+        }
+    }
 
     thread_local! {
         static DROPPED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
@@ -685,7 +697,8 @@ fn up(host: Lower<'_>) -> Up<'_> {
         host,
         splits: &NO_SPLITS,
         slots: &[],
-        first: false,
+        valid: 0,
+        started: 5,
         stops: false,
         others: None,
     }
@@ -705,7 +718,8 @@ fn host(input: i64) -> (Frame, Link<i64>, Off<Loud>) {
 }
 
 /// A reader sees an output further up. It is new to it where its own graph
-/// started in this cycle, whatever is around.
+/// started in this cycle, whatever is around, and counts from that start on in
+/// later cycles too (CTRL-2, END-6).
 #[test]
 fn a_node_reads_the_frames_of_its_hosts() {
     let (mut root, of_root, root_node) = host(100);
@@ -714,15 +728,22 @@ fn a_node_reads_the_frames_of_its_hosts() {
     let (lower, root_upper) = root.write().split(root_node);
     let in_root = up(lower);
     let (lower, _) = middle.write().inside(&in_root).split(middle_node);
-    for first in [false, true] {
-        let in_middle = Up { first, ..up(lower) };
+    // Published at 10, and read at 12.
+    for (started, modified, since) in [(5, false, 10), (11, false, 11), (12, true, 12)] {
+        let in_middle = Up {
+            started,
+            ..up(lower)
+        };
         let (lower, leaf_upper) = leaf.write().inside(&in_middle).split(leaf_node);
         let own = lower.input(of_leaf, 12);
         let one_up = lower.input(of_middle.inner(), 12);
         let two_up = lower.input(of_root.inner().inner(), 12);
-        for (input, modified) in [(own, false), (one_up, first), (two_up, first)] {
+        for (input, modified, since) in [
+            (own, false, 10),
+            (one_up, modified, since),
+            (two_up, modified, since),
+        ] {
             assert_eq!((input.modified(), input.lost()), (modified, false));
-            let since = if modified { 12 } else { 10 };
             assert_eq!(input.last_modified(), Some(since));
         }
         let sum = [own, one_up, two_up]
@@ -751,6 +772,22 @@ fn a_link_at_the_wrong_level_panics() {
     assert_eq!(at(of_root.inner().inner()), no_host);
 }
 
+/// The link of an entry has the place of the whole dictionary. To read that as
+/// an entry would take one type for another, so only the host's split leads there.
+#[test]
+fn the_link_of_an_entry_names_no_output() {
+    let mut layout = Layout::new();
+    let dict = layout.place();
+    let root = start(&Arc::new(layout), |start| {
+        let out = Stamped::never(Dict::<bool>::default());
+        start.make(dict, Node { out, own: () });
+    });
+    let lower = root.read();
+    assert_eq!(lower.output(dict.link()).stamp(), 0);
+    let message = panic_of(|| lower.output(dict.link().entry(0)).stamp());
+    assert_eq!(message, "an entry lies in no frame of its own");
+}
+
 /// A member reads the entry of its key in a dictionary that its host splits.
 #[test]
 fn a_node_reads_the_entry_of_its_key() {
@@ -777,11 +814,13 @@ fn a_node_reads_the_entry_of_its_key() {
     let split = Split::of(host.input(dict.link(), 12));
     let splits = [split, Split::NONE];
     let (leaf, ..) = self::host(0);
-    let seen = |splits: &Splits<'_>, slot, (first, stops), split| {
+    // `valid` says in which dictionaries the entry had a value before.
+    let seen_with = |valid, splits: &Splits<'_>, slot, (started, stops), split| {
         let in_root = Up {
             splits,
             slots: &[slot, slot],
-            first,
+            valid,
+            started,
             stops,
             ..up(host)
         };
@@ -795,8 +834,9 @@ fn a_node_reads_the_entry_of_its_key() {
         let since = input.last_modified();
         (value, input.modified(), input.lost(), since)
     };
+    let seen = |splits: &Splits<'_>, slot, how, split| seen_with(0b11, splits, slot, how, split);
     let (none, lost) = ((None, false, false, None), (None, false, true, None));
-    let (runs, first, stops) = ((false, false), (true, false), (false, true));
+    let (runs, first, stops) = ((5, false), (12, false), (5, true));
     let old = (Some(70), false, false, Some(10));
     assert_eq!(seen(&splits, 0, runs, 0), old);
     assert_eq!(seen(&splits, 0, stops, 0), old);
@@ -807,11 +847,19 @@ fn a_node_reads_the_entry_of_its_key() {
     assert_eq!(seen(&splits, ABSENT, runs, 0), none);
     assert_eq!(seen(&splits, GONE, runs, 0), lost);
     assert_eq!(seen(&splits, GONE, first, 0), none);
-    // Its host did not get to see that the key left.
+    // It started at 11, after the entry was published.
+    let later = (Some(70), false, false, Some(11));
+    assert_eq!(seen(&splits, 0, (11, false), 0), later);
+    assert_eq!(seen(&splits, 0, (11, true), 0), later);
+    // Its host did not get to see that the key left. A member of this cycle held
+    // nothing, and nothing is lost that had no value (END-5).
     assert_eq!(seen(&splits, 1, stops, 0), lost);
+    assert_eq!(seen(&splits, 1, (12, true), 0), none);
+    assert_eq!(seen_with(0b10, &splits, 1, stops, 0), none);
     // The dictionary itself was an entry and has left.
-    assert_eq!(seen(&splits, 0, runs, 1), lost);
-    assert_eq!(seen(&splits, 0, first, 1), none);
+    assert_eq!(seen(&splits, 0, stops, 1), lost);
+    assert_eq!(seen(&splits, 0, (12, true), 1), none);
+    assert_eq!(seen_with(0b01, &splits, 0, stops, 1), none);
 }
 
 // --- The members of a host ---
@@ -1097,4 +1145,18 @@ fn last_modified_of_an_output_is_from_before_the_evaluation() {
     let mut out = Out::new(&mut never, 20);
     out.write(2);
     assert_eq!(out.last_modified(), None);
+}
+
+/// The files of the module stay small enough to be read as a whole
+/// (hgl-compiler#3037).
+#[test]
+fn the_module_is_at_most_950_lines() {
+    let files = [
+        include_str!("../memory.rs"),
+        include_str!("link.rs"),
+        include_str!("records.rs"),
+        include_str!("slab.rs"),
+    ];
+    let lines: usize = files.iter().map(|file| file.lines().count()).sum();
+    assert!(lines <= 950, "{lines} lines");
 }

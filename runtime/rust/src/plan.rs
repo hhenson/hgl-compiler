@@ -386,7 +386,7 @@ impl Readers {
     }
 
     /// The nodes that a tick of `node` wakes, each once: those that read it
-    /// through an input that is not passive (END-11). With each comes whether
+    /// through an input that is not passive (TIME-3). With each comes whether
     /// it hears also of keys without a value.
     fn woken(&self, node: u32) -> impl Iterator<Item = (u32, bool)> {
         let mut edges = self.of(node);

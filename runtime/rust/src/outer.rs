@@ -24,8 +24,11 @@ pub(crate) struct Up<'c> {
     /// The slot of this member's key in each of these, or [`ABSENT`] or
     /// [`GONE`].
     pub(crate) slots: &'c [u32],
-    /// Whether the member started in this cycle. It then held nothing before.
-    pub(crate) first: bool,
+    /// In which of these its entry had a value at the host's last turn: a bit
+    /// for each.
+    pub(crate) valid: u8,
+    /// When the member started.
+    pub(crate) started: Time,
     /// Whether it stops. Its host may not have seen yet what happened to the
     /// dictionaries in this cycle.
     pub(crate) stops: bool,
@@ -94,8 +97,8 @@ impl<'c> Lower<'c> {
     fn outer<T: Stored>(&self, link: Link<T>, now: Time) -> In<'c, T> {
         const NO_HOST: &str = "there is no host so many levels up";
         let mut up = self.up.expect(NO_HOST);
-        // A graph that started now is new to all that lies around it.
-        let first = up.first;
+        // It is the reader's own graph that counts, however far out this leads.
+        let started = up.started;
         for _ in 1..link.levels {
             up = up.host.up.expect(NO_HOST);
         }
@@ -103,6 +106,8 @@ impl<'c> Lower<'c> {
             up.host.output(link)
         } else {
             let split = usize::from(link.split);
+            // A graph that started now held nothing that it could lose.
+            let first = started == now;
             let left = if first { In::absent() } else { In::gone(now) };
             let slot = match up.slots[split] {
                 ABSENT => return In::absent(),
@@ -110,22 +115,19 @@ impl<'c> Lower<'c> {
                 slot => slot,
             };
             let Split { place, keys, .. } = up.splits[split];
-            let (Some(place), Some(keys)) = (place, keys) else {
-                // The dictionary was itself an entry, and has left.
-                return left;
+            let held = keys.is_some_and(|keys| !up.stops || keys.held(slot));
+            let Some(place) = place.filter(|_| held) else {
+                // It left in this cycle, and the host will have no turn any more:
+                // the key did, or the dictionary, which was itself an entry. If
+                // it had no value, none is lost (END-5).
+                let valid = up.valid & 1 << split != 0;
+                return if valid { left } else { In::absent() };
             };
-            if up.stops && !keys.held(slot) {
-                return left;
-            }
             let place: &'c Stamped<Dict<T>> =
                 place.downcast_ref().expect("the split is of this type");
             place.inside().entry(slot)
         };
-        if first {
-            In::first(place, now)
-        } else {
-            In::new(place, now)
-        }
+        In::outside(place, now, started)
     }
 }
 

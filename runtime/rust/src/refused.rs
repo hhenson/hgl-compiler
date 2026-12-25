@@ -33,7 +33,7 @@
 //! ```compile_fail,E0451
 //! use hgl_engine::memory::{In, Stamped};
 //! let place = Stamped::never(2.0);
-//! let forged = In { place: Some(&place), tick: 1 };
+//! let forged = In { place: Some(&place), now: 1, started: 0 };
 //! ```
 //!
 //! ```compile_fail,E0624

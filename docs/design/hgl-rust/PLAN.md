@@ -48,7 +48,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | Every graph is a template with ports; the root is one without; links are relative; upward only by one that says how many hosts | Cost 2: a member's start binds nothing |
 | A holder keeps slot and generation or a path, never an address; nothing is freed inside a cycle | References; the unsafe core's proof |
 | `In<T>` and `Out<T>` are the only door to a value and its times | Stamp width, layout and values in shared memory can change in the emitter alone |
-| Marks after the body from lists; an input passive by declaration is in none; every prologue filters | TIME-3, END-11; the trade acceptor's market data costs nothing |
+| Marks after the body from lists; an input passive by declaration is in none; every prologue filters | TIME-3; the trade acceptor's market data costs nothing |
 | `init` apart from `restore`; an image holds nothing that owns memory | Cost 2; a checkpoint stays possible |
 | One routine for a walk cut short, clearing the due words below | A wake lost for ever otherwise (lifecycle L2) |
 | The contract speaks of pieces, one node each | Merging, if agreed, rebuilds no generated code |

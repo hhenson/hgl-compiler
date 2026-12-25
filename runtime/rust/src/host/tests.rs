@@ -3,9 +3,10 @@
 //! turn is. What a program sees is in `tests/graph/maps.rs`.
 
 use crate::common::keyed::{checked, every_key, moving, one_key};
-use crate::common::members::Act::Set;
+use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{
-    MAP, SMALL, Sampled, Shown, dict, drive, hooked, random, random_nested, said, value,
+    Finds, Hooked, Later, MAP, Pair, SMALL, Sampled, Shown, Silent, Size, dict, drive, hooked,
+    over, random, random_nested, said, value,
 };
 use crate::trial::{self, Counts};
 use crate::{Dict, In, Join, Wiring};
@@ -226,7 +227,7 @@ fn a_member_with_no_key_is_not_in_the_result() {
     assert_eq!(cycles[1].1.members, 1);
 }
 
-/// END-11: what only passive inputs of the members read does not wake the host.
+/// TIME-3: what only passive inputs of the members read does not wake the host.
 #[test]
 fn a_passive_connection_from_outside_wakes_no_host() {
     let mut wiring = Wiring::new();
@@ -240,4 +241,158 @@ fn a_passive_connection_from_outside_wakes_no_host() {
     let cycles = counted::<Dict<i64>>(wiring, |_| {});
     // The source alone.
     assert_eq!(cycles[1].1.nodes, 1);
+}
+
+/// How many keys the next two tests have.
+const MANY: i64 = if cfg!(miri) { 10 } else { 1000 };
+
+/// Where one key changes, no other member is looked at because of a value from
+/// outside that only passive inputs read (TIME-3).
+#[test]
+fn a_passive_connection_from_outside_is_told_to_no_member() {
+    let mut wiring = Wiring::new();
+    let all = (0..MANY).map(|key| Set(key, 1)).collect();
+    let d = vec![(1, all), (2, vec![Set(3, 2)]), (3, vec![Set(3, 3)])];
+    let d = dict(&mut wiring, d);
+    let passive = value(&mut wiring, vec![(1, 10), (2, 20)]);
+    let active = value(&mut wiring, vec![(1, 0), (3, 0)]);
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        let (passive, active) = (inner.outer(passive), inner.outer(active));
+        let sum = inner.node::<Sampled>((), (v, passive));
+        inner.node::<Pair>((), (sum, active))
+    });
+    wiring.result(made);
+    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    assert_eq!(cycles[1].0, "{3: 2200}");
+    assert_eq!((cycles[1].1.members, cycles[1].1.told), (1, 0));
+    // One that an active input reads is told to all.
+    assert_eq!(cycles[2].1.told, MANY as usize);
+}
+
+/// The same of a dictionary from outside that the members read as a whole, where
+/// a key without a value comes: only a `map` over it would hear that (MAP-10).
+#[test]
+fn a_key_without_a_value_from_outside_is_told_to_no_member() {
+    let mut wiring = Wiring::new();
+    let all = (0..MANY).map(|key| Set(key, 1)).collect();
+    let d = dict(&mut wiring, vec![(1, all), (2, vec![Set(3, 2)])]);
+    let other = dict(
+        &mut wiring,
+        vec![(1, vec![Set(1, 20)]), (2, vec![Set(2, 5)])],
+    );
+    let other = wiring.map(MAP, Join::Inner, (other,), |inner, (v,)| {
+        inner.node::<Silent>((), (v,))
+    });
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        let other = inner.outer(other);
+        inner.node::<Size>((), (v, other))
+    });
+    wiring.result(made);
+    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    // It sees the key all the same.
+    assert_eq!(cycles[1].0, "{3: 22}");
+    assert_eq!(cycles[1].1.told, 0);
+}
+
+/// A key whose member stopped gets another one in the same turn, as a `mesh` may
+/// ask (#3022). It takes another slot: it has a number of its own, its wake
+/// comes, and that of the old member does not.
+#[test]
+fn a_member_starts_in_the_turn_in_which_one_of_its_key_stopped() {
+    for last in [1, u32::MAX] {
+        trial::allow_generations(last);
+        let mut wiring = Wiring::new();
+        let d = dict(
+            &mut wiring,
+            vec![
+                (1, vec![Set(1, 1), Set(2, 2)]),
+                (3, vec![Remove(1)]),
+                (9, vec![Set(3, 3)]),
+            ],
+        );
+        let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+            let key = inner.key();
+            inner.node::<Later>((), (key, v))
+        });
+        wiring.result(made);
+        said();
+        trial::numbers();
+        let mut woke = Vec::new();
+        let mut cycles = counted::<Dict<i64>>(wiring, |time| {
+            woke.extend(said().into_iter().map(|told| (told, time)));
+            if time == 3 {
+                trial::start_members(0, &[1]);
+            }
+        });
+        trial::allow_generations(u32::MAX);
+        // What was told in a cycle is read before the next one.
+        let expected = [
+            ("stop 1", 4),
+            ("woke 2: 2 3 ago", 6),
+            // The entry left before it started, so it lost none.
+            ("woke 1: -", 9),
+        ];
+        let expected = expected.map(|(told, time)| (told.to_owned(), time));
+        assert_eq!(woke, expected);
+        let mut rest = said();
+        rest.sort_unstable();
+        assert_eq!(rest, ["stop 1", "stop 2", "stop 3", "woke 3: 3 3 ago"]);
+        // It is no key of the result.
+        assert!(cycles.remove(1).0.ends_with("{} -1"));
+        let mut numbers = trial::numbers();
+        assert_eq!(numbers.len(), 4);
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), 4, "two members have one number");
+    }
+}
+
+/// A `map` whose members have a `stop` only in nodes that nothing uses has none.
+#[test]
+fn an_unused_stop_in_a_member_is_none() {
+    for (used, stops) in [(false, 0), (true, 1)] {
+        let mut wiring = Wiring::new();
+        let d = dict(&mut wiring, vec![]);
+        let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+            let key = inner.key();
+            let hooked = inner.node::<Hooked>((), (key, v, v));
+            if used { hooked } else { key }
+        });
+        wiring.result(made);
+        assert_eq!(wiring.plan().stops.len(), stops);
+    }
+    let none = over::<Silent>(vec![]).plan();
+    assert_eq!(none.stops.len(), 0);
+}
+
+/// A key that gets another slot takes along what the host knows of its entries:
+/// that they have a value, which the member finds lost when they leave.
+#[test]
+fn a_key_with_another_slot_keeps_what_is_known_of_it() {
+    trial::allow_generations(1);
+    let mut wiring = Wiring::new();
+    let a = vec![
+        (1, vec![Set(1, 1)]),
+        (2, vec![Remove(1)]),
+        (3, vec![Set(1, 2)]),
+        (4, vec![Remove(1)]),
+    ];
+    // It keeps the slot while `a` has not the key.
+    let b = vec![(1, vec![Set(1, 3)])];
+    let (a, b) = (dict(&mut wiring, a), dict(&mut wiring, b));
+    let made = wiring.map(MAP, Join::Inner, (a, b), |inner, (a, b)| {
+        let key = inner.key();
+        inner.node::<Finds>((), (key, a, b, b))
+    });
+    wiring.result(made);
+    said();
+    counted::<Dict<i64>>(wiring, |_| {});
+    trial::allow_generations(u32::MAX);
+    let expected = [
+        "run 1: 1 0 ago new, 3 0 ago new, 3 0 ago new",
+        "stop 1: - lost, 3 1 ago, 3 1 ago",
+        "run 1: 2 0 ago new, 3 0 ago new, 3 0 ago new",
+        "stop 1: - lost, 3 1 ago, 3 1 ago",
+    ];
+    assert_eq!(said(), expected);
 }

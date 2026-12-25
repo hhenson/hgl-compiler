@@ -53,6 +53,9 @@ struct Member {
     generation: u32,
     /// How many dictionaries have the key.
     sources: u8,
+    /// In which of them its entry has a value: a bit for each. It says nothing of
+    /// one that has not the key.
+    valid: u8,
     /// Whether there is a member. That is not the same as a key of the result:
     /// the member of a `mesh` may be no key of it.
     live: bool,
@@ -95,6 +98,9 @@ pub(crate) struct State {
     wakes: Wakes,
     /// The first failure of the turn. It leaves the host at the end (MAP-12).
     failed: Option<Box<Failure>>,
+    /// The first failure of a `stop` after a member that did not start. The end
+    /// of the host reports it, as [`Failures::stop`](crate::Failures::stop).
+    unstopped: Option<Box<Failure>>,
 }
 
 impl State {
@@ -115,6 +121,7 @@ impl State {
             hints: Hints::new(),
             wakes: Wakes::new(),
             failed: None,
+            unstopped: None,
         }
     }
 
@@ -136,6 +143,14 @@ impl State {
         }
         self.failed.get_or_insert(failure);
         Ok(())
+    }
+
+    /// Gives the slots that ended their next generation.
+    fn raise(&mut self) {
+        for slot in &self.ended[self.raised..] {
+            self.members[*slot as usize].generation += 1;
+        }
+        self.raised = self.ended.len();
     }
 }
 
@@ -304,7 +319,7 @@ impl Template {
             for slot in 0..turn.own.members.len() as u32 {
                 let place = slot as usize * self.splits.len() + split;
                 if turn.own.slots[place] < GONE {
-                    self.lose_key(turn, split, slot, true);
+                    self.lose_key(turn, split, slot);
                 }
             }
         }
@@ -328,12 +343,14 @@ impl Template {
         let had = *place < GONE;
         if !held {
             if had {
-                self.lose_key(turn, split, slot, from.was_valid(at));
+                self.lose_key(turn, split, slot);
             }
             return;
         }
         *place = at;
         let member = &mut own.members[slot as usize];
+        let valid = u8::from(from.has_value(at));
+        member.valid = member.valid & !(1 << split) | valid << split;
         if !had {
             member.sources += 1;
             look_at(&mut own.look, member, slot);
@@ -344,12 +361,13 @@ impl Template {
     }
 
     /// A split dictionary has the key of a slot no more.
-    fn lose_key(&self, turn: &mut Turn<'_>, split: usize, slot: u32, was_valid: bool) {
+    fn lose_key(&self, turn: &mut Turn<'_>, split: usize, slot: u32) {
         let own = &mut *turn.own;
         let place = slot as usize * self.splits.len() + split;
+        let member = &mut own.members[slot as usize];
         // Where the entry had no value, none is lost (END-5). A `map` over the
         // entry still hears of it.
-        let news = if was_valid {
+        let news = if member.valid & 1 << split != 0 {
             own.slots[place] = GONE;
             own.gone.push(place);
             News::Value
@@ -357,7 +375,6 @@ impl Template {
             own.slots[place] = ABSENT;
             News::Keys
         };
-        let member = &mut own.members[slot as usize];
         member.sources -= 1;
         look_at(&mut own.look, member, slot);
         if member.live {
@@ -379,10 +396,13 @@ impl Template {
     fn gather_wholes(&self, turn: &mut Turn<'_>) {
         for (tell, port) in self.wholes.iter().zip(self.splits.len()..) {
             let (news, _) = tell(&turn.host, turn.now);
-            if news == News::None {
+            // Where only passive inputs read it, no member is looked at (TIME-3).
+            if self.plan.ports[port].hearing(news).is_empty() {
                 continue;
             }
             for slot in 0..turn.own.members.len() as u32 {
+                #[cfg(test)]
+                crate::trial::count(|counts| counts.told += 1);
                 if turn.own.members[slot as usize].live {
                     self.wake_member(turn.slab, &mut turn.own.due, slot, port, news);
                 }
@@ -428,10 +448,9 @@ impl Template {
             let member = &turn.own.members[slot as usize];
             if !member.live && self.wants(member.sources) {
                 turn.own.changed = true;
-                let slot = self.usable(turn, slot);
                 match self.start_member(turn, slot) {
                     // From now on it is a key of the result (MAP-10).
-                    Ok(()) => turn.keys.enter(slot),
+                    Ok(slot) => turn.keys.enter(slot),
                     Err(failure) => turn.own.fail(failure)?,
                 }
             } else if !member.live && member.sources == 0 {
@@ -444,34 +463,45 @@ impl Template {
     }
 
     /// The slot for a new member of the key that has this slot: another one if
-    /// this one has had all its generations.
+    /// this one has had all its generations, or if its member stopped in this
+    /// turn. The values of that one stay until the next turn, and so does its
+    /// generation until the end of this one.
     fn usable(&self, turn: &mut Turn<'_>, slot: u32) -> u32 {
-        if turn.own.members[slot as usize].generation < last_generation() {
+        let used_up = turn.own.members[slot as usize].generation >= last_generation();
+        if !used_up && !turn.slab.holds(slot) {
             return slot;
         }
         let new = turn.keys.renew(slot);
         let own = &mut *turn.own;
         self.make_room(own, new);
-        let sources = std::mem::take(&mut own.members[slot as usize].sources);
-        own.members[new as usize].sources = sources;
+        let old = &mut own.members[slot as usize];
+        let (sources, valid) = (
+            std::mem::take(&mut old.sources),
+            std::mem::take(&mut old.valid),
+        );
+        let member = &mut own.members[new as usize];
+        (member.sources, member.valid) = (sources, valid);
         let splits = self.splits.len();
         for split in 0..splits {
             let old = &mut own.slots[slot as usize * splits + split];
-            own.slots[new as usize * splits + split] = std::mem::replace(old, ABSENT);
+            let at = std::mem::replace(old, ABSENT);
+            // What the old member lost, the new one never had.
+            let at = if at == GONE { ABSENT } else { at };
+            own.slots[new as usize * splits + split] = at;
         }
         new
     }
 
-    /// Starts the member of a slot and makes it due. It needs nothing of the
-    /// other steps: another member may be in the middle of its walk.
+    /// Starts a member for the key that has this slot, and makes it due. Gives its
+    /// slot, which may be [another](Self::usable). It needs nothing of the other
+    /// steps: another member may be in the middle of its walk, and one of this
+    /// key may have stopped in this turn.
     ///
     /// If it fails there is no member, and what had started in it is stopped.
-    fn start_member(&self, turn: &mut Turn<'_>, slot: u32) -> Result<(), Box<Failure>> {
+    fn start_member(&self, turn: &mut Turn<'_>, slot: u32) -> Result<u32, Box<Failure>> {
         let (plan, now) = (&*self.plan, turn.now);
+        let slot = self.usable(turn, slot);
         let key = turn.keys.key(slot);
-        if turn.slab.holds(slot) {
-            turn.slab.clear(slot);
-        }
         let made = graph::make(plan, |inits| {
             turn.slab.start(slot, now, |start| inits.run(start))
         });
@@ -483,7 +513,8 @@ impl Template {
             host: turn.host,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
-            first: true,
+            valid: own.members[slot as usize].valid,
+            started: now,
             stops: false,
             others: Some(others),
         };
@@ -502,6 +533,9 @@ impl Template {
         let mut cx = Cx::new(now, number, &mut own.hints, true);
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
             own.ended.push(slot);
+            if let Some(stop) = failed.stop {
+                own.unstopped.get_or_insert(self.of_member(*stop, key));
+            }
             return Err(self.of_member(failed.first, key));
         }
         // It sees each valid input now for the first time (CTRL-2).
@@ -511,7 +545,7 @@ impl Template {
         }
         member.live = true;
         own.due.add(slot);
-        Ok(())
+        Ok(slot)
     }
 
     /// Stops the member of a slot. Its values stay until the next turn.
@@ -520,15 +554,18 @@ impl Template {
         own.due.remove(slot);
         own.members[slot as usize].live = false;
         own.ended.push(slot);
+        let (frame, _) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
-            first: false,
+            valid: own.members[slot as usize].valid,
+            // That may be this cycle, where the graph around ends or fails.
+            started: frame.started(),
             stops: true,
             others: None,
         };
-        let mut frame = turn.slab.one(slot).0.inside(&up);
+        let mut frame = frame.inside(&up);
         let ended = graph::end(&self.plan, &mut frame, turn.now, u32::MAX);
         ended.map_err(|failure| self.of_member(failure, turn.keys.key(slot)))
     }
@@ -549,8 +586,9 @@ impl Template {
             host: turn.host,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
+            valid: own.members[slot as usize].valid,
             // Not "it was never walked": it may have waited in the middle.
-            first: frame.started() == turn.now,
+            started: frame.started(),
             stops: false,
             others: Some(others),
         };
@@ -603,19 +641,13 @@ impl Template {
     /// generation, and the host asks for the first wake of its members.
     fn finish(&self, turn: &mut Turn<'_>, cx: &mut Cx<'_>) {
         let Turn { slab, own, .. } = turn;
+        own.raise();
         let State {
-            ended,
-            raised,
             members,
             hints,
             wakes,
             ..
         } = &mut **own;
-        for slot in &ended[*raised..] {
-            let generation = &mut members[*slot as usize].generation;
-            *generation += 1;
-        }
-        *raised = ended.len();
         let first = hints.first_wake(|at, hint| find(&self.plan, slab, members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);
         if let Some(at) = wakes.after(turn.now + 1) {
@@ -624,12 +656,13 @@ impl Template {
     }
 
     /// The end of the graph around: every member stops. None of them is walked
-    /// again. The first failure is returned.
+    /// again, and no wake of theirs comes. The first failure is returned.
     fn stop(&self, turn: &mut Turn<'_>) -> Result<(), Box<Failure>> {
         if turn.own.turn != turn.now {
             turn.own.forget_gone();
         }
-        let mut first = Ok(());
+        turn.own.wakes = Wakes::new();
+        let mut first = turn.own.unstopped.take().map_or(Ok(()), Err);
         for slot in 0..turn.own.members.len() as u32 {
             if turn.own.members[slot as usize].live {
                 first = first.and(self.stop_member(turn, slot));
@@ -713,16 +746,29 @@ impl<V: Stored> Host<V> {
         own.wakes.before(now);
         let mut out = Out::new(out, now);
         let mut turn = self.turn(host, out.inside(), own, now);
-        match self.template.run(&mut turn) {
-            Ok(Walked::Done) => {}
+        let failed = match self.template.run(&mut turn) {
+            Ok(Walked::Done) => None,
             Ok(Walked::Waits) => return Flow::Waits,
-            Err(failure) => return Flow::Fail(failure),
+            Err(failure) => Some(failure),
+        };
+        if failed.is_none() {
+            self.template.finish(&mut turn, cx);
+        } else {
+            // It has no other turn.
+            own.raise();
+            own.wakes = Wakes::new();
         }
-        self.template.finish(&mut turn, cx);
-        if !(std::mem::take(&mut own.changed) && own.begun) {
-            return Flow::Idle;
+        let news = if std::mem::take(&mut own.changed) && own.begun {
+            out.settle()
+        } else {
+            News::None
+        };
+        // What the other members wrote stands (MAP-12, ERR-8), and the result
+        // says so. But it wakes nobody.
+        if let Some(failure) = failed {
+            return Flow::Fail(failure);
         }
-        match out.settle() {
+        match news {
             News::None => Flow::Idle,
             News::Keys if self.splitters == 0 => Flow::Idle,
             News::Keys => Flow::Ran(&readers[..self.splitters]),

@@ -18,10 +18,13 @@ pub(crate) struct Counts {
     pub(crate) members: usize,
     /// Nodes that were evaluated.
     pub(crate) nodes: usize,
+    /// Slots that a host went through to tell its members of a value from
+    /// outside that they read as a whole.
+    pub(crate) told: usize,
 }
 
 thread_local! {
-    static COUNTS: Cell<Counts> = const { Cell::new(Counts { words: 0, members: 0, nodes: 0 }) };
+    static COUNTS: Cell<Counts> = const { Cell::new(Counts { words: 0, members: 0, nodes: 0, told: 0 }) };
     /// The state of the random numbers, and one of how many nodes waits.
     static WAITS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// See [`last_generation`].

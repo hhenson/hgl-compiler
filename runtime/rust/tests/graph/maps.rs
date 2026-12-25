@@ -11,8 +11,8 @@ use hgl_engine::{
 use crate::common::keyed::{Load, checked, every_key, mapped, one_key};
 use crate::common::members::Act::{Clear, Remove, Set};
 use crate::common::members::{
-    Both, Count, INNER, MAP, OUTER, SMALL, Sampled, Shown, Silent, cells, desc, dict, gives,
-    random, random_nested, rows, value,
+    Both, Clears, Count, Finds, INNER, MAP, OUTER, SMALL, Sampled, Shown, Silent, cells, desc,
+    dict, gives, random, random_nested, rows, said, value,
 };
 use crate::common::{Step, keyed};
 
@@ -201,6 +201,61 @@ fn an_entry_without_a_value_is_not_lost() {
     gives::<Dict<i64>>(wiring, &expected);
 }
 
+/// Whether an entry has a value when it leaves is what counts, not whether it had
+/// one when it came (END-5).
+#[test]
+fn an_entry_may_gain_and_clear_its_value_before_it_leaves() {
+    let mut wiring = Wiring::new();
+    let script = vec![
+        (1, vec![Set(1, 0), Set(2, 5)]),
+        (2, vec![Set(1, 6), Set(2, 0)]),
+        (3, vec![Remove(1), Remove(2)]),
+    ];
+    let a = dict(&mut wiring, script);
+    let a = wiring.map(MAP, Join::Inner, (a,), |inner, (v,)| {
+        inner.node::<Clears>((), (v,))
+    });
+    let b = dict(&mut wiring, vec![(1, vec![Set(1, 1), Set(2, 2)])]);
+    let made = wiring.map(MAP, Join::Outer, (a, b), |inner, (a, b)| {
+        inner.node::<Both>((), (a, b))
+    });
+    wiring.result(made);
+    let expected = [
+        "1 {1: 10001, 2: 10502}",
+        "2 {1: 20601, 2: 20002}",
+        "3 {1: 30001}",
+    ];
+    gives::<Dict<i64>>(wiring, &expected);
+}
+
+/// A value from outside is cleared in the cycle in which a member starts. The one
+/// that is new had none to lose. The other one is woken by the loss (END-4).
+#[test]
+fn a_member_that_starts_loses_nothing() {
+    let mut wiring = Wiring::new();
+    let d = vec![(1, vec![Set(1, 1)]), (2, vec![Set(2, 2)])];
+    let d = dict(&mut wiring, d);
+    let base = value(&mut wiring, vec![(1, 3), (2, 0)]);
+    let base = wiring.node::<Clears>((), (base,));
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        let (key, base) = (inner.key(), inner.outer(base));
+        inner.node::<Finds>((), (key, v, v, base))
+    });
+    wiring.result(made);
+    said();
+    gives::<Dict<i64>>(wiring, &["1 {1: 1}", "2 {1: 1, 2: 2}"]);
+    let mut told = said();
+    told.retain(|told| told.starts_with("run"));
+    // No order of two members is promised.
+    told[1..].sort_unstable();
+    let expected = [
+        "run 1: 1 0 ago new, 1 0 ago new, 3 0 ago new",
+        "run 1: 1 1 ago, 1 1 ago, - lost",
+        "run 2: 2 0 ago new, 2 0 ago new, -",
+    ];
+    assert_eq!(told, expected);
+}
+
 /// The key alone, or an entry that nothing reads.
 #[test]
 fn a_member_may_give_its_key() {
@@ -235,7 +290,7 @@ fn a_map_is_valid_with_its_dictionary() {
     }
 }
 
-/// END-11: what only passive inputs of the members read wakes none of them.
+/// TIME-3: what only passive inputs of the members read wakes none of them.
 #[test]
 fn a_passive_connection_from_outside_wakes_no_member() {
     let mut wiring = Wiring::new();
@@ -362,6 +417,14 @@ fn a_wire_of_the_wrong_wiring_is_refused() {
     }
     let around = || plan_of(|_, base, _| base);
     assert_eq!(panic_of(around), OTHER);
+    // Also where it has the number of an entry inside.
+    let first = || {
+        let mut wiring = Wiring::new();
+        let base = value(&mut wiring, vec![]);
+        let d = dict(&mut wiring, vec![]);
+        wiring.map(MAP, Join::Inner, (d,), |_, _| base)
+    };
+    assert_eq!(panic_of(first), OTHER);
     const NO_OUTER: &str = "this wiring is not the inside of a `map`";
     assert_eq!(panic_of(|| Wiring::new().key()), NO_OUTER);
     let alone = || {

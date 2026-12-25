@@ -111,7 +111,7 @@ pub trait Piece: Stored + Sized {
     /// Its name and its place, for reports.
     const DESC: &'static NodeDesc;
     /// The inputs that are passive by declaration, one bit for each position
-    /// of [`In`](Self::In), the first lowest. They wake nothing (END-11).
+    /// of [`In`](Self::In), the first lowest. They wake nothing (TIME-3).
     const PASSIVE: u64 = 0;
     /// Whether it has a [`start`](Self::start). One that is written is not
     /// called where this is false.
