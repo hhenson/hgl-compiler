@@ -337,6 +337,9 @@ impl<'a> Typer<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(_, slot)| slot.takes_position())
+                // FN-18: a position after the function is the function's
+                // own, and keeps no later parameter from the braces.
+                .take_while(|(index, _)| function.is_none_or(|function| *index <= function))
                 .take(positional)
                 .last()
                 .map(|(index, _)| index)

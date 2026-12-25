@@ -577,3 +577,42 @@ fn a_position_after_the_function_is_the_functions_own() {
         assert_eq!(found.code, "type/argument.missing", "{call}");
     }
 }
+
+/// EXPR-10, FN-18: the braces give a parameter the declaration writes
+/// after the function. No position in the parentheses is kept for it, as
+/// those after the function are the function's own.
+#[test]
+fn the_braces_give_a_parameter_after_the_function() {
+    let declared = concat!(
+        "const fn leaf(n: i64, g: i64) -> i64 => n - g\n",
+        "const fn need<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},\n",
+        ") -> i64 => f(...args) * 10 + t\n",
+        "const fn lead<R, ...Ps, ...As>(\n",
+        "    n: i64, f: const fn(...{Ps}) -> R, args: ...{As for f},\n",
+        ") -> R => f(...args)\n",
+    );
+    let accepted = module(&format!(
+        "{declared}{}",
+        concat!(
+            "test own {\n",
+            "    assert need{t: 1}(leaf, 5, 2) == 31\n",
+            "    assert need{t: 1}(leaf, 5, g: 2) == 31\n",
+            "    assert need{t: 1}(leaf, n: 5, g: 2) == 31\n",
+            "}\n",
+        )
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    // EXPR-2: a position up to the function is still the declaration's.
+    for (call, code) in [
+        ("lead{n: 1}(2, leaf, 5, 2)", "name/argument.duplicate"),
+        ("need{t: 1, t: 2}(leaf, 5, 2)", "name/argument.duplicate"),
+    ] {
+        let checked = module(&format!("{declared}const fn c() -> i64 => {call}\n"));
+        assert!(
+            checked.findings.iter().any(|found| found.code == code),
+            "{call}: {}",
+            checked.report
+        );
+    }
+}
