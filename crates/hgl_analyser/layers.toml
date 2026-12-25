@@ -171,6 +171,7 @@ results_writers = 1
 "type_parts" = 6
 "type_values" = 6
 "services" = 6
+"warnings" = 6
 "ordinary" = 6
 "channels" = 6
 # 7 Typing: state

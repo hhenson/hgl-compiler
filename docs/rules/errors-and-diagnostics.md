@@ -196,13 +196,14 @@ parser: done
 
 - `@suppress_warning("...")` before a named function
 
-analyser: partial
+analyser: done
 
 - `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit. It shows a typed binding for each and can be acknowledged on the declaration.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
-- Left: An unknown suppression string and a dropped expression with no call,
-  assignment or return both pass without a diagnostic (#898).
+- A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
+- An expression statement that holds no call, assignment or `return` is `statement.no_effect`, at the outermost such expression, in functions and tests. A block's result is no dropped value (FN-7), nor is the last expression of an `assert raises` block, which is evaluated for its error (TST-10). An expression an error is reported in has no warning (ERR-9)
+- `@suppress_warning("statement.no_effect")` and `@suppress_warning("name.hides_declaration")` before a function acknowledge those warnings in it
 
 ## ERR-11
 

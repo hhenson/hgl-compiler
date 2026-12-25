@@ -144,6 +144,7 @@ pub use pipeline::{
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
+mod warnings;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
@@ -260,6 +261,13 @@ pub mod codes {
     pub const NAME_RESERVED: &str = "name.reserved";
     /// A function-typed binding hides a function or operator (UNIT-12).
     pub const NAME_HIDES_FUNCTION: &str = "name.hides_function";
+    /// A local hides a module, imported or prelude name (UNIT-12).
+    pub const NAME_HIDES_DECLARATION: &str = "name.hides_declaration";
+    /// `@suppress_warning` names no warning of the catalogue (ERR-10).
+    pub const WARNING_UNKNOWN: &str = "warning.unknown";
+    /// An expression statement without a call, an assignment or a `return`
+    /// (ERR-10).
+    pub const STATEMENT_NO_EFFECT: &str = "statement.no_effect";
     /// A generic type's name stands before a `<` that does not open its
     /// arguments (GEN-14).
     pub const GENERIC_INVALID_APPLICATION: &str = "generic.invalid_application";

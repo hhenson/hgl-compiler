@@ -1089,11 +1089,13 @@ impl<'a> Typer<'a> {
                 );
             }
         }
-        // TIME-3: the node's scheduler or alarm used in `start` is what
-        // may wake a handler that subscribes to no input. "Any use in
-        // `start` counts; what a function given the capability does
-        // with it is not followed."
-        if self.modes.hook() == Some(Hook::Start)
+        // TIME-3: the node's scheduler or alarm used in `start`, or in a
+        // handler an input's wake runs, is what may wake a handler that
+        // subscribes to no input. "Any use in either place counts": what
+        // the use does, or a function given the capability does with it,
+        // is not followed.
+        if (self.modes.hook() == Some(Hook::Start)
+            || self.modes.hook() == Some(Hook::When) && self.flow.input_woken())
             && self.capability(local).is_some_and(|capability| {
                 matches!(
                     self.flow.locals()[capability].kind,

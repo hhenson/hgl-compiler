@@ -1329,7 +1329,7 @@ fn check_control(
                 // One whose root is no `var` was rejected on its root
                 // when it was read in source, and keeps that one report.
                 if let Some((what, rule)) = Typer::read_only_inside(place) {
-                    typer.retract_unproven_reads(place);
+                    typer.retract_unproven_reads(0, place);
                     let writable = matches!(
                         Typer::root_through_parts(place).kind,
                         ExprKind::Local(local) | ExprKind::Narrowed(local) if Some(local) == typer.flow.out()
