@@ -13,7 +13,7 @@ use super::Typer;
 use super::fit::whole;
 use super::lifting::ImmediateValues;
 use super::read_state::{Anonymous, AnonymousFlow, ChildLift, ImmediateCall, LiftedChild};
-use super::slots::{Slot, Takes};
+use super::slots::{Slot, Takes, takes_any_size};
 use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Argument, BinaryOperator, Body, Callee,
     EndpointOperation, Expr, ExprKind, Form, Hook, LocalId, Node, PackKey, Value, ValueCategory,
@@ -405,6 +405,7 @@ impl Typer<'_> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                any_size: ty.as_ref().is_some_and(takes_any_size),
             })
             .collect();
         let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);

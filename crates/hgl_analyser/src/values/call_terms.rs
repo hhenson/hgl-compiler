@@ -52,6 +52,10 @@ pub(super) struct CallbackRequest<'w> {
     pub(super) values: &'w [CallbackOption<'w>],
     /// A reflected callback can leave these parameters for its caller (FN-8).
     pub(super) reflected: Option<&'w [&'w str]>,
+    /// The function type's result is one nothing has resolved, and admits
+    /// none: a candidate that gives a result and one that gives none both
+    /// fit, and no place is asked of either (FN-17c, condition 2).
+    pub(super) open_result: bool,
     /// Result shapes that the enclosing call independently established (GEN-3).
     pub(super) result_shapes: &'w [&'w Type],
     /// Enclosing requirements that can be checked with the chosen result (GEN-3).

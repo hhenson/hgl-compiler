@@ -2369,16 +2369,10 @@ pub(super) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>
 
 /// The instance a call, function reference, or struct construction makes.
 fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
+    if let Some((callee, constants)) = program.made_const_inputs(expression) {
+        make_call(callee, expression.at, constants, made);
+    }
     match &expression.kind {
-        ExprKind::Call {
-            callee, arguments, ..
-        } => make_call(
-            callee,
-            expression.at,
-            program.known_const_inputs(callee, arguments),
-            made,
-        ),
-        ExprKind::StaticCallable(callee) => made_callee(callee, expression.at, made),
         ExprKind::Construct {
             module,
             declaration,
@@ -2404,10 +2398,6 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
 
 /// Record the instance reached by a concrete call or static reference (GEN-7).
 /// A call exposed by forwarding carries the supplying call's location.
-fn made_callee(callee: &Callee, at: Location, made: &mut Vec<Made>) {
-    make_call(callee, at, ConstArguments::default(), made);
-}
-
 fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mut Vec<Made>) {
     match callee {
         Callee::Function {

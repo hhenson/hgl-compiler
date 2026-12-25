@@ -358,14 +358,20 @@ analyser: partial
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result. A `list<T>?` parameter takes it too, and so does either as
   a parameter's default (GEN-5d, #2376).
+- A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
+  a node, a graph or a lifted value function, and at a `T` or `T?` that the
+  call writes, its place expects, or a function type gives as such a list. An
+  input an earlier argument decided takes no other size (GEN-2b), and a result
+  and a typed `let` are held to their own type.
 - A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
   `list<T, unbounded>` to a sized plain-function parameter reports
   `type.mismatch` at the argument (value, temporal and lifted calls), and an
   operator candidate over `list<T, N>` is not admitted for an unsized list.
   Outside a written list size, a generic argument spelled `unbounded` uses
   ordinary name lookup.
-- Left: A fixed-size connection is rejected at an unsized input of a node, a
-  graph or a lifted value function (#1045, #1047). An unsized pattern does not
+- Left: A temporal candidate over `list<T>` does not take a fixed-size
+  connection until Core's reduction candidates allow it (#1045, hgl_core#748).
+  An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
   (#1046). A live
   local list extent can pass source checking (#929).
@@ -384,6 +390,9 @@ hgraph: partial
   no position is wired as a constant.
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
+  A lifted call waits until every position of its connection is valid (FN-12).
+- Left: a fixed-size connection given to an unsized input of a node or a graph
+  is reported (`WIRE_FIXED_LIST`, #1045).
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.

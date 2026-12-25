@@ -23,7 +23,7 @@ use super::shared_packs::{
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
     without_partial_packs,
 };
-use super::slots::{Assigned, Slot, Takes};
+use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
@@ -2616,6 +2616,7 @@ impl<'a> Typer<'a> {
         let generics = places.generics;
         let unresolved = Argument::Type(Type::Unknown);
         let unfound = unfound(generics, &learned.found);
+        let awaited = awaited(places, given, &unfound);
         // GEN-8, EXPR-9: where the arguments have said all that the result
         // names, as the `i64` of `in_list([]) == 1` names nothing, the
         // call's place has no more to say of these places, and none reads
@@ -2632,6 +2633,7 @@ impl<'a> Typer<'a> {
             pack_types: PackTypes::new(generics, type_packs),
             map: known_arguments(generics, &learned.found, &unresolved),
             unfound,
+            awaited,
             open_packs,
             generic_body: self.modes.graph() && !self.env.signature.generics.is_empty(),
             takes,
@@ -2693,8 +2695,16 @@ impl<'a> Typer<'a> {
             (written_type.as_ref(), places.slots[index].type_pack),
             reflected_trace,
         );
+        // GEN-2b: a pack the call writes decides its inputs before any
+        // argument is read, as a type it writes does.
+        let written_here = places
+            .written_pack
+            .is_some_and(|(written, _)| places.slots[index].type_pack == Some(written));
+        let any_size = places.slots[index].any_size
+            || written_here && written_type.as_ref().is_some_and(takes_any_size);
         let slot = Slot {
             ty,
+            any_size,
             ..places.slots[index]
         };
         let depends_on_instance = self.depends_on_instance(placing, position, pattern, &slot);
@@ -2745,6 +2755,25 @@ impl<'a> Typer<'a> {
             let open = (places.generics, placing.open_packs.as_slice());
             let from = (reported, placeless);
             self.report_open_argument(node, (pattern, slot), decided, open, from);
+        }
+        // GEN-8: a place not known yet can still decide what the result names.
+        let decided = places.settled
+            || places.awaited.is_some_and(|result| {
+                !placing
+                    .unfound
+                    .iter()
+                    .any(|at| mentions(pattern, &[*at]) && mentions(result, &[*at]))
+            });
+        if decided
+            && !depends_on_instance
+            && !mentions(pattern, &placing.awaited)
+            && !placing
+                .learned
+                .pending
+                .iter()
+                .any(|at| mentions(pattern, &[*at]))
+        {
+            self.report_open_function(node, (pattern, &placing.unfound), &argument.value);
         }
         argument.pack = pack.as_ref().map(|(_, key)| key.clone());
         if let Some(parameter) = slot.type_pack
@@ -3019,6 +3048,46 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// FN-17, GEN-8: a function given bare takes its input types from the
+    /// function type, and nothing is guessed where the settled call leaves
+    /// one open. A result alone still open is the function's own to give.
+    fn report_open_function(
+        &mut self,
+        node: &SourceUse,
+        (pattern, unfound): (&Type, &[Location]),
+        value: &Expr,
+    ) {
+        let Type::Function(template) = pattern else {
+            return;
+        };
+        let open = match &value.ty {
+            Type::Function(actual) => !actual.ordinary_parameters().all(|input| whole(input.ty())),
+            _ => template
+                .ordinary_parameters()
+                .any(|input| mentions(input.ty(), unfound)),
+        };
+        if open && !self.reported_within(node) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                node.at(),
+                "the call does not determine every type in this function argument".to_string(),
+                "FN-17",
+            ));
+        }
+    }
+
+    /// True where an error is already reported inside `node` (ERR-9).
+    fn reported_within(&self, node: &SourceUse) -> bool {
+        let span = node.span();
+        self.results.diagnostics.as_slice().iter().any(|report| {
+            report.severity == Severity::Error
+                && report.primary.file == self.env.file
+                && report.primary.span.start >= span.start
+                && report.primary.span.end <= span.end
+        })
+    }
+
     /// True where `argument` has no whole type and is neither `null` nor
     /// `.member`, which have none of their own.
     fn leaves_type_unknown(
@@ -3043,13 +3112,7 @@ impl<'a> Typer<'a> {
             // GEN-8: each captured argument must resolve its own
             // type. Report an unresolved pack unless an earlier
             // error in the argument already explains it (ERR-9).
-            let span = assigned.value.span();
-            return self.results.diagnostics.as_slice().iter().any(|report| {
-                report.severity == Severity::Error
-                    && report.primary.file == self.env.file
-                    && report.primary.span.start >= span.start
-                    && report.primary.span.end <= span.end
-            });
+            return self.reported_within(&assigned.value);
         }
         // Gaps in a homogeneous packed trace give no evidence for
         // inference. GEN-8 reports an unresolved generic at the call.
@@ -3765,6 +3828,28 @@ struct FirstReading<'r> {
     widenable: Option<usize>,
 }
 
+/// Those of the `unfound` generic parameters that an ordinary argument can
+/// still supply, as its own type is not known yet: a call given a pack of the
+/// caller's has one only in the instance (GEN-7). One that is in error has its
+/// own report (ERR-9).
+fn awaited(places: &Places, given: &GivenArguments, unfound: &[Location]) -> Vec<Location> {
+    let open: Vec<&Type> = given
+        .assigned
+        .iter()
+        .zip(&given.values)
+        .filter(|(assigned, value)| {
+            !takes_its_type(&assigned.value) && value.as_ref().is_none_or(|value| !whole(&value.ty))
+        })
+        .filter_map(|(assigned, _)| Some(places.patterns[assigned.slot?]))
+        .filter(|pattern| !matches!(pattern, Type::Function(_)))
+        .collect();
+    unfound
+        .iter()
+        .copied()
+        .filter(|at| open.iter().any(|pattern| mentions(pattern, &[*at])))
+        .collect()
+}
+
 /// What the generic value parameters with defaults came to (GEN-8), as
 /// [`Inferred`] gives it on.
 struct SettledDefaults {
@@ -3803,6 +3888,8 @@ struct Placing<'r, 's> {
     map: Vec<(Location, &'r Argument)>,
     /// The parameters nothing resolved.
     unfound: Vec<Location>,
+    /// Those of `unfound` that an argument can still supply ([`awaited`]).
+    awaited: Vec<Location>,
     /// The packs the call leaves open (GEN-2b).
     open_packs: Vec<Location>,
     /// True in a generic graph, which has instances that read again (GEN-7).

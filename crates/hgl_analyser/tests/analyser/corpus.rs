@@ -305,11 +305,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.given_list_sizes",
-        "TYPE-10: a fixed-size list connection given to a `list<T>` parameter of a value function (#1047) or a node (#1045)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.ordinary_structs",
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
     ),
