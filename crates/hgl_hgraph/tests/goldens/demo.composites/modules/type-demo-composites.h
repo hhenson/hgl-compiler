@@ -249,6 +249,7 @@ struct Point_hgl
 {
     ::std::optional<::hgraph::Float> x_hgl;
     ::std::optional<::hgraph::Float> y_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Point_hgl&, const struct Point_hgl&) = default;
 };
@@ -274,6 +275,7 @@ struct Line_hgl
     ::std::optional<::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl> end_hgl;
     ::std::optional<::hgraph::Int> class_hgl;
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Line_hgl&, const struct Line_hgl&) = default;
 };
@@ -295,6 +297,7 @@ struct Tag_hgl
 {
     ::std::optional<::hgraph::Str> name_hgl;
     ::std::optional<::hgraph::Int> rank_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Tag_hgl&, const struct Tag_hgl&) = default;
 };
@@ -322,6 +325,7 @@ struct Book_hgl
     ::std::optional<::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>> prices_hgl;
     ::std::optional<::hglrt::nullable_delta<::hgl::demo_hgl::composites_hgl::m_::Side_hgl, ::hgl::demo_hgl::composites_hgl::m_::Side_hgl>> side_hgl;
     ::std::optional<::hglrt::list_delta<::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>>> points_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Book_hgl&, const struct Book_hgl&) = default;
 };
@@ -345,6 +349,7 @@ struct Box_hgl
 {
     ::std::optional<::hglrt::delta_t<T_p_>> value_hgl;
     ::std::optional<::hgraph::Int> count_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Box_hgl&, const struct Box_hgl&) = default;
 };
@@ -361,6 +366,8 @@ namespace d_
 // delta<Empty> (TYPE-16)
 struct Empty_hgl
 {
+    ::hglrt::set<::hgraph::Str> removed_;
+
     friend bool operator==(const struct Empty_hgl&, const struct Empty_hgl&) = default;
 };
 }  // namespace d_
@@ -381,6 +388,7 @@ template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
 struct Sided_hgl
 {
     ::std::optional<::hgraph::Int> count_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Sided_hgl&, const struct Sided_hgl&) = default;
 };
@@ -400,6 +408,7 @@ namespace d_
 struct Outcome_hgl
 {
     ::std::optional<::std::expected<::hgraph::Int, ::hgraph::Str>> kept_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Outcome_hgl&, const struct Outcome_hgl&) = default;
 };
@@ -421,6 +430,7 @@ struct Flags_hgl
 {
     ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Bool>>> on_hgl;
     ::std::optional<::hgraph::Bool> first_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Flags_hgl&, const struct Flags_hgl&) = default;
 };
@@ -464,6 +474,7 @@ namespace d_
 struct Base_hgl
 {
     ::std::optional<::hgraph::Int> id_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Base_hgl&, const struct Base_hgl&) = default;
 };
@@ -517,6 +528,7 @@ struct Shape_hgl
 {
     ::std::optional<::hgraph::Int> id_hgl;
     ::std::optional<::hgraph::Str> name_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Shape_hgl&, const struct Shape_hgl&) = default;
 };
@@ -540,6 +552,7 @@ struct Round_hgl
     ::std::optional<::hgraph::Int> id_hgl;
     ::std::optional<::hgraph::Str> name_hgl;
     ::std::optional<::hgraph::Float> radius_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Round_hgl&, const struct Round_hgl&) = default;
 };
@@ -565,6 +578,7 @@ struct Tagged_hgl
     ::std::optional<::hgraph::Int> id_hgl;
     ::std::optional<::hgraph::Str> name_hgl;
     ::std::optional<::hglrt::delta_t<T_p_>> tag_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Tagged_hgl&, const struct Tagged_hgl&) = default;
 };
@@ -608,6 +622,7 @@ namespace d_
 struct Noted_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Noted_hgl&, const struct Noted_hgl&) = default;
 };
@@ -627,6 +642,7 @@ namespace d_
 struct Memo_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Memo_hgl&, const struct Memo_hgl&) = default;
 };
@@ -672,6 +688,7 @@ template <class T_p_>
 struct Holder_hgl
 {
     ::std::optional<::hglrt::delta_t<T_p_>> value_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Holder_hgl&, const struct Holder_hgl&) = default;
 };
@@ -720,6 +737,7 @@ template <::hgraph::Int n_p_>
 struct Sized_hgl
 {
     ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, n_p_>>> value_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Sized_hgl&, const struct Sized_hgl&) = default;
 };
@@ -739,6 +757,7 @@ namespace d_
 struct Pair_hgl
 {
     ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, 2>>> value_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Pair_hgl&, const struct Pair_hgl&) = default;
 };
@@ -758,6 +777,7 @@ namespace d_
 struct std_hgl
 {
     ::std::optional<::hgraph::Int> x_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct std_hgl&, const struct std_hgl&) = default;
 };
@@ -783,6 +803,7 @@ struct Stocked_hgl
     ::std::optional<::hglrt::nullable_delta<::hglrt::set<::hgraph::Str>, ::hglrt::set_delta<::hgraph::Str>>> tags_hgl;
     ::std::optional<::hglrt::nullable_delta<::hglrt::dict<::hgraph::Str, ::hgraph::Int>, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>>> book_hgl;
     ::std::optional<::hglrt::list<::hgraph::Int>> kept_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Stocked_hgl&, const struct Stocked_hgl&) = default;
 };
@@ -804,6 +825,7 @@ template <class T_p_>
 struct Shelf_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hglrt::held_t<T_p_>>, ::hglrt::list_delta<::hglrt::list<::hglrt::held_t<T_p_>>, ::hglrt::delta_t<T_p_>>>> items_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Shelf_hgl&, const struct Shelf_hgl&) = default;
 };
@@ -849,6 +871,7 @@ template <class T_p_>
 struct Slot_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hglrt::held_t<T_p_>, ::hglrt::delta_t<T_p_>>> held_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Slot_hgl&, const struct Slot_hgl&) = default;
 };
@@ -868,6 +891,7 @@ namespace d_
 struct Filled_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>> held_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Filled_hgl&, const struct Filled_hgl&) = default;
 };
@@ -887,6 +911,7 @@ namespace d_
 struct Reading_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> level_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Reading_hgl&, const struct Reading_hgl&) = default;
 };

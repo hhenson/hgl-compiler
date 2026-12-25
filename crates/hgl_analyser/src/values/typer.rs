@@ -23,7 +23,7 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings,
+    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings, WrittenStep,
 };
 use super::requirement_solver::{Solver, SolverMark};
 use super::selection::{SelectionMark, Selector};
@@ -73,6 +73,9 @@ pub(super) struct Typer<'a> {
     /// Where the construct being read is written, for the report of a
     /// spent allowance.
     pub(super) construct: Location,
+    /// How many diagnostics there were where that construct began: what
+    /// its own reads reported comes after them.
+    pub(super) construct_reported: usize,
     /// True once the construct's allowance has been spent and reported.
     pub(super) spent: bool,
     /// The active requirement tests and their rollback state.
@@ -185,6 +188,7 @@ impl<'a> Typer<'a> {
             rereads,
             expressing: 0,
             construct: declaration.at,
+            construct_reported: 0,
             spent: false,
             modes: Modes::default(),
             flow: Flow::default(),
@@ -454,11 +458,13 @@ impl<'a> Typer<'a> {
             rereads: self.rereads,
             spent: self.spent,
             at: self.construct,
+            reported: self.construct_reported,
         };
         let origin = self.env.tree().origin(site);
         self.rereads = allowance(origin.written_node_count);
         self.spent = false;
         self.construct = Location::new(self.env.file, origin.span);
+        self.construct_reported = self.results.diagnostics.len();
         self.readings.clear();
         Some(outer)
     }
@@ -472,6 +478,7 @@ impl<'a> Typer<'a> {
             self.rereads = outer.rereads;
             self.spent = outer.spent;
             self.construct = outer.at;
+            self.construct_reported = outer.reported;
         }
     }
 
@@ -529,6 +536,8 @@ pub(super) struct Construct {
     spent: bool,
     /// Where it is written.
     at: Location,
+    /// How many diagnostics there were where it began.
+    reported: usize,
 }
 
 /// The rereads a construct written at `node` may make: see [`REREADS`].
@@ -678,6 +687,10 @@ pub(super) enum Fact {
     Success(LocalId),
     /// It is a failure: a result whose `.error` may be read (ERR-3).
     Failure(LocalId),
+    /// It is an S, or of a struct that inherits from it: `shape is Round`
+    /// (EXPR-34). The last one of a binding is the closest: a test proves a
+    /// struct only where that inherits from the one proved before.
+    Struct(LocalId, Type),
     /// Every child of this type with children is valid, one level deep:
     /// `all_valid(parts)`, which "admits every child" (TIME-1).
     AllValid(ChildPath),
@@ -686,7 +699,12 @@ pub(super) enum Fact {
     ChildValid(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
-    /// A guard names a child of this entry before its shape is fitted.
-    /// The instance still checks the child's own admission (TIME-4, GEN-7).
-    DeferredChildGuard { pack: LocalId, key: hir::PackKey },
+    /// A guard names a child of this entry before its shape is fitted, by
+    /// the written `path` from it. The instance still checks the child's own
+    /// admission (TIME-4, GEN-7).
+    DeferredChildGuard {
+        pack: LocalId,
+        key: hir::PackKey,
+        path: Vec<WrittenStep>,
+    },
 }

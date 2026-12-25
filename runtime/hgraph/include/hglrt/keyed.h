@@ -899,6 +899,14 @@ void publish_entries(const O& out, const typename keyed_form<schema_of<O>>::type
 
 } // namespace keyed_detail
 
+/// `out[key]` as the place that an assignment writes, or that holds the one it
+/// writes (TIME-7, GEN-20): the entry, added where the dictionary has not the
+/// key (EXPR-3).
+template <class O>
+auto out_entry(const O& out, const typename O::key_type& key) {
+    return keyed_detail::added_entry(out, key);
+}
+
 /// `return delta`, `out = delta` (TIME-7): a `delta<T>`, "published as that
 /// change", through hgraph's write of a delta, or through each entry's own
 /// publisher where the entries publish by their parts.
@@ -1335,6 +1343,7 @@ template <class K>
 class Publisher<set<K>> {
   public:
     set_delta<K> operator()(const Cell<set<K>>& cell) {
+        given_ = true;
         set_delta<K> delta;
         if (cell.index() == 0) {
             delta = std::get<0>(cell);
@@ -1359,8 +1368,12 @@ class Publisher<set<K>> {
         return delta;
     }
 
+    /// Any delta of a set gives it a value, an empty one too (TIME-7).
+    [[nodiscard]] bool valid() const { return given_; }
+
   private:
     set<K> held_{};
+    bool given_ = false;
 };
 
 /// What each cell of a trace of a dictionary publishes (TST-9): a delta as
@@ -1373,6 +1386,7 @@ template <class K, class V>
 class Publisher<dict<K, V>> {
   public:
     dict_delta<K, V> operator()(const Cell<dict<K, V>>& cell) {
+        given_ = true;
         dict_delta<K, V> delta;
         if (cell.index() == 0) {
             delta = std::get<0>(cell);
@@ -1409,9 +1423,12 @@ class Publisher<dict<K, V>> {
         return delta;
     }
 
+    [[nodiscard]] bool valid() const { return given_; }
+
   private:
     /// What each key held publishes from, by key.
     dict<K, Publisher<V>> entries_{};
+    bool given_ = false;
 };
 
 } // namespace hglrt::testing::detail

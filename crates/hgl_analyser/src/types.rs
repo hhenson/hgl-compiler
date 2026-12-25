@@ -483,51 +483,22 @@ impl Type {
 
     /// What a cell of a trace of `of` is (TST-5): "one cycle's
     /// publication, written as a `return` is (TIME-7) ... a T, published
-    /// whole, or a `delta<T>`". It is `delta<of>` ([`Type::delta`]), but
-    /// for a tuple, whose delta is a tuple of its positions' and so does
-    /// not say what T is: the cell is then `Type::Delta` of the tuple,
-    /// which names T, so that a cell written as a T is read whole, as a
-    /// `return` of it is. [`Type::cell_delta`] is the delta it stands
-    /// for.
+    /// whole, or a `delta<T>`". It is `delta<of>` ([`Type::delta`]), which
+    /// names T where the two differ, so that a cell written as a T is read
+    /// whole, as a `return` of it is.
     pub fn trace_cell(of: Type) -> Type {
-        match of {
-            Type::Tuple(_) => Type::Delta(Box::new(of)),
-            other => Type::delta(other),
-        }
+        Type::delta(of)
     }
 
     /// The endpoint payload replayed by a trace of publications (TST-5,
-    /// TYPE-16). A composite delta names its payload. A tuple publication
-    /// holds each changed position under an outer nullable marker.
+    /// TYPE-16). A delta that is a type of its own names its payload.
     pub fn trace_payload(&self) -> Option<Type> {
-        fn published_type(cell: &Type) -> Type {
-            match cell {
-                Type::Delta(payload) => (**payload).clone(),
-                Type::Tuple(positions) => Type::Tuple(
-                    positions
-                        .iter()
-                        .map(|position| match position {
-                            Type::Nullable(changed) => published_type(changed),
-                            other => published_type(other),
-                        })
-                        .collect(),
-                ),
-                scalar => scalar.clone(),
-            }
-        }
         match self {
-            Type::Trace { cell, .. } => Some(published_type(cell)),
+            Type::Trace { cell, .. } => Some(match &**cell {
+                Type::Delta(payload) => (**payload).clone(),
+                whole => whole.clone(),
+            }),
             _ => None,
-        }
-    }
-
-    /// The `delta<T>` a trace's `cell` is (TYPE-16): what
-    /// [`Type::trace_cell`] gives, with a tuple's delta formed, a tuple
-    /// of each position's.
-    pub fn cell_delta(cell: &Type) -> Type {
-        match cell {
-            Type::Delta(of) if matches!(**of, Type::Tuple(_)) => Type::delta((**of).clone()),
-            other => other.clone(),
         }
     }
 
@@ -535,18 +506,13 @@ impl Type {
     /// T publishes in one cycle" (TYPE-16).
     ///
     /// For most T it is another type the language has, and that type is
-    /// what this returns: `f64` for `f64`, `tuple<f64?, i64?>` for
-    /// `tuple<f64, i64>`. A nullable's, an `atomic<W?>`'s, a list's, a
-    /// set's, a dictionary's and a struct's delta is a type of its own,
-    /// `Type::Delta`. So is the delta of a type not yet known, a generic
+    /// what this returns: `f64` for `f64`. A nullable's, an `atomic<W?>`'s,
+    /// a list's, a set's, a dictionary's, a struct's and that of a tuple
+    /// with positions is a type of its own, `Type::Delta`. So is the delta of a type not yet known, a generic
     /// parameter's: "In a generic declaration it stays as written until T
     /// is known", and it is formed again, here, when the parameter is
     /// replaced.
     pub fn delta(of: Type) -> Type {
-        let optional = |ty: Type| match ty {
-            Type::Nullable(_) => ty,
-            other => Type::Nullable(Box::new(other)),
-        };
         match of {
             // "A scalar, an enum, a `result`, an `error`, a native type,
             // a delta that is a type of its own: T itself".
@@ -572,13 +538,8 @@ impl Type {
             // so that a null that arrives is told from no change (TYPE-11)".
             // For every V (concrete or generic), that is `delta<atomic<V>>`.
             Type::RollingWindow { value, .. } => Type::delta(Type::atomic(*value)),
-            // "each position's delta, null where it did not change".
-            Type::Tuple(elements) => Type::Tuple(
-                elements
-                    .into_iter()
-                    .map(|element| optional(Type::delta(element)))
-                    .collect(),
-            ),
+            // `delta<tuple<>>` is `tuple<>` itself: no position can change.
+            Type::Tuple(ref elements) if elements.is_empty() => of,
             // "`V?`, V an ordinary value type: a type of its own, an
             // optional, with the property `value`, a `delta<V>?`: null
             // for a published null"; where V is none, "the `?` marks an
@@ -594,6 +555,7 @@ impl Type {
             // delta, a `signal`, which is reported where it is written
             // (`delta.unsupported_shape`).
             Type::TypeValue
+            | Type::Tuple(_)
             | Type::Set(_)
             | Type::List { .. }
             | Type::Dict { .. }
@@ -612,6 +574,21 @@ impl Type {
             | Type::Expansion { .. }
             | Type::Unknown => Type::Delta(Box::new(of)),
         }
+    }
+
+    /// The type of the `updated` of the delta of a tuple of `positions`:
+    /// `tuple<delta<A>?, delta<B>?>`, each position's delta, null where it
+    /// has no update (TYPE-16c).
+    pub fn updated_positions(positions: &[Type]) -> Type {
+        Type::Tuple(
+            positions
+                .iter()
+                .map(|position| match Type::delta(position.clone()) {
+                    optional @ Type::Nullable(_) => optional,
+                    delta => Type::Nullable(Box::new(delta)),
+                })
+                .collect(),
+        )
     }
 }
 

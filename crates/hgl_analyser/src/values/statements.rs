@@ -185,6 +185,9 @@ impl<'a> Typer<'a> {
         let result = self.env.signature.result.clone();
         let at = self.env.declaration.at;
         let name = format!("`{}`", self.env.declaration.name);
+        self.name_pack_tests(&body, |typer, body| {
+            typer.check_body(body, result.as_ref(), at, &name);
+        });
         let (statements, _) = self.check_body(&body, result.as_ref(), at, &name)?;
         Some(Body {
             locals: self.flow.take_locals(),
@@ -1109,8 +1112,9 @@ impl<'a> Typer<'a> {
             // are read-only all the way down"; UNIT-13: so is a module
             // constant, which is no `var` either.
             if let Some((declaration, _)) = self.module_constant(&root) {
+                let reported = self.results.diagnostics.len();
                 let target = self.expression(place, None);
-                self.retract_unproven_reads(&target);
+                self.retract_unproven_reads(reported, &target);
                 self.results.diagnostics.emit(
                     error(
                         Category::Name,
@@ -1186,6 +1190,7 @@ impl<'a> Typer<'a> {
             );
         // TIME-7, TYPE-11: a window that is a part of `out` is named here,
         // and not read as the list it holds. A compound assignment reads it.
+        let reported = self.results.diagnostics.len();
         let mut target = if is_out && operator.is_none() {
             self.with_position(Modes::NAMING, Some(place.at()), |typer| {
                 typer.expression(place, None)
@@ -1234,7 +1239,7 @@ impl<'a> Typer<'a> {
         // read-only wherever the value is reached from:
         // `items[0].size`.
         if let Some((what, rule)) = Self::read_only_inside(&target) {
-            self.retract_unproven_reads(&target);
+            self.retract_unproven_reads(reported, &target);
             self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::BINDING_IMMUTABLE,

@@ -205,6 +205,8 @@ fn a_binding_can_hide_declarations_and_imports_but_cannot_reuse_lexical_names() 
             "m.hgl:5:38 name/name.duplicate UNIT-5",
             "m.hgl:5:50 name/name.duplicate UNIT-5",
             "m.hgl:7:9 name/name.duplicate UNIT-12",
+            "m.hgl:8:9 warning/name.hides_declaration UNIT-12",
+            "m.hgl:9:9 warning/name.hides_declaration UNIT-12",
             "m.hgl:12:13 name/name.duplicate UNIT-12",
             "m.hgl:13:13 name/name.duplicate UNIT-12",
             "m.hgl:15:9 name/name.duplicate UNIT-5",
@@ -661,6 +663,7 @@ fn production_names_no_test_only_declaration() {
         [
             "a.hgl:3:26 name/name.test_only TST-2",
             "a.hgl:3:37 name/name.test_only TST-2",
+            "b.hgl:6:13 warning/name.hides_declaration UNIT-12",
         ]
     );
 }
@@ -1361,6 +1364,7 @@ fn every_binding_form_binds_in_its_scope() {
             "m.hgl:11:19 name/name.unknown UNIT-10",
             "m.hgl:15:17 name/name.duplicate UNIT-5",
             "m.hgl:19:11 name/name.duplicate UNIT-12",
+            "m.hgl:20:12 warning/name.hides_declaration UNIT-12",
         ]
     );
     // `index` is bound for the `for` body alone.
@@ -1648,7 +1652,16 @@ fn node(value: i64) -> i64 {
     when { return value + seen }
 }"#,
     );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:11 warning/name.hides_declaration UNIT-12",
+            "m.hgl:16:11 warning/name.hides_declaration UNIT-12",
+            "m.hgl:17:12 warning/name.hides_declaration UNIT-12",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-18's law predicate reads its own callback formal, and FN-8's
@@ -1742,6 +1755,7 @@ const fn wrong_label(bad: i64) -> i64 => label_only(bad: bad)"#,
         checked.summary(),
         [
             "m.hgl:2:48 name/name.unknown UNIT-10",
+            "m.hgl:5:9 warning/name.hides_declaration UNIT-12",
             "m.hgl:6:21 name/name.captured FN-14",
             "m.hgl:9:42 type/argument.missing EXPR-2",
             "m.hgl:9:53 name/argument.unknown EXPR-2",

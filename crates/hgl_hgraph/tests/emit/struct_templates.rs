@@ -199,7 +199,9 @@ test concrete {
     assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));
     assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Mixed_hgl\n{"));
     // The delta's property holds each position's delta, as the pack does.
-    assert!(types.contains("::std::optional<::hglrt::delta_t<Ts_p_>>...>"));
+    assert!(types.contains(
+        "::std::optional<::hglrt::tuple_delta_t<::std::tuple<::hgraph::Str, ::hglrt::held_t<Ts_p_>...>, ::hgraph::Str, ::hglrt::delta_t<Ts_p_>...>>"
+    ), "{types}");
     let module = text_of("modules/mod-demo-pack_struct.cpp");
     assert!(
         module.contains("Row_hgl<::hgraph::Str, ::hgraph::Int>"),
