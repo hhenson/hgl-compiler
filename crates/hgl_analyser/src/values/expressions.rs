@@ -531,7 +531,7 @@ impl<'a> Typer<'a> {
         let Some(of) = self.written_type_at(asked.owner, asked.used) else {
             return (ExprKind::Unread, boolean);
         };
-        let of = of.into_owned();
+        let of = self.project_pack_pass_type(&of, asked.at());
         let held = tested_type(&value.ty);
         if !whole(held) || !whole(&of) {
             return (ExprKind::Unread, boolean);

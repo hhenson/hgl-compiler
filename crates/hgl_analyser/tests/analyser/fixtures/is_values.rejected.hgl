@@ -169,3 +169,11 @@ const fn unstated<S>(shape: Shape) -> S? {
     if shape is S { return shape }
     return null
 }
+
+# a constructor's call is a value, whose arguments are read
+struct Box<T> { value: T }
+
+const fn made() -> bool {
+    # expect-error(type, "type.mismatch")
+    return Box<i64>(value: "bad") is Box<i64>
+}

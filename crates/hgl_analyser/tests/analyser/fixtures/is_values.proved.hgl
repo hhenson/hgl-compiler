@@ -181,6 +181,18 @@ const fn is_number<const N: i64>() -> bool => N is i64
 
 const fn unlike<T, S>(x: T) -> bool requires S is Shape => x is S
 
+# the call makes `T` a value, or a type
+const fn free<T>() -> bool => T is Round
+
+# a pack's member in each pass
+const fn takes(a: Round, b: Square) -> i64 => 0
+
+const fn among<...Ps>(f: const fn(...{Ps}) -> i64, shape: Shape) -> i64 {
+    var n = 0
+    for k in arg_keys(Ps) { if shape is Ps[k] { n = n + 1 } }
+    return n
+}
+
 test is_values {
     let round = Round(name: "round", radius: 2.0)
     let square = Square(name: "square", sides: 4, side: 3.0)
@@ -214,4 +226,6 @@ test is_values {
     assert [through(round), through(shape), through(square)] == [2.0, 2.0, 0.0]
     assert [only<Round>(shape) == round, only<Flat>(shape) == null, only<Flat>(square) != null] == [true, true, true]
     assert [is_number<3>(), unlike<Round, Square>(round)] == [true, false]
+    assert [free<Round>(), free<3>()] == [true, false]
+    assert [among(takes, square), among(takes, label)] == [1, 0]
 }
