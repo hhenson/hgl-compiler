@@ -117,11 +117,23 @@ impl Program {
         self.read_const_inputs(callee, Some(arguments), true)
     }
 
-    /// The const inputs of the instance a function given as an argument
-    /// makes: its configuration takes its defaults, which no function type
-    /// supplies (FN-17, FN-18). Its other inputs are the calls' to give.
-    pub(crate) fn known_reference_inputs(&self, callee: &Callee) -> ReadInputs {
-        self.read_const_inputs(callee, None, true)
+    /// The callee `expression` calls, or gives as an argument, and the known
+    /// const inputs of the instance that makes. A function given has its
+    /// configuration's defaults, which no function type supplies (FN-17,
+    /// FN-18); its other inputs are the calls' to give.
+    pub(crate) fn made_const_inputs<'e>(
+        &self,
+        expression: &'e Expr,
+    ) -> Option<(&'e Callee, ReadInputs)> {
+        match &expression.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => Some((callee, self.known_const_inputs(callee, arguments))),
+            ExprKind::StaticCallable(callee) => {
+                Some((callee, self.read_const_inputs(callee, None, true)))
+            }
+            _ => None,
+        }
     }
 
     fn read_const_inputs(

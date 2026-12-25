@@ -854,12 +854,8 @@ type CheckedCall = (Location, CallableSource, crate::program_tables::ReadInputs)
 fn checked_calls(program: &crate::Program, body: &crate::hir::Body) -> Vec<CheckedCall> {
     let mut calls = Vec::new();
     crate::hir::walk_statements(&body.statements, &mut |value| {
-        let (callee, constants) = match &value.kind {
-            ExprKind::Call {
-                callee, arguments, ..
-            } => (callee, program.known_const_inputs(callee, arguments)),
-            ExprKind::StaticCallable(callee) => (&**callee, program.known_reference_inputs(callee)),
-            _ => return,
+        let Some((callee, constants)) = program.made_const_inputs(value) else {
+            return;
         };
         calls.push((value.at, CallableSource::of(callee), constants));
     });
@@ -881,14 +877,8 @@ impl CallableCheck {
                 let crate::hir::Node::Expression(value) = node else {
                     return;
                 };
-                let (target, constants) = match &value.kind {
-                    ExprKind::Call {
-                        callee, arguments, ..
-                    } => (callee, program.known_const_inputs(callee, arguments)),
-                    ExprKind::StaticCallable(callee) => {
-                        (&**callee, program.known_reference_inputs(callee))
-                    }
-                    _ => return,
+                let Some((target, constants)) = program.made_const_inputs(value) else {
+                    return;
                 };
                 calls.push((value.at, CallableSource::of(target), constants));
                 waiting.push(target);
