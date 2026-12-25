@@ -74,6 +74,16 @@ impl TestRecord {
         }
     }
 
+    /// The last line of the test: how it ended.
+    pub fn ending(&self) -> String {
+        match self.ended {
+            Ended::Passed => "passed".to_string(),
+            Ended::Failed(line) => format!("failed {line}"),
+            Ended::Stopped => "stopped".to_string(),
+            Ended::NotRun => "not run".to_string(),
+        }
+    }
+
     /// The same runs, of a test ended at its time limit (TST-17).
     pub fn timed_out(self) -> Self {
         Self {
@@ -117,12 +127,7 @@ fn text(target: &str, tests: &[(&str, TestRecord)]) -> String {
         for run in &test.runs {
             let _ = writeln!(text, "{run}");
         }
-        let _ = match test.ended {
-            Ended::Passed => writeln!(text, "passed"),
-            Ended::Failed(line) => writeln!(text, "failed {line}"),
-            Ended::Stopped => writeln!(text, "stopped"),
-            Ended::NotRun => writeln!(text, "not run"),
-        };
+        let _ = writeln!(text, "{}", test.ending());
     }
     text
 }

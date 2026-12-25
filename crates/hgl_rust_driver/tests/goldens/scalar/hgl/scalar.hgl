@@ -1,0 +1,27 @@
+/** Two programs over a chain of 10 nodes. */
+module bench.scalar
+
+use bench.common::{ticks, check}
+
+const fn step(value: i64, by: i64) -> i64 => (value + by) % 1000003
+
+fn chained(value: i64, const length: i64) -> i64 {
+    var last = value
+    for k in 0..<length { last = step(last, k) }
+    return last
+}
+
+/** Nodes in a row, every one active each cycle. */
+export fn chain(const n: i64, const length: i64) -> i64 {
+    let tick = ticks(n)
+    return check(chained(tick, length), tick, n)
+}
+export fn chain_out(const n: i64, const length: i64) -> i64 {
+    let made = chained(ticks(n), length)
+    return made
+}
+
+test chain_10 { eval chain(n: 1000, length: 10) }
+test chain_out_10 { eval chain_out(n: 1000, length: 10) }
+
+# eval-run: golden, 2 tests: The hand-written Rust golden the hgl-rust driver builds, and its hgraph record (#3048)

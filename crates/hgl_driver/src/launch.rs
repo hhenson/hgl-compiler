@@ -87,6 +87,31 @@ pub fn print_cases(
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
 ) -> ExitCode {
+    let (outcomes, records): (Vec<_>, Vec<_>) = cases
+        .iter()
+        .zip(run_cases(cases, run, record.is_some()))
+        .map(|(case, (outcome, record))| {
+            let name = case.identity.as_str();
+            ((name, case.kind, outcome), (case.kind, (name, record)))
+        })
+        .unzip();
+    let shown = print_outcomes(&outcomes);
+    let tests: Vec<_> = records
+        .into_iter()
+        .filter(|(kind, _)| *kind == CaseKind::Executable)
+        .map(|(_, test)| test)
+        .collect();
+    write_record(record, &tests, shown)
+}
+
+/// Runs the built ones of `cases`, or gives the reason in place of a host as
+/// theirs, and gives the outcome of every case in the same order. The record of
+/// each has its runs where `recording`.
+pub fn run_cases(
+    cases: &[&TestCase],
+    run: Result<&Host, &str>,
+    recording: bool,
+) -> Vec<(CaseOutcome, TestRecord)> {
     let mut recorded = BTreeMap::new();
     let mut outcomes: Vec<_> = cases
         .iter()
@@ -131,7 +156,7 @@ pub fn print_cases(
         if runs > 0 {
             progress::begin_counted(Phase::Testing, runs);
         }
-        let launched = launch_all(host, &launches, record.is_some());
+        let launched = launch_all(host, &launches, recording);
         recorded.extend(launched.records);
         for (slot, outcome) in launched.outcomes {
             outcomes[slot] = outcome;
@@ -141,22 +166,11 @@ pub fn print_cases(
             (host.written)(&paths);
         }
     }
-    let outcomes: Vec<_> = cases
-        .iter()
-        .zip(outcomes)
-        .map(|(case, outcome)| (case.identity.as_str(), case.kind, outcome))
-        .collect();
-    let shown = print_outcomes(&outcomes);
-    let tests: Vec<_> = cases
-        .iter()
+    outcomes
+        .into_iter()
         .enumerate()
-        .filter(|(_, case)| case.kind == CaseKind::Executable)
-        .map(|(slot, case)| {
-            let test = recorded.remove(&slot).unwrap_or_default();
-            (case.identity.as_str(), test)
-        })
-        .collect();
-    write_record(record, &tests, shown)
+        .map(|(slot, outcome)| (outcome, recorded.remove(&slot).unwrap_or_default()))
+        .collect()
 }
 
 /// One host run and the cases supplied to it.
