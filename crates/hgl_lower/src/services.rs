@@ -61,7 +61,6 @@ pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,
 };
-
 pub use unmade::{Unmade, WhyUnmade};
 
 use crate::calls::{LeftOut, left_out};
