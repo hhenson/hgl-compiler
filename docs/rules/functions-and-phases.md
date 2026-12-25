@@ -125,6 +125,8 @@ analyser: partial
 - No value of a type is a function: a call of one, `plus_one(x)()`, `[x][0]()` or `(1 + 2)()`, is `type.mismatch`
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and a `return` with no value `type.mismatch`. A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
+- A graph's direct call that is given a connection checks the anonymous function as a `fn`: each parameter is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3).
+- Left: a graph's direct call given ordinary values alone is still checked as value code (#2448).
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 - Left: a node's construct in an anonymous function given as `fn` is not reported as `node.in_composition` (#2324, FN-17a).
 
@@ -145,8 +147,12 @@ hgraph: partial
   in each instance (GEN-2) (#1884). A direct call in a hook is given the
   child it reads, `q.bid`, as an input of its own, where the hook has
   admitted it, and not the whole input, which `all_valid` alone admits
-  (TIME-1). A graph's direct call, and one waiting for pack inputs
-  (CTRL-16), is not closed and is declined.
+  (TIME-1). One waiting for pack inputs (CTRL-16) is not closed and is
+  declined.
+- A graph's direct call that is given a connection is composed as a `fn` is:
+  each parameter is a connection, and an ordinary argument is wired as a
+  constant (#1587).
+- Left: a graph's direct call given ordinary values alone is declined (#2448).
 - Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 
 ## FN-8

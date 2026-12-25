@@ -156,7 +156,10 @@ impl Typer<'_> {
         specialization: Option<bool>,
         direct_call: Option<(Location, &[Argument])>,
     ) -> CheckedAnonymous {
-        let closes = specialization.is_some() || (direct_call.is_some() && self.closes_direct());
+        let composed = direct_call.is_some_and(|(_, arguments)| self.composes_direct(arguments));
+        let temporal = specialization == Some(true) || composed;
+        let closes =
+            specialization.is_some() || composed || (direct_call.is_some() && self.closes_direct());
         // CTRL-5: a return belongs to this function alone.
         let keyed = self.check_capability_captures(function);
         let record_keys = !keyed.is_empty() && self.results.capture_key_reads().is_none();
@@ -223,7 +226,7 @@ impl Typer<'_> {
                     ty.unwrap_or(Type::Unknown),
                     true,
                 );
-                if specialization == Some(true) {
+                if temporal {
                     typer.flow.settle_category(local, ValueCategory::Connection);
                 }
             }
@@ -286,7 +289,11 @@ impl Typer<'_> {
                     let body = ImmediateCall {
                         first_local,
                         locals: typer.flow.locals().to_vec(),
-                        statements: statements.take()?,
+                        statements: if composed {
+                            statements.clone()?
+                        } else {
+                            statements.take()?
+                        },
                         nested_calls: std::mem::take(
                             &mut typer.anonymous_flow.as_mut()?.immediate_calls,
                         ),
@@ -317,7 +324,7 @@ impl Typer<'_> {
                         (first_local, count),
                         &lifted,
                         Around {
-                            value: specialization != Some(true),
+                            value: !temporal,
                             out: typer.flow.out(),
                             stopping: typer.modes.hook() == Some(Hook::Stop),
                         },
@@ -352,6 +359,18 @@ impl Typer<'_> {
     /// operand (FN-7, TYPE-18).
     fn closes_direct(&self) -> bool {
         !self.modes.graph() && !self.modes.type_query()
+    }
+
+    /// Whether a direct call given `arguments` is one of a graph's own that
+    /// a connection reaches: "A direct call in composition gives the
+    /// anonymous function kind `fn`" (FN-7). One given ordinary values alone
+    /// is still read as value code (#2448).
+    fn composes_direct(&self, arguments: &[Argument]) -> bool {
+        self.in_composition()
+            && !self.modes.type_query()
+            && arguments
+                .iter()
+                .any(|argument| self.category(&argument.value) == ValueCategory::Connection)
     }
 
     /// The direct call `(fn(x) => x + 1)(7)` supplies the parameter
@@ -401,8 +420,9 @@ impl Typer<'_> {
         let result = written
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);
+        let composed = self.composes_direct(&arguments);
         let mut template = FunctionType {
-            value: true,
+            value: !composed,
             parameters: parameters
                 .iter()
                 .map(|(name, ty)| FunctionParameter::Fixed {
@@ -435,7 +455,7 @@ impl Typer<'_> {
         // representation (CTRL-16), as a graph's direct call has none.
         let callee = if needs_pack_inputs {
             Callee::DeferredPackCall
-        } else if live_result {
+        } else if live_result && definition.is_none() {
             Callee::UnreadWithConnection
         } else if let Some(definition) = definition {
             let AnonymousDefinition {
@@ -465,7 +485,7 @@ impl Typer<'_> {
                     value,
                 });
             }
-            super::record(self.env.program, &mut body, false);
+            super::record(self.env.program, &mut body, composed);
             Callee::Anonymous(Box::new(AnonymousFunction {
                 at: function.at(),
                 template,

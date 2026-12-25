@@ -3,7 +3,8 @@
 //! an input an anonymous function captures (FN-14, TIME-9), and an assignment
 //! to a position or an entry of `out` (TIME-7, GEN-20), and an optional window
 //! or atomic input (UNIT-8, TYPE-14), and a lifted helper that takes a format
-//! pattern (FN-6, FMT-3).
+//! pattern (FN-6, FMT-3), and a graph's direct call of an anonymous function
+//! that a connection reaches (FN-7).
 
 use super::formatting::run_test_case;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
@@ -109,4 +110,16 @@ fn lifted_patterns_run_on_the_sdk() {
         assert!(output.status.success(), "{case}: {}", text(&output.stderr));
         assert_eq!(text(&output.stdout), expected, "{case}");
     }
+}
+
+/// FN-7: a graph's direct call of an anonymous function that is given a
+/// connection is composed as a `fn` is (#1587).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn direct_calls_in_a_graph_run_on_the_sdk() {
+    runs(
+        "direct_graph_calls",
+        include_str!("../fixtures/demo.direct_graph_calls.hgl"),
+        22,
+    );
 }
