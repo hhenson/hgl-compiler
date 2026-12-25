@@ -136,7 +136,7 @@ pub enum   Hold     { No, InTurn, AsValue }                                     
 pub struct Template { pub graph: GraphId, pub checks: Vec<Check>,                   // a graph's `expect`, checked where it is built (FN-20)
                       pub placed: Vec<Placed>, pub pieces: Vec<Range<u32>>,         // at start; one node a piece (merging: open)
                       pub ports: Vec<Port>, pub result: Gives }
-pub struct Placed   { pub what: Placing, pub seq: u32, pub at: Location,            // Placing: Node(NodeId) | Host { step, children, fixed, quiet }
+pub struct Placed   { pub what: Placing, pub seq: u32, pub at: Location,            // Placing: Node(NodeId) | Host { step, children, fixed }
                       pub given: Vec<Given>,                                        // per setting: Known(Constant) | AtStart(Operand)
                       pub links: Vec<Link>, pub readers: Vec<Reader> }              // per input: Direct | ByReference; who reads which part of the output
 pub struct Port     { pub role: PortRole, pub ty: Type, pub value: bool, pub designation: bool }  // PortRole: Key | Member | Accumulator | Capture
@@ -282,9 +282,8 @@ The IR holds a `Type` and asks one record a type, made from the type's definitio
   derives a resolver or a constant link (`references.md` 2). No rule asks for a device: "not how a reference is carried"
   (TIME-10, END-10).
 - **`Link`** says whether an input's source is a reference; **`Gives`** whether the result is made by a node of the graph
-  or is an endpoint or a reference passed on (FN-7). `Host.quiet` [P]: a selection written
-  `tick_on_change: false` leaves out the sample on a new selection and nothing else (CTRL-13). No field of `hgl_lower`
-  was found to hold the option by that name; not traced further.
+  or is an endpoint or a reference passed on (FN-7). A new selection always samples
+  (CTRL-13, hgl_spec#648), so a host needs no field for it.
 - **`Placed.readers`** give, per part of an output, who reads it; from them an output is interior to its piece or exported,
   and subscriber lists are per part. Hooks and drops follow from `start`, `stop` and the cells' types.
 

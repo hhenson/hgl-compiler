@@ -224,9 +224,11 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
 ## 10. References [D 12]
 **Behaviour** (`references.md` section 1 is the table of rows). A reader of a reference observes the designated
 endpoint as if wired to it (END-10). Given the designation it holds, a reader gets no tick; a new one samples the
-target; a flip of `switch` or `if` ticks once with the held value, also to the same connection (CTRL-13), unless
-written `tick_on_change: false` (END-6); a table entry designated expires for good, a selection `d[k]` binds again
-when the key returns or first appears (TIME-10); away and back in one evaluation is nothing (TIME-7). Test: the 19 row
+target; a flip of `switch` or `if` ticks once with the held value, also to the same connection (CTRL-13). A change from
+one endpoint to another always gives the whole difference: what the reader was shown and the new target lacks is removed,
+a child of a list or a struct as a key of a `dict` (hgl_spec#648) [O C16, C18]. A table entry designated expires for
+good, a selection `d[k]` binds again when the key returns or first appears (TIME-10); away and back in one evaluation is
+nothing (TIME-7). Test: the 19 row
 tests and random graphs against the model, pack, record; Miri: a stale designation never reaches a new occupant.
 **Mechanism.** No link is ever re-pointed.
 - Known at assembly (a result passed on, an alias, a field, a capture, a member's own key, the pairs of a `reduce`):

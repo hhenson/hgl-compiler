@@ -2,9 +2,9 @@
 
 The studies and reviews mark 76 points for the owner or as open. Sorted here: **A** five that the owner has
 answered (25 December): what a program means, or how one works with the system; **B** eighteen, ruled by the architect (comment 170601 on
-hgl-compiler#2929); **C** fifty-one that a study recommends: 1 to 14 are answered by the owner, 16 and 18 are open, the
-rest is taken as proposed, so that the owner can object. **D** is the list of differences from hgraph. Only slices 4e.3
-and 4e.4 of PLAN.md wait for an answer (C16, C18).
+hgl-compiler#2929); **C** fifty-one that a study recommends: 1 to 14, 16 and 18 are answered by the owner, 17 is open, the
+rest is taken as proposed, so that the owner can object. **D** is the list of differences from hgraph. No slice of PLAN.md
+waits for an answer.
 Settled and not asked again: the order by rank is promised (the owner, 21 December: "what is visible depends on rank
 ordering, anything at the same rank is non-deterministic"); inside a rank the order is the wiring's and no program may
 rely on it; between a `map`'s members it is the implementation's; no context; a panic fails the run and every `stop`
@@ -57,7 +57,7 @@ are vendored and the build is offline.
 15. Missing service rules: agreed, written with slices 6c and 8a.
 16. `all_valid`: agreed, one level deep; it does not ask optional children (END-7).
 17. A stop asked by a node: left out; core has no such operation, so there is nothing to rule.
-18. Rule text after the owner's answers: agreed (CTRL-12 stays as it is, by A1; a member that returns a reference, by A4; CTRL-13 for C18).
+18. Rule text after the owner's answers: agreed (CTRL-12 stays as it is, by A1; a member that returns a reference, by A4; CTRL-13 now goes by C18 and hgl_spec#648).
 
 ## C. The points taken as a study recommends
 
@@ -79,24 +79,22 @@ The answers are in comment 172045 on hgl-compiler#2929, those to 7 and 9 in hgl_
 13. Yes, but the owner validates each case: where hgraph and a rule differ, hgl-rust follows the rule and the case joins the list of differences (part D) with its program. It counts as settled only after that, since the rule may be the bad one.
 14. Time is given at ingress, in the cycle that takes the value, and engine time never goes back. Back-pressure is the queue and its limits, by the engine's rules (DESIGN.md 14).
 
+### Answered by the owner (25 December): 16 and 18, references and branches
+16. Yes: a child that the new target lacks is removed in the delta, for a list and a struct as for a `dict`. `if go { b } else { a }`, `a` holds bid 1 and ask 9, `b` only bid 2: when `go` turns true the delta is bid 2 and "ask removed".
+18. The option `if{tick_on_change}` is dropped, since hgraph's `if_then_else` has none (hgl_spec#648, not landed). A change from one endpoint to another always gives the whole difference, removals included: `bids` holds x and y, `asks` holds x; the change to `asks` gives x and "y removed".
+
 ### 15 to 42: only where hgl-rust would differ from hgraph
-The text is that of comment 172630, for the owner; name a number to change it. **16 and 18 are open** until the owner answers: slice
-4e.3 needs 16, slice 4e.4 needs 18. The others are taken as proposed. Each has what hgraph does today (read at `2fbf6ec83`;
+The text is that of comment 172630, for the owner; name a number to change it. 16 and 18 are answered above and **17 is
+open**. The others are taken as proposed. Each has what hgraph does today (read at `2fbf6ec83`;
 the places in its source are in the comment), the proposal and one example.
 
 **Names.** `dict` is TSD, `list<V, N>` is TSL, `ref` is REF. An *adaptor* is hgraph's `service_adaptor_impl` with its push source and sink. A *link* is new: an adaptor between two of our own processes. A *recording* is what `record` writes and `replay` reads.
 
 #### References and branches
 
-**16. A list or struct child that the newly selected input does not have. Open: the owner has not answered.**
-- *hgraph:* the child silently stops being valid. The delta names only what the new input has. For a TSD the same change gives `REMOVE`.
-- *Proposal:* the delta says it is removed, for a list and a struct as for a `dict`.
-- *Example:* `if go { b } else { a }`; `a` holds bid 1 and ask 9, `b` only bid 2. When `go` turns true hgraph gives `{0: 2}`. We would give bid 2 and "ask removed".
-
-**18. Keys lost at a quiet change of branch. Open: the owner has not answered.**
-- *hgraph:* a change of branch always ticks, and the delta names the lost keys. HGL does so too. HGL also has an option with no hgraph name, `if{tick_on_change: false}`: the new branch is read at once, but its selection gives no tick.
-- *Proposal:* with that option the lost keys are never reported, not later either.
-- *Example:* `bids` holds x and y, `asks` holds x. After a quiet change to `asks`, a node that builds its own table from the deltas keeps y for good. If it needs to know, it uses the plain `if`.
+**17. A saved copy of a selection. Open: one more word from the owner is awaited.**
+- *As written, and as in hgraph:* the copy does not follow the key. A saved dictionary entry expires for good, and the key coming back is a new target (END-10). The selection it was taken from does follow.
+- The design goes by this until the owner says otherwise; no slice waits for it.
 
 #### Types and native code
 
@@ -198,7 +196,6 @@ hgraph has WebSocket and HTTP, and no plain TCP.
 
 #### As hgraph does, or internal
 - 15. The same endpoint under another designation: the reader is not woken.
-- 17. A sampled copy of a selection does not follow the key: a saved dictionary entry expires for good and the key coming back is a new target (END-10); the selection it was taken from does follow.
 - 20. A new shape (a container with its own delta) is spec and engine work, not library syntax.
 - 22. Internal to Rust. A native type stored in a frame: `Stored` is written by the engine's macro, which checks each field; a type with `unsafe` of its own lives in a crate without the `forbid`.
 - 27. Each process has its own evaluation time; only the order within one link is promised (as two programs over Kafka).
@@ -233,6 +230,7 @@ The program of the first three is `bill` of `645.v1` (hgl_spec#645), captured, w
 | `try_except_` keeps the child graph and its state. Work due in the failed cycle is dropped, later timers stay | The part stops and its state and timers are gone. A new one starts at the next input tick (ERR-8) | Ruled by the owner |
 | `exception_time_series` keeps the node and its state | The same rule as for a graph | Ruled by the owner |
 | No setting | `capture{restart: bool}`, default true | Ruled by the owner |
+| At a change of target, a child of a list or a struct that the new target lacks silently stops being valid (the program of C16) | It is removed in the delta, as a key of a `dict` is (CTRL-13, hgl_spec#648) | Ruled by the owner |
 | A branch, a `map` or a `capture` that holds a sink is dropped where nothing reads its result, and the sink with it | It stays with its sink (FN-3, hgl_spec#643 item 2; hgl-compiler#3016) | To be validated |
 
 hgraph is not changed. For the hgraph target the compiler declines `restart: false` with a clear message; a plain `capture`

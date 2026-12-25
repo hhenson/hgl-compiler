@@ -222,9 +222,9 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   `(path, argument)`, 24 B; a host has an inbox. A stale one is dropped when met, by its generation.
 - **A selection is not a saved `ref`** (F11, G4). `d[k]` keeps its keys and its resolver resolves level by level: a level with an entry is
   watched, one without is in that table's wanted keys, looked at on insertion only; a growing list: a watch on its size.
-- **A quiet selection** (`tick_on_change: false`): the resolver adopts the new target with the target's own stamp, so neither followers nor
-  value readers tick (C3, END-6, CTRL-13). Any other flip of `if` or `switch` ticks the resolver's slot, also when both branches are one
-  connection (F5b). A `ref` input, a follower, wakes on `changed_at`; after its target expired, a write of the empty designation wakes the
+- **A change of endpoint always gives the whole difference** (the owner, hgl_spec#648): what the reader was shown and the new target lacks is
+  removed, a child of a list or a struct as a key of a `dict`. Every flip of `if` or `switch` ticks the resolver's slot, also when both
+  branches are one connection (F5b, CTRL-13). A `ref` input, a follower, wakes on `changed_at`; after its target expired, a write of the empty designation wakes the
   follower once and no value reader (C4, TIME-10).
 - **Away and back** in one evaluation nets to nothing (G6, TIME-7): the resolver runs after the writer and sees one designation.
 
@@ -309,7 +309,7 @@ A node whose result nothing uses is wired out (FN-3, hgl_spec#643): a test's pro
 | F4, G7, A3, C6 | Two planes | `let r = map(f, prices)`, `f` silent: adding "a" ticks `keys(r)`, not `r`, and `valid(r)` is false; `invalidate(out)` in the child later ticks `r` with `removed: ["a"]`, not `keys(r)` |
 | F5a | A sample has no delta | `map(f, prices, w)`, `w` a valid window; add a key: the child sees `modified(w)` and `delta_value(w)` is `err` |
 | F5b | A flip ticks | `if c { a } else { a }`: a flip of `c` ticks the reader once with the held value |
-| F5c, C3 | Quiet selection | `if {tick_on_change: false} c { a } else { b }`: a flip does not tick; `last_modified` is the selected result's |
+| F5c | Lost children | `if c { a } else { b }` over `list<i64, 2>`, a struct and a `dict`; `b` lacks a child that `a` holds: the flip gives `b`'s values and that child removed |
 | F5d, F9, C6 | Tick on validity | `out: set<i64>` never published; add 1 and remove 1 in one evaluation: valid, empty, one tick |
 | F6, C8 | Due bit from `start` | `map(f, prices)`, `f`: `start { schedule(scheduler, 0s) }`, `when scheduled() { out = 1 }`: 1 in the cycle the key enters |
 | F7 | `held` | `map{join: .outer}(f, xs, ys)`; one cycle removes "a" from `xs` and adds it to `ys`: the child's state survives |
