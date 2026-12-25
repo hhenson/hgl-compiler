@@ -22,6 +22,9 @@ pub(super) enum Answered {
     /// A requirement the enclosing declaration states (GEN-7): its
     /// position among that declaration's requirements.
     Stated(usize),
+    /// One that it states of every member of a type pack (GEN-10), of which
+    /// the types supplied name one. Each instance gives the answer (GEN-7e).
+    StatedOfMember,
     /// The one most-specific candidate that takes the types
     /// supplied (GEN-5).
     Selected {
