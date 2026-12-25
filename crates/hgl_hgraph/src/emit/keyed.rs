@@ -63,12 +63,15 @@ pub(super) struct Keyed;
 /// an enum, a struct hgraph holds as a bundle, a tuple or a growing list of
 /// such, and the id of a client or of a request of a service (CSVC-6).
 fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
-    keyable(emitter.program, ty).then_some(())?;
+    let program = emitter.program;
+    keyable(program, ty, &mut |key| bundled(program, key).is_some()).then_some(())?;
     emitter.named_type(ty)
 }
 
 /// True where hgraph holds a value of `ty` as a member of a set ([`key`]).
-fn keyable(program: &Program, ty: &Type) -> bool {
+/// `held` says whether a struct has a nominal bundle: a caller that is itself
+/// part of that check keeps its bound of the depth (TYPE-6).
+pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) -> bool) -> bool {
     match ty {
         Type::Scalar(scalar) => {
             !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
@@ -78,13 +81,16 @@ fn keyable(program: &Program, ty: &Type) -> bool {
             ..
         } => true,
         Type::Tuple(positions) => {
-            !positions.is_empty() && positions.iter().all(|position| keyable(program, position))
+            !positions.is_empty()
+                && positions
+                    .iter()
+                    .all(|position| keyable(program, position, held))
         }
         Type::List {
             element,
             size: None,
-        } => keyable(program, element),
-        _ => id(program, ty) || is_native_value(program, ty) || bundled(program, ty).is_some(),
+        } => keyable(program, element, held),
+        _ => id(program, ty) || is_native_value(program, ty) || held(ty),
     }
 }
 

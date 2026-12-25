@@ -104,7 +104,7 @@ hgraph: partial
   at any depth, and makes no node (`hglrt::made`, #1225). A field is the
   connection, or the constant of the ordinary value, `null` among them, that it
   is given. One left out is its default's constant, or a child that is never
-  valid. A connection of another type that the field takes (ERR-15) is adapted
+  valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
 - Left: Reports defaults whose specialization cannot be emitted (#728), and a
   constructor whose struct has no temporal form here (TYPE-9). Cold evaluation
@@ -243,9 +243,9 @@ hgraph: partial
   atomic struct connections, and maps supported children to endpoints. An atomic
   struct's whole value carries a list field, fixed or growing, across hgraph's value
   layer as the bundle's `list_value` schema, packed and read through the list's own
-  value. It also carries set and dictionary fields with supported scalar keys
-  and scalar or enum dictionary entries, using hgraph's `Set` and `Map` value
-  schemas. The same-module tests cover lifting over the three collection
+  value. It also carries set and dictionary fields as hgraph's `Set` and `Map`
+  value schemas, with the keys a set or a dictionary has alone and each entry
+  that a field may be. The same-module tests cover lifting over the three collection
   fields and a source-located diagnostic for an unsupported dictionary field.
 - Writes an atomic of a list, a set or a dictionary, `atomic<list<i64>>`, as one
   endpoint of the whole collection (`emit/wholes.rs`), which a `burst` gives
@@ -294,6 +294,14 @@ hgraph: partial
   key, the tuple of both (CSVC-6, CSVC-23), as the library's scalar, so such a
   struct is written wherever one with a `str` field is, and an id alone is a
   connection of one endpoint (#2832).
+- Writes a struct and a tuple with a set or a dictionary as a part, each a child
+  of its own form, `TSS` or `TSD`: it ticks, is read, published by its own delta
+  and wired alone, as `listener.streams` to a `map`. An entry may be what a
+  struct's field may be, a struct or another dictionary among them (#2834). As a
+  node's configuration a struct with a `result` at any depth is wrapped, as
+  hgraph has no hash of one (FN-1).
+  Left: a key removed and given again in one evaluation, its nested set or
+  dictionary as it was, ticks there as in a list; alone it does not (TIME-7, #2026).
 - Holds a struct's field of a nullable bundled struct, `working: Order?`, in
   its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
   struct is an atomic struct's whole value, `atomic<Book>` (#1894), a
@@ -304,9 +312,8 @@ hgraph: partial
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with no position (#1173) or an atomic one, a tuple as a
   bundled list's or window's element,
-  bundles with unsupported field or type argument schemas (including dictionary
-  fields with composite entries and keyed fields with non-scalar keys), structural
-  set, dictionary and atomic children of tuples, a nullable list, set or
+  bundles with unsupported field or type argument schemas, atomic children of
+  tuples, a nullable list, set or
   dictionary (#2351, #2587), nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
