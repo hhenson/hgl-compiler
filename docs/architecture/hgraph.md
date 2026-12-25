@@ -1094,7 +1094,9 @@ running it, and what running it does cannot be undone, so the package does
 not try the lookup first.
 
 The CTest label `integration` marks what joins units in a run of the graph, much
-of it in real time (`hglrt_integration_tests`), apart from the unit tests.
+of it in real time (`hglrt_integration_tests`), apart from the unit tests. It
+marks `output_flush` too, a process for each stream that `write` flushes
+(OUT-2).
 
 The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
