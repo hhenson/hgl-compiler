@@ -6788,3 +6788,110 @@ fn a_struct_applied_in_a_generic_argument_is_held_to_its_requires() {
         checked.report
     );
 }
+
+/// GEN-6d, GEN-7a, GEN-16: a requirement that writes no arrow gives the
+/// body the result the operator declares for the types it supplies, which
+/// every candidate gives. A field the result lacks is `member.unknown` where
+/// the body is declared (EXPR-7). A result no input decides stays unknown
+/// (#2767).
+#[test]
+fn a_requirement_with_no_arrow_gives_the_operators_declared_result() {
+    let declared = concat!(
+        "struct Point {\n    x: i64\n}\n",
+        "operator as_point<T>(value: T) -> Point\n",
+        "impl const fn as_point(value: i64) -> Point => Point(x: value)\n",
+        "operator listed<V>(value: V) -> list<V>\n",
+        "impl const fn listed(value: i64) -> list<i64> => [value]\n",
+        "operator made<V, R>(value: V) -> R\n",
+        "impl const fn made(value: i64) -> Point => Point(x: value)\n",
+    );
+    for (body, expected) in [
+        (
+            "const fn read<T>(v: T) -> i64 requires as_point(T) => as_point(v).x",
+            None,
+        ),
+        (
+            "const fn first<T>(v: T) -> T requires listed(T) => listed(v)[0]",
+            None,
+        ),
+        (
+            "fn hook<T>(v: T) -> i64 requires as_point(T) { when { return as_point(v).x } }",
+            None,
+        ),
+        (
+            "const fn open<T>(v: T) -> i64 requires made(T) => made(v).nope",
+            None,
+        ),
+        (
+            "const fn read<T>(v: T) -> i64 requires as_point(T) => as_point(v).nope",
+            Some("m.hgl:11:67 name/member.unknown EXPR-7"),
+        ),
+        (
+            "const fn first<T>(v: T) -> i64 requires listed(T) => listed(v)[0]",
+            Some("m.hgl:11:54 type/type.mismatch EXPR-5"),
+        ),
+    ] {
+        let checked = module(&format!("{declared}{body}\n"));
+        let expected: Vec<_> = expected.into_iter().collect();
+        assert_eq!(checked.summary(), expected, "{body}: {}", checked.report);
+    }
+}
+
+/// GEN-7b, GEN-7c: a candidate's condition on a value the body passes on
+/// holds where the body states the same of it, whether the body declares the
+/// type of the value or not. One that states another, or states it under a
+/// disjunction, does not make the candidate known (#778).
+#[test]
+fn a_candidates_condition_the_body_states_holds() {
+    for (stated, expected) in [
+        (
+            "<const N: i64>(items: list<i64, N>) -> i64 requires N != 0",
+            None,
+        ),
+        ("<N>(items: list<i64, N>) -> i64 requires N != 0", None),
+        (
+            "<N>(items: list<i64, N>) -> i64 requires 0 != N && N != 7",
+            None,
+        ),
+        ("<N>(items: list<i64, N>) -> i64", Some(())),
+        ("<N>(items: list<i64, N>) -> i64 requires N != 1", Some(())),
+        (
+            "<N>(items: list<i64, N>) -> i64 requires N != 0 || N == 0",
+            Some(()),
+        ),
+        (
+            "<N, M>(items: list<i64, N>, more: list<i64, M>) -> i64 requires M != 0",
+            Some(()),
+        ),
+    ] {
+        for declared in [
+            // Core's own `reduce`, in a graph.
+            format!("fn total{stated} => reduce(add_, items)\n"),
+            // One value candidate, whose `N` declares its type.
+            format!(
+                "operator pick<C>(items: C) -> i64\n\
+                 impl const fn pick<const N: i64>(items: list<i64, N>) -> i64 requires N != 0 => 1\n\
+                 const fn total{stated} => pick(items)\n"
+            ),
+        ] {
+            let checked = module(&declared);
+            // The second takes no `N` whose type the body leaves open.
+            if declared.starts_with("operator") && !stated.starts_with("<const") {
+                continue;
+            }
+            let codes: Vec<_> = checked
+                .summary()
+                .iter()
+                .filter(|line| line.contains("operator/operator.no_candidate GEN-5"))
+                .map(|_| ())
+                .collect();
+            assert_eq!(
+                codes,
+                Vec::from_iter(expected),
+                "{declared}: {}",
+                checked.report
+            );
+            assert_eq!(checked.summary().len(), codes.len(), "{}", checked.report);
+        }
+    }
+}
