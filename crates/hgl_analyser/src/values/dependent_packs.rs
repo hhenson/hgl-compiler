@@ -445,17 +445,25 @@ impl Typer<'_> {
                 match bind(program, &template, &callback, &arguments, &excluded) {
                     Ok(bound) => {
                         reflected = bound.reflected;
+                        let mut captured = bound.captured;
+                        let own_named = bound.own_named;
+                        rejected |= !self.read_plain_functions(
+                            &callback,
+                            &supplied,
+                            &mut captured,
+                            assigned,
+                            values,
+                        );
                         if let Some(slot) =
                             type_pack(&signature.parameters[slot], &signature.generics)
                         {
-                            packs.push(TypePackArgument::keyed(slot, bound.captured.clone()));
+                            packs.push(TypePackArgument::keyed(slot, captured.clone()));
                         }
-                        for ((offset, _), (key, _)) in supplied.iter().zip(bound.captured) {
+                        for ((offset, _), (key, _)) in supplied.iter().zip(captured) {
                             if let Some((_, recorded)) = &mut assigned[*offset].pack {
                                 *recorded = key;
                             }
                         }
-                        let own_named = bound.own_named;
                         specialize_named_pack(&mut callback, own_named);
                     }
                     Err(Fault::Deferred) => {}
@@ -530,6 +538,43 @@ impl Typer<'_> {
         (packs, rejected, (deferred, owned))
     }
 
+    /// FN-17e condition 2: as [`Self::read_forwarded_functions`], for the
+    /// call of a plain function. `supplied` are the pack's arguments by
+    /// their written position and `captured` their entries, whose types the
+    /// functions read here complete. False when an entry was rejected.
+    fn read_plain_functions(
+        &mut self,
+        callback: &Expr,
+        supplied: &[(usize, Expr)],
+        captured: &mut [(PackKey, Type)],
+        assigned: &[Assigned],
+        values: &mut [Option<Expr>],
+    ) -> bool {
+        let Type::Function(actual) = &callback.ty else {
+            return true;
+        };
+        let reported = self.results.diagnostics.len();
+        for ((offset, _), (key, ty)) in supplied.iter().zip(captured.iter_mut()) {
+            let entry = &assigned[*offset];
+            if entry.forwarded.is_some() || !self.deferred_function(&entry.value) {
+                continue;
+            }
+            if let Some(value) = self.pack_function(&entry.value, actual, key) {
+                *ty = value.ty.clone();
+                values[*offset] = Some(value);
+            }
+        }
+        if self.results.diagnostics.len() == reported {
+            let entries: Vec<_> = supplied
+                .iter()
+                .zip(captured.iter())
+                .map(|((offset, value), (key, _))| (values[*offset].as_ref().unwrap_or(value), key))
+                .collect();
+            self.forwarded_function_laws_met(callback, &entries);
+        }
+        self.results.diagnostics.len() == reported
+    }
+
     /// FN-8 and FN-17: read each function named in a pack declared for a
     /// callback against the callback parameter its key reaches. A pack
     /// gives each entry its argument as a call of the callback does, so a
@@ -577,31 +622,12 @@ impl Typer<'_> {
             let Some(node) = given[index].node.clone() else {
                 continue;
             };
-            let reached = pack.keys.get(entry).and_then(|key| {
-                actual.parameters.iter().find(|input| {
-                    let packed = input.declared().and_then(|parameter| parameter.pack);
-                    match key {
-                        PackKey::Name(name) => {
-                            input.name() == Some(name.as_str()) && packed.is_none()
-                        }
-                        PackKey::Position(_) => packed == Some(Pack::Positional),
-                    }
-                })
-            });
-            let Some(reached) = reached else { continue };
-            if let Type::Function(template) = reached.ty() {
-                let mut value = self.function_argument(&node, template);
-                // FN-17: the function given has the function type's
-                // parameter and result types, so its entry is of that type.
-                if matches!(value.ty, Type::Function(_)) {
-                    value.ty = reached.ty().clone();
-                }
+            let Some(key) = pack.keys.get(entry) else {
+                continue;
+            };
+            if let Some(value) = self.pack_function(&node, &actual, key) {
                 pack.types[entry] = value.ty.clone();
                 given[index].value = value;
-            } else {
-                // FN-17: the parameter it reaches takes no function, and
-                // the entry is read there as a value is.
-                self.read_source(&node, Some(&Type::Unknown));
             }
         }
         if self.results.diagnostics.len() == reported {
@@ -615,6 +641,38 @@ impl Typer<'_> {
             self.forwarded_function_laws_met(&given[callback].value, &entries);
         }
         self.results.diagnostics.len() == reported
+    }
+
+    /// FN-17e condition 2: the function named at `node`, read against the
+    /// parameter of the callback `actual` that its pack key reaches. None
+    /// where that parameter takes no function, which is reported here, or
+    /// where a pack of the callback's own takes the entry by name.
+    fn pack_function(
+        &mut self,
+        node: &SourceUse,
+        actual: &FunctionType,
+        key: &PackKey,
+    ) -> Option<Expr> {
+        let reached = actual.parameters.iter().find(|input| {
+            let packed = input.declared().and_then(|parameter| parameter.pack);
+            match key {
+                PackKey::Name(name) => input.name() == Some(name.as_str()) && packed.is_none(),
+                PackKey::Position(_) => packed == Some(Pack::Positional),
+            }
+        })?;
+        let Type::Function(template) = reached.ty() else {
+            // FN-17: the parameter it reaches takes no function, and
+            // the entry is read there as a value is.
+            self.read_source(node, Some(&Type::Unknown));
+            return None;
+        };
+        let mut value = self.function_argument(node, template);
+        // FN-17: the function given has the function type's
+        // parameter and result types, so its entry is of that type.
+        if matches!(value.ty, Type::Function(_)) {
+            value.ty = reached.ty().clone();
+        }
+        Some(value)
     }
 
     /// GEN-18 condition 2, FN-17e condition 2: the `requires` of the
