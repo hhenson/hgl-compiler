@@ -65,6 +65,8 @@ mod ref_start;
 mod same_state;
 #[path = "emit/services.rs"]
 mod services;
+#[path = "emit/struct_names.rs"]
+mod struct_names;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]

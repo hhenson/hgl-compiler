@@ -1259,18 +1259,25 @@ impl Emitter<'_> {
             traits.push_str(&hash_of(&delta));
         }
         // TYPE-9: what hgraph needs to hold it as a temporal value
-        // (`structs`). TYPE-6: a struct that holds itself has no bundle,
-        // but is still named (`type_named`), so that the library writes
+        // (`structs`), where each field has a form there; it is named
+        // (`type_named`) either way. TYPE-6: a struct that holds itself has
+        // no bundle, but is still named, so that the library writes
         // a value of it, and its nullable form is `recursive`
         // (`nullable_of`, which `result_or_null` of ERR-15 goes through).
         if has_delta {
             traits.push_str(&self.bundle_traits(
                 index,
                 &qualified,
-                &delta,
                 &specialized,
                 &parameters[..read.generics.len()],
                 &queries,
+            ));
+            traits.push_str(&self.type_named_traits(
+                index,
+                &qualified,
+                Some(&delta),
+                &specialized,
+                &parameters[..read.generics.len()],
             ));
         } else if self_holding {
             traits.push_str(&self.type_named_traits(

@@ -161,6 +161,8 @@ mod tuple_fields;
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]
 mod unbounded_source;
+#[path = "hgraph/unbundled_structs.rs"]
+mod unbundled_structs;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
 #[path = "hgraph/wake_guard.rs"]
