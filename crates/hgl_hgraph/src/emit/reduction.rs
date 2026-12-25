@@ -141,8 +141,15 @@ impl Emitter<'_> {
 
         let runtime = crate::runtime::NAMESPACE;
         let holds = self.holds(reduction.at, &[hgl_lower::services::ChildKind::Reduce]);
-        holds.named(format!(
+        let reduced = holds.named(format!(
             "::{runtime}::ordered_list_reduce<{name}>({WIRING}, {name}items_, {name}zero_{capture_argument})"
-        ))
+        ));
+        // FN-3: keep a reduction whose child holds a sink with one passive
+        // no-output reader in the enclosing graph.
+        if reduction.child.holds_sink {
+            format!("::{runtime}::keep({WIRING}, {reduced})")
+        } else {
+            reduced
+        }
     }
 }

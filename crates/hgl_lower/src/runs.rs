@@ -173,6 +173,16 @@ impl Runs {
     pub fn is_empty(&self) -> bool {
         self.evals.is_empty() && self.applications.is_empty()
     }
+
+    /// Every planned run in `self`, mutable, for post-lowering passes such as
+    /// sink marking (FN-3).
+    pub(crate) fn plans_mut(&mut self) -> impl Iterator<Item = &mut Result<RunPlan, Unwritten>> {
+        let evals = self
+            .evals
+            .values_mut()
+            .flat_map(|plans| plans.iter_mut().map(|(_, plan)| plan));
+        evals.chain(self.applications.values_mut())
+    }
 }
 
 /// One run: an eval's (TST-5, TST-8, CEVAL-1), or an application's

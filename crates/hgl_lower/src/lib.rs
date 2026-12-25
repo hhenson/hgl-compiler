@@ -79,6 +79,7 @@ pub mod references;
 pub mod runs;
 pub mod selection;
 pub mod services;
+mod sinks;
 pub mod statement;
 pub mod types;
 pub mod wire;
@@ -152,8 +153,9 @@ pub fn lower<'a>(
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
-    let runs = Runs::of(program, &instances, &readers, passes);
+    let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
+    graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,
         instances,

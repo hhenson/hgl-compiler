@@ -1,0 +1,325 @@
+//! FN-3, hgl_spec#643, hgl-compiler#3016: a sink inside an `if` branch,
+//! `switch`, `capture`, `map`, or `reduce` stays wired and runs even when
+//! nothing reads the host's result, while an unread host with no sink in it
+//! runs nothing.
+//!
+//! ERR-8 boundary: none of these tests place a sink ranked after a failing
+//! node inside a `capture`.
+
+use super::formatting::run_test_case;
+use super::{argument, hgl_in, scratch, sdk_named, text, write};
+
+const SOURCE: &str = r#"module probe.sinks
+
+export subscribe quoted(key: i64) -> i64
+export publish audit(amount: i64)
+
+fn receipt(amount: i64) { when { debug_print("paid {}", amount) } }
+fn charge(x: i64) -> i64 {
+    when {
+        debug_print("charge {}", x)
+        return x + 1
+    }
+}
+fn bill(x: i64) -> i64 {
+    receipt(x)
+    return charge(x)
+}
+fn book(x: i64) { receipt(x) }
+fn member(key: str, x: i64) -> i64 {
+    receipt(x)
+    return x
+}
+
+# The five graphs from hgl-compiler#3016.
+fn plain(x: i64) -> i64 {
+    let ignored = bill(x)
+    return x
+}
+fn arm(x: i64) -> i64 {
+    let ignored = if x >= 0 { bill(x) } else { x }
+    return x
+}
+fn cap(x: i64) -> i64 {
+    let ignored = capture(bill, x)
+    return x
+}
+fn cap_sink(x: i64) -> i64 {
+    let ignored = capture(book, x)
+    return x
+}
+fn mapped(d: dict<str, i64>) -> dict<str, i64> {
+    let ignored = map(member, d)
+    return d
+}
+
+# Branch in a branch.
+fn nested_arm(x: i64) -> i64 {
+    let ignored = if x >= 0 {
+        let inner = if x > 0 { bill(x) } else { x }
+        x
+    } else {
+        x
+    }
+    return x
+}
+
+# Result appears read by an unused downstream chain (`let b = a + 1`).
+fn unread_chain(x: i64) -> i64 {
+    let a = if x >= 0 { bill(x) } else { x }
+    let b = a + 1
+    return x
+}
+
+# Generic child (both callback-generic and type-generic).
+fn apply_in_arm(step: fn(i64) -> i64, x: i64) -> i64 {
+    let ignored = if x >= 0 { step(x) } else { x }
+    return x
+}
+fn generic_sink(x: i64) -> i64 => apply_in_arm(bill, x)
+fn generic_pure(x: i64) -> i64 => apply_in_arm(charge, x)
+
+fn log_any<T>(value: T) { when { debug_print("any {}", value) } }
+fn typed_sink<T>(flag: bool, value: T) -> T {
+    let ignored = if flag {
+        log_any(value)
+        value
+    } else {
+        value
+    }
+    return value
+}
+fn generic_typed(flag: bool, x: i64) -> i64 => typed_sink(flag, x)
+
+# Unread `if` with no sink in it still runs nothing.
+fn arm_no_sink(x: i64) -> i64 {
+    let ignored = if x >= 0 { charge(x) } else { x }
+    return x
+}
+
+# Failure of `charge` in `arm` ends the run; in `cap` it does not.
+# ERR-8: `receipt` is wired before `failing_charge` and takes only `x`, so no
+# sink ranks after the failing node of `capture`.
+fn failing_charge(x: i64) -> i64 {
+    when {
+        return 10 // x
+    }
+}
+fn failing_bill(x: i64) -> i64 {
+    receipt(x)
+    return failing_charge(x)
+}
+fn arm_fail(x: i64) -> i64 {
+    let ignored = if x >= 0 { failing_bill(x) } else { x }
+    return x
+}
+fn cap_fail(x: i64) -> i64 {
+    let ignored = capture(failing_bill, x)
+    return x
+}
+
+# Service calls (`subscribe` and `publish`) in unread branches.
+const fn scale_keys(keys: set<i64>) -> dict<i64, i64> {
+    var out: dict<i64, i64> = {:}
+    for k in keys { out[k] = k * 10 }
+    return out
+}
+fn note_keys(keys: set<i64>) {
+    when {
+        for k in keys { debug_print("sub {}", k) }
+    }
+}
+fn note_published(entries: dict<requestor_id, i64>) {
+    when {
+        for k, v in entries { debug_print("pub {}", v) }
+    }
+}
+adaptor desk serves quoted, audit {
+    note_keys(quoted.keys)
+    quoted = scale_keys(quoted.keys)
+    note_published(audit.amount)
+}
+fn unread_subscribe(x: i64) -> i64 {
+    let ignored = if x >= 0 { quoted(x) } else { x }
+    return x
+}
+fn unread_publish(x: i64) -> i64 {
+    let ignored = if x >= 0 {
+        audit(x)
+        x
+    } else {
+        x
+    }
+    return x
+}
+
+# Unread `switch` and `reduce` with a sink.
+fn switched(x: i64) -> i64 {
+    var out: i64 = x
+    switch x {
+        case 1: { out = bill(x) }
+        default: { out = x }
+    }
+    return x
+}
+fn combine(acc: i64, item: i64) -> i64 {
+    receipt(item)
+    return acc + item
+}
+fn reduced(xs: list<i64>) -> list<i64> {
+    let ignored = reduce(combine, xs, 0)
+    return xs
+}
+
+test plain_case {
+    assert eval plain(x: [1, 2]) == [1, 2]
+}
+test arm_case {
+    assert eval arm(x: [1, 2]) == [1, 2]
+}
+test cap_case {
+    assert eval cap(x: [1, 2]) == [1, 2]
+}
+test cap_sink_case {
+    assert eval cap_sink(x: [1, 2]) == [1, 2]
+}
+test mapped_case {
+    assert eval mapped(d: [{"a": 1}, {"a": 2}]) == [{"a": 1}, {"a": 2}]
+}
+test nested_arm_case {
+    assert eval nested_arm(x: [0, 1, 2]) == [0, 1, 2]
+}
+test unread_chain_case {
+    assert eval unread_chain(x: [1, 2]) == [1, 2]
+}
+test generic_sink_case {
+    assert eval generic_sink(x: [1, 2]) == [1, 2]
+}
+test generic_pure_case {
+    assert eval generic_pure(x: [1, 2]) == [1, 2]
+}
+test generic_typed_case {
+    assert eval generic_typed(flag: [false, true], x: [1, 2]) == [1, 2]
+}
+test arm_no_sink_case {
+    assert eval arm_no_sink(x: [1, 2]) == [1, 2]
+}
+test failure_in_arm_ends_run {
+    assert raises("numeric.division_by_zero") {
+        eval arm_fail(x: [1, 0])
+    }
+}
+test failure_in_cap_continues {
+    assert eval cap_fail(x: [1, 0, 2]) == [1, 0, 2]
+}
+test service_subscribe_in_unread_branch {
+    bind desk
+    assert eval unread_subscribe(x: [1, 2]) == [1, 2]
+}
+test service_publish_in_unread_branch {
+    bind desk
+    assert eval unread_publish(x: [1, 2]) == [1, 2]
+}
+test switched_case {
+    assert eval switched(x: [1, 2]) == [1, 2]
+}
+test reduced_case {
+    assert eval reduced(xs: [[1, 2]]) == [[1, 2]]
+}
+"#;
+
+/// Checks that `printed` has two cycles, each printing `paid n` and `charge n`
+/// in either order within the cycle.
+fn assert_paid_and_charge(case: &str, printed: &str, values: &[i64]) {
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(
+        lines.len(),
+        values.len() * 2,
+        "{case}: unexpected output:\n{printed}"
+    );
+    for (cycle, &value) in values.iter().enumerate() {
+        let mut pair = vec![lines[cycle * 2], lines[cycle * 2 + 1]];
+        pair.sort_unstable();
+        let mut expected = vec![format!("charge {value}"), format!("paid {value}")];
+        expected.sort_unstable();
+        assert_eq!(pair, expected, "{case} cycle {cycle}:\n{printed}");
+    }
+}
+
+/// FN-3, hgl_spec#643, hgl-compiler#3016: runs all child-sink cases on the
+/// hgraph SDK and checks both return traces and printed sink lines.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn child_sinks_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("child_sinks");
+    let file = write(&root, "probe.sinks.hgl", SOURCE);
+    let kept = root.join("build");
+    let kept_at = argument(&kept);
+    let output = hgl_in(
+        &["test", &file, "--target", "hgraph", "--keep", &kept_at],
+        &[],
+        &[],
+    );
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("executable cases: 17 passed, 0 failed, 0 not run\n"),
+        "{stdout}{stderr}"
+    );
+
+    let results = root.join("results");
+    let run = |case: &str| {
+        let out = run_test_case(&kept, &results, "probe.sinks", case);
+        assert!(out.status.success(), "{case}: {}", text(&out.stderr));
+        text(&out.stdout)
+    };
+
+    // Five graphs from #3016.
+    assert_eq!(run("plain_case"), "paid 1\npaid 2\n");
+    assert_paid_and_charge("arm_case", &run("arm_case"), &[1, 2]);
+    assert_paid_and_charge("cap_case", &run("cap_case"), &[1, 2]);
+    assert_eq!(run("cap_sink_case"), "paid 1\npaid 2\n");
+    assert_eq!(run("mapped_case"), "paid 1\npaid 2\n");
+
+    // Branch in a branch, `let b = a + 1`, generic children, unread no-sink `if`.
+    assert_paid_and_charge("nested_arm_case", &run("nested_arm_case"), &[1, 2]);
+    assert_paid_and_charge("unread_chain_case", &run("unread_chain_case"), &[1, 2]);
+    assert_paid_and_charge("generic_sink_case", &run("generic_sink_case"), &[1, 2]);
+    assert_eq!(run("generic_pure_case"), "");
+    assert_eq!(run("generic_typed_case"), "any 2\n");
+    assert_eq!(run("arm_no_sink_case"), "");
+
+    // Service calls in unread branches.
+    assert_eq!(run("service_subscribe_in_unread_branch"), "sub 1\nsub 2\n");
+    assert_eq!(run("service_publish_in_unread_branch"), "pub 1\npub 2\n");
+
+    // Unread `switch` and `reduce` with sinks.
+    assert_paid_and_charge("switched_case", &run("switched_case"), &[1]);
+    assert_eq!(run("reduced_case"), "paid 1\npaid 2\n");
+}
+
+/// FN-3, hgl_spec#643, hgl-compiler#3016: verifies `SOURCE` emits cleanly on
+/// `--target hgraph` with `::hglrt::keep` on every sink-holding host even
+/// without the C++ SDK.
+#[test]
+fn child_sinks_source_emits_cleanly() {
+    let root = scratch("child_sinks_emit");
+    let file = write(&root, "probe.sinks.hgl", SOURCE);
+    let out_dir = root.join("emitted");
+    let out_arg = argument(&out_dir);
+    let output = hgl_in(
+        &["emit", &file, "--target", "hgraph", "--out", &out_arg],
+        &[],
+        &[],
+    );
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    let unit = std::fs::read_to_string(out_dir.join("modules/mod-probe-sinks.cpp"))
+        .expect("emitted C++ module");
+    assert!(unit.contains("::hglrt::keep("), "{unit}");
+}

@@ -1073,7 +1073,15 @@ impl<'a> Printer<'a> {
                 emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
             }
             Wired::Capture { capture, .. } => {
-                emitter.capture_step(scope, self, at, capture, wire.sequenced)
+                let port = emitter.capture_step(scope, self, at, capture, wire.sequenced)?;
+                // FN-3: keep a capture whose child holds a sink with one
+                // passive no-output reader on the capture's output, including
+                // where that is the error alone.
+                Some(if capture.child.holds_sink && port != "0" {
+                    format!("::{}::keep({WIRING}, {port})", runtime::NAMESPACE)
+                } else {
+                    port
+                })
             }
             Wired::Captured { capture, error, .. } => {
                 let boundary = self
