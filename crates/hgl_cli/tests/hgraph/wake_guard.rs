@@ -21,7 +21,7 @@ fn a_node_runs_only_for_a_wake_on_the_sdk() {
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert!(
-        stdout.ends_with("executable cases: 113 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 119 passed, 0 failed, 0 not run\n"),
         "{stdout}{}",
         text(&output.stderr)
     );

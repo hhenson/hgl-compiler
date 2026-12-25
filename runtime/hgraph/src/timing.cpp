@@ -38,9 +38,9 @@ bool holds_value(const hgraph::TSDataView& data) {
 
 /// Whether `data`, which holds no value, held one before the cycle `now`.
 /// Nothing where the data does not say: a list cleared in the cycle no longer
-/// tells whether one of its positions held a value, and one of no positions
-/// that was given some was empty, a value, or had never been published.
-std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime now) {
+/// tells whether one of its positions held a value. `empty` answers for a list
+/// of no positions that was given some, which was empty, a value, or held none.
+std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime now, bool empty) {
     if (!data.valid()) {
         return false;
     }
@@ -56,12 +56,15 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
     if (data.schema()->is_unbounded_tsl()) {
         const auto list = data.as_list();
         const auto before = list.previous_size(now);
-        if (cleared || (before == 0 && count != 0)) {
+        if (cleared) {
             return std::nullopt;
+        }
+        if (before == 0 && count != 0) {
+            return empty;
         }
         // A position cut off keeps its value to the cycle's end.
         for (const auto& [index, child] : list.removed_items(now)) {
-            const auto part = holds_value(child) ? std::optional{true} : had_value(child, now);
+            const auto part = holds_value(child) ? std::optional{true} : had_value(child, now, empty);
             if (part == true) {
                 return true;
             }
@@ -71,9 +74,12 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
         }
         // One added in the cycle held nothing before it.
         count = std::min(count, before);
+    } else if (kind == hgraph::TSTypeKind::TSL && count == 0) {
+        // A fixed list of size zero has no part to ask.
+        return cleared;
     }
     for (std::size_t index = 0; index < count; ++index) {
-        const auto part = had_value(data.indexed_child_at(index), now);
+        const auto part = had_value(data.indexed_child_at(index), now, empty);
         if (part == true) {
             return true;
         }
@@ -86,7 +92,7 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
 
 } // namespace
 
-std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input) {
+std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
     const auto now = input.evaluation_time();
     const auto endpoint = input.input_data_view();
     const auto* link = hgraph::detail::target_link_storage(endpoint);
@@ -96,7 +102,7 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input) {
             return std::nullopt;
         }
         if (!holds_value(before)) {
-            return had_value(before, now);
+            return had_value(before, now, empty);
         }
         // One that published in this cycle may have had no value before it.
         return before.last_modified_time() == now ? std::nullopt : std::optional{true};
@@ -110,7 +116,7 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input) {
         std::optional<bool> lost{false};
         const auto count = data.valid() ? data.indexed_child_count() : 0;
         for (std::size_t index = 0; index < count; ++index) {
-            const auto child = lost_in_cycle(input.indexed_child_at(index));
+            const auto child = lost_in_cycle(input.indexed_child_at(index), empty);
             if (child == true) {
                 return true;
             }
@@ -120,7 +126,7 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input) {
         }
         return lost;
     }
-    return data.valid() ? had_value(data, now) : std::nullopt;
+    return data.valid() ? had_value(data, now, empty) : std::nullopt;
 }
 
 } // namespace hglrt

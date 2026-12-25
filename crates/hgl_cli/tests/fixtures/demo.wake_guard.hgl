@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 113 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2899)
+# eval-run: compiler, 119 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2899)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -603,3 +603,24 @@ test rows_loss_before_the_alarm { assert eval rows_due([false, _, true], [0], [2
 # ERR-8: the same where the node missed the cycle before.
 test struct_vacant { assert eval watch_struct([2,0], [_, delta<Sides>(bid: delta<list<i64>>(size_modified: 2)), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [-2, -1, _] }
 test struct_departed { assert eval watch_struct([2,0], [delta<Sides>(bid: delta<list<i64>>(updated: {1: 7})), delta<Sides>(bid: delta<list<i64>>(removed: {1,})), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [6, -1, _] }
+# A list with no positions that is given some was empty, a value, or had none.
+# A failure alone does not say that it was.
+fn watch_step(lots: i64, step: i64) -> i64 => watch_list(lots, list_at(step))
+fn watch_sides(lots: i64, step: i64) -> i64 => watch_struct(lots, sides_at(step))
+test list_first_growth { assert eval watch_list([2,0], [_, _, delta<list<i64>>(size_modified: 2)]) == [-2, -1, _] }
+test list_cleared_then_grown { assert eval watch_step([2,0], [0, 3, 2]) == [6, -1, _] }
+test struct_empty_held { assert eval watch_sides([2,0], [0, 4, 2]) == [6, -1, -2] }
+test struct_empty_arrived { assert eval watch_sides([2,0], [_, 4, 2]) == [-2, -1, -2] }
+# END-4, END-7: a fixed list of size zero holds a value and has no part.
+fn empties(xs: list<list<i64, 0>>) -> bool { when valid([]) { return valid(xs) } }
+fn checked_empties(xs: list<list<i64, 0>>, permit: i64) -> bool
+    expect permit == 1 raises "list.closed"
+{
+    when modified(xs) && valid([]) { return true }
+}
+test fixed_empty_lost { assert eval empties(xs: [[[]], delta<list<list<i64, 0>>>(removed: {0,})]) == [true, false] }
+test fixed_empty_loss_checked {
+    assert raises("list.closed") {
+        let trace = eval checked_empties(xs: [[[]], delta<list<list<i64, 0>>>(removed: {0,})], permit: [1, 0])
+    }
+}

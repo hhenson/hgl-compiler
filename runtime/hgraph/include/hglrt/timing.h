@@ -54,8 +54,10 @@ bool ticked(const E& input) {
 /// that moved: a value cleared, a list's last value cut off, a key gone. So
 /// it is right after a cycle in which another node's failure ended the pass
 /// before the input's node (ERR-8). Nothing where the data does not say, as
-/// of an old binding that published in this cycle too.
-[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input);
+/// of an old binding that published in this cycle too. The data of a list that
+/// had no positions and was given some is the same whether it was empty, a
+/// value, or had none: `empty` says which.
+[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty);
 
 /// What a node's state keeps of an input from one evaluation to the next,
 /// for `LossWatch`.
@@ -102,8 +104,15 @@ class [[nodiscard]] LossWatch {
   private:
     static bool loses(const E& input, const InputRecord& record, hgraph::DateTime started) {
         const auto& view = input.base();
-        return started != view.evaluation_time() &&
-               lost_in_cycle(view).value_or(record.valid || record.failures != failures_raised());
+        if (started == view.evaluation_time()) {
+            return false;
+        }
+        // After a failure the record may be old, and alone it is no sign that
+        // a list was empty. hgraph's `modified` answers there: a list with no
+        // value never sets it, and a struct does where a write reached it.
+        const bool failed = record.failures != failures_raised();
+        const bool empty = failed ? view.modified() : record.valid;
+        return lost_in_cycle(view, empty).value_or(record.valid || failed);
     }
 
     const E& input_;
