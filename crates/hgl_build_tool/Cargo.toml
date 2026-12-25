@@ -22,3 +22,8 @@ sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 walkdir.workspace = true
+
+# The engine's record is compared with hgraph's (tests/baseline.rs). The tool
+# itself does not use the engine.
+[dev-dependencies]
+hgl_engine = { path = "../../runtime/rust" }
