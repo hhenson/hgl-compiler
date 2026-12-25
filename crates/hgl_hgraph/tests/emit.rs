@@ -2863,6 +2863,35 @@ fn both(const key: str, const fixed: str) {
     assert!(node.contains("{ return fixed_hgl; }"), "{node}");
 }
 
+/// FN-14: core's instance of a `reduce` holds the callback its caller
+/// wrote, and what is written for it in core's unit names the line it has
+/// in the caller's file (#1375).
+#[test]
+fn a_callback_in_another_modules_instance_keeps_its_line() {
+    let emitted = emit_with(
+        &[(
+            "demo.nullable_branches.hgl",
+            include_str!("fixtures/demo.nullable_branches.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    // Core's unit is split, so its parts are read together.
+    let core: Vec<&str> = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/mod-core"))
+        .flat_map(|file| file.text.lines())
+        .collect();
+    assert!(core.iter().any(|line| line.contains("core:if on line ")));
+    let unplaced: Vec<&&str> = core
+        .iter()
+        .filter(|line| line.contains("on line 0"))
+        .collect();
+    assert!(unplaced.is_empty(), "{unplaced:?}");
+}
+
 /// Where the driver gives the files' names, each statement written outside
 /// a test, a constant's value and a handler's condition are preceded by
 /// the `#line` of their HGL file and line, so that a failure raised there
