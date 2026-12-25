@@ -459,9 +459,14 @@ impl GraphDestinations {
                 kind: ExprKind::Call {
                     callee, arguments, ..
                 },
+                at,
                 ..
             }) => {
+                let before = typer.results.diagnostics.len();
                 self.fit_arguments(typer, callee, arguments);
+                if typer.results.diagnostics.len() == before {
+                    self.check_requires(typer, *at, callee, arguments);
+                }
                 return;
             }
             // EXPR-6: keep both operand reads inside the intrinsic
@@ -1004,6 +1009,45 @@ impl GraphDestinations {
         if completed && infer_types && typer.results.diagnostics.len() == before {
             typer.requires_met(at, (*module, *declaration), generic_arguments);
         }
+    }
+
+    /// GEN-3, GEN-7: the `requires` of a function whose generic arguments
+    /// the call's place gave where the body is declared, though an argument
+    /// had no type yet. It was not judged there, and is once the instance
+    /// gives the argument its type.
+    fn check_requires(
+        &self,
+        typer: &mut Typer<'_>,
+        at: Location,
+        callee: &Callee,
+        arguments: &[hir::Argument],
+    ) {
+        let Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            defer_pack_members: false,
+            ..
+        } = callee
+        else {
+            return;
+        };
+        let known = |argument: &Argument| match argument {
+            Argument::Type(ty) => whole(ty),
+            Argument::Constant(_) | Argument::NoResult => true,
+        };
+        // Packs are settled, and judged, with the call's inference.
+        if generics.is_empty()
+            || !type_packs.is_empty()
+            || !generics.iter().all(known)
+            || !arguments.iter().any(|argument| self.known(&argument.value))
+        {
+            return;
+        }
+        let target = (*module, *declaration);
+        let laws = typer.function_laws(target, arguments);
+        typer.requires_met_with_laws(at, target, generics, &laws);
     }
 
     fn fit_arguments(

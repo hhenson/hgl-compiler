@@ -22,6 +22,7 @@ mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 mod literals;
+mod public_conditions;
 mod report;
 mod sequence_readings;
 mod success;
@@ -305,6 +306,7 @@ impl<'a> BoundCandidate<'_, 'a> {
                 .then(|| ty.clone())
             },
             unvalued: &std::cell::Cell::new(None),
+            open_alternatives: false,
         };
         holds(condition, &partial) == Some(false)
     }
@@ -1467,9 +1469,10 @@ impl<'a> Typer<'a> {
         } else {
             TieFrame::default()
         };
+        let laws = self.public_laws(reading, tried);
         let (public_holds, ties) = self.with_tie_frame(ties, |typer| {
             typer.public_requirement_holds(
-                operator,
+                (operator, &laws),
                 public,
                 (&taken.signature, places),
                 wanted,
@@ -1487,7 +1490,7 @@ impl<'a> Typer<'a> {
             // selected.
             let (refuses, _) = self.with_tie_frame(TieFrame::default(), |typer| {
                 typer.public_types_refuse(
-                    operator,
+                    (operator, &laws),
                     public,
                     (&taken.signature, places),
                     wanted,
@@ -1543,6 +1546,14 @@ impl<'a> Typer<'a> {
                 trials.restart();
             }
             return None;
+        }
+        // GEN-18b: a law of the operator's condition that the body does not
+        // state is not known there, as one of the candidate's is not.
+        if public_holds.is_none()
+            && matches!(admits, Admits::Yes)
+            && laws.iter().any(|(_, answer)| answer.is_none())
+        {
+            return Some(Admits::Unknown(None));
         }
         Some(admits)
     }
@@ -1772,7 +1783,7 @@ impl<'a> Typer<'a> {
     /// requirement tells it to.
     fn public_requirement_holds(
         &mut self,
-        operator: OperatorRef,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
@@ -1792,7 +1803,7 @@ impl<'a> Typer<'a> {
             .requires_told_with_options(
                 (operator.module, operator.declaration),
                 (&arguments, &packs),
-                (&[], &[]),
+                (laws, &[]),
                 &[],
             )
             .and_then(|(_, holds, _)| holds);
@@ -1806,7 +1817,7 @@ impl<'a> Typer<'a> {
     /// quantifier over a pack or a struct's fields failed.
     fn public_types_refuse(
         &mut self,
-        operator: OperatorRef,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
@@ -1823,40 +1834,11 @@ impl<'a> Typer<'a> {
         let refuses = self.condition_refuses(
             (operator.module, operator.declaration),
             (&arguments, &packs),
+            laws,
             &condition,
         );
         self.take_back(mark, false);
         refuses
-    }
-
-    /// True when `part` of the `requires` of `callee` is false whatever
-    /// its quantifiers come to, each being left untold (GEN-15).
-    pub(super) fn condition_refuses(
-        &mut self,
-        callee: (usize, usize),
-        generics: (&[Argument], &[hir::TypePackArgument]),
-        part: &SourceUse,
-    ) -> bool {
-        let part = part.condition_term();
-        // A part with no quantifier is judged as it is written.
-        if part.operations().all(|node| node.quantifier().is_none()) {
-            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
-        }
-        let both = match part.predicate() {
-            Some(Predicate::And) => true,
-            Some(Predicate::Or) => false,
-            // A quantifier, or the negation of a part that has one.
-            _ => return false,
-        };
-        let mut sides = [Operand::Left, Operand::Right]
-            .into_iter()
-            .filter_map(|slot| part.operand(slot));
-        // A conjunction is refused by either side, a disjunction by both.
-        if both {
-            sides.any(|side| self.condition_refuses(callee, generics, &side))
-        } else {
-            sides.all(|side| self.condition_refuses(callee, generics, &side))
-        }
     }
 
     /// [`Typer::public_arguments`], with the operator's type packs: each
@@ -3007,6 +2989,7 @@ impl<'a> Typer<'a> {
                     .or_else(|| written(node))
             },
             unvalued: &unvalued,
+            open_alternatives: false,
         };
         let held = holds(&condition, &condition_of);
         typer.borrow_mut().condition_read(before, held);

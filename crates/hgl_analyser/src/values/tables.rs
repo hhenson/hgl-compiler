@@ -438,11 +438,28 @@ impl Program {
         owner: OwnerId,
         branches: Vec<Site>,
     ) -> impl Iterator<Item = (Location, &Type)> {
-        let site = Site {
-            owner,
-            origin: self.body_tree.owner(owner).at,
-        };
-        let unit = super::required(self.module_of(owner));
+        let origin = self.body_tree.owner(owner).at;
+        self.site_types(Site { owner, origin }, branches)
+    }
+
+    /// GEN-7: [`Program::owner_types`] inside one use of `owner`, its body,
+    /// but for those in a branch that only an instance selects (GEN-7j).
+    pub(super) fn types_in(
+        &self,
+        owner: OwnerId,
+        used: crate::body::Use,
+    ) -> impl Iterator<Item = (Location, &Type)> {
+        let origin = used.at;
+        self.site_types(Site { owner, origin }, unjudged_branches(self, owner))
+    }
+
+    /// The types written inside `site`, as [`Program::owner_types`] gives them.
+    fn site_types(
+        &self,
+        site: Site,
+        branches: Vec<Site>,
+    ) -> impl Iterator<Item = (Location, &Type)> {
+        let unit = super::required(self.module_of(site.owner));
         let judged = move |key: TermKey| {
             !(branches.iter()).any(|&branch| self.body_tree.contains_term(branch, key))
         };

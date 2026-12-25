@@ -618,6 +618,12 @@ impl<'a> Typer<'a> {
             let GenericKind::Value(pattern) = &generics[*index].kind else {
                 continue;
             };
+            // ERR-9: a parameter passed on that does not fit has been reported.
+            if self.results.diagnostics.as_slice().iter().any(|report| {
+                report.primary == node.at() && report.code.as_str() == codes::TYPE_MISMATCH
+            }) {
+                continue;
+            }
             let place = format!("the generic value parameter `{}`", generics[*index].name);
             let expected = generic_value_place(pattern, &own, found);
             if self
@@ -1110,6 +1116,11 @@ impl<'a> Typer<'a> {
         for (index, argument) in fixed_slots.into_iter().zip(read) {
             fixed[index] = argument;
         }
+        faulty |= self.misforwarded(
+            &name.text,
+            generics,
+            slots.iter().copied().zip(supplied.unwrap_or_default()),
+        );
         let mut pack = None;
         if let Some(index) = positional
             && let Some(types) = supplied.and_then(|supplied| supplied.get(fixed_count..))

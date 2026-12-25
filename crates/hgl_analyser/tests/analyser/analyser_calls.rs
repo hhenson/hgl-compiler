@@ -11,6 +11,7 @@ mod exact_arguments;
 mod forwarded_callbacks;
 mod function_names;
 mod generic_defaults;
+mod instance_entries;
 mod lifted_callbacks;
 mod literal_precision;
 mod nullable_reads;
