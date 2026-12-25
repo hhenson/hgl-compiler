@@ -54,7 +54,7 @@ analyser: partial
 
 optimiser: done
 
-- Plans an in-place append for a local `str` variable with the built-in `+=` and splits independent string concatenation pieces (TYPE-1). An expression that can write the destination retains the compound assignment so the old place is read first.
+- Plans an in-place append for a local `str` variable with the built-in `+=` and splits independent string concatenation pieces (TYPE-1). An expression that can write the destination is evaluated whole, and appended to what the destination then holds (EXPR-18).
 
 lowering: partial
 
@@ -68,6 +68,8 @@ hgraph: partial
 - An ordinary list assignment counts a negative index from the end for both
   growing and fixed lists. An index outside the list fails with
   `value.index_out_of_range`.
+- A plain assignment evaluates its indices, then its value, and then looks its
+  place up (GEN-20a, FN-15).
 - A field of an abstract struct is a place through its class's `_place_`
   function, which gives the value a copy of its own where another shares it
   (`hglrt::owned`).
@@ -354,7 +356,7 @@ parser: planned
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
-- Left: compound assignment operator identity binding, `var` endpoint calls, and evaluation order (`#1051`).
+- Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
 
 lowering: partial
 
@@ -366,6 +368,8 @@ hgraph: partial
 - For graph compound assignments to fields and tuple positions, generated
   wiring saves the left operand's parents before the right operand can
   rebind the root (GEN-21e.3, Core IDX-7).
+- One of an ordinary value evaluates its place's indices, then its right
+  operand, and then reads the place, a `str` append included (`emit/calls.rs`).
 - Left: writes through list or dictionary indices and atomic fields.
 
 ## EXPR-19

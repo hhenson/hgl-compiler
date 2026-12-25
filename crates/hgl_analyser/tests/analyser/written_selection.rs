@@ -1,0 +1,356 @@
+//! What a call writes, and what its place says, decides the candidate or the
+//! definition it takes before a default or a first reading does (GEN-5,
+//! GEN-6g, GEN-7e, GEN-8c, FN-4).
+
+use crate::common::{Checked, body, module, selected};
+use hgl_analyser::call_inputs::{LeftOut, left_out};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, walk_statement_nodes};
+use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Detail, Role};
+
+/// `text` checked with no error.
+fn accepted(text: &str) -> Checked {
+    let checked = module(text);
+    assert!(!checked.rejected, "{}", checked.report);
+    checked
+}
+
+/// The call the body of `function` returns.
+fn returned<'c>(checked: &'c Checked, function: &str) -> &'c Expr {
+    match body(checked, function).statements.as_slice() {
+        [
+            Stmt::Return {
+                value: Some(call), ..
+            },
+        ] => call,
+        other => panic!("`{function}` returns no one value: {other:?}"),
+    }
+}
+
+/// The integers the candidate `function` calls has for its generic values.
+fn values(checked: &Checked, function: &str) -> Vec<i64> {
+    let ExprKind::Call { callee, .. } = &returned(checked, function).kind else {
+        panic!("`{function}` returns no call");
+    };
+    (callee.generics().iter())
+        .filter_map(|argument| match argument {
+            Argument::Constant(constant) => match constant.value {
+                ConstantValue::Int(value) => Some(value),
+                _ => panic!("{constant:?} is no integer"),
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `function`'s call gives its candidate's first parameter, left out.
+fn omitted(checked: &Checked, function: &str) -> String {
+    let ExprKind::Call { callee, .. } = &returned(checked, function).kind else {
+        panic!("`{function}` returns no call");
+    };
+    let (module, declaration) = callee.declaration().expect("a candidate is selected");
+    let Detail::Callable(signature) = &checked.program.modules[module].details[declaration] else {
+        panic!("a candidate has a signature");
+    };
+    match left_out(&checked.program, callee, 0, &signature.parameters[0]) {
+        Some(LeftOut::Default(default)) => match &default.kind {
+            ExprKind::Literal(Value::Int(value)) => value.to_string(),
+            other => panic!("{other:?}"),
+        },
+        Some(LeftOut::Null) => "null".to_string(),
+        None => "none".to_string(),
+    }
+}
+
+/// The role of each definition named `name` that `function` calls.
+fn roles(checked: &Checked, function: &str, name: &str) -> Vec<Role> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
+        if let Node::Expression(Expr {
+            kind:
+                ExprKind::Call {
+                    callee:
+                        Callee::Function {
+                            module,
+                            declaration,
+                            ..
+                        },
+                    ..
+                },
+            ..
+        }) = node
+        {
+            let declared = &checked.program.modules[*module].declarations[*declaration];
+            if declared.name == name
+                && let DeclarationKind::Function(role) = declared.kind
+            {
+                found.push(role);
+            }
+        }
+    });
+    found
+}
+
+/// GEN-6g, conditions 2 and 3: a call that leaves a brace parameter out takes
+/// the selected candidate's default, and the operator's only where that
+/// candidate writes none (#1361).
+#[test]
+fn a_candidates_own_configuration_default_is_taken_before_the_operators() {
+    let checked = accepted(
+        "operator allowance{margin: i64 = 2}(base: i64) -> i64
+impl const fn allowance{margin: i64 = 5}(base: i64) -> i64 => base + margin
+operator inherited{margin: i64 = 2}(base: i64) -> i64
+impl const fn inherited{margin: i64}(base: i64) -> i64 => base + margin
+operator generic<T>{fallback: T = 1}(value: T) -> T
+impl const fn generic<T>{fallback: T = 4}(value: T) -> T requires T in {i64, f64} => fallback
+const fn own() -> i64 => allowance(0)
+const fn operators() -> i64 => inherited(0)
+const fn whole() -> i64 => generic(7)
+const fn real() -> f64 => generic(7.5)",
+    );
+    assert_eq!(omitted(&checked, "own"), "5");
+    assert_eq!(omitted(&checked, "operators"), "2");
+    assert_eq!(omitted(&checked, "whole"), "4");
+    assert_eq!(omitted(&checked, "real"), "4");
+}
+
+/// GEN-6g: the operator's default is not checked for a call that takes the
+/// candidate's: `1` is no `bool`.
+#[test]
+fn an_operators_default_a_candidate_replaces_is_not_checked() {
+    let operator = "operator pick<T>{fallback: T = 1}(value: T) -> T\n";
+    accepted(&format!(
+        "{operator}impl const fn pick{{fallback: bool = true}}(value: bool) -> bool => fallback
+const fn good() -> bool => pick(false)"
+    ));
+    let checked = module(&format!(
+        "{operator}impl const fn pick{{fallback: bool}}(value: bool) -> bool => fallback
+const fn bad() -> bool => pick(false)"
+    ));
+    assert_eq!(checked.summary(), ["m.hgl:2:32 type/type.mismatch EXPR-5"]);
+}
+
+/// GEN-8c, GEN-8d: a value written after the operator's name is the
+/// candidate's as one given by name is, with a default or without (#1362).
+#[test]
+fn a_value_after_the_operators_name_is_the_candidates() {
+    let checked = accepted(
+        "operator cost<const rate: i64>(spools: i64) -> i64
+impl const fn cost<const rate: i64 = 11>(spools: i64) -> i64 => spools * rate
+operator plain<const rate: i64>(spools: i64) -> i64
+impl const fn plain<const rate: i64>(spools: i64) -> i64 => spools * rate
+operator second<T, const a: i64, const b: i64 = 9>(value: T) -> i64
+impl const fn second<const b: i64 = 8, const a: i64 = 7>(value: i64) -> i64 => a * 10 + b
+const fn after_name() -> i64 => cost<3>(5)
+const fn by_name() -> i64 => cost(5, rate: 3)
+const fn left_out() -> i64 => plain<4>(5)
+const fn named() -> i64 => plain(5, rate: 4)
+const fn ordered() -> i64 => second<i64, 1>(5)
+const fn both() -> i64 => second<i64, 1, 2>(5)",
+    );
+    assert_eq!(values(&checked, "after_name"), [3]);
+    assert_eq!(values(&checked, "by_name"), [3]);
+    assert_eq!(values(&checked, "left_out"), [4]);
+    assert_eq!(values(&checked, "named"), [4]);
+    // Each is matched by its name, whatever order the candidate has them in,
+    // and one the call does not give keeps the candidate's default.
+    assert_eq!(values(&checked, "ordered"), [8, 1]);
+    assert_eq!(values(&checked, "both"), [2, 1]);
+}
+
+/// GEN-8c, GEN-6: the value written after the name decides a candidate's
+/// condition on it, and giving it by name too is giving it twice.
+#[test]
+fn a_value_after_the_operators_name_selects_by_a_condition() {
+    let operator = "operator cost<const rate: i64>(spools: i64) -> i64
+impl const fn cost<const rate: i64>(spools: i64) -> i64 requires rate == 3 => 3
+impl const fn cost<const rate: i64>(spools: any) -> i64 requires rate == 4 => 4\n";
+    let checked = accepted(&format!(
+        "{operator}const fn three() -> i64 => cost<3>(5)\nconst fn four() -> i64 => cost<4>(5)"
+    ));
+    assert_eq!(selected(&checked, "three"), ["cost(i64)"]);
+    assert_eq!(selected(&checked, "four"), ["cost(any)"]);
+    let checked = module(&format!("{operator}const fn none() -> i64 => cost<5>(5)"));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:27 operator/operator.no_candidate GEN-5"]
+    );
+    let checked = module(&format!(
+        "{operator}const fn twice() -> i64 => cost<3>(5, rate: 3)"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:45 name/argument.duplicate EXPR-2"]
+    );
+    // One that is no value of its type is reported once, where it is written.
+    let checked = module(
+        "operator cost<const rate: i64>(spools: i64) -> i64
+impl const fn cost<const rate: i64 = 11>(spools: i64) -> i64 => spools * rate
+const fn mistyped() -> i64 => cost<\"a\">(5)",
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+}
+
+/// EXPR-5, GEN-8 (#974, the owner's ruling of 27 November 2026): a generic
+/// argument the call writes types an integer literal before the candidates
+/// are ranked.
+#[test]
+fn a_written_generic_types_a_literal_before_ranking() {
+    let checked = accepted(
+        "operator pick<T>(value: T) -> i64
+impl const fn pick(value: i64) -> i64 => 1
+impl const fn pick(value: f64) -> i64 => 2
+operator maybe<T>(value: T?) -> i64
+impl const fn maybe(value: i64) -> i64 => 1
+impl const fn maybe(value: f64) -> i64 => 2
+const fn literal() -> i64 => pick<f64>(7)
+const fn negative() -> i64 => pick<f64>(-7)
+const fn block() -> i64 => pick<f64>({ 7 })
+const fn branch(q: bool) -> i64 => pick<f64>(if q { 1 } else { 2 })
+const fn bound() -> i64 {
+    let value: f64 = 7
+    return pick<f64>(value)
+}
+const fn nullable() -> i64 => maybe<f64>(7)
+const fn whole() -> i64 => pick<i64>(7)
+const fn unwritten() -> i64 => pick(7)",
+    );
+    for function in ["literal", "negative", "block", "branch", "bound"] {
+        let mut chosen = selected(&checked, function);
+        chosen.retain(|call| call.starts_with("pick"));
+        assert_eq!(chosen, ["pick(f64)"], "{function}");
+    }
+    assert_eq!(selected(&checked, "nullable"), ["maybe(f64)"]);
+    assert_eq!(selected(&checked, "whole"), ["pick(i64)"]);
+    assert_eq!(selected(&checked, "unwritten"), ["pick(i64)"]);
+}
+
+/// GEN-5h, GEN-6b.4: a written generic types no literal of a parameter that
+/// does not name it. The `any` takes the `i64` it is (R3).
+#[test]
+fn a_written_generic_types_no_literal_of_an_unrelated_parameter() {
+    let checked = accepted(
+        "operator tag<T>(flag: T, x: f64) -> i64
+impl const fn tag(flag: bool, x: any) -> i64 => 1
+impl const fn tag(flag: bool, x: f64) -> i64 => 2
+const fn written() -> i64 => tag<bool>(true, 7)
+const fn unwritten() -> i64 => tag(true, 7)",
+    );
+    assert_eq!(selected(&checked, "written"), ["tag(bool, any)"]);
+    assert_eq!(selected(&checked, "unwritten"), ["tag(bool, any)"]);
+}
+
+/// GEN-5k: a conditional with an `f64?` or a `null` among its values is an
+/// `f64?` beside a typed literal, as beside `7.0`, and is taken whole (R4).
+#[test]
+fn a_written_generic_keeps_a_conditional_nullable() {
+    for seven in ["7", "7.0"] {
+        let checked = accepted(&format!(
+            "operator pick<T>(x: T) -> i64
+impl const fn pick(x: f64?) -> i64 => 1
+impl const fn pick(x: f64) -> i64 => 2
+const fn nested(q: bool, r: bool, v: f64?) -> i64 =>
+    pick<f64?>(if q {{ v }} else {{ if r {{ {seven} }} else {{ 2.0 }} }})
+const fn null_branch(q: bool) -> i64 => pick<f64?>(if q {{ null }} else {{ {seven} }})
+const fn real(q: bool) -> i64 => pick<f64?>(if q {{ 1.0 }} else {{ {seven} }})"
+        ));
+        assert_eq!(selected(&checked, "nested"), ["pick(f64?)"], "{seven}");
+        assert_eq!(selected(&checked, "null_branch"), ["pick(f64?)"], "{seven}");
+        assert_eq!(selected(&checked, "real"), ["pick(f64)"], "{seven}");
+    }
+    // What its first reading rejects is reported once.
+    let checked = module(
+        "operator pick<T>(x: T) -> i64
+impl const fn pick(x: f64?) -> i64 => 1
+const fn mixed(q: bool, v: f64?) -> i64 => pick<f64?>(if q { v } else { 7 })",
+    );
+    assert_eq!(checked.summary(), ["m.hgl:4:71 type/type.mismatch CTRL-10"]);
+}
+
+/// EXPR-5, GEN-8c: a value after the operator's name has the type the
+/// operator declares for it, in a list too, so R3 counts no literal there.
+#[test]
+fn a_value_after_the_operators_name_has_its_declared_type() {
+    let checked = accepted(
+        "enum Side { buy, sell }
+operator score<const rate: f64>(x: bool) -> i64
+impl const fn score<const rate: f64 = 1.0>(x: bool) -> i64 => 1
+impl const fn score(x: any) -> i64 => 2
+operator rates<const r: list<f64>>(x: bool) -> i64
+impl const fn rates<const r: list<f64> = [1.0]>(x: bool) -> i64 => 1
+impl const fn rates(x: any) -> i64 => 2
+operator side<const s: Side>(x: bool) -> i64
+impl const fn side<const s: Side = .buy>(x: bool) -> i64 => 1
+impl const fn side(x: any) -> i64 => 2
+operator typed<T, const v: T>(x: bool) -> i64
+impl const fn typed<T, const v: T>(x: bool) -> i64 requires T == f64 => 1
+impl const fn typed(x: any) -> i64 => 2
+const fn whole() -> i64 => score<1>(true)
+const fn real() -> i64 => score<1.0>(true)
+const fn negative() -> i64 => score<-1>(true)
+const fn passed_on<const n: f64>() -> i64 => score<n>(true)
+const fn listed() -> i64 => rates<[1, 2]>(true)
+const fn member() -> i64 => side<.sell>(true)
+const fn dependent() -> i64 => typed<f64, 2>(true)",
+    );
+    for function in ["whole", "real", "negative", "passed_on"] {
+        assert_eq!(selected(&checked, function), ["score(bool)"], "{function}");
+    }
+    assert_eq!(selected(&checked, "listed"), ["rates(bool)"]);
+    assert_eq!(selected(&checked, "member"), ["side(bool)"]);
+    assert_eq!(selected(&checked, "dependent"), ["typed(bool)"]);
+}
+
+/// The same with one candidate: an `f64` is no argument for the `i64` one, as
+/// a typed `i64` is none for `pick<f64>` (#975).
+#[test]
+fn a_literal_a_written_generic_types_fits_no_integer_candidate() {
+    for argument in ["7", "{ 7 }"] {
+        let checked = module(&format!(
+            "operator pick<T>(value: T) -> i64
+impl const fn pick(value: i64) -> i64 => 1
+const fn literal() -> i64 => pick<f64>({argument})"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:30 operator/operator.no_candidate GEN-5"],
+            "{argument}"
+        );
+    }
+}
+
+/// FN-4, GEN-5: an operand whose type only its place says is read as the
+/// parameter it is given to, so a call of ordinary values alone takes the
+/// value definition and one with a connection the temporal one (#666).
+#[test]
+fn a_pair_reads_an_operand_with_no_type_of_its_own_in_its_place() {
+    let checked = accepted(
+        "const fn doubled(value: i64) -> i64 => value * 2
+fn doubled(value: i64) -> i64 => value * 3
+const fn mixed(value: i64) -> i64 => value
+fn mixed(value: f64) -> i64 => 7
+const fn two(a: i64, b: i64) -> i64 => a + b
+fn two(a: i64, b: i64) -> i64 => a * b
+const fn same<T>(value: T) -> T => value
+operator made<R>() -> R
+impl const fn made() -> i64 => 21
+impl const fn made() -> f64 => 2.5
+operator live<R>(t: i64) -> R
+impl fn live(t: i64) -> i64 => t
+impl fn live(t: i64) -> f64 => 2.5
+fn constant(t: i64) -> i64 => t + doubled(made())
+fn named(t: i64) -> i64 => t + doubled(value: made())
+fn nested(t: i64) -> i64 => t + doubled(doubled(made()))
+fn through(t: i64) -> i64 => t + doubled(same(made()))
+fn differing(t: i64) -> i64 => t + mixed(made())
+fn connection(t: i64) -> i64 => doubled(live(t))
+fn beside(t: i64) -> i64 => two(made(), t)",
+    );
+    for function in ["constant", "named", "through"] {
+        assert_eq!(roles(&checked, function, "doubled"), [Role::Value]);
+    }
+    assert_eq!(roles(&checked, "nested", "doubled"), [Role::Value; 2]);
+    assert_eq!(roles(&checked, "differing", "mixed"), [Role::Value]);
+    assert_eq!(roles(&checked, "connection", "doubled"), [Role::Temporal]);
+    assert_eq!(roles(&checked, "beside", "two"), [Role::Temporal]);
+}

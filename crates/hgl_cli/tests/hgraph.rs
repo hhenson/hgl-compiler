@@ -81,6 +81,8 @@ mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
+#[path = "hgraph/keyed_fields.rs"]
+mod keyed_fields;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
 #[path = "hgraph/lifted_admission.rs"]
@@ -165,6 +167,8 @@ mod window_children;
 mod window_values;
 #[path = "hgraph/write_after_invalidate.rs"]
 mod write_after_invalidate;
+#[path = "hgraph/written_selection.rs"]
+mod written_selection;
 
 use std::fs;
 use std::path::Path;
@@ -1407,7 +1411,7 @@ fn value_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 20 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4649,7 +4653,7 @@ fn composite_values_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 16 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 17 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -32,6 +32,18 @@ test a_struct_and_an_atomic {
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
 }
 
+struct Desk {
+    sizes: dict<str, i64>
+    open: bool
+}
+
+const fn twice(size: i64) -> i64 => size * 2
+fn doubled(desk: Desk) -> dict<str, i64> => map(twice, desk.sizes)
+
+test a_dictionary_in_a_struct {
+    assert eval doubled(desk: [Desk(sizes: ["a": 1], open: true), delta<Desk>(open: false)]) == [["a": 2], _]
+}
+
 fn quoted(bid: i64) -> Quote => Quote(bid: bid, ask: 3)
 fn both(bid: i64, ask: i64) -> tuple<i64, i64> => (bid, ask)
 fn listed(bid: i64, ask: i64) -> list<i64> => [bid, ask]
@@ -159,4 +171,12 @@ test any_type_that_is_a_shape {
     let dot = Round(area: 0.75, radius: 0.5)
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
+}
+
+operator priced<const rate: i64>(lots: i64) -> i64
+impl const fn priced<const rate: i64>(lots: i64) -> i64 => lots * rate
+
+test a_value_after_the_name {
+    assert priced<3>(5) == 15
+    assert priced(5, rate: 3) == 15
 }
