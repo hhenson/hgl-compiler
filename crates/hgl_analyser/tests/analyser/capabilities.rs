@@ -270,7 +270,8 @@ fn a_native_types_properties_are_ordinary_values() {
 /// a function that takes the endpoint and not its payload (TIME-9). It
 /// is the whole type of a parameter of a native value function, and of
 /// nothing else." FN-1 makes that parameter the exception to a value
-/// function's ordinary value types.
+/// function's ordinary value types. So no field, result or body keeps a
+/// borrow past its call (core's LIFT-23).
 #[test]
 fn endpoint_is_the_type_of_a_native_value_functions_parameter() {
     let checked = check(&[(

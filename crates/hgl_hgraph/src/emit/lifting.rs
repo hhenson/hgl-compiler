@@ -5,7 +5,8 @@
 //! capture's `.error` and a call that returns its failure as data
 //! publish. A contextual read in a `when` fails the node with the error it
 //! keeps (ERR-5). Part of the transpiler, the last stage; a family of the
-//! dispatch point (`forms`).
+//! dispatch point (`forms`). What core observes of a lifted call (LIFT-1 to
+//! LIFT-22) follows from the node written here, and is noted beside it.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -326,7 +327,9 @@ impl Emitter<'_> {
                     match &admit.fallback {
                         // FN-11: "Every other input must satisfy ordinary
                         // `valid(input)`": hgraph evaluates the node only
-                        // once it is.
+                        // once it is (LIFT-4). An unsized list is asked no
+                        // more, of its length or its elements (LIFT-1,
+                        // LIFT-9, LIFT-10, LIFT-20, LIFT-21).
                         None => {
                             let policy = if observes_failures {
                                 // ERR-12 and ERR-15: observe failures even
@@ -358,9 +361,10 @@ impl Emitter<'_> {
                         // whose value contract admits null does not require
                         // a valid input: bind null when it is invalid ... A
                         // valid value, including a valid null, is supplied
-                        // as published." Its input is not required valid,
+                        // as published." (LIFT-2, LIFT-5 to LIFT-7, LIFT-16
+                        // to LIFT-19). Its input is not required valid,
                         // and is as active as any other: "Fallback changes
-                        // admission/binding, not activation".
+                        // admission/binding, not activation" (LIFT-8).
                         Some(fallback) => {
                             let view = names::temporary("input", self.temporary());
                             parameters.push(format!(
@@ -391,7 +395,7 @@ impl Emitter<'_> {
                             let fallback = printer.operand(self, scope, fallback)?;
                             // "one that is valid and not all valid binds no
                             // fallback, its default included, and the
-                            // helper is not invoked".
+                            // helper is not invoked" (LIFT-11, LIFT-12).
                             if whole {
                                 admission.push_str(&format!(
                                     "{indent}if ({valid}({view}) && !{admitted}({view}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
