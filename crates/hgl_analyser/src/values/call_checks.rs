@@ -635,7 +635,7 @@ impl<'a> Typer<'a> {
                     .is_some_and(|parameter| parameter.constant && parameter.name == "key")
             })
             .filter(|argument| {
-                crate::const_inputs::known_store_key_in(
+                crate::known_constants::known_store_key_in(
                     self.env.program,
                     Some(self.env.read_root().owner),
                     &argument.value,

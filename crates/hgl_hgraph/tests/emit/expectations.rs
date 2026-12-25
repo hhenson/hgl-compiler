@@ -626,7 +626,8 @@ fn a_line_reads_the_inputs_its_function_argument_captures() {
         "{eval}"
     );
     assert!(eval.contains("::hglrt::fail(\"order.floor\""), "{eval}");
-    assert!(!unit.contains("static void start("), "{unit}");
+    let start = between(unit, "static void start(", "static void eval(");
+    assert!(!start.contains("expect"), "{start}");
 }
 
 /// FN-20, FN-19: a line's block may hold statements whose value is

@@ -31,6 +31,7 @@ pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
         ExprKind::CheckedChild {
             read,
             result: false,
+            ..
         } => match &read.kind {
             ExprKind::BoundChild(local) => Some(*local),
             _ => None,
