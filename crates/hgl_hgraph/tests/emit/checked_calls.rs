@@ -137,3 +137,75 @@ fn a_configured_link_reads_no_unchecked_optional() {
         );
     }
 }
+
+/// FN-14, TIME-9 (#3078): a value lambda of a hook that asks about a child of
+/// an input, or an entry of a pack, is given the endpoint and asks it where
+/// the operation stands. The input's value is not read at the capture, where
+/// a list with one valid element would fail.
+#[test]
+fn a_lambda_that_asks_about_a_child_or_an_entry_is_given_the_endpoint() {
+    let list = "::hglrt::BoundChild<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>";
+    let entry = "::hglrt::BoundChild<::hgraph::TS<::hgraph::Int>>";
+    for (name, parameters, wired, test, taken) in [
+        (
+            "child_query",
+            "q: list<i64, 2>",
+            "[a, b]",
+            "valid(q[0])",
+            [list].as_slice(),
+        ),
+        ("pack_query", "xs: ...i64", "a, b", "valid(xs[0])", &[entry]),
+        (
+            "an input beside an entry",
+            "a: i64, xs: ...i64",
+            "a, b",
+            "valid(a, xs[0])",
+            &[entry, entry],
+        ),
+        (
+            "a child of an entry",
+            "xs: ...list<i64, 2>",
+            "[a, b]",
+            "valid(xs[0][1])",
+            &[list],
+        ),
+    ] {
+        let unit = module(emit(&[(
+            "m.hgl",
+            &format!(
+                "module m
+const fn call_one(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn query({parameters}) -> i64 {{
+    when valid([]) {{
+        return call_one(fn(n: i64) -> i64 => if {test} {{ n }} else {{ 0 }}, 7)
+    }}
+}}
+fn wired(a: i64, b: i64) -> i64 => query({wired})
+"
+            ),
+        )]));
+        let line = |held: &str| {
+            unit.lines()
+                .find(|line| line.contains(held))
+                .unwrap_or_else(|| panic!("{name}: no `{held}`:\n{unit}"))
+        };
+        // The lambda's captures follow its own parameter, `n`.
+        let helper = line("::hgraph::Int anonymous_00_([[maybe_unused]] ::hgraph::Int n_hgl");
+        let captures: Vec<&str> = helper
+            .split("[[maybe_unused]] ")
+            .skip(2)
+            .map(|parameter| parameter.rsplit_once(' ').unwrap())
+            .map(|(ty, name)| {
+                if name.is_empty() {
+                    ty.rsplit_once(' ').unwrap().0
+                } else {
+                    ty
+                }
+            })
+            .collect();
+        assert_eq!(captures, taken, "{name}: {helper}");
+        // The hook reads no value where it gives the captures.
+        let call = line("out_.set(");
+        assert!(!call.contains("checked_"), "{name}: {call}");
+    }
+}
