@@ -244,6 +244,9 @@ pack, record; Miri: a stale designation never reaches a new occupant.
   it was before the cycle, at every depth and only when it is read (`references.md` 4.1) [P].
 - A watch belongs to a resolver or a host: a head a slot and wanted keys by key in Sched, fired from the owner's
   epilogue, 24 B, dropped by generation when met.
+- The runtime's own code may hold a designation outside a `ref` parameter or result only as a weak one: no use without the
+  generation check, the holder is told when the endpoint goes, and a lookup by name or key keeps the name. `subscribe`, an
+  adaptor's or link's registry, `mesh` when it comes, `record` and `replay` (`references.md` 4.2). HGL programs cannot store one.
 - One resolver [S]: 6.4 ns a reader with 1,000 readers against 10.5 to 13.8 where each resolves; flat with depth; its
   state is needed by rule (END-4 at a move). It is no node and has no rank of its own, so it moves no order.
 - Through a feedback the value crosses, not the designation: the far reader ticks one step later (CSVC-5) [S].

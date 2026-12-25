@@ -134,13 +134,46 @@ readers hold a bit a key, which cannot say that. The old target as it is now can
   stamp (engine-core 3). It is read only beside a stamp T and written with it, so nothing clears it. Its place is open, since the slot word of a table is full. (2) A list keeps the size from before its last
   change beside its size, so that `size_modified` is given only where the two differ.
 - **An old target that goes in the same cycle** is still there: nothing is freed inside a cycle, and its drops wait for the drain. This
-  read goes by place, as that of a delta's `removed` does, and not through the designation, which has expired. So a `switch` may reuse
-  the region of the branch it leaves only where no reader can ask what its result held (dynamic-children 3).
+  read has a door of its own, open only to the delta of a move: it takes a generation that is current or was ended in this very cycle,
+  and refuses any older one. By the ordinary door the designation already names nothing. So a `switch` may reuse the region of the
+  branch it leaves only where no reader can ask what its result held (dynamic-children 3).
 - **Cost:** nothing at a tick but the mark, nothing a reader; at a move by the size of the two values, and only if the delta is read.
 - **Not taken:** bits at every depth in each reader. Every reader would pay by the size of the value, at every change, for a move that
   may never come.
 
 What was never held is not named, even if the new target loses it in that cycle. A first selection, and one after a loss, removes nothing.
+
+### 4.2 What the runtime itself may hold
+An HGL program cannot store a `ref` (TYPE-12). The runtime's own code sometimes must keep track of an output outside a `ref` parameter or
+a `ref` result. hgraph's first runtime, in Python, did so in its global state: a context and a mesh each put an output there under a
+path at their start and took it out at their stop (`_context_wiring.py`, `_mesh_node.py`), and `_context_node.py` looked it up. The owner
+allows it with great care, and a weak pointer is the form (25 December). **One rule for all such code** (the mechanism [P], not built):
+
+1. **Weak only.** What is held is a place and its generations, never an address and never a count that keeps the endpoint alive. The
+   interface has one door, which compares every generation on the way and gives the endpoint or nothing. The fields are private, so
+   there is no use without the check. The one other door is that of 4.1, for the cycle of a move, and it checks too.
+2. **The holder is told when the endpoint goes.** A designation is taken together with its watch, and there is no way to take one
+   without it. In the epilogue in which the endpoint goes, a holder that is a piece is woken and an entry in a book of the run is
+   cleared, so nothing keeps an old entry. The watch lies at every step that can go, each table entry and each member: the outermost
+   that goes tells the holder, and a stop need not walk what lies inside.
+3. **A lookup by name or key keeps the name,** not the endpoint, wherever the endpoint may come back. That is the wanted key of
+   `d[k]`: while the name is absent the holder waits for it, and when it returns the holder takes the new endpoint. The old designation
+   does not come back to life.
+
+| Who holds one | Keeps | When the endpoint goes |
+| --- | --- | --- |
+| `subscribe`, a client's receive piece | Its key, and while the key is served the weak designation of the slot | Woken; the key stays as a wanted key |
+| The registry of a link or an adaptor: which endpoint is served under a name or a key | The name or key, and the weak designation beside it | The designation is cleared, the name stays while someone serves or asks for it |
+| `mesh`, when it comes: which member reads which | The key of the member asked for, and its slot and generation | The edge is cleared; the reader waits for the key, or the member is made again (dynamic-children 5) |
+| `record` and `replay`, where an output is found by its path at run time | The path, and the weak designation beside it | The recording notes the end; the path is looked up again. A recording holds paths, never a place or a generation |
+
+- **Not such a case:** a link fixed at assembly (a `feed`, a wired `record`), since both ends live and go together; and a watch, a hint
+  or a request book's client, which name a READER by its path (`NodeRef`). Those are checked by generation in the same way, and a stale
+  one is dropped when it is met.
+- Native code never gets a designation, only `&T` for the call (engine-core 6).
+- **Tests:** the endpoint goes while each holder of the table has it: told once, in that cycle, and the entry is empty. The key returns:
+  the holder has the new endpoint, and Miri shows that the old designation never reaches it. An outer member stops: the holder of an
+  endpoint inside it is told.
 
 ## 5. The prototype and its faults
 `ref-bench/src`: `store.rs` (slot table with `gen`, `pre`, late retire; watches by slot, wanted keys by key), `eng.rs` (designation,

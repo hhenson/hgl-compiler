@@ -32,6 +32,19 @@ one `Connector`. A client is two pieces of its own template, send and receive.
   before (the owner, OPEN.md C14).
 - **Back-pressure is the queue and its limits, and never stops a cycle.** Toward the graph: the bound, then refuse or wait: the adaptor's thread parks or its
   task is suspended, and what it does not read is the pressure on the peer. Outward it is a message (`tcp_pressure`).
+
+**Where a service holds an endpoint** (the owner, 25 December; the rule and its mechanism are `references.md` 4.2). Outside a `ref`
+parameter or result the runtime holds a designation only as a weak one: place and generation, and no use without the check. The
+holder is told when the endpoint goes. What is found by name or key is kept by that name, not by the endpoint, where it may come back.
+
+| Holder | Keeps | When the endpoint goes | When it comes back |
+| --- | --- | --- | --- |
+| A `subscribe` client | Its key; the weak designation of the key's slot, with a watch | Woken, reads "not valid"; the key is watched | The new slot is taken, and the client samples it (SVC-37) |
+| The registry of an adaptor or a link: name or key to the endpoint served there | The name; the weak designation beside it | The designation is cleared in that cycle, the name stays while it is served or asked for | Looked up by the name, a new designation |
+| `mesh` (not in version 1), `record` and `replay` by path | As `references.md` 4.2 | | |
+
+A `feed` holds none: its clients are linked at assembly. A `request` book holds clients, not endpoints: their paths, taken out by `Leave`.
+Between processes no designation travels: a link has names, keys and values only. An HGL program still cannot store a `ref` (TYPE-12).
 ## 2. Service calls from inside `map` members: gathered and answered
 Given: a child runs inside its host at the host's rank; the order between members is not promised.
 1. **Lowering.** `ServicePlan` lists, for each instance, the root nodes whose templates hold a client at any depth, and ranks
