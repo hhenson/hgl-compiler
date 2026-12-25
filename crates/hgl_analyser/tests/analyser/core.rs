@@ -1651,6 +1651,7 @@ fn a_comparison_is_of_two_values_of_one_type() {
 /// option admits no mixed operand or result types ... Omission keeps
 /// ordinary candidate selection and lifting and validity admission.
 /// These temporal candidates require the explicit `.identity` option."
+/// Core's TADD-1 and TADD-2 say the same of the option and the operations.
 ///
 /// Core's two candidates are nodes, generic in the operand type, that
 /// state those operations in `requires` (GEN-16); a call in composition

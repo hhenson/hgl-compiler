@@ -2527,6 +2527,7 @@ impl<'a> Typer<'a> {
             values: &given.values,
             reflections: &packs.bound,
             widths: captures_width,
+            placed: &learned.placed,
         };
         // GEN-17: a pack no tuple captures is bound by the first function
         // argument that reflects it, and the others are held to it.
@@ -3763,6 +3764,9 @@ struct Learned<'s> {
     /// The generic parameters an argument decided: what the call
     /// writes, or its place expects, is not widened (GEN-2).
     by_argument: Vec<bool>,
+    /// The generic parameters the call writes, or its place gives whole,
+    /// before any argument (GEN-2b.1).
+    placed: Vec<bool>,
     /// The parameters that an unsettled argument is the first to supply,
     /// in the instance (GEN-2, GEN-12).
     late: HashSet<Location>,
@@ -3785,6 +3789,10 @@ impl Learned<'_> {
     fn new(found: Vec<Option<Argument>>) -> Self {
         Learned {
             by_argument: vec![false; found.len()],
+            placed: found
+                .iter()
+                .map(|value| matches!(value, Some(Argument::Type(ty)) if whole(ty)))
+                .collect(),
             found,
             late: HashSet::new(),
             reopened: Vec::new(),
