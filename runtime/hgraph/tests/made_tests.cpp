@@ -7,6 +7,7 @@
 
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
+#include <hgraph/types/time_series/output_mutation.h>
 
 #include <algorithm>
 #include <optional>
@@ -167,7 +168,6 @@ struct SilentKeys {
     static constexpr auto name = "test::silent_keys";
 
     static void eval(hgraph::In<"tick", Item> tick, hgraph::Out<Row> out) {
-        const hgraph::Value one{i64{1}};
         const hgraph::Value three{i64{3}};
         const hgraph::TSOutputView& row = out.base();
         switch (tick.value()) {
