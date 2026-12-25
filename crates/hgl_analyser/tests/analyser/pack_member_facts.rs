@@ -105,8 +105,6 @@ fn a_condition_on_the_keys_of_a_pack_passed_on_is_met_where_it_is_stated() {
         r#"const fn stated<...Us>(x: tuple<...Us>) -> i64
     requires each j in arg_keys(Us) { j == 0 } => inner(x)
 const fn one<...Us{1}>(x: tuple<...Us>) -> i64 => inner(x)
-const fn second<...Ts>(x: tuple<...Ts>) -> i64 requires any k in arg_keys(Ts) { k == 1 } => 1
-const fn two<...Us{2:*}>(x: tuple<...Us>) -> i64 => second(x)
 const fn structs<...Ts>(x: tuple<...Ts>) -> i64 requires each k in arg_keys(Ts) { Ts[k] in struct } => 1
 const fn by_type<...Us>(x: tuple<...Us>) -> i64 requires each U in types(Us) { U in struct } => structs(x)
 const fn by_key<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) { Us[j] in struct } => structs(x)
@@ -115,21 +113,31 @@ const fn by_key<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) {
 }
 
 /// GEN-7c: with no such statement the wrapper rejects where it is declared,
-/// with no call of it (#693).
+/// with no call of it (#693). One that may say how long its pack is, in
+/// another form, is left to the reader that takes the pack for one type (#3010).
 #[test]
 fn a_condition_on_the_keys_of_a_pack_passed_on_rejects_where_it_is_not_stated() {
+    let source = |wrapper: &str| {
+        format!(
+            "{FIRST_ONLY}struct Row<...Rs> requires each k in arg_keys(Rs) {{ k == 0 }} {{ r: tuple<...Rs> }}\n\
+             operator op<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) {{ j == 0 }}\n{wrapper} => inner(x)\n"
+        )
+    };
     for wrapper in [
-        "<...Us>(x: tuple<...Us>) -> i64",
-        "<...Us{2}>(x: tuple<...Us>) -> i64",
-        "<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) { j == 1 }",
-        "<...Us>(x: tuple<...Us>) -> i64 requires any j in arg_keys(Us) { j == 0 }",
-        "<...Us>(x: tuple<i64, ...Us>) -> i64 requires each j in arg_keys(Us) { j == 0 }",
-        "<...Us, ...Vs>(x: tuple<...Us>, y: tuple<...Vs>) -> i64 requires each j in arg_keys(Vs) { j == 0 }",
+        "const fn outer<...Us>(x: tuple<...Us>) -> i64",
+        "const fn outer<...Us{2}>(x: tuple<...Us>) -> i64",
+        "const fn outer<...Us>(x: tuple<i64, ...Us>) -> i64",
+        "const fn outer<...Us, T>(x: tuple<...Us>, y: T) -> i64 requires T in struct",
+        "const fn outer<...Us, ...Vs>(x: tuple<...Us>, y: tuple<...Vs>) -> i64 requires each j in arg_keys(Vs) { j == 0 }",
     ] {
-        rejects(
-            &format!("{FIRST_ONLY}const fn outer{wrapper} => inner(x)\n"),
-            "constraint/requires.unmet",
-        );
+        rejects(&source(wrapper), "constraint/requires.unmet");
+    }
+    for wrapper in [
+        "const fn outer<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) { j in {0} }",
+        "const fn outer<...Us>(r: Row<...Us>, x: tuple<...Us>) -> i64",
+        "impl const fn op<...Us>(x: tuple<...Us>) -> i64",
+    ] {
+        accepts(&source(wrapper));
     }
 }
 
@@ -330,85 +338,6 @@ fn an_each_over_fields_that_does_not_hold_gives_the_pack_no_member() {
     accepts(&source("...Vs", "tuple<...Vs>", "types(Vs)"));
 }
 
-/// GEN-17: the key of a pack passed on is its place in the pack an instance
-/// has, wherever the condition uses it: to find a member of another pack, or
-/// to ask whether another pack has the key.
-#[test]
-fn a_key_of_a_pack_passed_on_finds_its_own_member_of_another_pack() {
-    let source = |condition: &str, given: &str| {
-        format!(
-            "module m\nconst fn inner<...Ts, ...Vs>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64\n    \
-             requires {condition} => 1\n\
-             const fn outer<...Us{{2}}>(x: tuple<...Us>) -> i64 => inner(x, {given})\n"
-        )
-    };
-    let each = "each k in arg_keys(Ts) { Vs[k] == i64 }";
-    let any = "any k in arg_keys(Ts) { Vs[k] == str }";
-    let both = "each k in arg_keys(Ts) { k in arg_keys(Vs) }";
-    let apart = "each k in arg_keys(Ts) { k == 0 || !(k in arg_keys(Vs)) }";
-    for (condition, met, unmet) in [
-        (each, "(1, 2)", "(1, \"a\")"),
-        (any, "(1, \"a\")", "(1, 2)"),
-        (both, "x", "(1,)"),
-        (apart, "(1,)", "x"),
-    ] {
-        accepts(&source(condition, met));
-        rejects(&source(condition, unmet), "constraint/requires.unmet");
-    }
-}
-
-/// GEN-17: the keys of named inputs are names, which a tuple of their types
-/// does not have, so a condition on the ones says nothing of the others.
-#[test]
-fn a_condition_on_the_names_of_a_pack_is_none_on_the_places_in_a_tuple() {
-    let source = |parameters: &str| {
-        format!(
-            "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> i64\n    \
-             requires each k in arg_keys(Ts) {{ k != 1 }} => 1\n\
-             const fn outer<...Us>({parameters}) -> i64\n    \
-             requires each j in arg_keys(Us) {{ j != 1 }} => inner(x)\n"
-        )
-    };
-    accepts(&source("x: tuple<...Us>"));
-    for parameters in [
-        "x: tuple<...Us>, args: ...{Us}",
-        "f: const fn(...{Us}) -> i64, x: tuple<...Us>",
-    ] {
-        rejects(&source(parameters), "constraint/requires.unmet");
-    }
-}
-
-/// GEN-7c, GEN-10c: a pack of no more than so many types has no more keys,
-/// and one that an instance may not have proves no `any`.
-#[test]
-fn a_pack_passed_on_has_no_key_past_its_upper_bound() {
-    let source = |condition: &str, bounds: &str| {
-        format!(
-            "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires {condition} => 1\n\
-             const fn outer<...Us{{{bounds}}}>(x: tuple<...Us>) -> i64 => inner(x)\n"
-        )
-    };
-    let first = "each k in arg_keys(Ts) { k == 0 }";
-    let pair = "each k in arg_keys(Ts) { k in {0, 1} }";
-    let second = "any k in arg_keys(Ts) { k == 1 }";
-    for (condition, bounds) in [
-        (first, "0:1"),
-        (pair, "0:2"),
-        (pair, "1:2"),
-        (second, "2:3"),
-    ] {
-        accepts(&source(condition, bounds));
-    }
-    for (condition, bounds) in [
-        (first, "0:2"),
-        (pair, "1:3"),
-        (pair, "0:*"),
-        (second, "1:2"),
-    ] {
-        rejects(&source(condition, bounds), "constraint/requires.unmet");
-    }
-}
-
 /// GEN-7c, GEN-16: a condition that a callee of another module states of each
 /// type, or of each member by its key, alone or in a written type, is met by
 /// the same one of the body's.
@@ -465,297 +394,416 @@ fn a_requirement_of_each_member_is_compared_as_the_callee_reads_it() {
     ));
 }
 
-/// A call of a function of two packs that states `condition`, `Ts` and `Vs`
-/// of them, from one that has `outer` for its generics, inputs and `requires`.
-fn passed_on(condition: &str, outer: (&str, &str, &str), given: &str) -> String {
-    let (generics, inputs, requires) = outer;
-    format!(
-        "module m\nconst fn inner<...Ts, ...Vs>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64\n    \
-         requires {condition} => 1\n\
-         const fn outer<{generics}>({inputs}) -> i64 {requires} => inner({given})\n"
-    )
-}
-
-/// GEN-7c, GEN-17: a member that an instance may lack is not one of the
-/// pack's types, alone or in a written type, and one of a pack given twice is
-/// the same in both.
-#[test]
-fn a_member_that_an_instance_may_lack_meets_no_condition() {
-    let unmet = "constraint/requires.unmet";
-    let one = "x: tuple<...Us>";
-    let two = "x: tuple<...Us>, y: tuple<...Ws>";
-    let structs = "requires each T in types(Ws) { T in struct }";
-    let of_other = "each k in arg_keys(Ts) { Vs[k] in struct }";
-    rejects(
-        &passed_on(of_other, ("...Us{2}, ...Ws", two, structs), "x, y"),
-        unmet,
+/// How the calls of `inner`, a function of two packs that states a condition,
+/// read from each of `callers`: its generics, its inputs and what it gives. A
+/// table has a row for each condition and in it a sign for each caller: `+`
+/// accepted, `-` `requires.unmet`, `m` a member that is missing.
+fn assert_answers(callers: &[(&str, &str, &str)], table: &[(&str, &str)]) {
+    let mut source = String::from(
+        "module m\nenum Color { Red }\nabstract struct Base { b: i64 }\nstruct Point { x: i64 }\n\
+         operator allowed<T>(x: T) -> bool\nimpl const fn allowed(x: i64) -> bool => true\n",
     );
-    accepts(&passed_on(
-        of_other,
-        ("...Us{2}, ...Ws{2:*}", two, structs),
-        "x, y",
-    ));
-    let own = "requires each T in types(Us) { T in struct }";
-    accepts(&passed_on(of_other, ("...Us", one, own), "x, x"));
-    accepts(&passed_on(of_other, ("...Us{0:2}", one, own), "x, x"));
-    let listed = "each k in arg_keys(Ts) { list<Vs[k]> != i64 }";
-    rejects(&passed_on(listed, ("...Us", one, ""), "x, ()"), unmet);
-    accepts(&passed_on(listed, ("...Us", one, ""), "x, x"));
-}
-
-/// GEN-3, GEN-7c: two types of a pack passed on are one type only where they
-/// are the same one of it.
-#[test]
-fn two_types_of_a_pack_passed_on_are_not_one() {
-    let unmet = "constraint/requires.unmet";
-    let same = "each k in arg_keys(Ts) { Vs[k] == Ts[k] }";
-    for (generics, inputs, given, met) in [
-        ("...Us", "x: tuple<...Us>", "x, x", true),
-        ("...Us{2}", "x: tuple<...Us>", "x, x", true),
-        (
-            "...Us",
-            "x: tuple<...Us>, y: tuple<...Us, i64>",
-            "x, y",
-            true,
-        ),
-        (
-            "...Us",
-            "x: tuple<...Us>, y: tuple<i64, ...Us>",
-            "x, y",
-            false,
-        ),
-        (
-            "...Us, ...Ws",
-            "x: tuple<...Us>, y: tuple<...Ws>",
-            "x, y",
-            false,
-        ),
-    ] {
-        let source = passed_on(same, (generics, inputs, ""), given);
-        if met {
-            accepts(&source);
-        } else {
-            rejects(&source, unmet);
-        }
-    }
-    let of_one = |condition: &str, generics: &str| {
-        passed_on(condition, (generics, "x: tuple<...Us>", ""), "x, x")
-    };
-    let pairs =
-        |relation: &str| format!("each T in types(Ts) {{ each S in types(Ts) {{ {relation} }} }}");
-    for relation in [
-        "T == S",
-        "T is S",
-        "T in {S, str}",
-        "!(T != S)",
-        "list<T> == list<S>",
-    ] {
-        rejects(&of_one(&pairs(relation), "...Us{2}"), unmet);
-        accepts(&of_one(&pairs(relation), "...Us{0:1}"));
-    }
-    accepts(&of_one("each T in types(Ts) { T == T }", "...Us"));
-    let by_key = "each k in arg_keys(Ts) { each j in arg_keys(Ts) { Ts[k] == Ts[j] } }";
-    rejects(&of_one(by_key, "...Us{2}"), unmet);
-    rejects(&of_one(by_key, "...Us"), unmet);
-    let where_one =
-        "each k in arg_keys(Ts) { each j in arg_keys(Ts) { k != j || Ts[k] == Ts[j] } }";
-    accepts(&of_one(where_one, "...Us{2}"));
-    let whole = "each k in arg_keys(Ts) { tuple<Ts[k]> == tuple<...Ts> }";
-    rejects(&of_one(whole, "...Us{2}"), unmet);
-}
-
-/// GEN-7c, GEN-10a: whether one pack has the keys or the types of another is
-/// told by the packs of the caller that both hold, whatever their lengths.
-#[test]
-fn two_packs_that_hold_one_of_the_callers_are_compared_by_it() {
-    let one = "x: tuple<...Us>";
-    let after = "x: tuple<...Us>, y: tuple<...Us, i64>";
-    let before = "x: tuple<...Us>, y: tuple<i64, ...Us>";
-    let longer = "x: tuple<i64, ...Us>, y: tuple<...Us>";
-    let keys = "each k in arg_keys(Ts) { k in arg_keys(Vs) }";
-    let types = "each T in types(Ts) { any V in types(Vs) { T == V } }";
-    let by_key = "each k in arg_keys(Ts) { any j in arg_keys(Vs) { Ts[k] == Vs[j] } }";
-    let listed = "each k in arg_keys(Ts) { list<Vs[k]> != i64 }";
-    for generics in ["...Us", "...Us{0:2}", "...Us{2}", "...Us{1:*}"] {
-        for condition in [keys, types, by_key, listed] {
-            for (inputs, given) in [(one, "x, x"), (after, "x, y"), (before, "x, y")] {
-                accepts(&passed_on(condition, (generics, inputs, ""), given));
-            }
-            let source = passed_on(condition, (generics, longer, ""), "x, y");
-            rejects(&source, "constraint/requires.unmet");
-        }
-    }
-    let none = "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) }";
-    accepts(&passed_on(none, ("...Us", one, ""), "x, ()"));
-    rejects(
-        &passed_on(none, ("...Us", one, ""), "x, x"),
-        "constraint/requires.unmet",
-    );
-}
-
-/// GEN-7c, TYPE-9, GEN-10d: where the lengths of a caller's pack do not judge
-/// a condition, two types that may be one or a member of an entry that is not
-/// known, it is read by the entries, and no key past them counts (#3010).
-#[test]
-fn a_condition_that_lengths_do_not_judge_is_read_by_the_entries() {
-    let source = |condition: &str, (generics, inputs, given): (&str, &str, &str)| {
-        format!(
-            "module m\nenum Color {{ Red }}\nstruct Point {{ x: i64 }}\n\
-             struct Row<...Rs> {{ r: tuple<...Rs> }}\n\
-             const fn inner<...Ts, ...Vs, const N: i64 = 1>(x: tuple<...Ts>, y: tuple<...Vs>)\n    \
-             -> i64 requires {condition} => 1\n\
-             const fn outer<{generics}>({inputs}) -> i64 => inner({given})\n"
-        )
-    };
-    let each = |condition: &str| format!("each k in arg_keys(Ts) {{ {condition} }}");
-    let any = |condition: &str| format!("any k in arg_keys(Ts) {{ {condition} }}");
-    let unmet = "constraint/requires.unmet";
-    let one = "x: tuple<...Us>";
-    let shifted = ("...Us", "x: tuple<...Us>, y: tuple<i64, ...Us>", "x, y");
-    for condition in [
-        "atomic<Vs[k]> != i64",
-        "i64 != atomic<Vs[k]>",
-        "!(atomic<Vs[k]> == i64)",
-        "!(atomic<Vs[k]> in {str, i64})",
-        "list<atomic<Vs[k]>> != list<i64>",
-        "delta<Vs[k]> != i64",
-        "type(N) != atomic<Vs[k]>",
-        "!(type(N) == atomic<Vs[k]>)",
-        "!(type(N) in {atomic<Vs[k]>, str})",
-        "!(type(N) is atomic<Vs[k]>)",
-        "type(N) != delta<Vs[k]>",
-    ] {
-        rejects(&source(&each(condition), shifted), unmet);
-    }
-    let of_enum = ("...Us", "x: tuple<...Us>, y: tuple<Color, ...Us>", "x, y");
-    for condition in ["!(atomic<Vs[k]> in enum)", "!(delta<Vs[k]> in enum)"] {
-        rejects(&source(&each(condition), of_enum), unmet);
-        accepts(&source(&each(condition), shifted));
-    }
-    // The second key of the pack is no entry, so it does not make these hold.
-    let two = ("...Us{2}", one, r#"(1, "a"), x"#);
-    rejects(&source(&each("!(atomic<Vs[k]> is i64)"), two), unmet);
-    let two = ("...Us{2}", "x: tuple<...Us>, y: tuple<i64, ...Us>", "x, y");
-    rejects(&source(&any("atomic<Vs[k]> != i64"), two), unmet);
-    let any_type = "each T in types(Ts) { any V in types(Vs) { atomic<V> != i64 } }";
-    rejects(&source(any_type, ("...Us", one, "x, x")), unmet);
-    for generics in ["...Us", "...Us{1}", "...Us{2}", "...Us{0:2}"] {
-        for condition in [
-            "tuple<...Ts> != Point",
-            "!(tuple<...Ts> is Point)",
-            "!(tuple<...Ts> in {Point, i64})",
-            "Row<...Ts> != tuple<i64, i64>",
-            "!(Row<...Ts> is Point)",
-            "atomic<Ts[k]> != list<i64>",
-            "tuple<...Vs> != tuple<Ts[k], i64, i64>",
-        ] {
-            accepts(&source(&each(condition), (generics, one, "x, x")));
-        }
-    }
-}
-
-/// GEN-3, GEN-7c, GEN-17: a condition is not met by the form of a type that
-/// is not read, `strip_null(U)` or a member that an instance may not have.
-/// Such a verdict is the entries' to give (#3010).
-#[test]
-fn a_type_that_is_not_read_meets_no_condition_by_its_form() {
-    let source = |condition: &str, (generics, inputs, given): (&str, &str, &str)| {
-        format!(
-            "module m\nenum Color {{ Red }}\nabstract struct Base {{ b: i64 }}\n\
-             struct Point {{ x: i64 }}\n\
-             const fn inner<...Ts, ...Vs, const N: i64 = 1>(x: tuple<...Ts>, y: tuple<...Vs>)\n    \
-             -> i64 requires {condition} => 1\n\
-             const fn outer<{generics}>({inputs}) -> i64 => inner({given})\n"
-        )
-    };
-    let each = |condition: &str| format!("each k in arg_keys(Ts) {{ {condition} }}");
-    let any = |condition: &str| format!("any k in arg_keys(Ts) {{ {condition} }}");
-    let unmet = "constraint/requires.unmet";
-    for (given, category) in [
-        ("Point?", "struct"),
-        ("Color?", "enum"),
-        ("Base?", "abstract struct"),
-    ] {
-        let condition = format!("!(strip_null(Vs[k]) in {category})");
-        // The second key of the pack is no entry, so it does not meet the `any`.
-        let two = format!("x: tuple<...Us>, y: tuple<{given}, ...Us>");
-        rejects(&source(&any(&condition), ("...Us{2}", &two, "x, y")), unmet);
-        let apart = format!("x: tuple<...Us>, y: tuple<{given}, ...Ws>");
-        let apart = ("...Us, ...Ws", apart.as_str(), "x, y");
-        rejects(&source(&each(&condition), apart), unmet);
-        let nested = format!("each A in types(Ts) {{ {} }}", each(&condition));
-        rejects(&source(&nested, apart), unmet);
-        let other = ("...Us{2}", "x: tuple<...Us>, y: tuple<i64, ...Us>", "x, y");
-        accepts(&source(&any(&condition), other));
-        accepts(&source(&each(&condition), other));
-    }
-    let either = "!(strip_null(Vs[k]) in struct || strip_null(Vs[k]) in abstract struct)";
-    let two = (
-        "...Us{2}",
-        "x: tuple<...Us>, y: tuple<Point?, ...Us>",
-        "x, y",
-    );
-    rejects(&source(&any(either), two), unmet);
-    // A set leaves out an alternative that supplies no type.
-    let two = ("...Us{2}", "x: tuple<...Us>, y: tuple<i64?, ...Us>", "x, y");
-    let left_out = "!(type(N) in {strip_null(Vs[k]), str})";
-    rejects(&source(&any(left_out), two), unmet);
-
-    // `Vs` is empty, so no instance with a member in `Ts` has `Vs[k]`. Each
-    // call `one7(x, ())` has its own condition, and each is rejected.
-    for member in [
-        "list<Vs[k]>",
-        "set<Vs[k]>",
-        "tuple<Vs[k]>",
-        "Vs[k]?",
-        "strip_null(Vs[k])",
-        "list<strip_null(Vs[k])>",
-    ] {
-        let mut conditions = Vec::new();
-        for condition in [
-            format!("!({member} in struct)"),
-            format!("!({member} in enum)"),
-            format!("!({member} in abstract struct)"),
-            format!("{member} != i64"),
-            format!("!({member} in {{i64, str}})"),
-            format!("!({member} is i64)"),
-        ] {
-            conditions.extend([
-                each(&condition),
-                format!("each A in types(Ts) {{ {} }}", each(&condition)),
-                format!("each A in types(Ts) {{ {} }}", any(&condition)),
-                each(&format!("each F in field_types(Point) {{ {condition} }}")),
-            ]);
-        }
-        let mut source = String::from("module m\nstruct Point { x: i64 }\n");
-        for (at, condition) in conditions.iter().enumerate() {
+    let before = source.lines().count();
+    for (row, (_, condition)) in table.iter().enumerate() {
+        source += &format!(
+            "const fn inner{row}<...Ts, ...Vs, const N: i64 = 1>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64 requires {condition} => 1\n"
+        );
+        for (column, (generics, inputs, given)) in callers.iter().enumerate() {
             source += &format!(
-                "const fn one{at}<...Ts, ...Vs>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64\n    \
-                 requires {condition} => 1\n\
-                 const fn outer{at}<...Us>(x: tuple<...Us>) -> i64 => one{at}(x, ())\n"
-            );
-        }
-        let checked = check(&[("m.hgl", &source)]);
-        for (at, condition) in conditions.iter().enumerate() {
-            let call = format!("one{at}(x, ())");
-            let mut findings = checked.findings.iter();
-            assert!(
-                findings.any(|finding| {
-                    finding.primary == call
-                        && (finding.code == "type/pack.name" || finding.code == unmet)
-                }),
-                "{condition}: {}",
-                checked.report
+                "const fn outer{row}_{column}<{generics}>({inputs}) -> i64 => inner{row}({given})\n"
             );
         }
     }
-    let none = ("...Us", "x: tuple<...Us>", "x, ()");
-    for condition in ["list<Vs[k]> != i64", "!(list<Vs[k]> in struct)"] {
-        accepts(&source(
-            &each(condition),
+    let checked = check(&[("m.hgl", &source)]);
+    let mut found = vec![vec!['+'; callers.len() + 1]; table.len()];
+    for finding in &checked.findings {
+        let line = finding
+            .at
+            .split(':')
+            .nth(1)
+            .and_then(|line| line.parse().ok());
+        let at = line
+            .map(|line: usize| line - 1 - before)
+            .expect(&finding.at);
+        let sign = &mut found[at / (callers.len() + 1)][at % (callers.len() + 1)];
+        *sign = match finding.code.as_str() {
+            "constraint/requires.unmet" if *sign == '+' => '-',
+            "type/pack.name" if *sign == '+' => 'm',
+            _ => '?',
+        };
+    }
+    let wrong: Vec<_> = (table.iter().zip(&found))
+        .map(|((wanted, condition), found)| (format!("+{wanted}"), found, condition))
+        .filter(|(wanted, found, _)| !wanted.chars().eq(found.iter().copied()))
+        .map(|(wanted, found, condition)| {
+            format!(
+                "{wanted} wanted, {} found: {condition}",
+                String::from_iter(found)
+            )
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// GEN-7c, GEN-10a, GEN-17: the conditions that are read by every instance.
+/// The last two callers are not: they give an empty pack, and a pack of named
+/// inputs, whose keys are names.
+#[test]
+fn a_listed_condition_on_the_keys_is_read_by_every_instance() {
+    assert_answers(
+        &[
             ("...Us", "x: tuple<...Us>", "x, x"),
-        ));
-        let guarded = format!("!(k in arg_keys(Vs)) || {condition}");
-        accepts(&source(&each(&guarded), none));
-    }
+            ("...Us{0:1}", "x: tuple<...Us>", "x, (1,)"),
+            ("...Us{2}", "x: tuple<...Us>", "x, (1,)"),
+            ("...Us{2}", "x: tuple<...Us>", "(1, 2), x"),
+            ("...Us", "x: tuple<...Us>, y: tuple<...Us, i64>", "x, y"),
+            ("...Us", "x: tuple<...Us>, y: tuple<i64, ...Us>", "x, y"),
+            ("...Us, ...Ws", "x: tuple<...Us>, y: tuple<...Ws>", "x, y"),
+            (
+                "...Us, ...Ws",
+                "x: tuple<...Us, ...Ws>, y: tuple<...Ws, ...Us>",
+                "x, y",
+            ),
+            ("...Us", "x: tuple<...Us>", "x, ()"),
+            ("...Us", "x: tuple<...Us>, args: ...{Us}", "x, (1,)"),
+        ],
+        &[
+            ("-+-------+", "each k in arg_keys(Ts) { k == 0 }"),
+            ("-+-------+", "each k in arg_keys(Ts) { 0 == k }"),
+            ("----------", "each k in arg_keys(Ts) { k == 1 }"),
+            ("++-+++-+-+", "each k in arg_keys(Ts) { k in arg_keys(Vs) }"),
+            ("++++++++++", "each k in arg_keys(Ts) { k in arg_keys(Ts) }"),
+            ("+---+---m-", "each k in arg_keys(Ts) { Vs[k] == Ts[k] }"),
+            (
+                "-+-------+",
+                "each k in arg_keys(Ts) { k == 0 && k in arg_keys(Vs) }",
+            ),
+            (
+                "+---+-----",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) && Vs[k] == Ts[k] }",
+            ),
+            ("+-++---+++", "each j in arg_keys(Vs) { j in arg_keys(Ts) }"),
+            (
+                "+---------",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) } && each j in arg_keys(Vs) { Ts[j] == Vs[j] }",
+            ),
+        ],
+    );
+}
+
+/// GEN-7c: a condition with any part that is not listed is read whole by the
+/// general reader, which takes a pack passed on for one type with one key. Its
+/// answers are those of main at 57b3d29d, before the list; some accept what an
+/// instance fails (#3010), and the call of that instance is rejected.
+#[test]
+fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
+    assert_answers(
+        &[
+            ("...Us", "x: tuple<...Us>", "x, x"),
+            ("...Us{2}", "x: tuple<...Us>", r#"x, (1, "a")"#),
+            ("...Us", "x: tuple<...Us>", "x, ()"),
+            ("...Us", "x: tuple<...Us>, y: tuple<i64, ...Us>", "x, y"),
+            (
+                "...Us{2}",
+                "x: tuple<...Us>, y: tuple<Point?, ...Us>",
+                "x, y",
+            ),
+            (
+                "...Us, ...Ws",
+                "x: tuple<...Us>, y: tuple<Point?, ...Ws>",
+                "x, y",
+            ),
+            ("...Us", "x: tuple<...Us>, y: tuple<Color, ...Us>", "x, y"),
+            (
+                "...Us, ...Ws{1:*}",
+                "x: tuple<...Us>, y: tuple<...Ws>",
+                "x, y",
+            ),
+            ("...Us{0:2}", "x: tuple<...Us>", "(1, 2), x"),
+            ("...Us", "x: tuple<...Us>, args: ...{Us}", "x, x"),
+        ],
+        &[
+            // `strip_null` and the categories.
+            (
+                "++m+--++++",
+                "each k in arg_keys(Ts) { !(strip_null(Vs[k]) in struct) }",
+            ),
+            (
+                "++m+++-+++",
+                "each k in arg_keys(Ts) { !(strip_null(Vs[k]) in enum) }",
+            ),
+            (
+                "++m+++++++",
+                "each k in arg_keys(Ts) { !(strip_null(Vs[k]) in abstract struct) }",
+            ),
+            (
+                "--m-++----",
+                "each k in arg_keys(Ts) { strip_null(Vs[k]) in struct }",
+            ),
+            ("--m-------", "each k in arg_keys(Ts) { Vs[k] in struct }"),
+            ("-+m+++----", "each k in arg_keys(Ts) { !(Vs[k] in enum) }"),
+            (
+                "--m-------",
+                "each k in arg_keys(Ts) { Vs[k] in struct || Vs[k] in abstract struct }",
+            ),
+            (
+                "++m+++++++",
+                "each k in arg_keys(Ts) { !(list<Vs[k]> in struct) }",
+            ),
+            (
+                "++m+++-+++",
+                "each k in arg_keys(Ts) { !(atomic<Vs[k]> in enum) }",
+            ),
+            (
+                "++m+++-+++",
+                "each k in arg_keys(Ts) { !(delta<Vs[k]> in enum) }",
+            ),
+            (
+                "++m+--++++",
+                "any k in arg_keys(Ts) { !(strip_null(Vs[k]) in struct) }",
+            ),
+            ("--m-------", "any k in arg_keys(Ts) { Vs[k] in struct }"),
+            (
+                "++++--++++",
+                "each V in types(Vs) { !(strip_null(V) in struct) }",
+            ),
+            // Two types that are compared, one of them written or built.
+            ("-+m+------", "each k in arg_keys(Ts) { Vs[k] == i64 }"),
+            ("--m-+++---", "each k in arg_keys(Ts) { Vs[k] != i64 }"),
+            ("--m-------", "each k in arg_keys(Ts) { Vs[k] != Ts[k] }"),
+            ("--m-------", "each k in arg_keys(Ts) { !(Vs[k] == Ts[k]) }"),
+            (
+                "----------",
+                "each k in arg_keys(Ts) { (Vs[k]) == (Ts[k]) }",
+            ),
+            ("+-m------+", "each k in arg_keys(Ts) { Vs[k] is Ts[k] }"),
+            ("--m-+++---", "each k in arg_keys(Ts) { !(Vs[k] is i64) }"),
+            (
+                "+-m------+",
+                "each k in arg_keys(Ts) { list<Vs[k]> == list<Ts[k]> }",
+            ),
+            ("+-m------+", "each k in arg_keys(Ts) { Vs[k]? == Ts[k]? }"),
+            (
+                "++m+++++++",
+                "each k in arg_keys(Ts) { list<Vs[k]> != i64 }",
+            ),
+            ("++m+++++++", "each k in arg_keys(Ts) { set<Vs[k]> != i64 }"),
+            (
+                "++m+++++++",
+                "each k in arg_keys(Ts) { tuple<Vs[k]> != i64 }",
+            ),
+            ("++m+++++++", "each k in arg_keys(Ts) { Vs[k]? != i64 }"),
+            (
+                "--m-------",
+                "each k in arg_keys(Ts) { strip_null(Vs[k]) == strip_null(Ts[k]) }",
+            ),
+            (
+                "-+m++++---",
+                "each k in arg_keys(Ts) { list<strip_null(Vs[k])> != i64 }",
+            ),
+            (
+                "+-m-++++++",
+                "each k in arg_keys(Ts) { atomic<Vs[k]> != i64 }",
+            ),
+            (
+                "+-m-++++++",
+                "each k in arg_keys(Ts) { delta<Vs[k]> != i64 }",
+            ),
+            (
+                "+--------+",
+                "each k in arg_keys(Ts) { tuple<...Ts> == tuple<...Vs> }",
+            ),
+            (
+                "-++++++-+-",
+                "each k in arg_keys(Ts) { tuple<...Ts> != tuple<...Vs> }",
+            ),
+            (
+                "+++-++++++",
+                "each k in arg_keys(Ts) { tuple<...Vs> != tuple<i64, i64> }",
+            ),
+            ("----------", "tuple<...Ts> == tuple<...Vs>"),
+            // Sets of types and of keys.
+            (
+                "-+m+++----",
+                "each k in arg_keys(Ts) { Vs[k] in {i64, Point?} }",
+            ),
+            (
+                "--m-+++---",
+                "each k in arg_keys(Ts) { !(Vs[k] in {i64, str}) }",
+            ),
+            (
+                "+-m------+",
+                "each k in arg_keys(Ts) { Vs[k] in {Ts[k], str} }",
+            ),
+            (
+                "+-m-++++++",
+                "each k in arg_keys(Ts) { !(type(N) in {strip_null(Vs[k]), str}) }",
+            ),
+            (
+                "+-m-++++++",
+                "each k in arg_keys(Ts) { !(type(N) in {atomic<Vs[k]>, str}) }",
+            ),
+            ("++++++++++", "each k in arg_keys(Ts) { k in {0, 1} }"),
+            ("++++++++++", "each k in arg_keys(Ts) { !(k in {5}) }"),
+            (
+                "+-m-++++++",
+                "any k in arg_keys(Ts) { !(type(N) in {strip_null(Vs[k]), str}) }",
+            ),
+            // A value parameter.
+            ("-+m+------", "each k in arg_keys(Ts) { type(N) == Vs[k] }"),
+            (
+                "+-m-++++++",
+                "each k in arg_keys(Ts) { type(N) != atomic<Vs[k]> }",
+            ),
+            (
+                "--m-+++---",
+                "each k in arg_keys(Ts) { !(type(N) is Vs[k]) }",
+            ),
+            ("----------", "each k in arg_keys(Ts) { k == N }"),
+            ("----------", "each k in arg_keys(Ts) { N == 1 }"),
+            (
+                "----------",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) && N == 1 }",
+            ),
+            (
+                "++-+++++-+",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) } && N == 1",
+            ),
+            (
+                "++-+++++-+",
+                "N == 1 && each k in arg_keys(Ts) { k in arg_keys(Vs) }",
+            ),
+            // Keys: another relation, a computed key, a written one.
+            ("----------", "each k in arg_keys(Ts) { k != 0 }"),
+            ("----------", "each k in arg_keys(Ts) { k == -1 }"),
+            ("++++++++-+", "each k in arg_keys(Ts) { k == 0 + 0 }"),
+            ("++++++++++", "each k in arg_keys(Ts) { k == k }"),
+            (
+                "--+-------",
+                "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) }",
+            ),
+            ("++-+++++++", "each k in arg_keys(Ts) { 0 in arg_keys(Vs) }"),
+            ("----------", "each k in arg_keys(Ts) { Vs[0] == Ts[0] }"),
+            ("----------", "each k in arg_keys(Ts) { Vs[0] == Ts[k] }"),
+            ("----------", "each k in arg_keys(Ts) { Vs[1] == i64 }"),
+            ("++-+++++++", "0 in arg_keys(Vs)"),
+            ("----------", "Vs[0] == i64"),
+            // `!`, `||` and `any` round what is listed.
+            (
+                "++-+++++-+",
+                "each k in arg_keys(Ts) { !!(k in arg_keys(Vs)) }",
+            ),
+            (
+                "++++++++-+",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) || k == 0 }",
+            ),
+            (
+                "++++++++-+",
+                "each k in arg_keys(Ts) { k == 0 || Vs[k] == Ts[k] }",
+            ),
+            (
+                "+-+------+",
+                "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) || Vs[k] == Ts[k] }",
+            ),
+            (
+                "++++++++++",
+                "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) || list<Vs[k]> != i64 }",
+            ),
+            ("++-+++++++", "any k in arg_keys(Ts) { k in arg_keys(Vs) }"),
+            ("--------+-", "any k in arg_keys(Ts) { k == 1 }"),
+            ("+-m------+", "any k in arg_keys(Ts) { Vs[k] == Ts[k] }"),
+            ("--------+-", "!each k in arg_keys(Ts) { k == 0 }"),
+            ("++++++++-+", "!any k in arg_keys(Ts) { k != 0 }"),
+            (
+                "++++++++-+",
+                "each k in arg_keys(Ts) { k == 0 } || each k in arg_keys(Ts) { k in arg_keys(Vs) }",
+            ),
+            // One part off the list, the rest on it.
+            (
+                "----------",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) && Vs[k] in struct }",
+            ),
+            (
+                "++-+--++-+",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) && !(strip_null(Vs[k]) in struct) }",
+            ),
+            (
+                "--m-------",
+                "each k in arg_keys(Ts) { Vs[k] == Ts[k] && Vs[k] != str }",
+            ),
+            (
+                "++-+++++-+",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) } && each k in arg_keys(Ts) { !(list<Vs[k]> in struct) }",
+            ),
+            (
+                "++-+++++-+",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) } && any k in arg_keys(Ts) { k == 0 }",
+            ),
+            (
+                "----------",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) } && each V in types(Vs) { V != str }",
+            ),
+            // Another quantifier, and one within one.
+            ("++++++++++", "each T in types(Ts) { T == T }"),
+            ("----------", "each T in types(Ts) { T in struct }"),
+            ("-+--+---+-", "any T in types(Ts) { T == T }"),
+            (
+                "----+-----",
+                "each T in types(Ts) { any V in types(Vs) { T == V } }",
+            ),
+            (
+                "++++++++++",
+                "each T in types(Ts) { each S in types(Ts) { T == S } }",
+            ),
+            (
+                "-+--++++--",
+                "each T in types(Ts) { any V in types(Vs) { atomic<V> != i64 } }",
+            ),
+            (
+                "++-+++++-+",
+                "each T in types(Ts) { each k in arg_keys(Ts) { k in arg_keys(Vs) } }",
+            ),
+            (
+                "++m+++++++",
+                "each T in types(Ts) { each k in arg_keys(Ts) { list<Vs[k]> != i64 } }",
+            ),
+            (
+                "++m+--++++",
+                "each T in types(Ts) { each k in arg_keys(Ts) { !(strip_null(Vs[k]) in struct) } }",
+            ),
+            (
+                "+-+------+",
+                "each k in arg_keys(Ts) { each j in arg_keys(Vs) { Vs[j] == Ts[k] } }",
+            ),
+            (
+                "+--++-+--+",
+                "each k in arg_keys(Ts) { any j in arg_keys(Vs) { Vs[j] == Ts[k] } }",
+            ),
+            (
+                "++-+++++-+",
+                "each k in arg_keys(Ts) { each j in arg_keys(Ts) { j in arg_keys(Vs) } }",
+            ),
+            (
+                "--m-+++---",
+                "each k in arg_keys(Ts) { each F in field_types(Point) { F != Vs[k] } }",
+            ),
+            (
+                "++-+++++-+",
+                "each F in field_types(Point) { each k in arg_keys(Ts) { k in arg_keys(Vs) } }",
+            ),
+            // A named operator.
+            (
+                "-+m+------",
+                "each k in arg_keys(Ts) { allowed(Vs[k]) -> bool }",
+            ),
+            (
+                "--m-+++---",
+                "each k in arg_keys(Ts) { !(allowed(Vs[k]) -> bool) }",
+            ),
+            (
+                "----------",
+                "each k in arg_keys(Ts) { k in arg_keys(Vs) && allowed(Ts[k]) -> bool }",
+            ),
+        ],
+    );
 }

@@ -7,9 +7,10 @@ use hgl_diagnostics::Location;
 use super::SourceUse;
 use super::operands::pack_view;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
+use crate::body::walk;
 use crate::declared::{expand_pattern, mentions};
 use crate::pack_types::{pack_name, type_pack_bounds};
-use crate::program::{Binding, Program};
+use crate::program::{Binding, Declaration, DeclarationKind, Program};
 use crate::types::{Constant, ConstantValue, Detail, Pack, Type};
 
 /// The fewest and the most types the pack declared at `at` has in the body of
@@ -22,9 +23,8 @@ pub(super) fn pack_lengths(program: &Program, at: Location) -> Option<(u64, Opti
     Some((minimum.max(u64::from(nonempty)), maximum))
 }
 
-/// Whether the `requires` of the declaration of `pack` cannot hold where the
-/// pack is empty.
-fn states_a_member(program: &Program, pack: Location) -> bool {
+/// The declaration that `pack` is a generic parameter of.
+fn declaration_of(program: &Program, pack: Location) -> Option<(&Detail, &Declaration)> {
     program
         .modules
         .iter()
@@ -37,8 +37,41 @@ fn states_a_member(program: &Program, pack: Location) -> bool {
             };
             generics.iter().any(|generic| generic.at == pack)
         })
+}
+
+/// Whether the `requires` of the declaration of `pack` cannot hold where the
+/// pack is empty.
+fn states_a_member(program: &Program, pack: Location) -> bool {
+    declaration_of(program, pack)
         .and_then(|(_, declaration)| declaration.written_condition(program))
         .is_some_and(|condition| implies_a_member(program, &condition, pack, true))
+}
+
+/// Whether nothing but its bounds says how many types `pack` has: it is one of
+/// a function whose `requires`, if any, does not name it, and that takes and
+/// gives no declared type written with it, `Row<...Us>`, which may have a
+/// `requires` of its own. An operator's speaks for its candidates (GEN-6).
+pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
+    let Some((Detail::Callable(signature), declaration)) = declaration_of(program, pack) else {
+        return false;
+    };
+    let applied = |ty: &Type| {
+        let named = |part: &Type| matches!(part, Type::Named { .. }) && mentions(part, &[pack]);
+        ty.any_part(&named, &|_| false)
+    };
+    let named = |condition: &SourceUse| {
+        walk::references(condition.body(), condition.used).any(|name| {
+            matches!(program.binding_of(condition.owner, name),
+                Some(Binding::Local { at, .. }) if *at == pack)
+        })
+    };
+    matches!(declaration.kind, DeclarationKind::Function(_))
+        && !signature.parameters.iter().any(|one| applied(&one.ty))
+        && !signature.result.as_ref().is_some_and(applied)
+        && !declaration
+            .written_condition(program)
+            .as_ref()
+            .is_some_and(named)
 }
 
 /// Whether `pack` has a type wherever `node` holds, or, with `positive`

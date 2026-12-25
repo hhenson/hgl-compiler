@@ -71,13 +71,13 @@ use super::call_terms::Wanted;
 use super::candidates::{AtInstance, Given, unreadable};
 use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
-use super::fit::{is_or_inherits, open, parents_above, placed, whole};
+use super::fit::{open, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
 pub(super) use super::operands::{pack_view, view_operands};
 use super::pack_lengths::pack_lengths;
-use super::read_state::{PackEntry, PassName, Place};
+use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
 use crate::constant::Scope;
 use crate::declared::{
@@ -86,6 +86,7 @@ use crate::declared::{
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 pub(super) use crate::instance_set::bounded_instance_key;
 use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
+use crate::pack_types::type_pack_bounds;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
@@ -3810,25 +3811,16 @@ fn requires_holds(
             .filter(|pack| pack.forwarded_from.is_none() || pack.holds_its_source())
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
-    let way = pack_keys::Way::default();
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
-        let reading = pack_keys::Reading {
-            program,
-            way: &way,
-            packs: pack_types.bindings(),
-            map: &map,
-            keys,
-        };
-        let ty = reading.entered(&read.ty)?;
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
-        match pack_types.project(&ty, &map) {
+        match pack_types.project(&read.ty, &map) {
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
-            Ok(ty) => reading.stripped(ty),
+            Ok(ty) => strip_null(ty),
             Err(fault) => {
                 if let Some(target) = place.member_fault {
                     target.borrow_mut().get_or_insert(fault);
@@ -3944,54 +3936,43 @@ fn requires_holds(
                 pack_types.project(&read.ty, &map).ok()
             })
     };
-    let judge = || {
-        holds_with_packs(
-            condition,
-            &Condition {
-                program,
-                stated: &[],
-                value_of: &value_of,
-                constant: &constant,
-                equal: &equal,
-                type_of: &type_of,
-                declared: &|name| match given(name) {
-                    Some((_, ty, _)) => told(ty.clone()),
-                    None => declared_value_type(program, &parameters[option(name)?], &map),
-                },
-                annotation: &written,
-                callable: place.callable,
-                caller_type: &caller_type,
-                unvalued: place.unvalued,
+    // GEN-7c: a few forms are read by every instance. Any other condition is
+    // read below, all of it.
+    let packs = (pack_types.bindings(), &pack as &_);
+    if let Some(held) = pack_keys::listed(program, condition, place.stated, packs) {
+        return held;
+    }
+    holds_with_packs(
+        condition,
+        &Condition {
+            program,
+            stated: &[],
+            value_of: &value_of,
+            constant: &constant,
+            equal: &equal,
+            type_of: &type_of,
+            declared: &|name| match given(name) {
+                Some((_, ty, _)) => told(ty.clone()),
+                None => declared_value_type(program, &parameters[option(name)?], &map),
             },
-            Some(&PackScope {
-                file,
-                pack: &pack,
-                annotation: &keyed_type,
-                symbolic: &symbolic,
-                program,
-                way: &way,
-                packs: pack_types.bindings(),
-                given: &map,
-                stated: place.stated,
-                callable: &callable,
-                constant: place.constant,
-                named: &named,
-                value_type: &value_type,
-            }),
-            &[],
-        )
-    };
-    // What the first reading noted for the report is not the second's.
-    let unvalued = place.unvalued.get();
-    let faulty = place
-        .member_fault
-        .is_some_and(|fault| fault.borrow().is_some());
-    way.verdict(&judge, &|| {
-        place.unvalued.set(unvalued);
-        if let Some(fault) = place.member_fault.filter(|_| !faulty) {
-            *fault.borrow_mut() = None;
-        }
-    })
+            annotation: &written,
+            callable: place.callable,
+            caller_type: &caller_type,
+            unvalued: place.unvalued,
+        },
+        Some(&PackScope {
+            file,
+            pack: &pack,
+            annotation: &keyed_type,
+            symbolic: &symbolic,
+            stated: place.stated,
+            callable: &callable,
+            constant: place.constant,
+            named: &named,
+            value_type: &value_type,
+        }),
+        &[],
+    )
 }
 
 /// What a requirement's GEN-18 predicate, by its site, says of the
@@ -4336,11 +4317,6 @@ struct PackScope<'a> {
     annotation: &'a KeyedType<'a>,
     /// A written type that names a generic parameter of the caller.
     symbolic: &'a KeyedType<'a>,
-    program: &'a Program,
-    way: &'a pack_keys::Way,
-    /// What the call gives each type pack, and each other parameter.
-    packs: &'a [(Location, &'a hir::TypePackArgument)],
-    given: &'a [(Location, &'a Argument)],
     /// See [`Told::stated`].
     stated: &'a [crate::body::Site],
     callable: &'a KeyedCall<'a>,
@@ -4350,25 +4326,6 @@ struct PackScope<'a> {
     named: &'a dyn Fn(&SourceUse) -> Option<Type>,
     /// GEN-7c: read a forwarded value's type using the caller's trial.
     value_type: &'a dyn Fn(&SourceUse) -> Option<Type>,
-}
-
-impl PackScope<'_> {
-    fn reading<'r>(&'r self, keys: &'r [ConstraintKey<'r>]) -> pack_keys::Reading<'r> {
-        pack_keys::Reading {
-            program: self.program,
-            way: self.way,
-            packs: self.packs,
-            map: self.given,
-            keys,
-        }
-    }
-
-    /// [`pack_keys::Reading::one`] of the types written at two places.
-    fn settles(&self, (left, right): (&SourceUse, &SourceUse), keys: &[ConstraintKey<'_>]) -> bool {
-        let written = |node: &SourceUse| Some(&self.program.written_of(node.owner, node.used)?.ty);
-        (written(left).zip(written(right)))
-            .is_none_or(|(left, right)| self.reading(keys).one(left, right))
-    }
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
@@ -4447,16 +4404,12 @@ fn category_membership(
         })
         .or_else(|| option(left).and_then(|name| (of.type_of)(name)))
         .or_else(|| (scope?.annotation)(left, keys));
-    let judged = |ty: &Type| {
-        if let Some(scope) = scope {
-            scope.way.formed(ty);
-        }
-        category_holds(of.program, ty, category)
-    };
-    if let Some(held) = ty.as_ref().and_then(judged) {
+    if let Some(ty) = ty
+        && let Some(held) = category_holds(of.program, &ty, category)
+    {
         return Some(held);
     }
-    judged(&(of.caller_type)(left)?)
+    category_holds(of.program, &(of.caller_type)(left)?, category)
 }
 
 /// The verdict for a condition with any resolved type packs in scope.
@@ -4561,20 +4514,10 @@ fn holds_with_packs(
             {
                 let scope = scope?;
                 let left_key = constant(left)?;
-                let name = (option(left))
-                    .and_then(|name| keys.iter().rev().find(|key| key.name == name))
-                    .map(|key| key.at);
-                if !matches!(left_key, ConstantValue::Str(_) | ConstantValue::Int(_))
-                    && name.is_none()
-                {
+                if !matches!(left_key, ConstantValue::Str(_) | ConstantValue::Int(_)) {
                     return None;
                 }
-                (scope.pack)(&view, &pack)?;
-                let Some(Binding::Local { at, .. }) = of.program.binding_of(pack.owner, pack.used)
-                else {
-                    return None;
-                };
-                return scope.reading(keys).holds(*at, &left_key, name);
+                return Some((scope.pack)(&view, &pack)?.member(&left_key).is_some());
             }
             if matches!(
                 node.predicate(),
@@ -4609,20 +4552,6 @@ fn holds_with_packs(
                     .or_else(|| (scope?.annotation)(operand, keys))
                     .or_else(|| described(operand))
             };
-            // GEN-7c: two types of a pack passed on are read as one.
-            let settled = |left: &SourceUse, right: &SourceUse, alike: Option<bool>| {
-                alike.filter(|alike| {
-                    !alike || scope.is_none_or(|scope| scope.settles((left, right), keys))
-                })
-            };
-            // The two types of a comparison, and whether they are one.
-            let typed_alike = |left: &Type, right: &Type, of: &Condition| {
-                let alike = typed_alike(left, right, of);
-                match scope {
-                    Some(scope) => scope.way.compared(of.program, (left, right), alike),
-                    None => alike,
-                }
-            };
             // `K == i64` with `const K: Type`: "Two types are equal, by
             // `==`, where they are one type" (TYPE-18).
             let equal = |left: &SourceUse, right: &SourceUse| {
@@ -4649,22 +4578,11 @@ fn holds_with_packs(
                     })
             };
             if node.predicate() == Some(Predicate::Is) {
-                let (ty, parent) = (of_caller(left)?, of_caller(right)?);
-                let held = stated::is_or_inherits_as_stated(of.program, &ty, &parent);
-                // What the caller states of the type (GEN-7c) needs no more.
-                if let Some(scope) = scope
-                    && held == Some(false)
-                    && is_or_inherits(of.program, &ty, &parent) == held
-                {
-                    scope.way.compared(of.program, (&ty, &parent), held);
-                    parents_above(of.program, &ty, &mut |above| {
-                        above.is_none_or(|above| {
-                            scope.way.compared(of.program, (above, &parent), held);
-                            true
-                        })
-                    });
-                }
-                return settled(left, right, held);
+                return stated::is_or_inherits_as_stated(
+                    of.program,
+                    &of_caller(left)?,
+                    &of_caller(right)?,
+                );
             }
             if let Some(held) = stated::stated_equality(node, of.program, &of_caller) {
                 return Some(held);
@@ -4683,7 +4601,7 @@ fn holds_with_packs(
                     node.predicate(),
                     Some(Predicate::Equal | Predicate::NotEqual)
                 ) {
-                    settled(left, right, typed_alike(&written(right)?, ty, of))
+                    typed_alike(&written(right)?, ty, of)
                         .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
                 } else if within && right.constraint_set() {
                     let mut found = Some(false);
@@ -4712,8 +4630,7 @@ fn holds_with_packs(
                         remaining = true;
                         // One not told, a generic parameter of the caller,
                         // leaves the members after it to settle the set.
-                        let alike = member_ty.and_then(|member| typed_alike(&member, ty, of));
-                        match settled(left, &member, alike) {
+                        match member_ty.and_then(|member| typed_alike(&member, ty, of)) {
                             Some(true) => return Some(true),
                             Some(false) => {}
                             None => found = None,
@@ -4742,7 +4659,7 @@ fn holds_with_packs(
                 .or_else(|| queried_type(right, of, scope))
                 .or_else(|| (scope?.annotation)(right, keys))
             {
-                return settled(left, right, typed_alike(&written(left)?, &ty, of))
+                return typed_alike(&written(left)?, &ty, of)
                     .map(|same| same == (node.predicate() == Some(Predicate::Equal)));
             }
             // GEN-3: a type written with the parameters in it, `list<T>` or
@@ -4857,7 +4774,6 @@ fn each_holds(
             })
             .or_else(|| name.and_then(|name| (of.type_of)(name)))
             .or_else(|| (scope.named)(&subject))?;
-        scope.way.formed(&ty);
         // "Over a type that is no struct neither quantifier holds."
         let Some(types) = field_types(of.program, &ty)? else {
             return Some(false);
@@ -4882,37 +4798,27 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let mut nested = keys.to_vec();
-        let mut passes = pack_keys::passes(of.program, scope.way, pack_at?, pack);
-        passes.extend(
-            scope
-                .reading(keys)
-                .met(pack_at?)
-                .into_iter()
-                .map(|(entry, place)| pack_keys::Pass {
-                    entry,
-                    key: None,
-                    exists: true,
-                    same: Some(place),
-                }),
-        );
-        for pass in passes {
+        for (position, key) in pack.keys.iter().enumerate() {
+            let value = match key {
+                hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
+                hir::PackKey::Position(position) => {
+                    ConstantValue::Int(i64::try_from(*position).ok()?)
+                }
+            };
             nested.push(ConstraintKey {
                 name: bound.text.as_ref(),
                 at,
                 argument: Argument::Constant(Constant {
                     text: bound.text.as_ref().to_string(),
-                    value: (pass.key.as_ref())
-                        .and_then(pack_keys::value)
-                        .unwrap_or(ConstantValue::Unknown),
+                    value,
                 }),
                 // GEN-17: the pass's key names an entry of the pack, which
                 // the nullable-tie replay reads as it reads the pack.
                 entry: pack_at.map(|pack| PackEntry {
                     name: at,
                     pack,
-                    position: pass.entry,
-                    stands_for: PassName::Key(pass.key),
-                    same: pass.same,
+                    position,
+                    key: Some(key.clone()),
                 }),
             });
             // GEN-17: written operands such as Field<key> take this
@@ -4927,23 +4833,20 @@ fn each_holds(
             let checked = holds_with_packs(&body, &here, Some(scope), &nested);
             nested.pop();
             match checked {
-                // A decisive answer needs a key that every instance has.
-                Some(value) if value == existential && pass.exists => return Some(value),
-                // One of those that the other passes are of.
-                _ if pass.same.is_some() => {}
-                Some(value) if value != existential => {}
-                _ => held = None,
+                Some(value) if value == existential => return Some(value),
+                Some(_) => {}
+                None => held = None,
             }
         }
         return held;
     }
     for (position, ty) in pack.types.iter().enumerate() {
         let (source, ty) = pack.element_source(ty);
-        let bounds = source.and_then(|at| pack_keys::visited(of.program, scope.way, at));
+        let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;
         }
-        let entry = pack_at.map(|pack| (pack, position, None));
+        let entry = pack_at.map(|pack| (pack, position));
         match type_pass(&body, of, scope, keys, (bound, ty), entry) {
             Some(value) if value == existential => {
                 // A decisive any-true or each-false answer needs an
@@ -4956,14 +4859,6 @@ fn each_holds(
             }
             Some(_) => {}
             None => held = None,
-        }
-    }
-    let met = pack_at.map(|at| scope.reading(keys).met(at));
-    for (position, place) in met.unwrap_or_default() {
-        let ty = pack.element_source(&pack.types[position]).1;
-        let entry = pack_at.map(|pack| (pack, position, Some(place)));
-        if type_pass(&body, of, scope, keys, (bound, ty), entry) == Some(existential) {
-            return Some(existential);
         }
     }
     held

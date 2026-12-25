@@ -752,6 +752,14 @@ impl SourceUse {
         }
     }
 
+    /// The value of an integer literal as it is written, with no sign.
+    pub(super) fn whole_number(&self) -> Option<u64> {
+        match self.term() {
+            Term::Atom(Literal::Integer(text)) => text.replace('_', "").parse().ok(),
+            _ => None,
+        }
+    }
+
     /// GEN-10: a universal or existential test, distinct from a pack loop.
     pub(super) fn quantifier(&self) -> Option<CollectionMode> {
         match self.term() {

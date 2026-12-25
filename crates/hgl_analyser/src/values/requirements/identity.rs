@@ -64,7 +64,6 @@ pub(super) fn one_type(
     let subject = (scope.symbolic)(&left, keys)?;
     let same = |operand: &SourceUse| {
         (scope.symbolic)(operand, keys).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
-            && scope.settles((&left, operand), keys)
     };
     match node.predicate()? {
         Predicate::Equal => same(&right).then_some(true),
