@@ -38,9 +38,9 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
 
 - [DESIGN.md](DESIGN.md): the whole in one voice, for those who build it
 - [PLAN.md](PLAN.md): the slices in order, each with its tests and budgets
-- [OPEN.md](OPEN.md): what is open: seven points for the owner, eighteen for the architect, and what is taken as recommended
+- [OPEN.md](OPEN.md): the owner's five answers, the architect's eighteen rulings, and what is taken as recommended
 
-Where a study and DESIGN.md differ, DESIGN.md holds. No code before compiler release 2026.12.14 is out.
+Where a study and DESIGN.md differ, DESIGN.md holds.
 
 ## Studies
 

@@ -1,53 +1,42 @@
 # hgl-rust: what is open
 
-The studies and reviews mark 76 points for the owner or as open. Sorted here: **A** five for the owner, which change
-what a program means or how the owner works with the system; **B** eighteen, ruled by the architect (comment 170601 on
-hgl-compiler#2929); **C** fifty-one taken as their study recommends, so that the owner can object. No slice of stage
-1 or 2 of PLAN.md waits for any of them.
+The studies and reviews mark 76 points for the owner or as open. Sorted here: **A** five that the owner has
+answered (25 December): what a program means, or how one works with the system; **B** eighteen, ruled by the architect (comment 170601 on
+hgl-compiler#2929); **C** fifty-one taken as their study recommends, so that the owner can object. No slice of
+PLAN.md waits for any of them.
 Settled and not asked again: the order by rank is promised (the owner, 21 December: "what is visible depends on rank
 ordering, anything at the same rank is non-deterministic"); inside a rank the order is the wiring's and no program may
 rely on it; between a `map`'s members it is the implementation's; no context; a panic fails the run and every `stop`
 runs; the first failure with file and line.
 
-## A. For the owner
+## A. Answered by the owner (25 December)
 
-Two questions of the first version are answered and out. Old A1, the order of two nodes that do not depend on each
-other: by rank, promised (above; the store shows it too, CAP-6). Old A2, the other members when one fails under a
-`capture`: MAP-12 allows that they ran or not and what they completed stands; the engine finishes the due members.
+Two older questions went first. The order of two nodes that do not depend on each other: by rank, promised (above; the
+store shows it too, CAP-6). The other members when one fails under a `capture`: MAP-12 allows that they ran or not and
+what they completed stands; the engine finishes the due members.
 
-**A1 (was A3). The order of a set or dictionary where a program can see it.**
-A set gets "b", then "a"; the program calls `format(s)` or loops with `for`. CTRL-12 promises no order.
-a) No order: the two targets may print differently and records are compared as sets. b) Insertion order on every
-target: on hgl-rust 8 B a member, paid only by collections a program iterates or prints; on hgraph it costs work
-too, since freed slots are reused there as well. c) Sorted: needs an order on every key type.
-**Recommend b**: text is then equal on both targets and on every host.
+**A1. The order of a set or dictionary where a program can see it** (`format(s)`, `for`): no order is promised; CTRL-12
+stays. "If it is convenient to use in order it does not matter, but I do not believe we should require it of an
+implementation." So hgl-rust goes by slot and pays nothing for an order. The two targets may print differently: a
+comparison takes sets and dictionaries in the order of their members' text (#3001), and no test of the pack relies on
+the order in which a program prints or visits them.
 
-**A2 (was A4). What a native type of a library can do.**
-`dict<decimal, f64>` with `export native type decimal` is accepted today for any native type; nothing says it can be a key.
-a) Its abilities follow from the candidates it declares (`eq_`, `compare_`, `convert`) and one new core operator for
-hash; a type with no `eq_` is then no key. b) A list of abilities in the declaration (new syntax). c) Stay implicit.
-**Recommend a**: existing constructs, and a new type then costs its author a few lines and the compiler nothing.
+**A2. What a native type of a library can do**: its abilities follow from the candidates it declares (`eq_`, `compare_`,
+`convert`) and one new core operator for hash. A type with no `eq_` or no hash is no key.
 
-**A3 (was A5). Reaching a service of another process, and where its address is chosen.**
-`quotes("ABC")` is called in process B; the prices are in process A. No rule lets a client call another run.
-a) A pair of adaptors over a library `link` (TCP or shared memory), today's syntax; HGL names the link only
-(`{name: "quotes.prices"}`, proposed), host and port are in the run's configuration. b) The same with the address in the
-`bind`: one application a deployment. c) A new application statement that makes both ends from the interface.
-**Recommend a** now; c can be added later without breaking a.
+**A3. A service of another process**: a pair of adaptors over a library `link` (TCP or shared memory), today's syntax.
+HGL names the link only (`{name: "quotes.prices"}`, proposed); host and port are in the run's configuration.
 
-**A4 (was A6). A `map` member that returns a reference: what does the result's delta hold?** The rules are silent.
+**A4. A `map` member that returns a reference**: the result's delta holds the keys whose member designates an input that
+ticked, though the member did not run.
 ```hgl
 fn child(key: str, n: i64, a: f64, b: f64) -> f64 => pick(key == "a", a, b)
-let r = map(child, ks, a, b)
+let r = map(child, ks, a, b)        // `a` ticks: delta_value(r) holds every key whose member designates `a`
 ```
-`a` ticks. a) `delta_value(r)` holds the keys whose member designates `a`. b) A compile error. c) The entry changes only
-when the member runs. **Recommend a**: a graph passes a reference on unmarked (FN-16), so a reader must see the tick.
 
-**A5 (was A7). What a user installs to build for hgl-rust.**
-Building a program for the Rust target on a fresh machine.
-a) A Rust toolchain of the pinned version beside `hgl`, as a C++ compiler today; the crates are vendored in the release
-and the build is offline. b) The release carries the toolchain: nothing to install, a large package a platform.
-**Recommend a**.
+**A5. What a user installs to build for hgl-rust**: a Rust toolchain beside `hgl`, as a C++ compiler today. The release
+names the oldest version that it takes, the one that it is built and tested with; a newer one is accepted. The crates
+are vendored and the build is offline.
 
 ## B. Ruled by the architect (comment 170601; the numbers are those of the first version)
 1. Slot layout: agreed, one word a slot and small stores may move, with five conditions (DESIGN.md 19); shared text keeps an atomic count.
@@ -67,7 +56,7 @@ and the build is offline. b) The release carries the toolchain: nothing to insta
 15. Missing service rules: agreed, written with slices 6c and 8a.
 16. `all_valid`: agreed, one level deep; it does not ask optional children (END-7).
 17. A stop asked by a node: left out; core has no such operation, so there is nothing to rule.
-18. Rule text after the owner's answers: agreed (CTRL-12 after A1, a member that returns a reference after A4, CTRL-13 for C18).
+18. Rule text after the owner's answers: agreed (CTRL-12 stays as it is, by A1; a member that returns a reference, by A4; CTRL-13 for C18).
 
 ## C. Taken as recommended (one line each; say so to change one)
 **Engine and cycle**

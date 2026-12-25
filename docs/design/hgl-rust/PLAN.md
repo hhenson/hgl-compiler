@@ -73,7 +73,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | H1 | S | Record mode and compare tool in the compiler's tests; the list of pending cases per target | hgraph against itself: equal records twice | none | release 2026.12.14 |
 | X1 | M | The reference interpreter for scalars over N1 to N5: a trial, in tests only. No slice waits for it; after stage 2 it stays only if it found faults the comparison with hgraph missed | the scalar pack: hgraph's records against the reference's | 100,000 node evaluations a second | N5, V1 |
 | R2 | M | Emitter for scalar nodes: pieces, value functions, wiring; `Typed` reports "not written" | Record of `scalar.hgl`: generated against hgraph | G1 on generated code | N5, R1a.3, V1 |
-| R3 | M | `--target hgl-rust` in the CLI: cargo offline, vendored crates, pinned toolchain; the test host | `hgl test` on the scalar cases, both targets | build time of the baseline program reported | R2 (starts on a hand-made crate after R1a.2) |
+| R3 | M | `--target hgl-rust` in the CLI: cargo offline, vendored crates, a named oldest toolchain, newer ones accepted (OPEN.md A5); the test host | `hgl test` on the scalar cases, both targets | build time of the baseline program reported | R2 (starts on a hand-made crate after R1a.2) |
 | R4 | S | CI: pack on both targets, record compare, counts, bench report | Every scalar case passes on both (roughly 57 of 1,338); a seeded wrong cell is named alike | G1 | R3, H1 |
 
 **Stage 2: functions and time.**
@@ -114,7 +114,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | 7a | M | The loop, clock rules, thread-style adaptors, `Io` | Live tier, path-gated: a busy graph still reads; nothing queued is lost at the peer's end | arrival to observation reported | 6c |
 | 7b | M, M | Proactor (io_uring); std TCP client, file and line readers | Bytes equal to hgraph's adaptors; a task that wakes itself delays no cycle | one kernel entry a turn | 7a |
 | 7c | M | Native providers: `<module>.decl.rs` from `hgl prepare`, the traits, a vendor thread behind a C interface | NATIVE pack; a missing provider fails by name | none | native note, 7a |
-| 8a | M | Library `link` over TCP: IMAGE, DELTA, END; late reader, restart | No hgraph counterpart: the service bench's 19 tests, two processes, laws | none | 7b, A3 or its recommendation |
+| 8a | M | Library `link` over TCP: IMAGE, DELTA, END; late reader, restart | No hgraph counterpart: the service bench's 19 tests, two processes, laws | none | 7b (OPEN.md A3) |
 | 8b | M, M | The shared-memory queue: the log, its model, kill tests, mutants | as 8a; the model | append and roll reported (bench: 30 ns, 2 to 3 ms) | 8a |
 | 8c | M | Typed values read in place over the one layout | A delta of `dict<str, f64>` read where it lies; another definition refused | copies a key only where the result lacks it | 8b, 3a |
 | 9 | M each | Status page, event ring, `hgl ps`, trace and profile readers | none | observation off costs nothing in generated code | R4 |
