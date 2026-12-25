@@ -180,7 +180,10 @@ fn read_program<'a>(
             Limits::default(),
             &mut diagnostics,
         );
-        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
+        // As the driver marks them: Core's own source is not warned of.
+        read.compiler_supplied = name.starts_with("<core>/");
+        parsed.push(read);
     }
     let program = analyse(&parsed, &mut diagnostics);
     (sources, program, diagnostics)

@@ -1948,7 +1948,7 @@ fn a_requirement_is_the_call_it_names_and_no_other() {
         "const fn lists<T>(a: T) -> list<T>\n",
         "    requires add_(list<T>, list<T>) -> list<T> => [a] + [1]\n",
         // A name the operator does not declare is a candidate's option,
-        // which no requirement speaks for.
+        // which the requirement states and leaves out (GEN-7b, condition 5).
         "const fn option<T>(a: T) -> T\n",
         "    requires div_(T, T) -> T => div_(a, a, zero: .fail)\n",
         // A symbol is its call: `+`, `<` and a minus need theirs stated.
@@ -1971,7 +1971,7 @@ fn a_requirement_is_the_call_it_names_and_no_other() {
             "m.hgl:9:54 operator/operator.no_candidate GEN-5",
             "m.hgl:13:16 operator/operator.no_candidate GEN-5",
             "m.hgl:16:55 operator/operator.no_candidate OPS-1",
-            "m.hgl:18:33 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:33 warning/requires.incomplete GEN-16i",
             "m.hgl:19:40 operator/operator.no_candidate OPS-1",
             "m.hgl:20:43 operator/operator.no_candidate OPS-2",
             "m.hgl:21:33 operator/operator.no_candidate OPS-1",
@@ -1994,7 +1994,8 @@ fn a_requirement_is_chosen_by_the_result_asked_for() {
         "    requires measure(T) -> i64 && measure(T) -> f64 => measure(a)\n",
         "const fn either<T>(a: T) requires measure(T) -> i64 && measure(T) -> f64 {\n",
         "    let real: f64 = measure(a)\n",
-        // Nothing is asked for: the first stated.
+        // Nothing is asked for: the two say nothing of the type (GEN-7b,
+        // condition 7).
         "    let first = measure(a)\n",
         "}\n",
         // Neither gives a `str`: the first stands, and does not fit.
@@ -2002,7 +2003,7 @@ fn a_requirement_is_chosen_by_the_result_asked_for() {
         "    requires measure(T) -> i64 && measure(T) -> f64 => measure(a)\n",
     ));
     assert_eq!(checked.summary(), ["m.hgl:12:56 type/type.mismatch EXPR-5"]);
-    assert_eq!(locals(&checked, "either")[1..], ["real: f64", "first: i64"]);
+    assert_eq!(locals(&checked, "either")[1..], ["real: f64", "first: _"]);
 }
 
 /// GEN-16: "a named operator requirement tests callability with the
@@ -2176,7 +2177,7 @@ fn a_required_call_requests_what_its_defaults_say() {
         "const fn by_five<T>(value: T) -> T requires window(T) -> list<T, 5> => framed(value)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:10:15 operator/operator.no_candidate GEN-5",
             "m.hgl:15:16 operator/operator.no_candidate GEN-5",
@@ -2258,7 +2259,7 @@ fn a_requirement_is_met_by_the_callers_own() {
         "}\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:5:36 operator/operator.no_candidate GEN-5"]
     );
     assert_eq!(callees(&checked, "stated"), ["none"]);
@@ -2282,7 +2283,7 @@ fn a_required_operator_accepts_well_typed_configuration() {
         "const fn zero() -> i64 => configured(true)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:8:20 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
@@ -2608,7 +2609,7 @@ fn a_stated_comparison_requirement_admits_boolean_comparisons() {
         "const fn use_my_ge<T>(a: T, b: T) -> str\n",
         "    requires my_cmp(T, T) -> CmpResult => my_ge(a, b)\n",
     ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
 }
 
 /// GEN-7 and GEN-16: an unarrowed stated requirement does not supply an
@@ -3249,11 +3250,10 @@ fn a_call_in_a_generic_body_meets_what_the_body_states() {
     );
 }
 
-/// GEN-7c, GEN-16: a membership or an equality of the body's parameter
-/// makes a callee's named operator requirement known where each listed
-/// type has a candidate, for a function and a struct (#2316). A listed
-/// type without one, a parameter the body says nothing of, and a
-/// negated requirement a listed type meets each reject.
+/// GEN-7c, condition 6, GEN-7r: what a callee, a function or a struct, asks
+/// of an operator is judged in each instance, whatever the body's
+/// membership or equality lists (#2316, #2785). A listed type that every
+/// call rejects is warned of, under a negated requirement too (GEN-16i).
 #[test]
 fn a_listed_type_answers_a_callees_operator_requirement() {
     let checked = module(concat!(
@@ -3271,20 +3271,25 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
         "const fn held<T>(a: T) -> T requires T in {i64, f64} => Sum<T>(v: a).v\n",
         "fn wired<T>(a: T) -> T requires T in {i64, f64} => twice(a)\n",
         "const fn used() -> i64 => through(2) + equal(2) + own(\"a\") + held(1)\n",
-        // Line 16: each of these rejects.
+        // Line 16: each is accepted, and a listed type that every call
+        // rejects is warned of (GEN-7c, condition 6, GEN-16i).
         "const fn lacks<T>(a: T) -> T requires T in {i64, bool} => twice(a)\n",
         "const fn bare<T>(a: T) -> T => Sum<T>(v: a).v\n",
         "const fn negated<T>(a: T) -> i64 requires T in {i64, f64} => unadded(a)\n",
         // A body that states the negation meets it.
         "const fn states<T>(a: T) -> i64 requires eq_(T, T) -> bool && !(add_(T, T) -> T) => unadded(a)\n",
         "const fn stating() -> i64 => states(true)\n",
+        // Line 21: the instance rejects (GEN-7r).
+        "const fn no_sum() -> bool => bare(true)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:16:59 constraint/requires.unmet GEN-7",
-            "m.hgl:17:32 constraint/requires.unmet GEN-7",
-            "m.hgl:18:62 constraint/requires.unmet GEN-7",
+            "m.hgl:16:50 warning/requires.excluded GEN-16i",
+            "m.hgl:18:49 warning/requires.excluded GEN-16i",
+            "m.hgl:18:54 warning/requires.excluded GEN-16i",
+            "m.hgl:19:42 warning/requires.unused GEN-16i",
+            "m.hgl:21:30 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report
@@ -3438,7 +3443,7 @@ fn a_requires_with_no_generic_parameter_is_held_too() {
         "}\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:9:24 constraint/requires.unmet GEN-3",
             "m.hgl:11:28 constraint/requires.unmet GEN-3",
@@ -3463,7 +3468,8 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
         "const fn whole(held: Summed<i64>) -> i64 => 1\n",
         "const fn stated<U>(held: Summed<U>) -> i64 requires add_(U, U) -> U => 1\n",
         "struct Stated<U> requires add_(U, U) -> U { held: Summed<U> }\n",
-        // Line 6: each of these does not.
+        // Line 6: each of these does not, but for the two that name a
+        // generic parameter, which an instance judges (GEN-7r, condition 3).
         "const fn flags(held: Summed<bool>) -> i64 => 1\n",
         "const fn unstated<U>(held: Summed<U>) -> i64 => 1\n",
         "struct Holder { held: Summed<bool> }\n",
@@ -3472,12 +3478,10 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
         "native const fn outside(held: Summed<bool>) -> bool\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:6:22 constraint/requires.unmet GEN-3",
-            "m.hgl:7:28 constraint/requires.unmet GEN-7",
             "m.hgl:8:23 constraint/requires.unmet GEN-3",
-            "m.hgl:9:28 constraint/requires.unmet GEN-7",
             "m.hgl:10:24 constraint/requires.unmet GEN-3",
             "m.hgl:11:31 constraint/requires.unmet GEN-3",
         ]
@@ -3514,11 +3518,13 @@ fn an_operators_false_requires_refuses_every_candidate_of_an_open_type() {
         "const fn lists<U>(v: list<U>) -> i64 => need(true, v)\n",
         "const fn used() -> i64 => relay(1) + lists([1])\n",
         // Line 8: the operator takes an `i64`, and its candidate every type.
+        // The call that makes the instance is rejected (GEN-7r).
         "const fn taken<U>(v: U) -> i64 => need(1, v)\n",
+        "const fn asked() -> i64 => taken(true)\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:8:35 constraint/requires.unmet GEN-3"],
+        ["m.hgl:9:28 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );
@@ -3746,7 +3752,7 @@ fn a_requirement_that_comes_back_to_itself_does_not_hold() {
         "const fn generic_raw(value: bytes?) -> str => generic(value)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:5:44 operator/operator.no_candidate GEN-5, GEN-16",
             "m.hgl:14:41 operator/operator.no_candidate GEN-5, GEN-16",
@@ -4232,7 +4238,7 @@ fn a_repeat_left_out_that_fails_nothing_on_the_way_stays() {
         "}\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:17:30 operator/operator.no_candidate GEN-5, GEN-16",
             "m.hgl:18:31 constraint/requires.unmet GEN-3, GEN-16",
@@ -4642,7 +4648,7 @@ fn a_short_circuited_requirement_is_answered_without_a_cycle() {
         "const fn use_it() -> str => f(\"hi\")\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:7:29 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
@@ -4928,7 +4934,7 @@ fn a_requirement_that_grows_without_end_reports_the_bound() {
         "test wrapped { assert format(\"{}\", Wrap<i64>(x: 1)) == \"w\" }\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:11:37 type/generic.instance_limit GEN-13",
             "m.hgl:13:29 type/generic.instance_limit GEN-13",
@@ -5140,21 +5146,22 @@ fn a_test_annotation_is_judged_beside_another_part() {
     }
 }
 
-/// GEN-7 and GEN-13: a generic body whose stated membership admits a
-/// member that the bound leaves untold reports the bound, as a call that
-/// gives the member itself does, and not that the `requires` is unmet.
+/// GEN-7r and GEN-13: a call that makes an instance whose callee's
+/// requirement the bound leaves untold reports the bound, as a call of the
+/// callee itself does, and not that the `requires` is unmet.
 #[test]
 fn a_member_past_the_bound_reports_the_bound() {
     let checked = module(&format!(
         "{GROWING}const fn frame<T>(x: T) -> str requires text(T) -> str => \"f\"\n\
          const fn relay<T>(x: T) -> str requires T in {{i64}} => frame(x)\n\
-         const fn direct() -> str => frame(1)\n"
+         const fn direct() -> str => frame(1)\n\
+         const fn through() -> str => relay(1)\n"
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
-            "m.hgl:5:55 type/generic.instance_limit GEN-13",
             "m.hgl:6:29 type/generic.instance_limit GEN-13",
+            "m.hgl:7:30 type/generic.instance_limit GEN-13",
         ],
         "{}",
         checked.report
@@ -5315,7 +5322,7 @@ fn a_named_requirement_operand_of_a_type_is_accepted() {
         "const fn keyed<...Ts, const key: str = \"item\">(value: tuple<...Ts>) -> str\n",
         "    requires describe(Ts[key]) -> str => \"k\"\n",
     ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
 }
 
 /// GEN-16 and UNIT-10: an indexed operand built on a name that nothing
@@ -5371,7 +5378,7 @@ fn an_unsatisfied_named_requirement_is_reported_at_the_call() {
         "const fn caller() -> i64 => check()\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:5:29 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
@@ -6175,7 +6182,7 @@ fn a_requires_of_a_rejected_candidate_is_reported_once() {
         "const fn called(s: S<i64>) -> i64 => needs(1) + via(1)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         ["m.hgl:3:39 type/pack.duplicate FN-8"],
         "{}",
         checked.report
@@ -6726,7 +6733,7 @@ fn a_requires_that_calls_no_operator_is_rejected_where_it_is_written() {
         }
     }
     let checked = module(&text);
-    assert_eq!(checked.summary(), rejected, "{}", checked.report);
+    assert_eq!(checked.judged(), rejected, "{}", checked.report);
     let checked = module(&format!(
         "{prelude}{}",
         concat!(
@@ -6738,7 +6745,7 @@ fn a_requires_that_calls_no_operator_is_rejected_where_it_is_written() {
         )
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:9:22 local:constraint/requirement.callee GEN-16",
             "m.hgl:10:47 constraint/requirement.operand GEN-16",

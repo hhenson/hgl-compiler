@@ -499,7 +499,7 @@ fn a_required_candidate_is_given_a_place_in_each_instance() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:9:30 name/binding.immutable FN-15"],
+        ["m.hgl:10:30 name/binding.immutable FN-15"],
         "{}",
         checked.report
     );

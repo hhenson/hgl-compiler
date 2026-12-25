@@ -2903,8 +2903,13 @@ struct Stating {
 
 /// GEN-7b, condition 7: the one result that `stating` write, `None` where
 /// they write none. `Err` where they write more than one, and so say nothing
-/// of the type: the order they are written in decides nothing.
+/// of the type: the order they are written in decides nothing. Where none
+/// gives what the use's place expects, none states the use (condition 4): the
+/// first is what the report of that names.
 fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
+    if let Some(first) = stating.first().filter(|said| !said.gives) {
+        return Ok(first.required.result.clone());
+    }
     let mut results = stating
         .iter()
         .filter_map(|said| said.required.result.as_ref());
