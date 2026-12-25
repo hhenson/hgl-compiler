@@ -29,7 +29,7 @@ use super::{
     At, ConstantValue, DeclarationKind, Fault, Scope, Typed, bound, fit, fits, module_constant,
     name, names_constant_of, operand, value, written_inputs, written_type,
 };
-use crate::body::terms::{CoreName, Head, Operand, Policy, Role};
+use crate::body::terms::{CoreName, Head, NameKey, Operand, Policy, Role};
 use crate::body::walk::{self, own};
 use crate::body::{Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
@@ -340,8 +340,8 @@ fn struct_of(place: At, program: &Program) -> Option<(usize, usize)> {
 fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option<Place<'s>> {
     let place = place.resolved(scope);
     let at = place.at;
-    // EXPR-7: "Brackets read an element of a list or a tuple by an
-    // `i64` index".
+    // EXPR-7: brackets read an element of each type whose elements stand in
+    // an order by an `i64` index.
     let index = |key: &Typed| {
         key.ty()
             .is_some_and(|ty| fits(ty, &Type::Scalar(Scalar::I64)))
@@ -353,6 +353,12 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
         }
         (WrittenForm::ListType, Step::Entry(key)) if index(key) => {
             Some(place.to(type_input(at.body, at.used)?))
+        }
+        // EXPR-7: an element of a `str` is a `str` itself.
+        (WrittenForm::ScalarType, Step::Entry(key))
+            if index(key) && scalar(at) == Some(Scalar::Str) =>
+        {
+            Some(place)
         }
         (WrittenForm::TupleType, Step::Entry(key)) if index(key) => {
             // EXPR-7: a tuple's index selects the element's type, and a
@@ -373,6 +379,14 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
             fit((**key).clone(), Some(&expected), scope.program).ok()?;
             Some(place.to(of_value))
         }
+        _ => None,
+    }
+}
+
+/// The scalar type that the written type `at` is, where it is one.
+fn scalar(at: At) -> Option<Scalar> {
+    match at.term() {
+        Term::Ref(NameKey::Builtin(word)) => Scalar::from_word(word),
         _ => None,
     }
 }
@@ -760,8 +774,8 @@ fn position(index: i64, length: usize) -> Option<usize> {
 }
 
 impl ConstantValue {
-    /// What `self[key]` selects of a list or a tuple whose elements are
-    /// worked out. The type of a tuple's read has held its index within
+    /// What `self[key]` selects of a `str`, or of a list or a tuple whose
+    /// elements are worked out. The type of a tuple's read has held its index within
     /// its length.
     pub(super) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
         match (self, key) {
@@ -772,6 +786,12 @@ impl ConstantValue {
                 Some(position) => Selected::Value(values[position].clone()),
                 None => Selected::Outside,
             },
+            (ConstantValue::Str(text), ConstantValue::Int(index)) => {
+                match crate::hir::character_at(text, *index) {
+                    Some(character) => Selected::Value(ConstantValue::Str(character.into())),
+                    None => Selected::Outside,
+                }
+            }
             _ => Selected::Untold,
         }
     }

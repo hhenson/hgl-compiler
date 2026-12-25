@@ -1,7 +1,7 @@
 //! `base.member`, `.member` and `base[index]`: a member of an enum, a
 //! field of a struct, a part of a value, and an element of a list, a
-//! tuple or a dictionary (TYPE-7, EXPR-7, ERR-6, ERR-12). Part of the
-//! typing pass ([`super`]).
+//! tuple, a `str`, a `bytes`, a window or a dictionary (TYPE-7, EXPR-7,
+//! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
 use std::collections::HashSet;
 
@@ -760,8 +760,8 @@ impl<'a> Typer<'a> {
         is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
     }
 
-    /// `base[index]`: an element of a list or a tuple, or the value a
-    /// dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
+    /// `base[index]`: an element of a list, a tuple, a `str`, a `bytes` or
+    /// a window, or the value a dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
     /// pack entry under a constant key (FN-19).
     pub(super) fn index(&mut self, node: Written<'_>) -> (ExprKind, Type) {
@@ -840,7 +840,7 @@ impl<'a> Typer<'a> {
         read: Option<Expr>,
     ) -> (ExprKind, Type) {
         // ERR-15, ERR-12: what an index is read from expects the T: a
-        // result's, and a nullable list's, tuple's or dictionary's.
+        // result's, and a nullable's of a type that brackets read.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
         let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
@@ -1112,8 +1112,8 @@ impl<'a> Typer<'a> {
         (ExprKind::DeferredPackRead, ty)
     }
 
-    /// EXPR-7: brackets read a list, tuple or dictionary. A base whose
-    /// payload shape is known must be one of those collections.
+    /// EXPR-7: brackets read a type whose elements stand in an order, or a
+    /// dictionary. A base whose payload shape is known must be one of them.
     pub(super) fn check_index_base(&mut self, ty: &Type, at: Location) {
         let shape = index_base_shape(ty);
         if open(shape)
@@ -1124,11 +1124,11 @@ impl<'a> Typer<'a> {
         }
         let message = if matches!(shape, Type::Set(_)) {
             format!(
-                "this is `{shape}`, and a set has no element at an index: brackets read a \
-                 list, a tuple, or a dictionary"
+                "this is `{shape}`, and a set has no element at an index: brackets read \
+                 {BRACKETS_READ}"
             )
         } else {
-            format!("this is `{shape}`. Brackets read a list, a tuple, or a dictionary")
+            format!("this is `{shape}`. Brackets read {BRACKETS_READ}")
         };
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -1179,12 +1179,18 @@ fn named_key(value: &ConstantValue) -> bool {
     }
 }
 
+/// GEN-19, condition 7: the types that brackets read, for a report.
+const BRACKETS_READ: &str = "a list, a tuple, a `str`, a `bytes`, a window, or a dictionary";
+
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
     match atomic_payload(ty) {
         Type::List { .. } => Some((INTEGER, "the index of a list")),
         Type::Tuple(_) => Some((INTEGER, "the index of a tuple")),
         Type::Dict { key, .. } => Some((key, "the key of the dictionary")),
+        Type::RollingWindow { .. } => Some((INTEGER, "the index of a window")),
+        Type::Scalar(Scalar::Str) => Some((INTEGER, "the index of a `str`")),
+        Type::Scalar(Scalar::Bytes) => Some((INTEGER, "the index of a `bytes`")),
         _ => None,
     }
 }

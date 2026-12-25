@@ -14,6 +14,7 @@ use crate::program::{Declaration, DeclarationKind, Program};
 use crate::types::{Argument, Detail, GenericKind, NamedKind, Parameter, Scalar, Signature, Type};
 use crate::{codes, error};
 
+use super::forms::index_collection;
 use super::requirements::declared_requirement;
 
 mod ties;
@@ -183,18 +184,14 @@ fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str
                  `{read}` are the language's own"
             ),
         )),
-        "getitem_" | "setitem_"
-            if matches!(read, Type::List { .. } | Type::Dict { .. } | Type::Tuple(_)) =>
-        {
-            Some((
-                codes::IMPL_INDEX,
-                "GEN-38",
-                format!(
-                    "no read selects an index candidate for `{first}`: the brackets of \
-                     `{read}` are the language's own"
-                ),
-            ))
-        }
+        "getitem_" | "setitem_" if index_collection(read) => Some((
+            codes::IMPL_INDEX,
+            "GEN-38",
+            format!(
+                "no read selects an index candidate for `{first}`: the brackets of \
+                 `{read}` are the language's own"
+            ),
+        )),
         _ => None,
     }
 }

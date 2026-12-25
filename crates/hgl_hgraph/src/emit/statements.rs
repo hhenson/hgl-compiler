@@ -934,7 +934,12 @@ impl Emitter<'_> {
                     && self.role(*local) != super::nodes::Role::Input
             }
             ExprKind::Constant { .. } => true,
-            ExprKind::Index { base, index } => !self.held_read(base, index) && self.refers(base),
+            // EXPR-7: an element of a `str` or a `bytes` is made where it is read.
+            ExprKind::Index { base, index } => {
+                hgl_lower::wire::property(value).is_none()
+                    && !self.held_read(base, index)
+                    && self.refers(base)
+            }
             ExprKind::Field { base, member } => {
                 super::composites::field_refers(&base.ty, *member) && self.refers(base)
             }

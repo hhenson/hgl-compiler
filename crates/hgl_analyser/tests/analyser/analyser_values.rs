@@ -10,6 +10,7 @@ mod constant_identity;
 mod constant_parts;
 mod constant_values;
 mod constants;
+mod element_reads;
 mod empty_tuples;
 mod is_tests;
 mod left_out_offsets;

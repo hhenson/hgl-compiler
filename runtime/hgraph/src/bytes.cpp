@@ -215,6 +215,10 @@ bytes bytes::in_one_block() const {
 
 std::size_t bytes::memory() const { return sizeof(bytes) - sizeof(held_) + access::cord(*this).EstimatedMemoryUsage(); }
 
+std::uint8_t bytes::octet(std::size_t position) const {
+    return static_cast<std::uint8_t>(access::cord(*this)[position]);
+}
+
 std::string bytes::text() const { return std::string(access::cord(*this)); }
 
 void bytes::append(const bytes& more) {
