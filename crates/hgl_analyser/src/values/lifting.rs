@@ -760,7 +760,7 @@ fn category_with_functions(
         // function's call is (FN-6, ERR-3): what it gives is what it
         // is given.
         ExprKind::Tagged { payload, .. } => category(payload),
-        ExprKind::TagTest { value, .. } => category(value),
+        ExprKind::TagTest { value, .. } | ExprKind::StructTest { value, .. } => category(value),
         ExprKind::Payload { result, .. } => category(result),
         ExprKind::ErrorPart { base, .. } => category(base),
         // ERR-15, ERR-12: a result's form and a `T?` read are what the
@@ -768,6 +768,7 @@ fn category_with_functions(
         ExprKind::Raised { result: inner, .. }
         | ExprKind::OrNull { result: inner, .. }
         | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner) => category(inner),
         // ERR-7: a capture is a temporal boundary, and what is read
         // of it a connection.
@@ -1571,6 +1572,8 @@ fn settled_type(
         ExprKind::Field { base, member } => match &base.ty {
             Type::Atomic(of) => Type::atomic(program.field_types(of)?.get(*member)?.clone()),
             Type::Delta(of) => program.delta_properties(of)?.into_iter().nth(*member)?.1,
+            // TYPE-24: `is_contiguous`.
+            Type::Scalar(Scalar::Bytes) => Type::Scalar(Scalar::Bool),
             ty => {
                 let field = program.field_types(ty)?.get(*member)?.clone();
                 let held = held_type(program, &field);
@@ -1788,11 +1791,13 @@ pub(super) fn composed_extent<'a>(
 }
 
 /// EXPR-17: "Any other ordinary iterable has a count known only when the
-/// graph is built, a `const` parameter of `list<T>`, `set<T>`, or
-/// `dict<K, V>` and a call of a value function that gives one among them".
+/// graph is built, among them a range with a bound that is no compile-time
+/// constant, a `const` parameter of `list<T>`, `set<T>`, or `dict<K, V>`
+/// and a call of a value function that gives one".
 /// A constant (UNIT-13) or a generic value parameter is a compile-time
 /// constant (GEN-8c): a count the constant reader cannot prove for one
-/// stays `list.size`. A range is not among those listed and keeps it too.
+/// stays `list.size`. A range's bounds are judged where it is written, and
+/// its type then has a size unless the count is known only when built.
 /// A connection whose members change rejects before it is counted
 /// ([`super::control::changing_sequence`]). A nullable or result iterable is read as the
 /// collection it gives (ERR-12, ERR-15).
@@ -1801,8 +1806,10 @@ pub(super) fn counted_when_built(sequence: &Expr, over: ValueCategory) -> bool {
         && iterates(received_type(&sequence.ty, iterates))
         && !matches!(
             sequence.kind,
-            ExprKind::Range { .. } | ExprKind::Constant { .. } | ExprKind::GenericValue { .. }
+            ExprKind::Constant { .. } | ExprKind::GenericValue { .. }
         )
+        && (!matches!(sequence.kind, ExprKind::Range { .. })
+            || matches!(sequence.ty, Type::List { size: None, .. }))
 }
 
 /// What a loop binds, by what it loops over (CTRL-15).

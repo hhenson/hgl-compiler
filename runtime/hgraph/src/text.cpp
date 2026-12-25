@@ -15,6 +15,12 @@ str add__str_str(const str& lhs, const str& rhs) {
     return out;
 }
 
+bytes add__bytes_bytes(const bytes& lhs, const bytes& rhs) {
+    return lhs + rhs;
+}
+
+bytes fn_contiguous(const bytes& data) { return data.in_one_block(); }
+
 str mul__str_i64(const str& lhs, i64 rhs, std::source_location where) {
     if (rhs < 0) {
         fail(codes::out_of_range, "text is repeated a count below zero", where);

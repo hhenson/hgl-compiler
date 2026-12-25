@@ -25,10 +25,12 @@ fn requested_types(checked: &Checked) -> Vec<Option<Type>> {
 }
 
 /// The valid requests before, among and after the others, and nothing else.
+/// None is of `i64`, the type of the operands that are not valid: a request made
+/// of one would be the same as a valid `i64` request, and so not seen.
 fn only_the_valid(checked: &Checked) {
     assert_eq!(
         requested_types(checked),
-        [Scalar::Str, Scalar::I64, Scalar::Bool].map(|scalar| Some(Type::Scalar(scalar))),
+        [Scalar::Str, Scalar::F64, Scalar::Bool].map(|scalar| Some(Type::Scalar(scalar))),
         "{}",
         checked.report
     );
@@ -45,7 +47,7 @@ fn an_invalid_cold_operand_makes_no_request() {
         "instantiate tagged<type(\"x\")>\n",
         "instantiate tagged<type(pick<list<i64, 6us // 2>>())>\n",
         "instantiate tagged<(type(pick<list<i64, 6us // 2>>()))>\n",
-        "instantiate tagged<type(pick<list<i64, 3>>())>\n",
+        "instantiate tagged<type(1.5)>\n",
         "instantiate tagged<type(pick<list<i64, @2026-01-31 + 1M>>())>\n",
         "instantiate tagged<(type(pick<list<i64, @2026-01-31 + 1M>>()))>\n",
         "instantiate tagged<type(missing)>\n",
@@ -81,7 +83,7 @@ fn a_value_of_another_type_makes_no_request() {
         "instantiate tagged<(3)>\n",
         "instantiate tagged<type(1) == type(2)>\n",
         "instantiate tagged<(type(1) == type(2))>\n",
-        "instantiate tagged<type(3)>\n",
+        "instantiate tagged<type(1.5)>\n",
         "instantiate counted<true && false>\n",
         "instantiate counted<(true && false)>\n",
         "instantiate counted<type(1) == type(2)>\n",

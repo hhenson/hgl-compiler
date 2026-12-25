@@ -1,9 +1,9 @@
 # Analyser
 
 The first stage that reads a program whole: every file of every module at
-once, because its answers cross files. It reads the tree through typed
-views (`hgl_parser::ast`): a function's name, a file's imports. It gives
-the *analysed program*: the modules, what each declares, what each
+once, because its answers cross files. One module, the builder, reads the
+parser's tree and makes the [body tree](#body-tree); every pass reads that.
+The stage gives the *analysed program*: the modules, what each declares, what each
 import names, what each name used in it is bound to, and what each type
 written in it means.
 
@@ -58,21 +58,52 @@ source errors exit 1, and invocation or I/O failures exit 2 with a message on st
 ## Body tree
 
 Before the passes, `body` builds the body tree of the
-[design](../design/body-tree.md) (#1254): a file header per file, and per
-source owner a descriptor, roots and immutable untyped core terms, with an
-origin for every syntax node. It is the analyser's one reader of `rowan`.
-Debug builds check each new body tree so each node has one origin of its
-span, form and descendant count, and that each owner's site index answers
-as `Typer::node_at` does. The hidden `hgl dump-body-tree ROOT...` prints
-it, and `hgl dump-typed-bodies ROOT...` prints the typed program for
-comparing two revisions.
+[design](../design/body-tree.md) (#1254). The layers are:
+
+| Layer | Reads | Gives |
+| --- | --- | --- |
+| Builder (`body::build`) | The parser's trees and mapped documentation fences: the analyser's one reader of `rowan` | The frozen `BodyStore`: a file header per file, and per source owner a descriptor, roots by slot and untyped core terms, with an origin for every syntax node |
+| Passes, from assembly to typing and instance requests | The store | Lexical facts by owner and term, then typed HIR |
+| Written views (`body::written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
+
+What a reader may ask:
+
+- **A term**: its variant, its head and the roles and modes of its edges.
+  This is how a reader selects what to do.
+- **An origin**: its span, its written node count (the reading allowance,
+  EXPR-5), what it wraps and its enclosing scope; and its `WrittenForm`,
+  only for a rule that judges how something is written (EXPR-1, GEN-14,
+  TYPE-18 and the like), cited there.
+- **A token**: its text and span, for a name or a report, and what kind of
+  word it is through `TokenSite`'s own predicates.
+
+A lexical fact (a binding, a GEN-14 decision, a written type's meaning, a
+call's selection) is keyed by `TermKey`, an owner and a term, so every use
+of the term finds it. What concerns one written occurrence is keyed by
+`Site`, an owner and an origin. Typed HIR carries a location and neither
+key; the few readers that go back from it to the store are listed in the
+design under [What still joins by location](../design/body-tree.md#source-identity-lifetime-and-diagnostics),
+with what removes each.
+
+`body::boundary` checks this for every Rust file outside the builder,
+tests included, and `hgl_doc/src`: none names a parser or `rowan` type, or
+looks an exact span up. It has three tables of exact counts for each file:
+`WRITTEN_FORMS` (reads of a written form), `TOKEN_READS` (uses of a token
+predicate) and `SOURCE_READS` (joins from typed HIR by location). A count
+that moves changes its row in the same change.
+
+Debug builds check each new body tree against the parser's: each node has
+one origin of its span, form and descendant count, and each owner's site
+index gives the outermost node of an exact span. The hidden
+`hgl dump-body-tree ROOT...` prints the tree, and
+`hgl dump-typed-bodies ROOT...` prints the typed program for comparing two
+revisions.
 
 `Program` holds the frozen `Arc<BodyStore>` throughout analysis and
-later instance requests. Assembly and declaration read headers and owner
-descriptors. Resolution publishes bindings and GEN-14 decisions by
-`TermKey` (owner and term). The public `Module::uses` and
-`Module::decisions` preserve output order. The exact-span index locates
-written sites for HIR records that carry only a location.
+later instance requests, and no parser root, so it can move between
+threads (#1653). Assembly and declaration read headers and owner
+descriptors. Resolution publishes bindings and GEN-14 decisions. The
+public `Module::uses` and `Module::decisions` preserve output order.
 
 `body::walk` follows core edges, visiting each term once. It tracks what
 a lambda holds and returns written nodes in source order.
@@ -86,11 +117,6 @@ and generic defaults for the constant and declaration readers. The
 constant reader takes an owner and a use and asks typing for a cold
 `type(e)` (`values::query_type_of`). `Program` keeps the source site of
 each deferred query.
-
-`body::boundary` checks the analyser outside the builder, including
-tests, and checks `hgl_doc/src` for syntax reads. The builder borrows
-the parser inputs during lowering and verification. The resulting
-`Program` can move between threads and keeps no parser roots (#1653).
 
 The documentation stage and RUN-6 replacement read `written(&Program)`
 on a declaration, test, module file or store statement. It returns spans
@@ -591,7 +617,7 @@ What is rejected there:
 | A sequence that names inputs, `valid([a, b])`, or any sequence given to another operation | `endpoint.argument` | TIME-3, TIME-9 |
 | A second input given to any operation but the selectors `valid` and `modified` | `argument.unexpected` | TIME-9 |
 | `modified` or `delta_value` of `out` or a place in it, or `removed_value` of a window that is one, in a handler or `stop` (`Typer::own_tick`) | `out.tick_read` | TIME-9 |
-| A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value (`values/invalidated.rs`) | `out.write_after_invalidate` | TIME-7 |
+| A write that every path of its handler reaches through `invalidate(out)`, or of a place in it, and that shows it gives that a value (`values/invalidated.rs`) | `out.write_after_invalidate` | TIME-7 |
 | `out` read or written in `start`; written, or `invalidate(out)`, in `stop`; `return value` in either | `out.lifecycle` | TIME-7 |
 | A temporal function called in a hook | `call.role` | FN-3 |
 | `scheduled()` in a node that injects neither `scheduler` nor `alarm`: in a hook, a `state`'s or a `cache`'s initialiser, or a source's body | `inject.no_scheduler` | TIME-9, SOURCE-1 |
@@ -606,9 +632,11 @@ What is rejected there:
 alarm wakes the handler (TIME-3). It is that selector alone or as a
 top-level conjunct of its header; read as a bool, in a body or under a
 negation or a disjunction, it sets no subscription, and is not warned
-of. Where the node injects neither, or its
-`start` does not use the one it injects, the selector is warned of,
-`node.no_activation`, and the source is accepted. Any use in `start`
+of. Where the node injects neither, or uses the one it injects neither
+in `start` nor in a handler an input's tick runs, the selector is warned
+of, `node.no_activation`, and the source is accepted. Such a handler
+subscribes to an input, and its header has no `scheduled()` alone or as
+a top-level conjunct. Any use in either place
 counts, by the capability's name or by a local it is bound to: what a
 function given it does is not followed. The hooks may be written in any
 order, so the warning is given once the whole node is read. A node that
@@ -802,8 +830,10 @@ EXPR-3, EXPR-4):
 | A `var` declared in the branch | The branch's own |
 
 A `return` with a value in a branch selected at runtime makes the
-graph's result the continuation's where the branch is not selected, so
-a graph that can then reach its end with no value is `return.missing`.
+graph's result the continuation's where the branch is not selected. A
+graph that declares a result and can reach its end with no value is
+`return.missing`, wherever its path is chosen (FN-7). A `return` with no
+value ends a path: the result is never valid while it is selected.
 
 A `switch` and the loops of a graph are told apart the same way
 (CTRL-15):
@@ -821,9 +851,8 @@ A `switch` and the loops of a graph are told apart the same way
 | `while condition`, the condition a connection | `connection.as_constant`: the condition is tested while the graph is built |
 | `while { }` | `while.condition`, as in a value function |
 
-Not read yet in a graph: whether a graph that returns nowhere under a
-temporal condition gives a result on every path; the traversal forms
-`elements`, `keys`, `values` and `items` (CTRL-8).
+Not read yet in a graph: the traversal forms `elements`, `keys`,
+`values` and `items` (CTRL-8).
 
 ## Constants
 
@@ -974,9 +1003,8 @@ and a nullable read (ERR-15).
 
 What the pass does not read yet has no type, and nothing is reported of
 it or of what uses it (ERR-9): `&&`, `||` or `!` given configuration,
-an anonymous function's body, a call of a name nothing binds or of an
-operator that has a pack, and a conversion
-written `str(value)`. The arguments of a call that is not
+an anonymous function's body, and a call of a name nothing binds or of
+an operator that has a pack. The arguments of a call that is not
 read are read themselves. After a form that is not read every `var` is
 taken to be assigned. An operand that is a generic parameter has the
 operations its declaration requires: see "Requirements" below.
@@ -1093,13 +1121,14 @@ no part. `for` binds each element of a list or a set, or a dictionary's
 key and value; `while` has a `bool` condition; a `switch` selects on a
 `bool`, `i64`, `str` or enum value and its labels are of that type. What
 is assigned is followed along each path: after an `if` or a `switch`,
-what every branch that does not return assigns, an enum's coverage
-standing for a `default`; nothing a loop's body assigns; and a `var`
+what every branch that does not return assigns, the coverage of an enum
+or of a `bool` standing for a `default`; nothing a loop's body assigns; and a `var`
 written `T?` from its declaration, where it is null. A function that
 declares a result returns on every path, or is `return.missing`. The
 typed body keeps blocks, `if`, the loops and `switch` as they are
-written. Not read yet: whether a `switch` label is a constant, and the
-warning for a statement with no effect (ERR-10).
+written. Not read yet: whether a `switch` label is a constant. The warning
+for a statement with no effect (ERR-10) is given once the program is typed
+(`warnings.rs`).
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:
@@ -1363,11 +1392,11 @@ a request past them is declined with its reason
 instance.
 
 What an instance reads again is what its declaration recorded
-(`obligations`, GEN-7's instance entries I1 to I6 and I8). Each
+(`obligations`, GEN-7's instance entries I1 to I6 and I8 to I11). Each
 obligation has its place and the instance input that makes it need a
 reading: a test's candidates, a function given at a parameter of
-function type, a type parameter bound to none, forwarded pack entries,
-const inputs, generic arguments, a node's endpoint shape, or every
+function type, a type parameter bound to none or to `signal`, forwarded
+pack entries, const inputs, generic arguments, a node's endpoint shape, or every
 instance. `checked_instance` reads the body again where one needs a
 reading. A typer that reads a body where it is declared records a use
 of a selected result whose check the provisional type fails

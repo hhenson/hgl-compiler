@@ -1,0 +1,46 @@
+module demo.lifted_patterns
+# eval-run: compiler, 8 tests: a lifted helper that takes a format pattern, with a result and with none, on the hgraph runtime
+
+# FN-6, FMT-3: the pattern is known where the helper is called, and each call
+# has the instance of its own pattern. DBG-1: a sink writes a line in each cycle.
+const fn display(const p: str, v: i64) -> str => format(p, v)
+const fn labelled(const p: str, label: str, v: i64) -> str => label + format(p, v)
+const fn all(const p: str, args: ...i64) -> str => format(p, ...args)
+const fn show(const p: str, v: i64) { debug_print(p, v) }
+
+fn g(x: i64, const p: str) -> str => display(p, x)
+fn two(x: i64) -> tuple<str, str> => (display("<{}>", x), display("[{}]", x))
+fn labels(x: i64) -> tuple<str, str> => (labelled("{}", "+", x), labelled("{}", "-", x))
+fn packed(x: i64, y: i64) -> str => all("{} of {}", x, y)
+fn sink(x: i64) -> i64 {
+    show("a {}", x)
+    show("b {}", x)
+    return x
+}
+fn printed(x: list<i64>) -> list<i64> {
+    debug_print("v {}", x)
+    return x
+}
+fn book(x: list<i64>, day: date) -> date {
+    debug_print("book {} on {}", x, day)
+    return day
+}
+fn others(d: dict<str, f64>, t: tuple<i64, str>, w: duration, n: i64?) -> i64? {
+    debug_print("d {}", d)
+    debug_print("t {}", t)
+    debug_print("w {}", w)
+    debug_print("n {}", n)
+    return n
+}
+
+test one { assert eval g(x: [1, 2], p: "<{}>") == ["<1>", "<2>"] }
+test patterns { assert eval two(x: [1]) == [("<1>", "[1]")] }
+test label { assert eval labels(x: [7]) == [("+7", "-7")] }
+test packs { assert eval packed(x: [1], y: [2]) == ["1 of 2"] }
+test sinks { assert eval sink(x: [1, 2]) == [1, 2] }
+test a_list { assert eval printed(x: [[1], [2]]) == [[1], [2]] }
+test two_dates {
+    assert eval book(x: [_, [7], [9], _], day: [@2026-01-05, _, _, @2026-01-06]) ==
+        [@2026-01-05, _, _, @2026-01-06]
+}
+test types { assert eval others(d: [["a": 1.0]], t: [(1, "x")], w: [1s], n: [null]) == [null] }

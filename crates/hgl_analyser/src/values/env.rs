@@ -10,7 +10,7 @@ use super::dependent_packs::MemberFault;
 use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
 use crate::body::{OwnerId, TermKey, Use};
 use crate::hir::{Callee, EndpointOperation, Expr};
-use crate::program::{Declaration, Module, Program};
+use crate::program::{Declaration, Module, Phase, Program};
 use crate::types::{Argument, CallArguments, Signature, Type};
 
 /// The kind of body supplied by the driver, including for nested reads.
@@ -84,16 +84,33 @@ pub(super) struct Env<'a> {
 impl<'a> Env<'a> {
     /// The written type in this reading, projected for an instance (GEN-7).
     pub(super) fn written_of(&self, owner: OwnerId, used: Use) -> Option<&'a Type> {
-        self.annotations
-            .get(&self.tree().annotation_key(owner, used))
-            .copied()
+        self.written_at(self.tree().annotation_key(owner, used))
+    }
+
+    /// The written type of `key` in this reading.
+    pub(super) fn written_at(&self, key: TermKey) -> Option<&'a Type> {
+        self.annotations.get(&key).copied()
     }
 
     /// GEN-8: explicit arguments in this lexical or concrete reading.
     pub(super) fn call_of(&self, owner: OwnerId, used: Use) -> Option<&'a CallArguments> {
-        self.applications
-            .get(&self.tree().annotation_key(owner, used))
-            .copied()
+        self.call_at(self.tree().annotation_key(owner, used))
+    }
+
+    /// GEN-8: the explicit arguments of the application `key`.
+    pub(super) fn call_at(&self, key: TermKey) -> Option<&'a CallArguments> {
+        self.applications.get(&key).copied()
+    }
+
+    /// The phase of the declaration being read, `None` where a
+    /// stand-in body is read instead (a test's, an application's).
+    pub(super) fn declaration_phase(&self) -> Option<Phase> {
+        let position = self
+            .module
+            .declarations
+            .iter()
+            .position(|declaration| std::ptr::eq(declaration, self.declaration))?;
+        self.module.phases.get(position).copied().flatten()
     }
 
     /// CTRL-16: a pack member fault held until its branch is read.

@@ -272,6 +272,13 @@ if only.sequence() && only.view().entries().next().is_none());
                 return self.child_operation(operation, at, only.view(), found, reported);
             }
         }
+        // END-11: `invalidate` takes a place in `out` too.
+        if operation == EndpointOperation::Invalidate
+            && let [only] = arguments.as_slice()
+            && let Some(found) = self.invalidated_place(only)
+        {
+            return found;
+        }
         let inputs: Option<Vec<LocalId>> = if arguments.is_empty() || most == 0 {
             None
         } else if none {

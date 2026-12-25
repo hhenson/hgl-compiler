@@ -38,7 +38,8 @@ use crate::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, LocalId, UnaryOperator, Value,
     ValueCategory,
 };
-use crate::program::{Binding, DeclarationKind, LocalKind};
+use crate::program::Naming;
+use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::signals::is_signal;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
@@ -360,6 +361,10 @@ impl<'a> Typer<'a> {
                 ..
             } => self.pack_key_membership(node),
             Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                ..
+            } => self.is_test(node),
+            Term::Apply {
                 head: Head::Identity(CoreName::Unary(_)),
                 ..
             } => self.unary(node, expected),
@@ -503,6 +508,100 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
+    }
+
+    /// EXPR-34: `T is S` is "a compile-time `bool`", which an instance knows
+    /// where it names a generic parameter. `x is S` asks the value that `x`
+    /// holds, "and takes it as it is": no `T?` is read for its T.
+    fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+        let boolean = Type::Scalar(Scalar::Bool);
+        if self.tests_type(node) {
+            self.resolve_tested_types(node);
+            let kind = match self.type_condition(node).flatten() {
+                Some(holds) => ExprKind::Literal(Value::Bool(holds)),
+                None => ExprKind::DeferredPackCondition,
+            };
+            return (kind, boolean);
+        }
+        let (Some(tested), Some(asked)) =
+            (node.operand(Operand::Left), node.operand(Operand::Right))
+        else {
+            return (ExprKind::Unread, boolean);
+        };
+        let value = self.expression(&tested, None);
+        if self.reject_given_value(&asked) {
+            return (ExprKind::Unread, boolean);
+        }
+        let Some(of) = self.written_type_at(asked.owner, asked.used) else {
+            return (ExprKind::Unread, boolean);
+        };
+        let of = self.project_pack_pass_type(&of, asked.at());
+        let program = self.env.program;
+        let held = &tested_type(program, &value.ty);
+        let naming = self.test_naming(node.at(), held, &of);
+        if !whole(held) || !whole(&of) {
+            return (ExprKind::Unread, boolean);
+        }
+        // Condition 3: "Where V or S names a generic parameter nothing
+        // rejects, and in an instance in which it can never hold the test
+        // is false."
+        if naming == Naming::Nothing && !can_hold(program, held, &of) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                asked.at(),
+                format!("this is `{held}`, which is never a `{of}`"),
+                "EXPR-34",
+            ));
+            return (ExprKind::Unread, boolean);
+        }
+        // GEN-13a, condition 4: the call says whether an S whose kind nothing
+        // determines is a type, and its instance judges that.
+        if let Type::Parameter { at, .. } = &of
+            && (self.env.signature.generics.iter())
+                .any(|generic| generic.at == *at && generic.kind == GenericKind::Plain)
+        {
+            program.defer_to_instances(
+                self.env.declaration.typing_owner(),
+                (asked.owner, asked.used),
+                crate::obligations::Entry::ValueCheck,
+                asked.at(),
+            );
+        }
+        // Condition 5: not "a binding whose type is a type parameter".
+        let proves = naming != Naming::Itself && self.proves_struct(&value, held, &of);
+        let kind = ExprKind::StructTest {
+            value: Box::new(value),
+            of,
+            proves,
+        };
+        (kind, boolean)
+    }
+
+    /// EXPR-34, conditions 4 and 5: whether a test proves the binding that
+    /// `value` reads, of the type `held`, an `of`.
+    fn proves_struct(&self, value: &Expr, held: &Type, of: &Type) -> bool {
+        let Some(local) = proof_binding(value) else {
+            return false;
+        };
+        let binding = &self.flow.locals()[local];
+        // "An immutable binding, a parameter, a `let` or an iteration
+        // binding, tested by its name".
+        let immutable = matches!(
+            binding.kind,
+            LocalKind::Parameter | LocalKind::Let | LocalKind::Iteration
+        );
+        // Not "an endpoint of a type with children": an input that is no
+        // `atomic<S>`, or a `let` that holds a child.
+        let endpoint = self.flow.bound_children().contains_key(&local)
+            || (self.modes.hook().is_some() || self.node_condition())
+                && self.is_temporal_input(local)
+                && !matches!(binding.ty.omission_removed(), Type::Atomic(_));
+        // Nor "a connection in composition".
+        let connection = self.modes.graph() && binding.category != ValueCategory::Value;
+        // "That is so where S is V or inherits from V; of an S that is a type
+        // parameter the `requires` states that".
+        immutable && !endpoint && !connection && self.is_or_stated(of, held)
     }
 
     /// What a form this pass does not read assigns is not followed, so
@@ -990,11 +1089,13 @@ impl<'a> Typer<'a> {
                 );
             }
         }
-        // TIME-3: the node's scheduler or alarm used in `start` is what
-        // may wake a handler that subscribes to no input. "Any use in
-        // `start` counts; what a function given the capability does
-        // with it is not followed."
-        if self.modes.hook() == Some(Hook::Start)
+        // TIME-3: the node's scheduler or alarm used in `start`, or in a
+        // handler an input's wake runs, is what may wake a handler that
+        // subscribes to no input. "Any use in either place counts": what
+        // the use does, or a function given the capability does with it,
+        // is not followed.
+        if (self.modes.hook() == Some(Hook::Start)
+            || self.modes.hook() == Some(Hook::When) && self.flow.input_woken())
             && self.capability(local).is_some_and(|capability| {
                 matches!(
                     self.flow.locals()[capability].kind,
@@ -1082,12 +1183,24 @@ impl<'a> Typer<'a> {
         } else {
             ty
         };
-        Expr {
+        let read = Expr {
             kind,
             ty,
             at,
             category: ValueCategory::Unsettled,
             widened: false,
+        };
+        // EXPR-34, condition 4: "Its fields are those of S there, and it is
+        // given there as an S." An endpoint that is named is not read.
+        match self.flow.proved_struct(local) {
+            Some(proved) if self.modes.naming() != Some(at) => Expr {
+                ty: proved.clone(),
+                kind: ExprKind::ProvedStruct(Box::new(read)),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            },
+            _ => read,
         }
     }
 
@@ -1116,9 +1229,11 @@ impl<'a> Typer<'a> {
             Type::Endpoint(payload) if self.flow.bound_children().contains_key(&local) => payload,
             ty => ty,
         };
+        // TYPE-14: a `?` that says an input may be left out is no nullable,
+        // so a test of `atomic<V?>?` proves nothing of that `?`.
         let refinable = |local: LocalId| {
             immutable(local)
-                && (matches!(payload(local), Type::Nullable(_))
+                && (matches!(payload(local).omission_removed(), Type::Nullable(_))
                     || matches!(payload(local), Type::Unknown) && self.deferred_presence(local))
         };
         // ERR-3: "In composition a test of a connection is an ordinary
@@ -1156,6 +1271,7 @@ impl<'a> Typer<'a> {
                 inputs: &|| self.temporal_inputs(),
                 child_guard: &|operation, child| self.child_guard_facts(operation, child),
                 packed: &|entry| self.pack_endpoint_selection(entry),
+                within: &|ty, parent| self.is_or_stated(ty, parent),
             },
             &[],
         )
@@ -1291,22 +1407,23 @@ impl<'a> Typer<'a> {
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
         // commit the complete reads only once both types are available.
-        let mut known = [Vec::new(), Vec::new()];
+        let mut read = [Vec::new(), Vec::new()];
         let mut has_null = [false, false];
         let mark = self.mark();
         for pair in &items {
             for (side, part) in pair.entries().into_iter().take(2).enumerate() {
                 has_null[side] |= branch_is_null(&part);
                 if !branch_takes_its_type(&part) {
-                    known[side].push(self.expression(&part, Some(&Type::Unknown)).ty);
+                    read[side].push(self.expression(&part, Some(&Type::Unknown)));
                 }
             }
         }
         self.take_back(mark, false);
+        let known = [0, 1].map(|side| read[side].iter().map(|entry| &entry.ty).collect::<Vec<_>>());
         // EXPR-9: a key or a value that is a connection of `signal` rejects
         // where no other type is expected of it, as an entry of brackets does.
         let misplaced = expected.is_some_and(|expected| !open(expected));
-        if !misplaced && known.iter().flatten().any(is_signal) {
+        if !misplaced && known.iter().flatten().any(|ty| is_signal(ty)) {
             let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
             let parts: Vec<Expr> = parts
                 .iter()
@@ -1315,8 +1432,18 @@ impl<'a> Typer<'a> {
             self.signal_entries(&parts, "an entry of a dictionary", "EXPR-9");
             return (ExprKind::Unread, Type::Unknown);
         }
+        let [keys, values] = [0, 1].map(|side: usize| read[side].iter().collect::<Vec<_>>());
+        let waits = self.columns_wait([&keys, &values], has_null);
         let [key, value] = std::array::from_fn(|side| {
-            sequence_element(&known[side].iter().collect::<Vec<_>>(), has_null[side])
+            let of = sequence_element(&known[side], has_null[side]);
+            if waits[side] {
+                of.map(|ty| match ty {
+                    Type::Nullable(_) => Type::Nullable(Box::new(Type::Unknown)),
+                    _ => Type::Unknown,
+                })
+            } else {
+                of
+            }
         });
         if (key.is_none() || value.is_none()) && !expected.is_some_and(open) {
             self.results.diagnostics.emit(error(
@@ -1332,8 +1459,41 @@ impl<'a> Typer<'a> {
             key: Box::new(key.unwrap_or(Type::Unknown)),
             value: Box::new(value.unwrap_or(Type::Unknown)),
         };
-        self.check_inferred_key(&ty, node);
+        // One that waits for the instance is checked there.
+        if !waits[0] {
+            self.check_inferred_key(&ty, node);
+        }
         self.pairs(&items, Some(&ty), fit)
+    }
+
+    /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
+    /// waits for a graph value that can still change the type the entries
+    /// share, as one of a list does. Where the first entry of either has its
+    /// type, one that waits repairs no conflict among those that have theirs,
+    /// and the dictionary is judged now.
+    fn columns_wait(&self, columns: [&[&Expr]; 2], has_null: [bool; 2]) -> [bool; 2] {
+        if !self.modes.graph() {
+            return [false; 2];
+        }
+        let conflicts = |side: usize| {
+            let settled = || columns[side].iter().filter(|entry| whole(&entry.ty));
+            let known: Vec<_> = settled().map(|entry| &entry.ty).collect();
+            columns[side].first().is_some_and(|first| whole(&first.ty))
+                && sequence_element(&known, has_null[side]).is_some_and(|of| {
+                    settled().any(|entry| {
+                        !(self.admits(&of, &entry.ty)
+                            || is_integer_literal(entry) && accepts_float(&of))
+                    })
+                })
+        };
+        if conflicts(0) || conflicts(1) {
+            return [false; 2];
+        }
+        columns.map(|column| {
+            column.iter().any(|entry| {
+                !whole(&entry.ty) && super::shared_packs::waiting_for_input(self, entry)
+            })
+        })
     }
 
     fn check_inferred_key(&mut self, ty: &Type, node: &SourceUse) {
@@ -1433,9 +1593,12 @@ impl<'a> Typer<'a> {
             // (`keyed_literal`): an eval cell of a generic target's
             // `dict<str, V>` says what `V` is from its values (#838).
             (Some(Type::Dict { .. }), Some((key, value))) => {
-                let side = |declared: &Type, column: &[&Expr], has_null: bool| {
+                let side = |declared: &Type, column: &[&Expr], has_null: bool, waits: bool| {
                     if whole(declared) {
                         return declared.clone();
+                    }
+                    if waits {
+                        return awaited_element(declared, has_null);
                     }
                     let known: Vec<&Type> = column
                         .iter()
@@ -1446,9 +1609,10 @@ impl<'a> Typer<'a> {
                 };
                 let keys: Vec<&Expr> = entries.iter().map(|(key, _)| key).collect();
                 let values: Vec<&Expr> = entries.iter().map(|(_, value)| value).collect();
+                let waits = self.columns_wait([&keys, &values], [key_null, value_null]);
                 Type::Dict {
-                    key: Box::new(side(key, &keys, key_null)),
-                    value: Box::new(side(value, &values, value_null)),
+                    key: Box::new(side(key, &keys, key_null, waits[0])),
+                    value: Box::new(side(value, &values, value_null, waits[1])),
                 }
             }
             (Some(expected), Some(_)) => expected.clone(),
@@ -1577,6 +1741,7 @@ impl<'a> Typer<'a> {
         {
             return self.pairs(&items, expected, fit);
         }
+        let has_null = items.iter().any(branch_is_null);
         let element = match expected {
             Some(Type::List { element, .. }) | Some(Type::Set(element)) => Some(&**element),
             _ => None,
@@ -1616,6 +1781,18 @@ impl<'a> Typer<'a> {
                     ),
                     "TYPE-10",
                 ));
+            }
+            // GEN-7: a list keeps its `null` for the instance too.
+            if let Type::List { size, .. } = expected
+                && self.modes.graph()
+                && !whole(element)
+                && has_null
+                && elements.iter().any(|entry| {
+                    !whole(&entry.ty) && super::shared_packs::waiting_for_input(self, entry)
+                })
+            {
+                let ty = Type::list(awaited_element(element, true), size.clone());
+                return (ExprKind::Sequence(elements), ty);
             }
             return (ExprKind::Sequence(elements), expected.clone());
         }
@@ -1683,7 +1860,6 @@ impl<'a> Typer<'a> {
             return (ExprKind::Sequence(elements), unjudged);
         }
         let known: Vec<&Type> = read.iter().flatten().map(|entry| &entry.ty).collect();
-        let has_null = items.iter().any(branch_is_null);
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
         // inferred type, even when another entry supplies a type now.
         // Leave a hole for the instance's join rather than fixing the
@@ -1794,6 +1970,18 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// TYPE-14, EXPR-9: the type of a collection's entries, `declared` as far as
+/// the place says, where one of them waits for the graph instance. A `null`
+/// beside it still makes the type they come to share a `T?`, though nothing
+/// of that `T` is known yet ([`nullable`] leaves such a type as it is).
+fn awaited_element(declared: &Type, has_null: bool) -> Type {
+    match declared {
+        Type::Nullable(_) => declared.clone(),
+        _ if has_null => Type::Nullable(Box::new(declared.clone())),
+        _ => declared.clone(),
+    }
+}
+
 /// What [`null_tests`] asks of the function a condition is read in.
 struct Proofs<'p> {
     /// Which bindings a null test proves anything of.
@@ -1807,6 +1995,30 @@ struct Proofs<'p> {
     child_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
     /// Which direct pack entry a selector names (FN-19).
     packed: &'p dyn Fn(&Expr) -> Option<crate::hir::PackEndpointSelection>,
+    /// GEN-3e's relation, by which two paths that meet prove one struct
+    /// (EXPR-34).
+    within: &'p dyn Fn(&Type, &Type) -> bool,
+}
+
+/// EXPR-34, condition 3: V, "the type of the value that `x` gives there, its
+/// `?` aside: `Shape`, of a `Shape?` and of an `atomic<Shape>`". Of a
+/// connection that is the value it holds: a `dict<str, Round>`, of a
+/// `dict<str, atomic<Round>>` (TYPE-9).
+fn tested_type(program: &Program, ty: &Type) -> Type {
+    match held_type(program, ty) {
+        Type::Nullable(inner) => tested_type(program, &inner),
+        ty => ty,
+    }
+}
+
+/// EXPR-34, condition 3: the test "is admitted where V is S or inherits from
+/// it, where S inherits from V, and where both are abstract structs, as one
+/// struct may inherit from the two". One not known is admitted.
+fn can_hold(program: &Program, held: &Type, of: &Type) -> bool {
+    super::fit::is_or_inherits(program, held, of) != Some(false)
+        || super::fit::is_or_inherits(program, of, held) != Some(false)
+        || super::requirements::abstract_struct(program, held) != Some(false)
+            && super::requirements::abstract_struct(program, of) != Some(false)
 }
 
 /// What a condition proves: where it holds, and where it does not.
@@ -1827,12 +2039,10 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         inputs,
         child_guard,
         packed,
+        within,
     } = proofs;
     let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
-        first
-            .into_iter()
-            .filter(|fact| second.contains(fact))
-            .collect()
+        super::fit::facts_met(*within, &[&first, &second])
     };
     let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
         first.extend(second);
@@ -1920,6 +2130,18 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
             } else {
                 (failure_where, success_where)
             }
+        }
+        // EXPR-34, condition 4: a binding "tested by its name, is an S where
+        // the test holds", and "whatever S is, a test that holds proves a
+        // nullable binding not null". "Where the test does not hold it
+        // proves nothing."
+        ExprKind::StructTest { value, of, proves } => {
+            let Some(local) = proof_binding(value) else {
+                return (Vec::new(), Vec::new());
+            };
+            let present = refinable(local).then_some(Fact::Present(local));
+            let proved = proves.then(|| Fact::Struct(local, of.clone()));
+            (present.into_iter().chain(proved).collect(), Vec::new())
         }
         ExprKind::Unary {
             operator: UnaryOperator::Not,
@@ -2166,11 +2388,11 @@ impl<'a> Typer<'a> {
     /// TYPE-16: "One that is a type of its own is constructed by its
     /// properties, by name ... A property left out is empty, or null
     /// for a struct's field, a nullable's `value`, and a list's
-    /// `size_modified`. A tuple's delta is an ordinary tuple, and is
-    /// written as one is."
+    /// `size_modified`. A tuple's `updated` left out is null at each
+    /// position."
     ///
     /// A delta that is another type the language has, a scalar's, a
-    /// tuple's or a window's, has no constructor: the owner on
+    /// `tuple<>`'s or a window's, has no constructor: the owner on
     /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
     /// `delta.argument_name`, the empty form included". Each property
     /// it names is reported, or the constructor where it names none. The
@@ -2272,6 +2494,8 @@ impl<'a> Typer<'a> {
             written.push((position, value, expected.clone()));
         }
         self.delta_overlap(&ty, &written);
+        self.delta_lost_fields(node, &ty, &written, &arguments);
+        self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);
         Some((ExprKind::Delta { arguments }, ty))
     }

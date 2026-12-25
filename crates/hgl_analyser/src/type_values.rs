@@ -277,9 +277,27 @@ pub(crate) fn instance_deltas(
             // The declaration already reported this concrete forbidden operand.
             continue;
         }
-        if project(&input.payload)
-            .is_some_and(|payload| holds_or_report(program, &payload, input.at, diagnostics))
-        {
+        let Some(payload) = project(&input.payload) else {
+            continue;
+        };
+        // GEN-7 I9: TYPE-16 gives a `signal` no delta.
+        if crate::signals::is_signal(&payload) {
+            diagnostics.emit(
+                crate::error(
+                    Category::Shape,
+                    crate::codes::DELTA_UNSUPPORTED_SHAPE,
+                    input.at,
+                    format!(
+                        "`{}` is `{payload}` in this instance, which has no delta",
+                        input.payload
+                    ),
+                    "TYPE-16",
+                )
+                .with_note("a `signal` has no payload, and publishes no value of its own"),
+            );
+            break;
+        }
+        if holds_or_report(program, &payload, input.at, diagnostics) {
             diagnostics.emit(crate::error(
                 Category::Shape,
                 crate::codes::DELTA_UNSUPPORTED_SHAPE,

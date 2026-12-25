@@ -169,9 +169,9 @@ struct NamesWritten {
         if (step.value() == 0) {
             hglrt::publish(out_, list<Named>{Named{1, "a"}});
         } else if (step.value() == 1) {
-            hglrt::publish(out_, list_delta<list<Named>>{.updated = {{1, {2, hglrt::str{"b"}}}}});
+            hglrt::publish(out_, list_delta<list<Named>>{.updated = {{1, {{2, hglrt::str{"b"}}}}}});
         } else {
-            hglrt::publish(out_, list_delta<list<Named>>{.updated = {{0, {std::nullopt, hglrt::str{"c"}}}}});
+            hglrt::publish(out_, list_delta<list<Named>>{.updated = {{0, {{std::nullopt, hglrt::str{"c"}}}}}});
         }
     }
 };
@@ -195,9 +195,9 @@ TEST_CASE("a list of tuples is published, read and read as its delta through the
                                                                 list<Named>{Named{1, "a"}, Named{2, "b"}},
                                                                 list<Named>{Named{1, "c"}, Named{2, "b"}}});
     using D = list_delta<list<Named>>;
-    CHECK(names_changed == std::vector<D>{D{.updated = {{0, {1, hglrt::str{"a"}}}}, .size_modified = 1},
-                                          D{.updated = {{1, {2, hglrt::str{"b"}}}}, .size_modified = 2},
-                                          D{.updated = {{0, {std::nullopt, hglrt::str{"c"}}}}}});
+    CHECK(names_changed == std::vector<D>{D{.updated = {{0, {{1, hglrt::str{"a"}}}}}, .size_modified = 1},
+                                          D{.updated = {{1, {{2, hglrt::str{"b"}}}}}, .size_modified = 2},
+                                          D{.updated = {{0, {{std::nullopt, hglrt::str{"c"}}}}}}});
 }
 
 /// TST-9: a cell written whole publishes its change from what the cells
@@ -214,18 +214,18 @@ TEST_CASE("a whole cell publishes each part as its change from what it held (TST
     Publisher<list<Named>> names;
     static_cast<void>(whole(names, list<Named>{Named{1, "a"}, Named{2, "b"}}));
     CHECK(whole(names, list<Named>{Named{1, "a"}}) ==
-          list_delta<list<Named>>{.updated = {{0, {1, hglrt::str{"a"}}}}, .removed = {1}, .size_modified = 1});
+          list_delta<list<Named>>{.updated = {{0, {{1, hglrt::str{"a"}}}}}, .removed = {1}, .size_modified = 1});
     using Tagged = std::tuple<list<i64>, bool>;
     Publisher<Tagged> tagged;
     static_cast<void>(whole(tagged, Tagged{list<i64>{1, 2}, true}));
     const auto shrunk = whole(tagged, Tagged{list<i64>{3}, false});
-    CHECK(std::get<0>(shrunk) == list_delta<list<i64>>{.updated = {{0, 3}}, .removed = {1}, .size_modified = 1});
-    CHECK(std::get<1>(shrunk) == std::optional<bool>{false});
+    CHECK(std::get<0>(shrunk.updated) == list_delta<list<i64>>{.updated = {{0, 3}}, .removed = {1}, .size_modified = 1});
+    CHECK(std::get<1>(shrunk.updated) == std::optional<bool>{false});
     // A list given its own size moves none; a delta followed moves it.
-    CHECK(std::get<0>(whole(tagged, Tagged{list<i64>{4}, false})) == list_delta<list<i64>>{.updated = {{0, 4}}});
+    CHECK(std::get<0>(whole(tagged, Tagged{list<i64>{4}, false}).updated) == list_delta<list<i64>>{.updated = {{0, 4}}});
     static_cast<void>(tagged(hglrt::testing::Cell<Tagged>{
-        std::in_place_index<0>, hglrt::delta_t<Tagged>{list_delta<list<i64>>{.updated = {{1, 5}}}, std::nullopt}}));
-    CHECK(std::get<0>(whole(tagged, Tagged{list<i64>{}, false})) ==
+        std::in_place_index<0>, hglrt::delta_t<Tagged>{{list_delta<list<i64>>{.updated = {{1, 5}}}, std::nullopt}}}));
+    CHECK(std::get<0>(whole(tagged, Tagged{list<i64>{}, false}).updated) ==
           list_delta<list<i64>>{.removed = {0, 1}, .size_modified = 0});
 }
 

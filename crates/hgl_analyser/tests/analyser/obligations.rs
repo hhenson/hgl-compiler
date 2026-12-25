@@ -150,8 +150,8 @@ fn a_use_no_member_admits_rejects_where_it_is_declared() {
 
 /// GEN-7: a declaration with nothing its instances decide records only
 /// obligations an instance's inputs bring (a test's candidates, a type
-/// parameter bound to none, const inputs): an ordinary instance reads
-/// nothing again.
+/// parameter bound to none or to `signal`, const inputs): an ordinary
+/// instance reads nothing again.
 #[test]
 fn a_plain_declaration_leaves_its_instances_nothing_to_read() {
     let checked = module(concat!(
@@ -164,5 +164,209 @@ fn a_plain_declaration_leaves_its_instances_nothing_to_read() {
         .iter()
         .map(|obligation| obligation.need)
         .collect();
-    assert_eq!(needs, [Need::TestScope, Need::NoResult, Need::Constants]);
+    assert_eq!(
+        needs,
+        [
+            Need::TestScope,
+            Need::NoResult,
+            Need::Signal,
+            Need::Constants
+        ]
+    );
+}
+
+/// GEN-7, EXPR-7 (#2777): a field read through a type parameter leaves
+/// its resolution to each instance, where the concrete struct supplies
+/// the field and its type: under equality, membership, struct category,
+/// inheritance, `let` bindings, wrappers (`atomic<T>`, `T?`, `delta<T>`),
+/// and a node hook. A field of a concrete generic struct (`h.v` on
+/// `Holder<T>`) needs no reread.
+#[test]
+fn a_field_read_through_a_type_parameter_resolves_in_each_instance() {
+    let checked = module(concat!(
+        "abstract struct Shape { name: str }\n",
+        "struct Plain { name: str }\n",
+        "struct Outer { inner: Plain }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Square : Shape { side: f64 }\n",
+        "struct Holder<T> { v: T }\n",
+        "const fn eq_read<T>(value: T) -> str requires T == Plain => value.name\n",
+        "const fn one_read<T>(value: T) -> str requires T in {Round} => value.name\n",
+        "const fn two_read<T>(value: T) -> str requires T in {Round, Square} {\n",
+        "    let label: str = value.name\n",
+        "    return label\n",
+        "}\n",
+        "const fn cat_read<T>(value: T) -> str requires T in struct => value.name\n",
+        "const fn parent_read<T>(value: T) -> str requires T is Shape => value.name\n",
+        "const fn bare_read<T>(value: T) -> str => value.name\n",
+        "const fn nullable_read<T>(value: T?) -> str requires T == Plain => value.name\n",
+        "const fn result_read<T>(value: result<T, error>) -> result<str, error> requires T == Plain => ok(value.name)\n",
+        "const fn chained_read<T>(value: T) -> str requires T == Outer => value.inner.name\n",
+        "const fn lambda_read<T>(value: T) -> str requires T == Plain => (fn() -> str => value.name)()\n",
+        "const fn holder_read<T>(h: Holder<T>) -> T => h.v\n",
+        "fn node_read<T>(value: atomic<T>) -> str requires T == Plain {\n",
+        "    when { return value.name }\n",
+        "}\n",
+        "fn graph_plain<T>(value: T) -> str requires T == Plain => value.name\n",
+        "fn graph_read<T>(value: atomic<T>) -> str requires T == Plain => value.name\n",
+        "fn delta_read<T>(change: delta<T>) -> str? requires T == Plain => change.name\n",
+        "test t {\n",
+        "    let p = Plain(name: \"p\")\n",
+        "    let o = Outer(inner: p)\n",
+        "    let r = Round(name: \"r\", radius: 1.0)\n",
+        "    let s = Square(name: \"s\", side: 2.0)\n",
+        "    assert eq_read(p) == \"p\"\n",
+        "    assert one_read(r) == \"r\"\n",
+        "    assert two_read(r) == \"r\"\n",
+        "    assert two_read(s) == \"s\"\n",
+        "    assert cat_read(p) == \"p\"\n",
+        "    assert parent_read(s) == \"s\"\n",
+        "    assert bare_read(p) == \"p\"\n",
+        "    assert nullable_read(p) == \"p\"\n",
+        "    assert result_read(ok(p)) == ok(\"p\")\n",
+        "    assert chained_read(o) == \"p\"\n",
+        "    assert lambda_read(p) == \"p\"\n",
+        "    assert holder_read(Holder(v: 3)) == 3\n",
+        "    assert eval node_read(value: [p]) == [\"p\"]\n",
+        "    assert eval graph_plain(value: [p]) == [\"p\"]\n",
+        "    assert eval graph_read(value: [p]) == [\"p\"]\n",
+        "    assert eval delta_read(change: [delta<Plain>(name: \"x\")]) == [\"x\"]\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for name in [
+        "eq_read",
+        "one_read",
+        "two_read",
+        "cat_read",
+        "parent_read",
+        "bare_read",
+        "nullable_read",
+        "result_read",
+        "chained_read",
+        "lambda_read",
+        "node_read",
+        "graph_plain",
+        "graph_read",
+        "delta_read",
+    ] {
+        let obligations = checked.program.obligations(declared(&checked, name));
+        assert!(
+            obligations
+                .iter()
+                .any(|obligation| obligation.need == Need::Always
+                    && obligation.entry == Entry::ResultUse),
+            "{name} should record an instance obligation: {obligations:?}"
+        );
+    }
+    let holder = checked
+        .program
+        .obligations(declared(&checked, "holder_read"));
+    assert!(
+        holder
+            .iter()
+            .all(|obligation| obligation.need != Need::Always),
+        "Holder<T>.v should not force an instance reread: {holder:?}"
+    );
+}
+
+/// GEN-7, EXPR-7 (#2777): when listed types give the same field name
+/// different types, each instance reads the field with its own type,
+/// selects operators for that type, and rejects a mismatched or missing
+/// field at the making call.
+#[test]
+fn a_type_parameter_field_keeps_each_instances_own_field_type() {
+    let checked = module(concat!(
+        "struct IntBox { value: i64 }\n",
+        "struct StrBox { value: str }\n",
+        "struct Empty { other: bool }\n",
+        "operator tag<X>(x: X) -> str\n",
+        "impl const fn tag(x: i64) -> str => format(\"i:{}\", x)\n",
+        "impl const fn tag(x: str) -> str => format(\"s:{}\", x)\n",
+        "const fn tagged<T>(box: T) -> str requires T in {IntBox, StrBox} => tag(box.value)\n",
+        "const fn as_int<T>(box: T) -> i64 requires T in {IntBox, StrBox} => box.value\n",
+        "const fn any_struct<T>(box: T) -> i64 requires T in struct => box.value\n",
+        "const fn ok_i() -> str => tagged(IntBox(value: 7))\n",
+        "const fn ok_s() -> str => tagged(StrBox(value: \"a\"))\n",
+        "const fn ok_int() -> i64 => as_int(IntBox(value: 7))\n",
+        "const fn wrong_type() -> i64 => as_int(StrBox(value: \"a\"))\n",
+        "const fn missing_field() -> i64 => any_struct(Empty(other: true))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:33 type/type.mismatch EXPR-5",
+            "m.hgl:15:36 name/member.unknown EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, GEN-7 (#2777): a dependent member read inside an `expect` line
+/// alone records `Need::Lines` and does not force the body to reread.
+#[test]
+fn a_type_parameter_field_in_expect_records_only_a_line_obligation() {
+    let checked = module(concat!(
+        "errors { \"name.empty\" }\n",
+        "struct Plain { name: str }\n",
+        "const fn checked_arg<T>(value: T) -> T requires T == Plain\n",
+        "    expect value.name != \"\" raises \"name.empty\"\n",
+        "=> value\n",
+        "test t { assert checked_arg(Plain(name: \"a\")).name == \"a\" }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let obligations = checked
+        .program
+        .obligations(declared(&checked, "checked_arg"));
+    assert!(
+        obligations
+            .iter()
+            .any(|obligation| obligation.need == Need::Lines),
+        "expected a Need::Lines obligation: {obligations:?}"
+    );
+    assert!(
+        obligations
+            .iter()
+            .all(|obligation| obligation.need != Need::Always),
+        "expect-only field read should not force a body reread: {obligations:?}"
+    );
+}
+
+/// TYPE-16, GEN-7a (#2777): `delta<T?>` and `delta<atomic<T?>>` already
+/// have a known layout whose only property is `value`. Unknown properties
+/// still reject at the declaration even when never called, and valid
+/// `.value` reads resolve without forcing a body reread.
+#[test]
+fn a_known_nullable_delta_layout_checks_at_declaration() {
+    let checked = module(concat!(
+        "export const fn bad_opt<T>(d: delta<T?>) -> i64 requires T == i64 => d.missing\n",
+        "export const fn bad_atomic<T>(d: delta<atomic<T?>>) -> i64 requires T == i64 => d.missing\n",
+        "const fn ok_opt<T>(d: delta<T?>) -> delta<T>? => d.value\n",
+        "const fn ok_atomic<T>(d: delta<atomic<T?>>) -> T? => d.value\n",
+        "struct Plain { name: str }\n",
+        "test t {\n",
+        "    assert ok_opt(delta<i64?>(value: 3)) == 3\n",
+        "    let p = Plain(name: \"a\")\n",
+        "    assert ok_atomic(delta<atomic<Plain?>>(value: p)) == p\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:72 name/member.unknown TYPE-16",
+            "m.hgl:3:83 name/member.unknown TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+    for name in ["ok_opt", "ok_atomic"] {
+        let obligations = checked.program.obligations(declared(&checked, name));
+        assert!(
+            obligations
+                .iter()
+                .all(|obligation| obligation.need != Need::Always),
+            "{name} has a known delta layout and should not force a body reread: {obligations:?}"
+        );
+    }
 }

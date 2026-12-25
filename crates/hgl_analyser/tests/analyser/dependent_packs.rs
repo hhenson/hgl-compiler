@@ -726,3 +726,139 @@ fn a_forwarding_call_of_a_pair_waits_for_its_definition() {
         assert_eq!(found.code, "type/argument.missing", "{role}");
     }
 }
+
+/// GEN-7, FN-19 (#686): an entry of the enclosing declaration's pack has its
+/// type in the instance, so the pack it is given on to is resolved there.
+#[test]
+fn a_pack_entry_given_to_another_pack_waits_for_the_instance() {
+    let declared = r#"const fn named<...Bs>(b: ...{Bs}) -> i64 => b["n"]
+const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
+const fn whole<...As>(args: ...{As}) -> i64 => named(n: args["n"])
+const fn less<...As>(args: ...{As}) -> i64 => named(n: args["n"] - 1)
+const fn placed<...As>(args: ...{As}) -> i64 => first(args["n"])
+const fn bound<...As>(args: ...{As}) -> i64 {
+    let x = args["n"]
+    return first(x)
+}
+fn wired<...Bs>(b: ...{Bs}) -> i64 => b["n"]
+fn composed<...As>(args: ...{As}) -> i64 => wired(n: args["n"])
+"#;
+    let calls = r#"fn used(x: i64) -> i64 => composed(n: x)
+test entries {
+    assert whole(n: 3) == 3
+    assert less(n: 3) == 2
+    assert placed(n: 3) == 3
+    assert bound(n: 3) == 3
+}
+"#;
+    for source in [declared.to_string(), format!("{declared}{calls}")] {
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+    // What the instance's body does with the entry is checked there.
+    let checked = module(
+        r#"const fn missing<...Bs>(b: ...{Bs}) -> i64 => b["m"]
+const fn given<...As>(args: ...{As}) -> i64 => missing(n: args["n"])
+const fn called() -> i64 => given(n: 1)"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:29 type/pack.name GEN-17"],
+        "{}",
+        checked.report
+    );
+    // GEN-8: an argument that reads no entry must resolve its own type.
+    let checked = module(
+        r#"const fn first<...Bs>(b: ...Bs) -> i64 => 1
+const fn given<...As>(args: ...{As}) -> i64 => first(null)"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:48 type/generic.unresolved GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-17e condition 2 (#1624): a plain generic function reads a function in
+/// its pack against the callback parameter the entry reaches, as an
+/// operator's candidate does.
+#[test]
+fn a_plain_functions_pack_reads_a_function_entry() {
+    let declared = r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn compose(f: const fn(i64) -> i64, h: const fn(i64) -> i64, value: i64) -> i64 => h(f(value))
+const fn folded(f: const fn(i64, i64) -> i64, x: i64) -> i64 requires associative(f) => f(x, x)
+const fn add_one(x: i64) -> i64 => x + 1
+const fn halved(x: f64) -> f64 => x / 2.0
+const fn less(a: i64, b: i64) -> i64 => a - b
+const fn same<T>(x: T) -> T => x
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R {
+    let given = {for arg in arg_keys(Ps): args[arg]}
+    return g(...given)
+}
+const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => picked(g, ...args)
+"#;
+    let accepted = module(&format!(
+        "{declared}{}",
+        r#"test entries {
+    assert picked(apply, add_one, 2) == 3
+    assert picked(apply, (add_one), 2) == 3
+    assert picked(apply, value: 2, f: add_one) == 3
+    assert picked(apply, same, 2) == 2
+    assert picked(compose, add_one, same, 2) == 3
+    assert outer(apply, add_one, 2) == 3
+}"#
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    for (call, expected) in [
+        (
+            "picked(apply, halved, 2)",
+            "m.hgl:14:43 type/type.mismatch FN-17",
+        ),
+        (
+            "picked(apply, 1, add_one)",
+            "m.hgl:14:46 type/function.value FN-17",
+        ),
+        (
+            "picked(folded, less, 2)",
+            "m.hgl:14:36 constraint/requires.unmet GEN-3",
+        ),
+    ] {
+        let checked = module(&format!("{declared}const fn called() -> i64 => {call}"));
+        assert_eq!(checked.summary(), [expected], "{call}: {}", checked.report);
+    }
+}
+
+/// FN-8d, ERR-9 (#1624): a mistyped exclusion leaves the pack's keys
+/// unknown, so a function entry is not read against what they reach.
+#[test]
+fn a_mistyped_exclusion_leaves_a_function_entry_unread() {
+    for call in [
+        "picked{key: 1}(apply, add_one, 2)",
+        "picked<1>(apply, add_one, 2)",
+    ] {
+        let checked = module(&format!(
+            r#"const fn apply(skip: i64, f: const fn(i64) -> i64, value: i64 = 0) -> i64 => f(value)
+const fn add_one(x: i64) -> i64 => x + 1
+const fn picked<const key: str, R, ...Ps, ...As>(
+    g: const fn(...{{Ps}}) -> R,
+    args: ...{{As for g without key}},
+) -> i64 => 1
+const fn called() -> i64 => {call}"#
+        ));
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|found| found.code.as_str())
+            .collect();
+        assert!(codes.contains(&"type/type.mismatch"), "{}", checked.report);
+        assert!(
+            !codes.contains(&"type/function.value"),
+            "{}",
+            checked.report
+        );
+        if call.contains('{') {
+            assert_eq!(codes.len(), 1, "{}", checked.report);
+        }
+    }
+}

@@ -1468,15 +1468,15 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
     );
 }
 
-/// ERR-7, GEN-5: an equal-span statement or positional argument owns
-/// the reported site of a capture checked only in an instance.
+/// ERR-7, GEN-5: a capture checked only in an instance names what it
+/// covers, a statement of its own or an argument alike (#1617).
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn deferred_capture_at_a_wrapper_keeps_its_report() {
     for (call, subject) in [
         ("let seen = capture(helper, input)", "`helper`"),
         ("consume((capture(helper, input)).value)", "`helper`"),
-        ("capture(helper, input)", "the captured call"),
+        ("capture(helper, input)", "`helper`"),
         ("consume(capture(helper, input).value)", "`helper`"),
     ] {
         let checked = module(&format!(

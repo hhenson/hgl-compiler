@@ -118,6 +118,8 @@ pub struct Monomorphised {
     limits: CallableLimits,
     /// The exact instances that exceeded the target's growth limit.
     growing: HashSet<InstanceKey>,
+    /// The instances asked for past what is followed (GEN-13).
+    unfollowed: HashSet<InstanceKey>,
     /// Each request written outside every instance, a root, with the
     /// instance it makes (GEN-7: the call that makes the instance).
     roots: Vec<(Location, usize)>,
@@ -246,6 +248,7 @@ pub fn monomorphise_with(
             .entry((root, next.module, next.declaration))
             .or_insert(0);
         if *count >= crate::INSTANCES {
+            set.unfollowed.insert(key);
             continue;
         }
         *count += 1;
@@ -261,6 +264,7 @@ pub fn monomorphise_with(
                 test_candidates: next.test_candidates,
             },
         ) else {
+            set.unfollowed.insert(key);
             continue;
         };
         let instance = program.instance(id);
@@ -785,12 +789,21 @@ impl Monomorphised {
         if !generics.is_empty()
             || matches!(callee, Callee::Candidate { operator_generics, .. } if !operator_generics.is_empty())
         {
+            // FN-11: a lifted call gives the default in place of an input
+            // that is not valid too, so a connection does not leave it out.
+            let kind = program.modules[*module].declarations[*declaration].kind;
+            let lifted = kind.role() != Some(Role::Temporal);
             for (index, parameter) in signature.parameters.iter().enumerate() {
                 let key = (*module, *declaration, index);
-                if !(parameter.has_default || parameter.configuration)
-                    || arguments
-                        .iter()
-                        .any(|argument| argument.parameter == Some(index))
+                if !(parameter.has_default
+                    || parameter.configuration
+                    || program
+                        .inherited_default(callee, index, parameter)
+                        .is_some())
+                    || arguments.iter().any(|argument| {
+                        argument.parameter == Some(index)
+                            && !(lifted && argument.value.is_connection())
+                    })
                     || expanding.contains(&key)
                 {
                     continue;
@@ -896,6 +909,30 @@ impl Monomorphised {
         self.by_key.get(&key).copied()
     }
 
+    /// Why the call of `callee` with `arguments` has no instance. `None`
+    /// where the pass was never asked for it, as in a function that is given
+    /// to a call it does not follow into.
+    pub fn missing(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Option<Missing> {
+        if let Some(limit) = self.callable_limit(program, callee, arguments) {
+            return Some(Missing::Limit(limit));
+        }
+        let Some(key) = call_key(program, callee, arguments) else {
+            return Some(Missing::Argument);
+        };
+        self.unfollowed.contains(&key).then_some(Missing::Followed)
+    }
+
+    /// [`Monomorphised::missing`] of `callee` given as a function, where the
+    /// call that would ask for its instance is not known.
+    pub fn missing_given(&self, program: &Program, callee: &Callee) -> Option<Missing> {
+        (!crate::instance_set::whole_generics(program, callee)).then_some(Missing::Argument)
+    }
+
     /// The reason this missing instance exceeded the target's limits.
     pub fn callable_limit(
         &self,
@@ -914,6 +951,18 @@ impl Monomorphised {
         let key = call_key(program, callee, arguments)?;
         self.growing.contains(&key).then_some(CallableLimit::Growth)
     }
+}
+
+/// Why the pass made no instance for a call that asks for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// What the call asks for is not known, as where a generic value
+    /// argument is a constant the compiler does not work out (UNIT-13).
+    Argument,
+    /// The target's limits declined it (FN-17).
+    Limit(CallableLimit),
+    /// It is past the instances that are followed (GEN-13).
+    Followed,
 }
 
 fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {
@@ -1108,11 +1157,14 @@ fn wiring(
             // TYPE-16: a window's delta is "V: the value that arrived",
             // so a trace of one is a trace of V: the window is the
             // parameter's.
-            let windowed = matches!(parameter.ty, Type::RollingWindow { .. });
+            // TYPE-14: a `?` that says the input may be left out is no part of
+            // what a trace gives it.
+            let declared = parameter.ty.omission_removed();
+            let windowed = matches!(declared, Type::RollingWindow { .. });
             Some((
                 position,
                 if known || windowed {
-                    parameter.ty.clone()
+                    declared.clone()
                 } else {
                     payload
                 },

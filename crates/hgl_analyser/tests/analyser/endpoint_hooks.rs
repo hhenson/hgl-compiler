@@ -151,3 +151,50 @@ fn lifecycle_delta_reads_keep_their_existing_phase_rules() {
         checked.report
     );
 }
+
+/// END-11: "`out`, or a place in `out` that is an endpoint of its own ... and
+/// that the node may write" (#2024).
+#[test]
+fn invalidation_takes_a_place_in_out_that_is_an_endpoint() {
+    let checked = module(concat!(
+        "struct Pair {\n a: i64\n b: i64\n}\n",
+        "struct Outer {\n pair: Pair\n whole: atomic<Pair>\n}\n",
+        "fn field(x: i64) -> Pair { inject out\n when { invalidate(out.b) } }\n",
+        "fn grouped(x: i64) -> Pair { inject out\n when { invalidate((out.b)) } }\n",
+        "fn nested(x: i64) -> Outer { inject out\n when { invalidate(out.pair.b)\n invalidate(out.whole) } }\n",
+        "fn position(x: i64) -> tuple<i64, i64> { inject out\n when { invalidate(out[1]) } }\n",
+        "fn element(x: i64) -> list<i64> { inject out\n when { invalidate(out[x]) } }\n",
+    ));
+    assert_eq!(checked.findings.len(), 0, "{}", checked.report);
+}
+
+/// END-11: what is no endpoint of its own, or none that this node writes here.
+#[test]
+fn invalidation_rejects_a_place_that_is_no_endpoint_it_may_write() {
+    for (node, code) in [
+        (
+            "fn n(x: i64) -> atomic<Pair> { inject out\n when { invalidate(out.b) } }",
+            "phase/endpoint.argument",
+        ),
+        (
+            "fn n(ref x: Pair) -> ref Pair { inject out\n when { invalidate(out.b) } }",
+            "name/binding.immutable",
+        ),
+        (
+            "fn n(x: i64) -> Pair { inject out\n when { out.a = x }\n stop { invalidate(out.b) } }",
+            "phase/out.lifecycle",
+        ),
+        (
+            "fn n(x: Pair) { when { invalidate(x.b) } }",
+            "phase/endpoint.argument",
+        ),
+        (
+            "fn n(x: i64) -> Pair { inject out\n when { invalidate(out.c) } }",
+            "name/member.unknown",
+        ),
+    ] {
+        let checked = module(&format!("struct Pair {{\n a: i64\n b: i64\n}}\n{node}\n"));
+        let codes: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, [code], "{node}\n{}", checked.report);
+    }
+}
