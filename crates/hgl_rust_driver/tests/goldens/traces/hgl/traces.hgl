@@ -1,4 +1,5 @@
 module bench.traces
+# eval-run: compiler, 12 tests: hgraph's record of them is compared with that of the Rust target
 
 fn passed(x: i64) -> i64 => x
 fn flag(x: bool) -> bool => x

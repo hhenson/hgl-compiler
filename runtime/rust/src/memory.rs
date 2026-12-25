@@ -294,8 +294,7 @@ impl Bytes {
 pub(crate) struct Start<'a> {
     bytes: Bytes,
     layout: &'a Layout,
-    /// Whether the frame is a copy of an image. Then only the values that need
-    /// a `drop` are made, and counted.
+    /// Whether it is a copy of an image: then only values with a `drop` are made.
     copied: bool,
     /// How many are made: the first ones.
     made: usize,
