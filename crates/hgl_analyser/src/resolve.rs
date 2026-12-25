@@ -336,7 +336,7 @@ fn hidden_declarations(
             let function = match typed.get(&found.at) {
                 Some(&function) => function,
                 None => {
-                    written_as_function(program, store, module, found.owner, found.at, typed)
+                    written_as_function(program, store, found.owner, found.at, typed)
                         || rejected_binding(store.owner(found.owner), found.at, diagnostics)
                 }
             };
@@ -371,35 +371,26 @@ fn names_callable(kind: DeclarationKind) -> bool {
     kind == DeclarationKind::Operator || kind.binding_role().is_some()
 }
 
-/// The binder of an owner whose name is written at `at`: a parameter's, an
-/// anonymous function's parameter's, or a local's.
-fn binder_at(body: &OwnerBody, at: Location) -> Option<&Binder> {
-    let locals = body.terms.iter().flat_map(|term| match term {
-        Term::Bind { binder } => std::slice::from_ref(&**binder),
-        Term::Lambda { params, .. } => params.as_slice(),
-        _ => &[],
-    });
-    body.declaration
-        .parameters
-        .iter()
-        .chain(locals)
-        .find(|binder| {
-            binder
-                .name
-                .as_ref()
-                .is_some_and(|name| name.span == at.span)
-        })
+/// The binder of the local of an owner whose name is written at `at`.
+fn local_at(body: &OwnerBody, at: Location) -> Option<&Binder> {
+    body.terms.iter().find_map(|term| match term {
+        Term::Bind { binder } => binder
+            .name
+            .as_ref()
+            .is_some_and(|name| name.span == at.span)
+            .then_some(&**binder),
+        _ => None,
+    })
 }
 
-/// Whether the binding at `at`, which no typed body holds, is written as one
-/// of a function type (FN-17): a parameter with that type, which no local can
-/// be written with, or a local whose initializer is an anonymous function, a
+/// Whether the local at `at`, which no typed body holds, is written as one of
+/// a function type (FN-17): its initializer is an anonymous function, a
 /// declared function or operator, or another binding that is one. No other
-/// initializer gives a function, which is no value.
+/// initializer gives a function, which is no value, and no local is written
+/// with a function's type. `typed` holds every parameter of a declaration.
 fn written_as_function(
     program: &Program,
     store: &BodyStore,
-    module: &Module,
     owner: OwnerId,
     mut at: Location,
     typed: &HashMap<Location, bool>,
@@ -412,41 +403,24 @@ fn written_as_function(
         if let Some(&function) = typed.get(&at) {
             return function;
         }
-        let Some(binder) = binder_at(body, at) else {
-            return false;
-        };
-        if let Some(annotation) = binder.annotation {
-            return matches!(
-                body.term(walk::ungrouped(body, annotation).term),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Type(TypeConstructor::Function(_))),
-                    ..
-                }
-            );
-        }
-        let Some(initializer) = binder.default else {
+        let Some(initializer) = local_at(body, at)
+            .filter(|binder| binder.annotation.is_none())
+            .and_then(|binder| binder.default)
+        else {
             return false;
         };
         let initializer = walk::ungrouped(body, initializer);
-        let named = match body.term(initializer.term) {
+        match body.term(initializer.term) {
             Term::Lambda { .. } => return true,
-            Term::Ref(_) => initializer,
-            // `helper<i64>`, a function with its generic arguments.
-            Term::Apply {
+            // A name, or `helper<i64>`, a function with its generic arguments.
+            Term::Ref(_)
+            | Term::Apply {
                 head: Head::Primitive(Primitive::Specialize),
-                inputs,
-            } => {
-                let callee = inputs
-                    .iter()
-                    .find(|input| input.role == InputRole::Operand(Operand::Callee));
-                match callee {
-                    Some(callee) => callee.value,
-                    None => return false,
-                }
-            }
+                ..
+            } => {}
             _ => return false,
-        };
-        match module.bindings.get(&TermKey::new(owner, named.term)) {
+        }
+        match program.binding_of(owner, initializer) {
             Some(Binding::Local { at: bound, .. }) => at = *bound,
             Some(Binding::Declarations {
                 module,
@@ -467,7 +441,7 @@ fn written_as_function(
 /// at `at`, or in the lines the parser could not read whole. What such a
 /// local is says nothing sure.
 fn rejected_binding(body: &OwnerBody, at: Location, diagnostics: &Diagnostics) -> bool {
-    let Some(binder) = binder_at(body, at) else {
+    let Some(binder) = local_at(body, at) else {
         return true;
     };
     let statement = body.origin(binder.at).span;

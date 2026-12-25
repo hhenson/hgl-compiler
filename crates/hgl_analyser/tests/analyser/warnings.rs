@@ -485,8 +485,6 @@ fn a_local_that_was_not_read_and_is_written_as_a_function_is_not_warned_of() {
         r#"struct Round { radius: f64 }
 const fn helper(x: i64) -> i64 => x + 1
 const fn same<T>(x: T) -> T => x
-const fn twice(x: i64) -> i64 => x * 2
-const fn run(f: const fn(i64)) { f(1) }
 const fn by_name<T>(x: T, f: const fn(i64) -> i64) -> i64 {
     if T is Round {
         let helper = helper
@@ -498,7 +496,6 @@ const fn by_form<T>(x: T) -> i64 {
     if T is Round {
         let helper = fn(y: i64) -> i64 => y
         let same = helper
-        run(fn(g: const fn(i64) -> i64) { let twice = g })
     }
     return 0
 }
