@@ -18,14 +18,14 @@ use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
 use super::slots::Takes;
-use super::{Typer, Written};
+use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
     agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
 };
 use crate::hir::{
-    BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
-    Value, ValueCategory,
+    Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
+    ExprKind, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
@@ -238,7 +238,7 @@ impl<'a> Typer<'a> {
         if context.is_none() && matches!(expected, Type::Nullable(_)) {
             self.record_result_read(&value, Some((expected, what)));
         }
-        let mut value = self.endpoint_read_form(value, expected);
+        let value = self.endpoint_read_form(value, expected);
         if is_integer_literal(&value) && accepts_float(expected) {
             let at = value.at;
             let mut widened = Expr {
@@ -287,6 +287,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
+        let mut value = as_tuple_delta(value, expected);
         mark_widened(&mut value, expected);
         self.conforms(&value.ty, expected, value.at, what);
         value
@@ -428,7 +429,10 @@ impl<'a> Typer<'a> {
     /// value "given to a lifted helper (FN-12), is a `list<V>` of the
     /// values held". So what a window says of the parameter it is given
     /// is that list, whatever the parameter's pattern: the `T` of
-    /// `list<T>` is V, and a bare `T` is `list<V>`.
+    /// `list<T>` is V, and a bare `T` is `list<V>`. An `atomic<S>` says S in
+    /// the same way, at any depth but in a `delta` (GEN-5d, FN-6, TYPE-9):
+    /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
+    /// `Order`.
     pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
         if takes != Takes::Parameters || !self.composes(value) {
             return value.ty.clone();
@@ -436,6 +440,9 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         if listed && matches!(given, Type::RollingWindow { .. }) {
             return window_value(given);
+        }
+        if listed {
+            return ordinary_place(self.env.program, given).into_owned();
         }
         given.clone()
     }
@@ -466,7 +473,7 @@ impl<'a> Typer<'a> {
     }
 
     /// True where `value`, given to a parameter of type `ty`, is an
-    /// atomic whose complete ordinary payload the parameter takes
+    /// atomic, or holds one at some depth, whose complete ordinary payload the parameter takes
     /// (TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V",
     /// and "an atomic payload is an ordinary value type"). The argument
     /// stays the atomic: in composition a lifted value helper (FN-12)
@@ -481,8 +488,11 @@ impl<'a> Typer<'a> {
     ) -> bool {
         takes == Takes::Parameters
             && listed
-            && matches!(value.ty.omission_removed(), Type::Atomic(payload)
-                if self.admits(ty, payload))
+            && match ordinary_place(self.env.program, value.ty.omission_removed()) {
+                // GEN-5d: the atomics stand at any depth but in a `delta`.
+                Cow::Owned(payload) => self.admits(ty, &payload),
+                Cow::Borrowed(_) => false,
+            }
     }
 
     /// Reports a value of type `ty` in a place that expects `expected`
@@ -632,6 +642,11 @@ impl<'a> Typer<'a> {
                     Type::Nullable(payload) => self.admits(payload, ty),
                     _ => false,
                 },
+                // TYPE-16d: "A held tuple must already have that type", the
+                // one of the delta's `updated`.
+                Type::Tuple(positions) => {
+                    matches!(ty, Type::Tuple(_)) && agree(&Type::updated_positions(positions), ty)
+                }
                 _ => false,
             },
             _ => false,
@@ -705,10 +720,21 @@ impl<'a> Typer<'a> {
         false
     }
 
+    /// GEN-3e: whether `ty` is `parent` or inherits from it, where that is
+    /// known or the `requires` says so.
+    pub(super) fn is_or_stated(&self, ty: &Type, parent: &Type) -> bool {
+        is_or_inherits(self.env.program, ty, parent) == Some(true) || self.stated_as(ty, parent)
+    }
+
+    /// What holds where `paths` meet ([`facts_met`]).
+    pub(super) fn facts_met(&self, paths: &[&[Fact]]) -> Vec<Fact> {
+        facts_met(&|ty, parent| self.is_or_stated(ty, parent), paths)
+    }
+
     /// GEN-7d, condition 3: whether the `requires` says that a `ty`, a
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
-    fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
+    pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
         let over = (self.flow.field_names().iter())
             .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
         let stated_of = |of: &StatedOf| match (of, over) {
@@ -822,6 +848,35 @@ pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Opt
         return Some(true);
     }
     told.then_some(false)
+}
+
+/// What holds where `paths` meet: each fact that all of them have (ERR-3,
+/// ERR-12), and of a binding's structs, with `within` as GEN-3e's relation,
+/// EXPR-34's: "the struct that one of them has proved and each other has proved
+/// too, as that struct or as one that inherits from it." The closest of a
+/// binding comes last. Of two that are apart the rule names neither.
+pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]) -> Vec<Fact> {
+    let gives = |found: &Fact, fact: &Fact| match (found, fact) {
+        (Fact::Struct(at, found), Fact::Struct(local, ty)) => at == local && within(found, ty),
+        _ => found == fact,
+    };
+    let mut met: Vec<&Fact> = Vec::new();
+    for fact in paths.iter().copied().flatten() {
+        let on_each = |path: &&[Fact]| path.iter().any(|found| gives(found, fact));
+        if !met.contains(&fact) && paths.iter().all(on_each) {
+            met.push(fact);
+        }
+    }
+    let apart = |one: &Fact, other: &Fact| {
+        matches!((one, other), (Fact::Struct(at, _), Fact::Struct(local, _)) if at == local)
+            && !gives(one, other)
+            && !gives(other, one)
+    };
+    let mut kept = met.clone();
+    kept.retain(|fact| !met.iter().any(|other| apart(fact, other)));
+    // The structs of a binding are now one line of parents.
+    kept.sort_by_key(|fact| met.iter().filter(|above| gives(fact, above)).count());
+    kept.into_iter().cloned().collect()
 }
 
 /// Gives `visit` each struct that `ty` inherits from until it answers
@@ -1013,7 +1068,8 @@ pub(super) fn nullable(ty: Type) -> Type {
 }
 
 /// TYPE-16: a contextual literal in a nullable delta is read as the
-/// non-null delta. An atomic payload publishes the value itself.
+/// non-null delta. An atomic payload publishes the value itself. One in a
+/// tuple's delta is its `updated` (TYPE-16d).
 pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
     let Type::Delta(of) = ty else { return None };
     match of.as_ref() {
@@ -1022,7 +1078,52 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
             Type::Nullable(payload) => Some((**payload).clone()),
             _ => None,
         },
+        Type::Tuple(positions) => Some(Type::updated_positions(positions)),
         _ => None,
+    }
+}
+
+/// The tuple's delta that a tuple of the type `ty` is widened to where
+/// `expected` is, the delta of that tuple or of its nullable, under a `?` or
+/// not (TYPE-16d, GEN-5d).
+pub(super) fn tuple_delta(expected: &Type, ty: &Type) -> Option<Type> {
+    if !matches!(ty, Type::Tuple(_)) {
+        return None;
+    }
+    match expected {
+        Type::Nullable(inner) => tuple_delta(inner, ty),
+        Type::Delta(of) => match &**of {
+            Type::Nullable(payload) => tuple_delta(&Type::delta((**payload).clone()), ty),
+            Type::Tuple(positions) if agree(&Type::updated_positions(positions), ty) => {
+                Some(expected.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `value` where the place expects `expected`: a tuple that widens to a
+/// tuple's delta is written as that delta, with the tuple as its `updated`
+/// and nothing removed, so that no later stage compares types to find the
+/// widening (TYPE-16d).
+pub(super) fn as_tuple_delta(value: Expr, expected: &Type) -> Expr {
+    let Some(ty) = tuple_delta(expected, &value.ty) else {
+        return value;
+    };
+    let at = value.at;
+    Expr {
+        kind: ExprKind::Delta {
+            arguments: vec![Operand {
+                parameter: Some(0),
+                pack: None,
+                value,
+            }],
+        },
+        ty,
+        at,
+        category: ValueCategory::Unsettled,
+        widened: false,
     }
 }
 
@@ -1384,6 +1485,18 @@ impl<'a> Typer<'a> {
 /// Each block on the way is marked too: a selection reads a branch
 /// through one block less than the branch is written in.
 pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
+    // TYPE-16d: a tuple beside the delta it widens to becomes that delta.
+    if let Some(delta) = tuple_delta(ty, &branch.ty) {
+        if let ExprKind::Block {
+            value: Some(tail), ..
+        } = &mut branch.kind
+        {
+            widen_tail(tail, ty);
+            branch.ty = delta;
+        } else {
+            *branch = as_tuple_delta(branch.clone(), ty);
+        }
+    }
     mark_widened(branch, ty);
     if let ExprKind::Block {
         value: Some(tail), ..

@@ -35,6 +35,7 @@ pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
+pub(super) use stated::abstract_struct;
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
 pub(crate) use unmatched::warn_unmatched;
@@ -254,7 +255,7 @@ impl<'a> Typer<'a> {
             owner: branch.owner,
             origin: crate::body::walk::own(branch.body(), branch.used).at,
         };
-        if given.is_empty() {
+        if given.is_empty() && !self.modes.naming_tests() {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);

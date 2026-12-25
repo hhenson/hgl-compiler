@@ -715,7 +715,7 @@ fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
             "    let o = OptionalRow<i64>()\n",
             "    let n: tuple<i64>? = o.cells\n",
             "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
-            "    let c: tuple<str?, str?, i64?>? = d.cells\n",
+            "    let c: delta<tuple<str, str, i64>>? = d.cells\n",
             "    let e = delta<Row<str, i64>>()",
         )),
     )]);
@@ -724,7 +724,7 @@ fn a_pack_struct_construction_and_delta_have_the_pack_in_place() {
         "m.hgl",
         &source(concat!(
             "    let d = delta<Row<str, i64>>(cells: (\"a\", \"b\", 3))\n",
-            "    let c: tuple<str?, str?, str?>? = d.cells",
+            "    let c: delta<tuple<str, str, str>>? = d.cells",
         )),
     )]);
     assert!(

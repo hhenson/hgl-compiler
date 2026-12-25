@@ -330,7 +330,9 @@ request sent<T>{timeout: duration = 1s}(value: delta<T>) -> response<delta<T>, i
 fn scalar(k: i64) -> i64 => changed<i64>(k) + arrived<i64>(k) + sent<i64>(k).outcome
 fn listed(k: delta<list<i64>>) -> i64 => changed<list<i64>>(k)
 fn unstable(k: f64) -> i64 => changed<f64>(k) #! type/key.unstable SVC-42
-fn composite(k: tuple<i64?, i64?>) -> i64 => changed<tuple<i64, i64>>(k) #! local:type/interface.parameter SVC-42
+fn paired(k: delta<tuple<i64, i64>>) -> i64 => changed<tuple<i64, i64>>(k)
+fn widened(k: tuple<i64?, i64?>) -> i64 => changed<tuple<i64, i64>>(k)
+fn unstable_part(k: delta<tuple<f64, i64>>) -> i64 => changed<tuple<f64, i64>>(k) #! type/key.unstable SVC-42
 fn whole(k: Pair) -> i64 => arrived<Pair>(k) #! local:type/interface.parameter SVC-42
 "#
     );

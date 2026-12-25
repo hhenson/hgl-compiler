@@ -300,16 +300,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.delta_struct_removed",
-        "TYPE-16i, END-11: check removed fields in struct deltas and accept invalidate(out.b) (#2024)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.delta_tuple_removed",
-        "TYPE-16i, END-11: check updated and removed tuple positions and accept invalidate(out[1]) (#2024)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.date_parts",
         "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
     ),
@@ -337,11 +327,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.proof_paths",
         "ERR-3, ERR-7: a test of a result proved on each path (hgl_spec#573)",
-    ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.is_test",
-        "EXPR-34, CTRL-16: `is` in an expression (#2779)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

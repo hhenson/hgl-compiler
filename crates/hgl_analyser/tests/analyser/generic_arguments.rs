@@ -1,0 +1,414 @@
+//! GEN-1, GEN-2, GEN-13: what a call's arguments say a generic parameter
+//! is, and what may not stand for one (#2668).
+
+use crate::common;
+
+use common::{body, module};
+use hgl_analyser::Type;
+use hgl_analyser::hir::{Node, walk_statement_nodes};
+
+/// EXPR-9: the type of a parameter or a field selects what brackets make,
+/// "whether or not its element types are bound", and "the entries say what
+/// `T`, `K` and `V` are, as a list's do (GEN-2)" (#1317, #1318).
+#[test]
+fn brackets_bind_the_generics_of_a_set_and_a_dictionary() {
+    let shared = concat!(
+        "struct Bag<T> { values: set<T> }\n",
+        "struct Book<K, V> { entries: dict<K, V> }\n",
+        "struct Nest<T> { values: list<set<T>> }\n",
+        "const fn members<T>(values: set<T>) -> i64 => 1\n",
+        "const fn entries<K, V>(values: dict<K, V>) -> i64 => 2\n",
+        "const fn listed<T>(values: list<T>) -> i64 => 3\n",
+        "const fn optional<T>(values: set<T>?) -> i64 => 4\n",
+        "const fn deep<K, T>(values: dict<K, set<T>>) -> i64 => 5\n",
+        "const fn beside<T>(values: tuple<set<T>, T>) -> i64 => 6\n",
+        "const fn bare<C>(values: C) -> C => values\n",
+    );
+    let accepted = module(&format!(
+        "{shared}{}",
+        concat!(
+            "const fn bag(x: i64) -> set<i64> {\n",
+            "    let made = Bag(values: [x, 2])\n",
+            "    return made.values\n",
+            "}\n",
+            "const fn book(x: i64) -> dict<str, i64> {\n",
+            "    let made = Book(entries: [\"a\": x])\n",
+            "    return made.entries\n",
+            "}\n",
+            "const fn nest() -> set<i64> {\n",
+            "    let made = Nest(values: [[1, 2], [3]])\n",
+            "    return made.values[0]\n",
+            "}\n",
+            "const fn calls(x: i64) -> i64 =>\n",
+            "    members([1, 2]) + members(([x])) + entries([\"a\": x]) + listed([\"a\": x])\n",
+            "const fn within(x: i64) -> i64 =>\n",
+            "    optional([x]) + deep([\"a\": [1, 2]]) + beside(([1, 2], 3))\n",
+            "const fn branches(c: bool) -> i64 => members(if c { [1] } else { [2] })\n",
+            "const fn is_list() -> list<i64> => bare([1, 2])\n",
+            "fn graph(x: i64) -> i64 => members([1, 2]) + entries([\"a\": 1]) + x\n",
+            "test operand { assert members([1, 2]) == 1 }\n",
+        )
+    ));
+    assert_eq!(accepted.summary(), [""; 0], "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{shared}{}",
+        concat!(
+            "const fn bag() -> set<str> {\n",
+            "    let made = Bag(values: [1, 2])\n",
+            "    return made.values\n",
+            "}\n",
+            "const fn book() -> dict<i64, bool> {\n",
+            "    let made = Book(entries: [\"a\": 1])\n",
+            "    return made.entries\n",
+            "}\n",
+            "const fn nest() -> set<str> {\n",
+            "    let made = Nest(values: [[1, 2]])\n",
+            "    return made.values[0]\n",
+            "}\n",
+            "const fn twice() -> i64 => members([1, 1])\n",
+            "const fn again() -> i64 => entries([\"a\": 1, \"a\": 2])\n",
+            "const fn pairs() -> i64 => members([\"a\": 1])\n",
+            "const fn tuples() -> i64 => entries([(\"a\", 1)])\n",
+            "const fn unknown() -> i64 => members([1, missing])\n",
+            "const fn empty_set() -> i64 => members([])\n",
+            "const fn empty_dict() -> i64 => entries([])\n",
+        )
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:14:12 type/type.mismatch EXPR-5",
+            "m.hgl:18:12 type/type.mismatch EXPR-5",
+            "m.hgl:22:12 type/type.mismatch EXPR-5",
+            "m.hgl:24:40 type/set.duplicate_member EXPR-9",
+            "m.hgl:25:45 type/dict.duplicate_key EXPR-9",
+            "m.hgl:26:36 type/type.mismatch EXPR-5",
+            "m.hgl:27:37 type/type.mismatch EXPR-5",
+            "m.hgl:28:42 name/name.unknown UNIT-10",
+            "m.hgl:29:40 type/sequence.context_type EXPR-9",
+            "m.hgl:30:41 type/sequence.context_type EXPR-9",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// EXPR-9, GEN-8: an empty sequence that leaves a generic open rejects
+/// wherever the call stands, an operand's place among them: that place
+/// says nothing of a parameter the result does not name (#729).
+#[test]
+fn an_empty_list_in_an_operand_leaves_no_generic_open() {
+    let checked = module(concat!(
+        "const fn in_list<T>(values: list<T>) -> i64 => 1\n",
+        "const fn in_pack<...Ts>(values: list<tuple<...Ts>>) -> i64 => 1\n",
+        "const fn beside<T>(values: list<T>, other: T) -> i64 => 1\n",
+        "const fn apart<K, T>(keys: list<K>, other: T) -> T => other\n",
+        "const fn first<T>(values: list<T>, other: T) -> T => other\n",
+        "test bad {\n",
+        "    assert in_list([]) == 1\n",
+        "    assert in_pack([]) == 1\n",
+        "    assert 1 == in_list([])\n",
+        "    assert apart([], 1) == 1\n",
+        "}\n",
+        "test good {\n",
+        "    assert in_list<i64>([]) == 1\n",
+        "    assert beside([], 1) == 1\n",
+        "    assert first([], 1) == 1\n",
+        "    assert in_list([1]) == 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:20 type/sequence.context_type EXPR-9",
+            "m.hgl:9:20 type/sequence.context_type EXPR-9",
+            "m.hgl:10:25 type/sequence.context_type EXPR-9",
+            "m.hgl:11:18 type/sequence.context_type EXPR-9",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-1a: "Occurrence requirements intersect", and an ordinary position
+/// asks an ordinary value type (TYPE-12): the parameter and the result of a
+/// `const fn`, given to a temporal function too, are such positions, and a
+/// window and an `atomic` are no such types (#1359, #1360). A `delta<T>`
+/// asks what TYPE-16 asks.
+#[test]
+fn an_ordinary_position_takes_no_window_and_no_atomic() {
+    let shared = concat!(
+        "struct Quote { bid: f64 }\n",
+        "struct Change<T> { value: i64\n    change: delta<T> }\n",
+        "fn applied<T>(f: const fn(T) -> T, x: T) -> T => f(x)\n",
+        "fn passed<T>(x: T) -> T => x\n",
+        "const fn kept<T>(x: T) -> T => x\n",
+        "const fn published<T>(change: delta<T>) -> delta<T> => change\n",
+        "const fn changed<T>(change: Change<T>) -> i64 => change.value\n",
+    );
+    let accepted = module(&format!(
+        "{shared}{}",
+        concat!(
+            "fn plain(x: i64) -> i64 => applied(fn(v) => v, x)\n",
+            "fn window(w: rolling_window<f64, 5>) -> rolling_window<f64, 5> => passed(w)\n",
+            "fn whole(q: atomic<Quote>) -> atomic<Quote> => passed<atomic<Quote>>(q)\n",
+            "fn payload(q: atomic<Quote>) -> Quote => kept<Quote>(q)\n",
+            "const fn change(c: delta<atomic<Quote>>) -> delta<atomic<Quote>> =>\n",
+            "    published<atomic<Quote>>(c)\n",
+            "fn field(c: Change<atomic<Quote>>) -> i64 { when all_valid(c) { return changed(c) } }\n",
+        )
+    ));
+    assert_eq!(accepted.summary(), [""; 0], "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{shared}{}",
+        concat!(
+            "fn window(w: rolling_window<f64, 5>) -> rolling_window<f64, 5> =>\n",
+            "    applied(fn(v) => v, w)\n",
+            "fn wrapped(q: atomic<Quote>) -> atomic<Quote> => applied(fn(v) => v, q)\n",
+            "fn written(q: atomic<Quote>) -> atomic<Quote> => kept<atomic<Quote>>(q)\n",
+        )
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:11:5 type/type.not_ordinary FN-1",
+            "m.hgl:12:50 type/type.not_ordinary FN-1",
+            "m.hgl:13:50 type/type.not_ordinary FN-1",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-13a: a constraint says a parameter's kind: a membership in a set of
+/// types, or an equality with one, makes it a type, and one with literals a
+/// value. `X == X` holds of either and says nothing (#1369).
+#[test]
+fn a_constraint_says_the_kind_of_a_parameter() {
+    let checked = module(concat!(
+        "struct Row { v: i64 }\n",
+        "const fn member<T>() -> bool requires T in {i64, f64} => true\n",
+        "const fn equal<T>() -> bool requires T == Row => true\n",
+        "const fn number<N>() -> bool requires N in {1, 2} => true\n",
+        "const fn good() -> bool => member<i64>() && equal<Row>() && number<1>()\n",
+        "const fn a() -> bool => member<1>()\n",
+        "const fn b() -> bool => equal<1>()\n",
+        "const fn c() -> bool => number<i64>()\n",
+        "const fn both<X>(xs: list<i64, X>) -> bool requires X in {i64, f64} => true\n",
+        "struct Crate<X> requires X == X { v: i64 }\n",
+        "struct Told<X> requires X == X && X in {i64} { v: i64 }\n",
+        "const fn reflexive<X>() -> bool requires X == X => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:32 type/generic.argument_kind GEN-14",
+            "m.hgl:8:31 type/generic.argument_kind GEN-14",
+            "m.hgl:9:32 type/generic.argument_kind GEN-14",
+            "m.hgl:10:53 type/generic.kind_conflict GEN-13",
+            "m.hgl:11:14 type/generic.kind_unresolved GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, CTRL-10, TYPE-14: brackets in a branch, a block or beside a
+/// `null` say what the generics are too, whichever of them has the entries.
+#[test]
+fn brackets_beside_a_null_and_in_a_branch_bind_the_generics() {
+    let checked = module(concat!(
+        "const fn optional<T>(values: set<T>?) -> i64 => 1\n",
+        "const fn nested<T>(values: list<set<T>?>) -> i64 => 1\n",
+        "const fn sets<T>(values: list<set<T>>) -> i64 => 1\n",
+        "const fn first(c: bool) -> i64 => optional(if c { [1] } else { null })\n",
+        "const fn second(c: bool) -> i64 => optional(if c { null } else { [1] })\n",
+        "const fn entries() -> i64 => nested([[1], null]) + nested([null, [1]])\n",
+        "const fn branches(c: bool) -> i64 => sets([if c { [1] } else { [2] }])\n",
+        "const fn block() -> i64 => sets([{ [1] }])\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-5d, FN-6: a connection says a lifted function's parameter by the
+/// value passed, "an `atomic<S>` as its S", at any depth but in a `delta`.
+/// TYPE-9: an `atomic<U?>` may be the ordinary `U?`, so a body that writes
+/// one is not rejected where it is declared.
+#[test]
+fn an_atomic_given_to_a_lifted_function_says_its_payload() {
+    let shared = concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn one<T>(x: T) -> i64 => 1\n",
+        "const fn kept<T>(x: T) -> T => x\n",
+        "const fn valued<T>(x: dict<str, T>) -> i64 => 1\n",
+        "const fn plain(x: dict<str, Quote>) -> i64 => 1\n",
+    );
+    let accepted = module(&format!(
+        "{shared}{}",
+        concat!(
+            "fn counted(q: atomic<Quote>) -> i64 => one(q)\n",
+            "fn bound(q: atomic<Quote>) -> f64 {\n    let x = kept(q)\n    return x.bid\n}\n",
+            "fn optional(q: atomic<Quote>) -> Quote? => kept(q)\n",
+            "fn deep(q: dict<str, atomic<Quote>>) -> i64 => valued(q) + plain(q)\n",
+            "fn outer<U>(q: atomic<U?>) -> atomic<U?> => kept<atomic<U?>>(q)\n",
+            "fn made(x: i64?) -> i64? => outer<i64>(x)\n",
+            "fn changed<U>(q: atomic<delta<U>>) -> atomic<delta<U>> => kept<atomic<delta<U>>>(q)\n",
+        )
+    ));
+    assert_eq!(accepted.summary(), [""; 0], "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{shared}{}",
+        "fn placed(q: atomic<Quote>) -> atomic<Quote> => kept(q)\n"
+    ));
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:7:49 type/type.not_ordinary FN-1"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-1a: each ordinary position holds, whatever type it stands in: a
+/// set's element, a dictionary's key, a result, a `const fn`'s input, and a
+/// struct's argument where a field has the parameter outside a `delta`.
+#[test]
+fn no_position_hides_an_atomic() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "struct Both<T> { value: T\n    change: delta<T> }\n",
+        "struct Only<T> { value: i64\n    change: delta<T> }\n",
+        "struct Hold<T> { both: Both<T> }\n",
+        "struct Tree<T> { value: T\n    next: Tree<T>? }\n",
+        "const fn member<T>(x: set<T>) -> i64 => 1\n",
+        "const fn key<K>(x: dict<K, i64>) -> i64 => 1\n",
+        "const fn success<T>(x: result<T, error>) -> i64 => 1\n",
+        "const fn input<T>(x: const fn(T) -> i64) -> i64 => 1\n",
+        "const fn both<T>(x: Both<T>?) -> i64 => 1\n",
+        "const fn only<T>(x: Only<T>?) -> i64 => 1\n",
+        "const fn hold<T>(x: Hold<T>?) -> i64 => 1\n",
+        "const fn tree<T>(x: Tree<T>?) -> i64 => 1\n",
+        "fn good() -> i64 => only<atomic<Quote>>(null)\n",
+        "fn a() -> i64 => member<atomic<Quote>>({,})\n",
+        "fn b() -> i64 => key<atomic<Quote>>({:})\n",
+        "fn c() -> i64 => success<atomic<Quote>>(err(error(message: \"e\")))\n",
+        "fn d() -> i64 => input<atomic<Quote>>(fn(v) => 1)\n",
+        "fn e() -> i64 => both<atomic<Quote>>(null)\n",
+        "fn f() -> i64 => hold<atomic<Quote>>(null)\n",
+        "fn g() -> i64 => tree<list<atomic<Quote>>>(null)\n",
+    ));
+    let lines = [19, 20, 21, 22, 23, 24, 25];
+    assert_eq!(
+        checked.summary(),
+        lines.map(|line| format!("m.hgl:{line}:18 type/type.not_ordinary FN-1")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13a: an equality carries a type's evidence from one parameter to the
+/// other, in either order. TYPE-18: a value may itself be a type, so an
+/// equality with one does not make a default's parameter conflict.
+#[test]
+fn an_equality_carries_the_kind_of_a_parameter() {
+    let checked = module(concat!(
+        "const fn same<T, U>(x: T) -> bool requires U == T => true\n",
+        "const fn chain<A, B, C>(xs: list<i64, C>) -> bool\n",
+        "    requires A == B && B in {i64} && C == A => true\n",
+        "const fn held<U>(x: Type = U) -> i64 requires U == i64 => 1\n",
+        "const fn a() -> bool => same<i64, i64>(1)\n",
+        "const fn b() -> bool => same<i64, 1>(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:38 type/generic.kind_conflict GEN-13",
+            "m.hgl:7:35 type/generic.argument_kind GEN-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-11, ERR-14: the `atomic` in a `delta<atomic<V>>` is no payload a
+/// lifted function reads, so a window's `delta_value` given to a nullable
+/// parameter is read there as any other is, and one that is a value already
+/// is marked as taken where a `T?` is (TYPE-14).
+#[test]
+fn a_delta_of_an_atomic_is_given_as_any_delta() {
+    let checked = module(concat!(
+        "const fn optional(d: delta<atomic<list<i64>?>>?) -> i64 => 1\n",
+        "fn timed(w: rolling_window<list<i64>?, 3s, 1s>) -> i64 {\n",
+        "    when modified(w) { return optional(delta_value(w)) }\n",
+        "}\n",
+        "const fn relay(d: delta<atomic<list<i64>?>>) -> i64 => optional(d)\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let mut widened = Vec::new();
+    walk_statement_nodes(&body(&checked, "relay").statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && matches!(value.ty, Type::Delta(_))
+        {
+            widened.push(value.widened);
+        }
+    });
+    assert_eq!(widened, [true]);
+}
+
+/// GEN-1a, TYPE-16: a parameter a struct has only inside a `delta`, through
+/// the argument of another struct too, takes an `atomic`. One it has outside
+/// as well, at any such depth, takes none.
+#[test]
+fn a_delta_in_a_nested_struct_takes_an_atomic() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "struct Box<U> { value: U }\n",
+        "struct Only<U> { change: delta<U> }\n",
+        "struct Snap<T> { change: Box<delta<T>> }\n",
+        "struct Wrapped<T> { inner: Box<Only<T>> }\n",
+        "struct Chain<T> { change: delta<T>\n    next: Chain<T>? }\n",
+        "struct Deep<T> { inner: Box<Box<T>> }\n",
+        "struct Late<T> { next: Late<T>?\n    value: Box<T> }\n",
+        "const fn snap<T>(s: Snap<T>) -> i64 => 1\n",
+        "const fn wrapped<T>(s: Wrapped<T>) -> i64 => 1\n",
+        "const fn chain<T>(s: Chain<T>?) -> i64 => 1\n",
+        "const fn deep<T>(s: Deep<T>?) -> i64 => 1\n",
+        "const fn late<T>(s: Late<T>?) -> i64 => 1\n",
+        "fn a(s: Snap<atomic<Quote>>) -> i64 => snap<atomic<Quote>>(s)\n",
+        "fn b(s: Snap<atomic<Quote>>) -> i64 => snap(s)\n",
+        "fn c(s: Wrapped<atomic<Quote>>) -> i64 => wrapped<atomic<Quote>>(s)\n",
+        "fn d() -> i64 => chain<atomic<Quote>>(null)\n",
+        "fn e() -> i64 => deep<atomic<Quote>>(null)\n",
+        "fn f() -> i64 => late<atomic<Quote>>(null)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:21:18 type/type.not_ordinary FN-1",
+            "m.hgl:22:18 type/type.not_ordinary FN-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13: constraints that make a parameter a value and a type conflict,
+/// whichever is written first.
+#[test]
+fn the_order_of_two_constraints_says_nothing() {
+    let checked = module(concat!(
+        "const fn a<N>() -> bool requires N in {1, 2} && N in {i64, f64} => true\n",
+        "const fn b<N>() -> bool requires N in {i64, f64} && N in {1, 2} => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:49 type/generic.kind_conflict GEN-13",
+            "m.hgl:3:53 type/generic.kind_conflict GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}

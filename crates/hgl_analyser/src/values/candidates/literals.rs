@@ -1,6 +1,7 @@
 //! What a call's two literal passes leave of its candidates: one takes every
 //! integer literal as an `i64`, one takes it as an `f64` where a candidate
-//! does (GEN-5 R1 and R3).
+//! does (GEN-5 R1 and R3). And whether a candidate its `requires` excludes
+//! counts at R3 (GEN-5j).
 
 use super::*;
 use crate::values::selection::LiteralReading;
@@ -27,5 +28,171 @@ impl Admissions<'_> {
         self.untold |= (widened.possible.iter())
             .any(|(reads, _)| settled.is_none_or(|settled| *reads < settled));
         (self, false)
+    }
+}
+
+/// What a candidate's `requires` comes to by the conditions that count with
+/// its types (GEN-5j).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TypeCondition {
+    Holds,
+    Fails,
+    /// It turns on a condition that does not count with them: a quantifier,
+    /// or a condition on an option.
+    Open,
+    /// It turns on a condition on a type that this trial cannot tell.
+    Untold,
+}
+
+impl Typer<'_> {
+    /// Whether the whole call shows that a candidate counts at R3 with its
+    /// pack's literals read by type (GEN-5i, condition 1): it reads every
+    /// sequence of every argument as the group does, and the operator's own
+    /// conditions on types are told and do not fail (GEN-5j).
+    pub(super) fn call_counts_by_type(
+        &mut self,
+        reading: &AdmissionReading<'_, '_>,
+        tried: &BoundCandidate<'_, '_>,
+        taken: &TakenCandidate<'_>,
+    ) -> bool {
+        let program = self.env.program;
+        let (given, bound, packs) = (&*tried.given, &tried.bound[..], &taken.type_packs[..]);
+        let alike = given.iter().zip(bound).all(|(argument, &place)| {
+            let ty = parameter_type(&taken.signature, packs, place);
+            !argument.by_place || reading.group.reads_alike(program, argument, ty)
+        });
+        if !alike {
+            return false;
+        }
+        let (arguments, packs) = self.public_bindings(
+            reading.operator,
+            reading.public,
+            (&taken.signature, (packs, bound)),
+            (reading.wanted.place, reading.wanted.said),
+            given,
+        );
+        let operator = (reading.operator.module, reading.operator.declaration);
+        let told = self.types_told(operator, reading.public, (&arguments, &packs));
+        matches!(told, TypeCondition::Holds | TypeCondition::Open)
+    }
+
+    /// Whether the complete `reading` is shown to count at R3 though the
+    /// `requires` fails with it (GEN-5i, condition 1): its conditions on
+    /// types are told and do not fail, and it reads every sequence as the
+    /// candidates of `group` do. One not shown either way is noted in
+    /// `found`, and leaves the literals as they are without it: a call is
+    /// refused only for a candidate that is known to count.
+    pub(super) fn counts_by_type(
+        &mut self,
+        search: &PackLiteralSearch<'_>,
+        group: CandidateGroup<'_, '_>,
+        type_packs: &[hir::TypePackArgument],
+        reading: &[Type],
+        found: &mut Found,
+    ) -> bool {
+        if !self.may_reread() {
+            found.spent = true;
+            return false;
+        }
+        let told = self.search_told(search, type_packs);
+        if told == TypeCondition::Fails {
+            return false;
+        }
+        let shown = told != TypeCondition::Untold
+            && search.literals.iter().zip(reading).all(|(literal, ty)| {
+                let argument = &search.given[literal.position];
+                group.reads_alike(self.env.program, argument, Some(ty))
+            });
+        found.unproven |= !shown;
+        shown
+    }
+
+    /// [`Typer::types_told`] of the candidate with the literals read so far.
+    pub(super) fn search_told(
+        &mut self,
+        search: &PackLiteralSearch<'_>,
+        type_packs: &[hir::TypePackArgument],
+    ) -> TypeCondition {
+        self.types_told(
+            (search.module, search.declaration),
+            search.signature,
+            (search.generics, type_packs),
+        )
+    }
+
+    /// GEN-5j: what the conditions of the `requires` of `callee` that count
+    /// with its types come to. A quantifier, and a condition on an option, a
+    /// value parameter that no parameter's type writes, do not count with
+    /// them.
+    fn types_told(
+        &mut self,
+        callee: (usize, usize),
+        signature: &Signature,
+        generics: (&[Argument], &[hir::TypePackArgument]),
+    ) -> TypeCondition {
+        let program = self.env.program;
+        let declaration = &program.modules[callee.0].declarations[callee.1];
+        let Some(condition) = declaration.requirement(program) else {
+            return TypeCondition::Holds;
+        };
+        let options: Vec<_> = (signature.generics.iter())
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+            .filter(|generic| {
+                !(signature.parameters.iter()).any(|p| mentions(&p.ty, &[generic.at]))
+            })
+            .map(|generic| generic.at)
+            .collect();
+        let mark = self.mark();
+        let told = self.type_condition_part(callee, generics, &condition, &options);
+        self.take_back(mark, false);
+        told
+    }
+
+    /// [`Typer::types_told`] of one part of the condition (GEN-15).
+    fn type_condition_part(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        part: &SourceUse,
+        options: &[Location],
+    ) -> TypeCondition {
+        use TypeCondition::{Fails, Holds, Open, Untold};
+        let program = self.env.program;
+        let part = part.condition_term();
+        if part.operations().all(|node| node.quantifier().is_none())
+            && !part.generic_reads(program).any(|at| options.contains(&at))
+        {
+            return match self.condition_part_holds(callee, generics, (&[], &[]), &part) {
+                Some(true) => Holds,
+                Some(false) => Fails,
+                None => Untold,
+            };
+        }
+        // The value that one side alone gives the whole, and the other one.
+        let (settles, neither) = match part.predicate() {
+            Some(Predicate::And) => (Fails, Holds),
+            Some(Predicate::Or) => (Holds, Fails),
+            Some(Predicate::Not) => {
+                let Some(side) = part.operand(Operand::Sole) else {
+                    return Untold;
+                };
+                return match self.type_condition_part(callee, generics, &side, options) {
+                    Holds => Fails,
+                    Fails => Holds,
+                    other => other,
+                };
+            }
+            _ => return Open,
+        };
+        let mut sides = [Untold; 2];
+        for (told, slot) in sides.iter_mut().zip([Operand::Left, Operand::Right]) {
+            if let Some(side) = part.operand(slot) {
+                *told = self.type_condition_part(callee, generics, &side, options);
+            }
+        }
+        [settles, Untold, Open]
+            .into_iter()
+            .find(|value| sides.contains(value))
+            .unwrap_or(neither)
     }
 }
