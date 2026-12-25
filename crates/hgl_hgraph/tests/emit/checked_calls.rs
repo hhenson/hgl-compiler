@@ -32,6 +32,43 @@ fn wired() -> i64 => pulse()
     assert!(!text.contains("42"), "{text}");
 }
 
+/// GEN-6g, UNIT-8: a `T?` parameter that does not admit the operator's default
+/// is given its own `null` (#2887).
+#[test]
+fn a_nullable_parameter_keeps_its_null() {
+    let text = module(emit(&[(
+        "m.hgl",
+        "module m
+operator pick<T>(value: T, by: T? = 1.5) -> i64
+impl const fn pick(value: i64, by: i64?) -> i64 => if by == null { value } else { by }
+const fn called() -> i64 => pick(7)
+fn lifted(x: i64, y: i64) -> i64 => pick(x, y)
+",
+    )]));
+    assert!(text.contains("(7, ::std::nullopt)"), "{text}");
+    assert!(!text.contains("1.5"), "{text}");
+}
+
+/// FN-11: the instance a default calls is written where a lifted call's input
+/// is given, as the default stands for one that is not valid (#2887).
+#[test]
+fn a_supplied_inputs_default_has_its_instances() {
+    let text = module(emit(&[(
+        "m.hgl",
+        "module m
+const fn four<T>() -> i64 => 4
+operator plus<T>(value: T, by: i64 = four<T>()) -> i64
+impl const fn plus(value: i64, by: i64) -> i64 => value + by
+const fn five<T>() -> i64 => 5
+const fn own<T>(value: T, by: i64 = five<T>()) -> i64 => by
+fn sums(x: i64, y: i64) -> i64 => plus(x, y)
+fn owns(x: i64, y: i64) -> i64 => own(x, y)
+",
+    )]));
+    assert!(text.contains("i_::four_hgl::of_i64_hgl()"), "{text}");
+    assert!(text.contains("i_::five_hgl::of_i64_hgl()"), "{text}");
+}
+
 /// FN-6, GEN-2, FMT-3: a lifted call's node calls the instance the graph's
 /// constant selects, one for each pattern (#745).
 #[test]

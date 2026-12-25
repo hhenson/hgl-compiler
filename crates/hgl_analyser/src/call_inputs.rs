@@ -589,7 +589,7 @@ pub fn left_out<'p>(
         operator_type_packs,
         ..
     } = callee
-        && let Some(default) = program.inherited_default(callee, index)
+        && let Some(default) = program.inherited_default(callee, index, parameter)
     {
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let default = program.specialize_operator_default(

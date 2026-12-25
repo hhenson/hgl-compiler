@@ -785,14 +785,21 @@ impl Monomorphised {
         if !generics.is_empty()
             || matches!(callee, Callee::Candidate { operator_generics, .. } if !operator_generics.is_empty())
         {
+            // FN-11: a lifted call gives the default in place of an input
+            // that is not valid too, so a connection does not leave it out.
+            let kind = program.modules[*module].declarations[*declaration].kind;
+            let lifted = kind.role() != Some(Role::Temporal);
             for (index, parameter) in signature.parameters.iter().enumerate() {
                 let key = (*module, *declaration, index);
                 if !(parameter.has_default
                     || parameter.configuration
-                    || program.inherited_default(callee, index).is_some())
-                    || arguments
-                        .iter()
-                        .any(|argument| argument.parameter == Some(index))
+                    || program
+                        .inherited_default(callee, index, parameter)
+                        .is_some())
+                    || arguments.iter().any(|argument| {
+                        argument.parameter == Some(index)
+                            && !(lifted && argument.value.is_connection())
+                    })
                     || expanding.contains(&key)
                 {
                     continue;

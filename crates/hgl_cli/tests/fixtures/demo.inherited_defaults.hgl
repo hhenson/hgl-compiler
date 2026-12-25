@@ -1,5 +1,5 @@
 module demo.inherited_defaults
-# eval-run: compiler, 8 tests: the operator's defaults that the emitter writes into a candidate's call (GEN-4c, GEN-6g, #1298)
+# eval-run: compiler, 10 tests: the operator's defaults that the emitter writes into a candidate's call (GEN-4c, GEN-6g, #1298)
 
 # GEN-4c, GEN-6g: a candidate that writes no default for a parameter its
 # operator declares takes the operator's, where its own parameter admits it.
@@ -96,4 +96,40 @@ impl const fn choose(value: i64, zero: i64) -> i64 => 2
 test a_candidates_own {
     assert own(1.0) == 3.0
     assert choose(1) == 1
+}
+
+# GEN-6g, UNIT-8: a `T?` that does not admit the operator's default has the
+# `null` it has of itself.
+operator pick<T>(value: T, by: T? = 1.5) -> i64
+impl const fn pick(value: i64, by: i64?) -> i64 => if by == null { value } else { by }
+operator pack<T>(value: T, const by: T? = 1.5) -> i64
+impl fn pack(value: i64, const by: i64?) -> i64 {
+    when modified(value) { return if by == null { value } else { by } }
+}
+fn picked(x: i64) -> i64 => pick(x)
+fn picked_or(x: i64, y: i64) -> i64 => pick(x, y)
+fn packed(x: i64) -> i64 => pack(x)
+
+test a_default_not_admitted {
+    assert pick(7) == 7
+    assert pick(7, 8) == 8
+    assert eval picked(x: [7]) == [7]
+    assert eval picked_or(x: [7, 8], y: [_, 3]) == [7, 3]
+    assert eval packed(x: [7]) == [7]
+}
+
+# FN-11, UNIT-8: the instances the default calls are written for an input that
+# is given and is not valid, whether the operator or the function has the default.
+const fn four<T>() -> i64 => 4
+operator plus_four<T>(value: T, by: i64 = four<T>()) -> i64
+impl const fn plus_four(value: i64, by: i64) -> i64 => value + by
+const fn five<T>() -> i64 => 5
+const fn plus_five<T>(value: T, by: i64 = five<T>()) -> i64 => by
+fn sums_four(x: i64, y: i64) -> i64 => plus_four(x, y)
+fn own_five(x: i64, y: i64) -> i64 => plus_five(x, y)
+
+test a_default_that_calls_an_instance {
+    assert eval sums_four(x: [1], y: [7]) == [8]
+    assert eval sums_four(x: [1, 2], y: [_, 7]) == [5, 9]
+    assert eval own_five(x: [1, 2], y: [_, 7]) == [5, 7]
 }

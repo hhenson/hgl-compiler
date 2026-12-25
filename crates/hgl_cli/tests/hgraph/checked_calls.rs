@@ -31,7 +31,7 @@ fn an_operators_defaults_run_on_the_sdk() {
     runs(
         "inherited_defaults",
         include_str!("../fixtures/demo.inherited_defaults.hgl"),
-        8,
+        10,
     );
 }
 

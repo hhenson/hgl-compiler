@@ -1122,12 +1122,22 @@ impl Program {
     /// parentheses the candidate writes no default for and which admits it.
     /// A `var` parameter admits none (FN-15), and `null` only a `signal`
     /// (TYPE-12) or one written `T?`, which has that of itself (UNIT-8).
-    pub fn inherited_default(&self, callee: &Callee, slot: usize) -> Option<&DefaultExpr> {
+    ///
+    /// `parameter` has the type this call gives it. Where that is a `T?`
+    /// that does not admit the default, the call gives its `null` instead.
+    pub fn inherited_default(
+        &self,
+        callee: &Callee,
+        slot: usize,
+        parameter: &Parameter,
+    ) -> Option<&DefaultExpr> {
         if let Some(default) = self.inherited_configuration_default(callee, slot) {
             return Some(default);
         }
         let Callee::Candidate {
             operator,
+            operator_generics,
+            operator_type_packs,
             module,
             declaration,
             ..
@@ -1152,7 +1162,27 @@ impl Program {
             .position(|index| index == Some(slot))?;
         let default = owner.defaults.get(operator.1)?.get(index)?.as_ref()?;
         let null = matches!(default.value.kind, ExprKind::Literal(Value::Null));
-        (!null || taken.ty == Type::Signal).then_some(default)
+        if null {
+            return (taken.ty == Type::Signal).then_some(default);
+        }
+        if matches!(parameter.ty, Type::Nullable(_)) {
+            let mut reports = Diagnostics::new();
+            self.specialize_operator_default(
+                default,
+                *operator,
+                operator_generics,
+                operator_type_packs,
+                parameter,
+                &mut reports,
+            );
+            // A default that fails in another way is of a type the
+            // parameter admits: `null` does not stand for it.
+            let refused = |report: &Diagnostic| report.category == Category::Type;
+            if reports.has_errors() && reports.as_slice().iter().all(refused) {
+                return None;
+            }
+        }
+        Some(default)
     }
 
     /// GEN-6/10/17: inherited defaults use the public operator's packs,
