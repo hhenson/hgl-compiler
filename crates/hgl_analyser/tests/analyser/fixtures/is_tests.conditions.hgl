@@ -51,6 +51,12 @@ const fn free<T>() -> i64 {
     return 0
 }
 
+const fn right<S>() -> bool => Round is S
+
+const fn keep<T>(x: T) -> i64 {
+    if true || T is Round { return x } else { return 0 }
+}
+
 # a pack's member in each pass
 const fn count<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 {
     var n = 0
@@ -165,6 +171,8 @@ test conditions {
     let round = Round(name: "round", radius: 2.0)
     assert [free<Round>(), free<i64>()] == [1, 0]
     assert count(takes) == 1
+    assert [right<Shape>(), right<i64>()] == [true, false]
+    assert keep(1) == 1
     assert [defaulted(), queried(1), queried_other(1), indexed()] == [1, 1, 1, 1]
     assert [decided(), decided_not(), skipped_size()] == [1, 1, 1]
     assert [sized<3>(), sized_field<3>(), sized_inside<3>(), size_by_type(1)] == [2, 2, 2, 2]
@@ -174,6 +182,8 @@ test in_an_instance {
     let round = Round(name: "round", radius: 2.0)
     # expect-error(type, "type.mismatch")
     assert every(takes) == 0
+    # expect-error(type, "type.not_a_type")
+    assert right<3>()
     # expect-error(constraint, "requires.unmet")
     assert unheld(takes) == 0
     # expect-error(type, "list.size")

@@ -20,6 +20,7 @@ fn a_test_of_a_value_is_refused_until_it_is_read() {
          const fn number<const N: i64>() -> bool => N is i64 #! local:type/expression.is EXPR-34\n\
          struct Box<T> { value: T }\n\
          const fn made() -> bool => Box<i64>(value: \"bad\") is Box<i64> #! local:type/expression.is EXPR-34\n\
+         const fn wrapped(x: i64) -> bool => (Box<Round>(x)) is Box<Round> #! local:type/expression.is EXPR-34\n\
          const fn free<T>() -> bool => T is Round\n\
          const fn given() -> bool => free<3>() #! local:type/expression.is EXPR-34\n",
     )]);
