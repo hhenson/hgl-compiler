@@ -210,6 +210,79 @@ fn unset_element(at: i64) -> list<i64> {
     }
 }
 
+# TYPE-16h.6: a field that lost its value already keeps what size it has.
+struct Sized {
+    xs: list<i64>
+    n: i64
+}
+
+fn removed_twice(step: i64) -> Sized {
+    when {
+        if step == 1 { return Sized(xs: [9], n: 1) }
+        if step == 2 { return delta<Sized>(xs: delta<list<i64>>(removed: [0])) }
+        if step == 3 { return delta<Sized>(removed: ["xs"]) }
+        return delta<Sized>(n: step, xs: delta<list<i64>>())
+    }
+}
+
+fn sized_valid(value: Sized) -> bool {
+    when modified(value) { return valid(value.xs) }
+}
+
+fn sized_trace(step: i64) -> bool => sized_valid(removed_twice(step))
+
+test a_field_that_lost_its_value_is_left_alone {
+    assert eval sized_trace(step: [1, 2, 3, 4]) == [true, false, _, false]
+}
+
+# TIME-7: a removal that takes nothing is no tick, whatever the rest compares as.
+struct Level {
+    id: f64
+    tag: i64?
+}
+
+fn level(step: i64) -> Level? {
+    when {
+        if step == 1 { return Level(id: 0.0 / 0.0, tag: 2) }
+        return delta<Level?>(value: delta<Level>(removed: ["tag"]))
+    }
+}
+
+fn level_ticks(step: i64) -> i64 {
+    let value = level(step)
+    return count_of(value)
+}
+
+fn count_of(value: Level?) -> i64 {
+    state seen: i64 = 0
+    when modified(value) {
+        seen += 1
+        return seen
+    }
+}
+
+# TYPE-16i.4: a name is judged where there is nothing to take, too.
+fn from_null(name: str) -> Outer? {
+    when { return delta<Outer?>(value: delta<Outer>(pair: delta<Pair>(removed: [name]))) }
+}
+
+test a_nullables_removals {
+    assert eval level_ticks(step: [1, 2, 3]) == [1, 2, _]
+    assert eval from_null(name: ["a"]) == [_]
+    assert raises("value.no_field") { eval from_null(name: ["missing"]) }
+}
+
+const fn no_change() -> str => convert<str>(delta<list<tuple<i64, i64>>>())
+fn written(pair: tuple<f64, i64>) -> str {
+    when modified(pair) { return format("{}", delta_value(pair)) }
+}
+
+test a_tuples_delta_as_text {
+    assert no_change() == "delta<list<tuple<i64, i64>>>()"
+    assert convert<str>(delta<list<tuple<i64, str>>>(updated: [0: (1, null)])) == "delta<list<tuple<i64, str>>>(updated: {0: delta<tuple<i64, str>>(updated: (1, null))})"
+    assert eval written(pair: [(9.0, 9), delta<tuple<f64, i64>>(updated: (1.0, null), removed: [1])]) == ["delta<tuple<f64, i64>>(updated: (9.0, 9))", "delta<tuple<f64, i64>>(updated: (1.0, null), removed: {1,})"]
+}
+
 test elements {
     # One past the end is not valid, so that is silent (END-4).
     assert eval unset_element(at: [9, -1, 0, 7]) == [[1, 2, 3], delta<list<i64>>(removed: [2]), delta<list<i64>>(removed: [0]), _]
@@ -231,7 +304,7 @@ fn a_delta_names_the_children_that_lost_their_value_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 13 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

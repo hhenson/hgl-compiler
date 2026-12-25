@@ -571,15 +571,32 @@ void renewed_child(const O& child) {
     }
 }
 
-/// The part `part` of an output, a child of any form, loses its value. One that
-/// is not valid is ignored (TYPE-16h), but for the size of a growing list that
-/// lost every value.
+/// `invalidate` of the part `part` of an output, a child of any form. One that is
+/// not valid has no value to lose (END-4), but a growing list that lost every value
+/// still has its size, which goes. A delta's `removed` leaves such a one alone
+/// (TYPE-16h).
 template <class O>
 void cleared_child(const O& part) {
     if (fn_valid(part)) {
         invalidated(part);
     } else {
         renewed_child(part);
+    }
+}
+
+/// Adds to `place` the positions that `path` names below an endpoint of the
+/// schema `S` that is not there, a position past a growing list's end: its lists
+/// that grow hold none, and an index outside a list fails as it does in one that
+/// is there (EXPR-3, EXPR-7).
+template <class S>
+void place_vacant(std::span<const i64> path, std::vector<i64>& place, std::source_location where) {
+    if constexpr (has_parts<S>) {
+        if (!path.empty()) {
+            parts<S>::vacant(path.front(), where, [&]<class Part>(i64 position, std::type_identity<Part>) {
+                place.push_back(position);
+                place_vacant<Part>(path.subspan(1), place, where);
+            });
+        }
     }
 }
 
@@ -590,12 +607,12 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
     if constexpr (has_parts<S>) {
         if (!path.empty()) {
             const bool held = fn_valid(endpoint);
-            parts<S>::at(endpoint, path.front(), where, [&](i64 position, const auto& part) {
+            parts<S>::at(endpoint, path.front(), where, [&]<class Part>(i64 position, const Part& part) {
                 place.push_back(position);
                 if (part.present()) {
                     invalidate_at(part.view(), path.subspan(1), place, where);
                 } else {
-                    place.insert(place.end(), path.begin() + 1, path.end());
+                    place_vacant<schema_of<Part>>(path.subspan(1), place, where);
                 }
             });
             if (held && !fn_valid(endpoint)) {
@@ -616,6 +633,13 @@ struct parts<hgraph::TSL<C, N>> {
     static void at(const E& view, i64 index, std::source_location where, F act) {
         const auto part = child(view, index, where);
         act(index < 0 ? static_cast<i64>(view.size()) + index : index, part);
+    }
+
+    template <class F>
+    static void vacant(i64 index, std::source_location where, F act) {
+        using Shape = list_schema<hgraph::TSL<C, N>>;
+        const bool counted = !Shape::growing || index < 0;
+        act(counted ? static_cast<i64>(list_position(index, Shape::size, where)) : index, std::type_identity<C>{});
     }
 
     /// TYPE-16: a list whose every position lost its value keeps its positions.

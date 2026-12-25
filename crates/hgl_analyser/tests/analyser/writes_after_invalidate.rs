@@ -810,6 +810,34 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
     }
 }
 
+/// EXPR-7: an index from the end names the position it is, in the `invalidate`
+/// and in the write, where the type says how many there are.
+#[test]
+fn an_index_from_the_end_names_an_invalidated_position() {
+    let after = |part: &str, write: &str| {
+        let body = format!("invalidate({part})\n{write}");
+        in_handler("at: i64", "list<i64, 2>", &body) == [6]
+    };
+    for (part, write, rejects) in [
+        (
+            "out[-1]",
+            "out = delta<list<i64, 2>>(updated: [1: 7])",
+            true,
+        ),
+        (
+            "out[-1]",
+            "out = delta<list<i64, 2>>(updated: [0: 7])",
+            false,
+        ),
+        ("out[-1]", "out[1] = at", true),
+        ("out[-1]", "out[0] = at", false),
+        ("out[1]", "out[-1] = at", true),
+        ("out[1]", "out[-2] = at", false),
+    ] {
+        assert_eq!(after(part, write), rejects, "{part}: {write}");
+    }
+}
+
 /// END-4: the place may be a part of a part, and what holds it, or is in it,
 /// is written too.
 #[test]

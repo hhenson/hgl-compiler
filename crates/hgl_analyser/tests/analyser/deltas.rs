@@ -573,6 +573,57 @@ fn a_structs_delta_names_the_fields_that_lost_their_value() {
     );
 }
 
+/// GEN-7, TYPE-16h.2, TYPE-16i: a name or a position in `removed` that a generic
+/// value parameter gives is judged in each instance.
+#[test]
+fn a_generic_removal_is_judged_in_each_instance() {
+    let checked = module(concat!(
+        "struct Pair {\n a: i64\n b: i64\n}\n",
+        "const fn drop_at<const K: i64>() -> delta<tuple<i64, i64>> =>\n",
+        "    delta<tuple<i64, i64>>(removed: [K])\n",
+        "const fn beside<const K: i64>() -> delta<tuple<i64, i64>> =>\n",
+        "    delta<tuple<i64, i64>>(updated: (1, null), removed: [K])\n",
+        "const fn drop_name<const K: str>() -> delta<Pair> =>\n",
+        "    delta<Pair>(a: 1, removed: [K])\n",
+        "test t {\n",
+        "    let a = drop_at<1>()\n",
+        "    let b = drop_at<2>()\n",
+        "    let c = drop_at<-1>()\n",
+        "    let d = beside<1>()\n",
+        "    let e = beside<0>()\n",
+        "    let f = drop_name<\"b\">()\n",
+        "    let g = drop_name<\"missing\">()\n",
+        "    let h = drop_name<\"a\">()\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:13 type/delta.index_bounds TYPE-16",
+            "m.hgl:15:13 type/delta.index_bounds TYPE-16",
+            "m.hgl:17:13 type/delta.overlap TYPE-16",
+            "m.hgl:19:13 name/member.unknown TYPE-16",
+            "m.hgl:20:13 type/delta.overlap TYPE-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FMT-5, TYPE-16c: a tuple's delta has a text, and so has a collection's delta
+/// of tuples, one that names no change among them.
+#[test]
+fn a_tuples_delta_has_a_text() {
+    let checked = module(concat!(
+        "const fn none() -> str => convert<str>(delta<list<tuple<i64, i64>>>())\n",
+        "const fn one(change: delta<tuple<f64, str>>) -> str => convert<str>(change)\n",
+        "const fn alone(change: delta<tuple<f64>>) -> str => convert<str>(change)\n",
+        "const fn keyed(change: delta<dict<str, tuple<i64, i64?>>>) -> str => convert<str>(change)\n",
+        "const fn placed(change: delta<list<tuple<i64, i64>, 2>>) -> str => format(\"{}\", change)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// TYPE-16 and EXPR-9: static overlap and bounds checks inspect entries
 /// in braced collection arguments, including alongside bracketed ones.
 #[test]

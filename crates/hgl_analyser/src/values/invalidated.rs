@@ -546,10 +546,7 @@ impl Handler<'_> {
             }
             ExprKind::Index { base, index } => {
                 let of = self.place(base)?;
-                let part = match &index.kind {
-                    ExprKind::Literal(Value::Int(position)) => Some(*position),
-                    _ => (self.node.position)(&of, index),
-                };
+                let part = self.position(&of, index);
                 let grows = match of {
                     Type::List { size, .. } => size.is_none(),
                     Type::Tuple(_) => false,
@@ -568,6 +565,29 @@ impl Handler<'_> {
         let mut steps = self.steps(base)?;
         steps.push(step);
         Some(steps)
+    }
+
+    /// The position that `index`, a constant, names in a value of the type
+    /// `of`: one below zero counts from a list's end (EXPR-7), and stays below
+    /// zero where the type does not say how many positions there are.
+    fn position(&self, of: &Type, index: &Expr) -> Option<i64> {
+        let at = match &index.kind {
+            ExprKind::Literal(Value::Int(position)) => *position,
+            _ => (self.node.position)(of, index)?,
+        };
+        let count = match of {
+            Type::List {
+                size: Some(size), ..
+            } => match size.value {
+                ConstantValue::Int(size) => Some(size),
+                _ => None,
+            },
+            _ => None,
+        };
+        Some(match count {
+            Some(count) if at < 0 => at.saturating_add(count),
+            _ => at,
+        })
     }
 
     /// The place at `steps` in `out` is left with `lists`; any place is
@@ -1053,14 +1073,12 @@ impl Handler<'_> {
             },
             ExprKind::Index { base, index } => match self.declared(base, root)? {
                 Type::List { element: child, .. } | Type::Dict { value: child, .. } => Some(*child),
-                Type::Tuple(positions) => {
-                    let position = match index.kind {
-                        ExprKind::Literal(Value::Int(position)) => usize::try_from(position).ok(),
-                        _ => None,
-                    };
+                ref of @ Type::Tuple(ref positions) => {
+                    let position = self.position(of, index);
                     Some(
                         position
-                            .and_then(|position| positions.get(position).cloned())
+                            .and_then(|position| positions.get(usize::try_from(position).ok()?))
+                            .cloned()
                             .unwrap_or(Type::Unknown),
                     )
                 }

@@ -377,7 +377,8 @@ impl Emitter<'_> {
 /// True where a value of `ty` is one where `expected`, no nullable, is
 /// expected: the same type, a struct that inherits from it (TYPE-3), or
 /// where it is a nullable's delta, the payload's (TYPE-16: "A `delta<V>`
-/// is a value where a `delta<V?>` is expected"; the atomic's twin is W).
+/// is a value where a `delta<V?>` is expected"; the atomic's twin is W), or
+/// where it is a tuple's delta, a tuple of its `updated`'s type (TYPE-16d).
 fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
     if expected == ty || inherits(program, ty, expected) {
         return true;
@@ -390,6 +391,7 @@ fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
         Type::Atomic(inner) => {
             matches!(&**inner, Type::Nullable(payload) if takes(program, payload, ty))
         }
+        Type::Tuple(positions) => *ty == Type::updated_positions(positions),
         _ => false,
     }
 }

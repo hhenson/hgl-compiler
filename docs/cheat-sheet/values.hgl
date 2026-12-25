@@ -28,12 +28,19 @@ fn kept(quote: Quote) -> Quote => quote
 fn gone(quote: Quote) -> set<str> {
     when modified(quote) { return delta_value(quote).removed }
 }
+fn first_change(pair: tuple<i64, i64>) -> i64 {
+    when modified(pair) {
+        let first = delta_value(pair).updated[0]
+        if first != null { return first }
+    }
+}
 fn pair_kept(pair: tuple<i64, i64>) -> tuple<i64, i64> => pair
 
 test a_removed_part {
     assert eval kept(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]) == [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]
     assert eval gone(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]) == [[], ["ask"]]
     assert eval pair_kept(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: [1])]) == [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: [1])]
+    assert eval first_change(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (null, 5)), delta<tuple<i64, i64>>(updated: (1, null))]) == [3, _, 1]
 }
 
 fn by_field(quote: Quote) -> i64 => quote.bid

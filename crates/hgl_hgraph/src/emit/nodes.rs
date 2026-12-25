@@ -2754,6 +2754,7 @@ impl Family for Nodes {
                     return true;
                 };
                 if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::losses::refuses_lost_field(emitter, &result, value)
                     || super::windows::refuses_whole(emitter, value)
                 {
                     return true;
@@ -2779,6 +2780,7 @@ impl Family for Nodes {
                     return true;
                 };
                 if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::losses::refuses_lost_field(emitter, &result, value)
                     || super::windows::refuses_whole(emitter, value)
                 {
                     return true;

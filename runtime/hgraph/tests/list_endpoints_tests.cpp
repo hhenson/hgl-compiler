@@ -441,4 +441,39 @@ TEST_CASE("END-11: a list's position invalidated alone is a removal, and the siz
           }) == "value.index_out_of_range");
 }
 
+using Rows = hgraph::TSL<hgraph::TSL<hgraph::TS<i64>, 2>>;
+
+/// `invalidate(out[0][j])` of a `list<list<i64, 2>>` that holds no list yet, and
+/// what then gives that place a value.
+struct ClearVacant {
+    static constexpr auto name = "test::clear_vacant";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<Rows> out) {
+        using Row = std::array<i64, 2>;
+        hglrt::Invalidation invalidated;
+        invalidated.part(out, {0, at.value()});
+        const auto refused = hglrt::codes::write_after_invalidate;
+        CHECK(code_raised([&] { (void)invalidated.admit(out, list<Row>{Row{1, 2}}); }) == refused);
+        const auto one = [&](i64 position) {
+            return hglrt::delta_t<list<Row>>{.updated = {{0, hglrt::delta_t<Row>{.updated = {{position, 5}}}}}};
+        };
+        CHECK(code_raised([&] { (void)invalidated.admit(out, one(1)); }) == refused);
+        CHECK(code_raised([&] { (void)invalidated.admit(out, one(0)); }) == std::nullopt);
+    }
+};
+
+TEST_CASE("END-11: a place below a position that is not there is the one its index names (EXPR-3, EXPR-7)") {
+    const auto cleared = [](i64 at) {
+        return code_raised([&] {
+            (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                hgraph::wire<Sink<Rows>>(wiring, hgraph::wire<ClearVacant>(wiring, replayed(wiring, Dense<i64>{at})));
+            });
+        });
+    };
+    CHECK(cleared(1) == std::nullopt);
+    CHECK(cleared(-1) == std::nullopt);
+    CHECK(cleared(2) == "value.index_out_of_range");
+    CHECK(cleared(-3) == "value.index_out_of_range");
+}
+
 } // namespace

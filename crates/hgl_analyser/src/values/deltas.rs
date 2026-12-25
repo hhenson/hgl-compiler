@@ -290,16 +290,7 @@ impl<'a> Typer<'a> {
         let Type::List { size, .. } = &**of else {
             return;
         };
-        // The declaration's generic value parameters: a constant that
-        // names one is decided in the instance.
-        let own: Vec<Location> = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-            .map(|generic| generic.at)
-            .collect();
+        let own = self.value_parameters();
         let mut symbolic = None;
         let mut note_symbolic = |value: &ConstantValue, at: Location| {
             if symbolic.is_none() && value.names_one_of(&own) {
@@ -398,13 +389,32 @@ impl<'a> Typer<'a> {
         // each reads this body again with the parameter's argument in
         // place. One that already rejects lexically needs no reading.
         if !rejected && let Some(at) = symbolic {
-            self.env.program.defer_to_instances(
-                self.env.declaration.typing_owner(),
-                (node.owner, node.used),
-                crate::obligations::Entry::ValueCheck,
-                at,
-            );
+            self.leave_to_instances(node, at);
         }
+    }
+
+    /// The declaration's generic value parameters: a constant that names one
+    /// is decided in the instance (GEN-7).
+    fn value_parameters(&self) -> Vec<Location> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+            .map(|generic| generic.at)
+            .collect()
+    }
+
+    /// Leaves a check of the delta at `node`, for what is written at `at`, to
+    /// each instance of the declaration, which reads this body again with the
+    /// arguments of its parameters in place (GEN-7).
+    fn leave_to_instances(&self, node: Written<'_>, at: Location) {
+        self.env.program.defer_to_instances(
+            self.env.declaration.typing_owner(),
+            (node.owner, node.used),
+            crate::obligations::Entry::ValueCheck,
+            at,
+        );
     }
 
     /// TYPE-16: "A delta that names one member, key or position both as
@@ -447,8 +457,12 @@ impl Typer<'_> {
     /// so does one of a field that the delta gives a value that cannot be
     /// null (`delta.overlap`), the later of the two reported. `written` are
     /// the properties as they are written, and `arguments` as they are typed.
+    ///
+    /// GEN-7: a name that a generic value parameter gives is judged in each
+    /// instance.
     pub(super) fn delta_lost_fields(
         &mut self,
+        node: Written<'_>,
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
@@ -472,11 +486,16 @@ impl Typer<'_> {
         else {
             return;
         };
+        let own = self.value_parameters();
+        let mut symbolic = None;
         for (entry, name) in self.delta_entries(written, removed) {
+            let gone = entry.at();
             let ConstantValue::Str(name) = name else {
+                if name.names_one_of(&own) {
+                    symbolic.get_or_insert(gone);
+                }
                 continue;
             };
-            let gone = entry.at();
             let Some(field) = fields.iter().position(|(field, _)| *field == name) else {
                 self.results.diagnostics.emit(error(
                     Category::Name,
@@ -496,6 +515,9 @@ impl Typer<'_> {
                 self.names_both_ways(of, place.at(), gone);
             }
         }
+        if let Some(at) = symbolic {
+            self.leave_to_instances(node, at);
+        }
     }
 
     /// TYPE-16i.4: a constant position in the `removed` of a tuple's delta
@@ -506,6 +528,7 @@ impl Typer<'_> {
     ///
     /// GEN-7, GEN-10: how many positions a tuple that holds a pack has is
     /// decided in each instance, which reads this body again with its types.
+    /// So is a position that a generic value parameter gives.
     pub(super) fn delta_lost_positions(
         &mut self,
         node: Written<'_>,
@@ -525,12 +548,7 @@ impl Typer<'_> {
         });
         if packed {
             if let Some((entry, _)) = removed.first() {
-                self.env.program.defer_to_instances(
-                    self.env.declaration.typing_owner(),
-                    (node.owner, node.used),
-                    crate::obligations::Entry::ValueCheck,
-                    entry.at(),
-                );
+                self.leave_to_instances(node, entry.at());
             }
             return;
         }
@@ -542,11 +560,16 @@ impl Typer<'_> {
                 _ => None,
             });
         let count = i64::try_from(positions.len()).unwrap_or(i64::MAX);
+        let own = self.value_parameters();
+        let mut symbolic = None;
         for (entry, position) in removed {
+            let gone = entry.at();
             let ConstantValue::Int(position) = position else {
+                if position.names_one_of(&own) {
+                    symbolic.get_or_insert(gone);
+                }
                 continue;
             };
-            let gone = entry.at();
             if !(0..count).contains(&position) {
                 self.results.diagnostics.emit(error(
                     Category::Type,
@@ -567,6 +590,9 @@ impl Typer<'_> {
             if let Some(given) = given {
                 self.names_both_ways(of, given.at, gone);
             }
+        }
+        if let Some(at) = symbolic {
+            self.leave_to_instances(node, at);
         }
     }
 

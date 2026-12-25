@@ -5,7 +5,10 @@
 
 #include <chrono>
 #include <cstddef>
+#include <exception>
+#include <limits>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -462,6 +465,71 @@ TEST_CASE("a nullable struct with nested or atomic struct fields publishes whole
     CHECK(envelope_delta.value->quote == t::Quote{9, 10});
     CHECK(envelope_delta.value->size == 5);
     CHECK_FALSE(nullable_envelope_seen[2].second.value.has_value());
+}
+
+TEST_CASE("a removal takes a value once, whatever else the nullable holds (TYPE-16h, TIME-7)") {
+    using Inner = std::tuple<i64, std::optional<i64>>;
+    using Held = std::tuple<hglrt::f64, std::optional<i64>, std::optional<Inner>>;
+    using Change = hglrt::delta_t<Held>;
+    using InnerChange = hglrt::delta_t<std::optional<Inner>>;
+    const auto apply = [](Held& held, const Change& change, bool present = true) {
+        return hglrt::detail::apply_whole_delta(held, change, present);
+    };
+    Held held{std::numeric_limits<hglrt::f64>::quiet_NaN(), 2, Inner{3, 4}};
+    const auto removing = [](i64 position) {
+        Change change;
+        change.removed = {position};
+        return change;
+    };
+    const Change second = removing(1);
+    CHECK(apply(held, second));
+    CHECK_FALSE(std::get<1>(held).has_value());
+    CHECK_FALSE(apply(held, second));
+    // One of a nullable part's own, which the delta does not otherwise set.
+    Change nested;
+    hglrt::delta_t<Inner> inner;
+    inner.removed = {1};
+    std::get<2>(nested.updated) = InnerChange{inner};
+    CHECK(apply(held, nested));
+    CHECK(std::get<2>(held) == Inner{3, std::nullopt});
+    CHECK_FALSE(apply(held, nested));
+    // TYPE-16h.6: what was not held has nothing to lose, a part with no null too.
+    std::get<2>(held).reset();
+    CHECK_FALSE(apply(held, nested));
+    CHECK_FALSE(std::get<2>(held).has_value());
+    CHECK_FALSE(apply(held, removing(0), false));
+    CHECK(hglrt_test::code_raised([&] { apply(held, removing(3)); }) == "value.index_out_of_range");
+}
+
+/// To a `NestedTagged?` that holds none: 0 removes a part that its inner struct
+/// has, 1 one that it does not.
+struct RemoveFromNull {
+    static constexpr auto name = "test::remove_from_null";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableNestedTS> out) {
+        t::d_::NestedTagged change;
+        change.inner = t::d_::Tagged{.removed_ = {hglrt::str{hglrt::checked_value(step) == 0 ? "bid" : "missing"}}};
+        hglrt::publish_nullable(out, change);
+    }
+};
+
+TEST_CASE("TYPE-16i: a delta of a null names only what its types have, at any depth") {
+    const auto removed = [](i64 step) -> std::optional<std::string> {
+        nullable_nested_seen.clear();
+        try {
+            (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                hgraph::wire<WatchNullableNested>(
+                    wiring, hgraph::wire<RemoveFromNull>(wiring, replayed(wiring, Dense<i64>{step})));
+            });
+        } catch (const std::exception& failure) {
+            const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+            return carried.has_value() ? carried->code : std::nullopt;
+        }
+        return std::nullopt;
+    };
+    CHECK(removed(0) == std::nullopt);
+    CHECK(nullable_nested_seen.empty());
+    CHECK(removed(1) == hglrt::codes::no_field);
 }
 
 } // namespace

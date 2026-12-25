@@ -83,12 +83,12 @@ impl Family for Sources {
                     .as_ref()
                     .and_then(|context| context.result.clone());
                 if let Some(result) = &result
-                    && super::nullables::refuses_published_delta(
+                    && (super::nullables::refuses_published_delta(
                         emitter,
                         result,
                         *publication,
                         value.at,
-                    )
+                    ) || super::losses::refuses_lost_field(emitter, result, value))
                 {
                     return true;
                 }

@@ -1441,6 +1441,10 @@ impl<'a> Typer<'a> {
         if !written_tuple(&node) {
             return false;
         }
+        // TYPE-16d: a tuple's delta takes the shape of its `updated`.
+        if let Some(payload) = super::fit::delta_payload(ty) {
+            return self.takes_shape(&node, &payload);
+        }
         let Type::Tuple(positions) = ty else {
             return false;
         };

@@ -51,6 +51,8 @@ mod fixed_lists;
 mod keyed_fields;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
+#[path = "emit/losses.rs"]
+mod losses;
 #[path = "emit/made.rs"]
 mod made;
 #[path = "emit/part_equality.rs"]

@@ -739,8 +739,10 @@ namespace detail {
 /// How a part of an endpoint of the schema `S` is reached by its position: a
 /// struct's field, a tuple's position, or a list's. A form with such parts
 /// specializes this with `at(view, index, where, act)`, which calls `act` with
-/// the position that `index` names and the part, a `Child`, and with
-/// `emptied(view)`, for one whose last valid part lost its value.
+/// the position that `index` names and the part, a `Child`, with
+/// `emptied(view)`, for one whose last valid part lost its value, and with
+/// `vacant(index, where, act)`, for an endpoint that is not there: `act` is
+/// called with the position and a `std::type_identity` of the part's schema.
 template <class S>
 struct parts {};
 
