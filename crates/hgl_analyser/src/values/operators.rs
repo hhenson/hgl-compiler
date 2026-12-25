@@ -581,23 +581,35 @@ impl<'a> Typer<'a> {
                 &[],
             );
             self.take_back(mark, false);
-            // GEN-2, EXPR-5: an integer literal takes the type its
-            // candidate's place gives it, so it decides a generic of
-            // the operator only where no other argument does, and then
-            // for this first reading alone (#823).
-            let mut supplied = public_inputs(public, &probe);
+            // GEN-2b, EXPR-5, EXPR-9: an integer literal — directly or
+            // inside an aggregate literal — takes the type its candidate's
+            // place gives it, so it decides a generic of the operator only
+            // where no other argument does, and then for this first reading
+            // alone (#823, #3065).
+            let supplied = public_inputs(public, &probe);
             let mut by_literal = inferred.clone();
             self.infer_operator_inputs(public, &mut by_literal, &supplied);
+            let mut non_literal: Vec<Option<Type>> = vec![None; public.parameters.len()];
             for argument in &probe {
-                if is_integer_literal(&argument.value)
-                    && let Some(index) = argument.key.public_parameter(public)
-                {
-                    supplied[index] = None;
+                if let Some(index) = argument.key.public_parameter(public) {
+                    let ty = if argument.explicit.is_some() {
+                        argument.ty().clone()
+                    } else {
+                        non_literal_type(&argument.value)
+                    };
+                    non_literal[index] = Some(ty);
                 }
             }
-            self.infer_operator_inputs(public, &mut inferred, &supplied);
+            let non_literal_refs: Vec<Option<&Type>> =
+                non_literal.iter().map(Option::as_ref).collect();
+            self.infer_operator_inputs(public, &mut inferred, &non_literal_refs);
             for (index, literal) in by_literal.into_iter().enumerate() {
-                if inferred[index].is_none() && literal.is_some() {
+                let unresolved = match &inferred[index] {
+                    None => true,
+                    Some(Argument::Type(ty)) => !whole(ty),
+                    _ => false,
+                };
+                if unresolved && literal.is_some() {
                     inferred[index] = literal;
                     literal_only.push(public.generics[index].at);
                 }
@@ -2823,6 +2835,124 @@ fn may_be_null(value: &Expr) -> bool {
     match value.kind.branch_values() {
         Some(values) => values.into_iter().any(may_be_null),
         None => matches!(value.ty, Type::Nullable(_)),
+    }
+}
+
+/// GEN-2b, EXPR-5, EXPR-9: `value`'s type with every preliminary `i64`
+/// coming solely from an untyped integer literal (directly or inside an
+/// aggregate, block, or conditional literal) replaced by `Type::Unknown`.
+/// Concrete non-literal parts (such as string keys or typed variables) keep
+/// their types so they still constrain callbacks normally (#3065).
+fn non_literal_type(value: &Expr) -> Type {
+    if is_integer_literal(value) {
+        return Type::Unknown;
+    }
+    if matches!(value.kind, ExprKind::Literal(hir::Value::Null)) {
+        return Type::Nullable(Box::new(Type::Unknown));
+    }
+    match &value.kind {
+        ExprKind::Tuple(entries) => match &value.ty {
+            Type::Tuple(types) if types.len() == entries.len() => {
+                Type::Tuple(entries.iter().map(non_literal_type).collect())
+            }
+            _ => value.ty.clone(),
+        },
+        ExprKind::Sequence(entries) => {
+            let element = entries
+                .iter()
+                .map(non_literal_type)
+                .reduce(merge_non_literal)
+                .unwrap_or(Type::Unknown);
+            match &value.ty {
+                Type::List { size, .. } => Type::List {
+                    element: Box::new(element),
+                    size: size.clone(),
+                },
+                Type::Set(_) => Type::Set(Box::new(element)),
+                _ => value.ty.clone(),
+            }
+        }
+        ExprKind::Pairs(pairs) => {
+            let key = pairs
+                .iter()
+                .map(|(key, _)| non_literal_type(key))
+                .reduce(merge_non_literal)
+                .unwrap_or(Type::Unknown);
+            let val = pairs
+                .iter()
+                .map(|(_, val)| non_literal_type(val))
+                .reduce(merge_non_literal)
+                .unwrap_or(Type::Unknown);
+            match &value.ty {
+                Type::Dict { .. } => Type::Dict {
+                    key: Box::new(key),
+                    value: Box::new(val),
+                },
+                Type::List { size, .. } => Type::List {
+                    element: Box::new(Type::Tuple(vec![key, val])),
+                    size: size.clone(),
+                },
+                _ => value.ty.clone(),
+            }
+        }
+        _ => match value.kind.branch_values() {
+            Some(values) => values
+                .into_iter()
+                .map(non_literal_type)
+                .reduce(merge_non_literal)
+                .unwrap_or(Type::Unknown),
+            None => value.ty.clone(),
+        },
+    }
+}
+
+/// Combines two [`non_literal_type`] readings of sibling entries or branches,
+/// keeping concrete non-literal types wherever either side supplies one.
+fn merge_non_literal(left: Type, right: Type) -> Type {
+    match (left, right) {
+        (Type::Unknown, other) | (other, Type::Unknown) => other,
+        (Type::Nullable(left), Type::Nullable(right)) => {
+            Type::Nullable(Box::new(merge_non_literal(*left, *right)))
+        }
+        (Type::Nullable(left), other) | (other, Type::Nullable(left)) => {
+            Type::Nullable(Box::new(merge_non_literal(*left, other)))
+        }
+        (
+            Type::List {
+                element: left,
+                size: left_size,
+            },
+            Type::List {
+                element: right,
+                size: right_size,
+            },
+        ) => Type::List {
+            element: Box::new(merge_non_literal(*left, *right)),
+            size: (left_size == right_size).then_some(left_size).flatten(),
+        },
+        (Type::Set(left), Type::Set(right)) => {
+            Type::Set(Box::new(merge_non_literal(*left, *right)))
+        }
+        (Type::Tuple(left), Type::Tuple(right)) if left.len() == right.len() => Type::Tuple(
+            left.into_iter()
+                .zip(right)
+                .map(|(left, right)| merge_non_literal(left, right))
+                .collect(),
+        ),
+        (
+            Type::Dict {
+                key: left_key,
+                value: left_value,
+            },
+            Type::Dict {
+                key: right_key,
+                value: right_value,
+            },
+        ) => Type::Dict {
+            key: Box::new(merge_non_literal(*left_key, *right_key)),
+            value: Box::new(merge_non_literal(*left_value, *right_value)),
+        },
+        (left, _) => left,
     }
 }
 
