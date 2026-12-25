@@ -1,0 +1,150 @@
+/** What a node is given by its run: the clock, the store, the log and the bounds. */
+module bench.given
+
+/** A bit for each property of the clock that is as CAP-8 has it. */
+fn clocked(x: i64) -> i64 {
+    inject clock
+    when {
+        let spent = clock.cycle_time
+        let now = clock.now
+        let next = clock.next_cycle_evaluation_time
+        return (if spent >= 0s { 1 } else { 0 })
+            + (if now >= clock.evaluation_time + spent { 2 } else { 0 })
+            + (if next == clock.evaluation_time + smallest_step { 4 } else { 0 })
+    }
+}
+
+fn save(x: i64) -> i64 {
+    inject global_state
+    when {
+        put(global_state, "sample", x)
+        return x
+    }
+}
+fn saved(after: i64, probe: i64) -> i64 {
+    inject global_state
+    when modified(probe) && valid([]) {
+        return if has(global_state, "sample") { get<i64>(global_state, "sample") } else { -1 }
+    }
+}
+fn stored(x: i64, probe: i64) -> i64 => saved(save(x), probe)
+
+/** An absent key fails at the read. */
+fn absent(x: i64) -> i64 {
+    inject global_state
+    when { return if x == 0 { get<i64>(global_state, "nothing") } else { x } }
+}
+
+/** The nodes stop in the reverse of their starts: the first finds what the second put. */
+fn remembers(x: i64) -> i64 {
+    state first: bool = false
+    inject global_state
+    start {
+        first = !has(global_state, "started")
+        put(global_state, "started", true)
+    }
+    when { return x }
+    stop {
+        if first { let quotient = 1 // get<i64>(global_state, "last") }
+        else if valid(x) { put(global_state, "last", x) }
+    }
+}
+fn two_stops(x: i64) -> i64 => remembers(remembers(x))
+
+/** Put as the graph is built: a node finds it in its `start`. */
+fn built(x: i64) -> i64 {
+    inject global_state
+    put(global_state, "base", 100)
+    return based(x)
+}
+fn based(x: i64) -> i64 {
+    state base: i64 = 0
+    inject global_state
+    start { base = get<i64>(global_state, "base") }
+    when {
+        put(global_state, "base", base + x)
+        return get<i64>(global_state, "base")
+    }
+}
+
+/** Members count their starts, and leave their last value in the store as they stop. */
+fn leaves(v: i64) -> i64 {
+    state nth: i64 = 0
+    inject global_state
+    start {
+        if has(global_state, "starts") { nth = get<i64>(global_state, "starts") }
+        nth += 1
+        put(global_state, "starts", nth)
+    }
+    when { return v * 10 + nth }
+    stop { put(global_state, "left", nth) }
+}
+fn left(d: dict<str, i64>, probe: i64) -> i64 {
+    inject global_state
+    when modified(probe) {
+        return if has(global_state, "left") { get<i64>(global_state, "left") } else { -1 }
+    }
+}
+fn members(d: dict<str, i64>, probe: i64) -> i64 => left(map(leaves, d), probe)
+
+/** The option changes nothing in simulation, for a time that has passed neither. */
+fn wall(x: i64) -> i64 {
+    inject scheduler, clock
+    when scheduled() && valid(x) { return -x }
+    when modified(x) {
+        if x > 0 { schedule(scheduler, 1us * x, tag: "a", on_wall_clock: true) }
+        else { schedule(scheduler, clock.evaluation_time + 1us * x, tag: "a", on_wall_clock: true) }
+        return x
+    }
+}
+
+/** Each value asks for a time that has passed. */
+fn drops(x: i64) -> i64 {
+    inject scheduler, clock
+    when { schedule(scheduler, clock.evaluation_time - 1us * x)
+        return x }
+}
+fn drops_alarm(x: i64) -> i64 {
+    inject alarm, clock
+    when modified(x) { schedule(alarm, clock.evaluation_time - 1us * x)
+        return x }
+}
+fn drops_each(d: dict<str, i64>) -> dict<str, i64> => map(drops, d)
+fn logs(x: i64) -> i64 {
+    inject logger
+    when {
+        log_debug(logger, "a debug record")
+        log_info(logger, "an info record")
+        log_warning(logger, "a warning record")
+        log_error(logger, "an error record")
+        log_message(logger, logger.level, "at the level")
+        return convert<i64>(logger.level)
+    }
+}
+
+fn each(x: i64) -> i64 { when { return x } }
+
+test clock_properties { eval clocked(x: [1, _, 2]) }
+test store_in_order { eval stored(x: [_, 7, 9, _], probe: [1, 2, _, 3]) }
+test store_wakes_nobody { eval stored(x: [1, 7, _, 8], probe: [1, _, 2, _, 3]) }
+test store_absent { assert raises("value.missing_key") { eval absent(x: [1, 0]) } }
+test store_in_stop { eval two_stops(x: [7]) }
+test store_in_stop_fails { assert raises("numeric.division_by_zero") { eval two_stops(x: [7, 0]) } }
+test store_from_wiring { eval built(x: [1, 2]) }
+test store_of_members { eval members(d: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 2}), delta<dict<str, i64>>(removed: {"a",}), _, delta<dict<str, i64>>(updated: {"a": 3}), delta<dict<str, i64>>(removed: {"a",})], probe: [1, 2, _, 3, _, _, 4]) }
+test wall_clock_in_simulation { eval wall(x: [3, -1, _, _, 0, 2]) }
+test dropped { eval drops(x: [1, 0, 2]) }
+test dropped_once { eval drops(x: [1]) }
+test dropped_alarm { eval drops_alarm(x: [1, 0, 2]) }
+test dropped_in_members { eval drops_each(d: [{"a": 1, "b": 1}, delta<dict<str, i64>>(updated: {"a": 2}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 3})]) }
+test logged { eval logs(x: [1]) }
+test bounds_length { eval{length: 3us} each(x: [1, 2, _, 4]) }
+test bounds_start_and_end { eval{start: @2026-01-05T09:30:00Z, end: @2026-01-05T09:30:00.000002Z} each(x: [1, 2, 3]) }
+test bounds_nothing { eval{length: 0us} each(x: [1]) }
+test bounds_end_before_start { eval{start: @2026-01-05T09:30:00Z, end: @2026-01-05T09:29:00Z} each(x: [1]) }
+test bounds_negative { eval{length: -1us} each(x: [1]) }
+test bounds_both { assert raises("run.end_and_length") { eval{end: latest_end, length: 2us} each(x: [1]) } }
+test bounds_never { assert raises("run.bounds") { eval{start: never} each(x: [1]) } }
+test bounds_forever { assert raises("run.bounds") { eval{end: forever} each(x: [1]) } }
+test bounds_past_the_end { assert raises("run.bounds") { eval{start: latest_end, length: 1us} each(x: [1]) } }
+test bounds_last { eval{start: latest_end - 2us, length: 2us} each(x: [1, 2, 3]) }

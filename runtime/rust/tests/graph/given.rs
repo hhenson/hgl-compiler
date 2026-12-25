@@ -1,0 +1,593 @@
+//! What a run is given: the clock, wakes on the wall clock, the log, the store and the
+//! bounds (CAP-3, CAP-4, CAP-6, CAP-8, CRUN-2, CRUN-3, CRUN-7).
+
+use std::sync::Arc;
+
+use hgl_engine::{
+    Bounds, ComputerClock, Cx, Driver, FOREVER, Failure, Fault, Given, HostClock, In, Level, Next,
+    NodeDesc, Out, Phase, Piece, Place, Plan, Run, RunConfig, Scheduler, Time, Timer, Wiring,
+    stored,
+};
+
+use crate::common::given::{BOUNDS, CASES, LATE, OPENING, Records, Script, built, run_in};
+use crate::common::refs::row;
+use crate::common::waits::Ask::{self, After, AfterClock, AtClock};
+use crate::common::waits::asks;
+
+#[test]
+fn the_cases_give_their_rows() {
+    for (name, runs) in CASES {
+        println!("{name}");
+        runs();
+    }
+}
+
+const AT: Place = Place {
+    file: "given.hgl",
+    line: 90,
+};
+
+/// A node of these tests.
+const fn desc(name: &'static str) -> NodeDesc {
+    NodeDesc { name, at: AT }
+}
+
+// --- Wakes on the wall clock ---
+
+/// Runs a script of calls from the evaluation time 1000 on, in a body or in `start`, while
+/// the wall clock says `clock`. Gives the times of the wakes, or the code of the failure.
+/// Nothing is logged.
+fn wakes(driver: Driver, clock: Time, script: &'static [Ask], starts: bool) -> Vec<String> {
+    let mut wiring = Wiring::new();
+    let made = asks(&mut wiring, script, starts, if starts { "_" } else { "7" });
+    wiring.result(made);
+    let bounds = Bounds {
+        start: 1000,
+        end: FOREVER,
+    };
+    let ran = run_in::<i64>(driver, bounds, Script::new(clock), wiring);
+    assert_eq!(ran.records, [""; 0]);
+    match ran.ended {
+        Err(failed) => vec![failed.first.code.to_owned()],
+        Ok(()) => {
+            let time = |cell: &String| {
+                let after = cell.split(' ').next().expect("a cell has its time");
+                let after: Time = after.parse().expect("it is a number");
+                (1000 + after).to_string()
+            };
+            ran.cells.iter().map(time).collect()
+        }
+    }
+}
+
+/// CAP-4: what is due on the wall clock already comes as soon as it can. Nothing comes
+/// before its time there, or before the next cycle.
+#[test]
+fn a_wake_on_the_wall_clock_comes_at_its_time_there() {
+    let not_positive = "schedule.non_positive_duration";
+    let in_a_body: [(&'static [Ask], Time, &str); 8] = [
+        (&[AfterClock(10, None)], 1500, "1510"),
+        (&[After(10, None)], 1500, "1010"),
+        (&[AfterClock(10, None)], 990, "1010"),
+        (&[AtClock(200, None)], 1500, "1500"),
+        (&[AtClock(600, None)], 1500, "1600"),
+        (&[AtClock(-5, None)], 990, "1001"),
+        (&[AtClock(0, None)], 990, "1001"),
+        (&[AfterClock(0, None)], 1500, not_positive),
+    ];
+    for (script, clock, expected) in in_a_body {
+        assert_eq!(wakes(LATE, clock, script, false), [expected], "{script:?}");
+    }
+    let in_start: [(&'static [Ask], Time, &str); 5] = [
+        (&[AfterClock(0, None)], 1003, "1003"),
+        (&[AtClock(-100, None)], 1003, "1003"),
+        (&[AfterClock(0, None)], 1000, "1000"),
+        (&[AtClock(-100, None)], 1000, "1000"),
+        (&[AfterClock(-1, None)], 1003, not_positive),
+    ];
+    for (script, clock, expected) in in_start {
+        assert_eq!(wakes(LATE, clock, script, true), [expected], "{script:?}");
+    }
+}
+
+/// CAP-4: the option is no part of the tag.
+#[test]
+fn a_wake_replaces_that_of_its_tag_on_either_clock() {
+    let scripts: [(&'static [Ask], &str); 2] = [
+        (&[AfterClock(10, Some("a")), After(10, Some("a"))], "1010"),
+        (&[After(10, Some("a")), AfterClock(10, Some("a"))], "1510"),
+    ];
+    for (script, expected) in scripts {
+        assert_eq!(wakes(LATE, 1500, script, false), [expected]);
+        // CAP-8: in a simulation the option says nothing, whatever the time is.
+        assert_eq!(wakes(Driver::Simulation, 1500, script, false), ["1010"]);
+    }
+}
+
+/// CAP-4, TYPE-2: a wake after the last `datetime`, by the wall clock.
+#[test]
+fn a_duration_on_the_wall_clock_is_checked_from_there() {
+    let script = &[AfterClock(1, None)];
+    let last: Time = 253_402_300_799_999_999;
+    let code = "numeric.out_of_range";
+    assert_eq!(wakes(LATE, last, script, false), [code]);
+    // It is a `datetime` still, and lies after the end of every run.
+    assert_eq!(wakes(LATE, last - 1, script, false), [""; 0]);
+}
+
+const START: Time = 1000;
+
+fn given_run(plan: &Arc<Plan>, given: Given) -> Run {
+    let bounds = Bounds {
+        start: START,
+        end: FOREVER,
+    };
+    Run::start_with(plan, bounds, given).expect("it starts")
+}
+
+// --- The clock ---
+
+stored! {
+    /// Gives what it reads of its clock, `now` and then `cycle_time`, as text in its log.
+    struct Reads {}
+}
+impl Reads {
+    fn tell(cx: &Cx<'_>) {
+        let clock = cx.clock();
+        let [now, spent] = [clock.now(), clock.cycle_time()];
+        let next = clock.next_cycle_evaluation_time() - clock.evaluation_time();
+        let text = format!("now {now}, spent {spent}, next {next}");
+        cx.logger().message(Level::Info, &text);
+    }
+}
+impl Piece for Reads {
+    const DESC: &'static NodeDesc = &desc("reads");
+    const SINK: bool = true;
+    const STARTS: bool = true;
+    const STOPS: bool = true;
+    const CLOCKED: bool = true;
+    type Consts = ();
+    type In = (i64,);
+    type Out = ();
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(Reads {})
+    }
+
+    fn start(&mut self, (): &(), cx: &mut Cx<'_>) -> Result<(), Fault> {
+        Self::tell(cx);
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        _: (In<'_, i64>,),
+        _: &mut Out<'_, ()>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        Self::tell(cx);
+        Ok(())
+    }
+
+    fn stop(
+        &mut self,
+        (): &(),
+        _: (In<'_, i64>,),
+        _: In<'_, ()>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        Self::tell(cx);
+        Ok(())
+    }
+}
+
+/// What [`Reads`] tells in a run of two cycles. Each question for the steady time adds
+/// `steps` to it.
+fn told(given: Given, steps: Time) -> Vec<String> {
+    let clock = Script::new(5000);
+    clock.times().steps = steps;
+    let mut wiring = Wiring::new();
+    let x = row(&mut wiring, "1 2");
+    wiring.node::<Reads>((), (x,));
+    let records = Records::default();
+    let given = records.of(given.clock(clock.clone()), Level::Info);
+    let mut run = given_run(&Arc::new(wiring.plan()), given);
+    for now in [START, START + 1] {
+        // What happens between two cycles is no part of either, also a clock set back.
+        clock.times().steady += 100;
+        clock.times().utc -= 1500;
+        run.cycle(now).expect("no node fails");
+    }
+    run.end().expect("it stops");
+    let texts = records.take().into_iter();
+    texts.map(|text| text.replace("Info reads ", "")).collect()
+}
+
+/// CAP-8: `now` is the evaluation time and what the cycle took in a simulation, and the
+/// time of the wall clock in real time.
+#[test]
+fn a_clock_tells_the_time_of_its_run() {
+    // The cycle begins at one reading. `now` is the next of a simulation, and
+    // `cycle_time` the one after that.
+    let expected = [
+        "1000 Text(\"now 1003, spent 6, next 1\")",
+        "1000 Text(\"now 1003, spent 6, next 1\")",
+        "1001 Text(\"now 1004, spent 6, next 1\")",
+        "1001 Text(\"now 1010, spent 12, next 1\")",
+    ];
+    assert_eq!(told(Given::simulation(), 3), expected);
+    let expected = [
+        "1000 Text(\"now 5000, spent 3, next 1\")",
+        "1000 Text(\"now 3500, spent 3, next 1\")",
+        "1001 Text(\"now 2000, spent 3, next 1\")",
+        "1001 Text(\"now 2000, spent 6, next 1\")",
+    ];
+    assert_eq!(told(Given::real_time(), 3), expected);
+}
+
+/// CAP-8: also where a clock that should not go back does.
+#[test]
+fn a_cycle_time_is_never_below_zero() {
+    for given in [Given::simulation(), Given::real_time()] {
+        let told = told(given, -7);
+        assert_eq!(told.len(), 4);
+        assert!(told.iter().all(|text| text.contains("spent 0")), "{told:?}");
+    }
+}
+
+/// Nothing here depends on how fast the computer is.
+#[test]
+fn the_clock_of_the_computer_does_not_go_back() {
+    let clock = ComputerClock::new();
+    let first = clock.steady();
+    assert!(first >= 0 && clock.steady() >= first);
+    if !cfg!(miri) {
+        // After the opening of the tests, and in microseconds: before the year 9999.
+        let utc = clock.utc();
+        assert!(OPENING / 2 < utc && utc < 253_402_300_800_000_000);
+    }
+}
+
+// --- What a node does not say that it does ---
+
+stored! {
+    /// Asks for what its type does not tell of: 0 for the time, 1 for a wake in the past.
+    struct Untold { timer: Scheduler }
+}
+impl Piece for Untold {
+    const DESC: &'static NodeDesc = &desc("untold");
+    const SINK: bool = true;
+    type Consts = i64;
+    type In = (i64,);
+    type Out = ();
+
+    fn init(_: &i64) -> Result<Self, Fault> {
+        let timer = Scheduler::new();
+        Ok(Untold { timer })
+    }
+
+    fn timer(&mut self) -> Option<Timer<'_>> {
+        Some(Timer::Scheduler(&mut self.timer))
+    }
+
+    fn run(
+        &mut self,
+        what: &i64,
+        _: (In<'_, i64>,),
+        _: &mut Out<'_, ()>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        match what {
+            0 => drop(cx.clock().now().to_string()),
+            _ => self.timer.at(cx.now(), None, false, cx),
+        }
+        Ok(())
+    }
+}
+
+/// It is a fault of the emitter, and no wrong answer.
+#[test]
+fn a_node_says_what_it_reads_and_what_it_may_drop() {
+    for (what, name) in [(0, "`Piece::CLOCKED`"), (1, "`Piece::DROPS`")] {
+        let mut wiring = Wiring::new();
+        let x = row(&mut wiring, "1");
+        wiring.node::<Untold>(what, (x,));
+        let mut run = given_run(&Arc::new(wiring.plan()), Given::simulation());
+        let failed = run.cycle(START).expect_err("it panics").first;
+        assert_eq!((failed.code, failed.phase), (Failure::PANIC, Phase::Run));
+        let said = failed.panic.expect("it says why");
+        assert!(said.ends_with(name), "{said}");
+    }
+}
+
+// --- The log ---
+
+/// How the node [`Ends`] ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    Well,
+    RunFails,
+    RunPanics,
+    StopFails,
+    StopPanics,
+}
+
+stored! {
+    struct Ending { how: i64 }
+}
+
+stored! {
+    /// Drops two wakes in `start` and one in its body, and says that it stops.
+    struct Ends { timer: Scheduler }
+}
+impl Ends {
+    fn ends(ending: &Ending, fails: How, panics: How) -> Result<(), Fault> {
+        assert!(ending.how != panics as i64, "told to panic");
+        if ending.how == fails as i64 {
+            return Err(Fault::new("test.told", AT));
+        }
+        Ok(())
+    }
+}
+impl Piece for Ends {
+    const DESC: &'static NodeDesc = &desc("ends");
+    const SINK: bool = true;
+    const STARTS: bool = true;
+    const STOPS: bool = true;
+    const DROPS: bool = true;
+    type Consts = Ending;
+    type In = (i64,);
+    type Out = ();
+
+    fn init(_: &Ending) -> Result<Self, Fault> {
+        let timer = Scheduler::new();
+        Ok(Ends { timer })
+    }
+
+    fn timer(&mut self) -> Option<Timer<'_>> {
+        Some(Timer::Scheduler(&mut self.timer))
+    }
+
+    fn start(&mut self, _: &Ending, cx: &mut Cx<'_>) -> Result<(), Fault> {
+        self.timer.at(cx.now() - 1, None, false, cx);
+        self.timer.at(cx.now() - 2, Some("a"), false, cx);
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        ending: &Ending,
+        _: (In<'_, i64>,),
+        _: &mut Out<'_, ()>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        self.timer.at(cx.now(), None, false, cx);
+        Self::ends(ending, How::RunFails, How::RunPanics)
+    }
+
+    fn stop(
+        &mut self,
+        ending: &Ending,
+        _: (In<'_, i64>,),
+        _: In<'_, ()>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        cx.logger().message(Level::Error, "stops");
+        Self::ends(ending, How::StopFails, How::StopPanics)
+    }
+}
+
+/// The records of a run of [`Ends`], down to a level, and how it failed.
+fn records_of(how: How, level: Level) -> (Vec<String>, Option<(&'static str, Phase)>) {
+    let mut wiring = Wiring::new();
+    let x = row(&mut wiring, "1");
+    wiring.node::<Ends>(Ending { how: how as i64 }, (x,));
+    let records = Records::default();
+    let given = records.of(Given::simulation(), level);
+    let mut run = given_run(&Arc::new(wiring.plan()), given);
+    let ran = run.cycle(START).map_err(|failed| failed.first);
+    let ended = ran.and_then(|()| run.end());
+    let failed = ended.err().map(|failed| (failed.code, failed.phase));
+    (records.take(), failed)
+}
+
+/// CAP-4: the count comes after the `stop`, however the run and the `stop` end. A drop is
+/// never a failure.
+#[test]
+fn the_count_of_dropped_wakes_is_logged_however_a_node_ends() {
+    let expected = [
+        "1000 Warning ends Dropped(999)",
+        "1000 Error ends Text(\"stops\")",
+        "1000 Info ends MoreDropped(2)",
+    ];
+    for (how, failed) in [
+        (How::Well, None),
+        (How::RunFails, Some(("test.told", Phase::Run))),
+        (How::RunPanics, Some((Failure::PANIC, Phase::Run))),
+        (How::StopFails, Some(("test.told", Phase::Stop))),
+        (How::StopPanics, Some((Failure::PANIC, Phase::Stop))),
+    ] {
+        let (records, ended) = records_of(how, Level::Debug);
+        assert_eq!(
+            (&*records, ended),
+            (&expected.map(String::from)[..], failed)
+        );
+    }
+}
+
+/// CAP-8: a record below the level of the log does not come to the caller.
+#[test]
+fn a_log_has_the_records_from_its_level_on() {
+    for (level, count) in [
+        (Level::Debug, 3),
+        (Level::Info, 3),
+        (Level::Warning, 2),
+        (Level::Error, 1),
+    ] {
+        assert_eq!(records_of(How::Well, level).0.len(), count, "{level:?}");
+    }
+}
+
+/// core's `log_levels_are_ordered_as_declared`
+#[test]
+fn the_levels_rise_in_the_order_of_core() {
+    let levels = [Level::Debug, Level::Info, Level::Warning, Level::Error];
+    assert!(levels.is_sorted());
+    assert_eq!(levels.map(|level| level as i64), [0, 1, 2, 3]);
+}
+
+// --- The store ---
+
+/// CAP-6: the first `get` or `put` of a key binds its type, a `get` that fails too. A `has`
+/// binds nothing. A call that fails changes nothing.
+#[test]
+fn the_first_use_of_a_key_binds_its_type() {
+    let wiring = Wiring::new();
+    let store = wiring.global_state();
+    let failed = |code| Fault::new(code, AT);
+    assert!(!store.has("a"));
+    assert_eq!(store.get::<i64>("a", AT), Err(failed("value.missing_key")));
+    assert!(!store.has("a"));
+    assert_eq!(store.put("a", true, AT), Err(failed("store.key_type")));
+    assert_eq!(store.get::<bool>("a", AT), Err(failed("store.key_type")));
+    // The nullable type is another one.
+    let null = None::<i64>;
+    assert_eq!(store.put("a", null, AT), Err(failed("store.key_type")));
+    assert!(!store.has("a"));
+    assert_eq!(store.put("a", 7_i64, AT), Ok(()));
+    assert_eq!(
+        store.put("a", "text".to_owned(), AT),
+        Err(failed("store.key_type"))
+    );
+    assert_eq!((store.has("a"), store.get("a", AT)), (true, Ok(7_i64)));
+    // `has` on a key that it was asked for before.
+    assert!(!store.has("b"));
+    assert_eq!(store.put("b", null, AT), Ok(()));
+    assert_eq!((store.has("b"), store.get("b", AT)), (true, Ok(null)));
+}
+
+/// CRUN-7: each run of a plan begins with what its wiring put, and nothing of another run,
+/// also while that goes on.
+#[test]
+fn each_run_begins_with_the_store_of_the_wiring() {
+    let mut wiring = Wiring::new();
+    let made = built(&mut wiring, "1 2");
+    wiring.result(made);
+    let plan = Arc::new(wiring.plan());
+    let mut runs: Vec<Run> = (0..2)
+        .map(|_| given_run(&plan, Given::simulation()))
+        .collect();
+    for (now, expected) in [(START, 101), (START + 1, 102)] {
+        for run in &mut runs {
+            run.cycle(now).expect("no node fails");
+            let result = run.root().result::<i64>().expect("it has a result");
+            assert_eq!(result.value(), Some(&expected));
+        }
+    }
+    runs.iter_mut().for_each(|run| run.end().expect("it stops"));
+    let mut last = given_run(&plan, Given::simulation());
+    last.cycle(START).expect("no node fails");
+    let result = last.root().result::<i64>().expect("it has a result");
+    assert_eq!(result.value(), Some(&101));
+    last.end().expect("it stops");
+}
+
+// --- The bounds ---
+
+/// CRUN-2: without a start, a run in real time starts at the present, and its length
+/// counts from there.
+#[test]
+fn a_run_in_real_time_starts_at_the_present() {
+    let clock = Script::new(OPENING);
+    let given = || Given::real_time().clock(clock.clone());
+    let length = Some(5);
+    let config = RunConfig {
+        length,
+        ..RunConfig::default()
+    };
+    let bounds = |start, end| Ok(Bounds { start, end });
+    assert_eq!(config.bounds(&given()), bounds(OPENING, OPENING + 5));
+    let none = RunConfig::default();
+    assert_eq!(none.bounds(&given()), bounds(OPENING, FOREVER));
+    assert_eq!(clock.times().utc_reads, 2);
+    // A start that it is given needs no clock, and nor does a simulation.
+    let start = Some(77);
+    let config = RunConfig { start, ..config };
+    assert_eq!(config.bounds(&given()), bounds(77, 82));
+    let simulation = Given::simulation().clock(clock.clone());
+    assert_eq!(none.bounds(&simulation), bounds(1, FOREVER));
+    assert_eq!(clock.times().utc_reads, 2);
+    // A clock that is wrong gives no bounds that are.
+    clock.times().utc = -1;
+    assert_eq!(none.bounds(&given()), Err("run.bounds"));
+}
+
+/// CRUN-3: the least and the greatest that are right, and those beyond them.
+#[test]
+fn bounds_lie_between_never_and_forever() {
+    let refused = Err("run.bounds");
+    let gives = |start, end, length| {
+        let config = RunConfig { start, end, length };
+        let bounds = config.bounds(&Given::simulation());
+        bounds.map(|bounds| (bounds.start, bounds.end))
+    };
+    let last = FOREVER - 1;
+    assert_eq!(gives(Some(1), None, None), Ok((1, FOREVER)));
+    assert_eq!(gives(Some(-1), None, None), refused);
+    assert_eq!(gives(Some(last), None, None), Ok((last, FOREVER)));
+    assert_eq!(gives(Some(FOREVER), None, None), refused);
+    assert_eq!(gives(Some(5), Some(last), None), Ok((5, last)));
+    assert_eq!(gives(Some(5), None, Some(last - 5)), Ok((5, last)));
+    assert_eq!(gives(Some(5), None, Some(last - 4)), refused);
+    assert_eq!(gives(Some(5), None, Some(Time::MAX)), refused);
+    assert_eq!(BOUNDS.len(), 10);
+}
+
+/// CRUN-3: a run whose end is not after its start is right. Its nodes start and stop, and
+/// no cycle comes, though one is due.
+#[test]
+fn a_run_without_time_starts_and_stops_its_nodes() {
+    let mut wiring = Wiring::new();
+    let x = row(&mut wiring, "1");
+    wiring.node::<Ends>(Ending { how: 0 }, (x,));
+    let plan = Arc::new(wiring.plan());
+    for end in [START, START - 1, -5] {
+        let records = Records::default();
+        let given = records.of(Given::simulation(), Level::Info);
+        let bounds = Bounds { start: START, end };
+        let mut run = Run::start_with(&plan, bounds, given).expect("it starts");
+        assert_eq!(run.next(Driver::Simulation), Next::End);
+        run.end().expect("it stops");
+        let expected = [
+            "1000 Warning ends Dropped(999)",
+            "1000 Error ends Text(\"stops\")",
+            "1000 Info ends MoreDropped(1)",
+        ];
+        assert_eq!(records.take(), expected);
+    }
+}
+
+/// A run with all that it is given goes to another thread.
+#[test]
+fn a_run_goes_to_another_thread() {
+    fn goes<T: Send>() {}
+    goes::<Run>();
+    goes::<Plan>();
+}
+
+/// A log that panics is a panic of the node that wrote, and the run ends.
+#[test]
+fn a_log_that_panics_ends_the_run() {
+    let mut wiring = Wiring::new();
+    let x = row(&mut wiring, "1 2");
+    wiring.node::<Reads>((), (x,));
+    let given = Given::simulation().log(Level::Info, |record| {
+        assert!(record.time == START, "the log is full");
+    });
+    let mut run = given_run(&Arc::new(wiring.plan()), given);
+    run.cycle(START).expect("no node fails");
+    let failed = run.cycle(START + 1).expect_err("the log panics").first;
+    assert_eq!((failed.node.name, failed.phase), ("reads", Phase::Run));
+    assert_eq!(failed.panic.as_deref(), Some("the log is full"));
+}

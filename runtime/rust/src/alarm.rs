@@ -1,5 +1,6 @@
 //! `alarm`: the cheap timer of a node (CAP-5, TIME-11).
 
+use crate::log::Drops;
 use crate::piece::{Cx, Fault, Place};
 use crate::views::{NEVER, Time};
 use crate::wakes::Wakes;
@@ -19,6 +20,7 @@ use crate::wakes::Wakes;
 #[derive(Default)]
 pub struct Alarm {
     wakes: Wakes,
+    drops: Drops,
 }
 
 impl Alarm {
@@ -27,21 +29,34 @@ impl Alarm {
         Alarm::default()
     }
 
-    /// `schedule(alarm, at)` with a `datetime`. A time that has passed is dropped,
-    /// and so is the present one, but in `start` that is the first evaluation.
-    pub fn at(&mut self, time: Time) {
-        let pending = self.wakes.pending;
-        if pending == NEVER || time < pending {
-            self.wakes.at(time);
+    /// `schedule(alarm, at)` with a `datetime`. The node says that it calls this in
+    /// [`Piece::DROPS`](crate::Piece::DROPS), or a wake that is dropped panics.
+    ///
+    /// A time that has passed is dropped, with a warning in the log, and so is the present
+    /// one, but in `start` that is the first evaluation.
+    pub fn at(&mut self, time: Time, cx: &Cx<'_>) {
+        if self.wakes.takes(time) {
+            self.ask(time);
+        } else {
+            self.drops.add(time, cx);
         }
     }
 
     /// `schedule(alarm, at)` with a `duration`, for the call at `place`. It fails
     /// where the duration is not above zero, or in `start` below it (TIME-8).
     pub fn after(&mut self, delay: Time, cx: &Cx<'_>, place: Place) -> Result<(), Fault> {
-        let time = self.wakes.time_after(delay, cx.now(), place)?;
-        self.at(time);
+        let now = cx.now();
+        let time = self.wakes.time_after(delay, now, now, place)?;
+        self.ask(time);
         Ok(())
+    }
+
+    /// The earliest of what was asked for stays.
+    fn ask(&mut self, time: Time) {
+        let pending = self.wakes.pending;
+        if pending == NEVER || time < pending {
+            self.wakes.at(time);
+        }
     }
 
     /// Whether it is due in this evaluation, also where an input takes that. It is
@@ -52,5 +67,9 @@ impl Alarm {
 
     pub(crate) fn wakes(&mut self) -> &mut Wakes {
         &mut self.wakes
+    }
+
+    pub(crate) fn drops(&self) -> &Drops {
+        &self.drops
     }
 }

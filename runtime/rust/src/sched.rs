@@ -5,6 +5,7 @@
 //! [`Sched::begin`] that it runs, and then walks the instances
 //! ([`Instance::cycle`]). No clock is read here: the caller gives its time.
 
+use crate::given::Given;
 use crate::hints::{Hint, Hints};
 use crate::instance::Instance;
 use crate::views::{NEVER, Time};
@@ -103,7 +104,8 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
     }
 }
 
-/// What the instances of a run share: the time, and the hints of all wakes.
+/// What the instances of a run share: the time, the hints of all wakes, and what the run
+/// is given.
 pub struct Sched {
     hints: Hints,
     /// How many instances have a number.
@@ -114,12 +116,18 @@ pub struct Sched {
     /// The cycle that is under way: from [`begin`](Self::begin) until the
     /// caller asks what follows.
     began: Option<Time>,
+    given: Given,
 }
 
 impl Sched {
-    /// For a run whose cycles lie from `start` on and before `end` (CRUN-2).
+    /// For a simulation whose cycles lie from `start` on and before `end` (CRUN-2).
     /// Panics if one of them is no time of a run (CRUN-3).
     pub fn new(start: Time, end: Time) -> Self {
+        Self::with(start, end, Given::simulation())
+    }
+
+    /// The same for a run that is given something else.
+    pub fn with(start: Time, end: Time, given: Given) -> Self {
         assert!(NEVER < start, "a graph starts at a time above 0");
         assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
@@ -129,7 +137,13 @@ impl Sched {
             earliest: start,
             end,
             began: None,
+            given,
         }
+    }
+
+    /// What the run is given, for [`Instance::end`].
+    pub fn given(&self) -> &Given {
+        &self.given
     }
 
     /// How many hints it holds. A node has at most one that counts. One that
@@ -149,9 +163,10 @@ impl Sched {
         self.began == Some(now)
     }
 
-    /// The queue, for the wakes of an instance.
-    pub(crate) fn queue(&mut self) -> &mut Hints {
-        &mut self.hints
+    /// What the nodes of an instance use: the queue, for their wakes, and what the run is
+    /// given.
+    pub(crate) fn shared(&mut self) -> (&mut Hints, &Given) {
+        (&mut self.hints, &self.given)
     }
 
     /// What follows. The cycle before is over with this. It changes nothing that a program can see: hints that are
@@ -174,6 +189,7 @@ impl Sched {
         );
         self.earliest = now + 1;
         self.began = Some(now);
+        self.given.cycle_begins();
         while let Some(hint) = self.hints.take_due(now, |at, hint| find(held, at, hint)) {
             if let Some(instance) = held.instance(hint.instance) {
                 instance.add_due(hint.node);

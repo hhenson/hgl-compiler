@@ -11,6 +11,7 @@ use crate::common::members::{
 use crate::trial::{self, Counts};
 use crate::{Dict, In, Join, Wiring};
 
+mod given;
 mod refs;
 mod waits;
 

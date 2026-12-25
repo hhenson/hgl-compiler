@@ -21,6 +21,7 @@ use std::slice;
 use crate::memory::{Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Plan, Record};
+use crate::store::Store;
 
 mod map;
 mod refs;
@@ -328,6 +329,7 @@ impl Sources<'_> {
 #[derive(Clone, Copy)]
 pub(crate) struct Hooks {
     pub(crate) starts: bool,
+    /// Also where it has no `stop`, and may tell of wakes that were dropped.
     pub(crate) stops: bool,
 }
 
@@ -364,7 +366,7 @@ impl<P: Piece> Kind for KindOf<P> {
         room.add::<Record<P>>(readers);
         Hooks {
             starts: P::STARTS,
-            stops: P::STOPS,
+            stops: P::STOPS || P::DROPS,
         }
     }
 
@@ -449,13 +451,18 @@ pub struct Wiring {
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
     pub(crate) storage: Storage,
-    /// The nodes with a `stop`. A `map` whose members use one of them has a `stop`
-    /// too.
+    /// The nodes that are called as the graph ends. A `map` whose members use one of them
+    /// is too.
     stops: Vec<u32>,
+    /// In the same way, those that read how long a cycle takes.
+    pub(crate) clocked: Vec<u32>,
     /// The nodes that run in the first cycle, whatever ticks.
     pub(crate) begins: Vec<u32>,
     /// What it has of the wiring around, if it is that of a `map`'s members.
     pub(crate) outer: Option<Outer>,
+    /// What the calls so far put in the store of the run. While the graph of a member is
+    /// wired, that one has it.
+    pub(crate) globals: Store,
 }
 
 impl Default for Wiring {
@@ -475,8 +482,10 @@ impl Wiring {
             result: None,
             storage: Storage::default(),
             stops: Vec::new(),
+            clocked: Vec::new(),
             begins: Vec::new(),
             outer: None,
+            globals: Store::default(),
         }
     }
 
@@ -499,8 +508,11 @@ impl Wiring {
         if P::SINK {
             self.sinks.push(wire.node.index);
         }
-        if P::STOPS {
+        if P::STOPS || P::DROPS {
             self.stops.push(wire.node.index);
+        }
+        if P::CLOCKED {
+            self.clocked.push(wire.node.index);
         }
         wire
     }
@@ -570,6 +582,13 @@ impl Wiring {
     /// this have the same for their members.
     pub fn store(&mut self, storage: Storage) {
         self.storage = storage;
+    }
+
+    /// `global_state` in a graph: the store as the wiring leaves it to the run (FN-9). It
+    /// holds what earlier calls put there, those of a graph around or of a member too.
+    /// Each run of the plan begins with a copy of it, before any node starts.
+    pub fn global_state(&self) -> &Store {
+        &self.globals
     }
 
     /// Ends the wiring. A node whose output reaches no sink and not the

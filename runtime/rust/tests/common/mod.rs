@@ -15,6 +15,7 @@ use hgl_engine::{
 pub mod keyed;
 #[macro_use]
 pub mod members;
+pub mod given;
 pub mod refs;
 pub mod refs_model;
 pub mod said;
@@ -312,7 +313,11 @@ pub struct Alone {
 
 impl Alone {
     pub fn start(plan: &Arc<Plan>, now: Time) -> Result<Self, Failure> {
-        let mut sched = Sched::new(now, FOREVER);
+        Self::start_in(Sched::new(now, FOREVER), plan, now)
+    }
+
+    /// The same with a queue that there is.
+    pub fn start_in(mut sched: Sched, plan: &Arc<Plan>, now: Time) -> Result<Self, Failure> {
         let instance = Instance::start(plan, now, &mut sched).map_err(|failed| failed.first)?;
         Ok(Alone { instance, sched })
     }
@@ -330,7 +335,7 @@ impl Alone {
     }
 
     pub fn stop(mut self) -> Result<(), Failure> {
-        self.instance.end()
+        self.instance.end(self.sched.given())
     }
 }
 

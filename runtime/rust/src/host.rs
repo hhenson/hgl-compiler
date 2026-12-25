@@ -26,6 +26,7 @@ use crate::dict::{Dict, Entries, Fate, Keys, last_generation};
 use crate::due::Due;
 use crate::failure::{Failure, Step};
 use crate::flow::{Flow, Job};
+use crate::given::Given;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
@@ -230,6 +231,8 @@ struct Turn<'t> {
     keys: &'t mut Keys,
     slab: &'t mut Slab,
     own: &'t mut State,
+    /// What the run is given, for the members.
+    given: &'t Given,
 }
 
 /// Makes the readers of a port due that hear such news. Gives whether there is
@@ -582,7 +585,7 @@ impl Template {
         let number = number(slot, member.generation);
         #[cfg(test)]
         crate::trial::starts(number);
-        let mut cx = Cx::new(now, number, &mut own.hints, true);
+        let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
@@ -619,7 +622,7 @@ impl Template {
             others: None,
         };
         let mut frame = frame.inside(&up);
-        let ended = graph::end(&self.plan, &mut frame, turn.now, u32::MAX);
+        let ended = graph::end(&self.plan, &mut frame, turn.now, u32::MAX, turn.given);
         ended.map_err(|failure| self.of_member(failure, turn.keys.key(slot)))
     }
 
@@ -648,7 +651,9 @@ impl Template {
         let mut frame = frame.inside(&up);
         let generation = own.members[slot as usize].generation;
         let number = number(slot, generation);
-        let mut cx = Cx::new(turn.now, number, &mut own.hints, true).wanting(slot, &mut own.wants);
+        let mut cx = Cx::new(turn.now, number, &mut own.hints, true)
+            .of(&self.plan, turn.given)
+            .wanting(slot, &mut own.wants);
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
         if matches!(walked, Ok(Walked::Waits)) {
             own.due.add(slot);
@@ -785,8 +790,9 @@ impl<V: Stored> Host<V> {
         host: Lower<'t>,
         dict: &'t mut Dict<V>,
         own: &'t mut State,
-        now: Time,
+        cx: &Cx<'t>,
     ) -> Turn<'t> {
+        let now = cx.now();
         let Entries::Members(slab, _) = &mut dict.entries else {
             unreachable!("nothing replaces the result of a `map`");
         };
@@ -797,6 +803,7 @@ impl<V: Stored> Host<V> {
             keys: &mut dict.keys,
             slab,
             own,
+            given: cx.given(),
         }
     }
 
@@ -806,7 +813,7 @@ impl<V: Stored> Host<V> {
         let (host, Node { out, own }) = frame.split(self.at);
         own.wakes.before(now);
         let mut out = Out::new(out, now);
-        let mut turn = self.turn(host, out.inside(), own, now);
+        let mut turn = self.turn(host, out.inside(), own, cx);
         let failed = match self.template.run(&mut turn) {
             Ok(Walked::Done) => None,
             Ok(Walked::Waits) => return Flow::Waits,
@@ -847,7 +854,7 @@ impl<V: Stored> Called for Host<V> {
             Job::Run(frame, cx) => return self.run(frame, readers, cx),
             Job::Stop(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
-                let mut turn = self.turn(host, out.inside_mut(), own, cx.now());
+                let mut turn = self.turn(host, out.inside_mut(), own, cx);
                 if let Err(failure) = self.template.stop(&mut turn) {
                     return Flow::Fail(failure);
                 }

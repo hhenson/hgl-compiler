@@ -76,6 +76,144 @@ eval 79
 cell 0 delta<dict<str, i64>>(updated: ["a": 12], removed: []), holding ["a": 12]
 broke numeric.division_by_zero
 passed
+test bench.given::clock_properties
+eval 127
+cell 0 7
+cell 2 7
+ended
+passed
+test bench.given::store_in_order
+eval 128
+cell 0 -1
+cell 1 7
+cell 3 9
+ended
+passed
+test bench.given::store_wakes_nobody
+eval 129
+cell 0 1
+cell 2 7
+cell 4 8
+ended
+passed
+test bench.given::store_absent
+eval 130
+cell 0 1
+broke value.missing_key
+passed
+test bench.given::store_in_stop
+eval 131
+cell 0 7
+ended
+passed
+test bench.given::store_in_stop_fails
+eval 132
+cell 0 7
+cell 1 0
+broke numeric.division_by_zero
+passed
+test bench.given::store_from_wiring
+eval 133
+cell 0 101
+cell 1 102
+ended
+passed
+test bench.given::store_of_members
+eval 134
+cell 0 -1
+cell 1 -1
+cell 3 1
+cell 6 3
+ended
+passed
+test bench.given::wall_clock_in_simulation
+eval 135
+cell 0 3
+cell 1 -1
+cell 3 1
+cell 4 0
+cell 5 2
+cell 7 -2
+ended
+passed
+test bench.given::dropped
+eval 136
+cell 0 1
+cell 1 0
+cell 2 2
+ended
+passed
+test bench.given::dropped_once
+eval 137
+cell 0 1
+ended
+passed
+test bench.given::dropped_alarm
+eval 138
+cell 0 1
+cell 1 0
+cell 2 2
+ended
+passed
+test bench.given::dropped_in_members
+eval 139
+cell 0 delta<dict<str, i64>>(updated: ["a": 1, "b": 1], removed: []), holding ["a": 1, "b": 1]
+cell 1 delta<dict<str, i64>>(updated: ["a": 2], removed: []), holding ["a": 2, "b": 1]
+cell 2 delta<dict<str, i64>>(updated: [], removed: ["a"]), holding ["b": 1]
+cell 3 delta<dict<str, i64>>(updated: ["a": 3], removed: []), holding ["a": 3, "b": 1]
+ended
+passed
+test bench.given::logged
+eval 140
+cell 0 1
+ended
+passed
+test bench.given::bounds_length
+eval 141
+cell 0 1
+cell 1 2
+ended
+passed
+test bench.given::bounds_start_and_end
+eval 142
+cell 0 1
+cell 1 2
+ended
+passed
+test bench.given::bounds_nothing
+eval 143
+ended
+passed
+test bench.given::bounds_end_before_start
+eval 144
+ended
+passed
+test bench.given::bounds_negative
+eval 145
+ended
+passed
+test bench.given::bounds_both
+eval 146
+broke run.end_and_length
+passed
+test bench.given::bounds_never
+eval 147
+broke run.bounds
+passed
+test bench.given::bounds_forever
+eval 148
+broke run.bounds
+passed
+test bench.given::bounds_past_the_end
+eval 149
+broke run.bounds
+passed
+test bench.given::bounds_last
+eval 150
+cell 0 1
+cell 1 2
+ended
+passed
 test bench.keyed::control_100
 eval 108
 cell 1000 2192917

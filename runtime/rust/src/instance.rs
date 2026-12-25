@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::due;
 use crate::failure::{Failure, Failures};
 use crate::flow::Job;
+use crate::given::Given;
 use crate::graph::{self, Walked};
 use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::Cx;
@@ -45,6 +46,9 @@ impl Instance {
     /// belongs to that cycle: its node is due at once. The hints of the other
     /// instances are left alone.
     ///
+    /// What the wiring put in the store is not put there again: it is the run that
+    /// begins with it ([`Given::stored`]).
+    ///
     /// Panics if `now` is no time of a run (CRUN-3).
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
         assert!(now > NEVER, "a graph starts at a time above 0");
@@ -55,7 +59,11 @@ impl Instance {
         let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
         let id = sched.number();
         let in_cycle = sched.began(now);
-        let mut cx = Cx::new(now, id, sched.queue(), in_cycle);
+        let (hints, given) = sched.shared();
+        if plan.clocked {
+            given.times_cycles(in_cycle);
+        }
+        let mut cx = Cx::new(now, id, hints, in_cycle).of(plan, given);
         graph::start(plan, &mut frame.write(), &mut cx)?;
         // Such a node makes that cycle (TIME-10). In the one that is under way it
         // is due, and needs no hint.
@@ -135,7 +143,8 @@ impl Instance {
         assert!(now < FOREVER, "a cycle lies before `forever`");
         self.now = now;
         self.begins = false;
-        let mut cx = Cx::new(now, self.id, sched.queue(), true);
+        let (hints, given) = sched.shared();
+        let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
         match graph::walk(&self.plan, &mut self.frame.write(), &mut cx) {
             Ok(Walked::Done | Walked::Waits) => Ok(()),
             Err(failure) => Err(*failure),
@@ -161,12 +170,16 @@ impl Instance {
     ///   fails or panics does not keep the others from stopping.
     /// - The values stay as they are until the instance is dropped.
     ///
+    /// `given` is what the run is given ([`Sched::given`]): a `stop` may log, read the
+    /// clock and use the store (CAP-6). It gets no queue and no other instance.
+    ///
     /// The first failure of a `stop` is returned: it fails the run, also where
     /// the failure before it was captured. A second call does nothing.
-    pub fn end(&mut self) -> Result<(), Failure> {
+    pub fn end(&mut self, given: &Given) -> Result<(), Failure> {
         if std::mem::replace(&mut self.ended, true) {
             return Ok(());
         }
-        graph::end(&self.plan, &mut self.frame.write(), self.now, u32::MAX)
+        let frame = &mut self.frame.write();
+        graph::end(&self.plan, frame, self.now, u32::MAX, given)
     }
 }

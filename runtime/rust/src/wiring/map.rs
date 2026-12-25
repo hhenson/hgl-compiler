@@ -372,6 +372,13 @@ struct Reads {
     by_key: bool,
 }
 
+/// What the used nodes of a graph need of the one that holds it: whether one is called
+/// as the graph ends, and whether one reads how long a cycle takes.
+struct Uses {
+    stops: bool,
+    clocked: bool,
+}
+
 impl Wiring {
     /// Adds a `map`: a node that holds one member for each key, a graph of its
     /// own (MAP-5). Its result has the result of each member as an entry.
@@ -400,6 +407,7 @@ impl Wiring {
                 ports: Vec::new(),
                 key: None,
             }),
+            globals: std::mem::take(&mut self.globals),
             ..Wiring::new()
         };
         let entries = splits.split(&mut Ports { inner: &mut member });
@@ -409,6 +417,7 @@ impl Wiring {
         if let Some(outer) = &mut member.outer {
             self.graph.refs.leads = std::mem::take(&mut outer.leads);
         }
+        self.globals = std::mem::take(&mut member.globals);
         // First, as it refuses a wire of another wiring.
         member.result(result);
         let own = |port: &Port| port.node != result.node.index;
@@ -418,7 +427,8 @@ impl Wiring {
         );
 
         let sink = !member.sinks.is_empty();
-        let (edges, stops) = member.edges_around(split, |port| self.is_by_key(port));
+        let (edges, Uses { stops, clocked }) =
+            member.edges_around(split, |port| self.is_by_key(port));
         let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<V>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -438,6 +448,9 @@ impl Wiring {
         }
         if stops {
             self.stops.push(wire.node.index);
+        }
+        if clocked {
+            self.clocked.push(wire.node.index);
         }
         wire
     }
@@ -548,13 +561,16 @@ impl Wiring {
     /// What the host of these members reads in the graph around, and how. The
     /// first `split` are dictionaries that it splits. A port after these that no
     /// used node reads goes (FN-3). `by_key` says of a node around whether it is
-    /// itself a port that is read by key. Gives too whether a used node has a
-    /// `stop`.
-    fn edges_around(&mut self, split: usize, by_key: impl Fn(u32) -> bool) -> (Vec<Edge>, bool) {
+    /// itself a port that is read by key. Gives too what the used nodes need.
+    fn edges_around(&mut self, split: usize, by_key: impl Fn(u32) -> bool) -> (Vec<Edge>, Uses) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
-        let stops = self.stops.iter().any(|node| used[*node as usize]);
+        let any = |nodes: &[u32]| nodes.iter().any(|node| used[*node as usize]);
+        let uses = Uses {
+            stops: any(&self.stops),
+            clocked: any(&self.clocked),
+        };
         let mut reads = vec![Reads::default(); used.len()];
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
@@ -598,7 +614,7 @@ impl Wiring {
             }
             edges.push(Edge::new(port.around, marks));
         }
-        (edges, stops)
+        (edges, uses)
     }
 }
 

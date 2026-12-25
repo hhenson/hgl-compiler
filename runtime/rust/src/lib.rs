@@ -17,6 +17,9 @@
 //!   the instances of a run share: the time, and hints (`hints`) of where a wake
 //!   may be. It chooses the next cycle.
 //! - [`Run`] is a graph with its own `Sched`: what a program runs.
+//! - [`Given`] is what a run is given: its clock, its log (`log`) and its store
+//!   ([`Store`]). A node reaches them through [`Cx`]. [`RunConfig`] gives the bounds of a
+//!   run.
 //! - [`Failure`] is the report of a node that failed or panicked.
 //! - [`In`] and [`Out`] are the views through which a node reads and writes
 //!   (`views`).
@@ -31,7 +34,7 @@
 //!
 //! A `map` is the only nested graph yet, and its keys are `i64`: [`Dict`] is a
 //! stand-in for the engine's dictionary. Nothing comes in from outside, and
-//! nothing waits: a caller that follows a clock gives its time.
+//! nothing waits: a caller that follows a clock gives its time to [`Driver`].
 //!
 //! A panic in a node ends the graph as a failure does, with every `stop`. So
 //! the engine needs `panic = "unwind"`, the default. It does not compile under
@@ -50,14 +53,17 @@ mod alarm;
 #[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]
 #[allow(dead_code, reason = "these tests take some of the programs")]
 mod common;
+mod config;
 mod dict;
 mod due;
 mod failure;
 mod flow;
+mod given;
 mod graph;
 mod hints;
 mod host;
 mod instance;
+mod log;
 #[allow(
     unsafe_code,
     reason = "the one module that sees bytes of a block as values"
@@ -75,6 +81,7 @@ mod refused;
 mod run;
 mod sched;
 mod scheduler;
+mod store;
 mod stored;
 #[cfg(test)]
 mod trial;
@@ -84,10 +91,13 @@ mod wants;
 mod wiring;
 
 pub use alarm::Alarm;
+pub use config::{Bounds, RunConfig};
 pub use dict::Dict;
 pub use failure::{Failure, Failures, Path, Phase, Step};
+pub use given::{Clock, ComputerClock, Given, HostClock};
 pub use host::Join;
 pub use instance::Instance;
+pub use log::{Level, LogRecord, Logger, Said};
 pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
@@ -95,6 +105,7 @@ pub use refs::{Keyed, Named, Ref};
 pub use run::Run;
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
+pub use store::Store;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};

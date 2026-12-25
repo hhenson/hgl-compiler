@@ -85,7 +85,7 @@ fn a_part_ends(drops: bool) -> (Failure, Result<(), Failure>) {
         if now == T0 + 3 {
             let a = &mut held.0[1];
             let failed = a.cycle(now, &mut sched).expect_err("A fails");
-            ended = Some((failed, a.end()));
+            ended = Some((failed, a.end(sched.given())));
             // What the failed node wrote stays, and nothing runs any more.
             assert_eq!((value(a), a.is_due()), (Some((3, 3)), false));
             a.cycle(now, &mut sched).expect("nothing is due");
@@ -123,7 +123,7 @@ fn a_part_ends(drops: bool) -> (Failure, Result<(), Failure>) {
     );
     held.0
         .iter_mut()
-        .for_each(|held| held.end().expect("it stops"));
+        .for_each(|held| held.end(sched.given()).expect("it stops"));
     // The first A is not stopped again.
     let mut stopped = log();
     stopped.sort_unstable();
@@ -168,14 +168,14 @@ fn a_part_that_ends_stops_its_nodes() {
         }
     };
     assert_eq!(failed.phase, Phase::Run);
-    assert!(held.0[0].end().is_err());
+    assert!(held.0[0].end(sched.given()).is_err());
     assert_eq!(log(), ["break 1", "stop 3", "stop 2", "stop 1"]);
     // It has wakes at 4 and 5, and none makes a cycle.
     assert!(sched.hints() > 0);
     assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
     assert_eq!(sched.hints(), 0);
     // A second end does nothing.
-    assert_eq!((held.0[0].end(), log().len()), (Ok(()), 0));
+    assert_eq!((held.0[0].end(sched.given()), log().len()), (Ok(()), 0));
 }
 
 /// The cycles are those of the other instance alone, also where a wake of the
@@ -190,7 +190,7 @@ fn the_wakes_of_an_ended_part_make_no_cycle() {
         sched.next(&mut held, Driver::Simulation),
         Next::Cycle(T0 + 1)
     );
-    held.0[1].end().expect("it stops");
+    held.0[1].end(sched.given()).expect("it stops");
     let mut cycles = Vec::new();
     while let Some(now) = begin(&mut sched, &mut held) {
         for held in &mut held.0 {
