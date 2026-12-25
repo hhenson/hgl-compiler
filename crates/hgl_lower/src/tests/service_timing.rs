@@ -1181,6 +1181,176 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
     );
 }
 
+/// SVC-23, SVC-39: an unmade bound HGL adaptor that calls no service still
+/// keeps its declared input-to-output flow summary for feedbacks and
+/// connection-cycle checks (hgl-compiler#3054).
+#[test]
+fn an_unmade_bound_adaptor_keeps_its_input_to_output_flow() {
+    let spied_unmade = |bind_spy: &str, body: &str| {
+        let adaptors = format!(
+            "const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+channel wire_k<const K: i64>(send: i64) -> i64
+feed echo_sent<const K: i64>() -> i64
+adaptor spy<const K: i64> serves wire_k<K>, echo_sent<K> {{
+    wire_k = 0
+    echo_sent = wire_k.send + K
+}}
+adaptor caller serves ask {{ ask = acks(wire_k<N + 1>(total_of(ask.requests))) }}
+fn client(y: i64) -> i64 {{
+{body}
+}}"
+        );
+        text(&adaptors, &format!("{bind_spy}, caller"), "client([1])")
+    };
+
+    for bind_spy in ["spy", "spy<N + 1>"] {
+        let cyclic = spied_unmade(bind_spy, "    return ask(echo_sent<N + 1>()).request");
+        let failed = failures(&[("m.hgl", &cyclic)]);
+        assert_eq!(failed.len(), 1, "{bind_spy}: {failed:#?}");
+        assert!(
+            failed[0].starts_with(&format!("{CYCLE} `ask(echo_sent<N + 1>())`")),
+            "{bind_spy}: {failed:#?}"
+        );
+
+        let acyclic = spied_unmade(bind_spy, "    return ask(y).request + echo_sent<N + 1>()");
+        assert!(
+            failures(&[("m.hgl", &acyclic)]).is_empty(),
+            "{bind_spy} non-cyclic"
+        );
+    }
+
+    // SVC-23: feedback on an unmade HGL adaptor is still detected from its
+    // declared body.
+    let feedback_source = text(
+        "const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+subscribe keyed<const K: i64>(key: i64) -> i64
+adaptor store<const K: i64> serves keyed<K> { keyed = known(count_of(keyed.keys) + K) }
+fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
+        "store",
+        "read_keyed([1])",
+    );
+    let (found, _) = timing(&[("m.hgl", &feedback_source)]);
+    assert_eq!(found, ["keyed.keys"]);
+
+    // CTRL-1, SVC-11 item 4: bind options still decide flow for an unmade
+    // bound adaptor whose declared body is walked.
+    let gated = |bind_spy: &str| {
+        text(
+            "const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+channel wire_k<const K: i64>(send: i64) -> i64
+feed echo_sent<const K: i64>() -> i64
+adaptor spy<const K: i64>{deep: bool = false} serves wire_k<K>, echo_sent<K> {
+    wire_k = 0
+    echo_sent = if deep { wire_k.send + K } else { K }
+}
+adaptor caller serves ask { ask = acks(wire_k<N + 1>(total_of(ask.requests))) }
+fn client(y: i64) -> i64 => ask(echo_sent<N + 1>()).request",
+            &format!("{bind_spy}, caller"),
+            "client([1])",
+        )
+    };
+    assert!(failures(&[("m.hgl", &gated("spy"))]).is_empty());
+    assert!(failures(&[("m.hgl", &gated("spy{deep: false}"))]).is_empty());
+    let cyclic = failures(&[("m.hgl", &gated("spy{deep: true}"))]);
+    assert_eq!(cyclic.len(), 1, "{cyclic:#?}");
+    assert!(
+        cyclic[0].starts_with(&format!("{CYCLE} `ask(echo_sent<N + 1>())`")),
+        "{cyclic:#?}"
+    );
+}
+
+/// SVC-39: an unmade pass-through graph that calls no service keeps its
+/// certain connection flow instead of degrading a certain cycle to build-only
+/// `services.wired_timing` (hgl-compiler#3054).
+#[test]
+fn an_unmade_pass_through_graph_keeps_certain_connection_cycles() {
+    let helpers = "const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+fn relay<const K: i64>(x: i64) -> i64 => x
+fn outer<const K: i64>(x: i64) -> i64 => relay<K>(x)
+fn first<const K: i64>(a: i64, b: i64) -> i64 => a
+fn maybe<const K: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
+";
+
+    for call in ["relay<N + 1>(echo_sent())", "outer<N + 1>(echo_sent())"] {
+        let source = format!(
+            "{}{helpers}",
+            spied(&format!("    return ask({call}).request"))
+        );
+        let failed = failures(&[("m.hgl", &source)]);
+        assert_eq!(failed.len(), 1, "{call}: {failed:#?}");
+        assert!(
+            failed[0].starts_with(&format!("{CYCLE} `ask({call})`")),
+            "{call}: {failed:#?}"
+        );
+    }
+
+    // Non-cyclic uses of the same unmade pass-through graphs pass both
+    // admission (`hgl check`) and lowering without `services.wired_timing`.
+    for body in [
+        "    return ask(relay<N + 1>(y)).request + echo_sent()",
+        "    return ask(first<N + 1>(y, echo_sent())).request",
+    ] {
+        let source = format!("{}{helpers}", spied(body));
+        assert!(reports(&[("m.hgl", &source)]).is_empty(), "{body}");
+    }
+
+    // A branch whose condition depends on the unmade `const K` stays possible
+    // (`services.wired_timing` in lowering, admitted by `hgl check`).
+    let conditional = format!(
+        "{}{helpers}",
+        spied("    return ask(maybe<N + 1>(echo_sent(), y)).request")
+    );
+    assert!(failures(&[("m.hgl", &conditional)]).is_empty(), "admitted");
+    let lowered_reports = reports(&[("m.hgl", &conditional)]);
+    assert_eq!(lowered_reports.len(), 1, "{lowered_reports:#?}");
+    assert!(
+        lowered_reports[0].starts_with("services.wired_timing SVC-39"),
+        "{lowered_reports:#?}"
+    );
+
+    // Combined unmade bound adaptor + unmade pass-through graph.
+    let combined = text(
+        "const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+channel wire_k<const K: i64>(send: i64) -> i64
+feed echo_sent<const K: i64>() -> i64
+fn relay<const K: i64>(x: i64) -> i64 => x
+adaptor spy<const K: i64> serves wire_k<K>, echo_sent<K> {
+    wire_k = 0
+    echo_sent = relay<K>(wire_k.send)
+}
+adaptor caller serves ask { ask = acks(wire_k<N + 1>(total_of(ask.requests))) }
+fn client(y: i64) -> i64 => ask(relay<N + 1>(echo_sent<N + 1>())).request",
+        "spy, caller",
+        "client([1])",
+    );
+    let failed = failures(&[("m.hgl", &combined)]);
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(
+        failed[0].starts_with(&format!("{CYCLE} `ask(relay<N + 1>(echo_sent<N + 1>()))`")),
+        "{failed:#?}"
+    );
+}
+
 /// FN-15, SVC-23: and so in the body of an adaptor.
 #[test]
 fn a_value_that_a_call_changes_decides_no_feedback() {

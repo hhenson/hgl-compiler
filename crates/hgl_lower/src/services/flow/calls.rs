@@ -166,15 +166,10 @@ impl<'a> Flows<'a> {
         if !graph {
             return self.native(arguments, &given, path);
         }
-        let instance = if instances.instanced_call(program, callee) {
-            // A call past the target's limits has no instance (FN-17).
-            let Some(instance) = instances.find_call(program, callee, arguments) else {
-                return Shape::Leaf(all(&given).possible());
-            };
-            Some(instance)
-        } else {
-            None
-        };
+        let instanced = instances.instanced_call(program, callee);
+        let instance = instanced
+            .then(|| instances.find_call(program, callee, arguments))
+            .flatten();
         let (key, body, signature) = match instance {
             Some(instance) => (
                 BodyId::Instance(instance.position),
@@ -185,6 +180,17 @@ impl<'a> Flows<'a> {
                 let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
                     return node(all(&given), path);
                 };
+                // An unmade instanced graph whose declared signature holds a
+                // parameter pack cannot map packed arguments to declared locals,
+                // so keep the conservative fallback there (FN-8, FN-17, SVC-39).
+                if instanced
+                    && signature
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.pack.is_some())
+                {
+                    return Shape::Leaf(all(&given).possible());
+                }
                 let body = owner.bodies.get(declaration).and_then(Option::as_ref);
                 (BodyId::Declared((module, declaration)), body, signature)
             }

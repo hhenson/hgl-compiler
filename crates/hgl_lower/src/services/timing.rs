@@ -152,7 +152,9 @@ impl<'a> Timing<'a, '_> {
     }
 
     /// What the graph at `graph` does, with the options its `bind` gives.
-    /// `None` for a native adaptor.
+    /// `None` for a native adaptor. An unmade HGL adaptor has no monomorphised
+    /// body, so its declared body supplies its input-to-output flow (SVC-23,
+    /// SVC-39).
     fn summary(
         &mut self,
         module: usize,
@@ -160,7 +162,13 @@ impl<'a> Timing<'a, '_> {
         graph: usize,
         children: Children,
     ) -> Option<Summary> {
-        let body = plan.graphs[graph].body?;
+        let binding = plan.bindings[plan.graphs[graph].binding];
+        if binding.native {
+            return None;
+        }
+        let body = plan.graphs[graph]
+            .body
+            .unwrap_or(BodyId::Declared(binding.adaptor));
         let locals = match body {
             BodyId::Declared((module, declaration)) => {
                 &self.program.modules[module].bodies[declaration]
@@ -169,7 +177,6 @@ impl<'a> Timing<'a, '_> {
             }
             BodyId::Instance(position) => &self.instances.at(position)?.body.locals,
         };
-        let binding = plan.bindings[plan.graphs[graph].binding];
         let written = bind_of(self.program, module, binding.bind);
         let bind = plan.graphs[graph].applied.as_deref().or(written)?;
         let options = options(self.program, bind, locals);
