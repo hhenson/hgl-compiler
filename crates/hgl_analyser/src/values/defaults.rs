@@ -24,7 +24,7 @@ use crate::declared::names_parameter;
 use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
 use crate::program::{DeclarationKind, Program, Role};
 use crate::types::{
-    Argument, Detail, FieldRef, GenericKind, Parameter, Signature, StructType, Type,
+    Argument, Detail, FieldRef, GenericKind, Parameter, Scalar, Signature, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -350,6 +350,7 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
+        expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
     },
     /// An untaken arm still contributes the dependencies it writes (UNIT-8).
@@ -387,13 +388,14 @@ pub(crate) fn reread_parameter_default(
     let no_arguments: &[Argument] = &[];
     let no_packs: &[TypePackArgument] = &[];
     let lexical = matches!(reading, ParameterDefaultRead::LexicalDependencies);
-    let (arguments, type_packs, project) = match reading {
+    let (arguments, type_packs, expected, project) = match reading {
         ParameterDefaultRead::Specialization {
             arguments,
             type_packs,
+            expected,
             project,
-        } => (arguments, type_packs, project),
-        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, identity),
+        } => (arguments, type_packs, Some(expected), project),
+        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, identity),
     };
     let map: Vec<_> = read
         .generics
@@ -404,8 +406,27 @@ pub(crate) fn reread_parameter_default(
     let mut signature = super::candidates::in_instance(read, &map);
     // Keep the source location used by default_at, but read only this
     // omitted parameter. Other defaults are independent (UNIT-7).
+    // GEN-6g, UNIT-8, EXPR-5: reread against the selected candidate's concrete
+    // parameter type when available, rather than the operator's projected type
+    // (which remains `Unknown` for an unbound parameter or `any` on a
+    // non-generic operator).
+    // GEN-6b.4, TYPE-8: keep the operator's concrete context when the candidate
+    // only boxes the value into `any` / `any?`, so rereading does not erase an
+    // empty aggregate's element type or re-infer `[1]` as `list<i64>`.
+    let projected = project(&read.parameters[index].ty);
+    let ty = expected
+        .filter(|ty| {
+            let base = parameter_default_type(ty, false);
+            let boxes_any = matches!(base, Type::Scalar(Scalar::Any))
+                || matches!(base, Type::Nullable(inner) if matches!(**inner, Type::Scalar(Scalar::Any)));
+            !names_parameter(ty)
+                && super::fit::whole(ty)
+                && !(boxes_any && !names_parameter(&projected) && super::fit::whole(&projected))
+        })
+        .cloned()
+        .unwrap_or(projected);
     signature.parameters = vec![Parameter {
-        ty: project(&read.parameters[index].ty),
+        ty,
         ..read.parameters[index].clone()
     }];
     let packs = PackTypes::new(&signature.generics, type_packs);
