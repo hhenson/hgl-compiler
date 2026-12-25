@@ -81,6 +81,8 @@ mod same_state;
 mod services;
 #[path = "emit/sources.rs"]
 mod sources;
+#[path = "emit/struct_templates.rs"]
+mod struct_templates;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
@@ -5766,111 +5768,6 @@ test applied_bundle_schemas {
     assert!(types.contains(
         "::hglrt::nominal_struct_name<\"InferredRow\", ::hglrt::type_arg_slot, ::hglrt::value_arg<N_p_>>"
     ));
-}
-
-/// GEN-10, TYPE-3: a struct whose last generic parameter is a type pack is a
-/// C++ class template over a parameter pack, which a tuple field expands, and
-/// its concrete application names the pack's types in order (#1689). A pack
-/// that is not last, a second one, one a parent or a layout query goes with,
-/// or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
-/// and none is held as a temporal bundle.
-#[test]
-fn a_struct_with_a_type_pack_is_written() {
-    let emitted = emit_with(
-        &[(
-            "demo.pack-struct.hgl",
-            r#"module demo.pack_struct
-
-struct Row<...Ts> { cells: tuple<str, ...Ts> }
-
-struct Mixed<T, ...Ts> {
-    head: T
-    cells: tuple<T, ...Ts>
-}
-
-test concrete {
-    let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
-    assert row.cells[2] == 250
-    let mixed = Mixed<str, i64>(head: "h", cells: ("x", 1))
-    assert mixed.cells[1] == 1
-}
-"#,
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    for test in &emitted.output.tests {
-        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
-    }
-    let text_of = |path: &str| {
-        &emitted
-            .output
-            .files
-            .iter()
-            .find(|file| file.path == path)
-            .expect("generated file")
-            .text
-    };
-    let types = text_of("modules/type-demo-pack_struct.h");
-    assert!(
-        types.contains("template <class... Ts_p_>\nstruct Row_hgl\n{"),
-        "{types}"
-    );
-    assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));
-    assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Mixed_hgl\n{"));
-    // The delta's property holds each position's delta, as the pack does.
-    assert!(types.contains(
-        "::std::optional<::hglrt::tuple_delta_t<::std::tuple<::hgraph::Str, ::hglrt::held_t<Ts_p_>...>, ::hgraph::Str, ::hglrt::delta_t<Ts_p_>...>>"
-    ), "{types}");
-    let module = text_of("modules/mod-demo-pack_struct.cpp");
-    assert!(
-        module.contains("Row_hgl<::hgraph::Str, ::hgraph::Int>"),
-        "{module}"
-    );
-    assert!(module.contains("Mixed_hgl<::hgraph::Str, ::hgraph::Int>"));
-
-    let refused = emit(&[(
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "struct Front<...Ts, T> { cells: tuple<T, ...Ts> }\n",
-            "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
-            "abstract struct Base { id: i64 }\n",
-            "struct Child<...Ts> : Base { cells: tuple<...Ts> }\n",
-            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
-            "struct Token<const K: Type> { n: i64 }\n",
-            "const fn empty<T>() -> list<T> => []\n",
-            "struct Queried<T, ...Ts> {\n",
-            "    element: T\n",
-            "    token: Token<type(empty<T>())>\n",
-            "    cells: tuple<...Ts>\n",
-            "}\n",
-            "abstract struct Open<...Ts> { cells: tuple<...Ts> }\n",
-            "struct Sub : Open<i64> { extra: i64 }\n",
-            "struct Forwarding<...Ts> : Open<...Ts> { extra: i64 }\n",
-            "struct Box<T> { value: T }\n",
-            "struct Wrapped<...Ts> { inner: Box<tuple<...Ts>> }\n",
-            "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
-            "fn tagged(value: Tagged<i64>) -> i64 {\n",
-            "    when { return 1 }\n",
-            "}\n",
-        ),
-    )]);
-    let kind = "the hgraph target does not write a generic parameter of this kind of a struct yet";
-    assert_eq!(
-        refused.reported,
-        [
-            format!("m.hgl:2:8 {kind}"),
-            format!("m.hgl:3:8 {kind}"),
-            format!("m.hgl:5:8 {kind}"),
-            format!("m.hgl:6:8 {kind}"),
-            format!("m.hgl:9:8 {kind}"),
-            format!("m.hgl:14:17 {kind}"),
-            "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
-            format!("m.hgl:16:8 {kind}"),
-            format!("m.hgl:18:8 {kind}"),
-        ]
-    );
 }
 
 /// Structs, sets, dictionaries and deltas as values (TYPE-3 to TYPE-6,

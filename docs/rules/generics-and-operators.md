@@ -47,6 +47,10 @@ hgraph: partial
 
 - Writes each demanded concrete value or temporal function instance and ordinary generic
   struct templates. Keeps references to instances in the declaring module.
+- An instance whose value parameter is a constant held by its name, a struct or what a
+  call computes, or a field of one, reads that constant (UNIT-13, #2476). Two names of
+  equal values are two instances. One declared `T` and given to a `T?` parameter is
+  reported (TYPE-14).
 - Left: An unresolved or unavailable instance is reported. Generic struct template and
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.
@@ -301,9 +305,9 @@ hgraph: partial
 - C++ uses the analysed argument order, names and types when it writes each pack's
   parameters, including an empty capture.
 - Quantifier verdicts and bindings are settled in the analyser before C++ emission.
-- A struct whose last generic parameter is a pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689).
+- A struct with a type pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689). C++ takes the pack last, so the parameters declared after it stand before it in the template; the struct's name and its nominal schema keep the declared order (#2368).
 - Such a struct with no generic value has hgraph bundle traits, each of the pack's types a bundle argument (`bundle_value<Ts_>...`), so a concrete application is a temporal value (TYPE-9, #1815). An application with no type argument at all is named bare, `Tagged`, as the analyser writes it; a fixed argument stays beside an empty pack, `Fixed<i64>`.
-- Left: reading a pack as a whole and `schemas(pack)`; a struct pack that is not the last parameter, a second one, one named other than as a direct tuple position (`Ts[key]`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), or beside a reflected layout query; a struct with a pack that has a parent (a child passing `...Ts` to a generic parent) or is another struct's parent, refused in its declaration and in each application (`Parent<i64>`); the hgraph bundle traits of such a struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
+- Left: reading a pack as a whole and `schemas(pack)`; a second struct pack, one named other than as a direct tuple position (`Ts[key]`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), one beside a reflected layout query, or one passed on past its parent's own pack (`F<...Us> : Base<...Us>` of `Base<...Ts, U>`); the hgraph bundle traits of an abstract struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
 
 ## GEN-11
 

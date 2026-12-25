@@ -693,8 +693,8 @@ fn a_struct_is_a_value_of_the_abstract_structs_it_inherits_from() {
         "const fn down(x: Base) -> Child => x\n",
         "const fn boxed(x: Whole) -> Boxed<i64> => x\n",
         "const fn unboxed(x: Whole) -> Boxed<str> => x\n",
-        // A type pack passed on to a parent is not put in place here:
-        // the parent may be the application expected.
+        // GEN-10: a type pack passed on to a parent gives it the types
+        // the struct is given.
         "abstract struct Wide<...Ts> { width: i64 }\n",
         "struct Narrow<...Ts> : Wide<...Ts> { }\n",
         "const fn packed(x: Narrow<i64>) -> Wide<i64> => x\n",
@@ -702,6 +702,12 @@ fn a_struct_is_a_value_of_the_abstract_structs_it_inherits_from() {
         "struct Kept<T> : Boxed<T> { }\n",
         "const fn kept<T>(x: Kept<T>) -> Boxed<T> => x\n",
         "const fn lost<T>(x: Kept<T>) -> Boxed<i64> => x\n",
+        "const fn repacked(x: Narrow<i64>) -> Wide<str> => x\n",
+        "const fn open<...Us>(x: Narrow<...Us>) -> Wide<...Us> => x\n",
+        "abstract struct Ended<...Ts, U> { last: U }\n",
+        "struct Last<...Ts, U> : Ended<...Ts, U> { }\n",
+        "const fn ended(x: Last<i64, str>) -> Ended<i64, str> => x\n",
+        "const fn swapped(x: Last<i64, str>) -> Ended<str, i64> => x\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -710,6 +716,8 @@ fn a_struct_is_a_value_of_the_abstract_structs_it_inherits_from() {
             "m.hgl:11:36 type/type.mismatch EXPR-5",
             "m.hgl:13:45 type/type.mismatch EXPR-5",
             "m.hgl:19:47 type/type.mismatch EXPR-5",
+            "m.hgl:20:51 type/type.mismatch EXPR-5",
+            "m.hgl:25:59 type/type.mismatch EXPR-5",
         ]
     );
 }

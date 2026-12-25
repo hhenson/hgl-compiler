@@ -206,6 +206,7 @@ pub(crate) use reports::TestEqualities;
 mod readings;
 mod requirement_solver;
 mod requirements;
+pub(crate) use requirements::types_may_meet;
 mod selection;
 pub(crate) use crate::instance_set::bounded_instance_key;
 pub(crate) use requirements::check_requirement_operands;

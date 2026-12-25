@@ -153,11 +153,12 @@ pub(super) fn cpp_type_in_with(
                         cpp_type_in_with(program, element, within, keeps)?
                     )
                 }
-                // The size of a generic struct's own (GEN-13).
-                Some(ConstantValue::Parameter { name, .. }) if within.is_some() => format!(
+                // A size of a generic struct's own (GEN-13), or one worked
+                // out from it, `N + 1` (TYPE-10).
+                Some(size) if within.is_some() => format!(
                     "::std::array<{}, {}>",
                     cpp_type_in_with(program, element, within, keeps)?,
-                    names::template_parameter(name)
+                    composites::integer_expression(program, size)?
                 ),
                 _ => return None,
             }

@@ -1317,7 +1317,7 @@ impl StructType {
     /// a type pack takes what the parameters on both sides of it leave:
     /// `Tagged<i64, str, 3>` of `<...Ts, const n: i64>` gives `Ts` two.
     /// Empty where the application gives too few, which has been reported.
-    pub(crate) fn taken(&self, slot: usize, count: usize) -> std::ops::Range<usize> {
+    pub fn taken(&self, slot: usize, count: usize) -> std::ops::Range<usize> {
         let one = |at: usize| at..at + 1;
         let Some(pack) = self
             .generics
@@ -1344,10 +1344,7 @@ impl StructType {
     }
 
     /// Each parameter that is no pack, with the argument it takes.
-    pub(crate) fn single_arguments<'a>(
-        &self,
-        arguments: &'a [Argument],
-    ) -> Vec<(Location, &'a Argument)> {
+    pub fn single_arguments<'a>(&self, arguments: &'a [Argument]) -> Vec<(Location, &'a Argument)> {
         self.first_arguments(arguments, arguments.len())
     }
 

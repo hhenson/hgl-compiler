@@ -68,7 +68,9 @@ lowering: partial
 hgraph: partial
 
 - Uses nominal C++ struct types and abstract bases, generating a template for supported
-  generic arguments, a last type pack among them (`template <class... Ts_>`, #1689).
+  generic arguments, a type pack among them, written last (`template <class... Ts_>`, #1689).
+  A struct with a pack is a parent and has parents, and passes its pack on inside a
+  parent's own pack (GEN-10).
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
@@ -82,7 +84,7 @@ hgraph: partial
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
   itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
-  struct pack other than a last one that fields name as a tuple's position (GEN-10).
+  second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
 
 ## TYPE-4
 
@@ -388,6 +390,9 @@ hgraph: partial
   list uses hgraph's native `TSL<S, 0>` and an empty `std::array`. Its bundle
   field keeps the zero extent. A comprehension or map whose fixed result has
   no position is wired as a constant.
+- A size worked out from a struct's own generic value parameter, `list<i64, N + 1>`
+  or the argument of `Box<N + 1>`, by `+`, `-`, `*`, `//`, `%` and negation, is a C++
+  constant expression of the struct's template (#2459).
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
   A lifted call waits until every position of its connection is valid (FN-12).
