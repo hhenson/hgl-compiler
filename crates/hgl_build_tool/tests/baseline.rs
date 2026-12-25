@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::env::consts::EXE_SUFFIX;
 use std::fmt::Write as _;
 use std::fs;
@@ -16,9 +17,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use common::keyed::{self, checked, every_key, one_key};
+use common::members::Act::{self, Clear, Remove, Set};
+use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
 use common::{Program, START, Ticking, every};
-use hgl_engine::{Driver, FOREVER, Failures, Next, Plan, Run, Wire, Wiring};
+use hgl_engine::{
+    Cx, Dict, Driver, FOREVER, Failures, Fault, In, Join, Next, NodeDesc, Out, Piece, Plan, Run,
+    Stored, Time, Wire, Wiring, stored,
+};
 
 #[path = "../../../runtime/rust/tests/common/mod.rs"]
 #[expect(
@@ -32,6 +39,14 @@ mod common;
 type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
+
+/// The modules, with their tests.
+const MODULES: [(&str, &[Case]); 4] = [
+    ("children", CHILDREN),
+    ("keyed", KEYED),
+    ("scalar", SCALAR),
+    ("timed", TIMED),
+];
 
 /// The tests of `scalar.hgl`.
 const SCALAR: &[Case] = &[
@@ -58,6 +73,52 @@ const TIMED: &[Case] = &[
     ("division_by_zero", division_by_zero, DIVISION),
     ("failure_of_lower_rank", failure_of_lower_rank, DIVISION),
     ("failing_start", failing_start, DIVISION),
+];
+
+/// The tests of `keyed.hgl`.
+const KEYED: &[Case] = &[
+    (
+        "control_100",
+        |w| *w = checked(one_key(1000, 100), false),
+        None,
+    ),
+    (
+        "control_dense_100",
+        |w| *w = checked(every_key(1000, 100), false),
+        None,
+    ),
+    ("mapped_1", |w| *w = checked(one_key(1000, 1), true), None),
+    (
+        "mapped_100",
+        |w| *w = checked(one_key(1000, 100), true),
+        None,
+    ),
+    (
+        "mapped_5000",
+        |w| *w = checked(one_key(1000, 5000), true),
+        None,
+    ),
+    (
+        "mapped_dense_100",
+        |w| *w = checked(every_key(1000, 100), true),
+        None,
+    ),
+    ("mapped_out_3", mapped_out, None),
+];
+
+/// The tests of `children.hgl`.
+const CHILDREN: &[Case] = &[
+    ("life_5", life, None),
+    ("timed_wakes", timed_wakes, None),
+    ("soon_in_start", soon_in_start, None),
+    ("outer_join", |w| joined(w, Join::Outer), None),
+    ("inner_join", |w| joined(w, Join::Inner), None),
+    ("disjoint_keys", disjoint_keys, None),
+    ("key_without_value", key_without_value, None),
+    ("quiet_member", quiet_member, None),
+    ("emptied_and_filled", emptied_and_filled, None),
+    ("map_in_map", map_in_map, None),
+    ("failing_member", failing_member, DIVISION),
 ];
 
 /// Wires a program over the ticks that `n: 1000` gives.
@@ -118,18 +179,288 @@ fn failing_start(wiring: &mut Wiring) {
     wiring.result(made);
 }
 
+fn mapped_out(wiring: &mut Wiring) {
+    let source = wiring.node::<keyed::Changes>(one_key(5, 3), ());
+    let made = keyed::mapped(wiring, source);
+    wiring.node::<Published>(NUMBERS, (made,));
+}
+
+// The programs of `children.hgl`. The dictionaries of the engine have keys of
+// `i64` alone so far, so 1, 2 and 3 stand for the names of the keys. A list
+// that gives a whole dictionary is written as the change that it makes.
+
+/// `map(P, d)`, for a `P` of one node.
+fn over<P: Piece<Consts = (), In = (i64,), Out = i64>>(
+    wiring: &mut Wiring,
+    d: Vec<(Time, Vec<Act>)>,
+) {
+    let d = dict(wiring, d);
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        inner.node::<P>((), (v,))
+    });
+    wiring.node::<Published>(FROM_A, (made,));
+}
+
+/// `map{join}(P, a, b)`, in the same way.
+fn over_two<P: Piece<Consts = (), In = (i64, i64), Out = i64>>(
+    wiring: &mut Wiring,
+    join: Join,
+    a: Vec<(Time, Vec<Act>)>,
+    b: Vec<(Time, Vec<Act>)>,
+) {
+    let (a, b) = (dict(wiring, a), dict(wiring, b));
+    let made = wiring.map(MAP, join, (a, b), |inner, (a, b)| {
+        inner.node::<P>((), (a, b))
+    });
+    wiring.node::<Published>(FROM_X, (made,));
+}
+
+fn life(wiring: &mut Wiring) {
+    let d = vec![
+        (0, vec![Set(1, 1)]),
+        (1, vec![Remove(1), Set(2, 2)]),
+        (2, vec![Set(3, 3), Remove(1)]),
+        (4, vec![Remove(2), Remove(3), Set(1, 5)]),
+    ];
+    let d = dict(wiring, d);
+    let base = value(wiring, vec![(0, 1), (3, 2)]);
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        let (key, base) = (inner.key(), inner.outer(base));
+        inner.node::<members::Hooked>((), (key, v, base))
+    });
+    wiring.node::<Published>(FROM_A, (made,));
+}
+
+fn timed_wakes(wiring: &mut Wiring) {
+    let d = vec![
+        (0, vec![Set(1, 1), Set(2, 2)]),
+        (2, vec![Remove(1)]),
+        (3, vec![Remove(2), Set(1, 4)]),
+        (4, vec![Remove(1), Set(2, 6)]),
+    ];
+    over::<members::Waiter>(wiring, d);
+}
+
+fn soon_in_start(wiring: &mut Wiring) {
+    let d = vec![(0, vec![Set(1, 1)]), (1, vec![Remove(1), Set(2, 2)])];
+    over::<members::Soon>(wiring, d);
+}
+
+fn joined(wiring: &mut Wiring, join: Join) {
+    let a = vec![
+        (0, vec![Set(1, 1), Set(2, 2)]),
+        (1, vec![Remove(1)]),
+        (3, vec![Set(1, 4)]),
+    ];
+    let b = vec![
+        (0, vec![Set(2, 5)]),
+        (1, vec![Set(1, 7), Set(2, 5)]),
+        (4, vec![Remove(1)]),
+    ];
+    over_two::<members::Both>(wiring, join, a, b);
+}
+
+fn disjoint_keys(wiring: &mut Wiring) {
+    let a = vec![(0, vec![Set(1, 1)]), (2, vec![Set(1, 2)])];
+    let b = vec![(1, vec![Set(2, 2)]), (2, vec![Remove(2), Set(1, 3)])];
+    over_two::<members::Pair>(wiring, Join::Inner, a, b);
+}
+
+fn key_without_value(wiring: &mut Wiring) {
+    let a = vec![(0, vec![Set(1, 1)])];
+    let b = vec![(0, vec![Set(2, 2)]), (1, vec![Remove(2), Set(3, 1)])];
+    over_two::<members::Lone>(wiring, Join::Outer, a, b);
+}
+
+fn quiet_member(wiring: &mut Wiring) {
+    let d = vec![
+        (0, vec![Set(1, 1), Set(2, 20)]),
+        (1, vec![Set(1, 30), Remove(2)]),
+        (2, vec![Remove(1), Set(2, 3)]),
+    ];
+    over::<members::Silent>(wiring, d);
+}
+
+fn emptied_and_filled(wiring: &mut Wiring) {
+    let d = vec![
+        (0, vec![Set(1, 1), Set(2, 2)]),
+        (1, vec![Set(2, 5)]),
+        (2, vec![Clear]),
+        (3, vec![Set(1, 3)]),
+    ];
+    over::<members::Count>(wiring, d);
+}
+
+/// A row is written as a number: its last digit is the entry of `a`, the one
+/// before that of `b`.
+fn map_in_map(wiring: &mut Wiring) {
+    let numbers = vec![
+        (0, vec![Set(1, 21)]),
+        (1, vec![Remove(1), Set(2, 3)]),
+        (2, vec![Remove(1)]),
+        (3, vec![Remove(2), Set(1, 1)]),
+    ];
+    let numbers = dict(wiring, numbers);
+    let d = rows(wiring, numbers);
+    let base = value(wiring, vec![(0, 1)]);
+    let made = wiring.map(OUTER, Join::Inner, (d,), |inner, (row,)| {
+        let base = inner.outer(base);
+        inner.map(INNER, Join::Inner, (row,), |inner, (v,)| {
+            let base = inner.outer(base);
+            inner.node::<members::Cell>((), (v, base))
+        })
+    });
+    wiring.node::<PublishedRows>(ROWS, (made,));
+}
+
+fn failing_member(wiring: &mut Wiring) {
+    let d = vec![(0, vec![Set(1, 1)]), (1, vec![Set(2, 0), Set(1, 3)])];
+    over::<members::Div>(wiring, d);
+}
+
+stored! {
+    /// The keys of a dictionary, and of those in its entries, as the program
+    /// has them: the letter that stands for 0, or `NUMBER` for a number.
+    struct Names { keys: i64, inner: i64 }
+}
+const NUMBER: i64 = 0;
+const NUMBERS: Names = names(NUMBER, NUMBER);
+/// 1 is `a`.
+const FROM_A: Names = names(b'a' as i64 - 1, NUMBER);
+/// 1 is `x`.
+const FROM_X: Names = names(b'x' as i64 - 1, NUMBER);
+/// The same, and in a row 0 is `a`.
+const ROWS: Names = names(b'x' as i64 - 1, b'a' as i64);
+
+const fn names(keys: i64, inner: i64) -> Names {
+    Names { keys, inner }
+}
+
+/// The text of a key.
+fn name(key: i64, zero: i64) -> String {
+    if zero == NUMBER {
+        return key.to_string();
+    }
+    let letter = u8::try_from(zero + key).expect("a letter");
+    format!("\"{}\"", char::from(letter))
+}
+
+/// A type whose text a record has (`docs/architecture/runner.md`).
+trait Text: Stored + Sized {
+    fn type_of(names: &Names) -> String;
+    /// The change of this cycle.
+    fn delta(input: In<'_, Self>, names: &Names) -> String;
+    /// All that is there.
+    fn held(input: In<'_, Self>, names: &Names) -> String;
+}
+
+impl Text for i64 {
+    fn type_of(_: &Names) -> String {
+        "i64".to_owned()
+    }
+    fn delta(input: In<'_, i64>, names: &Names) -> String {
+        Self::held(input, names)
+    }
+    fn held(input: In<'_, i64>, _: &Names) -> String {
+        input.value().expect("it has a value").to_string()
+    }
+}
+
+/// `[..]`, in the order of the texts.
+fn listed(texts: impl Iterator<Item = String>) -> String {
+    let mut texts: Vec<_> = texts.collect();
+    texts.sort_unstable();
+    format!("[{}]", texts.join(", "))
+}
+
+impl<V: Text> Text for Dict<V> {
+    fn type_of(names: &Names) -> String {
+        let key = if names.keys == NUMBER { "i64" } else { "str" };
+        format!("dict<{key}, {}>", V::type_of(&names_inside(names)))
+    }
+
+    fn delta(input: In<'_, Self>, names: &Names) -> String {
+        let (inside, of) = (names_inside(names), Self::type_of(names));
+        let updated = input.updated().map(|(key, entry)| {
+            let entry = V::delta(entry, &inside);
+            format!("{}: {entry}", name(key, names.keys))
+        });
+        let removed = input.removed().map(|key| name(key, names.keys));
+        let (updated, removed) = (listed(updated), listed(removed));
+        format!("delta<{of}>(updated: {updated}, removed: {removed})")
+    }
+
+    fn held(input: In<'_, Self>, names: &Names) -> String {
+        let inside = names_inside(names);
+        listed(input.keys().filter_map(|key| {
+            let entry = input.get(key).filter(|entry| entry.valid())?;
+            let entry = V::held(entry, &inside);
+            Some(format!("{}: {entry}", name(key, names.keys)))
+        }))
+    }
+}
+
+/// The names in the entries.
+fn names_inside(names: &Names) -> Names {
+    self::names(names.inner, NUMBER)
+}
+
+thread_local! {
+    /// The texts that a [`Published`] wrote in this cycle.
+    static PUBLISHED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Writes a node that records the dictionary a program gives, as core's `record`
+/// does on hgraph: it reads it as any node does. So there is no cell where the
+/// node that gives the dictionary fails, as that wakes no reader.
+macro_rules! published {
+    ($name:ident, $of:ty) => {
+        stored! {
+            struct $name {}
+        }
+        impl Piece for $name {
+            const DESC: &'static NodeDesc = &desc("published", 100);
+            const SINK: bool = true;
+            type Consts = Names;
+            type In = ($of,);
+            type Out = ();
+
+            fn init(_: &Names) -> Result<Self, Fault> {
+                Ok($name {})
+            }
+
+            fn run(
+                &mut self,
+                names: &Names,
+                (made,): (In<'_, $of>,),
+                _: &mut Out<'_, ()>,
+                _: &mut Cx<'_>,
+            ) -> Result<(), Fault> {
+                if made.modified() {
+                    let (delta, held) = (Text::delta(made, names), Text::held(made, names));
+                    let text = format!("{delta}, holding {held}");
+                    PUBLISHED.with_borrow_mut(|texts| texts.push(text));
+                }
+                Ok(())
+            }
+        }
+    };
+}
+published!(Published, Dict<i64>);
+published!(PublishedRows, Dict<Dict<i64>>);
+
 /// Simulates a graph, and writes a `cell` for each value that its `i64` result
-/// publishes.
+/// or its [`Published`] publishes.
 fn simulate(plan: &Arc<Plan>, record: &mut String) -> Result<(), Failures> {
     let mut run = Run::start(plan, START, FOREVER)?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
         // What a cycle published before it failed is in the record too.
-        let result = run.root().result::<i64>().expect("it has a result");
-        if result.modified()
-            && let Some(value) = result.value()
-        {
-            writeln!(record, "cell {} {value}", now - START).unwrap();
+        let result = run.root().result::<i64>();
+        let value = result.filter(|result| result.modified());
+        let value = value.and_then(|result| result.value().map(i64::to_string));
+        for text in value.into_iter().chain(PUBLISHED.take()) {
+            writeln!(record, "cell {} {text}", now - START).unwrap();
         }
         done?;
     }
@@ -161,11 +492,12 @@ fn record(name: &str, cases: &[Case], record: &mut String) {
     }
 }
 
-/// The engine's record of every program that it has nodes for.
+/// The engine's record of every program.
 fn engines_record() -> String {
     let mut made = "target hgl-rust\n".to_owned();
-    record("scalar", SCALAR, &mut made);
-    record("timed", TIMED, &mut made);
+    for (name, cases) in MODULES {
+        record(name, cases, &mut made);
+    }
     made
 }
 
@@ -217,18 +549,19 @@ fn compared(name: &str, record: &str) -> (Option<i32>, String) {
     )
 }
 
-/// Every program the engine has nodes for gives hgraph's cells at hgraph's
-/// times, or breaks as it does. The others are on the engine's list,
-/// `runtime/rust/ci/unsupported_cases.toml`.
+/// Every program gives hgraph's cells at hgraph's times, or breaks as it does.
+/// None is left on the engine's list, `runtime/rust/ci/unsupported_cases.toml`.
 #[test]
 fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
-    let ran = SCALAR.len() + TIMED.len();
-    assert!(
-        said.starts_with(&format!("tests: {ran} compared, 0 different,")),
-        "{said}"
+    let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
+    assert_eq!(ran, 33);
+    let counts = format!(
+        "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
+         0 accepted, 0 pending"
     );
+    assert_eq!(said.trim_end(), counts);
 }
 
 /// The comparison sees one wrong value and one wrong time.
