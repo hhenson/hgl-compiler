@@ -191,7 +191,7 @@ void exact_texts() {
 /// A value type that says no text.
 struct Silent {
     int value = 0;
-    friend bool operator==(const Silent&, const Silent&) = default;
+    [[maybe_unused]] friend bool operator==(const Silent&, const Silent&) = default;
 };
 static_assert(!hglrt::testing::detail::has_text<Silent, Silent>);
 static_assert(!hglrt::testing::detail::has_text<hglrt::list<Silent>, hglrt::delta_t<hglrt::list<Silent>>>);
