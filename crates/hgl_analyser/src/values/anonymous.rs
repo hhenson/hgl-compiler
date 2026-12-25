@@ -147,7 +147,8 @@ impl Typer<'_> {
     /// `specialization` is `Some(temporal)` for a static argument read in
     /// the phase FN-17 gives it, and `direct_call` the site and arguments
     /// of a direct call (FN-7). Either is given its closed definition; a
-    /// direct call's only where it is value code ([`Self::closes_direct`]).
+    /// direct call's only where it is value code ([`Self::closes_direct`])
+    /// or a connection reaches it ([`Self::composes_direct`]).
     fn checked_anonymous(
         &mut self,
         function: &SourceUse,
@@ -375,8 +376,8 @@ impl Typer<'_> {
 
     /// The direct call `(fn(x) => x + 1)(7)` supplies the parameter
     /// and result context for types the function leaves unwritten
-    /// (FN-7). Its result is still an ordinary value, with no type
-    /// representing the function itself.
+    /// (FN-7). Its result is an ordinary value, or a connection where a
+    /// graph gives it one, with no type representing the function itself.
     pub(super) fn call_anonymous(
         &mut self,
         function: &SourceUse,
@@ -452,7 +453,8 @@ impl Typer<'_> {
         // captures, as it calls a static function argument (FN-17). A
         // later instance must still check a body that waits for pack
         // inputs, even though the direct anonymous call then has no
-        // representation (CTRL-16), as a graph's direct call has none.
+        // representation (CTRL-16), as a graph's direct call given
+        // ordinary values alone has none (#2448).
         let callee = if needs_pack_inputs {
             Callee::DeferredPackCall
         } else if live_result && definition.is_none() {
