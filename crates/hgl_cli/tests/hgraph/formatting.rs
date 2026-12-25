@@ -711,8 +711,9 @@ fn core_differences(file: &str) -> Vec<String> {
         .collect()
 }
 
-/// DBG-1, DBG-3 and DBG-9: the HGL candidate forwards both packs and
-/// writes the lines where calls execute, outside the host's records.
+/// DBG-1 to DBG-6, DBG-8 and DBG-9: the value, graph and trigger candidates
+/// write the lines Core records for its cases, byte for byte, outside the
+/// host's records.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn value_debug_print_runs_on_the_sdk() {
@@ -774,65 +775,61 @@ fn value_debug_print_runs_on_the_sdk() {
     }
     // The count follows the file, so it does not see a case leave it. Core's
     // record of what each case writes names the cases, but for the one whose
-    // line holds the wall-clock year, which is run by name below.
+    // line holds the wall-clock year, which is run by name below. The bytes
+    // are the case's own, whole: a cycle that writes nothing adds none, and a
+    // line that is missing, wrong or written twice fails (#1569).
     let record: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../spec/hgl_core/tests/core_conformance/run_output.json"
     ))
     .unwrap();
-    let named: Vec<&String> = record
+    let recorded: Vec<(&String, &serde_json::Value)> = record
         .as_object()
         .unwrap()
-        .keys()
-        .filter(|name| name.starts_with("core_conformance::debug_print_"))
-        .filter(|name| !different.contains(name))
+        .iter()
+        .filter(|(name, _)| name.starts_with("core_conformance::debug_print_"))
+        .filter(|(name, _)| !different.contains(name))
         .collect();
-    assert!(!named.is_empty(), "Core records no `debug_print` case");
-    for name in named {
+    assert!(!recorded.is_empty(), "Core records no `debug_print` case");
+    let results = root.join("results");
+    let run = |case: &str| {
+        let output = run_test_case(&kept, &results, "core_conformance", case);
+        assert!(output.status.success(), "{case}: {}", text(&output.stderr));
+        let outcome = fs::read_to_string(&results).unwrap();
+        assert_eq!(
+            outcome.lines().collect::<Vec<_>>(),
+            ["start 0", "passed 0"],
+            "{case}"
+        );
+        (text(&output.stdout), text(&output.stderr))
+    };
+    for (name, streams) in recorded {
         let row = format!("passed   executable  {name}");
         assert!(
             stdout.lines().any(|line| line == row),
             "{name} did not pass:\n{stdout}"
         );
+        // Each line of the record ends in one line feed.
+        let bytes = |stream: &str| {
+            let lines = streams[stream].as_array().unwrap();
+            lines
+                .iter()
+                .map(|line| format!("{}\n", line.as_str().unwrap()))
+                .collect::<String>()
+        };
+        let case = name.rsplit_once("::").unwrap().1;
+        assert_eq!(run(case), (bytes("stdout"), bytes("stderr")), "{name}");
     }
 
-    let results = root.join("results");
-    for (case, expected) in [
-        (
-            "debug_print_writes_value_lines",
-            "ready\nquote 100.00 / 102.00\nscore: 07\n",
-        ),
-        (
-            "debug_print_writes_in_a_handler",
-            "tick 1 is 10\ncount 1\ntick 2 is 40\ncount 2\n",
-        ),
-        (
-            "debug_print_uses_explicit_marks_and_wall_time",
-            "*7\n7\nwall ",
-        ),
-    ] {
-        let output = run_test_case(&kept, &results, "core_conformance", case);
-        assert!(output.status.success(), "{case}: {}", text(&output.stderr));
-        assert!(output.stderr.is_empty(), "{case}: {}", text(&output.stderr));
-        let printed = text(&output.stdout);
-        if case == "debug_print_uses_explicit_marks_and_wall_time" {
-            let year = printed
-                .strip_prefix(expected)
-                .and_then(|text| text.strip_suffix('\n'))
-                .unwrap_or_else(|| panic!("{case}: {printed:?}"));
-            assert!(
-                year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()),
-                "{case}: {printed:?}"
-            );
-        } else {
-            assert_eq!(printed, expected, "{case}");
-        }
-        let recorded = fs::read_to_string(&results).unwrap();
-        assert_eq!(
-            recorded.lines().collect::<Vec<_>>(),
-            ["start 0", "passed 0"],
-            "{case}"
-        );
-    }
+    let (printed, errors) = run("debug_print_uses_explicit_marks_and_wall_time");
+    assert!(errors.is_empty(), "{errors}");
+    let year = printed
+        .strip_prefix("*7\n7\nwall ")
+        .and_then(|text| text.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{printed:?}"));
+    assert!(
+        year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()),
+        "{printed:?}"
+    );
 }
 
 /// FN-14, FN-17 and FMT-3: specialized callbacks carry the const inputs
