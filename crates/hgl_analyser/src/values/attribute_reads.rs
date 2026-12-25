@@ -44,19 +44,19 @@ impl<'a> Typer<'a> {
         if let Some(read) = self.member_name(name) {
             // The value is read once to learn its type. The read is
             // taken back when the language has no member of it to read.
-            let mark = self.mark();
-            let base = self.projection_base(value);
-            let generic = self.generic_struct(&base.ty, &read);
-            if !generic && !language_member(&base.ty) {
-                self.take_back(mark, false);
+            let mut awaits_type = false;
+            let Some(base) = self.projected(value, |typer, ty| {
+                awaits_type = instance_type(ty);
+                language_member(ty) || typer.generic_struct(ty, &read)
+            }) else {
                 // GEN-7e: an instance selects as the use written with its
                 // own types does, and there the type can be one the
                 // language reads members of.
-                if instance_type(&base.ty) {
+                if awaits_type {
                     self.results.defer_field_loop();
                 }
                 return None;
-            }
+            };
             // GEN-7: each instance reads the body again, where the name is
             // its value. The read of a generic struct's field is left to the
             // instances by `member_of`.
@@ -328,12 +328,7 @@ impl<'a> Typer<'a> {
 /// a dictionary or a tuple, through a `T?` or a result (GEN-19e) and of an
 /// `atomic<S>` (GEN-19d: "structural or atomic").
 fn indexes(ty: &Type) -> bool {
-    match ty {
-        Type::Nullable(inner) | Type::Atomic(inner) | Type::Result { value: inner, .. } => {
-            indexes(inner)
-        }
-        ty => index_collection(ty),
-    }
+    index_collection(owner_shape(ty))
 }
 
 /// True when the language reads a member of a value of `ty` itself: a
@@ -346,10 +341,15 @@ fn language_member(ty: &Type) -> bool {
     }
 }
 
-/// GEN-19e: what a member of a value of `ty` is read of, through a `T?`,
-/// a result and an `atomic<S>`.
+/// GEN-19e: what a member or an element of a value of `ty` is read of,
+/// through a `T?`, a result and an `atomic<S>`.
 fn owner_shape(ty: &Type) -> &Type {
-    super::members::index_base_shape(ty)
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::Result { value: inner, .. } => {
+            owner_shape(inner)
+        }
+        ty => ty,
+    }
 }
 
 /// True when only an instance says whether the language reads a member of
