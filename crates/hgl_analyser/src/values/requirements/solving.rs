@@ -32,6 +32,28 @@ pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
     without_strip_null(ty.clone(), true).unwrap_or(ty)
 }
 
+/// `argument` with each `strip_null(T)` of a resolved T read (GEN-3d).
+pub(super) fn resolved_argument(argument: Argument) -> Argument {
+    match argument {
+        Argument::Type(ty) => Argument::Type(strip_null_where_resolved(ty)),
+        argument => argument,
+    }
+}
+
+/// The same for each of `arguments`, copied only where one names a
+/// `strip_null`.
+fn resolved_arguments(arguments: &[Argument]) -> Cow<'_, [Argument]> {
+    let named = |argument: &Argument| {
+        matches!(argument, Argument::Type(ty)
+            if ty.any_part(&|part| matches!(part, Type::StripNull(_)), &|_| false))
+    };
+    if arguments.iter().any(named) {
+        arguments.iter().cloned().map(resolved_argument).collect()
+    } else {
+        Cow::Borrowed(arguments)
+    }
+}
+
 /// Where [`Typer::member_answers`] keeps the member requirements it
 /// answers: the sites of the constraint calls required of every member
 /// ([`required_member_calls`]), and each read there that holds, with the
@@ -225,9 +247,13 @@ impl<'a> Typer<'a> {
         (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
+        // GEN-3d, TYPE-9: an argument is read as the types written in the
+        // condition are, so that a relation compares its two sides alike:
+        // `atomic<strip_null(bool?)>` is a `bool` on either.
+        let generics = resolved_arguments(generics);
         self.requires_for_trial(
             (module, declaration),
-            (generics, type_packs),
+            (&generics, type_packs),
             None,
             TrialFacts {
                 laws,

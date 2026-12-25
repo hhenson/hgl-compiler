@@ -49,7 +49,9 @@ Each quote comes with a token, an object that the connector lets go when the
 cycle that took the quote has ended. Its end makes room for another, so the
 thread stays at most `max_ahead` quotes ahead of the program, two where the
 `bind` does not say. A socket's reader would stop reading so. The run fails as
-it starts where `max_ahead` is not more than zero.
+it starts with `numeric.out_of_range` where `max_ahead` is not between 1 and
+`std::counting_semaphore<>::max() - 1` (one slot is kept for `stop()`'s
+wake-up).
 
 An adaptor of HGL is the one caller of the channel. To every other graph
 its prices are a `feed`:
@@ -97,8 +99,11 @@ passed   executable  examples.venue_book::changes_of_different_symbols_arrive_to
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
 passed   executable  examples.venue_link::a_venue_may_be_held_to_one_quote_at_a_time
 passed   executable  examples.venue_link::the_link_says_how_it_is
+passed   executable  examples.venue_link::max_ahead_of_zero_fails_at_start
+passed   executable  examples.venue_link::negative_max_ahead_fails_at_start
+passed   executable  examples.venue_link::max_ahead_past_the_limit_fails_at_start
 rejection cases: 0 passed, 0 failed
-executable cases: 4 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 The application prints each midpoint with the instant it was published,

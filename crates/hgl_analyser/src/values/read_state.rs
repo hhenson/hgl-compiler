@@ -23,7 +23,8 @@ use super::selection::SelectionMark;
 use super::typer::{CapturedOutput, Fact};
 use crate::body::Site;
 use crate::hir::{
-    self, Callee, Expr, Hook, LabelValue, Local, LocalId, PackKey, Stmt, ValueCategory,
+    self, BinaryOperator, Callee, Expr, Hook, LabelValue, Local, LocalId, PackKey, Stmt,
+    UnaryOperator, ValueCategory,
 };
 use crate::program::{PatternKey, PendingPattern};
 use crate::types::{Argument, ConstantValue, FunctionType, Signature, Type};
@@ -115,6 +116,325 @@ pub(super) struct LiftedChild {
 
 // ---- Children of a temporal input (TIME-1) ----
 
+/// Which entry of an input pack a child path or deferred guard starts at.
+/// Before fitting, a negative position on a positional pack stays relative
+/// to the pack's end (`FromEnd(k)` for `-k`, `k >= 1`) so it is neither lost
+/// nor confused with a fixed position (FN-19, TIME-4).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum EntryKey {
+    Key(PackKey),
+    FromEnd(u64),
+}
+
+impl EntryKey {
+    /// True where two pack entry selectors can denote the same entry for
+    /// some pack length within `bounds = (minimum, maximum)`.
+    pub(super) fn may_match(&self, other: &Self, (minimum, maximum): (u64, Option<u64>)) -> bool {
+        if self == other {
+            return true;
+        }
+        let (pos, from_end) = match (self, other) {
+            (Self::Key(PackKey::Position(pos)), Self::FromEnd(from_end))
+            | (Self::FromEnd(from_end), Self::Key(PackKey::Position(pos))) => {
+                (u64::try_from(*pos).ok(), *from_end)
+            }
+            _ => return false,
+        };
+        let Some(required) = pos.and_then(|pos| pos.checked_add(from_end)) else {
+            return false;
+        };
+        // Required length must fit in `i64` and lie within the pack's bounds.
+        i64::try_from(required).is_ok()
+            && required >= minimum
+            && maximum.is_none_or(|max| required <= max)
+    }
+}
+
+/// TIME-4, GEN-7a: true where two opposite-sign integer positions can name
+/// the same element of a fixed-length list `list<T, N>` or tuple, whose
+/// length `N = pos - neg` must fit in a positive `i64`.
+pub(super) fn opposite_sign_possible_length(a: i64, b: i64) -> bool {
+    match (a >= 0, b >= 0) {
+        (true, false) => a.checked_sub(b).is_some(),
+        (false, true) => b.checked_sub(a).is_some(),
+        _ => false,
+    }
+}
+
+/// What the length of a collection waits for (GEN-7a).
+#[derive(Debug, Clone)]
+pub(super) enum LengthTerm {
+    /// How many types the pack declared here has.
+    Pack(Location),
+    /// A constant with no value yet: a generic value parameter, `N`, or an
+    /// expression of one that is no sum, `N * M`.
+    Constant(ConstantValue),
+}
+
+// A constant has no `==` of its own: two are one where they are known to be.
+impl PartialEq for LengthTerm {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pack(left), Self::Pack(right)) => left == right,
+            (Self::Constant(left), Self::Constant(right)) => left.same(right) == Some(true),
+            _ => false,
+        }
+    }
+}
+
+/// The length of a fixed list or a tuple as a sum, each term with how many
+/// times it counts: `N + 1`, or 2 and the length of `Ts` for
+/// `tuple<i64, ...Ts, i64>`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Length {
+    terms: Vec<(LengthTerm, i128)>,
+    constant: i128,
+}
+
+impl Length {
+    /// The size `value` of a list; `None` where nothing is known of it, not
+    /// even that it is the same as itself.
+    pub(super) fn of(value: &ConstantValue) -> Option<Self> {
+        let sum = match value {
+            ConstantValue::Int(value) => {
+                return Some(Self {
+                    terms: Vec::new(),
+                    constant: i128::from(*value),
+                });
+            }
+            ConstantValue::Unary(UnaryOperator::Negate, inner) => {
+                Self::of(inner).and_then(|inner| Self::default().plus(&inner, -1))
+            }
+            ConstantValue::Binary(operator, left, right) => Self::of(left)
+                .zip(Self::of(right))
+                .and_then(|(left, right)| match operator {
+                    BinaryOperator::Add => left.plus(&right, 1),
+                    BinaryOperator::Subtract => left.plus(&right, -1),
+                    BinaryOperator::Multiply if left.terms.is_empty() => {
+                        Self::default().plus(&right, left.constant)
+                    }
+                    BinaryOperator::Multiply if right.terms.is_empty() => {
+                        Self::default().plus(&left, right.constant)
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        };
+        sum.or_else(|| {
+            (value.same(value) == Some(true)).then(|| Self {
+                terms: vec![(LengthTerm::Constant(value.clone()), 1)],
+                constant: 0,
+            })
+        })
+    }
+
+    /// Counts one more element.
+    pub(super) fn add_one(&mut self) {
+        self.constant += 1;
+    }
+
+    /// Counts the types of the pack declared at `pack`.
+    pub(super) fn add_pack(&mut self, pack: Location) {
+        let term = LengthTerm::Pack(pack);
+        match self.terms.iter_mut().find(|(known, _)| *known == term) {
+            Some((_, times)) => *times += 1,
+            None => self.terms.push((term, 1)),
+        }
+    }
+
+    /// This less `count` elements.
+    fn less(&self, count: i128) -> Option<Self> {
+        let mut rest = self.clone();
+        rest.constant = rest.constant.checked_sub(count)?;
+        Some(rest)
+    }
+
+    /// How many times `term` counts.
+    fn times(&self, term: &LengthTerm) -> i128 {
+        self.terms
+            .iter()
+            .find(|(known, _)| known == term)
+            .map_or(0, |(_, times)| *times)
+    }
+
+    /// This and `times` of `other`; `None` where a number overflows.
+    fn plus(&self, other: &Self, times: i128) -> Option<Self> {
+        let mut sum = self.clone();
+        sum.constant = sum
+            .constant
+            .checked_add(other.constant.checked_mul(times)?)?;
+        for (term, count) in &other.terms {
+            let count = count.checked_mul(times)?;
+            match sum.terms.iter_mut().find(|(known, _)| known == term) {
+                Some((_, known)) => *known = known.checked_add(count)?,
+                None => sum.terms.push((term.clone(), count)),
+            }
+        }
+        sum.terms.retain(|(_, count)| *count != 0);
+        Some(sum)
+    }
+}
+
+/// What the steps of one path ask of the lengths they count from, for a guard
+/// written from one end to admit a read written from the other (TIME-4).
+/// The lengths are one instance's, so they are asked together (GEN-7a).
+#[derive(Debug, Default)]
+pub(super) struct LengthConstraints {
+    /// Each is a sum that is zero.
+    equal: Vec<Length>,
+    /// Each is a sum that is not below zero.
+    at_least: Vec<Length>,
+}
+
+impl LengthConstraints {
+    /// Asks that positions `guard` and `read` of a collection of `length`
+    /// elements are both in it, and are one.
+    pub(super) fn same_element(&mut self, length: &Length, guard: i64, read: i64) {
+        for position in [guard, read].map(i128::from) {
+            let fewest = if position < 0 {
+                -position
+            } else {
+                position + 1
+            };
+            self.at_least.extend(length.less(fewest));
+        }
+        if (guard < 0) != (read < 0) {
+            let exact = (i128::from(guard) - i128::from(read)).abs();
+            self.equal.extend(length.less(exact));
+        }
+    }
+
+    /// False where no lengths meet every constraint at once. `bounds` gives
+    /// the fewest and the most a term can come to. True also where the
+    /// arithmetic is given up: the instance then decides.
+    pub(super) fn can_hold(self, bounds: &dyn Fn(&LengthTerm) -> (i128, i128)) -> bool {
+        self.solve(bounds).unwrap_or(true)
+    }
+
+    /// [`LengthConstraints::can_hold`], or `None` where a number overflows.
+    fn solve(mut self, bounds: &dyn Fn(&LengthTerm) -> (i128, i128)) -> Option<bool> {
+        if !whole_numbers_meet(self.equal.clone())? {
+            return Some(false);
+        }
+        // Each equality gives one term by the others, everywhere else.
+        for at in 0..self.equal.len() {
+            let row = self.equal[at].clone();
+            let Some((term, times)) = row.terms.first() else {
+                if row.constant != 0 {
+                    return Some(false);
+                }
+                continue;
+            };
+            let others = self.equal.iter_mut().enumerate();
+            for other in others
+                .filter_map(|(other, sum)| (other != at).then_some(sum))
+                .chain(&mut self.at_least)
+            {
+                let count = other.times(term);
+                if count != 0 {
+                    // Scaled by a positive number, a sum keeps its sign.
+                    *other = Length::default()
+                        .plus(other, times.checked_abs()?)?
+                        .plus(&row, count.checked_mul(-times.signum())?)?;
+                }
+            }
+        }
+        // An equality is a sum neither below zero nor above it.
+        let mut sums = self.at_least;
+        for sum in &self.equal {
+            sums.push(sum.clone());
+            sums.push(Length::default().plus(sum, -1)?);
+        }
+        let mut ranges: Vec<(LengthTerm, (i128, i128))> = Vec::new();
+        for (term, _) in sums.iter().flat_map(|sum| &sum.terms) {
+            if !ranges.iter().any(|(known, _)| known == term) {
+                ranges.push((term.clone(), bounds(term)));
+            }
+        }
+        // Each pass narrows the ranges by every sum. One that narrows for
+        // ever is left to the instance after as many passes as there are
+        // sums to carry a bound across.
+        for _ in 0..=sums.len() {
+            let before = ranges.clone();
+            for sum in &sums {
+                let mut most = sum.constant;
+                for (term, times) in &sum.terms {
+                    let (_, (low, high)) = ranges.iter().find(|(known, _)| known == term)?;
+                    let end = if *times > 0 { high } else { low };
+                    most = most.checked_add(times.checked_mul(*end)?)?;
+                }
+                if most < 0 {
+                    return Some(false);
+                }
+                for (term, times) in &sum.terms {
+                    let (_, (low, high)) = ranges.iter_mut().find(|(known, _)| known == term)?;
+                    // The others give at most `most` less this one's part, so
+                    // it can stand no further than this from its best end.
+                    let room = most / times.checked_abs()?;
+                    if *times > 0 {
+                        *low = (*low).max(high.checked_sub(room)?);
+                    } else {
+                        *high = (*high).min(low.checked_add(room)?);
+                    }
+                    if low > high {
+                        return Some(false);
+                    }
+                }
+            }
+            if ranges == before {
+                break;
+            }
+        }
+        Some(true)
+    }
+}
+
+/// False where no whole numbers, of any size, make every sum of `equal` zero
+/// at once: `2 * M + 2 * K - 1` is never zero, and `2 * M + N - 4` and
+/// `2 * K + N - 3` never both are. `None` where a number overflows.
+fn whole_numbers_meet(mut equal: Vec<Length>) -> Option<bool> {
+    while let Some(mut row) = equal.pop() {
+        // Euclid's algorithm on the row's counts. Its least counted term is
+        // written as a new whole number less what it divides out of the
+        // others, in every sum. The counts left over are smaller each time,
+        // until one term is left, or none.
+        while let Some((term, least)) = row
+            .terms
+            .iter()
+            .min_by_key(|(_, times)| times.unsigned_abs())
+            .cloned()
+        {
+            let last = row.terms.len() == 1;
+            if last && row.constant.checked_rem(least)? != 0 {
+                return Some(false);
+            }
+            // What to add for each time the term counts. The last term is
+            // replaced by its value, and any other stands for the new number.
+            let mut change = Length::default();
+            for (other, times) in &row.terms {
+                let share = if *other != term {
+                    times.checked_div(least)?.checked_neg()?
+                } else if last {
+                    -1
+                } else {
+                    0
+                };
+                change.terms.push((other.clone(), share));
+            }
+            if last {
+                change.constant = row.constant.checked_div(least)?.checked_neg()?;
+            }
+            for sum in std::iter::once(&mut row).chain(&mut equal) {
+                *sum = sum.plus(&change, sum.times(&term))?;
+            }
+        }
+        if row.constant != 0 {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
 /// A child of a temporal input that the program names when it is
 /// compiled: the input, and each step from it to the child in turn.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,7 +442,7 @@ pub(super) struct ChildPath {
     /// The temporal input.
     pub(super) input: LocalId,
     /// Which physical input of a pack the path starts at.
-    pub(super) entry: Option<PackKey>,
+    pub(super) entry: Option<EntryKey>,
     /// The steps from it, outermost first. None for the input itself.
     pub(super) steps: Vec<Step>,
 }
@@ -134,9 +454,27 @@ pub(super) enum Step {
     Field(usize),
     /// A list's or a tuple's position, or a dictionary's integer key.
     Position(i64),
+    /// A constant position on a fixed-length collection whose size depends
+    /// on generic arguments (`list<T, N>` or a variable-length tuple pack),
+    /// where opposite-sign indices can alias in an instance (TIME-4, GEN-7a).
+    DependentPosition(i64),
     /// A dictionary's key of another kind, by its value: a string, a
     /// bool, a float or a member of the key's enum.
     Key(LabelValue),
+}
+
+impl Step {
+    /// True where this guarded step can admit `read`, including opposite-sign
+    /// positions on a generic fixed-length collection whose length can match.
+    /// Whether those of a whole path can at once is for [`LengthConstraints`] to say.
+    pub(super) fn may_match(&self, read: &Self) -> bool {
+        match (self, read) {
+            (Self::DependentPosition(a), Self::DependentPosition(b)) => {
+                a == b || opposite_sign_possible_length(*a, *b)
+            }
+            _ => self == read,
+        }
+    }
 }
 
 /// One step of a child's path as it is written, before the shape it is
@@ -175,7 +513,14 @@ impl WrittenStep {
     fn may_be(&self, guard: &Self) -> bool {
         match (self, guard) {
             (Self::Member(read), Self::Member(guard)) => read == guard,
-            (Self::Constant(read), Self::Constant(guard)) => read.equals(guard) != Some(false),
+            (Self::Constant(read), Self::Constant(guard)) => {
+                read.equals(guard) != Some(false)
+                    || matches!(
+                        (read, guard),
+                        (ConstantValue::Int(a), ConstantValue::Int(b))
+                            if opposite_sign_possible_length(*a, *b)
+                    )
+            }
             // GEN-8c: the instance says which member it is.
             (Self::InstanceMember(_), Self::Member(_) | Self::InstanceMember(_))
             | (Self::Member(_), Self::InstanceMember(_)) => true,
@@ -201,7 +546,7 @@ pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
-    pub(super) entry: Option<PackKey>,
+    pub(super) entry: Option<EntryKey>,
     pub(super) steps: Option<Vec<Step>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
@@ -360,6 +705,8 @@ pub(super) struct PackAsRead {
     pub(super) read: Option<Vec<Type>>,
     /// GEN-17: each type's name or position, in the same order.
     pub(super) keys: Vec<PackKey>,
+    /// GEN-17a, condition 5: true when the pack was declared by position.
+    pub(super) positional: bool,
 }
 
 /// What the requirements of the conditions being judged do about ties.
