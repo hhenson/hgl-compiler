@@ -1175,9 +1175,12 @@ class StructWriter {
     [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};
 };
 
-/// A struct's cells, with the struct's own delta.
+/// A struct's cells, with the struct's own delta. Matches every compiler-written
+/// struct with a delta (including empty or unbundled structs held inside an
+/// abstract struct, TYPE-3).
 template <class T>
-    requires requires { hgraph::native_bundle<T>::members; }
+    requires(written_struct<T> && !std::is_same_v<delta_t<T>, T> &&
+             requires { fields<delta_t<T>>::members; })
 class Publisher<T> : public StructWriter<T, delta_t<T>> {};
 
 /// An abstract struct's cells (TYPE-3, TST-5): reads each declared field
@@ -1217,6 +1220,9 @@ class AbstractStructWriter {
 
     D whole([[maybe_unused]] const T& value) {
         D change{};
+        if (!value.held_) {
+            return change;
+        }
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -1253,14 +1259,17 @@ class AbstractStructWriter {
 
 /// An abstract struct's cells, with the struct's own delta (TYPE-3, TST-5).
 template <abstract_value T>
-    requires requires { abstract_fields<T>::members; }
+    requires(!std::is_same_v<delta_t<T>, T> &&
+             requires {
+                 abstract_fields<T>::members;
+                 fields<delta_t<T>>::members;
+             })
 class Publisher<T> : public AbstractStructWriter<T, delta_t<T>> {};
 
 /// The cells of a generic struct applied to an atomic, whose delta is the
 /// application's (TYPE-3, TYPE-16).
 template <class T, class D>
-    requires(!std::is_same_v<D, delta_t<T>> && struct_delta<T, D>() &&
-             requires { hgraph::native_bundle<T>::members; })
+    requires(!std::is_same_v<D, delta_t<T>> && struct_delta<T, D>() && written_struct<T>)
 class Writer<T, D> : public StructWriter<T, D> {};
 } // namespace detail
 

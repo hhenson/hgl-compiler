@@ -1196,23 +1196,6 @@ Recorded<D> replay_items(const Recording<T, D>& trace, datetime start) {
     return trace.entries;
 }
 
-/// TYPE-3: converts a trace's replayed items to `Target` (a trace of
-/// `atomic<Child>` replayed to an input of `atomic<Parent>`).
-template <class Target, class Trace>
-Recorded<Target> replay_items_as(const Trace& trace, datetime start) {
-    const auto items = replay_items(trace, start);
-    if constexpr (std::is_same_v<typename decltype(items)::value_type, std::tuple<datetime, Target>>) {
-        return items;
-    } else {
-        Recorded<Target> out;
-        out.reserve(items.size());
-        for (const auto& [at, value] : items) {
-            out.emplace_back(at, Target(value));
-        }
-        return out;
-    }
-}
-
 /// What a `const fn` is given for a trace (TST-16): "for a result type T a
 /// `list<tuple<datetime, delta<T>>>`, one tuple for each publication, in
 /// time order". An eval's trace gives what its run recorded. A trace

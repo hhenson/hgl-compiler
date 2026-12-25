@@ -381,10 +381,8 @@ struct held_as : Interface {
     [[nodiscard]] bool holds_f64_() const final { return detail::value_holds_f64(held_); }
     [[nodiscard]] bool holds_unstable_any_() const final { return detail::has_unstable_any(held_); }
     [[nodiscard]] std::string text_() const final {
-        if constexpr (requires { ::hglrt::value_form<S>::text(held_); }) {
-            return ::hglrt::value_form<S>::text(held_);
-        } else if constexpr (requires { ::hglrt::type_named<S>::name; }) {
-            return ::hglrt::type_name<S>() + "()";
+        if constexpr (detail::can_text<S>::value) {
+            return ::hglrt::text_of(held_);
         } else {
             return "a value";
         }
@@ -584,7 +582,7 @@ struct value_form<T> {
         if (value.held_) {
             return value.held_->text_();
         }
-        if constexpr (requires { name(); }) {
+        if constexpr (detail::has_hgl_name<T>::value) {
             return "a value of " + name();
         } else {
             return "a value";
@@ -599,6 +597,14 @@ struct value_form<T> {
             fields<T>::members;
         }
     {
+        const auto field_text = [](const auto& item) -> std::string {
+            using V = std::remove_cvref_t<decltype(item)>;
+            if constexpr (detail::can_text<V>::value) {
+                return hglrt::text_of(item);
+            } else {
+                return "a value";
+            }
+        };
         std::string parts;
         const auto& members = fields<T>::members;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -610,15 +616,19 @@ struct value_form<T> {
                             return;
                         }
                         parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
-                                 hglrt::text_of(*field);
+                                 field_text(*field);
                     } else {
                         parts += (parts.empty() ? "" : ", ") + std::string{type_named<T>::fields[I]} + ": " +
-                                 hglrt::text_of(field);
+                                 field_text(field);
                     }
                 }(),
                 ...);
         }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(members)>>>{});
-        return name() + "(" + parts + ")";
+        if constexpr (detail::has_hgl_name<T>::value) {
+            return name() + "(" + parts + ")";
+        } else {
+            return "a value";
+        }
     }
 };
 
