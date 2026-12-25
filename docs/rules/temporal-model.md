@@ -153,7 +153,8 @@ hgraph: partial
 
 analyser: partial
 
-- Left: diagnose definite writes to invalidated places as `out.write_after_invalidate` (END-4).
+- Left: `invalidate` of a part of `out`, and `removed` in a struct's or a tuple's delta (#2024).
+- A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run
 - `inject out` needs a result, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
@@ -165,7 +166,8 @@ analyser: partial
 hgraph: partial
 
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
-- Left: enforce `value.write_after_invalidate` at the write and compute one net change for every output shape (END-4, END-5).
+- Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written.
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
@@ -174,12 +176,12 @@ hgraph: partial
   Whole-output invalidation notifies readers of supported collections. A source
   yields whole values or deltas. A window result exposes its latest
   staged arrival to reads in the handler body, and publishes the last arrival once.
-  Validity, modification time, and delta reads use the staged arrival directly.
+  `valid(out)` asks the staged arrival directly.
   The first read of retained data after each write copies the samples in time
   and space proportional to their count. A later read reuses that copy until
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
-  ticks, including after invalidation. A repeat while valid is quiet.
+  ticks, including in a cycle after an invalidation. A repeat while valid is quiet.
 - Top-level scalar dictionaries write directly. On hgraph 0.9.39 a handler
   reads its own writes, adding then removing a new key by delta on a
   valid dictionary is silent (hgraph#2009), and subscribers wake only
@@ -187,10 +189,10 @@ hgraph: partial
 - Written directly too: a dictionary of other values (nullable, list or tuple values among
   them), a `ref` result, a result with fewer than two potential writes counted across the
   selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
-  through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
+  through `valid`, `all_valid`, `last_modified` and
   `invalidate`, such as a whole dictionary read. The count is static, the most writes
   along one path through the handlers: mutually exclusive handlers add their writes where a
-  path continues from one to the next, `invalidate(out)` counts as a write, and a `return`
+  path continues from one to the next, `invalidate(out)` counts as one, and a `return`
   ends its path, so two handlers that each only return count one. A read in `stop` changes
   neither.
 - A key removed and set again in one evaluation starts a new entry on either path: a
@@ -204,7 +206,9 @@ hgraph: partial
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested
   leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
   or a nullable) with at least two potential writes stages whole
-  and delta assignments, `invalidate(out)` and the final return. Direct writes
+  and delta assignments and the final return. `invalidate(out)` drops what is
+  staged and clears the output at once; no value follows it in the evaluation,
+  and a later cycle's write is a fresh publication. Direct writes
   can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
   also ticked on set cancellation (hgraph#2188), and an atomic struct
   dictionary on a cancelled whole write (hgraph#2199) or publish and
@@ -219,9 +223,9 @@ hgraph: partial
   removal-only delta on an unset nested dictionary entry establishes a valid empty inner dictionary.
   Withdrawing and restoring a scalar, set, or nested dictionary entry during an evaluation drops
   withdrawn inner entries, publishes the net change, and stays silent when a restored nested set
-  or empty dictionary leaves the collection unchanged. Output validity,
-  `all_valid`, modification, delta, and modification time are visible to the
-  handlers as they write or invalidate. Single-write nodes keep direct publication.
+  or empty dictionary leaves the collection unchanged. Output validity and
+  `all_valid` are visible to the handlers as they write or invalidate; `last_modified(out)`
+  is as it was before the evaluation (TIME-9). Single-write nodes keep direct publication.
 - Left: Other output observations or
   tuple-valued dictionary entries keep their existing keyed publication path.
   Unsupported reads and writes of `out` and its children are reported.
@@ -254,7 +258,8 @@ hgraph: partial
 
 analyser: partial
 
-- Left: reject `modified`, `delta_value` and `removed_value` of the node's own output or a child with `out.tick_read`, respecting the FN-16 and lifecycle diagnostics (END-3).
+- `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
+- Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
 - Native endpoint packs borrow each matched temporal input without reading its payload, including entries forwarded in a hook. A literal, local value or computed payload given to a borrowed slot reports `endpoint.argument`.
 - An `endpoint<T>` parameter of a native value function is given an input by its name, a child of one, or `out`, in a hook, and its payload is not read; anything else, and any argument in a graph or a value function, is `endpoint.argument`

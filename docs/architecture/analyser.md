@@ -590,6 +590,8 @@ What is rejected there:
 | An endpoint operation given a state, a `const` parameter or an expression | `endpoint.argument` | TIME-9 |
 | A sequence that names inputs, `valid([a, b])`, or any sequence given to another operation | `endpoint.argument` | TIME-3, TIME-9 |
 | A second input given to any operation but the selectors `valid` and `modified` | `argument.unexpected` | TIME-9 |
+| `modified` or `delta_value` of `out` or a place in it, or `removed_value` of a window that is one, in a handler or `stop` (`Typer::own_tick`) | `out.tick_read` | TIME-9 |
+| A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value (`values/invalidated.rs`) | `out.write_after_invalidate` | TIME-7 |
 | `out` read or written in `start`; written, or `invalidate(out)`, in `stop`; `return value` in either | `out.lifecycle` | TIME-7 |
 | A temporal function called in a hook | `call.role` | FN-3 |
 | `scheduled()` in a node that injects neither `scheduler` nor `alarm`: in a hook, a `state`'s or a `cache`'s initialiser, or a source's body | `inject.no_scheduler` | TIME-9, SOURCE-1 |

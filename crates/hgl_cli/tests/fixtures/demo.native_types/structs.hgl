@@ -1,0 +1,120 @@
+# A struct that holds a native type, in each form that a struct has.
+module demo.wire_structs
+
+# eval-run: compiler, 12 tests: a struct that holds a native type of a provider of this repository, as connections, whole, nullable, generic, and as a dictionary's entry and a key #2833 #2834
+
+use demo.wires::{Wire, at, number_of}
+
+struct Output {
+    stream: Wire
+    data: str
+}
+struct Spare {
+    first: Wire
+    other: Wire?
+}
+struct Held<T> {
+    it: T
+    n: i64
+}
+struct Many {
+    all: list<Wire>
+    pair: tuple<Wire, i64>
+    inner: atomic<Output>
+}
+
+# What a listener of a socket gives (TYPE-9, #2834).
+struct Listener {
+    streams: dict<i64, Wire>
+    seen: set<Wire>
+    failure: error
+}
+
+publish told_of(output: Output)
+feed wrote() -> str
+
+fn output(n: i64) -> Output { when modified(n) { return Output(stream: at(n), data: "d") } }
+fn whole(n: i64) -> atomic<Output> { when modified(n) { return Output(stream: at(n), data: "d") } }
+fn stream(n: i64) -> Wire => output(n).stream
+fn number(n: i64) -> i64 => output(n).stream.number
+fn host(n: i64) -> str => whole(n).stream.peer.host
+fn joined(stream: Wire, data: str) -> Output {
+    when modified(stream, data) && valid(stream) && valid(data) { return Output(stream: stream, data: data) }
+}
+fn each(n: i64) -> dict<i64, Output> {
+    when modified(n) { return delta<dict<i64, Output>>(updated: {n: delta<Output>(stream: at(n), data: "e")}) }
+}
+fn number_in(one: Output) -> i64 => one.stream.number
+fn numbers(n: i64) -> dict<i64, i64> => map(number_in, each(n))
+fn spare(n: i64) -> Spare {
+    when modified(n) { return Spare(first: at(n), other: if n > 1 { at(n + 1) } else { null }) }
+}
+fn maybe(n: i64) -> Output? {
+    when modified(n) { if n > 1 { return Output(stream: at(n), data: "m") }
+        return null }
+}
+fn held(n: i64) -> Held<Wire> { when modified(n) { return Held(it: at(n), n: n) } }
+fn many(n: i64) -> atomic<Many> {
+    when modified(n) {
+        return Many(all: [at(n)], pair: (at(n), n), inner: Output(stream: at(n), data: "i"))
+    }
+}
+
+fn listening(n: i64) -> Listener {
+    when modified(n) {
+        if n == 0 { return delta<Listener>(failure: error(message: "no")) }
+        return delta<Listener>(streams: delta<dict<i64, Wire>>(updated: {n: at(n)}), seen: delta<set<Wire>>(added: {at(n),}))
+    }
+}
+fn number_at(one: Wire) -> i64 => one.number
+fn accepted(n: i64) -> dict<i64, i64> => map(number_at, listening(n).streams)
+fn seen(n: i64) -> set<Wire> => listening(n).seen
+fn listener(n: i64) -> atomic<Listener> {
+    when modified(n) { return Listener(streams: {n: at(n)}, seen: {at(n),}, failure: error(message: "no")) }
+}
+fn numbered(n: i64, const from: Listener) -> i64 { when { return n + from.streams[1].number } }
+fn configured(n: i64) -> i64 =>
+    numbered(n, Listener(streams: [1: at(1)], seen: {at(1),}, failure: error(message: "no")))
+
+test connections {
+    assert eval output(n: [1]) == [Output(stream: at(1), data: "d")]
+    assert eval stream(n: [1, 2]) == [at(1), at(2)]
+    assert eval number(n: [1, 2]) == [1, 2]
+}
+test wholes {
+    assert eval whole(n: [1]) == [Output(stream: at(1), data: "d")]
+    assert eval host(n: [1]) == ["h"]
+}
+test from_fields { assert eval joined(stream: [at(1)], data: ["a"]) == [Output(stream: at(1), data: "a")] }
+test in_a_dictionary { assert eval numbers(n: [1, 2]) == [{1: 1}, {1: 1, 2: 2}] }
+test in_a_field {
+    assert eval accepted(n: [0, 1, 0, 2]) == [_, {1: 1}, _, {1: 1, 2: 2}]
+    assert eval seen(n: [1, 2]) == [{at(1),}, {at(1), at(2)}]
+}
+test in_a_field_held_whole {
+    assert eval listener(n: [1]) == [Listener(streams: {1: at(1)}, seen: {at(1),}, failure: error(message: "no"))]
+}
+test nullable_fields {
+    assert eval spare(n: [1, 2]) == [Spare(first: at(1), other: null), Spare(first: at(2), other: at(3))]
+}
+test nullable_structs { assert eval maybe(n: [1, 2]) == [null, Output(stream: at(2), data: "m")] }
+test generic_structs { assert eval held(n: [1]) == [Held(it: at(1), n: 1)] }
+test collections {
+    assert eval many(n: [1]) == [Many(all: [at(1)], pair: (at(1), 1), inner: Output(stream: at(1), data: "i"))]
+}
+
+const fn written(outputs: dict<requestor_id, Output>) -> str {
+    var all = ""
+    for client, one in outputs { all = all + format("{}{}", one.stream.number, one.data) }
+    return all
+}
+adaptor writing serves told_of, wrote { wrote = written(told_of.output) }
+fn told(n: i64) -> str {
+    told_of(output(n))
+    return wrote()
+}
+test a_publish_sends_one {
+    bind writing
+    assert eval told(n: [4, 5]) == ["", "4d", "5d"]
+}
+test a_configuration { assert eval configured(n: [1]) == [2] }

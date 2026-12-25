@@ -60,7 +60,7 @@ fn the_endpoint_operations_are_cores_and_the_selectors_the_languages() {
         "        let last = last_modified(a)\n",
         "        let change = delta_value(a)\n",
         "        let fresh = modified(b)\n",
-        "        invalidate(out)\n",
+        "        if fresh { invalidate(out) }\n",
         // `b` is not among those the header requires, and no guard
         // proves it here.
         "        return a + b\n",

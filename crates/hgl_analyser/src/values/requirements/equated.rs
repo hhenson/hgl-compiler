@@ -36,6 +36,9 @@ impl Typer<'_> {
         let bound = self.bindings();
         let equated = self.equated(&bound);
         self.bind_generics(bound, equated);
+        // Judged with what is bound in place.
+        let structs = self.structs_stated();
+        self.flow.state_structs(structs);
     }
 
     /// What the `requires` says each generic value parameter is the same

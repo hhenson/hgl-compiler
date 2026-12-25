@@ -40,8 +40,9 @@ pub struct Entry {
     pub from: Operand,
     /// The list in the enclosing run.
     pub gives: Output,
-    /// TYPE-10: the extent required of the result, including zero.
-    pub count: i64,
+    /// TYPE-10: the extent required of the result, including zero. `None`
+    /// of a `list<T>`, whose count is known when the graph is built.
+    pub count: Option<i64>,
 }
 
 /// What a graph iterates as it is built (CTRL-15).

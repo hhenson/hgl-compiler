@@ -12,7 +12,7 @@
 //! | `modified(a)`, `modified(a, b)`, `modified()` (END-2) | `::hglrt::fn_modified(a)`, any of them, any temporal input |
 //! | `delta_value(a)` (END-3, ERR-14) | the plain read, or the read whose place takes a `result` where the analyser recorded it so ([`ExprKind::CheckedDelta`]): `::hglrt::fn_delta_value(a)`, `fn_delta_value_checked(a)` for a scalar |
 //! | `last_modified(a)` (END-6) | `::hglrt::fn_last_modified(a)` |
-//! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)` |
+//! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)`, marked in `invalidated_` where a handler also writes `out` (TIME-7, `nodes`) |
 //! | `is_active(a)`, an `endpoint<T>` argument of a native (TIME-9, TYPE-12) | `::hglrt::fn_is_active(a)`: the view itself, which the natives take as it is |
 //! | `clock.evaluation_time`, a property of a capability (CAP-1) | `clock.evaluation_time()`: the library's capability, made at the top of the hook |
 //!
@@ -413,12 +413,18 @@ impl Family for Endpoints {
                 else {
                     return None;
                 };
-                capability_type(emitter.program, *module, *declaration)?;
                 let Some(Detail::Native(native)) =
                     emitter.program.modules[*module].details.get(*declaration)
                 else {
                     return None;
                 };
+                // NATIVE-6: a type of the program's own is its provider's.
+                if Some(*module) != emitter.program.core() {
+                    let read = emitter.expression(scope, base);
+                    scope.acted = true;
+                    return Some(emitter.native_property_read(&base.ty, *member, &read, value.at));
+                }
+                capability_type(emitter.program, *module, *declaration)?;
                 // The library names each capability method directly as core
                 // names the property (`evaluation_time`, `start`, `end`, `length`).
                 let property = &native.properties.get(*member)?.name;
@@ -563,16 +569,17 @@ fn endpoint(
             scope.acted = true;
             emitter.delta_value(locals, named[0], false, value.at)
         }
-        EndpointOperation::LastModified if views.len() == 1 => {
-            native("fn_last_modified", &views[0])
-        }
+        EndpointOperation::LastModified if views.len() == 1 => emitter
+            .own_last_modified(named[0])
+            .unwrap_or_else(|| native("fn_last_modified", &views[0])),
         EndpointOperation::Invalidate
             if views.len() == 1 && emitter.role(named[0]) == Role::Out =>
         {
             scope.acted = true;
-            emitter
+            let invalidation = emitter
                 .invalidate_result()
-                .unwrap_or_else(|| native("fn_invalidate", &views[0]))
+                .unwrap_or_else(|| native("fn_invalidate", &views[0]));
+            emitter.marked(invalidation)
         }
         _ => emitter.missing(value.at, &format!("`{}` here", operation.name())),
     }

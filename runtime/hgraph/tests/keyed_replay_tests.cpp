@@ -32,7 +32,6 @@ enum class ScalarReplayCase {
     HeldKeySingleAndEqualRestore,
     DisjointAndSiblingCancel,
     UpdateThenRemoveHeld,
-    InvalidateThenRestore,
     CancelValid,
     CancelUnsetThenValid,
     WholeEmptyAfterDelta,
@@ -88,16 +87,6 @@ void emit_scalar_replay_case(ScalarReplayCase scenario, i64 step, Out& out) {
         } else if (step == 2) {
             hglrt::keyed_publish(out, IntBookDelta{{{1, 11}}, {}});
             hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
-        }
-        break;
-    case ScalarReplayCase::InvalidateThenRestore:
-        if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}});
-        } else if (step == 2) {
-            hglrt::fn_invalidate(out);
-            hglrt::keyed_publish(out, IntBookDelta{{{3, 30}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {3}});
-            hglrt::keyed_publish(out, IntBookDelta{{{3, 31}}, {}});
         }
         break;
     case ScalarReplayCase::CancelValid:
@@ -237,11 +226,6 @@ TEST_CASE("Direct scalar dictionary replay matches KeyedEvaluation on restored k
                          {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
                          {start + 1us, true, true, IntBook{}, IntBookDelta{{}, {1}}},
                      });
-    expect_identical(ScalarReplayCase::InvalidateThenRestore, Dense<i64>{1, 2},
-                     {
-                         {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
-                         {start + 1us, true, true, IntBook{{3, 31}}, IntBookDelta{{{3, 31}}, {1}}},
-                     });
 }
 
 TEST_CASE("direct replay and KeyedEvaluation both stay silent on scalar dictionary cancellation (TIME-7)") {
@@ -356,12 +340,12 @@ struct StagedSetReplayWriter {
         hglrt::KeyedEvaluation<decltype(out)> staged{out};
         staged.run([&](auto& out_) {
             emit_set_replay_case(active_set_replay_case, step.value(), out_);
-            if (step.value() != 1) {
-                // TIME-7: an evaluation that leaves the set as it was marks
-                // nothing modified and stages no delta.
-                set_staged_modified.push_back(hglrt::fn_modified(out_));
-            }
         });
+        if (step.value() != 1) {
+            // TIME-7: an evaluation that leaves the set as it was marks
+            // nothing modified.
+            set_staged_modified.push_back(hglrt::fn_modified(out));
+        }
     }
 };
 

@@ -6,8 +6,10 @@ use hgl_analyser::hir::{Expr, ExprKind, UnaryOperator, Value};
 use hgl_analyser::{ConstantValue, Program, Type};
 use hgl_diagnostics::Location;
 
-use super::calls::Order;
+use super::calls::{Order, default_operand};
+use super::reads::property;
 use super::{Builder, Operand, Unwritten, Wired};
+use crate::calls::{applied_field_default, field_default, fields_of};
 use crate::reasons;
 use crate::selection::bind_expression;
 use crate::statement::{self, Ordinary};
@@ -27,7 +29,12 @@ pub enum Selector {
         ty: Type,
     },
     /// An ordinary list index evaluated when the graph is composed.
-    At(Box<Ordinary>),
+    At {
+        /// GEN-21e.3: save the parent and index for compound writeback.
+        save_parent: bool,
+        /// The index, from the end where it is below zero (EXPR-7).
+        index: Box<Ordinary>,
+    },
     /// TIME-10: readers follow the child as its designation changes.
     Followed {
         /// What can change the designation.
@@ -54,8 +61,15 @@ pub enum Follow {
 /// The connections used to make a structural port.
 #[derive(Debug, Clone)]
 pub enum Parts {
-    /// EXPR-9: fixed list entries, including independent input refusals.
+    /// EXPR-9: list entries, including independent input refusals. The
+    /// list's type says whether it has a size or grows (TYPE-10).
     Entries(Vec<Result<Operand, Unwritten>>),
+    /// TYPE-5, EXPR-8: each field of a struct or position of a tuple once,
+    /// in the order of evaluation: as written, then what is left out.
+    Members(Vec<Member>),
+    /// EXPR-9: a dictionary's ordinary keys (FN-3), each with the
+    /// connection it holds, in written order.
+    Keyed(Vec<(Operand, Result<Operand, Unwritten>)>),
     /// GEN-21e.3: write through the parents saved by the left operand.
     Compound {
         /// Parent types, outermost first. A target can check write support
@@ -73,26 +87,52 @@ pub enum Parts {
     },
 }
 
+/// TYPE-5, EXPR-8: what a field or a position of a made connection is.
+#[derive(Debug, Clone)]
+pub struct Member {
+    /// Position in declaration order.
+    pub index: usize,
+    /// The connection it is, or the refusal in its place.
+    pub from: Result<Operand, Unwritten>,
+}
+
+/// GEN-21e: where a level of an assignment's place is in its parent.
+#[derive(Debug, Clone)]
+pub enum Position {
+    /// A field or a tuple position, known in the source.
+    Member(usize),
+    /// An ordinary index into a fixed list (EXPR-3, EXPR-7).
+    At(Box<Ordinary>),
+}
+
 /// GEN-21e.2, IDX-7: one path through a structural connection. Each
 /// intermediate field supplies a parent used for both descent and writeback.
+/// Its indices are evaluated once in written order, before the RHS.
 #[derive(Debug, Clone)]
 pub struct Replacement {
     /// The connection held by the graph variable after evaluating the RHS.
     pub root: Operand,
-    /// Intermediate fields, outermost first, with the type each read gives.
-    pub path: Vec<(usize, Type)>,
-    /// The final field or tuple position is written without reading it.
-    pub member: usize,
+    /// Intermediate levels, outermost first, with the type each read gives.
+    pub path: Vec<(Position, Type)>,
+    /// The final position is written without reading it.
+    pub member: Position,
 }
 
 /// GEN-21e.2–3, Core IDX-7: a run saves each parent at the read that
 /// descends into it. Writing back consumes the path without another read.
-#[derive(Default)]
-pub struct SavedParents<T>(Vec<(T, usize)>);
+/// `K` is the caller's representation of a position in a parent.
+pub struct SavedParents<T, K>(Vec<(T, K)>);
 
-impl<T> SavedParents<T> {
+// Not derived: `derive(Default)` would ask `Default` of `T` and `K` too.
+impl<T, K> Default for SavedParents<T, K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T, K> SavedParents<T, K> {
     /// Keep the connection and the position at which its child was read.
-    pub fn save(&mut self, parent: T, index: usize) {
+    pub fn save(&mut self, parent: T, index: K) {
         self.0.push((parent, index));
     }
 
@@ -102,7 +142,7 @@ impl<T> SavedParents<T> {
         self,
         depth: usize,
         part: T,
-        mut replace: impl FnMut(T, usize, T) -> T,
+        mut replace: impl FnMut(T, K, T) -> T,
     ) -> Option<T> {
         if self.0.len() != depth {
             return None;
@@ -118,27 +158,49 @@ impl<T> SavedParents<T> {
 
 impl Replacement {
     /// GEN-21e.2: project each level once, then reuse those parents in
-    /// reverse order. The caller supplies its representation of a connection.
-    pub fn rebuild<T>(
+    /// reverse order. The caller supplies its representation of a connection
+    /// and `positions`, that of each of [`Self::positions`].
+    pub fn rebuild<T, K>(
         &self,
         mut parent: T,
+        positions: Vec<K>,
         part: T,
-        mut read: impl FnMut(&T, usize, &Type) -> Option<T>,
-        replace: impl FnMut(T, usize, T) -> T,
+        mut read: impl FnMut(&T, &K, &Type) -> Option<T>,
+        replace: impl FnMut(T, K, T) -> T,
     ) -> Option<T> {
-        let mut saved = SavedParents(Vec::with_capacity(self.path.len() + 1));
-        for (index, ty) in &self.path {
-            let child = read(&parent, *index, ty)?;
-            saved.save(parent, *index);
+        let mut saved = SavedParents(Vec::with_capacity(positions.len()));
+        let mut levels = self.path.iter();
+        for position in positions {
+            // The last position is the one written, which no level reads.
+            let child = match levels.next() {
+                Some((_, ty)) => Some(read(&parent, &position, ty)?),
+                None => None,
+            };
+            saved.save(parent, position);
+            let Some(child) = child else {
+                return saved.write_back(self.path.len() + 1, part, replace);
+            };
             parent = child;
         }
-        saved.save(parent, self.member);
-        saved.write_back(self.path.len() + 1, part, replace)
+        None
+    }
+
+    /// GEN-21e.2: the position of each level in written order, the one
+    /// written last.
+    pub fn positions(&self) -> impl Iterator<Item = &Position> {
+        self.path
+            .iter()
+            .map(|(position, _)| position)
+            .chain([&self.member])
     }
 }
 
 /// EXPR-7: fields and literal tuple positions share one numbering.
 fn member(value: &Expr) -> Option<(&Expr, usize)> {
+    // NATIVE-6: a property of a native value is no child of it.
+    if property(value).is_some() {
+        return None;
+    }
     match &value.kind {
         ExprKind::Field { base, member } => Some((base, *member)),
         ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {
@@ -149,6 +211,41 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
         }
         _ => None,
     }
+}
+
+/// EXPR-3, GEN-21e: the parent of a place that an assignment can rebind, and
+/// for an element of a fixed list its ordinary index.
+fn level(value: &Expr) -> Option<(&Expr, Level<'_>)> {
+    if let Some((base, index)) = member(value) {
+        return Some((base, Level::Member(index)));
+    }
+    match &value.kind {
+        ExprKind::Index { base, index } if fixed(&base.ty) && !index.is_connection() => {
+            Some((base, Level::At(index)))
+        }
+        _ => None,
+    }
+}
+
+/// A [`Position`] before it is lowered.
+enum Level<'a> {
+    Member(usize),
+    At(&'a Expr),
+}
+
+/// TYPE-10: true of a list of a size known here, which has a child for each
+/// position from the start.
+fn fixed(ty: &Type) -> bool {
+    matches!(ty, Type::List { size, .. }
+        if matches!(fixed_list_size(size.as_ref()).map(|size| &size.value),
+            Some(ConstantValue::Int(count)) if *count >= 0))
+}
+
+/// TYPE-5: whether a `null` written for a part of type `ty` is the part left
+/// out: `ty` is a `V?` of a V that is no ordinary value type.
+fn null_is_left_out(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(payload)
+        if matches!(**payload, Type::Atomic(_) | Type::RollingWindow { .. } | Type::Signal))
 }
 
 /// EXPR-7, GEN-21: a known nonnegative position is independent of length.
@@ -220,7 +317,10 @@ impl Builder<'_, '_> {
                     key: self.connection(index, &index.ty),
                     at: index.at,
                 },
-                None => Selector::At(Box::new(statement::ordinary(&self.here(), index))),
+                None => Selector::At {
+                    save_parent: self.save_parents.pop_if(|at| *at == value.at).is_some(),
+                    index: Box::new(statement::ordinary(&self.here(), index)),
+                },
             };
             (&**base, of, by)
         };
@@ -236,32 +336,142 @@ impl Builder<'_, '_> {
         ))
     }
 
-    /// EXPR-9, EXPR-2: each list entry supplies its own connection in order.
-    pub(super) fn list(&mut self, value: &Expr, entries: &[Expr]) -> Option<Operand> {
-        let Type::List { element, size } = &value.ty else {
-            return None;
-        };
-        if !matches!(fixed_list_size(size.as_ref())?.value, ConstantValue::Int(n) if n >= 0) {
-            return None;
-        }
+    /// TYPE-5, EXPR-8, EXPR-9: a struct, a tuple, a list or a dictionary
+    /// written out with a connection in it is a connection of its type. Each
+    /// part supplies its own connection in written order (EXPR-2). `None`
+    /// for a form that is made in no such way.
+    pub(super) fn made(&mut self, value: &Expr) -> Option<Operand> {
         let mut order = Order::default();
-        let mut parts = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let part = self.connection(entry, element);
-            if order.include(entry) && part.is_ok() {
-                bind_expression(&mut self.bound, entry);
+        let parts = match (&value.kind, &value.ty) {
+            (ExprKind::Construct { arguments, .. }, _) => {
+                let fields = fields_of(self.site.program, &value.ty)?;
+                let mut members = Vec::with_capacity(fields.len());
+                for argument in arguments {
+                    let index = argument.parameter.filter(|&index| index < fields.len())?;
+                    let from = self.part(&argument.value, &fields[index].1, &mut order);
+                    members.push(Member { index, from });
+                }
+                for (index, (field, ty)) in fields.iter().enumerate() {
+                    if !members.iter().any(|member| member.index == index) {
+                        let from = self.left_out_field(value, field, index, ty, &mut order);
+                        members.push(Member { index, from });
+                    }
+                }
+                Parts::Members(members)
             }
-            parts.push(part);
-        }
+            (ExprKind::Tuple(entries), Type::Tuple(positions))
+                if entries.len() == positions.len() =>
+            {
+                let members = entries.iter().zip(positions).enumerate();
+                Parts::Members(
+                    members
+                        .map(|(index, (entry, ty))| Member {
+                            index,
+                            from: self.part(entry, ty, &mut order),
+                        })
+                        .collect(),
+                )
+            }
+            (ExprKind::Sequence(entries), Type::List { element, size })
+                if fixed(&value.ty) || fixed_list_size(size.as_ref()).is_none() =>
+            {
+                Parts::Entries(
+                    entries
+                        .iter()
+                        .map(|entry| self.part(entry, element, &mut order))
+                        .collect(),
+                )
+            }
+            // EXPR-33: one with a key that is a connection is a call.
+            (
+                ExprKind::Pairs(entries),
+                Type::Dict {
+                    key: _,
+                    value: held,
+                },
+            ) if !entries.iter().any(|(key, _)| key.is_connection()) => Parts::Keyed(
+                entries
+                    .iter()
+                    .map(|(key, entry)| {
+                        let from = self.ordinary(key);
+                        if order.include(key) {
+                            bind_expression(&mut self.bound, key);
+                        }
+                        (from, self.part(entry, held, &mut order))
+                    })
+                    .collect(),
+            ),
+            _ => return None,
+        };
         Some(self.push(
             value.at,
             Wired::Made {
                 ty: value.ty.clone(),
-                parts: Box::new(Parts::Entries(parts)),
+                parts: Box::new(parts),
             },
             &value.ty,
             order.sequenced(),
         ))
+    }
+
+    /// TYPE-5: `value` as the part of type `ty` of a made connection, taken
+    /// as a temporal parameter of that type takes its argument.
+    fn part(&mut self, value: &Expr, ty: &Type, order: &mut Order) -> Result<Operand, Unwritten> {
+        if matches!(value.kind, ExprKind::Literal(Value::Null)) && null_is_left_out(ty) {
+            return Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, ty, false));
+        }
+        let part = self.connection(value, ty);
+        if order.include(value) && part.is_ok() {
+            bind_expression(&mut self.bound, value);
+        }
+        part
+    }
+
+    /// TYPE-5, UNIT-8: the field `index` that the constructor `value` leaves
+    /// out: the constant of its default, or a child that is never valid.
+    fn left_out_field(
+        &mut self,
+        value: &Expr,
+        field: &hgl_analyser::Member,
+        index: usize,
+        ty: &Type,
+        order: &mut Order,
+    ) -> Result<Operand, Unwritten> {
+        let program = self.site.program;
+        if let Some(declared) = field.default
+            && let Some(written) = field_default(program, declared)
+            && !matches!(written.value.kind, ExprKind::Literal(Value::Null))
+        {
+            let at = written.value.at;
+            let default = applied_field_default(program, declared, &value.ty, ty)
+                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_FIELD_DEFAULT))?
+                .of_field(ty);
+            order.include(&default);
+            // FN-3, TYPE-9: that of an `atomic<V>?` is the constant of its
+            // `atomic<V>`, which the field then takes (TYPE-14).
+            let taken = match ty {
+                Type::Nullable(payload) if matches!(**payload, Type::Atomic(_)) => payload,
+                _ => ty,
+            };
+            let constant = Wired::Constant {
+                value: default_operand(index, default),
+                ty: taken.clone(),
+            };
+            let of = self.push(at, constant, taken, false);
+            if taken == ty {
+                return Ok(of);
+            }
+            return Ok(self.push(
+                at,
+                Wired::View {
+                    of: Ok(of),
+                    ty: ty.clone(),
+                },
+                ty,
+                false,
+            ));
+        }
+        Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, ty, false))
     }
 
     /// EXPR-18, GEN-21e.3: the left operand reads the leaf from its
@@ -277,17 +487,45 @@ impl Builder<'_, '_> {
         let mut parents = Vec::new();
         if compound {
             let mut base = place;
-            while let Some((parent, _)) = member(base) {
+            while let Some((parent, _)) = level(base) {
                 self.save_parents.push(base.at);
                 parents.push(parent.ty.clone());
                 base = parent;
             }
             if !matches!(base.kind, ExprKind::Local(_) | ExprKind::Narrowed(_)) {
-                // Writes through list or dictionary indices are unsupported.
+                // Writes through a live index, an unsized list or a
+                // dictionary are unsupported.
                 self.save_parents.clear();
                 parents.clear();
             }
         }
+        // GEN-21e.2: a plain assignment evaluates each key once, in written
+        // order, and then the RHS. A compound one's left operand has them.
+        let mut levels = Vec::new();
+        if parents.is_empty() {
+            let mut base = place;
+            while let Some((parent, level)) = level(base) {
+                levels.push((parent, level, &base.ty));
+                base = parent;
+            }
+            levels.reverse();
+        }
+        let mut path: Vec<_> = levels
+            .iter()
+            .map(|(_, level, ty)| {
+                let position = match level {
+                    Level::Member(index) => Position::Member(*index),
+                    Level::At(index) => {
+                        let ordinary = statement::ordinary(&self.here(), index);
+                        if Order::default().include(index) {
+                            bind_expression(&mut self.bound, index);
+                        }
+                        Position::At(Box::new(ordinary))
+                    }
+                };
+                (position, (*ty).clone())
+            })
+            .collect();
         let mut part = self.connection(value, &place.ty);
         if !parents.is_empty() && self.save_parents.is_empty() {
             parents.reverse();
@@ -305,13 +543,8 @@ impl Builder<'_, '_> {
         // GEN-21e.2: plain assignment reads its parents after the RHS.
         // Retain the usual refusal path if the call could not be lowered.
         self.save_parents.clear();
-        if let Some((mut parent, leaf)) = member(place) {
-            let mut path = Vec::new();
-            while let Some((base, index)) = member(parent) {
-                path.push((index, parent.ty.clone()));
-                parent = base;
-            }
-            path.reverse();
+        if let Some((leaf, _)) = path.pop() {
+            let parent = levels[0].0;
             let replacement = self.port(parent).map(|root| Replacement {
                 root,
                 path,

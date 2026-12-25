@@ -121,6 +121,7 @@ mod services;
 mod signals;
 mod signatures;
 mod store_keys;
+mod struct_lines;
 mod substitution;
 mod test_candidates;
 pub use test_candidates::TestCandidateScope;
@@ -154,8 +155,8 @@ pub use substitution::substitute_within;
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
-    GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, Pack, Parameter,
-    ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
+    GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, NativeType, Pack,
+    Parameter, ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
 };
 pub use values::{interface_signature, interface_value, response_reply};
 
@@ -380,6 +381,12 @@ pub mod codes {
     /// `out` used in `start` or written in `stop`, or a `return` with a
     /// value in either (TIME-7).
     pub const OUT_LIFECYCLE: &str = "out.lifecycle";
+    /// A read of what the node's own `out`, or a place in it, publishes in
+    /// the cycle: its `delta_value`, `modified` or `removed_value` (TIME-9).
+    pub const OUT_TICK_READ: &str = "out.tick_read";
+    /// A write that gives `out` a value after `invalidate(out)` on every
+    /// path to it (TIME-7).
+    pub const OUT_WRITE_AFTER_INVALIDATE: &str = "out.write_after_invalidate";
     /// A temporal input read, or given to an endpoint operation, in
     /// `start`, or activated/passivated in `stop` (TIME-5).
     pub const INPUT_LIFECYCLE: &str = "input.lifecycle";

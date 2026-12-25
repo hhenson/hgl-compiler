@@ -47,8 +47,12 @@ mod core_filters;
 mod expectations;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/keyed_fields.rs"]
+mod keyed_fields;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
+#[path = "emit/made.rs"]
+mod made;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]
@@ -2053,7 +2057,8 @@ fn a_window_not_written_yet_is_reported() {
 /// handlers run inside `::hglrt::WindowArrival::run`, and each write holds
 /// its value. A write then `invalidate(out)` (END-4: "publish then
 /// invalidate leaves the endpoint invalid") discards the write.
-/// Metadata and delta observations use the held arrival (TIME-7).
+/// `valid(out)` asks the held arrival (TIME-7), and `last_modified(out)` is
+/// what it was before the evaluation (TIME-9).
 #[test]
 fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
     let emitted = emit_with(
@@ -2082,9 +2087,8 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
                 "    inject out\n",
                 "    when {\n",
                 "        out = reading\n",
-                "        let staged: result<i64, error> = delta_value(out)\n",
-                "        if valid(out) && modified(out) && last_modified(out) != null && is_ok(staged) {\n",
-                "            out = delta_value(out) + 1\n",
+                "        if valid(out) && last_modified(out) == null {\n",
+                "            out = reading + 1\n",
                 "        }\n",
                 "    }\n",
                 "}\n",
@@ -2107,18 +2111,8 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
                 "    when valid(out, reading) { out = reading + 10 }\n",
                 "}\n",
                 "\n",
-                "fn followed(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when { out = reading }\n",
-                "    when modified(out) { out = reading + 10 }\n",
-                "}\n",
-                "\n",
                 "test selected_by_its_validity {\n",
                 "    assert eval selected(reading: [1]) == [11]\n",
-                "}\n",
-                "\n",
-                "test selected_by_its_publication {\n",
-                "    assert eval followed(reading: [1]) == [11]\n",
                 "}\n",
             ),
         )],
@@ -2139,31 +2133,27 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
     assert_eq!(emitted.blocked("written_then_invalidated"), None);
-    assert!(unit.contains("arrival_.invalidate();"), "{unit}");
+    assert!(
+        unit.contains("(invalidated_.mark(), arrival_.invalidate());"),
+        "{unit}"
+    );
     assert_eq!(emitted.blocked("written_then_read"), None);
-    for native in [
-        "fn_valid",
-        "fn_modified",
-        "fn_last_modified",
-        "fn_delta_value",
-        "fn_delta_value_checked",
-    ] {
-        let read = format!("::hglrt::{native}(arrival_)");
-        assert!(unit.contains(&read), "{read} in\n{unit}");
-    }
+    assert!(unit.contains("::hglrt::fn_valid(arrival_)"), "{unit}");
+    // TIME-9: read before the handlers run, so that no write moves it.
+    let before = "const auto last_modified_ = ::hglrt::fn_last_modified(out_);\n";
+    assert_eq!(unit.matches("fn_last_modified(").count(), 1, "{unit}");
+    assert!(
+        unit.find(before)
+            < unit.find("arrival_.hold(::hglrt::checked_value(reading_hgl));\n                if"),
+        "{unit}"
+    );
     assert!(!unit.contains("arrival_.observe()"), "{unit}");
     // A handler's header that names the window result, whose guard is
     // tested where the evaluation may hold a write of it.
     assert_eq!(
         emitted.blocked("selected_by_its_validity").as_deref(),
         Some(
-            "m.hgl:45:5 the hgraph target does not write a handler that selects on a node's own window result yet"
-        )
-    );
-    assert_eq!(
-        emitted.blocked("selected_by_its_publication").as_deref(),
-        Some(
-            "m.hgl:51:5 the hgraph target does not write a handler that selects on a node's own window result yet"
+            "m.hgl:44:5 the hgraph target does not write a handler that selects on a node's own window result yet"
         )
     );
 }
@@ -2398,7 +2388,9 @@ fn a_live_index_selects_a_fixed_lists_child() {
 /// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
 /// field or a tuple position of a `var` connection, at any depth, is a new
 /// structural port that the `var` is given; the `let` taken before keeps
-/// the port it took (#944). A fixed list's element is not written yet.
+/// the port it took (#944). A fixed list's element is replaced in the same
+/// way, at the index read before the value (GEN-21e, #1577). An unsized
+/// list's is not written yet.
 #[test]
 fn a_field_assignment_rebinds_the_var() {
     let emitted = emit_with(
@@ -2417,6 +2409,11 @@ fn a_field_assignment_rebinds_the_var() {
                     "    held[0] = second\n",
                     "    return held[0]\n",
                     "}\n",
+                    "fn growing(items: list<i64>, second: i64) -> i64 {\n",
+                    "    var held = items\n",
+                    "    held[0] = second\n",
+                    "    return held[0]\n",
+                    "}\n",
                 ),
             ),
         ],
@@ -2425,7 +2422,7 @@ fn a_field_assignment_rebinds_the_var() {
     assert_eq!(
         emitted.reported,
         [
-            "m.hgl:5:5 the hgraph target does not write an assignment to this part of a connection yet"
+            "m.hgl:10:5 the hgraph target does not write an assignment to this part of a connection yet"
         ]
     );
     let unit = &emitted
@@ -3387,8 +3384,8 @@ fn nested_forms_are_written() {
 
 /// A form made of others that the library does not read or publish as a
 /// part yet is reported by name, and nothing is miswritten: a list of sets
-/// of sets, a dictionary of lists of nullable sets and a tuple of a set. A
-/// tuple child of a list is read in a hook (TIME-1).
+/// of sets, a dictionary of lists of nullable sets and a tuple of a set of
+/// sets. A tuple child of a list is read in a hook (TIME-1).
 #[test]
 fn nested_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3404,7 +3401,7 @@ fn nested_forms_not_written_yet_are_reported() {
             "fn lists(book: dict<str, list<set<i64>?>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
-            "fn tagged(tag: tuple<set<i64>, i64>) -> i64 {\n",
+            "fn tagged(tag: tuple<set<set<i64>>, i64>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
             "fn first(pairs: list<tuple<i64, str>>) -> tuple<i64, str> {\n",
@@ -3417,7 +3414,7 @@ fn nested_forms_not_written_yet_are_reported() {
         [
             "m.hgl:5:9 the hgraph target does not write a temporal value of `list<set<set<i64>>>` yet",
             "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<set<i64>?>>` yet",
-            "m.hgl:11:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
+            "m.hgl:11:11 the hgraph target does not write a temporal value of `tuple<set<set<i64>>, i64>` yet",
         ]
     );
 }
@@ -5970,7 +5967,7 @@ fn temporal_structs_and_nullables_are_written() {
 }
 
 /// Report temporal shapes still beyond the target: a struct whose field
-/// has a form the library does not read as a part (a set), a struct with an
+/// has no form of its own (a set of sets), a struct with an
 /// unsupported generic value argument kind (`str`), and a tuple with an
 /// atomic position.
 #[test]
@@ -5980,7 +5977,7 @@ fn temporal_structs_not_written_yet_are_reported() {
         concat!(
             "module m\n",
             "struct Listed {\n",
-            "    values: set<i64>\n",
+            "    values: set<set<i64>>\n",
             "}\n",
             "struct Labeled<const tag: str> {\n",
             "    value: i64\n",

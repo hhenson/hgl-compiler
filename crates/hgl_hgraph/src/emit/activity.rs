@@ -37,7 +37,8 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 
-/// The family of input activity, and of the enums' temporal form.
+/// The family of input activity, and of the temporal form of an enum and of a
+/// native type.
 pub(super) struct Activity;
 
 /// The library's native of `operation`, where it is one of an input's
@@ -52,13 +53,15 @@ fn activity_native(operation: EndpointOperation) -> Option<&'static str> {
 }
 
 /// The C++ type of an enum, noting it where it is another module's
-/// (`types`). An empty enum still has a port type (TYPE-7).
+/// (`types`). An empty enum still has a port type (TYPE-7). So it is for a
+/// native type, a value as an enum's is (NATIVE-6).
 pub(super) fn enumeration(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     match ty {
         Type::Named {
             kind: NamedKind::Enum,
             ..
         } => emitter.named_type(ty),
+        _ if super::natives::is_native_value(emitter.program, ty) => emitter.named_type(ty),
         _ => None,
     }
 }
