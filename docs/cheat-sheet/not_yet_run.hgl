@@ -38,3 +38,12 @@ fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => passed_on(last
 test a_window_given_whole {
     let seen = eval relayed(price: [1, 2])
 }
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+
+const fn radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
+
+test the_struct_a_value_holds {
+    assert radius(Round(name: "disc", radius: 2.0)) == 2.0
+}
