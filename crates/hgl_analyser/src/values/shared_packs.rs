@@ -2724,6 +2724,19 @@ impl Typer<'_> {
         }
     }
 
+    /// ERR-9: whether an error reported since `from` is about a part of what
+    /// stands `at`.
+    pub(super) fn explained(&self, at: Location, from: usize) -> bool {
+        self.results.diagnostics.as_slice()[from..]
+            .iter()
+            .any(|report| {
+                report.severity == Severity::Error
+                    && report.primary.file == at.file
+                    && at.span.start <= report.primary.span.start
+                    && report.primary.span.end <= at.span.end
+            })
+    }
+
     /// Reads `node` with nothing expected of it for its reports alone, where
     /// no report since `from` is about a part of it already (ERR-9).
     pub(super) fn read_alone(&mut self, node: &SourceUse, from: usize) {
@@ -3020,16 +3033,7 @@ impl Typer<'_> {
     }
 
     fn report_alone(&mut self, node: &SourceUse, from: usize, keep: impl Fn(&Diagnostic) -> bool) {
-        let at = node.at();
-        let explained = self.results.diagnostics.as_slice()[from..]
-            .iter()
-            .any(|report| {
-                report.severity == Severity::Error
-                    && report.primary.file == at.file
-                    && at.span.start <= report.primary.span.start
-                    && report.primary.span.end <= at.span.end
-            });
-        if explained || !self.may_reread() {
+        if self.explained(node.at(), from) || !self.may_reread() {
             return;
         }
         let mark = self.mark();

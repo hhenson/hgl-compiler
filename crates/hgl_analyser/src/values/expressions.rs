@@ -1595,14 +1595,8 @@ impl<'a> Typer<'a> {
                     if whole(declared) {
                         return declared.clone();
                     }
-                    // TYPE-14: a `null` beside an entry that waits still
-                    // makes the type they come to share a `T?`.
                     if waits {
-                        return if has_null {
-                            nullable(declared.clone())
-                        } else {
-                            declared.clone()
-                        };
+                        return awaited_element(declared, has_null);
                     }
                     let known: Vec<&Type> = column
                         .iter()
@@ -1745,6 +1739,7 @@ impl<'a> Typer<'a> {
         {
             return self.pairs(&items, expected, fit);
         }
+        let has_null = items.iter().any(branch_is_null);
         let element = match expected {
             Some(Type::List { element, .. }) | Some(Type::Set(element)) => Some(&**element),
             _ => None,
@@ -1784,6 +1779,18 @@ impl<'a> Typer<'a> {
                     ),
                     "TYPE-10",
                 ));
+            }
+            // GEN-7: a list keeps its `null` for the instance too.
+            if let Type::List { size, .. } = expected
+                && self.modes.graph()
+                && !whole(element)
+                && has_null
+                && elements.iter().any(|entry| {
+                    !whole(&entry.ty) && super::shared_packs::waiting_for_input(self, entry)
+                })
+            {
+                let ty = Type::list(awaited_element(element, true), size.clone());
+                return (ExprKind::Sequence(elements), ty);
             }
             return (ExprKind::Sequence(elements), expected.clone());
         }
@@ -1851,7 +1858,6 @@ impl<'a> Typer<'a> {
             return (ExprKind::Sequence(elements), unjudged);
         }
         let known: Vec<&Type> = read.iter().flatten().map(|entry| &entry.ty).collect();
-        let has_null = items.iter().any(branch_is_null);
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
         // inferred type, even when another entry supplies a type now.
         // Leave a hole for the instance's join rather than fixing the
@@ -1959,6 +1965,18 @@ impl<'a> Typer<'a> {
         for entry in entries.iter().filter(|entry| is_signal(&entry.ty)) {
             self.signal_position(entry.at, what, rule);
         }
+    }
+}
+
+/// TYPE-14, EXPR-9: the type of a collection's entries, `declared` as far as
+/// the place says, where one of them waits for the graph instance. A `null`
+/// beside it still makes the type they come to share a `T?`, though nothing
+/// of that `T` is known yet ([`nullable`] leaves such a type as it is).
+fn awaited_element(declared: &Type, has_null: bool) -> Type {
+    match declared {
+        Type::Nullable(_) => declared.clone(),
+        _ if has_null => Type::Nullable(Box::new(declared.clone())),
+        _ => declared.clone(),
     }
 }
 

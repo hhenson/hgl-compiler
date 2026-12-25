@@ -3180,7 +3180,7 @@ impl<'a> Typer<'a> {
     /// sequence or a call in it says what it lacks (TYPE-14, EXPR-9), as where
     /// no graph settles first. Where none does, the call says what it leaves
     /// unresolved.
-    pub(super) fn report_unsettled_call(&mut self, call: &Expr) {
+    pub(super) fn report_unsettled_call(&mut self, call: &Expr, reported: usize) {
         let ExprKind::Call {
             callee:
                 Callee::Function {
@@ -3203,16 +3203,15 @@ impl<'a> Typer<'a> {
         if contextual.is_empty() || !super::lifting::pending_function_inference(&call.kind) {
             return;
         }
-        let before = self.results.diagnostics.len();
         self.index_instance_locals();
         for source in contextual {
             if let Some(node) = self.contextual_source(source.at) {
                 let previous = self.replay_facts(source);
-                self.read_alone(&node, before);
+                self.read_alone(&node, reported);
                 self.flow.replace_facts(previous);
             }
         }
-        if self.results.diagnostics.len() == before {
+        if !self.explained(call.at, reported) {
             let found: Vec<_> = generics
                 .iter()
                 .map(|argument| {

@@ -287,6 +287,31 @@ fn a_part_that_nothing_gives_a_type_is_reported() {
     );
 }
 
+/// GEN-8, ERR-9: a call inside another that waits reports each part once.
+#[test]
+fn a_nested_call_reports_a_part_without_a_type_once() {
+    let part = "(chosen, mk((1, [])))";
+    let inner = format!("(chosen, inner({part}, {part}))");
+    let declarations = "\
+        const fn inner<A, B>(p: tuple<A, Box<B>>, q: tuple<A, Box<B>>) -> Box<B> => p[1]\n\
+        const fn outer<U, W>(x: tuple<U, Box<W>>, y: tuple<U, Box<W>>) -> bool => true";
+    check(
+        declarations,
+        &[
+            (
+                "1",
+                &format!("outer({inner}, {inner})"),
+                &[SEQUENCE_CONTEXT; 4],
+            ),
+            (
+                "1",
+                &format!("outer({inner}, {part})"),
+                &[SEQUENCE_CONTEXT; 3],
+            ),
+        ],
+    );
+}
+
 /// EXPR-9, TYPE-14: a `null` beside a late value makes the type the values
 /// share a `T?`, where the place is a dictionary known in part too.
 #[test]
@@ -311,6 +336,50 @@ fn a_null_beside_a_late_dictionary_value_makes_it_nullable() {
         let instance = instance_called_by(&checked, body(&checked, "run_it"));
         assert_eq!(instance.locals[2].ty.to_string(), result, "{entries}");
         assert_settled(&instance, entries);
+    }
+}
+
+/// EXPR-9, TYPE-14: that holds where the dictionary's own place is still open,
+/// in an entry of another collection or an argument of a generic call.
+#[test]
+fn a_null_beside_a_late_value_is_kept_in_an_open_place() {
+    for (kept, other, payload, fits) in [
+        ("{1: S(d: ENTRIES), 2: other}", "null", "S<i64?>", true),
+        ("{1: S(d: ENTRIES), 2: other}", "1", "S<i64>", false),
+        ("{1: S(d: ENTRIES)}", "1", "S<i64?>", true),
+        ("{1: S(d: ENTRIES)}", "1", "S<i64>", false),
+        ("{1: wrap(ENTRIES), 2: other}", "null", "S<i64?>", true),
+        ("{1: wrap(ENTRIES), 2: other}", "1", "S<i64>", false),
+        ("{1: id(S(d: ENTRIES))}", "1", "S<i64?>", true),
+        ("{1: L(l: [1, chosen, null])}", "1", "L<i64?>", true),
+        ("{1: L(l: [1, chosen, null])}", "1", "L<i64>", false),
+    ] {
+        let kept = kept.replace("ENTRIES", "{1: 1, 2: chosen, 3: null}");
+        let checked = late(&format!(
+            "struct S<V> {{ d: dict<i64, V> }}\n\
+             struct L<V> {{ l: list<V> }}\n\
+             const fn id<V>(value: V) -> V => value\n\
+             const fn wrap<V>(d: dict<i64, V>) -> S<V> => S(d: d)\n\
+             fn wrapper<T>(const input: T) -> dict<i64, {payload}> {{\n\
+                 let chosen = if predicate(input) {{ 1 }}\n\
+                 let other = S(d: {{1: 1, 2: {other}}})\n\
+                 let kept = {kept}\n\
+                 return kept\n\
+             }}\n\
+             fn run_it() -> dict<i64, {payload}> => wrapper(1)\n"
+        ));
+        if fits {
+            assert_eq!(checked.summary(), NONE, "{kept}: {}", checked.report);
+            let instance = instance_called_by(&checked, body(&checked, "run_it"));
+            assert_settled(&instance, &kept);
+        } else {
+            let codes = checked.findings.iter().map(|finding| finding.code.as_str());
+            assert!(codes.clone().next().is_some(), "{kept} as {payload}");
+            assert!(
+                codes.clone().all(|code| [code] == *MISMATCH),
+                "{kept} as {payload}"
+            );
+        }
     }
 }
 

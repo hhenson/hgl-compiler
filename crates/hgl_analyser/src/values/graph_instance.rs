@@ -306,7 +306,7 @@ impl GraphDestinations {
         // GEN-8, ERR-9: a call that waits for something still waits for good.
         if typer.results.diagnostics.len() == reported {
             hir::walk_statements(&body.statements, &mut |value| {
-                typer.report_unsettled_call(value);
+                typer.report_unsettled_call(value, reported);
             });
         }
         if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
