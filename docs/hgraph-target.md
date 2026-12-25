@@ -379,8 +379,8 @@ declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
 `hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`,
-`hglrt/connector.h`, `hglrt/collections.h` and `hglrt/service_ids.h`, stay where
-they are. Native adaptors are of format 1: each release that wrote it without them
+`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h` and
+`hglrt/service_ids.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
 rejects a module that declares one, and a module with none keeps its bytes.
 
 A header has the first format that writes all its module declares. Format 2 is

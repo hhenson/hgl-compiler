@@ -13,3 +13,6 @@ crates/*/src/**/goldens/** -text
 
 # Keep pinned browser assets byte-for-byte across checkouts.
 crates/hgl_doc/vendor/** -text linguist-vendored
+
+# Abseil (hgl-compiler#2823), kept as published.
+runtime/hgraph/third_party/** -text linguist-vendored

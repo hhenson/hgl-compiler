@@ -497,6 +497,21 @@ impl Typer<'_> {
             );
         }
     }
+
+    /// GEN-2d, condition 7: the candidate of `admitted` that a default its
+    /// admission reads rejects the call for, if any. One that only an
+    /// instance can judge is left to it ([`Typer::leave_default`]).
+    pub(super) fn required_default<'s>(
+        &self,
+        admitted: &mut Admissions<'s>,
+        pending: bool,
+    ) -> Option<Chosen<'s>> {
+        let known = admitted.known.iter().map(|(_, chosen)| chosen);
+        for chosen in known.chain(admitted.possible.iter().map(|(_, chosen)| chosen)) {
+            self.leave_default(chosen, false);
+        }
+        admitted.required_failure(pending)
+    }
 }
 
 /// Whether a type the call is fitted against names the candidate's generic
@@ -617,7 +632,7 @@ impl<'s> Admissions<'s> {
     /// a `requires` it leaves the condition untold, and the enclosing
     /// instance may yet drop that candidate, where `pending`. Any other
     /// default is required only of the candidate selected.
-    pub(super) fn required_failure(&mut self, pending: bool) -> Option<Chosen<'s>> {
+    fn required_failure(&mut self, pending: bool) -> Option<Chosen<'s>> {
         let fails =
             |chosen: &Chosen<'_>| chosen.default.failed.is_some() && chosen.default.required;
         if let Some(at) = self.known.iter().position(|(_, chosen)| fails(chosen)) {

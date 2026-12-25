@@ -1,0 +1,106 @@
+module cases.requires_is_bodies
+
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Flat { side: f64 }
+
+struct Other { size: i64 }
+
+abstract struct Base<T> { v: T }
+
+const fn name_of(shape: Shape) -> str => shape.name
+
+const fn base_of(base: Base<i64>) -> i64 => base.v
+
+const fn kept<T>(x: T) -> T requires T is Shape => x
+
+const fn flat<T>(x: T) -> T requires T is Flat => x
+
+const fn concrete<T>(x: T) -> T requires T in struct => x
+
+const fn any_struct<T>(x: T) -> T requires T in struct || T in abstract struct => x
+
+struct Holder<T> requires T is Shape { v: T }
+
+operator tell<T>(value: T) -> str
+
+impl const fn tell(value: Shape) -> str => value.name
+
+operator only_round<T>(value: T) -> str
+
+impl const fn only_round(value: Round) -> str => value.name
+
+operator only_open<T>(value: T) -> str
+
+impl const fn only_open<T>(value: T) -> str requires T in abstract struct => "open"
+
+# accepted: a T is given where an S is expected (GEN-7d)
+const fn argument<T>(x: T) -> str requires T is Shape => name_of(x)
+
+const fn result_of<T>(x: T) -> Shape requires T is Shape => x
+
+const fn grandparent<T>(x: T) -> Shape requires T is Flat => x
+
+const fn element<T>(x: T) -> list<Shape> requires T is Shape => [x]
+
+const fn local<T>(x: T) -> str requires T is Shape {
+    let shape: Shape = x
+    return shape.name
+}
+
+const fn applied<T>(x: T) -> i64 requires T is Base<i64> => base_of(x)
+
+const fn both<T>(x: T) -> str requires T is Shape && T != Round => name_of(x)
+
+fn wired<T>(x: atomic<T>) -> atomic<Shape> requires T is Shape => x
+
+# accepted: what the body states holds for the callee (GEN-7c)
+const fn same<T>(x: T) -> T requires T is Shape => kept(x)
+
+const fn wider<T>(x: T) -> T requires T is Flat => kept(x)
+
+const fn listed<T>(x: T) -> T requires T in {Round, Square} => kept(x)
+
+const fn equal<T>(x: T) -> T requires T == Round => kept(x)
+
+const fn category<T>(x: T) -> T requires T is Shape => any_struct(x)
+
+const fn held<T>(x: T) -> Holder<T> requires T is Shape => Holder(v: x)
+
+# accepted: a candidate is known to take it (GEN-7b)
+const fn told<T>(x: T) -> str requires T is Shape => tell(x)
+
+# rejected
+# expect-error(type, "type.mismatch")
+const fn under_or<T>(x: T) -> str requires T is Shape || T == i64 => name_of(x)
+
+# expect-error(type, "type.mismatch")
+const fn under_not<T>(x: T) -> str requires !(T is Shape) => name_of(x)
+
+# expect-error(type, "type.mismatch")
+const fn lists<T>(xs: list<T>) -> list<Shape> requires T is Shape => xs
+
+# expect-error(type, "type.mismatch")
+const fn other_argument<T>(x: T) -> i64 requires T is Base<str> => base_of(x)
+
+# expect-error(constraint, "requires.unmet")
+const fn narrower<T>(x: T) -> T requires T is Shape => flat(x)
+
+# expect-error(constraint, "requires.unmet")
+const fn unstated<T>(x: T) -> T => kept(x)
+
+# expect-error(constraint, "requires.unmet")
+const fn one_not<T>(x: T) -> T requires T in {Round, Other} => kept(x)
+
+# expect-error(constraint, "requires.unmet")
+const fn no_category<T>(x: T) -> T requires T is Shape => concrete(x)
+
+# expect-error(operator, "operator.no_candidate")
+const fn child_only<T>(x: T) -> str requires T is Shape => only_round(x)
+
+# expect-error(operator, "operator.no_candidate")
+const fn parent_only<T>(x: T) -> str requires T is Shape => only_open(x)

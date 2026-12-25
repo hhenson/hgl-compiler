@@ -260,6 +260,28 @@ add_library(hglrt SHARED
     src/windows.cpp
 )
 add_library(hglrt::hglrt ALIAS hglrt)
+# Abseil's Cord (hgl-compiler#2823), used inside the library alone and compiled with its compiler, standard and
+# sanitizers: a packaged one reports false errors in a sanitized program. sources.txt names the files that a Cord
+# needs, in a build without NDEBUG too, whose mutex looks for deadlocks.
+#
+# Objects and not an archive: hgl confines CMake's searches, which then finds `ar` beside the compiler alone, and a
+# compiler may be a wrapper in a directory of its own. Hidden, so that the library exports none of their names and a
+# program that brings an Abseil of its own shares nothing with this one.
+set(abseil "${CMAKE_CURRENT_SOURCE_DIR}/third_party/abseil")
+file(STRINGS "${abseil}/sources.txt" abseil_sources)
+list(TRANSFORM abseil_sources PREPEND "${abseil}/")
+find_package(Threads REQUIRED)
+add_library(hglrt_abseil OBJECT ${abseil_sources})
+# SYSTEM: Abseil's headers do not pass this library's own warnings.
+target_include_directories(hglrt_abseil SYSTEM PUBLIC "${abseil}")
+target_compile_features(hglrt_abseil PUBLIC cxx_std_23)
+set_target_properties(hglrt_abseil PROPERTIES
+    POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_sources(hglrt PRIVATE $<TARGET_OBJECTS:hglrt_abseil>)
+target_link_libraries(hglrt PRIVATE Threads::Threads)
+if(APPLE)
+    target_link_libraries(hglrt PRIVATE "-framework CoreFoundation")
+endif()
 target_include_directories(hglrt PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
@@ -306,6 +328,7 @@ if(HGLRT_SANITIZE)
     set(HGLRT_SANITIZERS -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(hglrt PUBLIC ${HGLRT_SANITIZERS})
     target_link_options(hglrt PUBLIC ${HGLRT_SANITIZERS})
+    target_compile_options(hglrt_abseil PRIVATE ${HGLRT_SANITIZERS})
 endif()
 
 # The package of the library, for a build of generated code: from the build
@@ -349,6 +372,7 @@ if(BUILD_TESTING)
 
     add_executable(hglrt_tests
         tests/main.cpp
+        tests/abseil_tests.cpp
         tests/any_diamond_tests.cpp
         tests/any_equality_tests.cpp
         tests/any_tests.cpp
@@ -412,7 +436,15 @@ if(BUILD_TESTING)
         tests/traces_window_tests.cpp
         tests/window_tests.cpp
     )
-    target_link_libraries(hglrt_tests PRIVATE hglrt doctest::doctest)
+    # A copy of Abseil of its own, as the library shows none of its names: so it also is the program that brings one.
+    target_sources(hglrt_tests PRIVATE $<TARGET_OBJECTS:hglrt_abseil>)
+    target_include_directories(hglrt_tests SYSTEM PRIVATE "${abseil}")
+    target_link_libraries(hglrt_tests PRIVATE hglrt doctest::doctest Threads::Threads)
+    if(APPLE)
+        target_link_libraries(hglrt_tests PRIVATE "-framework CoreFoundation")
+    endif()
+    # What Abseil's headers define inline is hidden as its files are.
+    set_source_files_properties(tests/abseil_tests.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
     target_compile_options(hglrt_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_tests COMMAND hglrt_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -473,6 +505,8 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}"
                 "-DPREPROCESSED=$<TARGET_OBJECTS:hglrt_include_set>"
                 "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DNM=${CMAKE_NM}"
+                "-DLIBRARY=$<TARGET_FILE:hglrt>"
                 "${HGLRT_NEEDED_TOOL}"
                 "-DBINARIES=$<TARGET_FILE:hglrt>$<SEMICOLON>$<TARGET_FILE:hglrt_tests>$<SEMICOLON>$<TARGET_FILE:hglrt_integration_tests>$<SEMICOLON>$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_stdlib.cmake")
