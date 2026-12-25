@@ -95,6 +95,7 @@ pub(super) fn function(
         .collect::<Result<Vec<_>, String>>()?;
     let name = identifier(&program.modules[module].declarations[position].name);
     let prototype = format!("{result} {name}({});", parameters.join(", "));
+    let needed = headers_of(&mut types);
     let mut declared = types.declared;
     declared.push(format!("{prototype}\n"));
     Ok(Written {
@@ -104,7 +105,7 @@ pub(super) fn function(
             prototype,
         }],
         declared,
-        needed: types.needed,
+        needed,
         format,
         deltas: BTreeSet::new(),
     })
@@ -153,6 +154,7 @@ pub(super) fn native_type(
         .iter()
         .map(|function| format!("    {}\n", function.prototype))
         .collect();
+    let needed = headers_of(&mut types);
     let mut declared = types.declared;
     declared.push(format!(
         "struct {name}\n{{\n    \
@@ -166,10 +168,19 @@ pub(super) fn native_type(
     Ok(Written {
         defined,
         declared,
-        needed: types.needed,
+        needed,
         format: THIRD_FORMAT,
         deltas: BTreeSet::new(),
     })
+}
+
+/// The headers that `types` needs where the module has no adaptor, whose
+/// `hglrt/connector.h` would define a `result`.
+fn headers_of(types: &mut Types) -> BTreeSet<&'static str> {
+    if types.results {
+        types.needed.insert("hglrt/failure.h");
+    }
+    std::mem::take(&mut types.needed)
 }
 
 /// Refuses each form of parameter whose C++ is not settled yet.
