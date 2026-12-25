@@ -874,11 +874,12 @@ impl Emitter<'_> {
         }
         if !context.loses.is_empty() {
             members.push_str(&format!(
-                "{indent}// TIME-3, END-4: whether each input was valid as the last evaluation ended.\n"
+                "{indent}// TIME-3, END-4: what is kept of each input as an evaluation ends.\n"
             ));
             for &local in &context.loses {
                 members.push_str(&format!(
-                    "{indent}bool {}{{false}};\n",
+                    "{indent}::{}::InputRecord {}{{}};\n",
+                    runtime::NAMESPACE,
                     names::input_was_valid(local)
                 ));
             }

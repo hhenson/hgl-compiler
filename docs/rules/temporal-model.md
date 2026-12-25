@@ -395,7 +395,8 @@ hgraph: done
   (`hglrt::LossWatch`, #1708). So it sees one after a cycle that another node's
   failure ended before it (ERR-8), and none of what a producer lost in the cycle
   the node started in (CTRL-2). Where the data does not say, the validity the
-  node kept as its last evaluation ended does.
+  node kept as its last evaluation ended does; after a failure since, the node
+  may have missed a cycle, and hgraph's wake is taken for a loss (#2138).
   Such a node asks its required inputs' validity in `eval`, so a value lost or
   given while another input holds it back is known there (TIME-4).
 

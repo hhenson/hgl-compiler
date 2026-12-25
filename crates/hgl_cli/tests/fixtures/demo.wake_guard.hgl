@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 81 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089)
+# eval-run: compiler, 84 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -438,6 +438,12 @@ test switch_arrived { assert eval watch_switch([2,0], [false, _, true], [_, 7], 
 test switch_vacant { assert eval watch_switch([2,0], [false, _, true], [_], [_, _, _, 9]) == [-2, -1, _, 6] }
 test switch_held { assert eval watch_switch([2,0], [false, _, true], [7], [_, _, _, 9]) == [6, -1, -2, 6] }
 test switch_departed { assert eval watch_switch([2,0], [false, true, false], [_, _, _, 9], [7]) == [-2, -1, _, 6] }
+# The old bid publishes in the cycle the reader leaves it, so only what came
+# before tells that it held one.
+test switch_updated_while_leaving { assert eval watch_switch([2,0], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, -1, -2, 6] }
+fn stay_switch(rate_now: i64, other: bool, a: i64, b: i64) -> i64 => pay_key(rate_now, choose_2(other, a, b))
+test switch_updated_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, 6, -2, 6] }
+test switch_gained_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, _, 8], [_, _, _, 9]) == [-2, _, _, 6] }
 
 # CTRL-2: what a producer loses in the cycle a branch starts in, the branch
 # never had. Its reader has what comes later, and loses that.

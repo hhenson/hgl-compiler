@@ -58,7 +58,7 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input) {
         if (!before.has_current_value()) {
             return had_value(before, now);
         }
-        // One that changed in this cycle may have had no value before it.
+        // One that published in this cycle may have had no value before it.
         return before.last_modified_time() == now ? std::nullopt : std::optional{true};
     }
     const auto& data = input.data_view();

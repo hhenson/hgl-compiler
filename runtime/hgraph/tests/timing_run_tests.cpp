@@ -50,7 +50,7 @@ std::vector<Loss> losses;
 /// Watches a dictionary for its loss, beside an input that wakes it later.
 struct WatchLoss {
     static constexpr auto name = "test::watch_loss";
-    static inline bool held = false;
+    static inline hglrt::InputRecord record;
     /// The cycle it says it started in.
     static inline datetime started{};
     /// Whether it forgets what it held, as if it had missed the cycle the
@@ -60,8 +60,8 @@ struct WatchLoss {
     static void eval(hgraph::In<"input", hgraph::TSD<i64, hgraph::TS<i64>>, hgraph::InputValidity::Unchecked> input,
                      hgraph::In<"other", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::DateTime now) {
-        held = held && !forgets;
-        const hglrt::LossWatch loss{input, held, started};
+        record.valid = record.valid && !forgets;
+        const hglrt::LossWatch loss{input, record, started};
         losses.push_back(Loss{now, hglrt::ticked(input), hglrt::ticked(input, loss)});
     }
 };
@@ -70,7 +70,7 @@ struct WatchLoss {
 /// microsecond later.
 std::vector<Loss> watched(datetime started, bool forgets) {
     losses.clear();
-    WatchLoss::held = false;
+    WatchLoss::record = {};
     WatchLoss::started = started;
     WatchLoss::forgets = forgets;
     (void)hglrt::testing::run(

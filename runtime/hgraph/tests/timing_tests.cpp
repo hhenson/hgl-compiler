@@ -76,7 +76,7 @@ TEST_CASE("an input ticks where it publishes and where it loses its value (TIME-
 }
 
 /// An input as `LossWatch` asks it, set by hand. Its view is bound to
-/// nothing, so what it lost is for `held` to say.
+/// nothing, so what it lost is for the record to say.
 struct Held {
     bool is_valid{true};
     bool is_active{true};
@@ -88,9 +88,9 @@ struct Held {
 
 TEST_CASE("a watch keeps the validity an evaluation ends with, failing or not (END-5, ERR-8)") {
     Held input;
-    bool held = false;
+    hglrt::InputRecord record;
     const auto evaluate = [&](auto body) {
-        const hglrt::LossWatch loss{input, held, start};
+        const hglrt::LossWatch loss{input, record, start};
         const bool lost = loss.lost();
         body();
         return lost;
@@ -107,6 +107,19 @@ TEST_CASE("a watch keeps the validity an evaluation ends with, failing or not (E
     input.is_valid = false;
     CHECK_THROWS_AS((void)evaluate([] { throw std::runtime_error("the body failed"); }), std::runtime_error);
     CHECK_FALSE(evaluate([] {}));
+}
+
+TEST_CASE("a node that a failure may have kept from a cycle takes its wake for a loss (ERR-8, TIME-3)") {
+    Held input{.is_valid = false};
+    hglrt::InputRecord record;
+    const auto lost = [&](datetime started) { return hglrt::LossWatch{input, record, started}.lost(); };
+    CHECK_FALSE(lost(start));
+    CHECK_THROWS((void)hglrt::fail_uncoded("another node failed"));
+    // One that starts now missed nothing: its view is of the time never.
+    CHECK_FALSE(lost(hgraph::MIN_DT));
+    CHECK_THROWS((void)hglrt::fail_uncoded("another node failed"));
+    CHECK(lost(start));
+    CHECK_FALSE(lost(start));
 }
 
 TEST_CASE("a capability is lent to a source's body for one resumption (SOURCE-1, TIME-8)") {
