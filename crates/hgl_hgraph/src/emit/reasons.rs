@@ -189,6 +189,7 @@ mod tests {
             include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
+            include_str!("losses.rs"),
             include_str!("expressions.rs"),
             include_str!("statements.rs"),
             include_str!("calls.rs"),
