@@ -1,0 +1,78 @@
+# TYPE-9, FN-1: a struct with a keyed field as the configuration of a node.
+module demo.keyed_field_configuration
+
+# eval-run: compiler, 9 tests: a struct with a dictionary or a set as a field, as a `const` parameter, a result among its values or not #2834
+
+# hgraph has no hash of a result, so these three are not held as its bundles.
+struct Rows {
+    rows: dict<str, result<i64, error>>
+    n: i64
+}
+struct Outcome {
+    last: result<i64, error>
+    n: i64
+}
+struct Deep {
+    parts: dict<str, list<Outcome>>
+    scale: f64
+}
+struct Point {
+    a: i64
+    b: str
+}
+struct Kinds {
+    pairs: dict<str, tuple<i64, str>>
+    lists: dict<str, list<i64>>
+    points: dict<Point, atomic<Point>>
+    spare: dict<str, i64?>
+    fixed: dict<str, list<i64, 2>>
+    sets: dict<str, set<i64>>
+    errors: dict<tuple<i64, str>, dict<Point, error>>
+    seen: set<Point>
+    n: i64
+}
+
+const KINDS: Kinds = Kinds(
+    pairs: ["a": (1, "b")],
+    lists: ["a": [1]],
+    points: [Point(a: 1, b: "p"): Point(a: 1, b: "q")],
+    spare: ["a": null],
+    fixed: ["a": [1, 2]],
+    sets: ["a": {1,}],
+    errors: [(1, "a"): [Point(a: 1, b: "p"): error(message: "no")]],
+    seen: {Point(a: 1, b: "p"),},
+    n: 2,
+)
+const ROWS: Rows = Rows(rows: ["a": ok(1)], n: 2)
+
+fn add_rows(x: i64, const c: Rows) -> i64 { when { return x + c.n } }
+fn add_outcome(x: i64, const c: Outcome) -> i64 { when { return x + c.n } }
+fn add_kinds(x: i64, const c: Kinds) -> i64 { when { return x + c.n } }
+fn scaled(x: f64, const c: Deep) -> bool { when { return x / c.scale > 0.0 } }
+fn add_pair(x: i64, const c: tuple<Rows, i64>) -> i64 { when { return x + c[0].n + c[1] } }
+fn add_each(x: i64, const c: list<Rows>) -> i64 { when { return x + c[0].n } }
+fn add_some(x: i64, const c: Rows?) -> i64 { when { return if c == null { x } else { x + 1 } } }
+fn add_live(x: i64, c: tuple<Rows, i64>) -> i64 { when all_valid(c) && all_valid(c[0]) { return x + c[0].n + c[1] } }
+
+fn rows(x: i64) -> i64 => add_rows(x, ROWS)
+fn outcome(x: i64) -> i64 => add_outcome(x, Outcome(last: ok(1), n: 2))
+fn kinds(x: i64) -> i64 => add_kinds(x, KINDS)
+# hgraph would hold these two nodes for one if it compared `0.0` and `-0.0` (NUM-2).
+fn signs(x: f64) -> bool => scaled(x, deep(0.0)) != scaled(x, deep(-0.0))
+const fn deep(scale: f64) -> Deep => Deep(parts: ["a": [Outcome(last: ok(1), n: 1)]], scale: scale)
+fn pair(x: i64) -> i64 => add_pair(x, (ROWS, 5))
+fn each(x: i64) -> i64 => add_each(x, [ROWS])
+fn some(x: i64) -> i64 => add_some(x, ROWS)
+fn live(x: i64) -> i64 => add_live(x, (ROWS, 5))
+fn mapped(x: dict<str, i64>, const c: Rows) -> dict<str, i64> => map(fn(one: i64) => add_rows(one, c), x)
+fn by_key(x: dict<str, i64>) -> dict<str, i64> => mapped(x, ROWS)
+
+test a_result_in_a_dictionary { assert eval rows(x: [1]) == [3] }
+test a_result_in_a_field { assert eval outcome(x: [1]) == [3] }
+test every_other_entry { assert eval kinds(x: [1]) == [3] }
+test the_sign_of_a_zero { assert eval signs(x: [1.0]) == [true] }
+test in_a_tuple { assert eval pair(x: [1]) == [8] }
+test in_a_list { assert eval each(x: [1]) == [3] }
+test in_a_nullable { assert eval some(x: [1]) == [2] }
+test a_constant_connection { assert eval live(x: [1]) == [8] }
+test captured_by_a_map { assert eval by_key(x: [["a": 1]]) == [["a": 3]] }

@@ -165,7 +165,7 @@ struct NestedScale_hgl
 // struct TaggedScale (TYPE-3), module demo.configurations, line 33
 struct TaggedScale_hgl
 {
-    ::hglrt::set<::hglrt::list<::hgraph::Int>> tags_hgl;
+    ::hglrt::set<::hglrt::set<::hgraph::Int>> tags_hgl;
     ::hgraph::Float factor_hgl;
 
     friend bool operator==(const struct TaggedScale_hgl&, const struct TaggedScale_hgl&) = default;
@@ -176,7 +176,7 @@ namespace d_
 // delta<TaggedScale> (TYPE-16)
 struct TaggedScale_hgl
 {
-    ::std::optional<::hglrt::set_delta<::hglrt::list<::hgraph::Int>>> tags_hgl;
+    ::std::optional<::hglrt::set_delta<::hglrt::set<::hgraph::Int>>> tags_hgl;
     ::std::optional<::hgraph::Float> factor_hgl;
 
     friend bool operator==(const struct TaggedScale_hgl&, const struct TaggedScale_hgl&) = default;

@@ -47,8 +47,12 @@ mod core_filters;
 mod expectations;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/keyed_fields.rs"]
+mod keyed_fields;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
+#[path = "emit/made.rs"]
+mod made;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]
@@ -3380,8 +3384,8 @@ fn nested_forms_are_written() {
 
 /// A form made of others that the library does not read or publish as a
 /// part yet is reported by name, and nothing is miswritten: a list of sets
-/// of sets, a dictionary of lists of nullable sets and a tuple of a set. A
-/// tuple child of a list is read in a hook (TIME-1).
+/// of sets, a dictionary of lists of nullable sets and a tuple of a set of
+/// sets. A tuple child of a list is read in a hook (TIME-1).
 #[test]
 fn nested_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3397,7 +3401,7 @@ fn nested_forms_not_written_yet_are_reported() {
             "fn lists(book: dict<str, list<set<i64>?>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
-            "fn tagged(tag: tuple<set<i64>, i64>) -> i64 {\n",
+            "fn tagged(tag: tuple<set<set<i64>>, i64>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
             "fn first(pairs: list<tuple<i64, str>>) -> tuple<i64, str> {\n",
@@ -3410,7 +3414,7 @@ fn nested_forms_not_written_yet_are_reported() {
         [
             "m.hgl:5:9 the hgraph target does not write a temporal value of `list<set<set<i64>>>` yet",
             "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<set<i64>?>>` yet",
-            "m.hgl:11:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
+            "m.hgl:11:11 the hgraph target does not write a temporal value of `tuple<set<set<i64>>, i64>` yet",
         ]
     );
 }
@@ -5963,7 +5967,7 @@ fn temporal_structs_and_nullables_are_written() {
 }
 
 /// Report temporal shapes still beyond the target: a struct whose field
-/// has a form the library does not read as a part (a set), a struct with an
+/// has no form of its own (a set of sets), a struct with an
 /// unsupported generic value argument kind (`str`), and a tuple with an
 /// atomic position.
 #[test]
@@ -5973,7 +5977,7 @@ fn temporal_structs_not_written_yet_are_reported() {
         concat!(
             "module m\n",
             "struct Listed {\n",
-            "    values: set<i64>\n",
+            "    values: set<set<i64>>\n",
             "}\n",
             "struct Labeled<const tag: str> {\n",
             "    value: i64\n",
