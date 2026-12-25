@@ -74,9 +74,15 @@ Everything admission reads is known when a program is compiled, so
 | The adaptors call each other in a cycle, and not every call on it is of a `request` | `admission.call_cycle` | SVC-39 |
 | The connections of the run form a cycle that no feedback breaks | `admission.connection_cycle` | SVC-39 |
 | A `path` is a constant that the compiler does not work out | `admission.path_unread` | SVC-3, UNIT-13 |
+| A graph or a bound adaptor that has no instance may call a service | `admission.graph_unmade` | SVC-11 |
 
 `admission.path_unread` is a limit of the compiler, not of the language: `Program::constant_text`
 follows a helper of `let`s and one `return`, and no other.
+
+`admission.graph_unmade` is one too. There is no instance where a generic value argument is such a
+constant, or where the target's limits decline it (FN-17). `services::unmade` then reads the body
+as declared. A call that only an instance settles counts as a call of a service, unless it is of a
+known operator none of whose graphs calls one.
 
 Generic arguments that a generic binding's adaptor does not admit are
 reported as the `bind` would report them written (SVC-35), so they have

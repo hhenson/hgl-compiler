@@ -1855,7 +1855,7 @@ fn a_bound_result_parameter_rejects_a_resultless_callback() {
 /// GEN-2: dropping the call's value does not resolve the generic.
 #[test]
 fn discarding_a_call_does_not_bind_a_result_parameter_to_none() {
-    let checked = module("fn make<T>() -> T {}\nfn call() => make()\n");
+    let checked = module("fn make<T>() -> T { when {} }\nfn call() => make()\n");
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/generic.unresolved");
 }

@@ -755,6 +755,133 @@ fn a_type_pack_gives_a_tuple_of_all_it_takes() {
     assert!(found[0].text.contains(wanted), "{}", found[0].text);
 }
 
+/// SVC-30 item 5, SVC-35 item 3: a native adaptor of a channel that selects its
+/// parameter or result type from a type pack (`Ts[i]`) gets its connector and
+/// `on_input`, and a run that binds it builds (#2796).
+#[test]
+fn a_channel_that_selects_from_a_type_pack_gets_its_connector() {
+    // Exact scalar case: stays format 1, and binds without being called.
+    let scalar = [
+        (
+            "m.hgl",
+            "module m\n\
+             channel pick<const i: i64, ...Ts>() -> Ts[i]\n\
+             native adaptor source serves pick<0, i64>\n\
+             export feed heard() -> i64\n\
+             adaptor still serves heard { heard = 1 }\n\
+             integration_test binds {\n\
+                 bind source\n\
+                 bind still\n\
+                 let seen = run{length: 1ms} listened()\n\
+             }\n\
+             fn listened() -> i64 => heard()\n",
+        ),
+        (
+            "provider.hgl",
+            "module m part provider\n\
+             native adaptor source serves pick<0, i64> { start; stop; }\n",
+        ),
+    ];
+    let (_, _, diagnostics) = analysed(&scalar);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let (found, reported) = provided(&scalar);
+    assert_eq!(reported, [""; 0]);
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0].text.contains("struct source_hgl\n")
+            && found[0]
+                .text
+                .contains("using connector = ::hglrt::connector<::hgraph::Int>;"),
+        "{}",
+        found[0].text
+    );
+    assert_eq!(marked(found[0].text.as_bytes()), Some(1));
+    let (told, output) = with_providers(&scalar, &|_| Ok("/lib".to_string()));
+    assert_eq!(told, [""; 0]);
+    let emitted: String = output.files.iter().map(|file| &*file.text).collect();
+    assert!(
+        emitted.contains(
+            "::hglrt::channels::serve<::hgl_native::m_hgl::n_::source_hgl, \
+             ::hgraph::TS<::hgraph::Int>, void>"
+        ),
+        "{emitted}"
+    );
+
+    // Parameter and result selection, constant and computed indices, and a
+    // structured type selected from a pack.
+    let files = [
+        (
+            "m.hgl",
+            "module m\n\
+             const IDX: i64 = 1\n\
+             struct Row { x: i64 }\n\
+             channel pick<const i: i64, ...Ts>() -> Ts[i]\n\
+             channel echo<const i: i64, ...Ts>(send: Ts[i]) -> Ts[i]\n\
+             native adaptor source serves pick<0, i64>\n\
+             native adaptor computed serves pick<1 - 1, str, i64>\n\
+             native adaptor relay serves echo<IDX, str, i64>\n\
+             native adaptor rows serves echo<1, str, Row>\n\
+             export feed heard() -> i64\n\
+             adaptor forwarding serves heard {\n\
+                 heard = pick<0, i64>() + echo<IDX, str, i64>(1)\n\
+             }\n\
+             integration_test binds {\n\
+                 bind source\n\
+                 bind computed\n\
+                 bind relay\n\
+                 bind rows\n\
+                 bind forwarding\n\
+                 let seen = run{length: 1ms} listened()\n\
+             }\n\
+             fn listened() -> i64 => heard()\n",
+        ),
+        (
+            "provider.hgl",
+            "module m part provider\n\
+             native adaptor source serves pick<0, i64> { start; stop; }\n\
+             native adaptor computed serves pick<0, str, i64> { start; stop; }\n\
+             native adaptor relay serves echo<IDX, str, i64> { start; when; stop; }\n\
+             native adaptor rows serves echo<1, str, Row> { start; when; stop; }\n",
+        ),
+    ];
+    let (_, _, diagnostics) = analysed(&files);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+
+    let (found, reported) = provided(&files);
+    assert_eq!(reported, [""; 0]);
+    assert_eq!(found.len(), 1);
+    let text = &found[0].text;
+    for wanted in [
+        "struct source_hgl\n",
+        "struct computed_hgl\n",
+        "struct relay_hgl\n",
+        "struct rows_hgl\n",
+        "using connector = ::hglrt::connector<::hgraph::Int>;",
+        "using connector = ::hglrt::connector<::hgraph::Str>;",
+        "using connector = ::hglrt::connector<::hgl_native::m_hgl::n_::Row_hgl::delta>;",
+        "virtual void on_input(const ::hgraph::Int& value) = 0;",
+        "virtual void on_input(const ::hgl_native::m_hgl::n_::Row_hgl& value) = 0;",
+    ] {
+        assert!(text.contains(wanted), "missing {wanted} in:\n{text}");
+    }
+    assert_eq!(marked(text.as_bytes()), Some(2));
+
+    let (told, output) = with_providers(&files, &|_| Ok("/lib".to_string()));
+    assert_eq!(told, [""; 0]);
+    let emitted: String = output.files.iter().map(|file| &*file.text).collect();
+    for wanted in [
+        "::hglrt::channels::serve<::hgl_native::m_hgl::n_::source_hgl, \
+         ::hgraph::TS<::hgraph::Int>, void>",
+        "::hglrt::channels::serve<::hgl_native::m_hgl::n_::computed_hgl, \
+         ::hgraph::TS<::hgraph::Str>, void>",
+        "::hglrt::channels::serve<::hgl_native::m_hgl::n_::relay_hgl, \
+         ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>",
+        "::hglrt::channels::serve<::hgl_native::m_hgl::n_::rows_hgl, ",
+    ] {
+        assert!(emitted.contains(wanted), "missing {wanted} in:\n{emitted}");
+    }
+}
+
 /// The structs `S0` to `S30`, each with two fields of the one before.
 /// Read at each place it is named, `S30` would be read 2^30 times.
 fn shared_structs() -> String {

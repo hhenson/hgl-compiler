@@ -37,6 +37,8 @@ mod captured_functions;
 mod captured_lists;
 #[path = "hgraph/channels.rs"]
 mod channels;
+#[path = "hgraph/checked_calls.rs"]
+mod checked_calls;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
@@ -83,6 +85,8 @@ mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
+#[path = "hgraph/key_wakes.rs"]
+mod key_wakes;
 #[path = "hgraph/keyed_fields.rs"]
 mod keyed_fields;
 #[path = "hgraph/left_out_offsets.rs"]
@@ -149,6 +153,8 @@ mod run_entry_order;
 mod same_state;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/source_yields.rs"]
+mod source_yields;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
@@ -159,6 +165,8 @@ mod supplied_configuration;
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]
 mod tuple_fields;
+#[path = "hgraph/type_tests.rs"]
+mod type_tests;
 #[path = "hgraph/type_values.rs"]
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]

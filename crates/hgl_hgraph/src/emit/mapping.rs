@@ -9,6 +9,7 @@ use hgl_lower::wire::{KeyedMap, MapSource};
 use super::Emitter;
 use super::configuration;
 use super::graphs::{Ports, Printer, WIRING};
+use super::keyed::holds_dictionary;
 use super::lists::fixed_list;
 use super::statements::Scope;
 use super::values::INDENT;
@@ -156,7 +157,11 @@ impl Emitter<'_> {
                             continue;
                         }
                         if !map.positional {
-                            port = format!("::hglrt::map_split({WIRING}, {port})");
+                            port = if holds_dictionary(self.program, ty) {
+                                format!("::hglrt::map_rows_split<{schema}>({WIRING}, {port})")
+                            } else {
+                                format!("::hglrt::map_split({WIRING}, {port})")
+                            };
                         }
                     }
                     runtime_parameters.push(parameter);
@@ -199,7 +204,8 @@ impl Emitter<'_> {
         let own_terminal = map.keys.is_some()
             || split.len() > 1
             || map.positional
-            || matches!(ty.omission_removed(), Type::Nullable(_) | Type::Dict { .. });
+            || matches!(ty.omission_removed(), Type::Nullable(_))
+            || holds_dictionary(self.program, ty);
         let call = format!("::hglrt::keyed_map_child_result<{own_terminal}>({WIRING}, {call})");
         let key_policy = if key_parameter.is_some() {
             "First"

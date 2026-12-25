@@ -511,7 +511,7 @@ impl Emitter<'_> {
                 // it: an atomic element's (TYPE-16).
                 let (Some(list), Some(member)) = (
                     self.written_type(of, value.at),
-                    super::member_delta(program, element, None),
+                    super::member_delta(program, element, None, &mut super::Keeps::default()),
                 ) else {
                     return "0".to_string();
                 };

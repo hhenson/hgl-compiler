@@ -898,7 +898,8 @@ impl Emitter<'_> {
                     return true;
                 };
                 if self.instances.instanced_call(program, callee) {
-                    let Some(instance) = self.instances.find_call(program, callee, arguments)
+                    let Some(instance) =
+                        (self.instances).called(program, callee, arguments, self.selected)
                     else {
                         return true;
                     };

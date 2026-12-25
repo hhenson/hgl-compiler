@@ -287,6 +287,7 @@ impl<'a> BoundCandidate<'_, 'a> {
         };
         let partial: Condition = Condition {
             program,
+            stated: &[],
             value_of: &|_| None,
             constant: &|_, _| None,
             equal: &|_, _, _| None,
@@ -1781,7 +1782,7 @@ impl<'a> Typer<'a> {
             .requires_told_with_options(
                 (operator.module, operator.declaration),
                 (&arguments, &packs),
-                &[],
+                (&[], &[]),
                 &[],
             )
             .and_then(|(_, holds, _)| holds);
@@ -2754,6 +2755,9 @@ impl<'a> Typer<'a> {
             let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
             whole(&ty).then_some(ty)
         };
+        // GEN-7b: what the body states of its own parameters, `N != 0`,
+        // holds of a candidate that asks the same of them (#778).
+        let stated = self.stated_parts((module, declaration), generics, &condition);
         let before = self.before_condition();
         let typer = RefCell::new(self);
         let callable = |node: &SourceUse| -> Option<bool> {
@@ -2905,7 +2909,7 @@ impl<'a> Typer<'a> {
                 .requires_told_with_options(
                     (module, declaration),
                     (generics, type_packs),
-                    &laws,
+                    (&laws, &stated),
                     &options,
                 )
                 .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
@@ -2914,6 +2918,7 @@ impl<'a> Typer<'a> {
         let unvalued = std::cell::Cell::new(None);
         let condition_of: Condition = Condition {
             program,
+            stated: &stated,
             value_of: &value_of,
             constant: &constant,
             equal: &|left, right, keys| {

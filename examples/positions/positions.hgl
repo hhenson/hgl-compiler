@@ -199,6 +199,14 @@ test configured_fees_are_charged_per_lot {
     assert eval after_fees(balance: [100, 50], fees: [1, 2], lots: 3) == [91, 41]
 }
 
+/** The balance after each of the first `steps` sales of one lot. */
+export fn sale_ladder(balance: i64, const steps: i64) -> list<i64> =>
+    [for sold in 1..<(steps + 1): balance - sold]
+
+test each_sale_leaves_one_lot_fewer {
+    assert eval sale_ladder(balance: [100, 50], steps: 3) == [[99, 98, 97], [49, 48, 47]]
+}
+
 /** The first short position after a trade, or zero if the position stays covered. */
 export fn first_short(opening: i64, trades: list<i64, 2>) -> i64 {
     var position = opening

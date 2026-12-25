@@ -108,6 +108,7 @@ mod laws;
 mod lookup;
 pub mod monomorphise;
 pub mod obligations;
+mod ordinary;
 pub mod pack_slots;
 mod pack_types;
 mod phases;
@@ -318,7 +319,8 @@ pub mod codes {
     /// the execution code `schedule.non_positive_duration`.
     pub const SCHEDULE_DURATION_BOUNDS: &str = "schedule.duration_bounds";
     /// `endpoint<T>` other than as the whole type of a native value
-    /// function's parameter (TYPE-12).
+    /// function's parameter (TYPE-12), so that source has no place to keep a
+    /// borrow past its call (core's LIFT-23).
     pub const ENDPOINT_POSITION: &str = "endpoint.position";
     /// A node's construct inside a block of a temporal function
     /// (TIME-3, TIME-5).
@@ -427,7 +429,8 @@ pub mod codes {
     /// The catalogue row is proposed.
     pub const CONSTANT_FAILURE: &str = "constant.failure";
     /// An endpoint operation given what is no temporal input of its
-    /// function and not `out` (TIME-9).
+    /// function and not `out` (TIME-9; core's LIFT-15: a value held is no
+    /// endpoint to borrow).
     pub const ENDPOINT_ARGUMENT: &str = "endpoint.argument";
     /// A payload read under manual admission that no guard dominates
     /// (TIME-4).
@@ -808,8 +811,12 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
+        /// `x is S` in an expression (EXPR-34), which this compiler parses
+        /// and does not read yet (hgl-compiler#2779).
+        pub const EXPRESSION_IS: &str = "expression.is";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 24] = [
+        pub const ALL: [&str; 25] = [
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
@@ -834,6 +841,7 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
+            EXPRESSION_IS,
         ];
     }
 }
