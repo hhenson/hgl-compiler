@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -101,6 +102,45 @@ bool can_drop(const hgraph::TSValueTypeMetaData& schema) {
     }
 }
 
+/// Whether `part` is a collection that holds nothing. A dropped one is left as
+/// it is: given again in the evaluation, it is no change (END-5).
+bool is_empty(const hgraph::TSOutputView& part) {
+    switch (part.schema()->kind) {
+    case hgraph::TSTypeKind::TSS: return part.as_set().empty();
+    case hgraph::TSTypeKind::TSD: return part.as_dict().empty();
+    case hgraph::TSTypeKind::TSL: return part.data_view().indexed_child_count() == 0;
+    default: return false;
+    }
+}
+
+/// Clears `part`, which its list has dropped, and all it holds. This wakes the
+/// readers of each and tells the list nothing, as it no longer has `part`.
+void clear_dropped(const hgraph::TSOutputView& part) {
+    const auto kind = part.schema()->kind;
+    if (kind == hgraph::TSTypeKind::TSD) {
+        const auto entries = part.as_dict();
+        for (const auto key : entries.keys()) {
+            clear_dropped(entries.at(key));
+        }
+    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size = part.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < size; ++index) {
+            clear_dropped(part.indexed_child_at(index));
+        }
+    }
+    if (!part.valid()) {
+        return;
+    }
+    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    const auto now = part.evaluation_time();
+    const auto& data = owner.data_view();
+    const auto& ops = data.ops();
+    auto& tracking = *ops.mutable_tracking_impl(ops.context, data.mutable_data());
+    tracking.last_modified_time = hgraph::MIN_DT;
+    tracking.last_empty_delta_time = now;
+    tracking.observers.notify(now);
+}
+
 /// Clears the size of each growing list in the fixed `part` that lost every
 /// value, which clearing `part` itself would leave.
 void clear_vacant_sizes(const hgraph::TSOutputView& part) {
@@ -170,8 +210,44 @@ void detail::withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const 
 
 void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     const auto held = list.data_view().indexed_child_count();
+    if (size >= held) {
+        return;
+    }
+    // The list shrinks first. Cleared before, its last value would leave it with
+    // none for a moment, which a dictionary around it records as a loss (END-5).
+    std::vector<hgraph::TSOutputView> dropped;
     for (std::size_t index = size; index < held; ++index) {
-        withdraw_leaving(list.indexed_child_at(index));
+        if (auto child = list.indexed_child_at(index); !is_empty(child)) {
+            dropped.push_back(std::move(child));
+        }
+    }
+    list.as_list().resize(size);
+    for (const auto& child : dropped) {
+        clear_dropped(child);
+    }
+}
+
+void detail::revived(const hgraph::TSOutputView& part) {
+    const auto kind = part.schema()->kind;
+    if (kind == hgraph::TSTypeKind::TSD) {
+        const auto entries = part.as_dict();
+        for (const auto key : entries.keys()) {
+            revived(entries.at(key));
+        }
+    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size = part.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < size; ++index) {
+            revived(part.indexed_child_at(index));
+        }
+    }
+    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    const auto now = part.evaluation_time();
+    const auto& data = owner.data_view();
+    const auto& ops = data.ops();
+    auto& tracking = *ops.mutable_tracking_impl(ops.context, data.mutable_data());
+    if (!part.valid() && tracking.cleared_at(now)) {
+        tracking.last_modified_time = now;
+        tracking.last_empty_delta_time = hgraph::MIN_DT;
     }
 }
 
