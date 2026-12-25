@@ -22,7 +22,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
-use super::fit::{fitted_input_pattern, open, placed, whole};
+use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
 use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
 use super::operands::ungrouped;
@@ -205,7 +205,7 @@ impl<'a> Typer<'a> {
             fixed: written,
             faulty,
             pack,
-            ..
+            sources,
         }) = self.explicit_generics(name, public, list, generics)
         else {
             return self.unread_call(list);
@@ -246,7 +246,7 @@ impl<'a> Typer<'a> {
                 });
         let signature = (operator, public, dependent_pack, candidate_evidence);
         let lambda_kinds = lambda_kinds(public, &candidates);
-        let written = self.operator_arguments(
+        let mut written = self.operator_arguments(
             name,
             list,
             (
@@ -279,6 +279,7 @@ impl<'a> Typer<'a> {
                 written.iter().map(|(key, node, _)| (key, node)),
                 &mut explicit,
             );
+        written.extend(values_after_name(public, &sources));
         if replay.is_some() && named_generics {
             let map: Vec<_> = self
                 .env
@@ -391,6 +392,7 @@ impl<'a> Typer<'a> {
             .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
             .collect();
         for argument in &mut given {
+            self.type_written_literal(public, &public_bindings, argument);
             if !argument.by_place
                 || argument.explicit.is_some()
                 || !contains_sequence(argument.source().view())
@@ -1853,6 +1855,46 @@ impl<'a> Typer<'a> {
         fits
     }
 
+    /// EXPR-5, GEN-8: an integer literal is an `f64` where the generic
+    /// arguments the call writes make its parameter one: the `7` of
+    /// `pick<f64>(7)`, or of `pick<f64>({ 7 })`. It is typed before the
+    /// candidates are ranked, so GEN-5 compares it as a typed value and not
+    /// as a literal (R3).
+    fn type_written_literal(
+        &mut self,
+        public: &Signature,
+        written: &[(Location, &Argument)],
+        argument: &mut Given,
+    ) {
+        let read_later = argument.by_function || argument.dependent_callback.is_some();
+        if written.is_empty() || argument.explicit.is_some() || read_later {
+            return;
+        }
+        let Some(slot) = argument.key.public_parameter(public) else {
+            return;
+        };
+        let parameter = &public.parameters[slot];
+        if parameter.pack.is_some() || !accepts_float(&substitute_within(&parameter.ty, written)) {
+            return;
+        }
+        let float = Type::Scalar(Scalar::F64);
+        if is_integer_literal(&argument.value) {
+            let place = format!("the parameter `{}`", parameter.name);
+            argument.value = self.fit_input(argument.value.clone(), &float, &place);
+        } else if argument.by_place && self.may_reread() {
+            // A block's or an `if`'s value takes its type from the place
+            // (CTRL-10). This reading is taken back, and the argument read
+            // again as the selected candidate's parameter.
+            let mark = self.mark();
+            let value = self.read_source(argument.source(), Some(&float));
+            if self.take_back(mark, false) && value.ty == float {
+                argument.value = value;
+                argument.by_place = false;
+                argument.retried = true;
+            }
+        }
+    }
+
     /// The type the call writes at `index` of an operator's type pack
     /// (GEN-8), where it writes one there.
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
@@ -2308,6 +2350,28 @@ fn with_operator_packs(
     (kind, ty)
 }
 
+/// GEN-8c: the values a call writes after the operator's name, each as the
+/// argument that gives it by name. A candidate then takes either spelling
+/// before its own default (GEN-8d).
+fn values_after_name(
+    public: &Signature,
+    sources: &[Option<super::Written<'_>>],
+) -> Vec<(Key, SourceUse, Option<Expr>)> {
+    public
+        .written_generics()
+        .into_iter()
+        .map(|index| &public.generics[index])
+        // A pack takes every argument written from its place on (GEN-8b).
+        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .zip(sources)
+        .filter(|(generic, _)| matches!(generic.kind, GenericKind::Value(_)))
+        .filter_map(|(generic, source)| {
+            let node = (*source)?.retain();
+            Some((Key::Generic(generic.name.clone()), node, None))
+        })
+        .collect()
+}
+
 /// The names available before selection, across the operator and its candidates.
 pub(super) struct OperatorOptions<'a> {
     /// Generic value parameters used as candidate selectors (GEN-6).
@@ -2410,9 +2474,11 @@ pub(super) fn bare_result_parameter(public: &Signature) -> Option<usize> {
     output_parameter(public, public.result.as_ref()?)
 }
 
-/// GEN-6: the operator owns the defaults of its configuration parameters.
-/// Copy the checked expression to each candidate's corresponding slot,
-/// keeping the operator's original bindings and source location (UNIT-7).
+/// GEN-6g, condition 3: a candidate that writes no default for one of the
+/// operator's configuration parameters takes the operator's. Copy the
+/// checked expression to that candidate's slot, keeping the operator's
+/// original bindings and source location (UNIT-7). A default the candidate
+/// writes stays its own (condition 2).
 pub(super) fn inherit_configuration_defaults(program: &mut Program) {
     let mut inherited = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
@@ -2431,6 +2497,7 @@ pub(super) fn inherit_configuration_defaults(program: &mut Program) {
                     continue;
                 }
                 if let Some(place) = place
+                    && !candidate.parameters[place].has_default
                     && let Some(Some(default)) =
                         owner.defaults[operator.declaration].get(public_index)
                 {

@@ -159,6 +159,8 @@ mod window_children;
 mod window_values;
 #[path = "hgraph/write_after_invalidate.rs"]
 mod write_after_invalidate;
+#[path = "hgraph/written_selection.rs"]
+mod written_selection;
 
 use std::fs;
 use std::path::Path;
