@@ -464,3 +464,142 @@ fn a_requirement_of_each_member_is_compared_as_the_callee_reads_it() {
         listed("Us")
     ));
 }
+
+/// A call of a function of two packs that states `condition`, `Ts` and `Vs`
+/// of them, from one that has `outer` for its generics, inputs and `requires`.
+fn passed_on(condition: &str, outer: (&str, &str, &str), given: &str) -> String {
+    let (generics, inputs, requires) = outer;
+    format!(
+        "module m\nconst fn inner<...Ts, ...Vs>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64\n    \
+         requires {condition} => 1\n\
+         const fn outer<{generics}>({inputs}) -> i64 {requires} => inner({given})\n"
+    )
+}
+
+/// GEN-7c, GEN-17: a member that an instance may lack is not one of the
+/// pack's types, alone or in a written type, and one of a pack given twice is
+/// the same in both.
+#[test]
+fn a_member_that_an_instance_may_lack_meets_no_condition() {
+    let unmet = "constraint/requires.unmet";
+    let one = "x: tuple<...Us>";
+    let two = "x: tuple<...Us>, y: tuple<...Ws>";
+    let structs = "requires each T in types(Ws) { T in struct }";
+    let of_other = "each k in arg_keys(Ts) { Vs[k] in struct }";
+    rejects(
+        &passed_on(of_other, ("...Us{2}, ...Ws", two, structs), "x, y"),
+        unmet,
+    );
+    accepts(&passed_on(
+        of_other,
+        ("...Us{2}, ...Ws{2:*}", two, structs),
+        "x, y",
+    ));
+    let own = "requires each T in types(Us) { T in struct }";
+    accepts(&passed_on(of_other, ("...Us", one, own), "x, x"));
+    accepts(&passed_on(of_other, ("...Us{0:2}", one, own), "x, x"));
+    let listed = "each k in arg_keys(Ts) { list<Vs[k]> != i64 }";
+    rejects(&passed_on(listed, ("...Us", one, ""), "x, ()"), unmet);
+    accepts(&passed_on(listed, ("...Us", one, ""), "x, x"));
+}
+
+/// GEN-3, GEN-7c: two types of a pack passed on are one type only where they
+/// are the same one of it.
+#[test]
+fn two_types_of_a_pack_passed_on_are_not_one() {
+    let unmet = "constraint/requires.unmet";
+    let same = "each k in arg_keys(Ts) { Vs[k] == Ts[k] }";
+    for (generics, inputs, given, met) in [
+        ("...Us", "x: tuple<...Us>", "x, x", true),
+        ("...Us{2}", "x: tuple<...Us>", "x, x", true),
+        (
+            "...Us",
+            "x: tuple<...Us>, y: tuple<...Us, i64>",
+            "x, y",
+            true,
+        ),
+        (
+            "...Us",
+            "x: tuple<...Us>, y: tuple<i64, ...Us>",
+            "x, y",
+            false,
+        ),
+        (
+            "...Us, ...Ws",
+            "x: tuple<...Us>, y: tuple<...Ws>",
+            "x, y",
+            false,
+        ),
+    ] {
+        let source = passed_on(same, (generics, inputs, ""), given);
+        if met {
+            accepts(&source);
+        } else {
+            rejects(&source, unmet);
+        }
+    }
+    let of_one = |condition: &str, generics: &str| {
+        passed_on(condition, (generics, "x: tuple<...Us>", ""), "x, x")
+    };
+    let pairs =
+        |relation: &str| format!("each T in types(Ts) {{ each S in types(Ts) {{ {relation} }} }}");
+    for relation in [
+        "T == S",
+        "T is S",
+        "T in {S, str}",
+        "!(T != S)",
+        "list<T> == list<S>",
+    ] {
+        rejects(&of_one(&pairs(relation), "...Us{2}"), unmet);
+        accepts(&of_one(&pairs(relation), "...Us{0:1}"));
+    }
+    accepts(&of_one("each T in types(Ts) { T == T }", "...Us"));
+    let by_key = "each k in arg_keys(Ts) { each j in arg_keys(Ts) { Ts[k] == Ts[j] } }";
+    rejects(&of_one(by_key, "...Us{2}"), unmet);
+    rejects(&of_one(by_key, "...Us"), unmet);
+    let where_one =
+        "each k in arg_keys(Ts) { each j in arg_keys(Ts) { k != j || Ts[k] == Ts[j] } }";
+    accepts(&of_one(where_one, "...Us{2}"));
+    let whole = "each k in arg_keys(Ts) { tuple<Ts[k]> == tuple<...Ts> }";
+    rejects(&of_one(whole, "...Us{2}"), unmet);
+}
+
+/// GEN-7c, GEN-10a: whether one pack has the keys or the types of another is
+/// told by the packs of the caller that both hold, whatever their lengths.
+#[test]
+fn two_packs_that_hold_one_of_the_callers_are_compared_by_it() {
+    let one = "x: tuple<...Us>";
+    let after = "x: tuple<...Us>, y: tuple<...Us, i64>";
+    let before = "x: tuple<...Us>, y: tuple<i64, ...Us>";
+    let longer = "x: tuple<i64, ...Us>, y: tuple<...Us>";
+    let keys = "each k in arg_keys(Ts) { k in arg_keys(Vs) }";
+    let types = "each T in types(Ts) { any V in types(Vs) { T == V } }";
+    let by_key = "each k in arg_keys(Ts) { any j in arg_keys(Vs) { Ts[k] == Vs[j] } }";
+    let listed = "each k in arg_keys(Ts) { list<Vs[k]> != i64 }";
+    for generics in ["...Us", "...Us{0:2}", "...Us{2}", "...Us{1:*}"] {
+        for condition in [keys, types, by_key, listed] {
+            for (inputs, given) in [(one, "x, x"), (after, "x, y"), (before, "x, y")] {
+                accepts(&passed_on(condition, (generics, inputs, ""), given));
+            }
+            let source = passed_on(condition, (generics, longer, ""), "x, y");
+            rejects(&source, "constraint/requires.unmet");
+        }
+    }
+    let none = "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) }";
+    accepts(&passed_on(none, ("...Us", one, ""), "x, ()"));
+    rejects(
+        &passed_on(none, ("...Us", one, ""), "x, x"),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-10d: a pack spread in a tuple is any number of elements, so its tuple
+/// is not known to differ from one of so many.
+#[test]
+fn a_tuple_that_spreads_a_pack_passed_on_has_no_one_length() {
+    let condition = "each k in arg_keys(Ts) { tuple<...Vs> != tuple<Ts[k], i64> }";
+    let source = |generics| passed_on(condition, (generics, "x: tuple<...Us>", ""), "x, x");
+    accepts(&source("...Us{1}"));
+    rejects(&source("...Us{2}"), "constraint/requires.unmet");
+    rejects(&source("...Us"), "constraint/requires.unmet");
+}

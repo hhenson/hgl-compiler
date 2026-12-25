@@ -12,7 +12,7 @@ pub(super) fn type_pass(
     scope: &PackScope<'_>,
     keys: &[ConstraintKey<'_>],
     (bound, ty): (&TokenSite, &Type),
-    entry: Option<(Location, usize)>,
+    entry: Option<(Location, usize, Option<Place>)>,
 ) -> Option<bool> {
     let bound_at = Location::new(scope.file, bound.span);
     let mut nested = keys.to_vec();
@@ -20,11 +20,12 @@ pub(super) fn type_pass(
         name: bound.text.as_ref(),
         at: bound_at,
         argument: Argument::Type(ty.clone()),
-        entry: entry.map(|(pack, position)| PackEntry {
+        entry: entry.map(|(pack, position, same)| PackEntry {
             name: bound_at,
             pack,
             position,
             stands_for: PassName::Type,
+            same,
         }),
     });
     let type_of = |name: &str| {

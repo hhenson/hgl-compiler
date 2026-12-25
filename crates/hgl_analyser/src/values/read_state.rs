@@ -261,6 +261,19 @@ pub(super) struct PackEntry {
     /// The entry's position in the pack.
     pub(super) position: usize,
     pub(super) stands_for: PassName,
+    /// Which of the types that the entry stands for the pass is of, where
+    /// that is one an enclosing pass has come to (GEN-7c).
+    pub(super) same: Option<Place>,
+}
+
+/// GEN-7c: which type of a pack passed on, whose marker in another pack is
+/// one entry, a name or a member stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// The one at this position of the pack.
+    At(u64),
+    /// The one that the quantifier with its name bound here has come to.
+    Pass(Location),
 }
 
 /// What the name of a quantifier stands for on one pass ([`PackEntry`]).
