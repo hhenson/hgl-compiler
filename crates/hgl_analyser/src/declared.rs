@@ -2257,51 +2257,56 @@ pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
 /// lets stand at `expected`: EXPR-5 and GEN-13a hold a parameter passed
 /// on to the slot that receives it. `declared` is the type of its mark,
 /// `stated` those its declaration's `requires` lists for one with none
-/// (GEN-13b); each of these has to fit (GEN-7 D1).
+/// (GEN-13b); each of these has to fit (GEN-7 D1). `own` are the generic
+/// parameters of that declaration.
 pub(crate) fn unforwarded<'a>(
     declared: Option<&'a Type>,
     stated: &'a [Type],
     expected: &Type,
+    own: &[Location],
 ) -> Option<&'a Type> {
     match declared.filter(|ty| !crate::constant::unknown(ty)) {
-        Some(ty) => (!forwards(ty, expected)).then_some(ty),
-        None => stated.iter().find(|ty| !forwards(ty, expected)),
+        Some(ty) => (!forwards(ty, expected, own)).then_some(ty),
+        None => stated.iter().find(|ty| !forwards(ty, expected, own)),
     }
 }
 
-/// True when every value of type `ty` is one of `expected`, as far as
-/// their types are known. A list of an open size is no list of a fixed
-/// one (TYPE-10), and a struct with other generic arguments is another
-/// type (TYPE-1).
-fn forwards(ty: &Type, expected: &Type) -> bool {
+/// False where a value of type `ty` is known not to be one of `expected`
+/// for every value it may have. A list of an open size is no list of a
+/// fixed one (TYPE-10), be that a number or a parameter of `own`; a size
+/// the callee has still to infer is that of the list. Within a set, a
+/// dictionary, a result or a struct's arguments nothing widens.
+pub(crate) fn forwards(ty: &Type, expected: &Type, own: &[Location]) -> bool {
     match (ty, expected) {
-        (Type::Nullable(left), Type::Nullable(right)) => forwards(left, right),
-        (_, Type::Nullable(inner)) => forwards(ty, inner),
+        _ if crate::constant::unknown(ty) || crate::constant::unknown(expected) => true,
+        (Type::Nullable(left), Type::Nullable(right)) => forwards(left, right, own),
+        (_, Type::Nullable(inner)) => forwards(ty, inner, own),
         (
-            Type::List {
-                element,
-                size: None,
-            },
+            Type::List { element, size },
             Type::List {
                 element: other,
-                size: Some(size),
+                size: other_size,
             },
         ) => {
-            // A size the call has still to infer is that of the list.
-            !matches!(size.value, ConstantValue::Int(_)) && forwards(element, other)
-        }
-        (Type::List { element, .. }, Type::List { element: other, .. }) => {
-            crate::constant::fits(ty, expected) && forwards(element, other)
+            let sizes = match (size, other_size) {
+                (_, None) => true,
+                (Some(size), Some(other)) => size.value.same(&other.value) != Some(false),
+                (None, Some(other)) => match &other.value {
+                    ConstantValue::Int(_) => false,
+                    ConstantValue::Parameter { at, .. } => !own.contains(at),
+                    _ => true,
+                },
+            };
+            sizes && forwards(element, other, own)
         }
         (Type::Tuple(left), Type::Tuple(right)) => {
             left.len() == right.len()
                 && left
                     .iter()
                     .zip(right)
-                    .all(|(left, right)| forwards(left, right))
+                    .all(|(left, right)| forwards(left, right, own))
         }
-        (Type::Named { .. }, Type::Named { .. }) => same_type(ty, expected) != Some(false),
-        _ => crate::constant::fits(ty, expected),
+        _ => same_type(ty, expected) != Some(false),
     }
 }
 

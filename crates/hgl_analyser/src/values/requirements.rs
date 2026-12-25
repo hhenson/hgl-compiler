@@ -9,6 +9,7 @@ mod deferred;
 mod equated;
 mod fields;
 mod finite;
+mod forwarded;
 mod identity;
 mod instances;
 mod line_reports;
@@ -243,6 +244,7 @@ impl<'a> Typer<'a> {
                 }
                 Argument::NoResult => false,
             });
+            self.struct_forwards_fit(at, *struct_, arguments);
             if !deferred && required(self.env.program, *struct_).is_some() {
                 self.requires_met(at, *struct_, arguments);
             }

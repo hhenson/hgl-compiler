@@ -635,7 +635,7 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
 }
 
 /// True when a value of type `ty` is a value of `expected`.
-pub(crate) fn fits(ty: &Type, expected: &Type) -> bool {
+fn fits(ty: &Type, expected: &Type) -> bool {
     match (ty, expected) {
         _ if unknown(ty) || unknown(expected) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits(left, right),

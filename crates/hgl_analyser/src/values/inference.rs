@@ -27,7 +27,7 @@ use super::slots::{Assigned, Slot, Takes};
 use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
-use crate::declared::{names_parameter, substitute_within, unforwarded};
+use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
@@ -616,6 +616,12 @@ impl<'a> Typer<'a> {
             let GenericKind::Value(pattern) = &generics[*index].kind else {
                 continue;
             };
+            // ERR-9: a parameter passed on that does not fit has been reported.
+            if self.results.diagnostics.as_slice().iter().any(|report| {
+                report.primary == node.at() && report.code.as_str() == codes::TYPE_MISMATCH
+            }) {
+                continue;
+            }
             let place = format!("the generic value parameter `{}`", generics[*index].name);
             let expected = generic_value_place(pattern, &own, found);
             if self
@@ -1108,7 +1114,11 @@ impl<'a> Typer<'a> {
         for (index, argument) in fixed_slots.into_iter().zip(read) {
             fixed[index] = argument;
         }
-        faulty |= self.misforwarded(name, signature, &slots, supplied.unwrap_or_default());
+        faulty |= self.misforwarded(
+            &name.text,
+            generics,
+            slots.iter().copied().zip(supplied.unwrap_or_default()),
+        );
         let mut pack = None;
         if let Some(index) = positional
             && let Some(types) = supplied.and_then(|supplied| supplied.get(fixed_count..))
@@ -1180,66 +1190,6 @@ impl<'a> Typer<'a> {
             faulty,
             pack,
         })
-    }
-
-    /// EXPR-5, GEN-13a: whether a value parameter of this declaration is
-    /// passed on to a marked slot of the callee that not every value it
-    /// may have fits, reported at the argument. The written-type pass
-    /// judges the slots whose type it can read alone; this one also those
-    /// of a struct's type, `const M: Box<i64>`.
-    fn misforwarded(
-        &mut self,
-        name: &TokenSite,
-        signature: &Signature,
-        slots: &[usize],
-        given: &[(Location, Argument)],
-    ) -> bool {
-        let map: Vec<_> = slots
-            .iter()
-            .map(|&slot| signature.generics[slot].at)
-            .zip(given.iter().map(|(_, argument)| argument))
-            .collect();
-        let mut found = false;
-        for (&slot, (at, argument)) in slots.iter().zip(given) {
-            let slot = &signature.generics[slot];
-            let (
-                GenericKind::Value(ty),
-                Argument::Constant(Constant {
-                    value: ConstantValue::Parameter { at: own, .. },
-                    ..
-                }),
-            ) = (&slot.kind, argument)
-            else {
-                continue;
-            };
-            let Some(source) = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == *own)
-            else {
-                continue;
-            };
-            let declared = match &source.kind {
-                GenericKind::Value(ty) => Some(ty),
-                _ => None,
-            };
-            let stated = source.stated_types.as_deref().unwrap_or_default();
-            let expected = substitute_within(ty, &map);
-            let Some(ty) = unforwarded(declared, stated, &expected) else {
-                continue;
-            };
-            found = true;
-            let place = format!("`{}` of `{}`", slot.name, name.text);
-            if let Some(report) =
-                Fault::Mismatch(Some(Box::new(ty.clone()))).report(*at, &place, &expected)
-                && !self.results.diagnostics.as_slice().contains(&report)
-            {
-                self.results.diagnostics.emit(report);
-            }
-        }
-        found
     }
 
     /// GEN-14, TYPE-18: read the value interpretation of a deferred Type

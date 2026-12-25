@@ -265,8 +265,8 @@ const fn bare<N>() -> i64 => take<N>()
             "10:54 type/type.mismatch",
             "11:76 type/type.mismatch",
             "12:70 type/type.mismatch",
-            "13:29 type/type.mismatch",
-            "14:55 type/type.mismatch",
+            "13:24 type/type.mismatch",
+            "14:50 type/type.mismatch",
             "15:48 type/type.mismatch",
             "16:35 type/generic.argument_kind",
         ]
@@ -297,5 +297,128 @@ struct Outer<N> requires type(N) == i64 { inner: Only<N> }
 "
         ),
         [] as [&str; 0]
+    );
+}
+
+/// EXPR-5, GEN-13a, GEN-10: a slot of a struct's type is held the same
+/// way in a field, a parameter, a result, a local, a construction and a
+/// written generic argument (#1699).
+#[test]
+fn a_forwarded_struct_value_fits_the_slot_of_a_written_struct() {
+    assert_eq!(
+        findings(
+            "\
+struct Box<T> { value: T }
+struct Only<const M: Box<i64>> { x: i64 }
+struct Outer<const N: Box<str>> { inner: Only<N> }
+const fn given<const N: Box<str>>(x: Only<N>) -> bool => true
+const fn result_<const N: Box<str>>() -> Only<N>? => null
+const fn local<const N: Box<str>>() -> bool {
+    let p: Only<N>? = null
+    return true
+}
+const fn made<const N: Box<str>>() -> i64 => Only<N>(x: 1).x
+const fn held<P>() -> bool => true
+const fn nested<const N: Box<str>>() -> bool => held<list<Only<N>>>()
+struct Good<const N: Box<i64>> { inner: Only<N> }
+const fn fine<const N: Box<i64>>(x: Only<N>) -> i64 => Only<N>(x: 1).x
+const fn stated<T, const N: Box<T>>(x: Only<N>) -> bool requires T == i64 => true
+"
+        ),
+        [
+            "3:42 type/type.mismatch",
+            "4:38 type/type.mismatch",
+            "5:42 type/type.mismatch",
+            "7:12 type/type.mismatch",
+            "10:46 type/type.mismatch",
+            "12:54 type/type.mismatch",
+        ]
+    );
+}
+
+/// EXPR-5, GEN-13a: in a dictionary, a set, a result and a struct a
+/// parameter the call still infers may be any type, and one the caller's
+/// `requires` settles is that type (GEN-7 D1).
+#[test]
+fn a_forwarded_value_whose_type_the_call_or_the_requires_settles_is_accepted() {
+    assert_eq!(
+        findings(
+            "\
+struct Box<T> { value: T }
+const fn a<const M: dict<str, T>, T>(x: T) -> bool => true
+const fn b<const M: Box<T>, T>(x: T) -> bool => true
+const fn c<const M: dict<str, i64>>() -> bool => true
+const fn d<const M: result<i64, error>>() -> bool => true
+const fn e<const M: set<Box<i64>>>() -> bool => true
+const fn f<const M: Box<i64>>() -> bool => true
+const fn g<const M: list<i64, 2>>() -> bool => true
+const fn h<T, const M: Box<T>>() -> bool => true
+const fn i<const M: list<i64, K>, const K: i64>(xs: list<i64, K>) -> i64 => 1
+const fn a2<const N: dict<str, i64>>() -> bool => a<N>(1)
+const fn b2<const N: Box<i64>>() -> bool => b<N>(1)
+const fn c2<T, const N: dict<str, T>>() -> bool requires T == i64 => c<N>()
+const fn d2<T, const N: result<T, error>>() -> bool requires T == i64 => d<N>()
+const fn e2<T, const N: set<Box<T>>>() -> bool requires T == i64 => e<N>()
+const fn f2<T, const N: Box<T>>() -> bool requires T in {i64} => f<N>()
+const fn f3<A, B, const N: Box<A>>() -> bool requires A == B && B == i64 => f<N>()
+const fn g2<const K: i64, const N: list<i64, K>>() -> bool requires K == 2 => g<N>()
+const fn h2<T, const N: Box<T>>() -> bool => h<T, N>()
+const fn i2<const N: list<i64>>() -> i64 => i<N>([1])
+struct Fixed<T, const X: T> { v: i64 }
+const fn j<T, const K: str>(x: Fixed<T, K>) -> i64 => 1
+"
+        ),
+        [] as [&str; 0]
+    );
+}
+
+/// EXPR-5, GEN-7 D1: what the declaration does not say to fit is refused
+/// where it is declared, once.
+#[test]
+fn a_forwarded_value_not_known_to_fit_rejects_where_it_is_declared() {
+    assert_eq!(
+        findings(
+            "\
+struct Box<T> { value: T }
+const fn box_<const M: Box<i64>>() -> bool => true
+const fn two<const M: list<i64, 2>>() -> bool => true
+const fn sized<const K: i64, const M: list<i64, K>>() -> bool => true
+const fn same<T, const M: Box<T>>() -> bool => true
+const fn deep<const M: dict<str, list<i64>>>() -> bool => true
+const fn a<T, const N: Box<T>>() -> bool => box_<N>()
+const fn b<T, const N: Box<T>>() -> bool requires T in {i64, str} => box_<N>()
+const fn c<const K: i64, const N: list<i64, K>>() -> bool => two<N>()
+const fn d<const K: i64, const N: list<i64>>() -> bool => sized<K, N>()
+const fn e<T, U, const N: Box<T>>() -> bool => same<U, N>()
+const fn f<const N: dict<str, list<str>>>() -> bool => deep<N>()
+"
+        ),
+        [
+            "7:50 type/type.mismatch",
+            "8:75 type/type.mismatch",
+            "9:66 type/type.mismatch",
+            "10:68 type/type.mismatch",
+            "11:56 type/type.mismatch",
+            "12:61 type/type.mismatch",
+        ]
+    );
+}
+
+/// GEN-10: a slot whose type spreads a pack is not judged as one of the
+/// pack's first type or of none (#1699): only a report `main` had stands.
+#[test]
+fn a_slot_that_spreads_a_pack_is_not_judged_by_its_first_type() {
+    let checked = module(
+        "\
+struct Many<...Ts> { items: tuple<...Ts> }
+const fn many<const M: Many<...Ts>, ...Ts>(xs: tuple<...Ts>) -> bool => true
+const fn written<const N: Many<i64, str>>() -> bool => many<N, i64, str>((1, \"a\"))
+const fn inferred<const N: Many<i64, str>>() -> bool => many<N>((1, \"a\"))
+",
+    );
+    assert!(
+        !checked.report.contains("`M` of `many`"),
+        "{}",
+        checked.report
     );
 }
