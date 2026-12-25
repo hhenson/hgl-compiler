@@ -363,3 +363,48 @@ fn a_local_in_a_types_place_is_the_wrong_kind_alone() {
         ],
     );
 }
+
+/// GEN-5g condition 9: a candidate that takes brackets as the list their
+/// entries make outranks one that re-reads them as the fixed-size list
+/// another argument decided, in either order (#1622). Condition 10: a
+/// pattern a candidate declares is no re-reading. Two that cross are
+/// ambiguous (condition 3).
+#[test]
+fn a_literals_own_list_outranks_a_decided_size() {
+    let checked = module(concat!(
+        "operator same<L, R>(lhs: L, rhs: R) -> i64\n",
+        "impl const fn same<T>(lhs: T, rhs: T) -> i64 => 1\n",
+        "impl const fn same<L, R>(lhs: L, rhs: R) -> i64 requires L != R => 2\n",
+        "const fn right(s: list<i64, 1>) -> i64 => same(s, [9])\n",
+        "const fn left(s: list<i64, 1>) -> i64 => same([9], s)\n",
+        "const fn alike(u: list<i64>) -> i64 => same(u, [9])\n",
+        "const fn both(s: list<i64, 1>) -> i64 => same(s, s)\n",
+        "operator sized<L, R>(lhs: L, rhs: R) -> i64\n",
+        "impl const fn sized(lhs: list<i64, 1>, rhs: list<i64, 1>) -> i64 => 1\n",
+        "impl const fn sized<L, R>(lhs: L, rhs: R) -> i64 => 2\n",
+        "const fn pattern(s: list<i64, 1>) -> i64 => sized(s, [9])\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, candidate) in [
+        ("right", "same(L, R)"),
+        ("left", "same(L, R)"),
+        ("alike", "same(T, T)"),
+        ("both", "same(T, T)"),
+        ("pattern", "sized(list<i64, 1>, list<i64, 1>)"),
+    ] {
+        assert_eq!(common::selected(&checked, name), [candidate], "{name}");
+    }
+    reports(
+        concat!(
+            "operator cross<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n",
+            "impl const fn cross<T, C, D>(a: T, b: T, c: C, d: D) -> i64 => 1\n",
+            "impl const fn cross<A, B, T>(a: A, b: B, c: T, d: T) -> i64 => 2\n",
+            "const fn f(s: list<i64, 1>) -> i64 => cross(s, [8], s, [9])\n",
+        ),
+        &[
+            "m.hgl:3:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:4:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:5:39 operator/operator.ambiguous GEN-5",
+        ],
+    );
+}

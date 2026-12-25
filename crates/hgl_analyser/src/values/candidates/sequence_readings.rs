@@ -2,14 +2,14 @@
 //! candidates supply to the same written sequence (EXPR-9, GEN-5g,
 //! WRITE-7).
 
-use super::{AdmissionOptions, Candidate, Given, Typer, not_null, parameter_type};
+use super::{AdmissionOptions, Candidate, Chosen, Given, Typer, not_null, parameter_type};
 use crate::body::{
     Term,
     terms::{Aggregate, CollectionMode, Literal},
 };
 use crate::hir::TypePackArgument;
 use crate::program::{OperatorRef, Program};
-use crate::types::{Scalar, Signature, Type};
+use crate::types::{Detail, Scalar, Signature, Type};
 use crate::values::call_terms::{Place, Wanted};
 use crate::values::fit::whole;
 use crate::values::forms::tagged_side;
@@ -46,11 +46,14 @@ pub(super) fn may_compete(
     wanted: &Wanted,
 ) -> bool {
     let alternative = |ty: &Type| matches!(ty, Type::Set(_) | Type::Dict { .. });
+    let sized = |ty: &Type| matches!(ty, Type::List { size: Some(_), .. });
     candidates.len() > 1
         && given
             .iter()
             .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
         && (names_type(candidates, given, wanted, alternative)
+            // GEN-5g, condition 9: a fixed-size list another argument gives.
+            || given.iter().any(|arg| arg.ty().any_part(&sized, &|_| false))
             || candidates.iter().any(|&(module, declaration, _)| {
                 let candidate = &program.modules[module].declarations[declaration];
                 each_member_sets(program, module, candidate)
@@ -325,6 +328,109 @@ fn compare(left: &[Reading], right: &[Reading]) -> Specific {
     }
 }
 
+/// GEN-5g, condition 9: each literal that a type parameter alone types, and
+/// whether the candidate re-reads it as the fixed-size list another argument
+/// decided, and not as the list its entries make. A literal that the declared
+/// pattern types is neither (condition 10).
+struct Reread {
+    source: SourceUse,
+    sized: bool,
+}
+
+fn rereads(
+    program: &Program,
+    given: &[Given],
+    chosen: &Chosen<'_>,
+    taken: &[Reading],
+) -> Vec<Reread> {
+    let declared = match program.modules[chosen.module]
+        .details
+        .get(chosen.declaration)
+    {
+        Some(Detail::Callable(signature)) => {
+            let packs = &chosen.type_packs;
+            readings(program, given, &chosen.bound, signature, packs, &[])
+        }
+        _ => return Vec::new(),
+    };
+    taken
+        .iter()
+        .filter(|read| {
+            !declared
+                .iter()
+                .any(|own| own.source.site() == read.source.site())
+        })
+        .filter_map(|read| match &read.ty {
+            Type::List { size, .. } => Some(Reread {
+                source: read.source.clone(),
+                sized: size.is_some(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// GEN-5g, condition 9: the list a literal's entries make is preferred to a
+/// re-reading of it. Preferences that cross order neither.
+fn compare_rereads(left: &[Reread], right: &[Reread]) -> Specific {
+    let (mut better, mut worse) = (false, false);
+    for a in left {
+        for b in right.iter().filter(|b| b.source.site() == a.source.site()) {
+            better |= b.sized && !a.sized;
+            worse |= a.sized && !b.sized;
+        }
+    }
+    match (better, worse) {
+        (false, false) => Specific::Same,
+        (true, false) => Specific::More,
+        (false, true) => Specific::Less,
+        (true, true) => Specific::Neither,
+    }
+}
+
+/// One admitted candidate with the combination of readings it takes.
+struct Combination<'a> {
+    chosen: Chosen<'a>,
+    readings: Vec<Reading>,
+    rereads: Vec<Reread>,
+}
+
+impl Combination<'_> {
+    fn declared(&self) -> (usize, usize) {
+        (self.chosen.module, self.chosen.declaration)
+    }
+}
+
+/// Moves the candidates of `viable` that another outranks to `excluded`.
+fn outrank<'a>(
+    viable: &mut Vec<Combination<'a>>,
+    excluded: &mut Vec<(usize, usize)>,
+    compare: impl Fn(&Combination<'a>, &Combination<'a>) -> Specific,
+) {
+    let outranked: Vec<_> = viable
+        .iter()
+        .filter(|lower| {
+            viable
+                .iter()
+                .any(|higher| compare(higher, lower) == Specific::More)
+        })
+        .map(Combination::declared)
+        .collect();
+    excluded.extend(outranked);
+    viable.retain(|one| !excluded.contains(&one.declared()));
+}
+
+/// Whether two of `viable` compare as `sought` says.
+fn any_pair<'a>(
+    viable: &[Combination<'a>],
+    sought: impl Fn(&Combination<'a>, &Combination<'a>) -> bool,
+) -> bool {
+    viable
+        .iter()
+        .enumerate()
+        .any(|(i, one)| viable[..i].iter().any(|other| sought(one, other)))
+}
+
 impl<'a> Typer<'a> {
     /// EXPR-9: the lists that written sequences make of their entries, pairs
     /// among them, where a candidate takes them as an `any`. Brackets whose
@@ -407,64 +513,57 @@ impl<'a> Typer<'a> {
                     &chosen.type_packs,
                     &lists,
                 );
-                viable.push((chosen, interpretation));
+                let rereads = rereads(self.env.program, given, &chosen, &interpretation);
+                viable.push(Combination {
+                    chosen,
+                    readings: interpretation,
+                    rereads,
+                });
             }
         }
-        let differs = viable.iter().enumerate().any(|(i, (_, reading))| {
-            viable[..i]
-                .iter()
-                .any(|(_, other)| compare(reading, other) != Specific::Same)
+        let by_kind = |a: &Combination<'a>, b: &Combination<'a>| compare(&a.readings, &b.readings);
+        let by_reread =
+            |a: &Combination<'a>, b: &Combination<'a>| compare_rereads(&a.rereads, &b.rereads);
+        let differs = any_pair(&viable, |a, b| {
+            by_kind(a, b) != Specific::Same || by_reread(a, b) != Specific::Same
         });
         if !differs && (unknown || viable.len() == candidates.len()) {
             return None;
         }
         // ERR-15: candidates taking fewer result payloads rank before any
         // GEN-5 preference. Count the actual reads of each admitted trial.
-        let fewest = viable.iter().map(|(chosen, _)| chosen.result_reads).min()?;
+        let fewest = viable.iter().map(|one| one.chosen.result_reads).min()?;
         let mut excluded = Vec::new();
-        viable.retain(|(chosen, _)| {
-            if !differs || chosen.result_reads == fewest {
+        viable.retain(|one| {
+            if !differs || one.chosen.result_reads == fewest {
                 return true;
             }
-            excluded.push((chosen.module, chosen.declaration));
+            excluded.push(one.declared());
             false
         });
-        let dominated = viable
-            .iter()
-            .filter(|(_, lower)| {
-                viable
-                    .iter()
-                    .any(|(_, higher)| compare(higher, lower) == Specific::More)
-            })
-            .map(|(chosen, _)| (chosen.module, chosen.declaration));
-        excluded.extend(dominated);
         let alternatives: Vec<_> = viable
             .iter()
-            .flat_map(|(_, literal)| literal.iter())
+            .flat_map(|one| one.readings.iter())
             .filter(|r| !r.list())
             .map(|r| Reading {
                 source: r.source.clone(),
                 ty: r.ty.clone(),
             })
             .collect();
-        viable.retain(|(chosen, _)| !excluded.contains(&(chosen.module, chosen.declaration)));
+        outrank(&mut viable, &mut excluded, by_kind);
+        outrank(&mut viable, &mut excluded, by_reread);
         // Distinct surviving combinations are ambiguous even if ordinary
         // numeric precision or signature specificity would break the tie.
-        let crossed = viable.iter().enumerate().any(|(i, (_, reading))| {
-            viable[..i]
-                .iter()
-                .any(|(_, other)| compare(reading, other) == Specific::Neither)
+        let crossed = any_pair(&viable, |a, b| {
+            by_kind(a, b) == Specific::Neither || by_reread(a, b) == Specific::Neither
         });
         if crossed {
-            let choices = viable.into_iter().map(|(chosen, _)| chosen).collect();
+            let choices = viable.into_iter().map(|one| one.chosen).collect();
             return Some(((choices, unknown), Default::default()));
         }
         // A declaration whose condition failed still settles numeric precision
         // when its parameter and result types fit the preferred reading.
-        let required: Vec<_> = viable
-            .into_iter()
-            .flat_map(|(_, readings)| readings)
-            .collect();
+        let required: Vec<_> = viable.into_iter().flat_map(|one| one.readings).collect();
         if required.is_empty() {
             return None;
         }
