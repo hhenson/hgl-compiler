@@ -146,7 +146,7 @@ parser: done
 analyser: partial
 
 - A constant has the type it is written with, an ordinary value type, and its expression is read as a value of it with no parameter in scope
-- It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter or an option, `N == C`, `C == N`, `N in {C, 5}`, `mode == FAST`, it is that value and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)
+- It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter, `N == C`, `C == N`, `N in {C, 5}`, it is that value (a `const` option named there rejects, #2255) and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)
 - Where its value is needed, a size, a generic value argument, a `requires` operand, a default, a `switch` label, a delta's key, a tuple's index, an enum's number, it is followed to it by the one reader (`constant`), through the constants it names, in its expression and its type, each worked out once as a value of its own type: an `i64` constant is no `f64` (EXPR-5)
 - A field of one and an entry at a constant index or key of one, `settings.width`, `XS[0]`, `D["a"]`, is worked out from what its declaration writes: a constructor's argument or the field's default, or the entry a list, a tuple or a dictionary has there (FN-1, EXPR-7, TYPE-5). One of a generic value parameter is worked out where the parameter is given a value
 - Left: a part whose type is not told by the written types on the way to it, such as a list of structs taken whole, is no constant in place

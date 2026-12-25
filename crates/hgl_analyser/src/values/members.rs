@@ -385,6 +385,15 @@ impl<'a> Typer<'a> {
     /// for the instance or the graph that settles its base. GEN-19: a
     /// `getattr_` call with a constant name reads through here as well.
     pub(super) fn member_of(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
+        let holder = match &base.ty {
+            Type::Atomic(payload) => payload,
+            ty => not_null(Some(ty)).unwrap_or(ty),
+        };
+        if self.generic_struct(holder) {
+            // GEN-7: each instance reads the body again, where the
+            // member is the field of its own struct (EXPR-7).
+            self.results.defer_field_loop();
+        }
         let variant_proven = self.payload_proven(&base, name);
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)

@@ -103,7 +103,7 @@ analyser: partial
 - A known concrete struct type admits a nonempty keyed literal with bare field names. Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
 - A comparison's other whole operand supplies a keyed literal's struct when every admitted candidate that determines its place agrees. A candidate whose place still contains an unbound generic supplies no schema, including under core's OPS-12 defaults; a differing concrete struct still leaves the literal untyped (EXPR-10).
 - Once an inferred graph construction has concrete field types, its implied enum members, empty collections and null literals use those types, including in block tails (GEN-2, CTRL-10, TYPE-7, TYPE-14, EXPR-9).
-- A connection of `signal` or `signal?` given to a field of `T` or `T?` whose parameter it would decide, `Box(value: tick)`, rejects at that connection with `signal.position` (TYPE-12), in a keyed literal too; the parameter is then not known, and no other field is judged against it. Where the written generic arguments, the expected type or an earlier field decide the parameter, the signal is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance of a generic declaration that binds a parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
+- A connection of `signal` or `signal?` given to a field of `T` or `T?` whose parameter it would decide, `Box(value: tick)`, rejects at that connection with `signal.position` (TYPE-12), in a keyed literal too; the parameter is then not known, and no other field is judged against it. Where the written generic arguments, the expected type or an earlier field decide the parameter, the signal is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. An instance that binds the parameter to `signal` rejects at the call that makes it (GEN-7, I11).
 
 hgraph: partial
 
@@ -361,14 +361,20 @@ analyser: partial
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result. A `list<T>?` parameter takes it too, and so does either as
   a parameter's default (GEN-5d, #2376).
+- A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
+  a node, a graph or a lifted value function, and at a `T` or `T?` that the
+  call writes, its place expects, or a function type gives as such a list. An
+  input an earlier argument decided takes no other size (GEN-2b), and a result
+  and a typed `let` are held to their own type.
 - A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
   `list<T, unbounded>` to a sized plain-function parameter reports
   `type.mismatch` at the argument (value, temporal and lifted calls), and an
   operator candidate over `list<T, N>` is not admitted for an unsized list.
   Outside a written list size, a generic argument spelled `unbounded` uses
   ordinary name lookup.
-- Left: A fixed-size connection is rejected at an unsized input of a node, a
-  graph or a lifted value function (#1045, #1047). An unsized pattern does not
+- Left: A temporal candidate over `list<T>` does not take a fixed-size
+  connection until Core's reduction candidates allow it (#1045, hgl_core#748).
+  An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
   (#1046). A live
   local list extent can pass source checking (#929).
@@ -387,6 +393,9 @@ hgraph: partial
   no position is wired as a constant.
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
+  A lifted call waits until every position of its connection is valid (FN-12).
+- Left: a fixed-size connection given to an unsized input of a node or a graph
+  is reported (`WIRE_FIXED_LIST`, #1045).
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.

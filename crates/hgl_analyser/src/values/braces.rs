@@ -94,6 +94,12 @@ pub(super) fn contains_braced_literal(node: Written<'_>) -> bool {
     contains_collection(node, Aggregate::Braces)
 }
 
+/// EXPR-9: true if `node` writes a sequence that may take its collection
+/// from an enclosing context.
+pub(super) fn contains_sequence(node: Written<'_>) -> bool {
+    contains_collection(node, Aggregate::Sequence)
+}
+
 /// TYPE-5: only a known schema can turn the names in `{field: value}`
 /// into struct fields. A candidate may refine collection elements, but
 /// cannot change whether an enclosed keyed literal was a construction.

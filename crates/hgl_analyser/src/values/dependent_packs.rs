@@ -1033,6 +1033,27 @@ struct Ordinary<'a> {
     filled: bool,
 }
 
+/// GEN-17a: the first of `inputs`, the types of a declaration's parameters,
+/// whose function type reads the type pack at `pack`: the function given
+/// there names the entries of the pack.
+pub(super) fn names_pack<'t>(
+    mut inputs: impl Iterator<Item = &'t Type>,
+    pack: Location,
+) -> Option<usize> {
+    inputs.position(|ty| reads_names(ty, pack))
+}
+
+/// Whether a function type in `ty` reads the type pack at `pack` (GEN-17).
+pub(super) fn reads_names(ty: &Type, pack: Location) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(part, Type::Function(function)
+                if function.named_pack.as_ref().is_some_and(|named| named.at == pack))
+        },
+        &|_| false,
+    )
+}
+
 /// Reflect the ordinary suffix of an unapplied callback (GEN-17). Its
 /// own packs contribute types when a dependent call supplies arguments.
 pub(super) fn reflect(template: &FunctionType, callback: &Expr) -> Vec<(PackKey, Type)> {

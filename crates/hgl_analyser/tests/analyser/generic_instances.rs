@@ -6,6 +6,7 @@
 //! rule.
 
 mod admitted_uses;
+mod late_arguments;
 mod pack_replay;
 mod struct_widening;
 mod value_checks;
@@ -4054,19 +4055,27 @@ fn type_trials_require_plain_types_and_exact_marked_slots() {
         "const fn ignores<const M: i64, Q>() -> bool requires type(Q) == i64 => true\n",
         "const fn missing<N, Q>() -> bool requires type(Q) == i64 && (type(N) == i64 || type(N) == str) => ignores<N, Q>()\n",
         "const fn no_condition<const M: i64>() -> bool => true\n",
-        "const fn main_accepts<N>() -> bool requires type(N) in {i64, str} => no_condition<N>()\n",
+        "const fn unasked<N>() -> bool requires type(N) in {i64, str} => no_condition<N>()\n",
         "test plain { assert good_enum<.fast>() && good_float<1>() && narrowed<1>() }\n",
     ));
+    // A stated type that is not the marked slot's rejects at the argument
+    // (EXPR-5, #1699), before the callee's `requires` is judged.
     let findings = checked.summary();
-    assert_eq!(findings.len(), 4, "{}", checked.report);
-    for (finding, line) in findings.iter().zip([10, 11, 13, 15]) {
+    let (unmet, mismatch) = (
+        "constraint/requires.unmet GEN-7",
+        "type/type.mismatch EXPR-5",
+    );
+    let wanted = [
+        (10, unmet),
+        (11, mismatch),
+        (13, unmet),
+        (15, unmet),
+        (17, mismatch),
+    ];
+    assert_eq!(findings.len(), wanted.len(), "{}", checked.report);
+    for (finding, (line, code)) in findings.iter().zip(wanted) {
         assert!(
-            finding.starts_with(&format!("m.hgl:{line}:")),
-            "{}",
-            checked.report
-        );
-        assert!(
-            finding.ends_with("constraint/requires.unmet GEN-7"),
+            finding.starts_with(&format!("m.hgl:{line}:")) && finding.ends_with(code),
             "{}",
             checked.report
         );
@@ -4868,7 +4877,9 @@ fn settled_pack_fits_the_second_tuple_to_the_first() {
         checked.report
     );
     assert!(
-        checked.report.contains("parameter `b`"),
+        checked
+            .report
+            .contains("this element of the tuple is `i64`"),
         "{}",
         checked.report
     );

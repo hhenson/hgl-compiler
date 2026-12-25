@@ -10,12 +10,14 @@ mod equated;
 mod excluded;
 mod fields;
 mod finite;
+mod forwarded;
 mod identity;
 mod instances;
 mod line_reports;
 mod of_callee;
 mod omitted;
 mod options;
+mod pack_keys;
 mod rejections;
 mod solving;
 mod stated;
@@ -34,6 +36,7 @@ use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
+use pack_keys::StatedPack;
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
 pub(super) use stated::abstract_struct;
 pub(super) use unmatched::Incomplete;
@@ -303,6 +306,7 @@ impl<'a> Typer<'a> {
                 }
                 Argument::NoResult => false,
             });
+            self.struct_forwards_fit(at, *struct_, arguments);
             if !deferred && required(self.env.program, *struct_).is_some() {
                 self.requires_met(at, *struct_, arguments);
             }
@@ -2090,7 +2094,7 @@ impl<'a> Typer<'a> {
         let cycles_before = self.solver.cycles();
         // GEN-17: a quantifier over the pack can be false of the part of it
         // that is known here, so it is left untold.
-        let refused = self.condition_refuses(callee, (generics, type_packs), &condition);
+        let refused = self.condition_refuses(callee, (generics, type_packs), &[], &condition);
         // A repeat is not reported, but is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
             if refused {
@@ -3594,6 +3598,11 @@ pub(super) struct Condition<'c> {
     /// name, or one not worked out. Such a constant is not taken as
     /// known, so a `requires` not told for it is not taken to hold.
     pub(super) unvalued: &'c std::cell::Cell<Option<Unvalued>>,
+    /// Whether an alternative that names `strip_null(T)` of a T not
+    /// resolved leaves its set untold. A call leaves it out of the set
+    /// (GEN-3); a declaration judged with its other parameters open may
+    /// yet admit it (GEN-3b, condition 5).
+    pub(super) open_alternatives: bool,
 }
 
 /// Which value leaves a condition untold ([`Condition::unvalued`]).
@@ -3800,8 +3809,12 @@ struct Told<'t> {
     quantified: &'t QuantifiedCall<'t>,
     /// See [`Condition::unvalued`].
     unvalued: &'t std::cell::Cell<Option<Unvalued>>,
+    /// See [`Condition::open_alternatives`].
+    open_alternatives: bool,
     /// The types each pack parameter takes at the call (GEN-10).
     type_packs: &'t [hir::TypePackArgument],
+    /// See [`PackScope::caller_pack`].
+    caller_pack: &'t CallerPack<'t>,
     /// A failed pack member lookup while judging this condition.
     member_fault: Option<&'t std::cell::RefCell<Option<super::dependent_packs::MemberFault>>>,
 }
@@ -3836,7 +3849,9 @@ pub(super) fn declared_requirement(
             callable: &|_| None,
             quantified: &|_, _, _| None,
             unvalued: &std::cell::Cell::new(None),
+            open_alternatives: true,
             type_packs: &[],
+            caller_pack: &|_| StatedPack::default(),
             member_fault: None,
         },
     )
@@ -3927,6 +3942,12 @@ fn requires_holds(
             .iter()
             .find(|pack| pack.parameter == parameter)
             .filter(|pack| pack.forwarded_from.is_none() || pack.holds_its_source())
+    };
+    let takes_names = |pack: &hir::TypePackArgument| {
+        let Some(Detail::Callable(signature)) = declared_in.details.get(declaration) else {
+            return false;
+        };
+        pack_keys::takes_names(signature, parameters[pack.parameter].at)
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
@@ -4071,6 +4092,7 @@ fn requires_holds(
             callable: place.callable,
             caller_type: &caller_type,
             unvalued: place.unvalued,
+            open_alternatives: place.open_alternatives,
         },
         Some(&PackScope {
             file,
@@ -4080,6 +4102,8 @@ fn requires_holds(
             stated: place.stated,
             callable: &callable,
             constant: place.constant,
+            caller_pack: place.caller_pack,
+            takes_names: &takes_names,
             named: &named,
             value_type: &value_type,
         }),
@@ -4408,6 +4432,9 @@ struct ConstraintKey<'a> {
     argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     entry: Option<PackEntry>,
+    /// Whether the pack of the pass has no entry that stands for a pack of
+    /// the caller's, so that its keys are known.
+    exact: bool,
 }
 
 impl ConstraintKey<'_> {
@@ -4422,6 +4449,7 @@ impl ConstraintKey<'_> {
 type PackView<'a> = dyn Fn(&SourceUse, &SourceUse) -> Option<&'a hir::TypePackArgument> + 'a;
 type KeyedType<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<Type> + 'a;
 type KeyedCall<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<bool> + 'a;
+type CallerPack<'a> = dyn Fn(Location) -> StatedPack + 'a;
 type ScopedConstant<'a> = dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantValue> + 'a;
 
 /// The known packs and written types of a declaration being specialized.
@@ -4435,6 +4463,10 @@ struct PackScope<'a> {
     stated: &'a [crate::body::Site],
     callable: &'a KeyedCall<'a>,
     constant: &'a ScopedConstant<'a>,
+    /// What the caller says of a type pack of its own.
+    caller_pack: &'a CallerPack<'a>,
+    /// Whether an entry of a pack of this declaration may be under a name.
+    takes_names: &'a dyn Fn(&hir::TypePackArgument) -> bool,
     /// The type a name written in the condition declares, a struct
     /// that takes no generic argument (GEN-10's `field_types(Row)`).
     named: &'a dyn Fn(&SourceUse) -> Option<Type>,
@@ -4631,7 +4663,16 @@ fn holds_with_packs(
                 if !matches!(left_key, ConstantValue::Str(_) | ConstantValue::Int(_)) {
                     return None;
                 }
-                return Some((scope.pack)(&view, &pack)?.member(&left_key).is_some());
+                let pack = (scope.pack)(&view, &pack)?;
+                // The key of a pass over a pack that holds the caller's is
+                // not known to be the entry's (#2989).
+                let bound =
+                    option(left).and_then(|name| keys.iter().rev().find(|key| key.name == name));
+                if bound.is_some_and(|key| !key.exact) {
+                    return Some(pack.member(&left_key).is_some());
+                }
+                let names = (scope.takes_names)(pack);
+                return pack_keys::has_key(pack, &left_key, names, scope.caller_pack);
             }
             if matches!(
                 node.predicate(),
@@ -4738,6 +4779,9 @@ fn holds_with_packs(
                                     }
                                 )
                             }) {
+                                if of.open_alternatives {
+                                    found = None;
+                                }
                                 continue;
                             }
                         }
@@ -4911,6 +4955,7 @@ fn each_holds(
     let mut held = Some(!existential);
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
+        let exact = pack_keys::exact(pack);
         let mut nested = keys.to_vec();
         for (position, key) in pack.keys.iter().enumerate() {
             let value = match key {
@@ -4934,6 +4979,7 @@ fn each_holds(
                     position,
                     key: Some(key.clone()),
                 }),
+                exact,
             });
             // GEN-17: written operands such as Field<key> take this
             // pass's key before falling back to an enclosing type binding.

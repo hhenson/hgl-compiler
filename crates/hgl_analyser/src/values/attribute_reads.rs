@@ -57,9 +57,6 @@ impl<'a> Typer<'a> {
                 return Some(self.member_of(base, &field, at));
             }
             if self.generic_struct(&base.ty) {
-                // GEN-7: each instance reads the body again, where the
-                // member is the field of its own struct.
-                self.results.defer_field_loop();
                 return Some(self.member_of(base, &field, at));
             }
             self.take_back(mark, false);
@@ -84,11 +81,10 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-3, GEN-7: a generic parameter its requirement states is a
-    /// struct, of either kind. `getattr_(p, "x")` of one is read in each
-    /// instance; `p.x` is not yet (#1452). A parameter with no such
-    /// requirement keeps the operator's candidates its requirement may
-    /// state.
-    fn generic_struct(&self, ty: &Type) -> bool {
+    /// struct, of either kind. `getattr_(p, "x")` and `p.x` of one are
+    /// read in each instance. A parameter with no such requirement keeps
+    /// the operator's candidates its requirement may state.
+    pub(super) fn generic_struct(&self, ty: &Type) -> bool {
         matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
             && super::requirements::category_holds(
                 self.env.program,
