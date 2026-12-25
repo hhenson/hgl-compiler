@@ -1,0 +1,218 @@
+//! The host of a generated program's tests: what its `main` calls.
+//!
+//! It is no stage of the compiler. The hgl-rust target writes one executable
+//! for a program, and its driver starts it as the hgraph target's is started
+//! (`runtime/hgraph/include/hglrt/host.h`):
+//!
+//! ```text
+//! EXECUTABLE [--record] RESULTS TEST...
+//! ```
+//!
+//! It runs the tests named, in that order, and writes `RESULTS`, a line at a
+//! time as it happens, so that a test which ends the process leaves a `start`
+//! and nothing after it:
+//!
+//! ```text
+//! start N             the test is about to run
+//! eval N LINE         a run of it begins, made by the statement at LINE
+//! cell N TIME TEXT    the run's result published, TIME microseconds after its start
+//! ended N             the run stopped normally
+//! broke N CODE        the run failed, with its execution code, or `-`
+//! passed N            the test ran to its end
+//! failed N LINE TEXT  it failed in the statement at LINE
+//! unloaded N TEXT     the program has no test of that name
+//! ```
+//!
+//! `N` is the test's position among those named, from 0. The lines of the runs
+//! are written with `--record` only. Two things differ from hgraph's host:
+//!
+//! - `LINE` is a line of the HGL source, as [`Place`] has it, and not of the
+//!   generated file.
+//! - A test has no time limit here. The driver starts one that has a limit in
+//!   a process of its own, and ends that (TST-17).
+//!
+//! A cell is written for a result of type `i64`. The text of other types is
+//! not there yet (slice V2 of `docs/design/hgl-rust/PLAN.md`).
+
+#![forbid(unsafe_code)]
+
+use std::any::Any;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use hgl_engine::{Driver, FOREVER, Failure, Failures, NEVER, Next, Place, Plan, Run, Time, Wiring};
+
+/// When a simulation starts: the earliest start there is (CRUN-3).
+pub const START: Time = NEVER + 1;
+
+/// A test of the program.
+pub struct Test {
+    /// Its full name, `module.path::name` (TST-15).
+    pub name: &'static str,
+    /// Its body. It ends early with the failure of a run that no statement of
+    /// the test expects.
+    pub body: fn(&mut Running<'_>) -> Result<(), Failures>,
+}
+
+/// A test as it runs: its body makes its runs through this.
+pub struct Running<'h> {
+    results: &'h mut Results,
+    /// The test's position among those named.
+    number: usize,
+    /// The line of the statement under way, 0 before the first.
+    line: u32,
+    recording: bool,
+}
+
+/// The results file.
+struct Results {
+    file: File,
+    /// Whether every line so far was written.
+    whole: bool,
+}
+
+/// The `main` of a program's tests. The status is 0 once the results are
+/// written, whatever they say, and 2 where the command line is not the one
+/// above or the results cannot be written.
+pub fn main(tests: &[Test]) -> ExitCode {
+    match run(std::env::args_os().skip(1), tests) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            eprintln!("{reason}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Runs the tests that `arguments` name, those after the executable's own.
+fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<(), String> {
+    let mut path = arguments.next();
+    let recording = path.as_ref().is_some_and(|first| first == "--record");
+    if recording {
+        path = arguments.next();
+    }
+    let path = path.ok_or("usage: EXECUTABLE [--record] RESULTS TEST...")?;
+    let unwritten = || format!("the results file {} cannot be written", path.display());
+    let mut results = Results {
+        file: File::create(&path).map_err(|error| format!("{}: {error}", unwritten()))?,
+        whole: true,
+    };
+    for (number, name) in arguments.enumerate() {
+        results.say(&format!("start {number}"));
+        let Some(test) = tests.iter().find(|test| name == test.name) else {
+            let said = format!("the program has no test `{}`", name.display());
+            results.say(&format!("unloaded {number} {}", escaped(&said)));
+            continue;
+        };
+        let mut running = Running {
+            results: &mut results,
+            number,
+            line: 0,
+            recording,
+        };
+        // The engine reports a panic of a node as a failure. This is for one
+        // in the test's own code or its wiring: the tests after it still run.
+        // What the test had is dropped, so no half-made value is seen again.
+        let ended = catch_unwind(AssertUnwindSafe(|| (test.body)(&mut running)));
+        let line = running.line;
+        let failed = match ended {
+            Ok(Ok(())) => None,
+            Ok(Err(failures)) => Some(failures.to_string()),
+            Err(said) => Some(format!("panicked: {}", panic_text(&*said))),
+        };
+        results.say(&match failed {
+            None => format!("passed {number}"),
+            Some(said) => format!("failed {number} {line} {}", escaped(&said)),
+        });
+    }
+    if results.whole {
+        Ok(())
+    } else {
+        Err(unwritten())
+    }
+}
+
+impl Results {
+    /// Writes `line` at once, so that it is there however the process ends.
+    fn say(&mut self, line: &str) {
+        self.whole &= self.file.write_all(format!("{line}\n").as_bytes()).is_ok();
+    }
+}
+
+impl Running<'_> {
+    /// The statement `eval` at `at` (CEVAL-1): simulates the graph that `wire`
+    /// wires, from [`START`] until nothing is due.
+    pub fn eval(&mut self, at: Place, wire: impl FnOnce(&mut Wiring)) -> Result<(), Failures> {
+        self.line = at.line;
+        self.record("eval", &at.line.to_string());
+        let mut wiring = Wiring::new();
+        wire(&mut wiring);
+        let plan = Arc::new(wiring.plan());
+        let ended = simulate(&plan, |time, run| {
+            if let Some(text) = published(run) {
+                self.record("cell", &format!("{time} {text}"));
+            }
+        });
+        match &ended {
+            Ok(()) => self.record("ended", ""),
+            // A panic has no execution code.
+            Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
+            Err(failures) => self.record("broke", failures.first.code),
+        }
+        ended
+    }
+
+    /// Writes a line of the run under way, where runs are recorded.
+    fn record(&mut self, what: &str, rest: &str) {
+        if self.recording {
+            let gap = if rest.is_empty() { "" } else { " " };
+            let number = self.number;
+            self.results.say(&format!("{what} {number}{gap}{rest}"));
+        }
+    }
+}
+
+/// Simulates a graph from [`START`] until nothing is due. After each cycle,
+/// one that failed too, `cycled` gets the time since the start and the run: what
+/// the cycle published is there to read ([`published`]).
+pub fn simulate(plan: &Arc<Plan>, mut cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
+    let mut run = Run::start(plan, START, FOREVER)?;
+    while let Next::Cycle(now) = run.next(Driver::Simulation) {
+        let done = run.cycle(now);
+        // What a cycle published before it failed counts too.
+        cycled(now - START, &run);
+        done?;
+    }
+    run.end().map_err(|first| Failures { first, stop: None })
+}
+
+/// The text of what the graph's `i64` result published in the cycle that just
+/// ran, if it published. A graph with no result publishes nothing. Panics where
+/// the result is of another type.
+pub fn published(run: &Run) -> Option<String> {
+    let result = run.root().result::<i64>()?;
+    let value = result.modified().then(|| result.value())?;
+    value.map(i64::to_string)
+}
+
+/// `text` on one line, as the driver reads it back.
+fn escaped(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+/// What a panic said, where it said a text.
+fn panic_text(said: &(dyn Any + Send)) -> &str {
+    said.downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| said.downcast_ref::<&str>().copied())
+        .unwrap_or("it gave no text")
+}
+
+#[cfg(test)]
+mod tests;

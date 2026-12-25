@@ -1,0 +1,175 @@
+//! `--target hgl-rust` the way a user would run it. The target writes no module
+//! yet (slice R2 of `docs/design/hgl-rust/PLAN.md`), so nothing here is built:
+//! `crates/hgl_rust_driver` tests the build on a program written by hand.
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Output;
+
+use common::{argument, hgl_in, scratch, text, write};
+
+const PROGRAM: &str = concat!(
+    "module demo.one\n",
+    "const fn yes() -> bool => true\n",
+    "# expect-error(type, \"type.mismatch\")\n",
+    "const fn wrong() -> i64 => \"text\"\n",
+    "test holds {\n",
+    "    assert yes()\n",
+    "}\n",
+);
+
+/// A program of one test, and a place for the native builds' cache.
+struct Demo {
+    directory: PathBuf,
+    source: String,
+    cache: PathBuf,
+}
+
+impl Demo {
+    fn new(test: &str) -> Self {
+        let directory = scratch(test);
+        fs::create_dir(directory.join("empty")).unwrap();
+        Self {
+            source: write(&directory, "demo.hgl", PROGRAM),
+            cache: directory.join("cache"),
+            directory,
+        }
+    }
+
+    /// Runs `hgl` with no program on the PATH, so with no Cargo.
+    fn hgl(&self, arguments: &[&str]) -> Output {
+        let (cache, path) = (
+            argument(&self.cache),
+            argument(&self.directory.join("empty")),
+        );
+        let set = [("HGL_NATIVE_CACHE", &*cache), ("PATH", &*path)];
+        hgl_in(arguments, &set, &[])
+    }
+}
+
+/// The test is not run, and says why and where; the rejection case is checked
+/// as on any target. Cargo is not looked for and nothing is written but the
+/// record.
+#[test]
+fn a_test_is_not_run_and_its_rejection_case_is_checked() {
+    let demo = Demo::new("not_run");
+    let record = argument(&demo.directory.join("record.txt"));
+    let output = demo.hgl(&[
+        "test",
+        &demo.source,
+        "--target",
+        "hgl-rust",
+        "--record",
+        &record,
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "passed   rejection   {source}:4 const fn wrong\n\
+             not run  executable  demo.one::holds\n    \
+             {source}:1:8: the hgl-rust target does not write module `demo.one` yet\n\
+             rejection cases: 1 passed, 0 failed\n\
+             executable cases: 0 passed, 0 failed, 1 not run\n",
+            source = demo.source
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        "target hgl-rust\ntest demo.one::holds\nnot run\n"
+    );
+    assert!(!demo.cache.exists());
+
+    let output = demo.hgl(&[
+        "test",
+        &demo.source,
+        "--target",
+        "hgl-rust",
+        "--rejections-only",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+}
+
+/// `emit` reports each module once, and writes nothing.
+#[test]
+fn a_program_is_not_emitted() {
+    let demo = Demo::new("emit");
+    let out = demo.directory.join("out");
+    let written_to = argument(&out);
+    let output = demo.hgl(&[
+        "emit",
+        &demo.source,
+        "--target",
+        "hgl-rust",
+        "--out",
+        &written_to,
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "nothing written: the hgl-rust target does not write all of the program yet\n"
+    );
+    let said = text(&output.stderr);
+    let report = "error[build/target.unsupported]: the hgl-rust target does not write";
+    assert_eq!(said.matches(report).count(), 1, "{said}");
+    assert!(!out.exists());
+}
+
+/// The commands that the target has not got yet say so, with status 2, and
+/// write nothing.
+#[test]
+fn the_other_commands_are_declined() {
+    let demo = Demo::new("declined");
+    let project = demo.directory.join("project");
+    write(&project, "hgl.toml", "source = ['src']\n");
+    write(&project, "src/demo.hgl", "module demo.two\n");
+    let out = argument(&demo.directory.join("out"));
+    let source = &*demo.source;
+    for (command, arguments) in [
+        ("hgl build", vec!["build", source, "--out", &out]),
+        (
+            "hgl build --clean",
+            vec!["build", source, "--clean", "--out", &out],
+        ),
+        ("hgl run", vec!["run", source, "--keep", &out]),
+        (
+            "hgl test --debug-build",
+            vec!["test", source, "--debug-build", &out],
+        ),
+    ] {
+        let output = demo.hgl(&[&arguments[..], &["--target", "hgl-rust"]].concat());
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        assert_eq!(text(&output.stdout), "", "{command}");
+        assert_eq!(
+            text(&output.stderr),
+            format!("hgl: the hgl-rust target does not write what `{command}` makes yet\n")
+        );
+    }
+    let mut prepare = std::process::Command::new(env!("CARGO_BIN_EXE_hgl"));
+    prepare
+        .args(["prepare", "--target", "hgl-rust"])
+        .current_dir(&project);
+    let output = prepare.output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("does not write what `hgl prepare` makes yet"));
+    assert!(!project.join("native").exists());
+    assert!(!demo.cache.exists() && !demo.directory.join("out").exists());
+}
+
+/// The target is accepted and not offered: no help names it.
+#[test]
+fn no_help_names_the_target() {
+    let demo = Demo::new("help");
+    for command in ["test", "emit", "build", "run", "prepare"] {
+        for help in ["-h", "--help"] {
+            let output = demo.hgl(&[command, help]);
+            assert_eq!(output.status.code(), Some(0));
+            let said = text(&output.stdout);
+            assert!(said.contains("--target"), "{command}");
+            assert!(!said.contains("hgl-rust"), "{command}: {said}");
+        }
+    }
+}

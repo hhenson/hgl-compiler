@@ -41,7 +41,7 @@ digest in `hgl.lock` (LIB-15d, #2356) are left.
 | lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |
 | hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval; the rejection cases of `check`, `doc`, `emit`, `build` and `run` |
-| driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
+| driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver`, `hgl_rust_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
