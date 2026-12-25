@@ -203,6 +203,8 @@ fn a_capability_type_is_a_value_functions_parameter() {
             "m.hgl:21:5 injectable/capability.as_value TIME-8",
             "m.hgl:24:27 injectable/capability.as_value TIME-8",
             "m.hgl:24:43 injectable/capability.as_value TIME-8",
+            "m.hgl:26:5 warning/statement.no_effect ERR-10",
+            "m.hgl:30:5 warning/statement.no_effect ERR-10",
             "m.hgl:34:26 injectable/capability.as_value TIME-8",
         ]
     );

@@ -379,8 +379,8 @@ test sets_have_no_order {
     var one = 1
     assert size([1, 2, one]) == 2
     var zero = 0
-    let tags: set<Tag> = [Tag(name: "a"), Tag(name: "a", rank: zero)]
-    assert tags == [Tag(name: "a")]
+    let labels: set<Tag> = [Tag(name: "a"), Tag(name: "a", rank: zero)]
+    assert labels == [Tag(name: "a")]
     assert holds(["a", "b"], "b") && !holds(["a"], "b")
     assert tag_count() == 2
 }

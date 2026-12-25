@@ -207,7 +207,7 @@ fn each_instantiation_of_a_channel_is_tested() {
     channels(
         r#"adaptor calls serves heard {
     heard = quiet<i64>(1)
-    let bad = batches<rolling_window<i64, 2>>() #! local:type/channel.type SVC-41
+    let windows = batches<rolling_window<i64, 2>>() #! local:type/channel.type SVC-41
 }
 adaptor called serves heard {
     heard = quiet<i64>(1)
@@ -604,11 +604,11 @@ adaptor alias serves heard {
     heard = market::wire(7)
 }
 adaptor qualified serves heard {
-    let wire = 1
+    let wire = 1 #! warning/name.hides_declaration UNIT-12
     heard = market::wire(7)
 }
 adaptor uncalled serves heard {
-    let wire = 1
+    let wire = 1 #! warning/name.hides_declaration UNIT-12
     heard = wire
 }
 "#,
