@@ -1530,10 +1530,8 @@ fn an_assignment_to_a_slice_is_reported_once() {
         "}\n",
     );
     let checked = check_broken(&[("m.hgl", text)]);
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:9 parse/syntax.expected_token EXPR-35"],
-        "{}",
-        checked.report
-    );
+    // The parser's one finding, and none of the analyser's.
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    assert_eq!(checked.front_end_findings[0].at, "m.hgl:3:9");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
