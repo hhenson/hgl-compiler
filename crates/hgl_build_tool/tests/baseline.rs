@@ -177,19 +177,24 @@ fn baseline() -> PathBuf {
     workspace().join("runtime/rust/tests/baseline")
 }
 
-/// The built `hgl_build_tool`. Where the test programs were packed on another
-/// host (`recipe.toml`), Cargo's path of it is not there, and it lies in the
-/// directory above this program's.
+/// The `hgl_build_tool` to run: see [`tool_of`].
 fn tool() -> PathBuf {
-    let built = PathBuf::from(env!("CARGO_BIN_EXE_hgl_build_tool"));
-    if built.exists() {
-        return built;
-    }
     let program = std::env::current_exe().expect("the test program's path");
+    tool_of(&program, Path::new(env!("CARGO_BIN_EXE_hgl_build_tool")))
+}
+
+/// The tool in the directory above that of the test program `program`, or
+/// `built`, Cargo's path of it, where there is none.
+///
+/// Packed test programs (`recipe.toml`) have theirs there, with the paths in it
+/// made those of the tester. The one at `built` is then the builder's: it may
+/// still be on the host, but it reads its lists at a path that is not there.
+fn tool_of(program: &Path, built: &Path) -> PathBuf {
     let above = program.parent().and_then(Path::parent);
     above
-        .expect("two directories above it")
-        .join(format!("hgl_build_tool{EXE_SUFFIX}"))
+        .map(|above| above.join(format!("hgl_build_tool{EXE_SUFFIX}")))
+        .filter(|packed| packed.is_file())
+        .unwrap_or_else(|| built.to_path_buf())
 }
 
 /// Compares hgraph's record with `record`, kept as `name`: the exit status and
@@ -256,4 +261,23 @@ fn a_changed_cell_is_named_with_its_test_line_and_time() {
             format!("{test}: line {line}, at {time}us\n    left:  {cell}    right: {wrong}tests: ");
         assert!(said.starts_with(&named), "{said}");
     }
+}
+
+/// The packed tool goes before the builder's, also where both are there.
+#[test]
+fn the_tool_above_the_program_goes_before_cargos() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("baseline_tool");
+    // Left over from an earlier run, perhaps.
+    fs::remove_dir_all(&root).ok();
+    let name = format!("hgl_build_tool{EXE_SUFFIX}");
+    let (packed, built) = (root.join("packed"), root.join("built"));
+    for directory in [&packed.join("tests"), &built] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    let program = packed.join("tests/baseline");
+    let (packed, built) = (packed.join(&name), built.join(&name));
+    fs::write(&built, "").unwrap();
+    assert_eq!(tool_of(&program, &built), built);
+    fs::write(&packed, "").unwrap();
+    assert_eq!(tool_of(&program, &built), packed);
 }
