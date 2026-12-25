@@ -39,10 +39,11 @@ use std::rc::Rc;
 use hgl_diagnostics::{Diagnostics, Location};
 
 use crate::body::{BodyStore, OwnerId, TermKey};
-use crate::hir;
+use crate::formatting;
+use crate::hir::{self, Argument, Body, Callee, Expr, ExprKind};
 use crate::program::{
-    Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, ReportedPart,
-    Role,
+    Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, PatternKey, PendingPattern,
+    Phase, Program, ReportedPart, Role,
 };
 pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
@@ -79,9 +80,12 @@ pub(crate) use call_checks::fixed_expression;
 // What a call gives, what it wants, and by what key (GEN-5, FN-17).
 mod call_terms;
 mod callback_phases;
-// A call by name: of a value function, a form, or an enum's member (FN-4,
-// EXPR-2), and a struct's construction (TYPE-5).
+// The function a call gives to a function parameter (FN-17).
+mod callback_targets;
+// The call of one function (FN-4, EXPR-2), and a struct's construction (TYPE-5).
 pub(crate) mod calls;
+// A call by what its callee names, and the choice between a pair (FN-4).
+mod call_reads;
 mod candidate_contracts;
 pub(crate) use candidate_contracts::check_candidate_contracts;
 // The candidate of an operator a call selects (GEN-5).
@@ -185,6 +189,8 @@ pub(crate) use operator_defaults::{
 };
 // A requirement whose candidates tie on a nullable operand (GEN-5, GEN-16).
 mod nullable_ties;
+// What a condition proves (ERR-3, ERR-12, TIME-4).
+mod null_tests;
 // A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
 mod operators;
 // What `==` selects for each part a structural `==` compares (OPS-2).
@@ -719,7 +725,7 @@ pub(crate) fn check(
     // FMT-3, UNIT-13: plan a module-constant pattern now that the typed
     // bodies it calls exist, before an operator's planned default is
     // inherited by its candidates (GEN-6, UNIT-7, #1709).
-    format_calls::retry_module_patterns(program, diagnostics, reports);
+    retry_module_patterns(program, diagnostics, reports);
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
     operators::inherit_configuration_defaults(program);
@@ -1142,6 +1148,356 @@ fn independent_source_body(
         )
     };
     Typer::read(env, found.selecting, &mut diagnostics).body_at_phase(module.phases[position])
+}
+
+/// FMT-3 and UNIT-13: retry only native module-constant patterns left
+/// unread while their ordinary helpers' typed bodies were unavailable.
+/// Do this before the usual const-demand and instance checks, so any
+/// newly selected text conversion still receives those checks.
+fn retry_module_patterns(
+    program: &mut crate::Program,
+    diagnostics: &mut Diagnostics,
+    reports: Option<&Reports>,
+) {
+    let pending = program.take_unplanned_module_patterns();
+    if pending.is_empty() {
+        return;
+    }
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    for index in 0..program.modules.len() {
+        let module = &program.modules[index];
+        let (written, calls) = tables(module);
+        let selecting = RefCell::new(Vec::new());
+        let found = Tables {
+            annotations: &written,
+            applications: &calls,
+            selecting: &selecting,
+        };
+        // `owners` holds the stand-in a body is read under, or, for an
+        // application's store, one for each statement (#1469).
+        // FMT-4, FN-10: a directly invoked anonymous function's typed call
+        // holds no body; its kept body is retried where the call is.
+        let mut direct_at: HashMap<Location, Vec<usize>> = HashMap::new();
+        for (kept, function) in module.direct_anonymous.iter().enumerate() {
+            direct_at.entry(function.at).or_default().push(kept);
+        }
+        let mut direct_updates: Vec<(usize, Vec<hir::Stmt>)> = Vec::new();
+        let mut retry = |body: &Body, owners: &[Declaration], signature: &Signature, part| {
+            let direct = direct_bodies(module, &direct_at, &body.statements);
+            let mut ready = HashMap::new();
+            let key_for = |at: Location, arguments: &[Argument]| {
+                owners
+                    .iter()
+                    .find_map(|owner| program.term_key_at(owner.typing_owner(), at))
+                    .map(|term| format_calls::pattern_key(term, arguments))
+            };
+            let mut find_ready = |call: &Expr| {
+                let ExprKind::Call {
+                    callee,
+                    arguments,
+                    text: None,
+                    ..
+                } = &call.kind
+                else {
+                    return;
+                };
+                let Some(renderer) = formatting::renderer(program, callee) else {
+                    return;
+                };
+                if let Some(pattern) =
+                    formatting::argument(renderer.signature, arguments, "fmt_str")
+                    && let Some(key) = key_for(pattern.value.at, arguments)
+                    && let Some(read) = pending.get(&key)
+                    && formatting::constant_pattern_in(program, &pattern.value, &[]).is_ok()
+                {
+                    ready.insert(key, read);
+                }
+            };
+            crate::instance_set::walk_body_calls(body, &mut find_ready);
+            for &kept in &direct {
+                forwarded_packs::walk_nested_calls(
+                    &module.direct_anonymous[kept].statements,
+                    &mut find_ready,
+                );
+            }
+            if ready.is_empty() {
+                return None;
+            }
+            let mut body = body.clone();
+            let mut typer = Typer::new(program, module, &owners[0], signature, found, diagnostics)
+                .report_calls(reports, part);
+            fn visit<'a>(
+                value: &mut Expr,
+                typer: &mut Typer<'a>,
+                owners: &'a [crate::Declaration],
+                ready: &HashMap<PatternKey, &PendingPattern>,
+            ) {
+                if let ExprKind::Call {
+                    callee,
+                    arguments,
+                    text: None,
+                    ..
+                } = &value.kind
+                    && let Some(renderer) = formatting::renderer(typer.env.program, callee)
+                    && let Some(pattern) =
+                        formatting::argument(renderer.signature, arguments, "fmt_str")
+                    && let Some(term) = owners.iter().find_map(|owner| {
+                        typer
+                            .env
+                            .program
+                            .term_key_at(owner.typing_owner(), pattern.value.at)
+                    })
+                    && let Some(read) = ready.get(&format_calls::pattern_key(term, arguments))
+                {
+                    // Eval targets and nested value operands may have different
+                    // phases from their enclosing declaration (FMT-9, TST-3).
+                    typer.modes.enter_pattern(read.graph, read.value_code);
+                    let id = term.owner();
+                    let owner = owners
+                        .iter()
+                        .find(|owner| owner.owner == Some(id))
+                        .unwrap_or(&owners[0]);
+                    let env = Env {
+                        declaration: owner,
+                        ..Env::clone(&typer.env)
+                    };
+                    typer.with_env(env, |typer| {
+                        typer.format_arguments(&mut value.kind, &read.sites)
+                    });
+                }
+                let callee = match &mut value.kind {
+                    ExprKind::Call { callee, .. } => callee,
+                    ExprKind::StaticCallable(callee) => callee.as_mut(),
+                    _ => return,
+                };
+                if let Callee::Anonymous(function) = callee {
+                    hir::walk_statements_mut(&mut function.body.statements, &mut |value| {
+                        visit(value, typer, owners, ready)
+                    });
+                }
+            }
+            hir::walk_statements_mut(&mut body.statements, &mut |value| {
+                visit(value, &mut typer, owners, &ready)
+            });
+            // Each distinct reading of a direct body is checked, as each
+            // unrolled pass of a body is: a CTRL-12 field loop reads one
+            // call with each field's type.
+            for kept in direct {
+                let mut statements = module.direct_anonymous[kept].statements.clone();
+                hir::walk_statements_mut(&mut statements, &mut |value| {
+                    visit(value, &mut typer, owners, &ready)
+                });
+                direct_updates.push((kept, statements));
+            }
+            Some(body)
+        };
+        let mut bodies = Vec::new();
+        let mut constants = Vec::new();
+        let mut defaults = Vec::new();
+        let mut expectations = Vec::new();
+        for (position, owner) in module.declarations.iter().enumerate() {
+            let signature = match &module.details[position] {
+                Detail::Callable(signature) => signature.clone(),
+                Detail::Struct(read) => Signature::of_struct(read),
+                _ => empty.clone(),
+            };
+            if let Some(body) = &module.bodies[position]
+                && let Some(body) = retry(body, std::slice::from_ref(owner), &signature, Part::Body)
+            {
+                bodies.push((position, body));
+            }
+            if let Some(value) = &module.constants[position]
+                && let Some(body) = retry(
+                    &value.clone().into_body(),
+                    std::slice::from_ref(owner),
+                    &empty,
+                    Part::Body,
+                )
+            {
+                constants.push((position, hir::DefaultExpr::from_body(body)));
+            }
+            for (slot, value) in module.defaults[position].iter().enumerate() {
+                if let Some(value) = value
+                    && let Some(body) = retry(
+                        &value.clone().into_body(),
+                        std::slice::from_ref(owner),
+                        &signature,
+                        Part::Default,
+                    )
+                {
+                    defaults.push((position, slot, hir::DefaultExpr::from_body(body)));
+                }
+            }
+            // FN-20: an `expect` line's condition is read as the body is,
+            // and kept apart from it; its conditions are a body's
+            // statements here, in the order written.
+            if let Some(lines) = module.expectations.get(position)
+                && !lines.lines.is_empty()
+            {
+                let conditions = Body {
+                    locals: lines.locals.clone(),
+                    statements: lines
+                        .lines
+                        .iter()
+                        .map(|line| hir::Stmt::Expr(line.condition.clone()))
+                        .collect(),
+                };
+                if let Some(body) = retry(
+                    &conditions,
+                    std::slice::from_ref(owner),
+                    &signature,
+                    Part::Body,
+                ) {
+                    expectations.push((position, body));
+                }
+            }
+        }
+        let mut tests = Vec::new();
+        for (position, test) in module.tests.iter().enumerate() {
+            let mut owner = crate::Declaration::stand_in(
+                &test.name,
+                test.at,
+                test.file,
+                test.span(),
+                Some(test.owner),
+                true,
+            );
+            owner.test_owner = Some(position);
+            if let Some(body) = &module.test_bodies[position]
+                && let Some(body) = retry(body, std::slice::from_ref(&owner), &empty, Part::Body)
+            {
+                tests.push((position, body));
+            }
+        }
+        let mut binds = Vec::new();
+        for (position, bind) in module.binds.iter().enumerate() {
+            let mut owner = crate::Declaration::stand_in(
+                "bind",
+                bind.at,
+                bind.file,
+                bind.span(),
+                Some(bind.owner),
+                bind.test.is_some(),
+            );
+            owner.test_owner = bind.test;
+            if let Some(body) = module.bind_bodies.get(position).and_then(Option::as_ref)
+                && let Some(body) = retry(body, std::slice::from_ref(&owner), &empty, Part::Body)
+            {
+                binds.push((position, body));
+            }
+        }
+        let store_owners = store_stand_ins(&program.body_tree, module);
+        let store = match (&module.store_body, store_owners.is_empty()) {
+            (Some(body), false) => retry(body, &store_owners, &empty, Part::Body),
+            _ => None,
+        };
+        let run = module.run.as_ref().and_then(|source| {
+            let owner = crate::Declaration::stand_in(
+                "run",
+                source.at,
+                source.file,
+                source.span(),
+                Some(source.owner),
+                false,
+            );
+            let run = module.run_body.as_ref()?;
+            let body = Body {
+                locals: run.locals.clone(),
+                statements: vec![hir::Stmt::Expr(run.call.clone())],
+            };
+            let mut body = retry(&body, std::slice::from_ref(&owner), &empty, Part::Body)?;
+            let hir::Stmt::Expr(call) = body.statements.remove(0) else {
+                unreachable!()
+            };
+            Some(call)
+        });
+        let module = &mut program.modules[index];
+        for (kept, statements) in direct_updates {
+            module.direct_anonymous[kept].statements = statements;
+        }
+        for (position, body) in bodies {
+            module.bodies[position] = Some(body);
+        }
+        for (position, value) in constants {
+            module.constants[position] = Some(value);
+        }
+        for (position, slot, value) in defaults {
+            module.defaults[position][slot] = Some(value);
+        }
+        for (position, body) in expectations {
+            let lines = &mut module.expectations[position].lines;
+            for (line, statement) in lines.iter_mut().zip(body.statements) {
+                if let hir::Stmt::Expr(condition) = statement {
+                    line.condition = condition;
+                }
+            }
+        }
+        for (position, body) in tests {
+            module.test_bodies[position] = Some(body);
+        }
+        for (position, body) in binds {
+            module.bind_bodies[position] = Some(body);
+        }
+        if let Some(body) = store {
+            module.store_body = Some(body);
+        }
+        if let Some(call) = run {
+            module.run_body.as_mut().expect("existing run").call = call;
+        }
+    }
+}
+
+/// FMT-4, FN-10: the positions in `Module::direct_anonymous` of the kept
+/// bodies of the anonymous functions `statements` invokes directly, and
+/// of those their bodies invoke in turn. Each location is expanded once,
+/// with all its readings, so the work is linear in the readings.
+fn direct_bodies(
+    module: &crate::Module,
+    direct_at: &HashMap<Location, Vec<usize>>,
+    statements: &[hir::Stmt],
+) -> Vec<usize> {
+    fn reach(
+        direct_at: &HashMap<Location, Vec<usize>>,
+        statements: &[hir::Stmt],
+        expanded: &mut HashSet<Location>,
+        found: &mut Vec<usize>,
+    ) {
+        forwarded_packs::walk_nested_calls(statements, &mut |value| {
+            if let ExprKind::Call {
+                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
+                ..
+            } = &value.kind
+                && let Some(readings) = direct_at.get(&value.at)
+                && expanded.insert(value.at)
+            {
+                // A position belongs to one location, so none repeats.
+                found.extend(readings);
+            }
+        });
+    }
+    let mut found = Vec::new();
+    if direct_at.is_empty() {
+        return found;
+    }
+    let mut expanded = HashSet::new();
+    reach(direct_at, statements, &mut expanded, &mut found);
+    // `found` grows as it is read: each body adds those it invokes.
+    let mut next = 0;
+    while let Some(&kept) = found.get(next) {
+        reach(
+            direct_at,
+            &module.direct_anonymous[kept].statements,
+            &mut expanded,
+            &mut found,
+        );
+        next += 1;
+    }
+    found
 }
 
 /// A temporary declaration covers the full span of its owner.

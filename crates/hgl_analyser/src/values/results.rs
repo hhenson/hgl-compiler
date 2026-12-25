@@ -17,29 +17,12 @@ use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, whole};
 use super::lifting::captured_output;
 use super::modes::{CapturePlace, Modes};
+use super::null_tests::proof_binding;
 use super::{BOOL, CapturedOutput, Fact, Typer};
 use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
 use crate::program::Binding;
 use crate::types::{Scalar, Type};
 use crate::{codes, error};
-
-/// The immutable name a tag or null test can prove. An inferred child
-/// binding keeps its identity through an endpoint read (ERR-3, ERR-12, ERR-14).
-pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
-    match &value.kind {
-        ExprKind::BoundChild(local) => Some(*local),
-        ExprKind::CheckedChild {
-            read,
-            result: false,
-            ..
-        } => match &read.kind {
-            ExprKind::BoundChild(local) => Some(*local),
-            _ => None,
-        },
-        ExprKind::PresentChild(read) | ExprKind::ProvedStruct(read) => proof_binding(read),
-        _ => value.named_local(),
-    }
-}
 
 /// ERR-4: the required message and the optional code of a new error.
 pub(super) fn error_fields() -> [(Type, &'static str); 2] {

@@ -860,12 +860,6 @@ impl<'a> Typer<'a> {
         self.input_read(local, at, false);
     }
 
-    /// Shared input lifecycle and admission checks. Only a whole
-    /// payload read needs all_valid of a struct, tuple or fixed list.
-    pub(super) fn input_read(&mut self, local: LocalId, at: Location, needs_all_valid: bool) {
-        self.input_payload_read(local, at, needs_all_valid, None);
-    }
-
     /// A value a node publishes to its result: by a `return` in a
     /// hook, an assignment to `out`, or a source's `yield`.
     ///

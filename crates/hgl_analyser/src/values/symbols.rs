@@ -1,7 +1,8 @@
 //! `-value`, `!value` and the operators with two operands: each symbol
 //! is read as the call of the core operator it stands for, with its
 //! configuration. Value code keeps `&&` and `||` short-circuited
-//! (NUM-1, EXPR-6, EXPR-10, GEN-5). Part of the typing pass ([`super`]).
+//! (NUM-1, EXPR-6, EXPR-10, GEN-5). `==` and `!=` of a trace compare traces
+//! (TST-4). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
 use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
@@ -10,7 +11,7 @@ use super::written::Written;
 use crate::body::{
     Term,
     origin::TokenRole,
-    terms::{Aggregate, CoreName, Head, Operand},
+    terms::{Aggregate, CoreName, Head, Operand, Primitive},
 };
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
@@ -18,7 +19,7 @@ use hgl_source::Span;
 use super::call_terms::Wanted;
 use super::call_terms::options_of;
 use super::fit::{open, whole};
-use super::operands::{Read, takes_its_type, written_null};
+use super::operands::{Read, takes_its_type, ungrouped, written_null};
 use super::operators::{bare_result_parameter, has_generic_configuration_default};
 use super::requests::from_place;
 use super::{BOOL, Typer};
@@ -28,7 +29,7 @@ use crate::hir::{
 };
 use crate::program::{Binding, OperatorRef};
 
-use crate::types::{Detail, Scalar, Signature, Type};
+use crate::types::{Detail, Scalar, Signature, TraceStyle, Type};
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
@@ -252,6 +253,119 @@ impl<'a> Typer<'a> {
                 widened: false,
             });
         }
+    }
+
+    /// True when the expression at `node` is one that gives a trace:
+    /// an `eval`, or a local one is bound to, in parentheses or not.
+    pub(super) fn gives_trace(&self, node: &SourceUse) -> bool {
+        let node = &ungrouped(node.clone());
+        match node.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Eval | Primitive::Run),
+                ..
+            } => true,
+            _ if node.is_name() => self
+                .source_local(node)
+                .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
+            _ => false,
+        }
+    }
+
+    /// `left == right` or `left != right` where one side gives a trace
+    /// (TST-4). TST-3: a trace is "compared with `==` or `!=` against a
+    /// trace written out or another eval". The side that gives a trace
+    /// says what the other is: a sequence written out is read as a
+    /// trace of the same cells. TST-7: the two are of one style.
+    pub(super) fn trace_comparison(
+        &mut self,
+        operator: BinaryOperator,
+        left: &SourceUse,
+        right: &SourceUse,
+    ) -> (ExprKind, Type) {
+        // The operands are read in the order written (EXPR-13): a block
+        // in one may assign what the other reads (CTRL-10). Where only
+        // the right one gives a trace, what it is of is learned from a
+        // reading that is taken back, and the left is then read as a
+        // trace of that before the right is read where it stands.
+        let left_leads = self.gives_trace(left);
+        let (left, right) = if left_leads {
+            let left = self.read_source(left, None);
+            // An eval of a target with no result has been reported,
+            // and what it is compared with is not judged (ERR-9).
+            let expected = match &left.ty {
+                ty @ Type::Trace { .. } => ty.clone(),
+                _ => Type::Unknown,
+            };
+            let right = self.read_source(right, Some(&expected));
+            let right = self.fit(right, &expected, "the trace it is compared with");
+            (left, right)
+        } else {
+            let expected = if self.may_reread() {
+                let mark = self.mark();
+                let probe = self.read_source(right, None);
+                self.take_back(mark, false);
+                match probe.ty {
+                    ty @ Type::Trace { .. } => ty,
+                    _ => Type::Unknown,
+                }
+            } else {
+                Type::Unknown
+            };
+            let left = self.read_source(left, Some(&expected));
+            let right = self.read_source(right, None);
+            // The right says what the left is to be, now that it is
+            // read where it stands.
+            let expected = match &right.ty {
+                ty @ Type::Trace { .. } => ty.clone(),
+                _ => Type::Unknown,
+            };
+            let left = self.fit(left, &expected, "the trace it is compared with");
+            (left, right)
+        };
+        // TST-7: "Within one eval all inputs and expectation use the
+        // same dense/timed style", reported at the later trace.
+        if let (
+            Type::Trace {
+                style: Some(first), ..
+            },
+            Type::Trace {
+                style: Some(later), ..
+            },
+        ) = (&left.ty, &right.ty)
+            && !first.same_notation(*later)
+        {
+            self.trace_style(right.at, *first, *later);
+        }
+        let kind = ExprKind::TraceCompare {
+            left: Box::new(left),
+            right: Box::new(right),
+            negated: operator == BinaryOperator::NotEqual,
+        };
+        (kind, BOOL)
+    }
+
+    /// Reports a trace of one style where the eval it belongs to has
+    /// one of the other (TST-7).
+    pub(super) fn trace_style(&mut self, at: Location, first: TraceStyle, later: TraceStyle) {
+        let name = |style: TraceStyle| match style {
+            TraceStyle::Dense => "dense",
+            TraceStyle::Timed(_) => "timed",
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TRACE_STYLE,
+                at,
+                format!(
+                    "this trace is {}, and the eval's other traces are {}: one eval uses one \
+                     style, its expectation included",
+                    name(later),
+                    name(first)
+                ),
+                "TST-7",
+            )
+            .with_note("dense is `[7, _, 9]`, and timed `[0s: 7, 2s: 9]`"),
+        );
     }
 
     /// One link of a chain of binary operators: `left operator right`.
