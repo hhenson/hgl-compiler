@@ -13,9 +13,7 @@
 //! No list is walked but those of one key or of one member, and what is freed is
 //! used again.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, DefaultHasher};
-
+use crate::numbers::ByNumber;
 use crate::piece::Cx;
 
 /// The end of a list.
@@ -68,7 +66,7 @@ struct Head {
 struct OfDict {
     /// Each key that is wanted, with its place in [`Wants::heads`]. No order of
     /// it is seen: whoever walks it only makes nodes due.
-    heads: HashMap<i64, u32, BuildHasherDefault<DefaultHasher>>,
+    heads: ByNumber<i64, u32>,
     /// Whether the dictionary was there at the host's last turn: it may be an
     /// entry itself.
     there: bool,

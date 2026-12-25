@@ -7,12 +7,11 @@
 //! See `crate::refs` for what it does then.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, DefaultHasher};
 
 use super::{Edge, Edges, Heard, Hooks, Kind, NodeId, Sources, Wire, Wiring};
 use crate::dict::Dict;
 use crate::memory::{Layout, Link, Off, Records, Room, Stored};
+use crate::numbers::ByNumber;
 use crate::refs::{self, Follower, KeyedLink, NamedLink, Ref, Resolver, Source};
 
 /// One endpoint, or one dictionary of endpoints, that a reference may name.
@@ -38,7 +37,7 @@ impl Candidate {
 }
 
 /// What is listed by node. It is only looked up.
-type ByNode<T> = HashMap<u32, T, BuildHasherDefault<DefaultHasher>>;
+type ByNode<T> = ByNumber<u32, T>;
 
 /// What each designation may name, by the node that holds it: a resolver, or a
 /// port for one.

@@ -140,6 +140,8 @@ by slot for the key, whether it is held, and what is new.
 reference. It holds no offset, and none is made from it. It is the second output of the resolver, beside the value, so it has the
 stamp and the link of any output. `Dict` has a generation a slot, 4 B: raised after an entry left, not where its key was removed and
 set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stays within its 950 lines.
+The maps by number (keys, times, wants) hash with the last step of SplitMix64: the standard hash took 10 to 20% of a cycle's instructions, and
+more wherever the compiler did not write it out in place.
 
 ## 6. Assembly at start [D 6]
 **Behaviour.** `const` values are fixed when the graph is built and may come from the launch (FN-1); equal calls are one

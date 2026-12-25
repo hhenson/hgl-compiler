@@ -61,6 +61,7 @@ mod instance;
     reason = "the one module that sees bytes of a block as values"
 )]
 pub mod memory;
+mod numbers;
 mod outer;
 mod piece;
 mod places;

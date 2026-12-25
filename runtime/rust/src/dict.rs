@@ -10,10 +10,8 @@
 //! Keys and entries change apart (MAP-10): a key that comes or goes without a
 //! value is no tick of the dictionary, but a `map` over it must hear of it.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, DefaultHasher};
-
 use crate::memory::{Link, Slab, Stamped, Stored};
+use crate::numbers::ByNumber;
 use crate::views::{In, NEVER, News, Out, Time};
 
 /// The slot holds a key of the dictionary.
@@ -67,7 +65,7 @@ pub(crate) fn last_generation() -> u32 {
 /// clears them ([`begin`](Self::begin)). So a cycle costs what it touches.
 pub(crate) struct Keys {
     /// The slot of each key. It is only looked up, never walked.
-    index: HashMap<i64, u32, BuildHasherDefault<DefaultHasher>>,
+    index: ByNumber<i64, u32>,
     /// The key of each slot, and its marks. Apart they take 9 bytes, together 16.
     keys: Vec<i64>,
     marks: Vec<u8>,
@@ -92,7 +90,7 @@ impl Keys {
     /// No key. It allocates nothing.
     fn new() -> Self {
         Keys {
-            index: HashMap::default(),
+            index: ByNumber::default(),
             keys: Vec::new(),
             marks: Vec::new(),
             generations: Vec::new(),
