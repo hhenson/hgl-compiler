@@ -335,11 +335,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.child_reads",
-        "ERR-14, TIME-9: an optional child given where a `result<T, error>` is expected (#2648)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.held_endpoints",
         "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
     ),
