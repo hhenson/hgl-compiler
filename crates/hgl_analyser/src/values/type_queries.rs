@@ -241,7 +241,9 @@ fn query_type_with_bindings_inner(
                 let value = typer.read_source(&operand, None);
                 // TIME-13, as in [`Typer::type_query_operand`].
                 let locals = typer.flow.locals();
-                program.keep_cold_pools(query.at(), (query.owner, query.used), &value, locals);
+                let given = (typer.env.instance(), &*typer.env.generic_locations());
+                let used = (query.owner, query.used);
+                program.keep_cold_pools(query.at(), used, &value, locals, given);
                 value.ty
             });
             if !map.is_empty() {
@@ -1541,7 +1543,8 @@ impl<'a> Typer<'a> {
             if let Some(value) = &operand {
                 let locals = typer.flow.locals();
                 let program = typer.env.program;
-                program.keep_cold_pools(at, (query.owner, query.used), value, locals);
+                let given = (typer.env.instance(), &*typer.env.generic_locations());
+                program.keep_cold_pools(at, (query.owner, query.used), value, locals, given);
             }
             // TYPE-18 evaluates nothing of the operand. Its local
             // effects and deferred calls do not belong to the body.

@@ -709,8 +709,8 @@ hooks alone read a pool by a constant's name. It reports nothing where the
 typing pass has said that a pool is retained.
 
 Some of what a program writes is in no typed body, and `pools` asks the same of
-it. The typing pass keeps each operand of a `type(...)` that names a pool
-(`Program::cold_pool_reads`). A size in a type and a `requires` are read from the
+it. The typing pass keeps each operand of a `type(...)` that names a pool, as
+each instance reads it (`Program::cold_pool_reads`). A size in a type and a `requires` are read from the
 body tree, where a pool is never admitted. A branch left to the instances of a
 generic declaration is read in each instance.
 

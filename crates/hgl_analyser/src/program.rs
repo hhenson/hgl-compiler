@@ -174,8 +174,10 @@ pub struct Program {
     pub(crate) requirement_uses:
         std::cell::RefCell<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
     /// The operands of `type(...)` that name a buffer pool, by where each
-    /// is written: `pools` asks TIME-13 of them, and takes them.
-    pub(crate) cold_pool_reads: std::cell::RefCell<HashMap<Location, crate::program_tables::Cold>>,
+    /// is written, one for each reading that differs: `pools` asks TIME-13
+    /// of them, and takes them.
+    pub(crate) cold_pool_reads:
+        std::cell::RefCell<HashMap<Location, Vec<crate::program_tables::Cold>>>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found

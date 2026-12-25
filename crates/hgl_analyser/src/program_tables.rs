@@ -318,9 +318,10 @@ impl crate::Program {
 
 /// The operand of a `type(...)`, which is typed and then dropped, since
 /// nothing of it is evaluated (TYPE-18).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Cold {
-    /// The operand, as the query was last read.
+    /// The operand, as one reading of the query has it: an instance of a
+    /// generic declaration reads its own branches of it (GEN-7, CTRL-16).
     pub(crate) value: Expr,
     /// The locals its reads name, those declared inside it among them.
     pub(crate) locals: Vec<hir::Local>,
@@ -348,17 +349,31 @@ impl Program {
     }
 
     /// Keeps the operand `value` of the `type(...)` at `at`, where it names
-    /// a buffer pool or one of `locals` is one.
+    /// a buffer pool or one of `locals` is one. A place is read once for each
+    /// instance of what it is in, and each reading that differs is kept.
+    /// `arguments` are those of the instance read, and `generics` where its
+    /// declaration writes the parameters they are of.
     pub(crate) fn keep_cold_pools(
         &self,
         at: Location,
         query: (OwnerId, Use),
         value: &Expr,
         locals: &[hir::Local],
+        (arguments, generics): (&[(Location, Argument)], &[Location]),
     ) {
         let Some(pool) = self.buffer_pool_type() else {
             return;
         };
+        // One made with a pool for a type is left out, as `pools` leaves out
+        // its body: the call that gives it one is what is reported (ERR-9).
+        let given = |argument: &Argument| match argument {
+            Argument::Type(ty) => ty.any_part(&|part| *part == pool, &|_| false),
+            _ => false,
+        };
+        let mut arguments = arguments.iter();
+        if arguments.any(|(at, argument)| generics.contains(at) && given(argument)) {
+            return;
+        }
         let (owner, used) = query;
         let named = locals.iter().any(|local| local.ty.is_or_admits(&pool))
             || walk::references(self.body_tree.owner(owner), used)
@@ -369,15 +384,20 @@ impl Program {
                 locals: locals.to_vec(),
                 query,
             };
-            self.cold_pool_reads.borrow_mut().insert(at, cold);
+            let mut reads = self.cold_pool_reads.borrow_mut();
+            let kept = reads.entry(at).or_default();
+            if !kept.contains(&cold) {
+                kept.push(cold);
+            }
         }
     }
 
-    /// Takes the operands kept, in the order written.
+    /// Takes the operands kept, in the order written, and those of one place
+    /// in the order read.
     pub(crate) fn take_cold_pools(&self) -> Vec<Cold> {
         let mut kept: Vec<_> = self.cold_pool_reads.take().into_iter().collect();
         kept.sort_by_key(|(at, _)| (at.file.index(), at.span.start));
-        kept.into_iter().map(|(_, cold)| cold).collect()
+        kept.into_iter().flat_map(|(_, reads)| reads).collect()
     }
 }
 

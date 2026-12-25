@@ -475,3 +475,101 @@ fn both(x: i64, y: str) -> i64 => node(x) + node(y)
 "#,
     )]);
 }
+
+/// GEN-7, CTRL-16, TYPE-18: each instance reads its own branch of a
+/// `type(...)`, and one that uses a pool so is reported whatever another
+/// instance reads there, before it or after.
+#[test]
+fn each_instances_reading_of_a_type_query_is_asked() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const FEEDS: BufferPool = make_buffer_pool()
+const fn used(pool: BufferPool) -> i64 => pool.used_bytes
+const fn first<T>(x: T) -> Type => type(if T is i64 { FEEDS.used_bytes } else { 1 }) #! injectable/capability.as_value TIME-13
+const FIRST_POOL: Type = first(1)
+const FIRST_NONE: Type = first("a")
+const fn last<T>(x: T) -> Type => type(if T is i64 { FEEDS.used_bytes } else { 1 }) #! injectable/capability.as_value TIME-13
+const LAST_NONE: Type = last("a")
+const LAST_POOL: Type = last(1)
+fn node<T>(x: T) -> i64 {
+    inject buffer_pool
+    when {
+        let constant = type(if T is i64 { [FEEDS] } else { 1 }) #! injectable/capability.as_value TIME-13
+        let injected = type(if T is i64 { [buffer_pool] } else { 1 })
+        let admitted = type(if T is i64 { used(FEEDS) } else { buffer_pool.used_bytes })
+        return 0
+    }
+}
+fn both(a: i64, b: str) -> i64 => node(a) + node(b) #! injectable/capability.as_value TIME-8
+fn other<T>(x: T) -> i64 {
+    when {
+        let constant = type(if T is i64 { [FEEDS] } else { 1 }) #! injectable/capability.as_value TIME-13
+        return 0
+    }
+}
+fn turned(a: i64, b: str) -> i64 => other(b) + other(a)
+"#,
+    )]);
+}
+
+/// ERR-9: a `type(...)` in what a call gives a pool for a type is not
+/// reported beside the call.
+#[test]
+fn a_type_query_of_a_given_pool_is_reported_at_the_call() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const FEEDS: BufferPool = make_buffer_pool()
+const fn boxed<T>(v: T) -> Type => type([v])
+const fn plain(n: i64) -> Type => boxed(n)
+fn node(x: i64) -> i64 {
+    when {
+        let held = boxed(FEEDS) #! injectable/capability.as_value TIME-8
+        return x
+    }
+}
+"#,
+    )]);
+}
+
+/// GEN-5, FN-17: a reading that only tries a candidate, or that waits for an
+/// instance to choose one, reports nothing of an admitted use.
+#[test]
+fn a_type_query_read_for_a_choice_reports_no_admitted_use() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const FEEDS: BufferPool = make_buffer_pool()
+operator read<T>(x: T, n: i64) -> i64
+impl const fn read(x: i64, n: i64) -> i64 => n
+impl const fn read(x: str, n: i64) -> i64 => n + 1
+const fn used(pool: BufferPool) -> i64 => pool.used_bytes
+const fn beside<T>(x: T, pool: BufferPool) -> T => x
+const fn run_any<T>(x: T, f: const fn(T) -> Type) -> Type => f(x)
+const fn run_two<T>(f: const fn(T) -> Type, x: T) -> Type => f(x)
+fn node<T>(x: T) -> i64 requires read(T, i64) -> i64 {
+    inject buffer_pool
+    when {
+        let one = type(read(x, used(FEEDS)))
+        let two = type(read(beside(x, buffer_pool), FEEDS.used_bytes))
+        let three = type({
+            let held = FEEDS
+            let next = beside(read(x, held.used_bytes), held)
+            read(next, used(held))
+        })
+        return 0
+    }
+}
+fn both(a: i64, b: str) -> i64 => node(a) + node(b)
+fn within(x: i64) -> i64 {
+    when {
+        let one = run_any(x, fn(n) => type(read(n, 1)))
+        let two = run_two(fn(n) => type(read(n, 1)), "a")
+        let three = type(run_any(x, fn(n) => type(n)) == type(beside(x, FEEDS)))
+        return 0
+    }
+}
+"#,
+    )]);
+}

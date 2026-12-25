@@ -52,7 +52,12 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
             .as_slice()
             .iter()
             .filter(|found| found.code == Code::Catalogued(codes::CAPABILITY_AS_VALUE))
-            .map(|found| found.primary)
+            .flat_map(|found| {
+                // An instance's fault is said at the call that makes it, and
+                // where it is in the instance's body (GEN-7p).
+                let related = found.related.iter().map(|related| related.location);
+                std::iter::once(found.primary).chain(related)
+            })
             .collect(),
         locals: HashSet::new(),
         diagnostics,
@@ -162,8 +167,8 @@ struct Check<'a> {
     program: &'a Program,
     /// The type `BufferPool`.
     pool: Type,
-    /// Where the typing pass has said that a capability is retained (ERR-9:
-    /// one report for one fault).
+    /// Where a capability is said to be retained, by the typing pass and then
+    /// by this one (ERR-9: one report for one fault).
     reported: HashSet<Location>,
     /// Where each local that is a pool is declared, of the bodies checked.
     locals: HashSet<Location>,
@@ -344,9 +349,12 @@ impl Check<'_> {
                     self.made(value.at);
                     return false;
                 }
+                // An instance that keeps the pool it is given is reported
+                // at its call, and its argument is that fault (ERR-9).
+                let told = self.reported.contains(&value.at);
                 // "gives it to a parameter of its type"
                 for argument in arguments {
-                    if self.takes_pool(callee, argument) {
+                    if told || self.takes_pool(callee, argument) {
                         taken.insert(std::ptr::from_ref(&argument.value));
                     }
                 }
