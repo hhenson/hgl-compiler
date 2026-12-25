@@ -72,6 +72,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Write | Get | Rule |
 | --- | --- | --- |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
+| `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
+| `const fn wider<T>(a: T, b: T) -> T requires T is Shape` | Any type that is a `Shape`: in the body a `T` goes where a `Shape` does, and the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
@@ -103,6 +105,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A node's result cleared, after a write or alone.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time] |
+| `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
 | `day.year` | A part of a date; its run is **not yet** ([2499][i2499]) | [IDX-8][idx] |
 
 ## Branches
@@ -161,6 +164,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 [filt]: https://github.com/hhenson/hgl_core/blob/main/spec/value-filters.md
 [fmt]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [idx]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md
 [lex]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
 [map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md

@@ -175,16 +175,6 @@ fn observes_all_valid(step: i64) -> dict<i64, i64> {
     }
 }
 
-fn observes_delta(step: i64) -> dict<i64, i64> {
-    inject out
-    when {
-        if step == 1 { return [5: 1] }
-        let change = delta<dict<i64, i64>>(updated: [8: step])
-        out = change
-        if delta_value(out) == change { out = delta<dict<i64, i64>>(removed: [8]) }
-    }
-}
-
 fn two_handlers(step: i64) -> dict<i64, i64> {
     inject out
     when {
@@ -218,9 +208,7 @@ fn nested(step: i64) -> dict<i64, dict<i64, i64>> {
         let add = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])])
         if step == 2 {
             out = add
-            if delta_value(out) == add {
-                out = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(removed: [12])])
-            }
+            out = delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(removed: [12])])
         }
         if step == 3 {
             out = delta<dict<i64, dict<i64, i64>>>(removed: [1])
@@ -257,12 +245,10 @@ fn fills(step: i64) -> dict<i64, atomic<Fill>> {
         if step == 2 {
             let add = delta<dict<i64, atomic<Fill>>>(updated: [8: Fill(quantity: 80)])
             out = add
-            if delta_value(out) == add { out = delta<dict<i64, atomic<Fill>>>(removed: [8]) }
+            out = delta<dict<i64, atomic<Fill>>>(removed: [8])
         }
         if step == 3 {
-            let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
-            out = change
-            if delta_value(out) != change { out = delta<dict<i64, atomic<Fill>>>(removed: [1]) }
+            out = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: 11)])
         }
     }
 }
@@ -290,9 +276,7 @@ fn invalidating(step: i64) -> dict<i64, atomic<Fill>> {
             invalidate(out)
             return
         }
-        let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])
-        out = change
-        if delta_value(out) != change { invalidate(out) }
+        out = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])
     }
 }
 
@@ -370,7 +354,6 @@ test whole_clear_then_restore_leaves_keys_quiet {
 }
 
 test all_valid_reads_a_direct_write { assert eval observes_all_valid(step: [1, 2]) == [[5: 1], _] }
-test delta_value_reads_a_direct_write { assert eval observes_delta(step: [1, 2]) == [[5: 1], _] }
 test two_handlers_cancel_quietly { assert eval two_handlers(step: [1, 2]) == [[5: 1], _] }
 test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 "#,
@@ -384,7 +367,7 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
         text(&tested.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -658,12 +641,14 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         directories
     };
     // Builds the runtime library in a configured build directory, in
-    // `config` where the generator is multi-config.
+    // `config` where the generator is multi-config. How many jobs is the
+    // caller's to say, `CMAKE_BUILD_PARALLEL_LEVEL`: a `--parallel` with no
+    // number has Ninja start one for each processor.
     let build = |name: &str, config: Option<&str>| {
         std::process::Command::new(&cmake)
             .arg("--build")
             .arg(root.join(format!("build-{name}")))
-            .args(["--target", "hglrt", "--parallel"])
+            .args(["--target", "hglrt"])
             .args(config.iter().flat_map(|config| ["--config", config]))
             .output()
             .expect("CMake runs")

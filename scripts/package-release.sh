@@ -355,6 +355,7 @@ CARGO_ENCODED_RUSTFLAGS="$cargo_remaps" CARGO_PROFILE_RELEASE_STRIP=symbols \
 cp -- "$cargo_target/$target/release/hgl" "$bundle/bin/hgl"
 cp -- LICENSE "$bundle/licenses/hgl-compiler.txt"
 cp -- spec/hgl_core/LICENSE "$bundle/licenses/hgl-core.txt"
+cp -- runtime/hgraph/third_party/abseil/LICENSE "$bundle/licenses/abseil.txt"
 cp -- crates/hgl_doc/vendor/katex/LICENSE "$bundle/licenses/katex.txt"
 cp -- crates/hgl_doc/vendor/mermaid/LICENSE "$bundle/licenses/mermaid.txt"
 cp -- crates/hgl_doc/vendor/mermaid/THIRD-PARTY-NOTICES.txt "$bundle/licenses/mermaid-third-party.txt"
