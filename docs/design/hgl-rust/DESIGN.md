@@ -93,7 +93,7 @@ pub struct Plan { records: Box<[u32]>, by_seq: Box<[u32]>, starts: Hooks, stops:
                   ports: Box<[Port]>, image: Box<[u64]>, words: u32, descs: &'static [&'static NodeDesc] }
 pub struct Header { start_no: u64, due: u64 }            // head of every frame; start_no says "started this cycle"; a longer due set follows
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
-pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, undo: &'r mut Undo, outer: Outer<'r> }
+pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, outer: Outer<'r> }  // slice 3 adds `undo`
 pub enum Flow { Idle, Ran(u64 /* outputs that ticked or lost their value */), Fail(Failure) }
 pub struct Failure { code: &'static str, at: Place, check_at: Option<Place>, node: &'static NodeDesc, path: Path, phase: Phase }
 pub struct NodeDesc { name: &'static str, at: Place, fields: &'static [Field], places: &'static [Place] }
@@ -135,9 +135,13 @@ A structural composite made in a graph is its parts (TYPE-5). Test: pack (END, T
 - A value lies in place, typed, at its producer; a flag is a time compared with `now`; no pass clears anything. Stamps
   are 64 bits beside the value [S]; their width and place are behind `In`/`Out`. A stamp is left out only where the
   IR's `uses` shows no reader and no other crate can read the output: without it "held" passes for "valid" (MAP-10).
-- "Before the evaluation": where the facts on writes show a second write, an `invalidate`, a removal or
-  `last_modified(out)` after a write, the first write pushes `(place, old stamp)` on `cx.undo`; the epilogue mends
-  counts and empties it. No word per slot.
+- "Before the evaluation" (#2929, comment 170988): the old stamp is read into a **local** at the start of the
+  evaluation, for `out` and for parts reached by fixed steps (fields, tuple positions, entries of a `list<V, N>`) and
+  each value around them, while at most 8 stamps are needed (a constant of the emitter). Only entries of a dictionary
+  or a growing list, and more than 8 stamps, use a **list**, `cx.undo` (slice 3): every write that may hit such an
+  entry pushes `(place, old stamp)`. The code after the handlers runs on every way out (end, `return`, failure),
+  mends counts and empties the list. `hgl_lower` states which places need their old state; the emitter chooses. No
+  word per slot. A native function asks its `Out` and gets the stamp from the start of the evaluation.
 - Struct, tuple, fixed list written by one node: in place, one word (stamp, count of valid children); the delta is
   read from child stamps, from a `touched` list at 16 children and more.
 - Collections are a `Table` under a typed shell. Up to 16 members no index; up to 64 slots one block that may move

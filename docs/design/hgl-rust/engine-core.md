@@ -50,7 +50,7 @@ pub struct RefSlot { changed_at: Time, to: Designation }                     // 
 pub struct Record { run: fn(Lower, Upper, &Record, &mut Cx) -> Flow, off: u32, links: u16, subs: u16 }  // links and lists follow inline
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
 pub struct Header { start_no: u64, due: u64 }            // head of every block; a larger due set follows it
-pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, undo: &'r mut Undo, outer: Outer<'r> }
+pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, outer: Outer<'r> }  // slice 3 adds `undo`
 pub enum Flow { Idle, Ran(u64 /* exported outputs that ticked */), Fail(Failure) }
 // Ruled (170601): Ran also carries outputs that lost their value; an active input that loses its value wakes its reader (TIME-3, END-4).
 ```
@@ -106,10 +106,16 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   place are the emitter's and the engine's (section 10). `Out<T>` holds the stamp saved at entry, for `last_modified(out)` and "valid
   before" (END-6), and whether the place was invalidated in this evaluation (END-4); a helper with `var endpoint<T>` is given it (C5,
   FN-15).
-- **The state before the evaluation** (F2, A4). Where the node IR's facts on writes show a place written twice, an `invalidate`, a removal,
-  or `last_modified(out)` after a write, the first write of an evaluation pushes `(place, old stamp)` on `cx.undo`. The epilogue restores
-  the stamp of a place that was invalid and ends invalid, mends the parent's count of valid children, and empties the list. No word per
-  slot.
+- **The state before the evaluation** (F2, A4; #2929, comment 170988). Needed where the node IR's facts on writes show a place written
+  twice, an `invalidate`, a removal, or `last_modified(out)` after a write.
+  1. **Local.** `out`, the parts reached by fixed steps (fields, tuple positions, entries of a `list<V, N>`) and each value around them:
+     the stamp is read into a local at the start of the evaluation, while at most 8 are needed. A small fixed list copies all its
+     stamps, so any index works, in a loop too.
+  2. **List.** Entries of a dictionary or a growing list, and more than 8 stamps: a write pushes `(place, old stamp)` on `cx.undo`. Then
+     every write that may hit such an entry pushes, also `out[0] = ...` and a whole write. It comes in slice 3.
+  3. The epilogue runs on every way out (end, `return`, failure). It restores the stamp of a place that was invalid and ends invalid,
+     mends the parent's count of valid children, and empties the list. No word per slot.
+  A native function asks its `Out` for the old stamp, which is that of the start of the evaluation, not of the call (FN-15).
 - **Struct, tuple, `list<V, N>`** written by one node lie in place with a word of their own: a stamp (published at all: a `T?` holding
   `null`, a composite with no children) and the count of valid children (C5, TYPE-9, END-7). The delta is read from the child stamps; from
   16 children up from a `touched` list, with the stamps in their own array (P2-8). A structural composite (`Quote(bid: bid, ask: ask)` in a
@@ -283,7 +289,7 @@ of 1 GiB took 73 s on this host (`scale.md`).
 | Id | Mend | Smallest program, and what it must show |
 | --- | --- | --- |
 | F1, C6 | Removal stamps the children | `out: dict<i64, Pair>` holds `1: Pair(a: 9, b: 9)`; one evaluation removes key 1 and sets `a: 1`: delta `1: (a: 1, removed: ["b"])` |
-| F2, A4, C5 | `cx.undo` | `out: list<f64, 4>` invalid; `out[i] = 1.0; invalidate(out[j])`, `i == j` at run time: no tick, no `removed`. `out = 1.0; log(last_modified(out))`: the earlier time |
+| F2, A4, C5 | locals at the start; `cx.undo` for a `list<f64, 100>` and a dictionary, with equal results | `out: list<f64, 4>` invalid; `out[i] = 1.0; invalidate(out[j])`, `i == j` at run time: no tick, no `removed`. `out = 1.0; log(last_modified(out))`: the earlier time |
 | F3, A1 | Split input invalid in `stop` | `map(f, prices)`, `f` holds `stop { log(valid(price)) }`; remove "a": false |
 | F4, G7, A3, C6 | Two planes | `let r = map(f, prices)`, `f` silent: adding "a" ticks `keys(r)`, not `r`, and `valid(r)` is false; `invalidate(out)` in the child later ticks `r` with `removed: ["a"]`, not `keys(r)` |
 | F5a | A sample has no delta | `map(f, prices, w)`, `w` a valid window; add a key: the child sees `modified(w)` and `delta_value(w)` is `err` |
