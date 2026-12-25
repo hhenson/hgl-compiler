@@ -1,5 +1,5 @@
 //! What only the engine's own tests do to a walk: they count its steps, let any
-//! node wait, and start a member in the middle of a turn.
+//! node wait, and start a member or wake one in the middle of a turn.
 //!
 //! No node waits yet, as no graph's members read each other (#3022). A host
 //! must be able to be left and entered again all the same, and without a trial
@@ -37,6 +37,7 @@ thread_local! {
     static LAST: Cell<u32> = const { Cell::new(u32::MAX) };
     static NUMBERS: RefCell<Vec<InstanceId>> = const { RefCell::new(Vec::new()) };
     static STARTS: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
+    static WAKES: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
 }
 
 pub(crate) fn count(add: impl FnOnce(&mut Counts)) {
@@ -85,13 +86,27 @@ pub(crate) fn start_members(after: usize, keys: &[i64]) {
 
 /// The keys of those members, once it is time.
 pub(crate) fn members_to_start() -> Vec<i64> {
-    STARTS.with_borrow_mut(|(after, keys)| {
-        if *after == 0 {
-            return std::mem::take(keys);
-        }
-        *after -= 1;
-        Vec::new()
-    })
+    STARTS.with_borrow_mut(due)
+}
+
+/// In the same way, the host at hand wakes whoever wants these keys of its first
+/// dictionary that is read by key.
+pub(crate) fn wake_wanting(after: usize, keys: &[i64]) {
+    WAKES.set((after, keys.to_vec()));
+}
+
+/// These keys, once it is time.
+pub(crate) fn keys_to_wake() -> Vec<i64> {
+    WAKES.with_borrow_mut(due)
+}
+
+/// Counts down, and then gives the keys.
+fn due((after, keys): &mut (usize, Vec<i64>)) -> Vec<i64> {
+    if *after == 0 {
+        return std::mem::take(keys);
+    }
+    *after -= 1;
+    Vec::new()
 }
 
 /// How many members or entries a slot may have: as many as there are numbers, or fewer

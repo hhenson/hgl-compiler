@@ -629,7 +629,7 @@ impl Template {
     /// a view of the slab. Either may change in between.
     fn walk_next(&self, turn: &mut Turn<'_>) -> Option<Result<Walked, Box<Failure>>> {
         #[cfg(test)]
-        self.start_for_trial(turn);
+        self.disturb_for_trial(turn);
         let own = &mut *turn.own;
         let slot = own.due.take()?;
         #[cfg(test)]
@@ -663,13 +663,18 @@ impl Template {
     }
 
     /// Starts the members that a test asks for in the middle of step 3. No
-    /// dictionary has their keys, and the result neither.
+    /// dictionary has their keys, and the result neither. Then it wakes those
+    /// that want a key, if a test asks for that.
     #[cfg(test)]
-    fn start_for_trial(&self, turn: &mut Turn<'_>) {
+    fn disturb_for_trial(&self, turn: &mut Turn<'_>) {
         for key in crate::trial::members_to_start() {
             let slot = turn.keys.slot(key);
             self.make_room(turn.own, slot);
             self.start_member(turn, slot).expect("it starts");
+        }
+        for key in crate::trial::keys_to_wake() {
+            let State { wants, due, .. } = &mut *turn.own;
+            self.wake_wanting(turn.slab, due, wants, 0, key);
         }
     }
 
