@@ -1352,8 +1352,7 @@ impl<'a> Typer<'a> {
                 },
             )
         {
-            // GEN-18b, condition 5: the default has no value here, which
-            // leaves the candidate a parameter that nothing gives (GEN-2d).
+            // GEN-18b, condition 5: with no value here, nothing gives the parameter (GEN-2d).
             if unstated.get() {
                 return None;
             }
