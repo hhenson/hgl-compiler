@@ -1,7 +1,7 @@
-//! TIME-10, END-4, END-10 (#2342, hgl_core#690) on the native hgraph target.
-//! An ordinary reader of a saved reference loses the value in the cycle that
-//! removes the entry or the position, and is woken once. The reference is
-//! not written, so a `ref` follower stays quiet.
+//! TIME-10, END-4, END-10, SET-1, MAP-1 (#2342, #3091, hgl_core#690) on the
+//! native hgraph target. An ordinary reader of a saved reference loses the
+//! value in the cycle that removes the entry or the position, and is woken
+//! once. The reference is not written, so a `ref` follower stays quiet.
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
@@ -66,6 +66,24 @@ fn holds(poke: i64, ref book: dict<str, f64>) -> ref dict<str, f64> {
 fn book_live(book: dict<str, f64>) -> bool {
     when valid([]) { return valid(book) }
 }
+fn hold_list(poke: i64, ref xs: list<f64>) -> ref list<f64> {
+    when modified(poke) { return xs }
+}
+fn list_live(xs: list<f64>) -> bool {
+    when valid([]) { return valid(xs) }
+}
+fn hold_set(poke: i64, ref ks: set<str>) -> ref set<str> {
+    when modified(poke) { return ks }
+}
+fn keys_live(ks: set<str>) -> bool {
+    when valid([]) { return valid(ks) }
+}
+fn hold_empty(poke: i64, ref xs: list<f64, 0>) -> ref list<f64, 0> {
+    when modified(poke) { return xs }
+}
+fn empty_live(xs: list<f64, 0>) -> bool {
+    when valid([]) { return valid(xs) }
+}
 fn echo(books: dict<str, dict<str, f64>>) -> dict<str, dict<str, f64>> {
     when { return books }
 }
@@ -76,6 +94,14 @@ fn row_dict_gone(poke: i64, xs: list<f64>) -> bool => is_live(hold(poke, map(row
 fn in_mapped_list(poke: i64, xs: dict<i64, list<f64>>) -> bool => is_live(hold(poke, map(same, xs)[1][1]))
 fn deep(poke: i64, xs: dict<str, dict<str, dict<str, f64>>>) -> bool => is_live(hold(poke, xs["x"]["y"]["z"]))
 fn saved_book(poke: i64, books: dict<str, dict<str, f64>>) -> bool => book_live(holds(poke, books["x"]))
+fn saved_row_book(poke: i64, books: list<dict<str, f64>>) -> bool => book_live(holds(poke, books[0]))
+fn saved_row_list(poke: i64, rows: list<list<f64>>) -> bool => list_live(hold_list(poke, rows[0]))
+fn saved_row_set(poke: i64, sets: list<set<str>>) -> bool => keys_live(hold_set(poke, sets[0]))
+fn saved_row_empty(poke: i64, rows: list<list<f64, 0>>) -> bool => empty_live(hold_empty(poke, rows[0]))
+fn saved_row_keys(poke: i64, books: list<dict<str, f64>>) -> bool => keys_live(keys(holds(poke, books[0])))
+fn saved_row_mapped(poke: i64, books: list<dict<str, f64>>) -> dict<str, f64> => map(twice, holds(poke, books[0]))
+fn saved_row_mapped_keys(poke: i64, books: list<dict<str, f64>>) -> set<str> => keys(map(twice, holds(poke, books[0])))
+fn saved_nested_row_keys(poke: i64, books: list<dict<str, dict<str, f64>>>) -> bool => keys_live(keys(holds(poke, books[0]["x"])))
 fn mapped_whole(xs: list<f64>) -> list<f64> => map(twice, xs)
 fn kept(x: f64) -> f64 {
     when x > 5.0 { return x }
@@ -88,6 +114,8 @@ fn clip(x: f64) -> f64 {
 }
 fn row_of(book: dict<str, f64>) -> dict<str, f64> => map(kept, book)
 fn row_keys(books: list<dict<str, f64>>) -> set<str> => keys(map(row_of, books)[0])
+fn saved_silent_row_keys(poke: i64, books: list<dict<str, f64>>) -> bool => keys_live(keys(holds(poke, map(row_of, books)[0])))
+fn saved_silent_row_mapped_keys(poke: i64, books: list<dict<str, f64>>) -> set<str> => keys(map(twice, holds(poke, map(row_of, books)[0])))
 fn clipped(xs: list<f64>) -> list<f64> => map(clip, xs)
 fn in_a_map(poke: i64, books: dict<i64, dict<str, f64>>) -> dict<i64, bool> => map(child, poke, books)
 
@@ -144,6 +172,24 @@ test positions_without_a_value {
 test within_a_map {
     assert eval in_a_map(poke: [1], books: [[1: ["a": 1.0, "b": 2.0]], [1: ["b": 2.0]]]) == [[1: true], [1: false]]
 }
+test a_position_that_is_an_empty_collection {
+    assert eval saved_row_book(poke: [1], books: [[[]], []]) == [true, false]
+    assert eval saved_row_book(poke: [1], books: [[["a": 1.0]], []]) == [true, false]
+    assert eval saved_row_list(poke: [1], rows: [[[]], []]) == [true, false]
+    assert eval saved_row_list(poke: [1], rows: [[[1.0]], []]) == [true, false]
+    assert eval saved_row_set(poke: [1], sets: [[{,}], []]) == [true, false]
+    assert eval saved_row_set(poke: [1], sets: [[{"a",}], []]) == [true, false]
+    assert eval saved_row_empty(poke: [1], rows: [[[]], []]) == [true, false]
+}
+test a_dropped_dictionary_position {
+    assert eval saved_row_keys(poke: [1], books: [[["a": 1.0]], []]) == [true, false]
+    assert eval saved_row_keys(poke: [1], books: [[[]], []]) == [true, false]
+    assert eval saved_row_mapped(poke: [1], books: [[["a": 1.0]], []]) == [["a": 2.0], []]
+    assert eval saved_row_mapped_keys(poke: [1], books: [[["a": 1.0]], []]) == [{"a",}, {,}]
+    assert eval saved_nested_row_keys(poke: [1], books: [[["x": ["a": 1.0]]], []]) == [true, false]
+    assert eval saved_silent_row_keys(poke: [1], books: [[["a": 1.0]], []]) == [true, false]
+    assert eval saved_silent_row_mapped_keys(poke: [1], books: [[["a": 1.0]], []]) == [{"a",}, {,}]
+}
 "#;
 
 #[test]
@@ -163,7 +209,7 @@ fn a_saved_entry_is_lost_in_the_removal_cycle() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 14 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 16 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }

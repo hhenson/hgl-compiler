@@ -111,12 +111,14 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
     }
     const auto& data = input.data_view();
     const auto* schema = input.schema();
-    if (schema != nullptr && (schema->kind == hgraph::TSTypeKind::TSB ||
-                              (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl()))) {
+    if (schema != nullptr &&
+        (schema->kind == hgraph::TSTypeKind::TSB ||
+         (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl())) &&
+        data.valid() && data.indexed_child_count() != 0) {
         // A struct or a fixed list can be made of parts, each with a binding
         // of its own.
         std::optional<bool> lost{false};
-        const auto count = data.valid() ? data.indexed_child_count() : 0;
+        const auto count = data.indexed_child_count();
         for (std::size_t index = 0; index < count; ++index) {
             const auto child = lost_in_cycle(input.indexed_child_at(index), empty);
             if (child == true) {

@@ -476,4 +476,144 @@ TEST_CASE("END-11: a place below a position that is not there is the one its ind
     CHECK(cleared(-3) == "value.index_out_of_range");
 }
 
+using Book = hgraph::TSD<i64, hgraph::TS<i64>>;
+using Books = hgraph::TSL<Book>;
+using BooksDelta = hglrt::endpoint_read<Books>::delta_type;
+std::vector<std::pair<list<hglrt::dict<i64, i64>>, BooksDelta>> books_seen;
+std::vector<std::pair<bool, BooksDelta>> empty_books_seen;
+
+/// `[[1: 10], [2: 20]]` published whole; then, in one evaluation, emptied and
+/// position 0 given again with `[3: 9]`.
+struct RegivenBookPosition {
+    static constexpr auto name = "test::regiven_book_position";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Books> out_) {
+        if (step.value() == 0) {
+            hglrt::publish(out_, list<hglrt::dict<i64, i64>>{{{1, 10}}, {{2, 20}}});
+            return;
+        }
+        hglrt::publish(out_, list<hglrt::dict<i64, i64>>{});
+        hglrt::publish(out_, BooksDelta{.updated = {{0, {.updated = {{3, 9}}}}}, .size_modified = 1});
+    }
+};
+
+struct BooksSeen {
+    static constexpr auto name = "test::books_seen";
+
+    static void eval(hgraph::In<"books", Books> books) {
+        books_seen.emplace_back(hglrt::checked_whole(books), hglrt::fn_delta_value(books));
+    }
+};
+
+/// `[[]]`, then dropped and grown over by a delta that gives position 1 alone.
+struct RegivenEmptyBook {
+    static constexpr auto name = "test::regiven_empty_book";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Books> out_) {
+        if (step.value() == 0) {
+            hglrt::publish(out_, list<hglrt::dict<i64, i64>>{{}});
+            return;
+        }
+        hglrt::publish(out_, list<hglrt::dict<i64, i64>>{});
+        hglrt::publish(out_, BooksDelta{.updated = {{1, {.updated = {{5, 50}}}}}});
+    }
+};
+
+struct EmptyBooksSeen {
+    static constexpr auto name = "test::empty_books_seen";
+
+    static void eval(hgraph::In<"books", Books> books) {
+        empty_books_seen.emplace_back(books[0].valid(), hglrt::fn_delta_value(books));
+    }
+};
+
+TEST_CASE(
+    "a dropped dictionary position regrown in one evaluation is cleared cleanly (TIME-7, TYPE-16, END-10)") {
+    books_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<BooksSeen>(
+            wiring, hgraph::wire<RegivenBookPosition>(wiring, replayed(wiring, Dense<i64>{0, 1})));
+    });
+    REQUIRE(books_seen.size() == 2);
+    CHECK(books_seen[1].first == list<hglrt::dict<i64, i64>>{{{3, 9}}});
+    CHECK(books_seen[1].second == BooksDelta{.updated = {{0, {.updated = {{3, 9}}, .removed = {1}}}},
+                                             .removed = {1},
+                                             .size_modified = 1});
+
+    empty_books_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<EmptyBooksSeen>(
+            wiring, hgraph::wire<RegivenEmptyBook>(wiring, replayed(wiring, Dense<i64>{0, 1})));
+    });
+    REQUIRE(empty_books_seen.size() == 2);
+    CHECK(empty_books_seen[0].first);
+    CHECK_FALSE(empty_books_seen[1].first);
+    CHECK(empty_books_seen[1].second ==
+          BooksDelta{.updated = {{1, {.updated = {{5, 50}}}}}, .removed = {0}, .size_modified = 2});
+}
+
+struct WriteDroppingBooks {
+    static constexpr auto name = "test::write_dropping_books";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Books> out_) {
+        switch (step.value()) {
+        case 0: hglrt::publish(out_, list<hglrt::dict<i64, i64>>{{{1, 10}}}); break;
+        case 1: hglrt::publish(out_, list<hglrt::dict<i64, i64>>{{}}); break;
+        default: hglrt::publish(out_, list<hglrt::dict<i64, i64>>{}); break;
+        }
+    }
+};
+
+struct SaveFirstBook {
+    static constexpr auto name = "test::save_first_book";
+
+    static void eval(hgraph::In<"once", hgraph::TS<i64>>,
+                     hgraph::In<"books", Books, hgraph::InputActivity::Passive> books,
+                     hgraph::Out<hgraph::REF<Book>> out_) {
+        out_.set(books.base().indexed_child_at(0).reference());
+    }
+};
+
+struct DroppedBookState {
+    bool valid;
+    bool empty;
+    friend bool operator==(const DroppedBookState&, const DroppedBookState&) = default;
+};
+
+std::vector<DroppedBookState> dropped_book_seen;
+std::vector<bool> dropped_keys_seen;
+
+struct WatchDroppedBook {
+    static constexpr auto name = "test::watch_dropped_book";
+
+    static void eval(hgraph::In<"book", Book, hgraph::InputValidity::Unchecked> book) {
+        dropped_book_seen.push_back({book.valid(), book.empty()});
+    }
+};
+
+struct WatchDroppedKeys {
+    static constexpr auto name = "test::watch_dropped_keys";
+
+    static void eval(hgraph::In<"keys", hgraph::TSS<i64>, hgraph::InputValidity::Unchecked> keys) {
+        dropped_keys_seen.push_back(keys.valid());
+    }
+};
+
+TEST_CASE("a dropped dictionary position clears its entries and key set (TIME-10, END-10, SET-1, MAP-1)") {
+    for (const i64 initial : {i64{0}, i64{1}}) {
+        dropped_book_seen.clear();
+        dropped_keys_seen.clear();
+        (void)hglrt::testing::run([initial](hgraph::Wiring& wiring, datetime) {
+            const auto books =
+                hgraph::wire<WriteDroppingBooks>(wiring, replayed(wiring, Dense<i64>{initial, 2}));
+            const auto saved =
+                hgraph::wire<SaveFirstBook>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Book>();
+            hgraph::wire<WatchDroppedBook>(wiring, saved);
+            hgraph::wire<WatchDroppedKeys>(wiring, hglrt::wire_keys_dict_K__V_(wiring, saved));
+        });
+        CHECK(dropped_book_seen == std::vector<DroppedBookState>{{true, initial == 1}, {false, true}});
+        CHECK(dropped_keys_seen == std::vector<bool>{true, false});
+    }
+}
+
 } // namespace
