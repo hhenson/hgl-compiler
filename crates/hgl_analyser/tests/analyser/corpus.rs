@@ -174,11 +174,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "COLL-1 to COLL-5, SET-3: declared by hgl_core#281 and hgl_core#282",
     ),
     (
-        "hgl_core/spec/testing-and-eval.md",
-        "examples.eval_signal",
-        "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
-    ),
-    (
         "hgl_core/spec/tenor-operations.md",
         "examples.fiscal",
         "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
@@ -240,11 +235,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.law_passed_on",
-        "GEN-18b: reject a call that leaves a law the body does not state to its default (#2407)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.pack_any_binds",
         "GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
     ),
@@ -292,11 +282,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
-    ),
-    (
-        "hgl_spec/spec/language/tests-and-eval.md",
-        "examples.signal_trace",
-        "TST-5: a `signal` input takes a trace of `true` and `_` (#1286)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
@@ -652,41 +637,6 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 format!("{line} {}", finding.code)
             })
             .collect();
-        // #1622: `examples.generic_argument_kinds` is checked except for `parameter` and `local`.
-        if module == "examples.generic_argument_kinds" {
-            let in_gap = |entry: &str| in_declarations(&files, &["parameter", "local"], entry);
-            let mut omitted_expected = 0usize;
-            expected.retain(|entry| {
-                if in_gap(entry) {
-                    omitted_expected += 1;
-                    false
-                } else {
-                    true
-                }
-            });
-            assert_eq!(
-                omitted_expected, 2,
-                "{module}: expected #1622 lines in parameter and local"
-            );
-            let mut gap_findings = Vec::new();
-            found.retain(|entry| {
-                if in_gap(entry) {
-                    gap_findings.push(entry.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            assert!(
-                gap_findings
-                    .iter()
-                    .any(|e| e.ends_with(" type/generic.argument_constant"))
-                    && gap_findings
-                        .iter()
-                        .any(|e| e.ends_with(" type/type.not_a_type")),
-                "{module}: #1622 gap changed: {gap_findings:?}"
-            );
-        }
         // FN-7, FN-17: `examples.function_parameters` is checked except for
         // two rejections not built yet, each the only one its declaration
         // states: the connection a direct call gives a `const` parameter

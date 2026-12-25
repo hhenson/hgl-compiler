@@ -15,6 +15,20 @@
 
 namespace hglrt {
 
+namespace {
+/// Whether a value on this thread was written with no text of its own.
+thread_local bool missing = false;
+} // namespace
+
+std::string detail::without_text(std::string words) {
+    missing = true;
+    return words;
+}
+
+bool detail::text_was_missing() noexcept {
+    return std::exchange(missing, false);
+}
+
 std::string detail::scalar_text(i64 value) {
     return hglrt::detail::number_text(value);
 }

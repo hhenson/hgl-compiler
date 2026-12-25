@@ -416,3 +416,23 @@ struct std::hash<::hgl::demo_hgl::configurations_hgl::m_::d_::TaggedScale_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::configurations_hgl::m_::d_::TaggedScale_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>
+{
+    static constexpr bool is_concrete() noexcept { return true; }
+    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>(); }
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>
+{
+    static constexpr ::std::string_view name = "demo.configurations::TaggedScale";
+    static constexpr ::std::array<::std::string_view, 2> fields{"tags", "factor"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::configurations_hgl::m_::d_::TaggedScale_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.configurations::TaggedScale>";
+    static constexpr ::std::array<::std::string_view, 2> fields{"tags", "factor"};
+    static constexpr bool delta = true;
+};

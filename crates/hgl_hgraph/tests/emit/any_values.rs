@@ -599,18 +599,17 @@ fn conditional_any_with_a_null_side_is_a_nullable_any() {
     assert!(!unit.contains("::hglrt::any()"), "{unit}");
 }
 
-/// CTRL-10, TYPE-8, TYPE-14, ERR-12 (#2073): the `any?` of an `if` with a
-/// null side is refused where an `any` is expected, as any other `any?` is.
+/// CTRL-10, TYPE-8, TYPE-14, ERR-12 (#2073): the `any?` of an `if` with no
+/// `else` is refused where an `any` is expected, as any other `any?` is. One
+/// with a branch written `null` is the analyser's to reject (CTRL-10).
 #[test]
-fn conditional_any_with_a_null_side_is_refused_as_an_any() {
+fn conditional_any_with_no_else_is_refused_as_an_any() {
     let emitted = emit_with(
         &[(
             "m.hgl",
             concat!(
                 "module m\n",
                 "const fn no_else(c: bool, p: any) -> any => if c { p }\n",
-                "const fn null_else(c: bool, p: any) -> any => if c { p } else { null }\n",
-                "const fn null_then(c: bool, p: any) -> any => if c { null } else { p }\n",
                 "const fn chain(c: bool, d: bool, p: any) -> any => if c { p } else if d { p }\n",
                 "const fn local(c: bool, p: any) -> any {\n",
                 "    let x = if c { p }\n",
@@ -622,14 +621,7 @@ fn conditional_any_with_a_null_side_is_refused_as_an_any() {
     );
     assert_eq!(
         emitted.reported,
-        [
-            "m.hgl:2:45",
-            "m.hgl:3:47",
-            "m.hgl:4:47",
-            "m.hgl:5:52",
-            "m.hgl:8:12",
-        ]
-        .map(|at| format!(
+        ["m.hgl:2:45", "m.hgl:3:52", "m.hgl:6:12",].map(|at| format!(
             "{at} the hgraph target does not write a conversion from `any?` to `any` yet"
         ))
     );

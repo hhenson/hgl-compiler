@@ -233,7 +233,7 @@ test nested_writes_publish_only_the_net_change {
 }
 
 # TYPE-16: an atomic entry's delta is the whole fill. Observe every wake
-# through a scalar because the CLI cannot trace this dictionary (#1429).
+# through a scalar, which ticks where a trace of equal deltas could hide one.
 struct Fill {
     quantity: i64
 }

@@ -19,7 +19,7 @@ use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
-use super::forms::{index_collection, index_result, received_type};
+use super::forms::{atomic_payload, index_collection, index_result, received_type};
 use super::held::held_type;
 use super::read_state::BoundPack;
 use super::unification::type_pack;
@@ -772,7 +772,8 @@ impl<'a> Typer<'a> {
             let (kind, ty) = self.pack_entry(pack, named, index);
             let at = node.at();
             let input = self.is_temporal_input(pack);
-            let child = self.reads_children() && self.continues_chain(node, &ty);
+            let child = self.reads_children()
+                && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
@@ -817,21 +818,37 @@ impl<'a> Typer<'a> {
             return (kind, ty);
         }
         let base = self.projection_base(base);
+        self.index_of(base, index, None)
+    }
+
+    /// `base[index]` with `base` already read. GEN-19d: a call of
+    /// `getitem_` by name reads through here as well, with the index read
+    /// too, as `read`, where the call's arguments settled in a graph's
+    /// instance (GEN-7).
+    pub(super) fn index_of(
+        &mut self,
+        base: Expr,
+        index: Written<'_>,
+        read: Option<Expr>,
+    ) -> (ExprKind, Type) {
         // ERR-15, ERR-12: what an index is read from expects the T: a
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
         let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
-        let (mut value, source) = self.expression_with_fit(
-            &index.retain(),
-            Some(expected),
-            ValueUse::Required,
-            ExpressionFit::Value,
-        );
+        let (mut value, source) = match read {
+            Some(value) => (value, index.used),
+            None => self.expression_with_fit(
+                &index.retain(),
+                Some(expected),
+                ValueUse::Required,
+                ExpressionFit::Value,
+            ),
+        };
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
         value = self.fit_index_operand(value, &base.ty);
-        let ty = if matches!(base.ty, Type::Tuple(_)) {
+        let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
             self.check_list_index(&base.ty, &value, Some(index));
@@ -860,7 +877,7 @@ impl<'a> Typer<'a> {
             return value;
         };
         let received = received_type(&value.ty, |_| false);
-        if matches!(collection, Type::Dict { .. })
+        if matches!(atomic_payload(collection), Type::Dict { .. })
             && self.modes.graph()
             && self.modes.hook().is_none()
             && matches!(received.omission_removed(), Type::Atomic(payload)
@@ -1135,7 +1152,7 @@ fn named_key(value: &ConstantValue) -> bool {
 
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
-    match ty {
+    match atomic_payload(ty) {
         Type::List { .. } => Some((INTEGER, "the index of a list")),
         Type::Tuple(_) => Some((INTEGER, "the index of a tuple")),
         Type::Dict { key, .. } => Some((key, "the key of the dictionary")),

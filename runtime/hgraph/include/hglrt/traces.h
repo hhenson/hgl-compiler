@@ -893,7 +893,9 @@ class Publisher<std::tuple<V...>> {
     Publisher() = default;
     explicit Publisher(std::size_t) {}
 
-    D operator()(const Cell<std::tuple<V...>>& cell) {
+    D operator()(const Cell<std::tuple<V...>>& cell)
+        requires(sizeof...(V) != 0)
+    {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             if (cell.index() == 0) {
                 const D& delta = std::get<0>(cell);
@@ -912,6 +914,14 @@ class Publisher<std::tuple<V...>> {
             const std::tuple<V...>& whole = std::get<1>(cell).value;
             return D{typename D::updated_type{whole_part(std::get<I>(positions_), std::get<I>(whole))...}};
         }(std::index_sequence_for<V...>{});
+    }
+
+    /// `tuple<>` is its own delta (TYPE-16), and has one value.
+    std::tuple<> operator()(const std::tuple<>& cell)
+        requires(sizeof...(V) == 0)
+    {
+        given_ = true;
+        return cell;
     }
 
     [[nodiscard]] bool valid() const { return sizeof...(V) == 0 ? given_ : any_valid(positions_); }

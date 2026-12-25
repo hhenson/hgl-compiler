@@ -5,7 +5,7 @@
 //! typing pass ([`super`]); a call of an operator is read in
 //! [`super::operators`].
 
-use super::arguments::applies;
+use super::arguments::{applies, given_none};
 use super::held::holds_trace;
 use super::held::{atomic_in_ordinary, ordinary_place};
 use super::operands::{generic_default, has_ordered_block};
@@ -37,7 +37,7 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::slots::{Slot, Takes, present, takes_any_size};
+use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
 use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
@@ -559,15 +559,32 @@ impl<'a> Typer<'a> {
         {
             return self.endpoint(operation, &name, &list);
         }
-        // GEN-19: with a constant name, core's `getattr_` is the read
-        // `x.name`, whatever candidates the operator has.
-        if let Some(read) = self.constant_member_read(
-            self.env.program.operand_use(node.owner, node.used),
-            (module, declarations),
-        ) {
+        self.written_call(&name, &list, (module, declarations), expected, None)
+    }
+
+    /// A call written with its callee's name, its generic arguments written
+    /// (GEN-8) or not. GEN-19: with a constant name, core's `getattr_` is
+    /// the read `x.name`, whatever candidates the operator has.
+    /// GEN-19d, GEN-19e: core's `getitem_` of a list, a dictionary or a
+    /// tuple is the read `x[k]`.
+    pub(super) fn written_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        found: (usize, &[usize]),
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+    ) -> (ExprKind, Type) {
+        let call = self.env.program.operand_use(list.owner, list.used);
+        if let Some(read) = self.constant_member_read(call, name, found, generics) {
             return read;
         }
-        self.call_named(&name, &list, (module, declarations), expected, None)
+        if generics.is_none()
+            && let Some(read) = self.written_index_read(call, found)
+        {
+            return read;
+        }
+        self.call_named(name, list, found, expected, generics)
     }
 
     /// A call of what `name` is bound to: `declarations` of a module.
@@ -1105,6 +1122,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
                 any_size: takes_any_size(&parameter.ty),
             })
             .collect();
@@ -1357,6 +1375,85 @@ impl<'a> Typer<'a> {
         result
     }
 
+    /// A call that gives on a pack whose entries only an instance supplies
+    /// (FN-19), `None` where the call can be read now. What the call leaves
+    /// with nothing whatever the pack holds is reported here (FN-18).
+    fn defer_function_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+        expected: Option<&Type>,
+        given: Option<&CallArguments>,
+    ) -> Option<(ExprKind, Type)> {
+        let result = match &self.env.program.modules[module].details[declaration] {
+            Detail::Callable(signature) => signature.result.as_ref(),
+            _ => None,
+        };
+        let reported = self.results.diagnostics.len();
+        let call = self.defer_pack_call_with(list, result, expected, |typer| {
+            let evaluating = typer.modes.take_eval();
+            typer
+                .call_function_with(
+                    name,
+                    list,
+                    (module, declaration),
+                    expected,
+                    given,
+                    (evaluating, false),
+                )
+                .0
+        })?;
+        if self.results.diagnostics.len() == reported {
+            self.check_unreached_parameters(name, list, (module, declaration));
+        }
+        Some(call)
+    }
+
+    /// FN-18, FN-19b: a call that gives on a pack is checked once an
+    /// instance supplies the pack's entries. A parameter that no entry can
+    /// reach is left with nothing in every instance, and is reported where
+    /// the call is written, as the instance would report it (EXPR-2).
+    ///
+    /// FN-4: in composition the entries may decide which definition of a
+    /// pair the call takes, so one of a pair is reported only where neither
+    /// definition is given it. What one alone lacks is the instance's to say.
+    fn check_unreached_parameters(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+    ) {
+        let mut missing = self.unreached_parameters(list, (module, declaration));
+        if missing.is_empty() {
+            return;
+        }
+        if self.modes.graph() {
+            let declared = &self.env.program.modules[module].declarations;
+            let named: Vec<usize> = (0..declared.len())
+                .filter(|&index| declared[index].name == declared[declaration].name)
+                .collect();
+            if let (Some(value), Some(temporal)) = function_pair(self.env.program, module, &named) {
+                let other = if value == declaration {
+                    temporal
+                } else {
+                    value
+                };
+                let lacks = self.unreached_parameters(list, (module, other));
+                missing.retain(|parameter| lacks.contains(parameter));
+            }
+        }
+        for parameter in missing {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::ARGUMENT_MISSING,
+                Location::new(self.env.file, name.span),
+                given_none(name, parameter, Takes::Parameters.noun()),
+                "EXPR-2",
+            ));
+        }
+    }
+
     /// A call of the value function `declaration` of `module`.
     /// `given` is the generic arguments the call writes, when it writes
     /// them.
@@ -1386,10 +1483,6 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         given: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
-        let result = match &self.env.program.modules[module].details[declaration] {
-            Detail::Callable(signature) => signature.result.as_ref(),
-            _ => None,
-        };
         let target = &self.env.program.modules[module].declarations[declaration];
         let reads_activity = Some(module) == self.env.program.core()
             && target.kind == DeclarationKind::NativeFunction(Role::Value)
@@ -1403,19 +1496,9 @@ impl<'a> Typer<'a> {
         {
             return query;
         }
-        if let Some(call) = self.defer_pack_call_with(list, result, expected, |typer| {
-            let evaluating = typer.modes.take_eval();
-            typer
-                .call_function_with(
-                    name,
-                    list,
-                    (module, declaration),
-                    expected,
-                    given,
-                    (evaluating, false),
-                )
-                .0
-        }) {
+        if let Some(call) =
+            self.defer_function_call(name, list, (module, declaration), expected, given)
+        {
             return call;
         }
         // TIME-9: "`removed_value` of a window that is `out` or a place in it
@@ -1597,13 +1680,6 @@ impl<'a> Typer<'a> {
             .iter()
             .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
         let explicit = self.explicit_generics(name, signature, list, given);
-        let required = |parameter: &crate::types::Parameter| {
-            // UNIT-8: "A parameter whose type is written `T?` needs no
-            // default to be omitted."
-            // "A `var` parameter is the exception: it is always
-            // given, whatever its type" (FN-15).
-            parameter.var || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_))
-        };
         let enclosing = &self.env.signature.generics;
         let read_pack_bounds = |parameter: &Parameter, written: Option<&hir::TypePackArgument>| {
             call_pack_bounds(parameter, generics, written, enclosing, program)
@@ -1632,12 +1708,13 @@ impl<'a> Typer<'a> {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     ty: taken(parameter, known(&parameter.ty)),
-                    required: required(parameter),
+                    required: must_be_given(parameter),
                     pack: parameter.pack,
                     pack_bounds: read_pack_bounds(parameter, None).0,
                     written_out: None,
                     type_pack: type_pack(parameter, generics),
                     listed,
+                    omits_null: null_is_omission(parameter),
                     any_size: takes_any_size(&parameter.ty),
                 })
                 .collect();
@@ -1743,12 +1820,13 @@ impl<'a> Typer<'a> {
                     Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
                 },
-                required: required(parameter),
+                required: must_be_given(parameter),
                 pack: parameter.pack,
                 pack_bounds: read_pack_bounds(parameter, written_pack.as_ref()).0,
                 written_out: read_pack_bounds(parameter, written_pack.as_ref()).1,
                 type_pack: type_pack(parameter, generics),
                 listed,
+                omits_null: null_is_omission(parameter),
                 // GEN-2b: what the call writes and what its place expects
                 // are found already, and no argument is read yet.
                 any_size: takes_any_size(&parameter.ty)
@@ -1802,6 +1880,13 @@ impl<'a> Typer<'a> {
                 *found = None;
             }
         }
+        let unstated = self.unstated_laws((module, declaration), signature, &arguments, &defaulted);
+        // What was inferred, before a call that waits puts its defaults aside.
+        let inferred = if unstated.is_empty() {
+            Vec::new()
+        } else {
+            found.clone()
+        };
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
         // would report what follows from that rejection (#1628).
@@ -1809,6 +1894,14 @@ impl<'a> Typer<'a> {
             // ERR-9: the mismatch of a braced value is the one report.
             if rejected_generics && !computed {
                 self.generic_values(name, callee, generics, (&values, &[]), &mut found);
+            }
+            if computed && !faulty && self.results.diagnostics.len() == reported {
+                let callee = (module, declaration);
+                let known = (&*found, &*inferred, &*fallback);
+                let laws = (&*unstated, &*defaulted);
+                let left =
+                    self.unstated_left(callee, signature, &arguments, laws, known, (late, true));
+                self.report_unstated_defaults(name, callee, signature, &arguments, &left);
             }
             return (unread_call_kind(arguments), Type::Unknown);
         }
@@ -2024,6 +2117,29 @@ impl<'a> Typer<'a> {
             }
         }
 
+        // GEN-18b, condition 5: a law that an instance may yet settle keeps
+        // its default, whose value is not known, as the arguments read with it
+        // do. One that the place alone may settle has no value until it does.
+        let left = |typer: &Self, found: &[Option<Argument>], late| {
+            typer.unstated_left(
+                (module, declaration),
+                signature,
+                &arguments,
+                (&unstated, &defaulted),
+                (found, &inferred, &fallback),
+                (late, false),
+            )
+        };
+        if !unstated.is_empty() && !(wait_for_pack || wait_for_values) {
+            let without_place = left(self, &found, false);
+            for &index in &unstated {
+                if found[index].is_none() && !without_place.contains(&index) {
+                    found[index] = inferred[index].clone();
+                }
+            }
+        }
+        let left = left(self, &found, late);
+
         // GEN-8: "A call rejects when it leaves a generic parameter
         // unresolved." Not where something else was reported, or an
         // argument is not known: what would have said what the
@@ -2038,6 +2154,7 @@ impl<'a> Typer<'a> {
         let place_unknown = expected.is_some_and(|ty| self.place_settles_late(ty));
         let unresolved: Vec<&str> = generics
             .iter()
+            .enumerate()
             .zip(&found)
             .zip(&type_packs)
             .filter(|((_, found), pack)| {
@@ -2047,42 +2164,35 @@ impl<'a> Typer<'a> {
                     })
             })
             .map(|((generic, _), _)| generic)
-            .filter(|generic| {
+            // GEN-3: nor a law that follows a parameter the place may settle.
+            .filter(|(index, _)| !unstated.contains(index) || left.contains(index))
+            .filter(|(_, generic)| {
                 !place_unknown
                     || !signature
                         .result
                         .as_ref()
                         .is_some_and(|result| mentions(result, &[generic.at]))
             })
-            .map(|generic| generic.name.as_str())
+            .map(|(_, generic)| generic.name.as_str())
             .collect();
-        let judged =
-            !faulty && self.results.diagnostics.len() == reported && !unknown && !wait_for_pack;
+        let unreported = !faulty && self.results.diagnostics.len() == reported;
+        let judged = unreported && !unknown && !wait_for_pack;
+        if unreported && !judged {
+            let callee = (module, declaration);
+            self.report_unstated_defaults(name, callee, signature, &arguments, &left);
+        }
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let requires_rejects = judged
             && !unresolved.is_empty()
             && self.pack_requires_rejects(at, (module, declaration), &found, &known_packs);
         let reports_unresolved = judged && !unresolved.is_empty() && !requires_rejects;
         if reports_unresolved {
-            let names: Vec<String> = unresolved.iter().map(|name| format!("`{name}`")).collect();
-            self.results.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::GENERIC_UNRESOLVED,
-                    Location::new(self.env.file, name.span),
-                    format!(
-                        "this call of `{}` leaves {} unresolved: no argument and no expected \
-                         type says what it is",
-                        name.text.as_ref(),
-                        names.join(", ")
-                    ),
-                    "GEN-8",
-                )
-                .with_note(format!(
-                    "a call may write its generic arguments: `{}<...>(...)`",
-                    name.text.as_ref()
-                )),
-            );
+            let callee = (module, declaration);
+            let without: Vec<_> = (0..generics.len())
+                .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
+                .collect();
+            let laws = self.unstated_defaults(callee, signature, &arguments, &without);
+            self.report_unresolved(name, &unresolved, laws);
         }
 
         if judged {
@@ -2667,6 +2777,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed,
+                    omits_null: false,
                     any_size: takes_any_size(&parameter.ty),
                 };
                 let given = (signature.generics.as_slice(), deciding[position].as_slice());
@@ -2838,6 +2949,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
                 any_size: false,
             };
             self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
@@ -3490,6 +3602,167 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-8: a call of the function `name` leaves the generic parameters
+    /// `unresolved` without a value. `laws` has a note for each that is left
+    /// so for want of a law.
+    fn report_unresolved(&mut self, name: &TokenSite, unresolved: &[&str], laws: Vec<String>) {
+        let names: Vec<String> = unresolved.iter().map(|name| format!("`{name}`")).collect();
+        let report = error(
+            Category::Type,
+            codes::GENERIC_UNRESOLVED,
+            Location::new(self.env.file, name.span),
+            format!(
+                "this call of `{}` leaves {} unresolved: no argument and no expected \
+                 type says what it is",
+                name.text.as_ref(),
+                names.join(", ")
+            ),
+            "GEN-8",
+        )
+        .with_note(format!(
+            "a call may write its generic arguments: `{}<...>(...)`",
+            name.text.as_ref()
+        ));
+        let report = laws
+            .into_iter()
+            .fold(report, |report, note| report.with_note(note));
+        self.results.diagnostics.emit(report);
+    }
+
+    /// GEN-18b, condition 5: which of the generic parameters `defaulted` have
+    /// a default that asks a law the body does not state.
+    fn unstated_laws(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        defaulted: &[usize],
+    ) -> Vec<usize> {
+        let given = |parameter: usize| given_value(arguments, parameter);
+        defaulted
+            .iter()
+            .copied()
+            .filter(|&index| self.default_unstated(callee, signature, index, &given))
+            .collect()
+    }
+
+    /// GEN-18b, condition 5: which of [`Self::unstated_laws`] the call leaves
+    /// so for good. A default is last of all (GEN-8d), so one is left out
+    /// that an equality of the callee's `requires` settles, or that something
+    /// still to be known may settle: the place, where the result names the
+    /// parameter; an argument that waits for the types of an instance, or
+    /// that a spread still `computed` may give, where its pattern does; or a
+    /// parameter so open that an equality makes it follow.
+    fn unstated_left(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        (unstated, defaulted): (&[usize], &[usize]),
+        (found, inferred, fallback): (&[Option<Argument>], &[Option<Argument>], &[bool]),
+        (place_unknown, computed): (bool, bool),
+    ) -> Vec<usize> {
+        if unstated.is_empty() {
+            return Vec::new();
+        }
+        let generics = &signature.generics;
+        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
+        let mut found: Vec<_> = found
+            .iter()
+            .zip(inferred)
+            .map(|(found, inferred)| found.clone().or_else(|| inferred.clone()))
+            .collect();
+        let mut fallback = fallback.to_vec();
+        let taken: Vec<_> = defaulted
+            .iter()
+            .copied()
+            .filter(|&index| fallback[index])
+            .collect();
+        self.function_law_defaults(callee, signature, arguments, &taken, &mut found);
+        self.generic_value_equalities(declaration, generics, &mut found, &mut fallback);
+        let in_instance = !self.env.signature.generics.is_empty();
+        let late = |slot: usize| {
+            let mut given = arguments
+                .iter()
+                .filter(|argument| argument.parameter == Some(slot))
+                .peekable();
+            computed && (signature.parameters[slot].pack.is_some() || given.peek().is_none())
+                || given.any(|argument| {
+                    computed && open(&argument.value.ty)
+                        || in_instance && waiting_for_part(self, &argument.value)
+                })
+        };
+        let mut unsettled: Vec<bool> = generics
+            .iter()
+            .map(|generic| {
+                let own = [generic.at];
+                let result = signature.result.as_ref();
+                let mut parameters = signature.parameters.iter().enumerate();
+                place_unknown && result.is_some_and(|result| mentions(result, &own))
+                    || parameters
+                        .any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot))
+            })
+            .collect();
+        let equated = self.equated_parameters(declaration, generics);
+        // Each pass settles one more link of a chain, `law == k && k == j`.
+        for _ in 0..equated.len() {
+            for (follows, sources) in &equated {
+                unsettled[*follows] |= sources.iter().any(|&source| unsettled[source]);
+            }
+        }
+        unstated
+            .iter()
+            .copied()
+            .filter(|&index| found[index].is_none() && !unsettled[index])
+            .collect()
+    }
+
+    /// GEN-18b, condition 5: a law the body does not state has no value,
+    /// whatever the arguments still to be known are. The call rejects where
+    /// it is declared for the generic parameters `unstated` that are left to
+    /// one ([`Self::unstated_left`]).
+    fn report_unstated_defaults(
+        &mut self,
+        name: &TokenSite,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        unstated: &[usize],
+    ) {
+        if unstated.is_empty() {
+            return;
+        }
+        let names: Vec<_> = unstated
+            .iter()
+            .map(|&index| signature.generics[index].name.as_str())
+            .collect();
+        let laws = self.unstated_defaults(callee, signature, arguments, unstated);
+        self.report_unresolved(name, &names, laws);
+    }
+
+    /// The note of [`unstated_note`](super::law_calls::unstated_note) for each
+    /// of the generic parameters `without` a value that lacks it for want of
+    /// a law.
+    fn unstated_defaults(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        without: &[usize],
+    ) -> Vec<String> {
+        let declared = &self.env.program.modules[callee.0].declarations[callee.1];
+        let given = |parameter: usize| given_value(arguments, parameter);
+        without
+            .iter()
+            .filter(|&&index| self.default_unstated(callee, signature, index, &given))
+            .filter_map(|&index| {
+                let generic = &signature.generics[index];
+                let default = generic_default(self.env.program, declared, generic)?;
+                Some(super::law_calls::unstated_note(&generic.name, &default))
+            })
+            .collect()
+    }
+
     /// GEN-18: a law default reads the actual function supplied at this call.
     fn function_law_defaults(
         &self,
@@ -3499,18 +3772,21 @@ impl<'a> Typer<'a> {
         defaulted: &[usize],
         found: &mut [Option<Argument>],
     ) {
+        let given = |parameter: usize| given_value(arguments, parameter);
         self.apply_law_defaults(
             callee,
             signature,
             defaulted,
             found,
-            &|typer, parameter, law| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .and_then(|argument| typer.law_value(law, &argument.value))
-            },
+            &|typer, parameter, law| given(parameter).and_then(|value| typer.law_value(law, value)),
         );
+        // GEN-18b, condition 5: such a default has no value here, and the
+        // call leaves its parameter unresolved (GEN-8).
+        for &index in defaulted {
+            if self.default_unstated(callee, signature, index, &given) {
+                found[index] = None;
+            }
+        }
     }
 
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
@@ -4090,6 +4366,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed: false,
+                    omits_null: false,
                     any_size: false,
                 }
             })
@@ -4257,6 +4534,14 @@ impl<'a> Typer<'a> {
         };
         (kind, ty)
     }
+}
+
+/// The value a function call gives the parameter `parameter` of its callee.
+fn given_value(arguments: &[hir::Argument], parameter: usize) -> Option<&Expr> {
+    arguments
+        .iter()
+        .find(|argument| argument.parameter == Some(parameter))
+        .map(|argument| &argument.value)
 }
 
 #[cfg(test)]

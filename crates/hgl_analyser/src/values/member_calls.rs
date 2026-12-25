@@ -1,0 +1,153 @@
+//! The call `getattr_(x, name)` told to be the member read `x.name`
+//! (GEN-19b), from what is written and before anything of it is read.
+//! [`super::attribute_reads`] reads the member; [`super::children`] asks
+//! here whether a value in a hook is only the base of such a read. Part of
+//! the typing pass ([`super`]).
+
+use super::{Typer, Written};
+use crate::body::{
+    TokenSite,
+    terms::{CoreName, Role},
+};
+use crate::program::DeclarationKind;
+use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Signature, Type};
+
+/// The member a constant name reads (GEN-19b).
+pub(super) enum MemberName {
+    /// The member's name.
+    Field(String),
+    /// GEN-8c: a generic value parameter gives it, in each instance.
+    Instance(ConstantValue),
+}
+
+impl<'a> Typer<'a> {
+    /// GEN-19b: the value and the name of a call that is written as a
+    /// member read: of core's `getattr_`, its name a constant. Reads
+    /// nothing, so a value can be told to be the base of the read before
+    /// it is read itself.
+    pub(super) fn member_call(&self, call: Written<'_>) -> Option<(Written<'a>, MemberName)> {
+        let call = call.retain();
+        let (callee, list) = match call.callee() {
+            Some(callee) if !callee.is_name() => return None,
+            Some(callee) => (callee, call),
+            // GEN-8: a call that writes its generic arguments.
+            None => (call.clone(), call.construction()),
+        };
+        let public =
+            self.projection_operator(CoreName::GetAttr, self.named_declarations(&callee)?)?;
+        let list = self.env.program.operand_use(list.owner, list.used);
+        let (value, name) = self.projection_inputs(list, public)?;
+        Some((value, self.member_name(name)?))
+    }
+
+    /// Core's operator `identity`, `getattr_` or `getitem_`, among what a
+    /// callee names, by its signature.
+    pub(super) fn projection_operator(
+        &self,
+        identity: CoreName,
+        (module, declarations): (usize, &[usize]),
+    ) -> Option<&'a Signature> {
+        let program = self.env.program;
+        if Some(module) != program.core() {
+            return None;
+        }
+        let declaration = declarations.iter().copied().find(|&declaration| {
+            let declared = &program.modules[module].declarations[declaration];
+            declared.kind == DeclarationKind::Operator && declared.name == identity.identity()
+        })?;
+        match program.modules[module].details.get(declaration) {
+            Some(Detail::Callable(public)) => Some(public),
+            _ => None,
+        }
+    }
+
+    /// GEN-19b: the member a `str` constant names. `None` for a name that
+    /// is no constant.
+    pub(super) fn member_name(&self, name: Written<'_>) -> Option<MemberName> {
+        match self.read_value(name, Some(&Type::Scalar(Scalar::Str))) {
+            Ok(ConstantValue::Str(field)) => Some(MemberName::Field(field)),
+            Ok(value) if value.names_one_of(&self.env.generic_locations()) => {
+                Some(MemberName::Instance(value))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value and the name or the key that a call of core's `identity`
+    /// gives. `None` for a call of anything else, and for any other shape,
+    /// which the operator's own reading reports.
+    pub(super) fn projection_operands<'b>(
+        &self,
+        call: Written<'b>,
+        identity: CoreName,
+        found: (usize, &[usize]),
+    ) -> Option<(Written<'b>, Written<'b>)> {
+        self.projection_inputs(call, self.projection_operator(identity, found)?)
+    }
+
+    /// The value and the name or the key a call of `public` gives, by
+    /// position or by the operator's parameter names (EXPR-2).
+    pub(super) fn projection_inputs<'b>(
+        &self,
+        call: Written<'b>,
+        public: &Signature,
+    ) -> Option<(Written<'b>, Written<'b>)> {
+        if call
+            .inputs()
+            .iter()
+            .any(|input| matches!(input.role, Role::Spread | Role::Configuration(_)))
+        {
+            return None;
+        }
+        let entries: Vec<_> = self.supplied(call).collect();
+        if entries.len() != 2 {
+            return None;
+        }
+        let mut slots: [Option<Written<'b>>; 2] = [None, None];
+        for (position, (label, value)) in entries.into_iter().enumerate() {
+            let slot = match label {
+                None => position,
+                Some(label) => position_of(public, label)?,
+            };
+            if slots.get(slot)?.is_some() {
+                return None;
+            }
+            slots[slot] = Some(value);
+        }
+        let [Some(value), Some(name)] = slots else {
+            return None;
+        };
+        Some((value, name))
+    }
+
+    /// True when `ty` is a struct with the member `name`, or one whose
+    /// member only an instance names.
+    pub(super) fn struct_member(&self, ty: &Type, name: &MemberName) -> bool {
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let Some(Detail::Struct(read)) =
+            self.env.program.modules[*module].details.get(*declaration)
+        else {
+            return false;
+        };
+        match name {
+            MemberName::Field(name) => read.members.iter().any(|member| member.name == *name),
+            MemberName::Instance(_) => true,
+        }
+    }
+}
+
+/// The place of the public parameter a named argument gives.
+fn position_of(public: &Signature, label: &TokenSite) -> Option<usize> {
+    public
+        .parameters
+        .iter()
+        .position(|parameter| parameter.name == label.text.as_ref())
+}

@@ -67,13 +67,28 @@ impl Printer<'_> {
                 return emitter
                     .member_port(scope, self, parent, of, *index, ty, at, *save_parent)
                     .unwrap_or_else(|| {
-                        let reason = if matches!(parent, Type::Tuple(_)) {
+                        let reason = if matches!(parent, Type::Tuple(_))
+                            || matches!(parent, Type::Atomic(held) if matches!(**held, Type::Tuple(_)))
+                        {
                             &WIRE_CHILD
                         } else {
                             &reasons::FIELD_PORT
                         };
                         emitter.missing_reason(at, reason)
                     });
+            }
+            // TYPE-9, EXPR-7: the list an atomic holds has no children: a
+            // node publishes the element at each whole publication.
+            Selector::At { index, .. } if matches!(parent, Type::Atomic(_)) => {
+                let Some(element) = emitter.held_element(parent, at) else {
+                    return emitter.missing_reason(at, &WIRE_CHILD);
+                };
+                let mut port = self.projection_parent(emitter, scope, of);
+                if wire.sequenced {
+                    port = Self::hold(emitter, scope, "list", "auto", port);
+                }
+                let index = emitter.ordinary(scope, index);
+                return format!("::{ns}::atomic_element<{element}>({WIRING}, {port}, {index})");
             }
             Selector::At { index, save_parent } => {
                 let port = self.projection_parent(emitter, scope, of);

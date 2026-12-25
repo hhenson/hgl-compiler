@@ -191,6 +191,13 @@ fn what_is_no_record_is_refused() {
         "target hgraph\ntest demo::a\ncell 0 1\npassed\n",
         "target hgraph\ntest demo::a\neval 7\npassed\n",
         "target hgraph\ntest demo::a\neval 7\ncell soon 1\nended\npassed\n",
+        "target hgraph\ntest demo::a\neval 7\nended 0\npassed\n",
+        "target hgraph\ntest demo::a\neval 7\nended \npassed\n",
+        "target hgraph\ntest demo::a\neval 7\nbroke\npassed\n",
+        "target hgraph\ntest demo::a\neval 7\nbroke \npassed\n",
+        "target hgraph\ntest demo::a\npassed 1\n",
+        "target hgraph\ntest demo::a\nstopped 7\n",
+        "target hgraph\ntest demo::a\neval 7\nstopped 7\n",
         "target hgraph\npassed\n",
         "target hgraph\ntest demo::a\npassed\ntest demo::a\npassed\n",
     ] {

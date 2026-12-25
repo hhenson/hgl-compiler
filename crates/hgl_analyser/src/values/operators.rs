@@ -26,9 +26,10 @@ use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_excl
 use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
 use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
-use super::operands::ungrouped;
+use super::operands::argument_place;
+use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
-use super::slots::Takes;
+use super::slots::{Takes, null_is_omission};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -864,6 +865,12 @@ impl<'a> Typer<'a> {
                 (&given, &wanted),
                 (!candidates.is_empty(), &selected),
             );
+            let diagnostic = if selected.is_empty() {
+                let operator = (operator.module, operator.declaration);
+                self.with_law_note(diagnostic, operator, public, &given)
+            } else {
+                diagnostic
+            };
             self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
@@ -1095,6 +1102,13 @@ impl<'a> Typer<'a> {
             .or_else(|| list.callee())
             .unwrap_or_else(|| list.clone());
         let name = named.name()?;
+        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
+        // be a list, a dictionary or a tuple.
+        if callable.is_none()
+            && let Some(read) = self.settled_index_read(deferred, list.view(), arguments)
+        {
+            return Some(read);
+        }
         let map: Vec<_> = self
             .env
             .instance()
@@ -1225,6 +1239,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
@@ -1396,6 +1411,7 @@ impl<'a> Typer<'a> {
                         by_place,
                         by_function,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback,
                         explicit: explicit.cloned(),
                         retried: by_place || by_function,
@@ -1410,6 +1426,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
@@ -1454,6 +1471,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: by_function || open_callback,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback,
                         explicit: None,
                         retried: by_function,
@@ -1477,13 +1495,14 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: true,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback,
                         explicit: None,
                         retried: true,
                         spelled: None,
                     }
                 } else if let Some(ty) = explicit {
-                    let value = self.read_source(&node, Some(ty));
+                    let value = self.read_source(&node, argument_place(ty, &node));
                     let value = self.fit_input(value, ty, "the explicitly typed pack argument");
                     Given {
                         constant: None,
@@ -1493,6 +1512,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: Some(ty.clone()),
                         retried: false,
@@ -1514,6 +1534,7 @@ impl<'a> Typer<'a> {
                         by_place: false,
                         by_function: false,
                         type_evidence: true,
+                        gives_on: None,
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
@@ -1788,6 +1809,7 @@ impl<'a> Typer<'a> {
             by_place,
             by_function: false,
             type_evidence: true,
+            gives_on: None,
             dependent_callback: None,
             value,
             explicit: schema.cloned(),
@@ -1871,7 +1893,7 @@ impl<'a> Typer<'a> {
                 let value = if argument.retried {
                     self.read_source_with_fit(
                         argument.source(),
-                        Some(&ty),
+                        argument_place(&ty, argument.source()),
                         super::expressions::ExpressionFit::InputPattern,
                     )
                 } else {
@@ -2010,7 +2032,7 @@ impl<'a> Typer<'a> {
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
         if super::shared_packs::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
             let index = i64::try_from(index).ok()?;
-            crate::pack_types::tuple_element(self.env.program, &pack.types, index)
+            super::pack_lengths::tuple_element(self.env.program, &pack.types, index)
         } else {
             pack.types.get(index).cloned()
         }
@@ -2248,6 +2270,16 @@ impl<'a> Typer<'a> {
             });
             arguments.push((key, value, forwarded));
         }
+        // UNIT-8: a `null` that leaves its input out has taken its place,
+        // as it does in a function's call (`assign`). Every key is a name or
+        // a position of its own, so the arguments after it keep theirs.
+        arguments.retain(|(key, node, forwarded)| {
+            forwarded.is_some()
+                || !key
+                    .public_parameter(public)
+                    .is_some_and(|index| null_is_omission(&public.parameters[index]))
+                || !written_null(node)
+        });
         // The complete pack determines its cardinality (FN-8, FN-19).
         if before_spread {
             return arguments;
@@ -2393,7 +2425,10 @@ impl<'a> Typer<'a> {
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
         if given.retried {
-            self.committed_expression(given.source(), ty)
+            match argument_place(ty, given.source()) {
+                Some(ty) => self.committed_expression(given.source(), ty),
+                None => self.read_source(given.source(), None),
+            }
         } else {
             given.value
         }

@@ -1742,6 +1742,9 @@ fn a_null_is_no_value_of_an_any_in_a_block_or_an_if() {
         "if c { null }",
         "if c { null } else { null }",
         "if c { if c { null } } else { { null } }",
+        "if c { 1 } else { null }",
+        "if c { null } else { 1 }",
+        "if c { 1 } else if c { null } else { 2 }",
     ]
     .into_iter()
     .enumerate()
@@ -1962,6 +1965,29 @@ fn an_if_of_an_any_and_a_null_is_a_nullable_any() {
             "none: any?",
             "nested: any?",
         ]
+    );
+}
+
+/// CTRL-10: "Where the place expects a type, each branch's value is checked
+/// against it: a `null` written as a branch where a T is expected rejects
+/// (TYPE-14)", so beside a branch that is an `any` too. With no `else`, a
+/// place that expects a `T` "reads, failing for that null (ERR-12)".
+#[test]
+fn a_null_branch_beside_an_any_is_no_any() {
+    let checked = module(concat!(
+        "const fn null_else(c: bool, p: any) -> any => if c { p } else { null }\n",
+        "const fn null_then(c: bool, p: any) -> any => if c { null } else { p }\n",
+        "const fn no_else(c: bool, p: any) -> any => if c { p }\n",
+        "const fn nullable(c: bool, p: any) -> any? => if c { p } else { null }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:65 type/type.mismatch TYPE-14",
+            "m.hgl:3:54 type/type.mismatch TYPE-14",
+        ],
+        "{}",
+        checked.report
     );
 }
 
@@ -6187,6 +6213,35 @@ fn running<...As>(at: i64, items: ...As) -> i64 {
     );
     assert!(
         checked.report.contains("`items[0][1]` may not be valid"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-19b, GEN-8c, TIME-1: under a guard on a child of an unfitted entry
+/// the written member read is judged as the dot is. A name each instance
+/// gives can be the guarded child's, so its instance judges it.
+#[test]
+fn a_guard_on_an_unfitted_child_judges_a_written_member_read() {
+    let checked = module(
+        r#"struct Quote {
+    bid: i64
+    ask: i64
+}
+fn same<...As>(items: ...{As}) -> i64 {
+    when valid(items["q"].bid) && valid([]) { return getattr_(items["q"], "bid") }
+}
+fn other<...As>(items: ...{As}) -> i64 {
+    when valid(items["q"].bid) && valid([]) { return getattr_(items["q"], "ask") }
+}
+fn named<const f: str, ...As>(items: ...{As}) -> i64 {
+    when valid(items["q"].bid) && valid([]) { return getattr_(items["q"], f) }
+}
+fn wired(x: Quote) -> i64 => named<"bid">(q: x)"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:54 phase/payload.unguarded TIME-1"],
         "{}",
         checked.report
     );

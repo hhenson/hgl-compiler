@@ -13,7 +13,9 @@
 
 #include <cstdint>
 #include <exception>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 
 namespace hglrt::testing::detail {
@@ -54,23 +56,43 @@ class RunRecord {
     bool begun_ = false;
 };
 
-/// Whether every part of a V has a text (`can_text`).
+/// Whether every part of a V has a text (`can_text`), as far as its type says:
+/// what an `any` or an abstract struct holds is known as the program runs.
 template <class V>
 struct says_text : hglrt::detail::can_text<V> {};
 /// An atomic struct's trace has no HGL name, and the text of the struct.
 template <class S>
 struct says_text<atomic_trace<S>> : says_text<S> {};
 
-/// Whether a T and its delta D have a text at every depth, so that what
-/// `seen_text` writes of a publication says all of it.
+/// Whether a T is what the trace of an `atomic<V>` that is not nullable is of:
+/// its delta D is the V itself (TYPE-16: "`atomic<V>`: V"), and only the
+/// wrapper that says so in C++ is another type than it.
 template <class T, class D>
-inline constexpr bool has_text = says_text<D>::value && (publishes_whole<T> || says_text<T>::value);
+inline constexpr bool whole_atomic = std::is_same_v<T, atomic_trace<D>>;
 
-/// Writes each publication of `trace` as a failed comparison writes it
-/// (`seen_text`), which is exact and in a fixed order: an `f64` as the
-/// shortest digits that read back as it, with the sign of a zero, and a set
-/// and a dictionary in the order of their members' text. A result type with
-/// no text gives one cell, `?`, where it first published.
+/// Whether a T and its delta D have a text at every depth, so that what
+/// `published_text` writes of a publication says all of it.
+template <class T, class D>
+inline constexpr bool has_text =
+    says_text<D>::value && (publishes_whole<T> || whole_atomic<T, D> || says_text<T>::value);
+
+/// The text of the publication `seen`: that of a failed comparison
+/// (`seen_text`), but for an atomic's, which is its value once.
+template <class T, class D>
+std::string published_text(const Seen<T, D>& seen) {
+    if constexpr (whole_atomic<T, D>) {
+        return text_of(*seen.published);
+    } else {
+        return seen_text(seen);
+    }
+}
+
+/// Writes each publication of `trace` (`published_text`), which is exact and
+/// in a fixed order: an `f64` as the shortest digits that read back as it,
+/// with the sign of a zero, and a set and a dictionary in the order of their
+/// members' text. A result type with no text gives one cell, `?`, where it
+/// first published; a publication that holds a value with none in an `any` or
+/// an abstract struct is `?`, and those after it are written.
 template <class T, class D>
 void record_cells(RunRecord& record, const Recording<T, D>& trace) {
     if (!record.on()) {
@@ -79,7 +101,9 @@ void record_cells(RunRecord& record, const Recording<T, D>& trace) {
     for (const Seen<T, D>& seen : relative(trace, trace.start)) {
         const duration after = std::get<duration>(seen.key);
         if constexpr (has_text<T, D>) {
-            record.cell(after, seen_text(seen));
+            (void)hglrt::detail::text_was_missing();
+            const std::string text = published_text(seen);
+            record.cell(after, hglrt::detail::text_was_missing() ? "?" : text);
         } else {
             record.cell(after, "?");
             return;

@@ -110,6 +110,7 @@ analyser: partial
 analyser: partial
 
 - The Boolean connectives and `!` take bools, reading a fallible or nullable operand where a bool is expected (ERR-12, ERR-15).
+- In value code, `!`, `&&`, `||` and a chain report the tie of their operator's candidates, `operator.ambiguous`, where a program declares one (GEN-5, #1279). Those of a `when` header join its forms and select none (TIME-3). Tests: `operator_symbols`.
 - Composition selects core's Boolean operators, with unparenthesized chains selecting `all_` or `any_` over their operands. A graph instance selects after any deferred operands settle (FN-6, GEN-7, OPS-5).
 - Boolean category probes defer nested scalar-flow retries to the real read, so 24 nested guards can each read the binding they refine without exponential rereading. Scalar subtrees retain their own short-circuit facts inside a temporal outer form (ERR-12, FN-6).
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
@@ -133,6 +134,7 @@ hgraph: partial
 analyser: partial
 
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length, read by the one reader (`constant`): a literal, a constant of a module, a field or an entry of one (FN-1), and a constant expression of those. An index that is no constant, or is outside the tuple, is `tuple.index`; one whose evaluation fails, `t[XS[9]]` or `t[1 // 0]`, is `constant.failure` (ERR-9); one that is a connection is `connection.as_constant` (FN-3, #1611)
+- An atomic list, tuple or dictionary is indexed as its payload is: the same index type, tuple bounds and result (TYPE-9, #2067).
 - A bracket read or assignment on `list<V, N>` or `atomic<list<V, N>>` checks the same integer constants as a tuple. Positions from `-N` through `N - 1` are in range. Others report `list.index` at the index, including every constant position for an empty fixed list (GEN-21, GEN-33). A generic size or index waits for its instance (GEN-7i).
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15). For a fixed list, reads and assignments check the retained index with the instance's generic arguments (GEN-7i, GEN-7p).
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
@@ -151,7 +153,10 @@ lowering: partial
 - For a growing list connection, lowering recognizes a nonnegative constant
   index and selects the child directly. For a negative index or one whose sign lowering cannot establish, including
   a `const` parameter, lowering supplies a constant connection (FN-3).
-- Left: another child of a connection is reported (`WIRE_CHILD`).
+- A position of an atomic tuple and an ordinary index into an atomic list are a
+  child of the one endpoint, whose form is the position's own (TYPE-9, #1404).
+- Left: another child of a connection is reported (`WIRE_CHILD`): an atomic list at
+  a connection-valued index, and an entry of an atomic dictionary, among them.
 
 hgraph: partial
 
@@ -162,6 +167,10 @@ hgraph: partial
   position (GEN-21, TIME-10, TIME-1) (`emit/graphs/children.rs`).
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
+- Writes a position of an atomic tuple, and an element of an atomic list, as a node
+  that publishes it at each whole publication (`hglrt::atomic_field`,
+  `hglrt::atomic_element`; #1404). An index outside the list fails with
+  `value.index_out_of_range`.
 - Ordinary list reads and fixed-list child selections count a negative index
   from the end. An ordinary list read or a live fixed-list index outside its
   bounds fails with `value.index_out_of_range`.
@@ -185,7 +194,7 @@ hgraph: partial
 
 - Writes a tuple with an entry that is a connection as a structural port of its positions, which makes no node: each is the connection or the constant it is given (`hglrt::made`, FN-3) (#1327).
 - Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
-- Left: a trace or constant connection of `tuple<>` ([#1173](https://github.com/hhenson/hgl-compiler/issues/1173)).
+- Traces a connection of `tuple<>` and wires `()` as a constant one, which ticks once (TIME-7, #1173).
 
 ## EXPR-9
 
@@ -233,7 +242,7 @@ parser: done
 analyser: partial
 
 - A brace entry names a configuration parameter first, then a generic value parameter, then an ordinary parameter. Functions, named operators and symbol operators use this order. Rejects repeated and unknown entries and entries no candidate for the operands declares.
-- Configuration on Boolean connectives and `!` is pending. Configuration after a callable name awaits #363.
+- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The target declines a declared option of one in value code, and of a graph's link of two values. The left operand of a graph's link narrows the right one only where both stay values (EXPR-6, ERR-12, #2669). Tests: `operator_symbols`, `selections`, emit `checked_calls`. Configuration after a callable name awaits #363.
 
 ## EXPR-11
 
@@ -254,6 +263,10 @@ analyser: partial
   `generic.argument_constant` in both the named and symbol forms (GEN-8).
 
 ## EXPR-13
+
+analyser: partial
+
+- The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
 
 hgraph: done
 
@@ -385,9 +398,10 @@ analyser: partial
 
 ## EXPR-20
 
-analyser: unscheduled
+analyser: partial
 
-- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+- Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
+- Left: a configured link in a longer chain selects `and_` or `or_`, not the chain's operator.
 
 ## EXPR-21
 

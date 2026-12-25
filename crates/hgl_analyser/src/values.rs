@@ -150,11 +150,15 @@ mod law_calls;
 mod lifting;
 // The members of an interface that a function in an adaptor's body reads (SVC-9, FN-17).
 mod member_captures;
+// Whether a written call of `getattr_` is a member read (GEN-19b).
+mod member_calls;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod operands;
 // The entries of a pack that a call passes on, read one by one (FN-19).
 mod pack_entries;
+// How many types a type pack has in the body of its declaration (GEN-10).
+mod pack_lengths;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
 // The call an operator gives once its candidate is known (GEN-5, GEN-7).

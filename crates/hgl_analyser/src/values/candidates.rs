@@ -5,6 +5,7 @@
 //! selected.
 
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
+use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
@@ -74,8 +75,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, unsaid,
-    widening_input,
+    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
+    unsaid, widening_input,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
@@ -96,6 +97,7 @@ use crate::body::{
     },
 };
 use crate::constant::Fault;
+use crate::signals::is_signal;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Pack, ReflectedPack, Scalar, Signature, Type,
@@ -1337,20 +1339,24 @@ impl<'a> Typer<'a> {
     ) -> Option<(Constant, bool)> {
         let signature = tried.signature;
         let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
+        let unstated = std::cell::Cell::new(false);
         if let Some(default) = generic_default(self.env.program, tried.candidate, generic)
-            && let Some(value) = self.law_call(
+            && let Some(value) = self.law_answer(
                 (tried.module, tried.declaration),
                 signature,
                 &default,
-                &|parameter| {
-                    let position = tried
-                        .bound
-                        .iter()
-                        .position(|place| place.parameter() == Some(parameter))?;
-                    Some(&tried.given[position].value)
+                &|typer, parameter, law| {
+                    let given = given_for(&tried.given, &tried.bound, parameter)?;
+                    let answer = typer.argument_law(law, given);
+                    unstated.set(answer.is_none() && given.function_parameter().is_some());
+                    answer
                 },
             )
         {
+            // GEN-18b, condition 5: with no value here, nothing gives the parameter (GEN-2d).
+            if unstated.get() {
+                return None;
+            }
             let value = value.map_or(ConstantValue::Unknown, ConstantValue::Bool);
             return Some((
                 Constant {
@@ -2714,14 +2720,7 @@ impl<'a> Typer<'a> {
                     .generic_reads(self.env.program)
                     .any(|at| at == generic.at)
         });
-        let laws = super::law_calls::verdicts(&condition, &|node| {
-            self.law_call((module, declaration), signature, node, &|parameter| {
-                let position = bound
-                    .iter()
-                    .position(|place| place.parameter() == Some(parameter))?;
-                Some(&given[position].value)
-            })
-        });
+        let laws = self.candidate_laws((module, declaration), signature, &condition, given, bound);
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
@@ -2799,7 +2798,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-7b: what the body states of its own parameters, `N != 0`,
         // holds of a candidate that asks the same of them (#778).
-        let stated = self.stated_parts((module, declaration), generics, &condition);
+        let stated = self.stated_parts((module, declaration), (generics, type_packs), &condition);
         let before = self.before_condition();
         let typer = RefCell::new(self);
         let callable = |node: &SourceUse| -> Option<bool> {
@@ -3012,15 +3011,13 @@ impl<'a> Typer<'a> {
         let candidate = &program.modules[module].declarations[declaration];
         let operator =
             &program.modules[trial.operator.module].declarations[trial.operator.declaration];
-        let laws = super::law_calls::verdicts(condition, &|node| {
-            self.law_call(trial.candidate, trial.taken, node, &|parameter| {
-                let position = trial
-                    .bound
-                    .iter()
-                    .position(|place| place.parameter() == Some(parameter))?;
-                Some(&trial.given[position].value)
-            })
-        });
+        let laws = self.candidate_laws(
+            trial.candidate,
+            trial.taken,
+            condition,
+            trial.given,
+            trial.bound,
+        );
         let mut options = Vec::new();
         for name in condition_option_names(program, condition, &trial.taken.parameters) {
             let Some(index) = trial
@@ -3235,7 +3232,12 @@ impl<'a> Typer<'a> {
             self.take_back(mark, false);
             return true;
         };
-        let value = self.fit(value, ty, "its place");
+        // TYPE-12: any connection crosses to a `signal`.
+        let value = if is_signal(ty) {
+            self.fit_input(value, ty, "its place")
+        } else {
+            self.fit(value, ty, "its place")
+        };
         let fits = self.take_back(mark, false) && clean;
         fits && (widening || !widens_an_entry(&value)) && preserves(&value)
     }
@@ -3602,6 +3604,7 @@ impl<'a> Typer<'a> {
                 given.by_place &= given.explicit.is_none();
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
+                given.gives_on = given.function_parameter();
                 given.value = values
                     .as_mut()
                     .and_then(Iterator::next)
@@ -3737,12 +3740,16 @@ impl<'a> Typer<'a> {
         }
         // Named as the operator is declared: a symbol stands for it.
         let name = &program.modules[operator.module].declarations[operator.declaration].name;
-        AtInstance::Rejected(self.no_one_candidate(
-            (name, selecting.name),
-            public,
-            (&given, &wanted),
-            (!candidates.is_empty(), &selected),
-        ))
+        let (sites, found) = (
+            (name.as_str(), selecting.name),
+            (!candidates.is_empty(), &*selected),
+        );
+        let mut report = self.no_one_candidate(sites, public, (&given, &wanted), found);
+        if selected.is_empty() {
+            let operator = (operator.module, operator.declaration);
+            report = self.with_law_note(report, operator, public, &given);
+        }
+        AtInstance::Rejected(report)
     }
 
     /// Fits `value` to `place`, what a graph gives out: its result, or
@@ -3828,33 +3835,6 @@ impl<'a> Typer<'a> {
         }
         None
     }
-}
-
-/// Every combination of the members of `memberships`, one member for
-/// each generic parameter, each as an instance would give the
-/// parameters: for `T in {i64, f64}` and `U in {str}`, `(i64, str)` and
-/// `(f64, str)`. None where there is no membership.
-pub(super) fn combinations<K: Clone, V: Clone>(memberships: &[(K, Vec<V>)]) -> Vec<Vec<(K, V)>> {
-    if memberships.is_empty() {
-        return Vec::new();
-    }
-    let mut all: Vec<Vec<(K, V)>> = vec![Vec::new()];
-    for (at, members) in memberships {
-        let mut next = Vec::new();
-        for combination in &all {
-            for member in members {
-                let mut more = combination.clone();
-                more.push((at.clone(), member.clone()));
-                next.push(more);
-                // Past the bound on instances there are too many to try.
-                if next.len() > crate::INSTANCES {
-                    return next;
-                }
-            }
-        }
-        all = next;
-    }
-    all
 }
 
 /// What a call selected for each instance ([`Selecting`]) selects in one
@@ -4113,6 +4093,18 @@ impl Given {
     /// Move the written operand into a fresh scalar or temporal reading.
     pub(super) fn into_source(self) -> SourceUse {
         self.node.expect("a written operator argument")
+    }
+
+    /// GEN-18b: the function parameter of the enclosing body this argument
+    /// gives on, if it is one.
+    pub(super) fn function_parameter(&self) -> Option<usize> {
+        self.gives_on.or(match &self.value.kind {
+            ExprKind::StaticCallable(callee) => match callee.as_ref() {
+                Callee::Parameter { parameter, .. } => Some(*parameter),
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
@@ -4994,6 +4986,10 @@ fn candidate_bindings(
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
+    // OPS-2 compares lists "whatever the size of each": core's `eq_<T>` and
+    // `ne_<T>` take such a pair until core has `compare_` of lists (OPS-14).
+    let sizes_compare = Some(module) == typer.env.program.core()
+        && matches!(declaration.name.as_str(), "eq_" | "ne_");
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
     // GEN-5, GEN-17: the result can give a tuple literal its place.
@@ -5086,6 +5082,14 @@ fn candidate_bindings(
             {
                 found[generic] = Some(Argument::Type(actual.clone()));
                 continue;
+            }
+            // GEN-2b, conditions 3 and 5: an argument of another size than the
+            // one that decided the parameter is not admitted.
+            if !given.by_place
+                && !sizes_compare
+                && resized_list(&parameter.ty, actual, generics, &by_argument, &found)
+            {
+                return None;
             }
             if super::inference::has_tuple_equation(&parameter.ty, generics) {
                 tuple_inputs.push((&parameter.ty, actual));

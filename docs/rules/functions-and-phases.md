@@ -49,22 +49,21 @@ hgraph: partial
 - A supported set or dictionary publishes once at graph start where a connection is
   expected. This includes empty collections, nested values, and values bound to a `let`
   or returned from a graph.
-- A nonempty tuple with supported member forms publishes all its positions together
-  at graph start (TIME-7).
+- A struct or a tuple with supported member forms publishes all its parts together
+  at graph start, one with no part once (TIME-7, #449, #1173), and a growing list its
+  elements (#818).
 - A value of an ordinary type `T?`, a null among them, publishes once at graph start (#449).
 - An ordinary struct wired into an `atomic` of it publishes once on its one endpoint
   (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
-  wired; two that wire it rank by what their atomics hold. Atomic lists, sets,
-  dictionaries and tuples, and `atomic<V>?`, are not written as temporal values,
-  constant or not.
+  wired; two that wire it rank by what their atomics hold.
 - A graph may call itself where a value ends the calls. Wiring counts the graphs wired one
   inside another, a child composed later as deep as the graph around it, and fails with
   `graph.depth_limit` past 512 calls, or where half of the thread's stack is used
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
   and again at the start of a nested graph's body (#2538). The pinned catalogue has no row for
   the code yet.
-- Left: ordinary growing lists (#818) and ordinary structs (#449) wired as
-  constant connections. Empty tuple endpoints and fieldless structs are under #1173.
+- Left: `atomic<V>?` is not written as a temporal value, constant or not, and a tuple's
+  connection is not widened to a `T?` parameter (#2501).
 
 ## FN-4
 
@@ -248,7 +247,6 @@ hgraph: partial
   an argument, however deep, is valid and not all valid (`hglrt::fn_admitted`,
   core's LIFT-11, #1608). A new failure of an argument is raised first (ERR-12,
   ERR-15), then every argument is asked, then defaults and values are bound.
-- Left: A growing list used for constant wiring (#818) remains unsupported.
 
 ## FN-12
 
@@ -443,7 +441,7 @@ analyser: partial
 - Binds configuration only by name in the braces. Checks defaults, missing and misplaced arguments, naming conflicts, and forbidden parameter modes. An entry the list recovered, such as a pack's ellipsis, keeps its origin and its `ref`, `var` or pack report.
 - Holds omitted operator configuration defaults to the selected candidate's parameter types in the operator's defining scope (GEN-6, UNIT-7, UNIT-8).
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
-- Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8). A name or a position written after the callback is the callback's own, also where the declaration has a parameter of that name or one still to fill.
+- Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8). A name or a position written after the callback is the callback's own, also where the declaration has a parameter of that name or one still to fill. One still to fill that must be given is `argument.missing`, also where the call gives a pack on: no entry can reach it, so a function's call is rejected where it is written, before any instance (FN-19b, #2782); one of a pair called in composition only where neither definition is given it (FN-4). The braces give it.
 - A callback can have defaulted configuration. Its function type and reflected pack omit those slots.
 - Supplied configuration keeps its parameter slots in the written order (`call_inputs::runtime_arguments`). The hgraph target passes scalar configuration to value functions, hooks and value candidates, connected configuration to temporal declarations where their own parameter rules admit it (EXPR-14), and a static function parameter's callback defaults (FN-17). Only its test fixtures name FN-18, so it has no `hgraph` entry yet (#1988).
 

@@ -3356,3 +3356,23 @@ fn a_declared_candidate_takes_a_null_beside_a_plain_value() {
         assert_eq!(common::selected(&checked, name), ["eq_(P, i64?)"], "{name}");
     }
 }
+
+/// OPS-2, EXPR-9: a written list, set or dictionary beside a `T?` is read as
+/// its T, `[]` among them, on either side (#1756). Beside a value of another
+/// type an empty one still has no type.
+#[test]
+fn a_written_collection_beside_a_nullable_is_read_as_its_payload() {
+    let checked = module(concat!(
+        "const fn left(xs: list<i64>?) -> bool => xs == [] || xs != [1, 2]\n",
+        "const fn right(xs: list<i64>?) -> bool => [] == xs || [1, 2] != xs\n",
+        "const fn members(xs: set<i64>?) -> bool => xs == [] || [1] == xs\n",
+        "const fn entries(xs: dict<str, i64>?) -> bool => xs == [] || [\"a\": 1] == xs\n",
+        "const fn other(x: i64?) -> bool => x == []\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:41 type/sequence.context_type EXPR-9"],
+        "{}",
+        checked.report
+    );
+}

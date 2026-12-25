@@ -47,6 +47,9 @@ pub(super) struct Modes {
 
     /// The current node hook or the start context of an application store.
     hook: Option<Hook>,
+    /// The condition of a `when`, whose `&&`, `||` and `!` are the
+    /// language's own forms (TIME-3).
+    header: bool,
     /// The current node or source initializer.
     initializer: Option<Initializer>,
     /// The pending call of an `eval`. The call consumes this before reading its arguments (TST-5).
@@ -107,6 +110,8 @@ impl Modes {
     pub(super) const VALUE_CODE: Position<bool> = Position(|modes| &mut modes.value_code);
     /// Another hook, or none.
     pub(super) const HOOK: Position<Option<Hook>> = Position(|modes| &mut modes.hook);
+    /// The condition of a `when` (TIME-3).
+    pub(super) const HEADER: Position<bool> = Position(|modes| &mut modes.header);
     /// The initializer of a node's declaration, or none.
     pub(super) const INITIALIZER: Position<Option<Initializer>> =
         Position(|modes| &mut modes.initializer);
@@ -162,6 +167,11 @@ impl Modes {
     /// The current hook.
     pub(super) fn hook(&self) -> Option<Hook> {
         self.hook
+    }
+
+    /// In the condition of a `when` (TIME-3).
+    pub(super) fn header(&self) -> bool {
+        self.header
     }
 
     /// The current node or source initializer.

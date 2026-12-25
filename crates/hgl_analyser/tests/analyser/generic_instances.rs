@@ -9,6 +9,7 @@ mod admitted_uses;
 mod late_arguments;
 mod pack_replay;
 mod struct_widening;
+mod unstated_laws;
 mod value_checks;
 
 use crate::common;

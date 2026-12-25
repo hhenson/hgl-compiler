@@ -1,15 +1,17 @@
 //! GEN-6 declaration checks for a candidate's parameter modifiers, result
-//! and its operator's requirements. The signature pass runs these before bodies are typed.
+//! and its operator's requirements, and the candidates of a member or an
+//! index read that no read selects (GEN-19). The signature pass runs these
+//! before bodies are typed.
 
 use super::candidates::{parameter_types, payload_fits, result_in_candidate};
 
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Severity};
+use hgl_diagnostics::{Category, Diagnostics, Severity};
 
 use crate::body::Slot;
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
 use crate::program::{Declaration, DeclarationKind, Program};
-use crate::types::{Argument, Detail, GenericKind, Parameter, Scalar, Signature, Type};
+use crate::types::{Argument, Detail, GenericKind, NamedKind, Parameter, Scalar, Signature, Type};
 use crate::{codes, error};
 
 use super::requirements::declared_requirement;
@@ -66,11 +68,24 @@ pub(crate) fn check_candidate_contracts(
                 );
                 continue;
             }
-            if program.core() == Some(operator.module)
-                && program.core() != Some(index)
-                && let Some(rejection) = unread_member(program, candidate, declared, signature)
+            // GEN-19, GEN-19c to GEN-19e: core's own candidates are core's to
+            // declare, whatever type they are for.
+            let core = program.core();
+            if core == Some(operator.module)
+                && core != Some(index)
+                && let Some(first) = signature
+                    .parameters
+                    .iter()
+                    .find(|parameter| !parameter.configuration)
+                && let Some((code, rule, message)) = language_read(&declared.name, &first.ty)
             {
-                diagnostics.emit(rejection);
+                let at = candidate
+                    .source_root(program, Slot::ParamType(0))
+                    .map_or(first.at, |ty| ty.at());
+                diagnostics.emit(
+                    error(Category::Operator, code, at, message, rule)
+                        .with_related(declared.at, "the operator's declaration"),
+                );
                 continue;
             }
             let Some(mut parameters) = parameter_types(public, signature, role) else {
@@ -148,53 +163,63 @@ pub(crate) fn check_candidate_contracts(
     ties::check(program, diagnostics, tests);
 }
 
-/// GEN-37 (proposed): the rejection of `candidate`, declared outside core,
-/// where `declared`, core's operator, is one of the two for members and no
-/// read selects the candidate, the type it reads having all the members that
-/// the language gives it (GEN-19, condition 6).
-fn unread_member(
-    program: &Program,
-    candidate: &Declaration,
-    declared: &Declaration,
-    signature: &Signature,
-) -> Option<Diagnostic> {
-    if !["getattr_", "setattr_"].contains(&declared.name.as_str()) {
-        return None;
+/// GEN-37, GEN-38: why no read selects a candidate of the core operator
+/// `name` whose first parameter is a `first`, with the code and the rule
+/// that reject it: the type's members or its brackets are the language's
+/// own, or those of the T of a `T?` or a `result<T, E>` are, any number of
+/// them deep (GEN-19e). `None` for any other type, a type parameter alone
+/// among them, and for any other operator.
+fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str, String)> {
+    let mut read = first;
+    while let Type::Nullable(inner) | Type::Result { value: inner, .. } = read {
+        read = inner;
     }
-    // The configuration comes first in `parameters`, and is none of what is read.
-    let first = signature
-        .parameters
-        .iter()
-        .find(|parameter| !parameter.configuration)?;
-    let read = language_members(&first.ty)?;
-    let at = candidate
-        .source_root(program, Slot::ParamType(0))
-        .map_or(first.at, |ty| ty.at());
-    let message = format!(
-        "no read selects a member candidate for `{}`: the members of `{read}` are the \
-         language's own",
-        first.ty,
-    );
-    let rejection = error(
-        Category::Operator,
-        codes::IMPL_MEMBER,
-        at,
-        message,
-        "GEN-37",
-    );
-    Some(rejection.with_related(declared.at, "the operator's declaration"))
-}
-
-/// The type a member read of a value of `ty` reads, where the language gives
-/// it all the members it has: a `bytes` (TYPE-24), through a `T?` and a
-/// `result<T, E>` (GEN-19e). The other types of GEN-19, condition 6, are left
-/// (hgl-compiler#1582, #1620).
-fn language_members(ty: &Type) -> Option<&Type> {
-    match ty {
-        Type::Nullable(inner) | Type::Result { value: inner, .. } => language_members(inner),
-        Type::Scalar(Scalar::Bytes) => Some(ty),
+    match name {
+        "getattr_" | "setattr_" if language_members(read) => Some((
+            codes::IMPL_MEMBER,
+            "GEN-37",
+            format!(
+                "no read selects a member candidate for `{first}`: the members of \
+                 `{read}` are the language's own"
+            ),
+        )),
+        "getitem_" | "setitem_"
+            if matches!(read, Type::List { .. } | Type::Dict { .. } | Type::Tuple(_)) =>
+        {
+            Some((
+                codes::IMPL_INDEX,
+                "GEN-38",
+                format!(
+                    "no read selects an index candidate for `{first}`: the brackets of \
+                     `{read}` are the language's own"
+                ),
+            ))
+        }
         _ => None,
     }
+}
+
+/// GEN-19 condition 6, GEN-19c condition 5: a struct, an `error`, a native
+/// type, a `bytes` (TYPE-24) and the six types with date or clock properties
+/// (TYPE-2) have the members the language gives them and no other.
+fn language_members(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Error
+            | Type::Named {
+                kind: NamedKind::Struct | NamedKind::Native,
+                ..
+            }
+            | Type::Scalar(
+                Scalar::Bytes
+                    | Scalar::Date
+                    | Scalar::Time
+                    | Scalar::ZonedTime
+                    | Scalar::CivilDatetime
+                    | Scalar::Datetime
+                    | Scalar::ZonedDatetime
+            )
+    )
 }
 
 /// GEN-6 and FN-15: a candidate preserves const. Only the candidate

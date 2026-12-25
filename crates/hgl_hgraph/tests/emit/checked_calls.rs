@@ -1,4 +1,5 @@
-//! Calls the analyser accepts that the target writes (hgl-compiler#2660).
+//! Calls the analyser accepts that the target writes (hgl-compiler#2660), or
+//! declines as a whole.
 
 use super::{emit, emit_with};
 
@@ -105,4 +106,34 @@ const fn direct() -> i64 => first(1, (1, 2))
 const fn given() -> i64 => apply(first)
 ",
     )]));
+}
+
+/// EXPR-6, ERR-12, hgl-compiler#2669: the null test on the left of a
+/// configured link does not have a call of connections on its right read the
+/// optional unchecked, though the narrowed operand would select one. The
+/// link is one of two values, which the target does not write yet.
+#[test]
+fn a_configured_link_reads_no_unchecked_optional() {
+    for link in [
+        "x != null &&{strict: true} chosen(x)",
+        "x == null ||{strict: true} chosen(x)",
+    ] {
+        let source = format!(
+            "module m\n\
+             impl const fn and_{{strict: bool}}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+             impl const fn or_{{strict: bool}}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+             operator chosen<T>(input: T) -> bool\n\
+             impl const fn chosen<T>(input: T) -> bool => true\n\
+             impl fn chosen(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+             fn linked(const x: i64?) -> bool => {link}\n\
+             test absent {{ let r = eval linked(x: null) }}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let blocked = emitted.blocked("absent");
+        assert_eq!(
+            blocked.as_deref(),
+            Some("m.hgl:7:37 the hgraph target does not write this expression yet"),
+            "{link}"
+        );
+    }
 }

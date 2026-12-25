@@ -382,6 +382,7 @@ void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& en
     auto mutation = own.as_dict().begin_mutation(now);
     for (const auto& key : from.removed_keys()) {
         if (!from.contains(key)) {
+            hglrt::detail::withdraw_leaving_key(own, key);
             static_cast<void>(mutation.erase(key));
         }
     }

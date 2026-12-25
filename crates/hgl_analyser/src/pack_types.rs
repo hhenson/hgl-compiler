@@ -313,52 +313,6 @@ pub(crate) fn pack_name(pattern: &Type, at: Location) -> Option<String> {
     name.into_inner()
 }
 
-/// GEN-7, GEN-10 and EXPR-7: a pack marker denotes a sequence, never
-/// one tuple element. A guaranteed member retains its source and key for
-/// specialization; a position that can cross a variable boundary is unknown.
-pub(crate) fn tuple_element(program: &Program, elements: &[Type], position: i64) -> Option<Type> {
-    let mut remaining = u64::try_from(position).ok()?;
-    for ty in elements {
-        // GEN-30: `...list<Ts>` stands for as many elements as `...Ts`,
-        // each the pattern with one of the pack's types in it.
-        let spread = match ty {
-            Type::Parameter { at, name } => Some((*at, name.clone(), None)),
-            Type::Expansion { pack, pattern } => {
-                pack_name(pattern, *pack).map(|name| (*pack, name, Some(pattern.as_ref())))
-            }
-            _ => None,
-        };
-        if let Some((at, name, pattern)) = spread
-            && let Some((minimum, maximum)) = type_pack_bounds(program, at)
-        {
-            if remaining < minimum {
-                let position = i64::try_from(remaining).ok()?;
-                let member = Type::PackMember {
-                    pack: at,
-                    name,
-                    key: Constant {
-                        text: position.to_string(),
-                        value: ConstantValue::Int(position),
-                    },
-                };
-                return Some(match pattern {
-                    Some(pattern) => expand_pattern(pattern, at, &member),
-                    None => member,
-                });
-            }
-            if maximum != Some(minimum) {
-                return None;
-            }
-            remaining -= minimum;
-        } else if remaining == 0 {
-            return Some(ty.clone());
-        } else {
-            remaining -= 1;
-        }
-    }
-    None
-}
-
 /// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
 /// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
 /// no lower bound of its own.

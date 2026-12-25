@@ -58,6 +58,11 @@ void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSIn
 hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& parts,
                                  const hgraph::WiringPortRef* keys);
 
+/// A copy of the growing list `children`, the result of hgraph's own map over
+/// positions. `keys` is as in [`grown_list`].
+hgraph::WiringPortRef copied_positions(hgraph::Wiring& wiring, const hgraph::WiringPortRef& children,
+                                       const hgraph::WiringPortRef* keys);
+
 /// The node of a dictionary made of connections ([`made_dictionary`]).
 template <class K, class V, std::size_t N>
 struct MadeDictionary {
@@ -171,6 +176,23 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<hgrap
         return detail::grown_list(wiring, parts, &keys);
     }();
     return hgraph::Port<void>{wiring, grown}.template as<hgraph::TSL<C>>();
+}
+
+/// MAP-6, END-10: a map's result over positions, published by HGL's own writer.
+/// hgraph drops the end of its own list and tells no reader, so a reader of a
+/// saved position would use the dropped value for that cycle.
+template <class V>
+hgraph::Port<hgraph::TSL<V>> published_map_positions(hgraph::Wiring& wiring,
+                                                     const hgraph::Port<hgraph::TSL<V>>& children) {
+    const auto copied = [&] {
+        if constexpr (key_ticks::KeyTicks<V>::any) {
+            const auto keys = key_ticks::KeyTicks<hgraph::TSL<V>>::of(wiring, children).erased();
+            return detail::copied_positions(wiring, children.erased(), &keys);
+        } else {
+            return detail::copied_positions(wiring, children.erased(), nullptr);
+        }
+    }();
+    return hgraph::Port<void>{wiring, copied}.template as<hgraph::TSL<V>>();
 }
 
 /// `["bid": bid, "ask": ask]` with ordinary keys and a value that is a

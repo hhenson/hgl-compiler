@@ -1136,11 +1136,14 @@ pub enum ExprKind {
         /// The operand.
         operand: Box<Expr>,
     },
-    /// A unary minus awaiting its operand's type in a graph.
+    /// A unary minus, or a configured `!`, awaiting its operand's type in
+    /// a graph.
     DeferredNegation {
+        /// The unary form written in source.
+        operator: UnaryOperator,
         /// The operator this symbol binds.
         identity: OperatorRef,
-        /// The source location of the minus itself.
+        /// The source location of the symbol itself.
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
@@ -1275,7 +1278,9 @@ pub enum ExprKind {
         /// the delta of.
         member: usize,
     },
-    /// A graph member read awaiting the base type of a selected instance.
+    /// A member read awaiting a selected instance: the base type of a
+    /// graph's, or the name of one in a hook that a generic value
+    /// parameter gives (GEN-8c).
     DeferredMember {
         /// What the member is read from.
         base: Box<Expr>,

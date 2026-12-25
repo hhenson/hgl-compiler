@@ -493,35 +493,62 @@ const fn given() -> bool => pick{fallback: false}(true)",
 
 #[test]
 fn inherited_literals_take_the_selected_configuration_type() {
-    // UNIT-8, EXPR-5, TYPE-14: integer literals widen to f64 and null
-    // takes the nullable type of its place.
+    // UNIT-8, EXPR-5, TYPE-14: integer literals widen to f64 and a null
+    // default, whose type is written `T?`, takes that of its place.
     let checked = module(
         "operator floating<T>{fallback: T = 1}(value: T) -> T
 impl const fn floating{fallback: f64}(value: f64) -> f64 => fallback
 const fn widened() -> f64 => floating(2.0)
 
-operator optional<T>{fallback: T = null}(value: T) -> T
-impl const fn optional{fallback: f64?}(value: f64?) -> f64? => fallback
+operator optional<T>{fallback: T? = null}(value: T) -> T?
+impl const fn optional{fallback: f64?}(value: f64) -> f64? => fallback
 const fn absent() -> f64? => optional(2.0)",
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// UNIT-8: "`null` is the default only of a parameter whose type is written
+/// `T?` ... `any` and a generic parameter among them, whatever a call binds
+/// that parameter to". It rejects where it is declared, once: not again in
+/// the candidate that inherits it nor at a call that leaves it out (ERR-9).
 #[test]
-fn an_inherited_null_needs_a_nullable_type() {
-    // UNIT-8 and TYPE-14: an unresolved type initially accepts null.
-    // A selected nonnullable ordinary parameter rejects it.
+fn a_null_default_needs_a_type_written_nullable() {
     let checked = module(
         "operator pick<T>{fallback: T = null}(value: T) -> T
 impl const fn pick{fallback: bool}(value: bool) -> bool => fallback
-const fn bad() -> bool => pick(false)",
+impl const fn pick{fallback: f64?}(value: f64?) -> f64? => fallback
+const fn bad() -> bool => pick(false)
+const fn first<T>(value: T = null) -> i64 => 1
+const fn calls() -> i64 => first<i64>() + first<i64?>()
+fn price<T>(price: T = null) -> i64 => 1
+fn many<T>(values: list<T> = null) -> i64 => 1
+fn window(values: rolling_window<i64, 3> = null) -> i64 => 1
+fn whole(values: atomic<list<i64>> = null) -> i64 => 1
+const fn grouped<T>(value: T = (null)) -> i64 => 1
+const fn omits() -> i64 => grouped<i64>()",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:32 type/type.mismatch TYPE-14"],
+        [
+            "m.hgl:2:32 type/type.mismatch UNIT-8",
+            "m.hgl:6:30 type/type.mismatch UNIT-8",
+            "m.hgl:8:24 type/type.mismatch UNIT-8",
+            "m.hgl:9:30 type/type.mismatch UNIT-8",
+            "m.hgl:10:44 type/type.mismatch UNIT-8",
+            "m.hgl:11:38 type/type.mismatch UNIT-8",
+            "m.hgl:12:33 type/type.mismatch UNIT-8",
+        ],
         "{}",
         checked.report
     );
+    let checked = module(
+        "const fn first<T>(value: T? = null) -> i64 => 1
+const fn calls() -> i64 => first<i64>()
+fn price<T>(value: T, tick: signal = null) -> i64 => 1
+fn window<T>(value: T, values: rolling_window<T, 3>? = null) -> i64 => 1
+fn whole(values: atomic<list<i64>?>? = null) -> i64 => 1",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 #[test]
@@ -585,4 +612,31 @@ const fn configured_value() -> i64 => configured<8>(1)",
         ),
     ]);
     assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// TYPE-14, UNIT-8: `null` is no value of an `any`, so a candidate that
+/// writes the option `any` does not take the `null` its operator gives an
+/// `any?`, inherited or written. One that writes `any?` does.
+#[test]
+fn an_inherited_null_is_no_value_of_an_any() {
+    let text = |ty: &str| {
+        format!(
+            "operator pick<T>{{cfg: any? = null}}(x: T) -> T
+impl const fn pick{{cfg: {ty}}}(x: i64) -> i64 => x
+const fn omitted() -> i64 => pick(1)
+const fn written() -> i64 => pick{{cfg: null}}(1)"
+        )
+    };
+    let checked = module(&text("any?"));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let checked = module(&text("any"));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:30 operator/operator.no_candidate GEN-5",
+            "m.hgl:5:30 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
 }

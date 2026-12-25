@@ -4,18 +4,18 @@
 
 use super::{
     MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
-    pack_view,
+    pack_view, strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
 use crate::declared::{same_type, substitute_within};
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
-use crate::values::candidates::combinations;
 use crate::values::fit::whole;
 use crate::values::inference::mentions;
 use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::Location;
+use std::borrow::Cow;
 
 impl Typer<'_> {
     /// The finite choices that hold throughout this declaration's requirements.
@@ -37,18 +37,11 @@ impl Typer<'_> {
         let mut dependent = Vec::new();
         for relation in relations {
             if let Some((at, choices)) = self.stated_membership(&relation, &own, true) {
-                let ordinary = |choice: &Argument| match choice {
-                    Argument::Type(Type::Parameter { at, .. }) if own.contains(at) => Some(*at),
-                    _ => None,
-                };
-                if choices.iter().any(|choice| ordinary(choice).is_some()) {
-                    let alternatives = choices
-                        .into_iter()
-                        .map(|choice| match ordinary(&choice) {
-                            Some(at) => TypeAlternative::Parameter(at),
-                            None => TypeAlternative::Fixed(choice),
-                        })
-                        .collect();
+                let alternatives: Vec<_> = choices
+                    .iter()
+                    .map(|choice| TypeAlternative::of(choice, &own))
+                    .collect();
+                if !(alternatives.iter()).all(|one| matches!(one, TypeAlternative::Fixed(_))) {
                     dependent.push((at, alternatives));
                 } else {
                     domains.restrict(FiniteSlot::Parameter(at), admitted_identities(choices));
@@ -224,6 +217,33 @@ impl FiniteDomain {
     }
 }
 
+/// Every combination of the members of `memberships`, one member for
+/// each generic parameter, each as an instance would give the
+/// parameters: for `T in {i64, f64}` and `U in {str}`, `(i64, str)` and
+/// `(f64, str)`. None where there is no membership.
+pub(super) fn combinations<K: Clone, V: Clone>(memberships: &[(K, Vec<V>)]) -> Vec<Vec<(K, V)>> {
+    if memberships.is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<Vec<(K, V)>> = vec![Vec::new()];
+    for (at, members) in memberships {
+        let mut next = Vec::new();
+        for combination in &all {
+            for member in members {
+                let mut more = combination.clone();
+                more.push((at.clone(), member.clone()));
+                next.push(more);
+                // Past the bound on instances there are too many to try.
+                if next.len() > crate::INSTANCES {
+                    return next;
+                }
+            }
+        }
+        all = next;
+    }
+    all
+}
+
 /// Every instance identity a finite membership of constants admits.
 ///
 /// A membership uses language equality (GEN-3, UNIT-13), so a written zero
@@ -282,10 +302,41 @@ fn equal_members(left: &Argument, right: &Argument) -> Option<bool> {
     }
 }
 
-/// A bare type parameter in this declaration depends on its own domain.
+/// One member of a set of types. A bare type parameter of this declaration
+/// depends on its own domain, and so does a type written with some, `list<U>`,
+/// on the domain of each.
 enum TypeAlternative {
     Parameter(Location),
+    Written(Type, Vec<Location>),
     Fixed(Argument),
+}
+
+impl TypeAlternative {
+    fn of(choice: &Argument, own: &[Location]) -> Self {
+        match choice {
+            Argument::Type(Type::Parameter { at, .. }) if own.contains(at) => Self::Parameter(*at),
+            Argument::Type(ty) if mentions(ty, own) => {
+                let named = own.iter().copied().filter(|at| mentions(ty, &[*at]));
+                Self::Written(ty.clone(), named.collect())
+            }
+            _ => Self::Fixed(choice.clone()),
+        }
+    }
+
+    /// The parameters of this declaration that the alternative names.
+    fn parameters(&self) -> &[Location] {
+        match self {
+            Self::Parameter(at) => std::slice::from_ref(at),
+            Self::Written(_, named) => named,
+            Self::Fixed(_) => &[],
+        }
+    }
+}
+
+/// `ty` with what `given` binds in place, read as a call of the declaration
+/// reads it (GEN-3).
+fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
+    Argument::Type(strip_null_where_resolved(substitute_within(ty, given)))
 }
 
 /// A conjunction's finite bounds on ordinary parameters and named members.
@@ -333,7 +384,7 @@ impl FiniteDomains {
         FiniteDomain::intersect(&mut self.groups[index].choices, choices);
     }
 
-    /// Expand T in {U, f64} only when every named alternative has a
+    /// Expand T in {U, f64} or T in {list<U>, f64} only when every named alternative has a
     /// nonempty finite domain. Repeated intersections can narrow a source
     /// after it was first read, so propagate until all bounds are stable.
     fn add_dependent_memberships(
@@ -353,7 +404,7 @@ impl FiniteDomains {
             memberships.retain(|(_, alternatives)| {
                 !alternatives.iter().any(|alternative| {
                     self.alternative_choices(alternative)
-                        .is_some_and(<[_]>::is_empty)
+                        .is_some_and(|choices| choices.is_empty())
                 })
             });
             if before == memberships.len() {
@@ -434,11 +485,37 @@ impl FiniteDomains {
     fn alternative_choices<'a>(
         &'a self,
         alternative: &'a TypeAlternative,
-    ) -> Option<&'a [Argument]> {
+    ) -> Option<Cow<'a, [Argument]>> {
         match alternative {
-            TypeAlternative::Parameter(at) => self.parameter_choices(*at),
-            TypeAlternative::Fixed(other) => Some(std::slice::from_ref(other)),
+            TypeAlternative::Parameter(at) => self.parameter_choices(*at).map(Cow::Borrowed),
+            TypeAlternative::Written(ty, named) => self.written_choices(ty, named).map(Cow::Owned),
+            TypeAlternative::Fixed(other) => Some(Cow::Borrowed(std::slice::from_ref(other))),
         }
+    }
+
+    /// The types that `ty` can be, one for each choice of the parameters it
+    /// names. `None` where one of them has no finite domain, or where there
+    /// are more than the limit on combinations.
+    fn written_choices(&self, ty: &Type, named: &[Location]) -> Option<Vec<Argument>> {
+        let choices = named
+            .iter()
+            .map(|at| Some((*at, self.parameter_choices(*at)?.to_vec())))
+            .collect::<Option<Vec<_>>>()?;
+        let count = (choices.iter()).fold(1usize, |all, (_, one)| all.saturating_mul(one.len()));
+        if count > crate::INSTANCES {
+            return None;
+        }
+        // Parameters of one class have one choice between them.
+        let trials = self.trials(
+            &choices,
+            |at| self.group(&FiniteSlot::Parameter(*at)),
+            equal_members,
+        );
+        let written = |trial: &Vec<(Location, Argument)>| {
+            let given: Vec<_> = trial.iter().map(|(at, choice)| (*at, choice)).collect();
+            with_bound(ty, &given)
+        };
+        Some(trials.iter().map(written).collect())
     }
 
     fn expand_alternatives(&self, alternatives: &[TypeAlternative]) -> Option<Vec<Argument>> {
@@ -448,7 +525,7 @@ impl FiniteDomains {
             if values.is_empty() {
                 return None;
             }
-            for value in values {
+            for value in values.iter() {
                 if !choices
                     .iter()
                     .any(|known| equal_members(known, value) == Some(true))
@@ -633,12 +710,8 @@ impl FiniteDomains {
         loop {
             let before = hidden.len();
             for (subject, alternatives) in &self.dependent {
-                let parameters = std::iter::once(*subject).chain(alternatives.iter().filter_map(
-                    |alternative| match alternative {
-                        TypeAlternative::Parameter(at) => Some(*at),
-                        TypeAlternative::Fixed(_) => None,
-                    },
-                ));
+                let named = alternatives.iter().flat_map(TypeAlternative::parameters);
+                let parameters = std::iter::once(*subject).chain(named.copied());
                 let finite_group = |at| {
                     let index = self.group(&FiniteSlot::Parameter(at))?;
                     let choices = self.groups[index].choices.as_deref()?;
@@ -684,10 +757,15 @@ impl FiniteDomains {
             };
             alternatives.iter().any(|alternative| {
                 let other = match alternative {
-                    TypeAlternative::Parameter(at) => value(*at),
-                    TypeAlternative::Fixed(other) => Some(other),
+                    TypeAlternative::Parameter(at) => value(*at).map(Cow::Borrowed),
+                    TypeAlternative::Written(ty, named) => named
+                        .iter()
+                        .map(|at| Some((*at, value(*at)?)))
+                        .collect::<Option<Vec<_>>>()
+                        .map(|given| Cow::Owned(with_bound(ty, &given))),
+                    TypeAlternative::Fixed(other) => Some(Cow::Borrowed(other)),
                 };
-                other.is_none_or(|other| equal_members(subject, other) != Some(false))
+                other.is_none_or(|other| equal_members(subject, &other) != Some(false))
             })
         })
     }

@@ -503,8 +503,9 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         };
-        // TIME-1: a read in a hook of a temporal input's child.
-        if node.projection() {
+        // TIME-1: a read in a hook of a temporal input's child, by the dot,
+        // by brackets or by the written call (GEN-19b).
+        if node.projection() || self.reads_children() && self.member_call(node.view()).is_some() {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
@@ -633,11 +634,17 @@ impl<'a> Typer<'a> {
                     // unqualified T." An `any` is one too: its box holds a
                     // value (TYPE-8). Only a type not known says nothing.
                     Some(expected) if *expected != Type::Unknown => {
+                        // TST-3: a trace has no written type to put a `?` on.
+                        let message = if matches!(expected, Type::Trace { .. }) {
+                            "`null` is no trace: one is written `[7, _, 9]`".to_string()
+                        } else {
+                            format!("`null` is no value of `{expected}`: write `{expected}?`")
+                        };
                         let report = error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
                             node.at(),
-                            format!("`null` is no value of `{expected}`: write `{expected}?`"),
+                            message,
                             "TYPE-14",
                         );
                         // TYPE-16: null in a delta's place is nothing
@@ -1035,8 +1042,10 @@ impl<'a> Typer<'a> {
             // TIME-1: where a child is read, `parts[1]`, the read is the
             // child's, judged where the child is (`child_read`); and a
             // child named as an endpoint, `valid(parts[1])`, is not read.
+            // Nor is one whose fields a loop only names (`names_fields`).
+            let ty = &self.flow.locals()[local].ty;
             let child = self.reads_children()
-                && self.continues_chain(node.view(), &self.flow.locals()[local].ty);
+                && (self.continues_chain(node.view(), ty) || self.names_fields(node.view(), ty));
             if !child && self.modes.naming() != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
@@ -2590,7 +2599,7 @@ impl<'a> Typer<'a> {
                 }
                 match (generics, self.named_declarations(node)) {
                     (Some(generics), Some(found)) => {
-                        self.call_named(&name, &list, found, expected, Some(generics))
+                        self.written_call(&name, &list, found, expected, Some(generics))
                     }
                     _ => self.unread_call(&list),
                 }
