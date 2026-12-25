@@ -786,20 +786,22 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"code", ::hgraph::TS<::hgraph::Int>> code_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> out_)
     {
+        // TIME-7, END-4: a write that would make `out` valid again fails.
+        ::hglrt::Invalidation invalidated_;
         // when, line 275 (TIME-3)
         {
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(code_hgl), 2, 0.0, 0.0))
             {
-                ::hglrt::fn_invalidate(out_);
+                (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
             }
             else if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(code_hgl), 1, 0.0, 0.0))
             {
-                ::hglrt::publish_nullable(out_, ::std::nullopt);
+                ::hglrt::publish_nullable(out_, invalidated_.admit(out_, ::std::nullopt));
                 return;
             }
             else
             {
-                ::hglrt::publish_nullable(out_, 7);
+                ::hglrt::publish_nullable(out_, invalidated_.admit(out_, 7));
                 return;
             }
         }

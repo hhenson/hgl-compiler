@@ -1,0 +1,51 @@
+module demo.wires
+
+export struct Address {
+    host: str
+    port: i64
+}
+enum Side { near, far }
+export struct Route {
+    to: Address
+    by: list<str>
+    side: Side
+}
+
+# Two wires of one number are equal, whatever their peers are.
+export native type Wire {
+    number: i64
+    peer: Address
+    route: Route
+    pair: tuple<str, i64>
+}
+export native const fn wire(number: i64, peer: Address) -> Wire
+export native const fn number_of(one: Wire) -> i64
+export native const fn joined(one: Wire, other: Wire) -> Wire
+export native const fn moved(route: Route, host: str) -> Route
+export native const fn lost(number: i64) -> Wire
+
+export const fn at(number: i64, port: i64 = 1) -> Wire => wire(number, Address(host: "h", port: port))
+
+test values {
+    let one = at(7, port: 81)
+    assert number_of(one) == 7
+    assert one.number == 7
+    assert one.peer == Address(host: "h", port: 81)
+    assert one.peer.port == 81
+    assert one.pair[0] == "h"
+    let host = one.pair[0]
+    let port = one.pair[1]
+    assert host == "h"
+    assert port == 81
+    assert number_of(joined(at(1), at(2))) == 3
+}
+test equality_is_the_authors {
+    assert at(7, port: 81) == at(7, port: 82)
+    assert at(7) != at(8)
+    assert {at(7, port: 1): 1}[at(7, port: 2)] == 1
+}
+test structs_cross {
+    let route = Route(to: Address(host: "a", port: 1), by: ["x"], side: Side.near)
+    assert moved(route, "b") == Route(to: Address(host: "b", port: 1), by: ["x", "a"], side: Side.far)
+    assert at(3).route == Route(to: Address(host: "h", port: 1), by: [], side: Side.far)
+}

@@ -32,7 +32,6 @@ enum class ScalarReplayCase {
     HeldKeySingleAndEqualRestore,
     DisjointAndSiblingCancel,
     UpdateThenRemoveHeld,
-    InvalidateThenRestore,
     CancelValid,
     CancelUnsetThenValid,
     WholeEmptyAfterDelta,
@@ -88,16 +87,6 @@ void emit_scalar_replay_case(ScalarReplayCase scenario, i64 step, Out& out) {
         } else if (step == 2) {
             hglrt::keyed_publish(out, IntBookDelta{{{1, 11}}, {}});
             hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
-        }
-        break;
-    case ScalarReplayCase::InvalidateThenRestore:
-        if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}});
-        } else if (step == 2) {
-            hglrt::fn_invalidate(out);
-            hglrt::keyed_publish(out, IntBookDelta{{{3, 30}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {3}});
-            hglrt::keyed_publish(out, IntBookDelta{{{3, 31}}, {}});
         }
         break;
     case ScalarReplayCase::CancelValid:
@@ -236,11 +225,6 @@ TEST_CASE("Direct scalar dictionary replay matches KeyedEvaluation on restored k
                      {
                          {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
                          {start + 1us, true, true, IntBook{}, IntBookDelta{{}, {1}}},
-                     });
-    expect_identical(ScalarReplayCase::InvalidateThenRestore, Dense<i64>{1, 2},
-                     {
-                         {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
-                         {start + 1us, true, true, IntBook{{3, 31}}, IntBookDelta{{{3, 31}}, {1}}},
                      });
 }
 

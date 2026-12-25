@@ -242,16 +242,18 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     Replay::both({publish, {{D{{}, {1}}, restored}, restored, update}});
 
     // END-4, END-5, SET-1: publish then invalidate while unset is silent.
-    // Restoring the same keys publishes the changed entries alone. Direct
-    // replay agrees since hgraph 0.9.39, which settles an evaluation's
-    // writes before it wakes a subscriber (hgraph#2198).
+    // A later cycle starts afresh. Direct replay agrees since hgraph
+    // 0.9.39, which settles an evaluation's writes before it wakes a
+    // subscriber (hgraph#2198).
     Replay::both({
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{seed}, seed, D{seed, {}}},
-        {{Replay::Invalidate{}, changed}, changed, D{changed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{changed}, changed, D{changed, {}}},
         {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{add, remove}, V{}, D{}},
-        {{Replay::Invalidate{}, add, remove}, V{}, D{}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{add, remove}, V{}, D{}},
     });
 
     Replay::both({
@@ -265,10 +267,13 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
         {{add, update, remove}, changed, update},
         {{add, remove, update}, changed, update},
         {{update, D{{}, {1}}, D{{{1, {1, 10}}}, {}}}, seed, D{{{1, {1, 10}}}, {}}},
-        {{Replay::Invalidate{}, add, remove}, V{}, D{{}, {1, 2}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{add, remove}, V{}, D{}},
         {{add, remove, add}, V{{8, {8, 80}}}, add},
-        {{Replay::Invalidate{}, seed}, seed, D{seed, {8}}},
-        {{Replay::Invalidate{}, update}, V{{1, {1, 11}}}, D{update.updated, {2}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{seed}, seed, D{seed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{update}, V{{1, {1, 11}}}, update},
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{add, remove}, V{}, D{}},
     });
@@ -280,12 +285,13 @@ TEST_CASE("direct scalar dictionary writes settle before subscribers wake (SET-1
     using V = Replay::Value;
     const V seed{{1, 10}};
     const V changed{{1, 11}};
-    // Restoring the same keys leaves the key set quiet, and a publication
-    // invalidated in the same evaluation wakes no one (hgraph#2198).
+    // A publication invalidated in the same evaluation wakes no one
+    // (hgraph#2198).
     Replay::both({
         {{seed, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{seed}, seed, D{seed, {}}},
-        {{Replay::Invalidate{}, changed}, changed, D{changed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{changed}, changed, D{changed, {}}},
         {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
     });
 }
@@ -323,13 +329,8 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     compare({{D{{}, {2}}, D{{{2, {}}}, {}}}, seed, std::nullopt}, seed, D{});
     // Direct restore drops the old key 10 and names its removal (#2227).
     Replay::both({seeded, {{D{{}, {1}}, update}, changed, replace}});
-    // Direct invalidation and republication updates the unchanged empty
-    // sibling. The key-set subscriber stays quiet since hgraph 0.9.39
-    // (SET-1, hgraph#2198).
-    const Replay::Step restore{{Replay::Invalidate{}, changed}, changed, replace};
-    Replay::check<true>({seeded, restore});
-    const D with_sibling{{{1, IntBookDelta{{{12, 200}}, {10}}}, {2, {}}}, {}};
-    Replay::check<false>({seeded, {restore.writes, changed, with_sibling}});
+    // A cycle after an invalidation publishes every entry afresh.
+    Replay::both({seeded, {{Replay::Invalidate{}}, std::nullopt, std::nullopt}, {{changed}, changed, D{{{1, IntBookDelta{{{12, 200}}, {}}}, {2, {}}}, {}}}});
 }
 
 } // namespace

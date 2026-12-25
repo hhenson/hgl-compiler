@@ -208,6 +208,7 @@ The hgraph target's runtime library, `runtime/hgraph`:
 | --- | --- |
 | hgraph's C++ SDK, its runtime and wiring libraries | the graph, node, type and runtime layers the library and generated code are built on |
 | fmt, spdlog, simdjson | hgraph's own dependencies without Arrow: fmt's and spdlog's headers are in hgraph's, and its runtime library needs both when it runs. Its date/tz library is its own pinned release, built into it |
+| Abseil 20260817.0 | `absl::Cord`, for `bytes` in blocks (#2823), which nothing uses yet. The files it needs are carried in `runtime/hgraph/third_party/abseil` and compiled into `libhglrt`, which exports none of their names |
 | GCC 15 or later on Linux, Apple clang 21 or later on macOS | C++23, and the standard library the SDK links: libstdc++, or the system's libc++ |
 | CMake, Ninja | building the SDK and the library |
 | micromamba, conda-forge | making the dependency prefix where there is none |

@@ -472,7 +472,6 @@ hgraph: partial
   form visits a dictionary place where it is, and holds a copy of a list or set
   (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
-- Left: a composed loop form whose count is known only when building the graph, which gives a connected `list<T>` the target does not write yet (EXPR-17, `#1327`).
 
 ## SOURCE-1
 
