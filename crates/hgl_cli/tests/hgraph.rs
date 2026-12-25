@@ -37,6 +37,8 @@ mod captured_functions;
 mod captured_lists;
 #[path = "hgraph/channels.rs"]
 mod channels;
+#[path = "hgraph/checked_calls.rs"]
+mod checked_calls;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;

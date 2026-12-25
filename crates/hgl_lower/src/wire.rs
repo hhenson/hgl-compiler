@@ -299,6 +299,8 @@ pub struct Held<'a> {
     pub defaults: &'a [usize],
     /// Arguments that still need their consumer's read (ERR-12).
     pub raw: &'a [usize],
+    /// Arguments held as a `T` where the parameter is a `T?` (TYPE-14).
+    pub widened: &'a [usize],
 }
 
 /// A call made by a harness or by a child with inputs held already.

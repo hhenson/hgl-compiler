@@ -108,11 +108,11 @@ hgraph: partial
 - Wires a helper's temporal inputs and binds ordinary arguments and omitted defaults as
   configuration. Includes the value-function eval path.
 - Ordinary positional packs, statement defaults and constant set or dictionary inputs work on supported schemas.
-- The node calls the instance selected at the lifted call, whose format pattern is
-  known there, with a result or with none (FMT-3, DBG-1, #745, #1570).
 - An omitted `T?` whose default may fail, a result read as its `T?` or an ordinary
   nullable-returning value function, is evaluated where the graph is built and held as the
   `std::optional` it gives (EXPR-14, ERR-6).
+- The node calls the instance that the call's own arguments select, also where a constant of the graph decides it, as the pattern of a `format` does (GEN-2, FMT-3, #745).
+- So does a helper with no result, as a `debug_print` of connections that no graph candidate takes (DBG-1, #1570).
 - Left: the forms the `lowering` entry reports.
 
 ## FN-7

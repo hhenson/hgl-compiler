@@ -77,7 +77,7 @@ fn optional_windows_and_atomics_run_on_the_sdk() {
 
 /// FN-6, FMT-3, DBG-1: a lifted call of a helper whose pattern is a constant,
 /// and the lines `debug_print` writes of connections it has no graph
-/// candidate for (#1570, #745).
+/// candidate for (#1570).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn lifted_patterns_run_on_the_sdk() {

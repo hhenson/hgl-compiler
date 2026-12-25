@@ -138,6 +138,9 @@ impl Emitter<'_> {
         whole: &Expr,
     ) -> String {
         let at = whole.at;
+        // The first call a lifted helper writes is the one it lifts: those
+        // among its defaults look their instances up.
+        let selected = self.selected.take();
         // True for the call that is the whole of a statement.
         let statement = std::mem::take(&mut scope.statement_call);
         let text = match &whole.kind {
@@ -237,15 +240,8 @@ impl Emitter<'_> {
                         )
                     } else {
                         let instances = self.instances;
-                        let helper = self
-                            .temporal
-                            .as_mut()
-                            .and_then(|context| context.helper.take());
-                        let found = match helper {
-                            Some(position) => instances.at(position),
-                            None => instances.find_call(program, callee, arguments),
-                        };
-                        let Some(instance) = found else {
+                        let Some(instance) = instances.called(program, callee, arguments, selected)
+                        else {
                             return self.callable_refusal(at, callee, arguments).unwrap_or_else(
                                 || self.missing_reason(at, &reasons::VALUE_CALL_INSTANCE),
                             );
