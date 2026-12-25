@@ -22,9 +22,28 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
     adding a type later must be as little work as possible.
 12. References are part of the design from the start, since they add much overhead and complexity.
 13. The design starts from the core patterns of hgraph and refines them. A departure from one needs a stated reason.
-14. The aim of the design is a plan that can be carried out without further decisions from the owner.
+14. The behaviour of the graph must be achieved exactly; the implementation is tuned to Rust and its limits. A pattern is
+    judged by the behaviour it guarantees.
+15. Four costs known from hgraph are the targets every slice is measured by: construction of the graph; initialisation and
+    binding of sub-graphs, above all in `map` and `reduce`; memory, for graphs of millions of nodes; scheduling in `map` and
+    its like.
+16. HGL gets no context as in hgraph: much complexity for limited value. Captured values of a function written in place,
+    `feed` and parameters with defaults cover the known uses.
+17. A nested graph (a branch, a member of a `map`, a step of `reduce`, a captured graph) runs inside its host node, at that
+    node's rank. It is a graph of its own, and its ranks are not seen outside. The order between the members of a `map` is
+    the implementation's and is not promised; a runner may evaluate them in parallel.
+18. The aim of the design is a plan that can be carried out without further decisions from the owner.
 
 ## Studies
 
 - [node-ir.md](node-ir.md): the node IR both targets are generated from
 - [engine-core.md](engine-core.md): storage, waking and the cycle
+- [memory-types.md](memory-types.md): memory layout, and what one new type costs
+- [references.md](references.md): references, and why each has one resolver
+- [scale.md](scale.md): construction, start and stop of children, memory and scheduling at millions of nodes
+- [hgraph-patterns.md](hgraph-patterns.md): what hgraph's core patterns teach, with the places in its source
+- [native-port.md](native-port.md): what native code there is to port
+- [operations.md](operations.md): building, running and watching such a program
+- [reviews](reviews): blind reviews of the first versions, and the answers. They read version 1 of the node IR and the engine.
+
+The benches and prototypes behind the figures are kept outside the repository.

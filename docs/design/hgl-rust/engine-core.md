@@ -1,240 +1,337 @@
-# Engine core of the `hgl-rust` runtime
+# Engine core of the `hgl-rust` runtime, version 2
 
-**Proposed, 25 Dec 2026. Nothing here is agreed.** Read against core `fmain`, spec `1d946aa` and hgraph `2fbf6ec83`.
-"(inference)" marks what I conclude and no rule states. I/O and the node IR are other documents. Experiments: section 8.
+**Proposed, 25 Dec 2026. Nothing here is agreed.** Version 1 is `engine-core-v1.md`. This version mends the structures after the reviews in
+`reviews/` (`engine-rules.md` F, `soundness.md` S, `lifecycle.md` L, `performance.md` P, `plan.md`, `carbon.md` C), the studies beside it
+(`scale.md`, `references.md`, `dynamic-children.md`), the architect's seven points (comment 168938 on hgl-compiler#2929, A1 to A7) and the
+gaps G1 to G13 of `hgraph-patterns.md`. Read against core `5c2b628`, spec `1d946aa`, hgraph `2fbf6ec83`. The behaviour of the graph is fixed
+by the rules; the mechanism is free. "(inference)" marks what no rule states. Section 9 names the program a test must run for each mend;
+none has run. the study's bench (kept outside the repository) runs the loop of sections 2 to 5 on synthetic nodes; section 8 says what is measured.
 
-## 0. Shape: three kinds of memory in a run, each with one writer
+## 0. From hgraph: kept, and changed with a reason (numbers: the patterns of `hgraph-patterns.md`, hgraph at 2fbf6ec83)
 
-| Memory | Holds | Written by |
+| hgraph pattern | Here | Reason for a change |
 | --- | --- | --- |
-| Plan, one per graph template | Nodes in unique rank order: functions, offset, level, links to inputs, subscriber ranks, port masks | The assembler at start, then never |
-| Block, one per graph instance | Every value: outputs, state, stamps, collection slots, child slabs | Each node, its own part only |
-| Sched, one per run | Due bits of every instance, timer queue, watches, instance records, retire list, values in a feedback, the store | Anyone, through `&mut Cx` |
+| Plan apart from instance; one planned block per graph (5, 24) | Kept | v1's "a heap object per endpoint" was wrong (P3-10) |
+| Valid and modified are times; no clean-up pass (16, 18) | Kept; one word, negative for a loss | Memory: one word a value |
+| Slots never move, erased late (37) | Kept | |
+| Rank order, one pass (6) | Kept; the order `seq` is read from the node IR | The engine has no order of its own (G2) |
+| Every node visited each cycle (6) | A bitset by `seq`: only due pieces | 2.7 ns for each node present (E1): cost 4 |
+| A write calls its subscribers | Subscriber lists in the plan, marked after the body | The marks see the net change; one list serves every child |
+| Activity on the reader (15) | Kept; an input passive by declaration is not subscribed | A wasted visit costs a node visit (P2-5) |
+| Three times a node; a child's next time in four places (6, 25) | No child clock: one bit a level, one hint a node | Cost 4 |
+| A child made by builders, its inputs bound one by one (24, 26) | An image and constants of the template; nothing is bound | Costs 1 and 2 |
+| A fixed child starts inside its host's start (10) | Kept (G3, A2) | |
+| Equal calls are one node (2) | Kept: by the compiler, and by the assembler for launch `const`s, once a template, comparing as HGL does (G1) | |
+| A reader is re-bound when a reference changes (21, 22) | A designation is a value, read through with a generation | No link to re-point; about half of December's runtime fixes were there |
+| Type-erased operations for every value (36) | Typed generated code; an operations record only for keys, store, trace, checkpoint (G12) | Indirect calls a tick |
+| Nodes stored in builder order | Storage along the path of an event, apart from `seq` | 2 to 4 times a node when cold (P2-2) |
+| One node, one call | Pieces | 15 to 30 times warm (P2-3) |
+| Observers before and after each node (7) | A second walk chosen once a run (G9); core has no rules for observers yet | No test per node in the plain walk |
+| Three ways to drive the clock (8); push sources first (9) | Kept (G10, G13); only sources that hold something are due | |
 
+## 1. Structures
 ```rust
 pub type Time = i64;                                     // microseconds; 0 is core's `never`
-#[repr(C)] pub struct Slot<T> { stamp: Time, value: T }  // >0 valid, published then; <0 lost its value then
-pub struct Off<T> { o: u32, _p: PhantomData<fn() -> T> } // made only by Layout::place::<T>()
-pub struct Block { words: Box<[MaybeUninit<u64>]> }      // never moves, never grows
-pub struct Lower<'a>(&'a [MaybeUninit<u64>]);  pub struct Upper<'a>(&'a mut [MaybeUninit<u64>], u32);  // shared; exclusive
-pub struct Entry { eval: fn(&mut Block, &Entry, &mut Cx) -> Flow, off: u32, level_start: u32, links: u32, subs: (u32, u32) }
-pub struct Cx<'r> { now: Time, due: &'r mut DueSet, sched: &'r mut Sched, plan: &'r Plan, outer: &'r Outer<'r> }
-pub struct NodeRef { inst: u32, gen: u32, rank: u32 }    // the only name of a node from outside its instance
-#[repr(C)] struct Scale { out: Slot<f64>, k: f64 }  struct ScaleLinks { a: Off<Slot<f64>> }   // generated, safe
-fn scale(own: &mut Scale, l: &ScaleLinks, lo: Lower, cx: &mut Cx) -> Flow {
-    let a = lo.at(l.a);                                  // one load, one add, one compare
-    if a.stamp != cx.now { return Flow::Idle }           // prologue: was I really woken?
-    own.out = Slot { stamp: cx.now, value: a.value * own.k };
-    Flow::Ticked                                         // the engine then marks plan.subs[e.subs], once
-}
+pub unsafe trait Stored: 'static + Send + Sync {}        // no inline cell; by the generator, the engine, or a native type's author
+pub struct Off<T: Stored>(u32, PhantomData<fn() -> T>);  // private; made only by Layout::place::<T>() (aligned, checked)
+pub struct OuterOff<T: Stored>(u8, u32, PhantomData<fn() -> T>);   // a link n hosts up; taken only by cx.outer
+#[repr(C)] pub struct Slot<T> { stamp: Time, value: T }  // >0 valid, published then; <0 lost its value then; 0 never
+pub struct Table {                                       // not generic: dict, set, key set of a host
+    keys_at: Time, entries_at: Time, net_keys: i32, net_entries: i32, valid_entries: u32, published_empty: bool,
+    touched_at: Time, touched: Chunks<u32>, index: StepIndex, free: Chunks<u32>, ops: &'static KeyOps,
+    key_at: Chunks<i64>,                                 // per slot: time of the key's last change << 2 | held | held_before
+    gen: Chunks<u32> }                                   // per slot: raised when the key leaves
+pub struct KeyOps { size: u32, align: u32, hash: fn(*const u8) -> u64, eq: fn(*const u8, *const u8) -> bool, drop: fn(*mut u8) }
+pub struct RefSlot { changed_at: Time, to: Designation }                     // Designation: steps from a root (section 5)
+pub struct Record { run: fn(Lower, Upper, &Record, &mut Cx) -> Flow, off: u32, links: u16, subs: u16 }  // links and lists follow inline
+pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
+pub struct Header { start_no: u64, due: u64 }            // head of every block; a larger due set follows it
+pub struct Cx<'r> { now: Time, first_start: u64, sched: &'r mut Sched, undo: &'r mut Undo, outer: Outer<'r> }
+pub enum Flow { Idle, Ran(u64 /* exported outputs that ticked */), Fail(Failure) }
 ```
+Three memories. **Plan**, per template: one `Record` per piece in storage order, and the lists of hooks, drops and fields that `init` must
+make. **Block**, per instance: a header, then values. **Sched**, per run: hints, watches, wanted keys, feedback deltas, the cycle's
+re-pointed designations, marks waiting for their level, the retire list. The due word is in the header and a host holds a bit a child
+(`scale.md` 6.2); the engine writes them between bodies, when no view is out, so `Cx` carries no due set (S9). A child is named by its path;
+its `gen` and slot are the host's arrays (`scale.md` 6.4).
 
-## 1. Storage
-One block per graph instance (root, each child of `map`, `switch`, `reduce`), in rank order; a node's part is one struct.
+## 2. Pieces, order, and why the borrows hold
+- **A piece** is the unit of the plan, the node IR and the contract: one or more nodes of one graph function in one Rust function, called
+  directly in `seq` order. An interior node runs when an active input is modified or its scheduler delivered now. In the cycle its instance
+  started, a valid input counts as modified (CTRL-2, END-2); a node with no valid input, no constant to publish and no wake does not run
+  then (C8). An interior output keeps its stamp unless the compiler shows that no reader outside the piece, no `last_modified` and no delta
+  asks. A piece is convex and its nodes are one run of `seq`; each node keeps its descriptor, hooks, drops and scheduler state in the plan
+  (C10).
+- **Slice 1 and the node IR.** Slice 1 emits one node a piece through the function pointer, as the architect agreed; merging comes next and
+  changes no contract (plan P1-1); P2-3's figures say bring it forward (decision 3). The IR carries: per node `seq` and piece; per output
+  exported or interior, and its readers per field; per input passive by declaration; the facts on writes; per template whether the result is
+  made or returned, and the lists of hooks and drops.
+- **`seq`** is the order of evaluation, of the due set and of failures. The engine reads it from the IR. hgraph's order inside a level is
+  the order nodes become ready, not the order of wiring (G2); which one the IR writes is the owner's question (ERR-17). Push sources hold
+  the lowest `seq` (G13). A piece, a branch and a `map` member each run as one step towards the nodes outside them (assumed: the owner has
+  the question). If rank must be kept, a piece is cut wherever a node of lower rank outside it can be due in the same cycle, and most of
+  P2-3's gain goes (C10).
+- **Storage order** is another topological order: a piece is placed after its last input, depth first, so the pieces of one event are
+  neighbours; its `Record` lies in the same order with links and subscriber lists inline (P2-2, P2-4).
+- **Links.** `Off<T>` where the connection has the input's type. Where HGL widens (TYPE-3, TYPE-10: `list<f64, 2>` given to `list<f64>`,
+  `Trade` to an abstract `Priced`) and for a structural composite, the assembler writes a widening: a list of parts, a fixed list seen as a
+  list, a table of field offsets. `In<T>` hides it; the check is the assembler's, by layout id, not rustc's (C10).
+- **The borrow argument.** (1) Storage order is topological: every input of piece p inside its template lies below p's offset. (2) The
+  engine calls p with `split_at_mut(off_p)`: `Lower` is the block below, shared; `Upper` is the rest, exclusive, and gives out p's own
+  struct only. (3) So what p reads and what p writes cannot overlap, whatever `seq` is; `seq` has only to be topological too, so that the
+  inputs have run. (4) A link upward is read through `cx.outer`, the host's `Lower`: the host lies above its own inputs. (5) The target of a
+  designation is an input of the node that made it, or that node's output, so it lies below every reader (inference from END-10); a `ref`
+  through a feedback is the exception and is open (S11). Given up: v1's split at a level for threads inside a graph; that will need pieces
+  grouped into ranges.
 
-| Shape | Value | Validity and times | Delta |
-| --- | --- | --- | --- |
-| Scalar, nullable, atomic | `Slot.value` at the producer, read by reference | One word: `stamp > 0` valid and last published then, `< 0` lost its value then, `0` never; `modified` is `stamp == now` | The value |
-| Struct, tuple, `list<V, N>` | Children in place, each its own slot or store | Each child's stamp; the parent keeps its last tick and a count of valid children | Computed on read: children with `stamp == now`; `removed` is those with `stamp == -now`. Nothing stored |
-| `dict`, `set`, `list<V>` | Slot table: keys, per-slot value, hash index from key to slot. Slots never move | Per slot `born`, `died`, `mark` and `gen`; one stamp for the whole | `touched`: the slots changed in the cycle `touched_at`, each once (`mark == now`) |
-| Window | Ring of `(time, V)` in the producer's struct | Arrival is the stamp; `left: Slot<V>` is the value that left | The newest entry; `removed_value` is `left` when `left.stamp == now` |
-| `ref` result | A designation (section 3) | Stamp of its last change | None |
-
-- **Net delta without a copy (END-5, TIME-7).** No pass clears a flag: a flag is a time compared with `now`, and `touched` is
-  cleared by its owner at its first write of a later cycle. The state before the evaluation is not saved: the stamps give it.
-  A member was held before iff `born < now`. Removing one born in this cycle frees it at once: nothing to report. Removing an
-  older one sets `died = now` and leaves key and value in place. Setting it again in the same evaluation clears `died`: a set
-  then reports nothing, a dictionary `updated` if the value's stamp is `now`. The delta view walks `touched` and tells added,
-  updated and removed from the stamps. A count of net changes, read in the node's epilogue, decides whether the collection
-  ticks: remove-and-restore ends at zero and wakes nobody. Only a collection written whole costs by its size. A scalar is
-  moved in, never compared; a write then `invalidate` needs "was valid before" (END-4): one local, where `invalidate` occurs.
-- **Late erase.** A removed slot is freed after the cycle from a retire list (cost by removals); its generation goes up then.
-  `stop` hooks and delta readers still see the value in the cycle (MAP-7), and no cycle starts with a dead slot.
-- **Reaching a value.** Inside a piece: a field of a generated struct. Between pieces: `lo.at(link)`, the link a `u32` in the
-  plan. A split `map` input adds one index, the child's slot. No indirect call, hash or count.
-- **Branch start (END-2, CTRL-2).** The instance header has `started_at`; for an input from outside the template `modified` is
-  `stamp == now || (started_at == now && stamp > 0)`, and its delta view is then the whole value.
-
-## 2. Waking and the cycle
-- **Unique rank.** Level is one more than the highest level a node depends on (TIME-2). Rank is the position after sorting by
-  (level, order of wiring): unique, and the same in every run.
-- **A write marks nothing.** After the body the engine marks the node's subscribers once, if the output ticked or lost its
-  value: `for r in plan.subs[range] { due.set(r) }`. The lists are fixed facts of the plan: ranks in the same instance, shared
-  by all children of a template. No callback, no foreign code.
-- **Activity is the reader's**: a bit in its own struct, which `passivate` clears. A woken node's generated prologue asks: did
-  an active input tick or lose its value, is a wake of mine due, did my instance start now? If not, the body does not run. So
-  marking may be coarse; a wasted wake costs about 6 ns (E2).
-- **Due set.** A bitset by rank for each instance, in Sched: one word up to 64 nodes, two levels up to 4,096, three above. The
-  walk takes the lowest bit, clears it, calls the node. A mark at or below the running rank is an engine fault, reported and
-  never lost. hgraph visits every node every cycle and takes the least of three times for each, twice (`evaluate_nodes`,
-  `next_node_wake`); E1 prices that loop.
-- **Timers.** One queue for the run: a heap of `(time, NodeRef)` hints. The truth is the node's scheduler state: its pending
-  `(time, tag)` list, or one time for an alarm. Before choosing the next cycle the engine drops hints whose node no longer
-  holds that wake (replaced, cancelled, stopped), so a withdrawn wake makes no cycle (CAP-4, CRUN-4). A window of a duration
-  has one hint, for its oldest value (inference: its exits are in arrival order); its generated `expire` runs before the walk.
-- **One cycle.** Pick T; fire the hints at T; take arrivals from the adaptor queue into their source nodes (CSVC-1, CSVC-3);
-  walk the root's due set, each host walking its due children inside its own rank; drain the retire list. A value fed back
-  schedules T + 1us (CSVC-5).
-
-| Fact | Its one place |
-| --- | --- |
-| Node r of instance i is due now | Bit r of i's due words |
-| Some node of child c is due | Bit c of the host's child set: a summary level of the same bitset, kept by the one `mark` |
-| A node wants a wake at t | The node's scheduler state; the heap holds hints only |
-| The time, and the next cycle's | `cx.now`: a child has no clock. The first live hint or an arrival: no graph caches a "next time" |
-
-hgraph holds a child's next time in four fields (`schedule.children`, `child_wakes`, the child's `next_scheduled_time`,
-`parent_wake`). Here `mark(NodeRef)` from outside an instance sets the node's bit, the child's bit in its host and the host's
-bit in its parent, and stops at a bit already set.
-
-## 3. Dynamic parts
-- **Template.** The pieces of `f` are assembled once per call site into a child plan: ranks, links, port masks, an image of
-  initial state. Every child shares it. A child is one block of the plan's size with a header `{started_at, slot, gen}`, taken
-  from the host's slab: chunks of equal blocks that never move.
-- **One key table per `map`.** Key set, children and result entries are parallel arrays over one slot number (MAP-10). With
-  one split dictionary and no `keys` the source's slot numbers are reused; otherwise a `u32` array maps source slot to host
+## 3. Values and deltas
+- **Scalar**: `stamp`. Generated code reaches a value and its stamp only through the views `In<T>` and `Out<T>`, so a stamp's width and
+  place are the emitter's and the engine's (section 10). `Out<T>` holds the stamp saved at entry, for `last_modified(out)` and "valid
+  before" (END-6), and whether the place was invalidated in this evaluation (END-4); a helper with `var endpoint<T>` is given it (C5,
+  FN-15).
+- **The state before the evaluation** (F2, A4). Where the node IR's facts on writes show a place written twice, an `invalidate`, a removal,
+  or `last_modified(out)` after a write, the first write of an evaluation pushes `(place, old stamp)` on `cx.undo`. The epilogue restores
+  the stamp of a place that was invalid and ends invalid, mends the parent's count of valid children, and empties the list. No word per
   slot.
-- **One key's tick.** The host subscribes to the dictionary. It walks the source's `touched`; for each slot it ORs the port's
-  mask (a constant of the template) into the child's due word and walks it. The child's last node writes its result entry in
-  the host's dictionary in place. The host's epilogue marks the result's readers once.
-- **Start**: take a slot, copy the image, run `start` hooks in rank order, set `started_at`, mark the ports. **Stop**: run
-  `stop` hooks in reverse rank, drop what needs dropping, put the slot on the retire list; its hints and watches die with its
-  generation. Neither allocates while the slab has room (E3: 31-55 ns each for a small child).
-- **State that survives.** An update never touches the child. Remove-and-restore in one evaluation is no change of the key
-  set, so the child keeps its state (MAP-7). A key that returns in a later cycle gets a fresh block.
-- **`switch`, temporal `if`**: one block kept per branch template; a flip is a stop and a start. **`reduce`, tree form**: a
-  binary tree of `f` instances over slot numbers, grown by adding a root. A node with one valid side holds the index of the
-  subtree it passes on and the time that index changed (inference from RED-2). Nothing is re-pointed.
-- **References** (`ref` results, a selection `d[k]`, a branch that returns an outer endpoint):
-  - A designation is a value, `{root, path, slot, gen}`, stored once at its producer, and its reader is a fixed subscriber of
-    that producer. When the designation changes, the reader itself, at its own rank, notes `rebound_at = now` and reads
-    through the designation from then on: one more load and a compare of `gen`. `rebound_at` gives the tick with the held
-    value and the window samples of TIME-10, as `started_at` does.
-  - To hear the target's later ticks: where the candidates are fixed endpoints the reader subscribes to all of them and its
-    prologue filters. Where the target is a collection's entry the reader has a *watch* in Sched under (container, slot),
-    looked up by the container's epilogue per touched slot.
-  - **A stale reference cannot reach a new occupant.** Every read through a designation or a `NodeRef` compares `gen`. A freed
-    slot has a higher one, so the old designation fails: the reader is invalid, is woken once without a tick (END-10) and
-    drops its watch. A slot whose `gen` reaches `u32::MAX` is not used again.
+- **Struct, tuple, `list<V, N>`** written by one node lie in place with a word of their own: a stamp (published at all: a `T?` holding
+  `null`, a composite with no children) and the count of valid children (C5, TYPE-9, END-7). The delta is read from the child stamps; from
+  16 children up from a `touched` list, with the stamps in their own array (P2-8). A structural composite (`Quote(bid: bid, ask: ask)` in a
+  graph makes no node, TYPE-5) has no storage: tick, validity and delta are read from its parts.
+- **A dictionary has two planes** (F4, G7, A3). Keys: `key_at` and two flags; with `key_at == now`, `held` alone is added, `held_before`
+  alone removed, both removed and restored. Entries: each entry's own `stamp`. `keys(d)` ticks on `net_keys`; `d` ticks on `net_entries`, on
+  a change of validity, or when a child was sampled or left (F5d, F9); `d` is valid with a valid entry or published empty. A slot enters
+  `touched` once. Per slot 12 B beside key and entry; v1 had 32.
+- **Removal walks the value** (F1): each valid child gets `-now`. A restore in the same evaluation starts from an invalid V. For a slot that
+  ends removed the writer's epilogue raises `gen` (S6); the key and the bytes stay for the delta's `removed` until the drain. A read through
+  a designation, and the split input of the leaving child in its `stop`, say invalid (F3, A1, MAP-7).
+- **`list<V>`**: entries by position in `Chunks`, and `size` with its own stamp. Clearing a position in bounds is the entry's `-now`: no
+  change of size, no generation (C6, END-10).
+- **Window**: ring, arrival stamp, `left: Slot<V>`. `modified` and `last_modified` are the later of arrival, exit and sample; emptied by
+  exits it stays valid; in a parent's delta an exit alone gives `null` (C5, END-9, TYPE-16c). A sample (branch start, new designation) is
+  modified with no delta; a `signal` is modified and no more (F5a).
+- **Off the event** (P2-6): `Chunks` never move; the index grows in steps (two tables, a bounded number of moves per insert) or is sized by
+  a launch figure; chunks are touched ahead; the retire list is drained in slices when nothing waits. An insert that finds its key still
+  awaiting the drain takes the slot back.
+- **Key operations** (G12): size, alignment, hash, equality, drop; a move is a copy of bytes. The table calls them only where its own state
+  is whole (S7). A block is allocated at 16 bytes; `place` refuses a type that needs more (A7).
 
-## 4. Safe Rust
-- **The fight.** A node holds `&mut` to its output and state while it reads other nodes' outputs in the same allocation.
-- **The shape.** Everything a node reads was written at a lower level: the graph has no cycle, a value fed back waits in Sched
-  for a node of its own to publish it next cycle, and a designation names only what reached its producer (inference). So the
-  block is split at the node's level with std's `split_at_mut` into `Lower` (shared) and `Upper` (exclusive), and the node's
-  struct is taken from `Upper`: the borrow checker proves the aliasing. Scheduling state is another object.
-- **Children.** The host's struct owns slab and result: a child's block and its result entry are disjoint fields of the host's
-  `&mut`, and child nodes read the parent's `Lower` through `cx.outer`. In the `reduce` tree a parent's index is below its
-  children's: the same split.
-- **Generated code has no `unsafe`**, and wiring is typed Rust (`n.a = px.out()`): rustc checks every link's type.
-- **The unsafe core**, about 150 lines in one module: `Lower::at::<T>` and `Upper::own::<T>` (a word range seen as a `T`),
-  `init::<T>` and teardown, and the same over slab chunks. Its invariants:
-  1. An `Off<T>` comes only from `Layout::place::<T>()`: aligned, sized, overlapping nothing. An entry's function and offset
-     are made together by `Assembler::add::<N>()`.
-  2. Every placed value is initialised before its first view, dropped once, never moved.
-  3. An offset is used only with blocks of its own layout: links live in that plan; an id is compared in debug.
-  4. `at` checks that its range ends inside `Lower`, `own` that it lies inside `Upper`: shared and exclusive views cannot
-     overlap whatever the generator emits. The check costs nothing measurable (E2).
-  5. Stored types are `'static` and `Send`; they hold offsets and handles, never a reference, `Rc` or `Cell`.
+## 4. Waking and the cycle
+- **Marks.** After the body the engine marks the lists of the exported outputs in `Flow::Ran`. An input passive by declaration is in no
+  list. An input the reader can `passivate` stays listed and the reader's prologue filters, as agreed. A bit an edge beside the due word,
+  tested by the marker, is built in the bench and is no better there (section 8): the cost of the wasted visit is where the reader lies, so
+  the plan numbers and stores such a reader beside its writer. Lists are per field where the compiler sees readers of single fields.
+- **Due set.** The header's word, with more words behind it where a template has over 64 pieces; a host holds one bit a child. A mark from
+  outside walks the path down from the root, sets a bit a level and stops at a set bit. A mark for a reader in another instance (a watch)
+  waits in Sched until the walk is back at the level that owns it; that reader is later in `seq`.
+- **Timers** (L6, P2-7). Scheduler state: the pending wakes, `delivered` (CAP-4: `is_scheduled_now`) and `hinted`. At most one hint a node:
+  pushed when its earliest wake moves before `hinted`; a hint that fires early pushes the true next time. Hints are grouped by time, one
+  queue for the run: firing a group sets bits that the walk takes in order, so a burst is linear. Measured: all due at one time 4 ns a hint
+  against 68 to 107 for a heap of single hints; each at its own time, ten a cycle: 228 to 302 against 139 at 100,000 hints and 932 at
+  1,000,000. A withdrawn wake makes no cycle (CRUN-4). For an `alarm`, `scheduled()` is false in a cycle where an active input ticked or was
+  invalidated (C8, TIME-11).
+- **A wake at `now` asked in `start`** sets the piece's due bit and makes no hint (F6).
+- **T** (L5, G8, G10). One queue of hints, in evaluation time, and one `next()`; three drivers. Simulation: the first live hint. Real time:
+  hint h if h <= max(clock, last + 1us), else that maximum when an arrival waits; the I/O loop's one wait takes h as its deadline; a
+  wall-clock wake is a second kind of hint, and one already due makes the next cycle. Stepped from outside: `step(to)` refuses to pass a
+  hint. A value fed back makes no cycle at or after `end` (CSVC-5).
+- **A window's exit** makes a cycle only where the plan has a reader of it. L11 finds no rule for that cycle: END-9 is it.
+- **A walk cut short** (L2, A-small, C9). One routine: clear the due words of the failed instance and all below it; run the failed piece's
+  epilogue without marks; drain that sub-tree's retire entries. Kept for one step later: a first evaluation not reached (a bit in
+  `start_no`), and a scheduler wake already delivered to a piece not reached, or a `yield` chain would die (SOURCE-3; inference). The piece
+  that failed is not run again; wakes by inputs not reached are dropped (hgraph#2434, hgraph#2454, read from the issue texts only).
 
-## 5. Generated code and engine library
-| Engine, its own crate, compiled once | Generated for a program |
-| --- | --- |
-| Loop, due set, timers, Sched, assembler, block, slab, slot table, window ring, designations and watches, hosts of `map`, `switch`, `reduce`, capture, the shared crate of value rules, walkers for trace and checkpoint | For each node kind: struct, links, `eval` with prologue and epilogue, `start`, `stop`. For each graph function: `build(&mut Assembler, consts)`. Value functions, struct and delta types, a static `NodeDesc` (name, file and line, field table) |
+## 5. Children
+- **Fixed children** (A2, G3): a `map` over `list<V, N>` and the graph of a `capture` are part of the host's template: their blocks lie in
+  the host's struct, they start inside the host's `start` in `seq` order (RUN-4) and stop with it; no slab, no key table. A `switch` or `if`
+  holds its branches' blocks the same way; a branch starts when it is selected, fresh, with a new `gen` (CTRL-2). v1's "never inside a
+  `start`" is withdrawn.
+- **Dynamic children.** Start: slot, copy of the image, which holds no value that owns memory; the listed `init`s make those (C1, S8); the
+  listed `start` hooks, `start_no`, due bits. Nothing is bound, nothing is registered. Stop: the listed hooks in reverse, `gen` raised, due
+  bits cleared; drops, frees of nested hosts and return of pages wait for the drain (`scale.md` 3.4).
+- **Three passes of a host** (F7, F8). 1: over the sources' `touched`, update `held`, the count of sources holding each key. 2: stop the
+  leaving, which do not run again, then start the entering. 3: walk the due children in slot order. A key that moves between the sources of
+  an `.outer` join never leaves.
+- **The result** (F13, A5). The value column of the result is the slab: the entry of key k is the result field of block k
+  (`dynamic-children.md`); the keys are the host's table; no entry is made at start. So a result made by the child's last piece and one that
+  other pieces of the child read too are one case: a piece writes its own struct, the others read it below them. For a child that returns an
+  outer endpoint or a `ref` the host is the resolver: a value of 16 B or less is copied into that field when the target ticks (a watch, the
+  host's inbox), a larger one is a `RefSlot` read through. Measured in `references.md`: 10 to 12 ns a child a tick, 22 to 26 at 1,000,000
+  children; the rules are silent on such a child (its decision 1).
+- **`reduce`.** Tree: level arrays of pair results over slot numbers; growth adds a level on top and nothing moves (16 B a key in
+  `scale.md`'s prototype). One valid side passes through. Two valid sides call `f` directly where it is a value function; where `f` has
+  state the pair owns an instance in a slab by pair index, stopped when a side leaves and fresh when it returns (RED-2). A level is written
+  while the levels below are read: the same split, over arrays (S10). Ordered form: a chain over positions, each step reading the last valid
+  step below (F10, RED-5). Each pair holds a bit: a valid member lies below it. Pass-through and `zero` go by that bit, never by what `f`
+  gave (C7, RED-2).
+- **A designation** is a list of steps from a root: a field; a table entry `(slot, gen)`, which expires for good (END-10); a list position,
+  also counted from the end, which is logical: empty while the list does not reach it, and following the list as it grows (C4, FN-16,
+  IDX-6). `books[v][s]` is two entry steps.
+- **One resolver a reference** (`references.md`, its form S; C3, C4, C11). The plan builder puts a resolver piece after the source of a
+  `ref` and its candidates, below every reader. It holds what the reference named and showed, the watch on the target and the wanted key,
+  and copies a value of 16 B or less into an ordinary slot: readers are plain, in any instance, and none registers. Measured there (load 226
+  to 246): with 1,000 readers 6.4 to 6.6 ns a reader against 6.3 to 6.5 direct and 10.5 to 13.8 where each reader resolves; flat with chain
+  depth (6.8 at depth 4 against 20 to 25); a candidate that is not designated, ticking under 1,000 readers: 29 ns a cycle against 9.7 to 12
+  us. It loses with one reader (38.8 against 25.9 ns a cycle). The state is needed by rule: END-4 in the cycle of a move, a removal by what
+  the reader held, and one endpoint reached through two references (FN-16: no tick) cannot be told from stamps on the writer. "Each reader
+  registers" and `sampled_at` are withdrawn.
+- **Collections and windows** are not copied: their readers resolve inline and hold the bits of what they showed, so the delta of a
+  re-pointed reader is membership now against membership shown, by key (G5); by size, and only when the delta is read (5.8 to 23 ns an entry
+  there).
+- **Watches** belong to resolvers and hosts: a head a slot and wanted keys by key in Sched, fired from the owner's epilogue; an entry is
+  `(path, argument)`, 24 B; a host has an inbox. A stale one is dropped when met, by its generation.
+- **A selection is not a saved `ref`** (F11, G4). `d[k]` keeps its keys and its resolver resolves level by level: a level with an entry is
+  watched, one without is in that table's wanted keys, looked at on insertion only; a growing list: a watch on its size.
+- **A quiet selection** (`tick_on_change: false`): the resolver adopts the new target with the target's own stamp, so neither followers nor
+  value readers tick (C3, END-6, CTRL-13). Any other flip of `if` or `switch` ticks the resolver's slot, also when both branches are one
+  connection (F5b). A `ref` input, a follower, wakes on `changed_at`; after its target expired, a write of the empty designation wakes the
+  follower once and no value reader (C4, TIME-10).
+- **Away and back** in one evaluation nets to nothing (G6, TIME-7): the resolver runs after the writer and sees one designation.
 
-- **Nothing in the engine is generic over a node or a template.** A host takes `&'static Template` (functions and sizes): one
-  indirect call per child cycle, and the host's code exists once. The HGL compiler instantiates generics itself and emits each
-  distinct node kind once.
-- **Containers** are a `SlotTable` that is not generic (stamps, index, free list, `touched`), kept out of line, under a thin
-  typed shell. Measured, 1,000 value types through a dictionary, release: 17.7 s and 1.77 MB against 36.9 s and 2.81 MB when
-  generic; but only with the core `#[inline(never)]` or in another crate (inlined, the split was slower: 76.6 s to 53.6 s).
-- **One Rust crate per HGL module.** Measured, 2,000 node kinds (40,000 lines), 12 jobs: one crate 7.9 s dev, 17.9 s release,
-  4.4 s after a one-line edit; ten crates 1.6 s, 2.1-3.6 s, 0.8 s. Dev builds: generated crates at `opt-level` 0, the engine
-  at 3. No derive, proc macro or `format!` in generated code: codecs, trace and checkpoint read the static field tables.
-- **Dispatch.** One function pointer per node evaluation. Merging the nodes of a graph function whose wiring no launch `const`
-  decides into one piece (direct calls, local due bits) is the merging already agreed as an optimisation: 4-5 times per node
-  (E2).
+## 6. The unsafe core: invariants as types
+1. `place<T: Stored>`: `'static`, `Send`, `Sync`, no inline cell (S1, S6, S7). Private fields, no `forge`, checked sums (S4, S10).
+2. A view is made only by `Instance::walk`, which holds a block with the records of its own template; nothing takes a block and a record
+   apart. A child block taken from a slab is compared with its template's id in every build (A7, S3).
+3. A link upward is `OuterOff<T>`, taken only by `cx.outer`; the assembler compares layout ids at start in every build.
+4. A split is made from a `Record`: aligned (S5). `at` and `own` check bounds (free: 6.83 against 6.77 ns, P).
+5. Values are made only by the start routine. A guard on its stack counts values made and nodes started; on a failure or an unwind it stops
+   and drops exactly those at once, so a live instance is whole and stores no count (C12, S2, S9). A slot whose `gen` is at its last value
+   is not used again.
+6. Native code gets `&T` and `&mut T`, never an offset or a view (A7). `engine-bench/src/ucore.rs` builds these six: an offset carries its
+   plan's id, compared at every read (8 B a link); links are typed and lie inline in the record; its 5 tests pass under Miri (nightly 1.103
+   as found in `reviews/soundness-work`, strict provenance, stacked and tree borrows). 484 lines, about 50 of them with `unsafe`. Generated
+   code is `#![forbid(unsafe_code)]` and has no `static`. Miri runs the module in CI; the review's ten programs are its first tests.
 
-## 6. Failure, `capture`, stop order, checkpoint
-- An HGL failure is a value: `eval` returns `Flow::Fail`, never a panic. The walk stops at once: no higher rank, no later
-  cycle (ERR-5). Node, file and line come from `NodeDesc`; with unique ranks "the first failure in evaluation order" (agreed
-  today, hgl_spec#636) is one node. A Rust panic is an engine fault, caught where the run was called: the run fails, no `stop`
-  hook runs.
-- **`capture`** is a host with one child. When the child's walk fails the host clears the child's remaining due bits
-  (inference: "ends the failed pass"), keeps the child and its writes (ERR-8) and publishes `.error`.
-- **Stop order (CRUN-6).** An instance starts its nodes in rank order in one go, and children are made during evaluation,
-  never inside a `start` (inference: the order of starts has no rule). Sched keeps the live instances in start order; the end
-  walks that list backwards, each instance in reverse rank up to the number that started.
-- **Checkpoint** (TIME-6: a facility, not a promise). Taken between cycles only: due sets empty, retire list drained. It needs
-  node `state`, outputs with stamps, pending wakes (the heap is rebuilt), values in a feedback, each host's keys in slot
-  order, the store, and adaptor and channel state (no rule yet). Designations and watches are written by path and key, not
-  slot and `gen`; a node is known by path and kind, not offset. To keep it possible now: every state and output type has a
-  field table, and `init` is apart from `restore`.
+## 7. Failure, stop, order, checkpoint
+- **A failure** carries the site of the operation that failed (file and line, also inside a `const fn`: the value function returns it), the
+  node and the path of its instance; an `error` raised again keeps its first site (C9, ERR-4, hgl_spec#636).
+- **A panic in node code** (A6, L1): caught once, round the walk; the cursor names the node. The run fails as an engine fault and no
+  `capture` takes it; every node that started is stopped (CRUN-6), the node that panicked too: generated code is safe Rust, so its fields
+  are whole values. A second panic in a `stop` is caught and stopping goes on. v1's "no `stop` hook runs" is withdrawn.
+- **Stop order** (L4, RUN-4): starts follow `seq`; each instance start takes the next `start_no`, a branch started again a new one. The end
+  of a run sorts the live instances by `start_no` and stops them in reverse, each in reverse piece order. A node whose `start` failed is not
+  stopped; a failing `stop` does not end the stopping; the first failure in order is reported (hgraph today; L's questions O3, O4). A `stop`
+  hook reads the last cycle's time (O8).
+- **Determinism** (L9, G11). The index is never iterated and its seed is a constant; a `for` follows slot order; the checkpoint holds slot
+  numbers and the free list in order. No `mul_add`, no fast-math, one libm in the value crate.
+- **Checkpoint** adds to v1's list (L10): `start_no` of every instance, the `reduce` levels, delivered and pending wakes, dropped-wake
+  counts, activity, each resolver's state and designation, watches, wanted keys, pending arrivals.
+- **Generic nodes** (A-small): an instance whose types come from another module is emitted in the crate of the module that asks for it; two
+  askers hold two copies. Build time only (inference; for the study of builds).
 
-## 7. Several threads later
-A node touches its own struct (`&mut`), lower levels (`&`) and `Cx`. Parallel evaluation needs no more:
-- **Children of a host**: disjoint blocks and entries, the parent's `Lower` frozen while the host runs. Each child gets a `Cx`
-  that buffers timers, watches, marks and log lines; the host merges them in slot order.
-- **Nodes of one level**: `Upper` split into the nodes' structs; `Lower` ends at the level's start, which is why the split is
-  by level and not by node. Marks go to per-thread buffers or an atomic OR.
-- Kept from day one: no global or thread-local state, `Send` values, every effect outside the own struct through `Cx`, and the
-  failure reported is the lowest rank's.
+## 8. The four costs: measured, counted, quoted
+Measured = the study's bench (kept outside the repository), this document's loop (pieces, storage along the path, records inline, a bit a child in the host, two
+planes, bounded drain) on synthetic `f64` nodes: one run each, release, the build host at load 135 to 150 on 128 cores, so +-30 %. Warm =
+least of 5 means; cold = median after 64 MiB walked, an upper bound. Counted = from the structs. Quoted = `scale.md` (its own prototype) or
+`performance.md`.
 
-## 8. Cost and experiments
-Build host under a load average of 150-260 on 128 cores, release builds, minima of 5-7 runs: read every figure as ±20%. The
-code is hand-written in the shape the generator would emit (`design/bench/rt`; builds in `ct`, `ws`).
-
-**E1. Four nodes due of N, per cycle.** "Scan" copies the shape of hgraph's loop, not hgraph.
-
-| N | Scan | Bitset | Binary heap with a flag per node |
+| Cost | hgraph (measured in `scale.md`) | Measured here | Counted or quoted |
 | --- | --- | --- | --- |
-| 10 | 41-48 ns | 15 ns (two levels), 25 ns (three) | 9-12 ns |
-| 1,000 | 2.6-2.7 us | 15 ns, 25 ns | 8-9 ns |
-| 100,000 | 254-264 us | 22-25 ns (three levels) | 9-12 ns |
+| 1. Construction | 11 us and 2.3 to 2.6 KB a node | 91 to 98 ns a node to the first tick, at 1,000,000 and at 10,000,000 different nodes: assemble 53 to 57 (`place`, record, `const` by index), instantiate 9, first tick of all 24 to 35; 15 allocations; plan 36.7 B and block 24.9 B a node | The image is 24.9 B a node more unless the root's is released after start. `scale.md`'s 19 to 36 ns is a floor: no `place`, record or `const` read |
+| 2. Start and stop of a member | 133 us and 19.8 KB a child of 10 | Member of 2 nodes, one a cycle, the whole cycle with its source dictionary and a reader: start 238 to 309 ns at 100,000 members, 385 to 493 at 1,000,000; stop 334 and 780. The source dictionary alone: 82 to 92 and 201 to 276; 191 and 683 (with the bench's pick of a random live key). The rest, by subtraction, is the member: start 150 to 220 ns, stop 100 to 145. A start into a slot freed long ago (309, 493) costs more than one into fresh memory in a row (238, 385): the slot is cold. Load of all in one cycle: 91 to 157 ns a key. Allocations in 1,000 stop, start and tick cycles: 0 | `scale.md`, 64-bit stamps, without a source: start 79 to 91 ns into a slot just freed, 176 to 214 into fresh memory, stop 62 to 74; a child of 10: 229 B (237 with `start_no`), 262 ns, 312 with the first evaluation; of 50: 869 B, 713 ns. v2's "170 to 216 ns and 189 B" was the 32-bit layout: withdrawn |
+| 3. Memory | 9.1 KB a child of 3 | 95 B a key of the smallest `map` with its source dictionary, by a counting allocator less the 32 B of the load's own write lists: source table 32 to 35 (key 8, key time 8, generation 4, index 8 to 11, delta list 4), entry 16, member block 40, bits 0.3, result's delta list 4 | 44 B of it are stamps and generations (v1: 104 of 170 to 190). The index is sized by a launch figure; chunk slack is not in the figure |
+| 4. Scheduling in a map | every node of a woken child is scanned | Quiet 6 to 7 ns a cycle. 10 random keys due: 175 ns a key at 100,000 members, 322 at 1,000,000, of which the source dictionary 42 and 207, so the map 115 to 135. 1 key: 535 and 617 (source 148 and 454). Cold 1.1 to 5.8 us a key. All due: 19.5 and 79 ns a key (source 7.8 and 68), so the map 11 to 12 ns a member of 2, linear. A random key is a miss in each of index, key planes, entry, block and bits (inference from the 1 against 10 figures) | `scale.md`, 10 random of 1,000,000: 218 to 263 ns a child of 2, 300 to 430 of 10, 910 to 945 of 50; all due 21 ns a child of 2. v1's "30 to 56 ns a key" held only inside the cache (10,000 keys): withdrawn |
 
-The scan costs 2.6 ns for each node that exists. The heap wins on one chain and loses 3-5 times when many are marked at once
-(16 to 4,096 of 100,000: bitset 6.6-7.8 ns a node, heap 20-36 ns). Choice: bitset.
+**A node** (measured: an event is a source and 16 nodes of 16 kinds among 106,250; ns a node, warm and cold). v1's order, by rank: 73 and
+654. `seq` by rank, storage along the path: 36 and 484. Both along the path: 32 and 302. Merged into two pieces of 8: 6.4 and 181. Among
+10,000,000 nodes: 137 and 362 single, 55 and 228 merged. So storage order halves a warm node, one step (`seq` along the path too) takes a
+third off a cold one, and merging gives 5 times warm. `performance.md`'s X1 had 82 to 153 and 600 for the first, 4.7 to 5.9 and 150 for the
+last. **A passive reader** (measured twice, warm; the two runs differ by up to 190 ns an event, so only the sign is shown). Numbered and
+stored beside its chain: the wasted visit is not measurable (-37 ns an event). Numbered or stored far from it: +80 to +310. The edge bit:
+-28 to +205, no better. Not subscribed: 0. The cost is the misses on the reader's due word, record and block, not the visit; decision 4
+stays a.
 
-**E2. A scalar tick through a node**, chains of 1,000 and 100,000, per node evaluation, mark, walk and call included: block
-with split borrow and function pointer 5.9-7.3 ns (6.1 with the bounds check, 6.2 without); typed arenas of `Cell` 4.7-6.7 ns;
-eight nodes merged into one piece 1.1-1.3 ns. Expected for a real node: 6-8 ns and its body; the cost is the trip through the
-due set and the call, not the access to values. hgraph's recorded 36-52 ns a node was Python-driven: an order of size only.
+**Limits a slice must meet** (`scale.md` sections 2 and 6: tests that count and fail, in the engine's suite from slice 1). Allocations: a
+tick, a quiet cycle, a start into a slab with room and a stop make none (here 0 in 1,000 cycles). Bytes: plan <= 64 a node where every node
+differs (here 36.7), block <= 16 + 16 a scalar node, host <= 96 a child, a template's plan equal at 1 and at 100,000 children, `reduce` <=
+16 a key, one hint a node. Work: children visited == children due, nodes evaluated == nodes due, binds at a start == 0, slots visited in
+rising order. Budgets, recorded with the load and reviewed, not asserted: first tick 100 ns a node (here 91 to 98), start of a child of 10
+in 500 ns (not measured here), a stop no more than a start (here, by subtraction), one key due of 1,000,000 in 1 us (here 322 to 617 ns for
+a member of 2), all due 10 ns a node (here 6), a quiet map 10 ns (here 6 to 7). Huge pages are a setting, never the default: the first touch
+of 1 GiB took 73 s on this host (`scale.md`).
 
-**E3. One key through a `map`**: dictionary, host, child of two nodes (one with state), result dictionary, one reader.
+## 9. Each mend and the program a test must run (sketches; spellings as the reviews quote them)
 
-| Keys | Whole cycle | Of that, the source's dictionary write | Stop or start of a child, mean |
-| --- | --- | --- | --- |
-| 100 | 46 ns | 15 ns | 31 ns |
-| 10,000 | 81 ns | 25 ns | 55 ns |
-| 1,000,000 | 824 ns | 302 ns | 253 ns |
+| Id | Mend | Smallest program, and what it must show |
+| --- | --- | --- |
+| F1, C6 | Removal stamps the children | `out: dict<i64, Pair>` holds `1: Pair(a: 9, b: 9)`; one evaluation removes key 1 and sets `a: 1`: delta `1: (a: 1, removed: ["b"])` |
+| F2, A4, C5 | `cx.undo` | `out: list<f64, 4>` invalid; `out[i] = 1.0; invalidate(out[j])`, `i == j` at run time: no tick, no `removed`. `out = 1.0; log(last_modified(out))`: the earlier time |
+| F3, A1 | Split input invalid in `stop` | `map(f, prices)`, `f` holds `stop { log(valid(price)) }`; remove "a": false |
+| F4, G7, A3, C6 | Two planes | `let r = map(f, prices)`, `f` silent: adding "a" ticks `keys(r)`, not `r`, and `valid(r)` is false; `invalidate(out)` in the child later ticks `r` with `removed: ["a"]`, not `keys(r)` |
+| F5a | A sample has no delta | `map(f, prices, w)`, `w` a valid window; add a key: the child sees `modified(w)` and `delta_value(w)` is `err` |
+| F5b | A flip ticks | `if c { a } else { a }`: a flip of `c` ticks the reader once with the held value |
+| F5c, C3 | Quiet selection | `if {tick_on_change: false} c { a } else { b }`: a flip does not tick; `last_modified` is the selected result's |
+| F5d, F9, C6 | Tick on validity | `out: set<i64>` never published; add 1 and remove 1 in one evaluation: valid, empty, one tick |
+| F6, C8 | Due bit from `start` | `map(f, prices)`, `f`: `start { schedule(scheduler, 0s) }`, `when scheduled() { out = 1 }`: 1 in the cycle the key enters |
+| F7 | `held` | `map{join: .outer}(f, xs, ys)`; one cycle removes "a" from `xs` and adds it to `ys`: the child's state survives |
+| F8 | Stops first | `map(f, prices, tick)`; `tick` publishes in the cycle "a" leaves: the child of "a" does not run |
+| F10, C7 | Ordered form, fresh step | `reduce(sub_, xs, 0)` over a list; invalidate `xs[1]`, set it again: the step's state is fresh |
+| F11, G4 | Wanted keys | `let p = prices["a"]` with "a" absent; add "a": `p` ticks. Remove and add later: `p` ticks with the new entry |
+| F12 | Feedback holds the delta | A service loop over a `set`: the far end's delta equals the near end's, one step later |
+| F13, A5c, C3 | Entries that are designations | `fn pick(p: f64, key: str, book: dict<str, f64>) -> f64 { book[key] }`; `let r = map(pick, prices, book)`: a tick of `book["a"]` gives `delta_value(r)` with "a" only |
+| A5b | A result read inside the child | `fn f(p: f64) -> f64 { let m = mid(p); log(m); m }` under `map`: the log and the entry agree in every cycle |
+| A2, G3 | Fixed children | `map(f, xs)` with `xs: list<f64, 3>`, `f` logs in `start` and `stop`: three starts in graph order during the graph's start, stops reversed |
+| G1 | Equal calls | `let a = f(x, n); let b = f(x, m)`, launch `const n = 1, m = 1`, `f` logs in `start`: one line |
+| G5 | Re-pointed set | `a = {1, 2}`, `b = {2, 3}`, `let s = if c { a } else { b }`; flip `c`: added `{3}`, removed `{1}` |
+| G6 | Away and back | A node sets its `ref` result to `b` and back to `a` in one evaluation: the reader is not evaluated |
+| G8, L5 | Wall clock, T | `yield 10ms` a hundred times: times are exact multiples. A wall-clock wake already due: the next cycle (integration tier) |
+| G10 | Stepped run | `step(to)` past a pending wake: refused, the wake is not lost |
+| S6 | Generation at stop | A `ref` into a `switch` branch, read by a later node in the cycle of the flip: invalid, never the new branch's value |
+| A6, L1 | Panic | `fn f(x: i64) -> i64 { when modified(x) { return native_that_panics(x) } stop { log("stopped") } }`: the failure names `f`; "stopped" is logged, also when a second `stop` panics |
+| L2 | A walk cut short | `capture(g, d)`: `g` holds a failing node and `map(h, d)`, `h` holds `yield 1s`; fail in the cycle a key is added: the key's entry comes one step later, its wake after 1 s |
+| L4 | `start_no` | Nodes log in `start` and `stop`; a `switch` flips twice: the stop log is the start log reversed |
+| L6, P2-7 | One hint a node | `when modified(x) { schedule(s, 30s, tag: "idle") }`, a million ticks: one cycle 30 s after the last; the queue holds one hint |
+| L9, G11 | Order saved | `format(d)` after `a, b, c`, remove `b`, add `z`, add `b`: equal across a checkpoint taken at each cycle |
+| P2-2, P2-3 | Storage order, pieces | A diamond `h(f(a), g(a))` built in both storage orders, as one piece and as three: four equal traces, `last_modified` included. Miri on the split |
+| G13 | Sources first | An adaptor's value and a timer due at one time: one cycle, and every node of it sees the arrival |
+| S1-S10, A7, G12, C2 | The unsafe core | No HGL program: the ten programs of `soundness.md` under Miri in CI, and a key type whose `hash` panics inside an insert |
+| C1 | Image and `init` | `fn tagged(x: i64) -> str { state prefix: str = "heap"; when { prefix += "!"; return prefix } }` under `map` with two keys: each child has its own text (and Miri on the start) |
+| C3, C11 | Resolver | `map(child, ks, a, b)`, `child` returns `pick(key == "a", a, b)`: a tick of `a` gives a delta with "a" only. 64 readers of `pick_slot(idxs[i], a, b, c, d)`: a tick of `a` evaluates only those that name `a` (count) |
+| C4 | Steps | `read_one(pin_tail(xs, latch))`, `xs` empty at the latch: ticks at the first value of `xs` and follows the last position. `read_one(books[v][s])` across a removal and return of `books[v]` |
+| C4 | Follower after expiry | A target expires; the producer then returns the empty designation: a `ref` follower runs once, the value reader does not |
+| R2 | State of a reference | `follow(route(g, pick(f, x, y), x))`; one cycle moves `inner` from `x` to `y` and turns `g` false: `x` before and after, so the reader is not woken (decision 2 of `references.md`) |
+| C5 | Composite word, parts | `watch_quote(Quote(bid: bid, ask: ask))`: `(valid, all_valid)` as one side ticks, then both. A `Quote?` holding `null`: valid and all valid |
+| C5 | Window exit | `read_box_delta` over `rolling_window<i64, 3us, 0s>`: at the exit time modified, `delta_value(b).w` is `null`, `valid(b.w)` true |
+| C6 | List gap | `delta<list<i64>>(removed: {0, 1})` on `[10, 20]`: size 2, invalid; a `ref` to `xs[0]` has not expired |
+| C7 | Member bit | `reduce{associative: true}(sum_q, qs, zero)`, one `Quote` valid but not whole: no result, not `zero` |
+| C8 | Start wake, alarm | `if open { watch_any(x) }`, `x` invalid when `open` turns true: `watch_any` does not run. An `alarm` due in a cycle its input ticks: `scheduled()` false |
+| C9 | Kept wake, site | `capture(inner, x, t)` of `carbon.md` finding 9, `x = 0` at `t + 1us`: `c.error` names the line of `12 // x`; 7 comes one step later, 8 at `t + 3us` |
+| C10 | Widening, one step | `read_any_list(pair) + read_priced(hold(t))`, `pair: list<f64, 2>`, `t: atomic<Trade>`, two modules: builds and runs. Nodes of ranks 0 and 1 failing in one cycle, the second merged into a piece: the report the owner's answer fixes |
+| C12 | Start guard | `map(child, xs)`, `child = ok_start(x) + fail_start(x, 0)`: "started" and "stopped" are both put; the run fails in phase start |
+| P2-6 | Growth off the event | A `dict` loaded with 1,000,000 keys, one a cycle: no cycle above a stated bound (bench, not conformance) |
 
-Expected: 30-60 ns a key while the map fits the cache. At a million keys each array is a cache miss, so a slot's data must sit
-together and beside its child. hgraph's recorded 210-263 ns a key and 5.7-7.7 us a `switch` flip are other workloads.
-
-## 9. Rejected, and risks
-Also rejected: the whole program as one generated struct and function (wiring depends on launch `const`s; kept as merging).
-1. **Typed arenas of cells** (`Vec<Cell<T>>` per type, indices: the only design with no `unsafe`). Equal speed for scalars
-   (E2). Rejected: a struct's fields and a node's state scatter over arenas; values that are not `Copy` need `RefCell` (a
-   flag, a check and a panic path per read) or clones; a child is no longer one block, so start, stop and checkpoint work type
-   by type; `Cell` is not `Sync`, so threads later would be a redesign.
-2. **hgraph's shape in Rust**: a heap object per endpoint, type-erased operation tables, subscriber callbacks run inside a
-   write, references as links re-pointed on change. In Rust that is `Rc<RefCell<..>>` with borrow panics at run time, and it
-   keeps what the collected facts of 25 Dec say to avoid: 8-10 indirect calls a tick and the moving links behind about half of
-   December's runtime fixes (their figures, not re-measured).
-
-Risks: rules this had to assume (order of starts, rank between a `map`'s children, what a capture leaves due, a checkpoint's
-contents, a stop asked by a node); the same first failure on both targets needs hgraph's order within a level; a reader of
-many candidate targets is woken by each; invariant 3 is checked in debug builds only; large maps are bound by cache misses;
-hooks, watches, windows, feedback and services are not prototyped; figures are from a loaded host and hand-written code.
+## 10. Refused, differences, open
+- **Refused.** Abort on a panic (S 7): CRUN-6 asks for `stop`. Children run by ascending key (L7, O2): a sort in the scheduling path and an
+  order over every key type; the architect leaves the order open (ERR-17), so the engine uses slot order and no program may rely on it.
+  Storage in `seq` order (P2-2 shows the cost). "A window's exit cycle has no rule" (L11): END-9. A word per slot for the old stamp (F2's
+  second option): 8 B on every slot against a list used by few nodes.
+- **Not covered.** Observers beyond the second walk (G9: no rules yet). Record and replay of a real-time run (L8): the arrival tap can log
+  `(T, instance, count)`; no rule says what. A window through a feedback (F12) and `mesh`: not designed. Values read in place from shared
+  memory (C10): `In<T>` is the only door generated code has; the layout of a value outside the block is `memory-types.md`'s.
+- **The studies beside this one.** Taken, and cited where used: from `scale.md` the due word in the header, the host's arrays, level arrays
+  for `reduce`, lists of hooks and drops, and its limits as counting tests; from `dynamic-children.md` the result column and paths; from
+  `context.md` that a captured input is an `OuterOff`, so a child's start does nothing for it. Differences: (1) `scale.md` 6.1: 32-bit
+  stamps in their own runs from slice 1 (4 B a node, no time lost in its run). Here 64 bits beside the value in slice 1: a re-base is a pass
+  over old stamps in a design with no pass, and END-6 then rests on the compiler finding every read of a time; the views of section 3 keep
+  the change inside the emitter (its question 2 for the owner). (2) `scale.md` 6.3: hints per host in buckets. Taken in part: hints grouped
+  by time in one queue for the run (section 4, measured); buckets per host are not built. (3) `scale.md` 7.1: stop in reverse slot order.
+  CRUN-6 gives the order; `start_no` costs 8 B a child, no list, no work at a stop, one sort at the end. (4) `dynamic-children.md` raises
+  `gen` at the free, so a reader sees a stopped child's value in the stop cycle. Here at the stop: the entry is removed in that cycle
+  (MAP-10), so a read through a designation says invalid (inference), and S6 does not rest on two slots. Its header `{started_at,
+  stopped_at}` is `start_no` here. (5) `references.md`: its form S is taken whole (section 5); its five questions go to the owner as it
+  states them. `memory-types.md` was not there to read.
+- **For the owner, through the architect's batch.** Order inside a level and between a `map`'s children (ERR-17). What runs after a captured
+  failure (L3, O1). The order of a `for` over a `dict` (O5): slot order here; insertion order costs 8 B a slot. A `ref` through a feedback
+  (S11). A launch figure for the size of a collection (P2-6). Whether `capture` may take a panic (here: no). The width of a stamp
+  (`scale.md` question 2). One step or rank for a piece, a branch and a member (assumed: one step).
 
 ## Decisions for the owner
 | # | Question | Options | Recommended |
 | --- | --- | --- | --- |
-| 1 | Storage | a) one block per instance, split borrows by level, about 150 lines of `unsafe`; b) typed cell arenas, none | a |
-| 2 | Finding the nodes due | a) bitset by unique rank; b) heap; c) scan as hgraph | a |
-| 3 | Who filters a wake | a) producer marks fixed lists, the reader's prologue decides, activity in the reader; b) lists changed on `passivate` | a |
-| 4 | References | a) designation as a value, read through with a generation, watches by slot; b) links re-pointed | a |
-| 5 | Merging nodes into pieces | a) function pointer per node first, merging as the first optimisation; b) merging from the start | a |
-| 6 | Rust crates | a) one per HGL module; b) one per program | a |
-| 7 | Order inside a level | a) order of wiring, the same on hgraph (with hgl_spec#636); b) undefined | a |
-| 8 | A Rust panic | a) the run fails as an engine fault, no `stop` hooks; b) the process aborts | a |
+| 1 | Storage | a) one block per instance, split borrows, unsafe core with `Stored`; b) cell arenas | a |
+| 2 | Storage order | a) along the event path, apart from `seq`; b) follows `seq` | a |
+| 3 | Pieces | a) contract on pieces from slice 1, merging as the next step; b) merging inside slice 1; c) one node a call, merge later | a; b if slice 1 may grow |
+| 4 | Passive inputs | a) declared passive: not subscribed; `passivate`: the reader filters; b) an edge bit from the start | a: the bit measured no better (section 8) |
+| 5 | References | a) one resolver a reference, plain readers, values of 16 B or less copied; b) each reader resolves; c) links re-pointed | a |
+| 6 | A panic in node code | a) engine fault, every `stop` runs; b) abort | a (CRUN-6) |
+| 7 | Order between children of one `map` | a) undefined in the rule, slot order in the engine; b) ascending key | a |
+| 8 | Rust crates | a) one per HGL module; b) one per program | a |

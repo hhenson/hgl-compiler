@@ -1,219 +1,520 @@
-# A node IR for the HGL compiler (proposal)
+# A node IR for the HGL compiler, version 2
 
-Status: proposed, for the owner. Read at compiler `1ffba3f61`, spec `1d946aa6`, core `5c2b6284`; nothing built or run. It extends the
-architect's sketch on hgl-compiler#2929 (§6). "(inferred)" marks what I concluded and did not find written. File:line is under `crates/hgl_hgraph/src/emit/` unless a crate is named.
+**Proposed, 25 Dec 2026.** Version 1 is `node-ir-v1.md`. This version mends it after the blind review (`reviews/carbon.md`, 13
+findings, answered in `reviews/carbon-answers-node-ir.md`), the earlier review (`reviews/node-ir.md`), the architect's rulings
+on hgl-compiler#2929 (comments 168003, 168055, 168463, 168938, 169675), `engine-core.md` version 2, `references.md` and the
+gaps G1 to G13 of `hgraph-patterns.md`.
 
-## 1. The types
-`Lowered::nodes` holds one `Node` for each node, generic instance and reader variant. The value code (`Block`, `Stmt`, `Expr`) is one
-form for handlers, lifted calls, value functions, tests and a graph's value steps. It holds no word of hgraph or C++.
+Read at compiler `1ffba3f61`, which pins spec `1d946aa6` and core `2b5f4c60`; core's rules were read at `5c2b628`; ERR-17 as
+hgl_spec#638 landed it. Nothing was built or run. File:line is under `crates/hgl_hgraph/src/emit/` unless a crate is named.
+Labels: **[D]** decided by the owner, **[S]** settled by the architect on #2929, **[P]** proposed here, **[O]** open.
+"(inferred)" marks what no rule or line states.
+
+## 0. What binds
+- **[D] One failure.** A run reports the first failure in evaluation order, with file and line, the same on every target
+  (ERR-17). Where no rule gives an order, either is right (ERR-17.2).
+- **[D] No context** as hgraph has it. The IR has no ambient value: captures of a function written in place, `feed` and
+  defaults cover it.
+- **[D] Behaviour is fixed, mechanism is free.** The IR states what a program does, never how hgraph or the engine does it.
+- **[D] A nested graph runs inside its host node, at that node's rank.** A branch, a `map` member, a `reduce` step and a
+  captured graph are graphs of their own; their ranks are not seen outside. The order between the members of one `map` is the
+  implementation's, never promised, and members may run in parallel. **The IR keeps a rank only inside a graph, and no fact in
+  it may rely on one member seeing another's effects in the same cycle.**
+- **[D] References from the start; a new type is cheap** (decisions 12 and 11 of the design's README).
+- **[S] The shape.** A tree with facts; one form of value code for nodes, value functions, tests and a graph's ordinary values;
+  `Typed` holds what is not lowered yet; no second printer; a fact is stored with the change that first reads it; C++ is
+  compared with its temporary numbers. N0 passed (42 cases): no explicit holds. Slices N1 to N5 stand.
+- **[S] 169675.** A node's inputs hold only conversions that cannot fail (ERR-15's table). hgl-rust never builds a child on
+  selection: a child is made from what wiring laid out (FN-3, FN-9).
+
+## 1. Rules of the IR
+1. **A form says what is fixed before what.** No temporaries are stored. Section 3 gives the order for each form; both
+   emitters obey it, each in its own way.
+2. **A step is whole.** A `Publish`, a `Set` and a `Call` evaluate their operands, then check, then act. A failure before the
+   act leaves nothing of it behind (ERR-5: "No success output is written; completed effects stand").
+3. **An operation that may fail or change is evaluated where it stands**, in its phase (ERR-9). Nothing is hoisted or folded
+   across a guard, a handler or a phase.
+4. **Every operation that can fail has its place** (`at`), by ERR-17.3. Section 4.
+5. **No form names a single type.** A form names a role (a member, a child chosen by a value, a change, a question); the
+   type's definition answers what that is for it. Section 5.
+6. **A field's meaning is fixed here, before its slice.** A slice adds a field or a variant; it never changes the value or
+   the meaning of one stored earlier. Section 10.
+7. **What answers hgraph or C++ stays in `hgl_hgraph`.** Section 9.
+
+## 2. The types
+Names are the architect's (168003 as corrected); what this version adds is marked `+`.
 ```rust
-pub struct Node {
-    pub key: NodeKey, pub at: Location, pub kind: NodeKind,  // instance (GEN-2), reader variant (ERR-12/15); Hooks | Lifted (FN-6) | Source
-    pub roles: Vec<Role>,               // per LocalId: Setting(i) | Input(i) | Out | Cell(i) | Capability(i) | Plain (nodes.rs:358)
-    pub settings: Vec<Setting>,         // `const` parameters, "fixed when the graph is built" (FN-1); their values are the Template's
-    pub inputs: Vec<Input>, pub output: Option<Output>,
-    pub cells: Vec<Cell>, pub capabilities: Vec<Capability>,  // `state`, `cache` with first value (TIME-6; nodes.rs:613); clock, logger, store (TIME-8)
-    pub timer: Option<Timer>,           // Scheduler | Alarm (TIME-9, TIME-11); `dated`: hooks that may ask a datetime wake (scheduling.rs:76)
-    pub checks: Vec<Check>,             // `expect` lines: AtStart | EachEvaluation { reads }, cond, code (FN-20; nodes.rs:706)
-    pub start: Block, pub stop: Block,  // start: cell initialisers, start checks, then `start` (TIME-5)
-    pub handlers: Vec<Handler>, pub facts: Facts,  // source order, one no wake can reach is absent (TIME-3; nodes.rs:682); fails, allocates, pure, ticks (§5)
+// One Node for each node, each generic instance (GEN-2) and each set of inputs taken in another form (ERR-15)            [S]
+pub struct Node     { pub of: NodeId, pub at: Location, pub origin: Origin,        // + Origin: Written | Lifted (FN-6) | Native (NATIVE-3)
+                      pub locals: Vec<Local>,                                       // name, ty, Role: Setting | Input | Out | Cell | Injected | Held | Plain
+                      pub settings: Vec<Setting>, pub inputs: Vec<Input>, pub output: Option<Output>,
+                      pub cells: Vec<Cell>, pub injected: Vec<Injected>, pub timer: Option<Timer>,
+                      pub checks: Vec<Check>, pub start: Block, pub work: Work, pub stop: Block }
+pub struct NodeId   { pub declaration: DeclId, pub instance: Option<InstanceId>, pub reads: Option<usize> }
+pub struct Input    { pub local: LocalId, pub ty: Type, pub reference: bool,       // FN-16: the node sees the reference, never its target
+                      pub active: bool, pub switched: bool,                         // a handler subscribes (TIME-4); a hook turns it on or off (END-11)
+                      pub required: Demand,                                         // node-wide (TIME-4)
+                      pub reads: Vec<Convert>,                                      // ERR-15's table only: none can fail
+                      pub fallback: Option<Value>,                                  // lifted: bound while the input is not valid (FN-11)
+                      pub uses: Uses }                                              // + what the body asks of it, whole or of a child
+pub enum   Demand   { None, Valid, Whole }                                          // + `Whole` for `AllValid`: see below
+pub struct Output   { pub ty: Type, pub reference: bool,
+                      pub writes: Count,                                            // None | One | Many actions on a path, an `invalidate` counted
+                      pub clears: bool, pub read: bool, pub asks_before: bool,      // + see below
+                      pub follows: Vec<Follow> }                                    // + Follow { root, steps, how: Logical | Sampled } (FN-16)
+pub struct Cell     { pub local: LocalId, pub ty: Type, pub kept: Kept, pub first: Option<Value>, pub at: Location }  // + Kept: State | Cache
+pub struct Check    { pub at: Location, pub written: String, pub code: Code, pub holds: Value,   // + `written`, `on_false`
+                      pub reads: Vec<LocalId>, pub on_false: OnFalse }              // OnFalse: Fail | GiveErr (FN-20)
+pub enum   Work     { Handlers(Vec<Handler>), Source(Block), Provided(Hooks) }      // + Provided: a native node's hooks; its body is not seen
+pub struct Handler  { pub at: Location, pub selects: Selects, pub guards: Vec<Guard>, pub body: Block }  // + Selects: Every | Named(..) | None
+pub enum   Guard    { Woken(Wake), Valid(LocalId), Modified(Vec<LocalId>), Holds(Value) }
+
+// Value code: one form for hooks, value functions, tests and a graph's ordinary values                                    [S]
+pub struct Function { pub of: FunctionId, pub at: Location, pub locals: Vec<Local>, pub parameters: Vec<LocalId>,
+                      pub captures: Vec<(LocalId, Bind)>, pub checks: Vec<Check>,   // + captures (FN-14); checks (FN-20)
+                      pub raises: Raises, pub reports: Reports, pub body: Block }   // + Raises: Fails | GivesErr (ERR-5). Reports: Own | AtCall (ERR-17.4)
+pub struct Block    { pub statements: Vec<Statement>, pub value: Option<Box<Value>> }   // a block may be a value (CTRL-10)
+pub struct Statement{ pub at: Location, pub kind: StatementKind }
+pub enum StatementKind {
+    Let { local: LocalId, bind: Bind, value: Value },         // Bind: Own | Refer | Copy | + Endpoint (ERR-14)
+    Var { local: LocalId, value: Option<Value> },             // CTRL-11; + a name that a `switch` case binds for later (UNIT-12)
+    Set { place: Place, value: Value },                       // EXPR-3
+    Do(Call),                                                 // its value is dropped (FN-7); `x += v` is the call of its identity (EXPR-18)
+    If { cond: Value, then: Block, otherwise: Option<Block> },
+    Switch { on: Value, cases: Vec<(Vec<Constant>, Block)>, otherwise: Otherwise },  // + Otherwise: Default(Block) | Covered | Unmatched
+    For { binds: Vec<(LocalId, Bind)>, over: Over, body: Block },                    // + Over: Values(Value) | Range { from, to } (EXPR-16)
+    While { cond: Option<Value>, body: Block },               // no condition: in a source only (SOURCE-4)
+    Publish { to: Place, change: Change },                    // `to`: `out` or a place in it (TIME-7)
+    Activity { input: LocalId, on: bool },                    // END-11
+    Leave, Give(Option<Value>),                               // a hook's `return`; a value function's (FN-7, CTRL-5)
+    Yield { time: Value, change: Change },                    // SOURCE-1
+    Assert { holds: Value }, AssertRaises { code: Option<Code>, body: Block },       // + a test's own statements (TST-4, TST-10)
+    Wires(usize),                                             // + value code of a graph whose block wires: its steps in the Graph IR (FN-3)
+    Typed(Box<hir::Stmt>),                                    // not lowered yet
 }
-pub struct Input {
-    pub local: LocalId, pub ty: Type, pub mode: Mode,  // Mode: Value | Ref (FN-16, TIME-10)
-    pub active: bool, pub switched: bool,  // a handler subscribes (TIME-4; nodes.rs:716); a hook calls activate/passivate (END-11; nodes.rs:2201)
-    pub required: Demand,               // None | Valid | AllValid, node-wide: what all handlers require, less what a check does not read (TIME-4, FN-20; nodes.rs:726)
-    pub admits: Option<Admits>, pub reads: Vec<Read>,  // lifted: fallback, holds_back (FN-11); the variant's reader chain (hgl_lower wire/)
-    pub uses: Uses,                     // value | delta | modified | valid | last_modified | child: what an engine must keep for it
+pub enum Change     { Whole(Value), Delta(Value), Arrive(Value), PassedOn(Place), Designate(Place), Clear }
+pub struct Value    { pub at: Location, pub ty: Type, pub kind: ValueKind, pub fails: bool, pub changes: bool }
+pub enum ValueKind {
+    Literal(Constant),                                        // a module constant and an enum member too (UNIT-13, TYPE-7)
+    Read { of: Place, read: Read },                           // a local, a setting, a cell, an input, `out`, or a part of one
+    Ask { question: Question, of: Place },                    // Valid | AllValid | Modified | LastModified | IsActive (TIME-9)
+    Woken(Wake),                                              // `scheduled()` and `modified([])` read as a bool (TIME-3, TIME-9)
+    Endpoint(Place),                                          // + an endpoint that is not read: held by a `let`, lent to a call (ERR-14)
+    Take { of: Box<Value>, how: Taken },                      // a `T?` or a result read as its T. Taken: Value | Proved | + Error (ERR-3)
+    Test { of: Box<Value>, is: Tested },                      // + Null | Ok | Err (ERR-3, ERR-12)
+    Same { left: Box<Value>, right: Box<Value>, negated: bool },  // + `==` the language keeps: with null, of `any`, a `T?` with a T
+    Convert { of: Box<Value>, to: Type },                     // + never fails: widening and the like (below)
+    Not(Box<Value>), And(Box<Value>, Box<Value>), Or(Box<Value>, Box<Value>),        // lazy (EXPR-6)
+    If { cond: Box<Value>, then: Block, otherwise: Option<Block> }, Do(Block),       // CTRL-10
+    Call(Call),
+    Make { parts: Vec<(Slot, Value)> },                       // + Slot: Member(usize) | Next | Keyed(Value); the type builds it
+    Collect { binds: Vec<(LocalId, Bind)>, over: Over, entry: Box<Value>, size: Option<Constant> },  // + EXPR-17
+    Part { of: Box<Value>, part: Part },                      // + a part of a value that is no place: `f(x).bid`
+    Run(RunId),                                               // + a test's `eval`, trace and comparison: the run plan's (N5)
+    Typed(Box<hir::Expr>),
 }
-pub struct Output {
-    pub ty: Type, pub mode: Mode, pub forms: Forms,  // Forms: Whole | Value | Nullable, as calls take it (ERR-15; nodes.rs:222)
-    pub writes: Count, pub read_between: bool,  // One | Many in an evaluation (END-5; keyed.rs:176, :478); `out` read after a write (TIME-7)
-    pub revalidation: bool,             // a handler invalidates and a handler writes: a write checks `value.write_after_invalidate` (TIME-7; nodes.rs:2505)
-    pub designates: Vec<(LocalId, Designated, Location)>,  // FN-16 (hgl_lower nodes.rs today)
-}
-pub struct Handler { pub at: Location, pub wake: WakeBy, pub guards: Vec<Guard>, pub body: Block }  // WakeBy: Any | Input | Timer (TIME-3; scheduling.rs:369)
-pub enum Guard { Valid(LocalId), Modified(Vec<LocalId>), Holds(Expr) }  // tested in order after the node-wide demand (nodes.rs:1532).
-// Handlers are tested in order; a body that ends with no `Leave` lets the next one be tested (TIME-3, FN-7).
-pub struct Block { pub stmts: Vec<Stmt>, pub value: Option<Box<Expr>> }  // a block may be a value (CTRL-10); Stmt = { at, kind }
-pub enum StmtKind {
-    Let { local: LocalId, bind: Bind, value: Expr }, Var { local: LocalId, value: Option<Expr> },  // Bind: Own | Copy | Refer (hgl_lower copies.rs; FN-13)
-    Assign { place: Place, value: Expr, with: Option<Target>, append: bool },  // EXPR-3, EXPR-18; `append`: hgl_lower optimise.rs
-    If { cond: Expr, then: Block, otherwise: Option<Block> },
-    Switch { on: Expr, cases: Vec<(Vec<LabelValue>, Block)>, default: Option<Block> },  // CTRL-6: no default fails `switch.unmatched`
-    For { binds: Vec<(LocalId, Bind)>, over: Expr, body: Block }, While { cond: Option<Expr>, body: Block },  // CTRL-12, CTRL-17
-    Publish { path: Vec<Step>, value: Expr, delta: bool, leaves: bool },  // `return v`, `out = v`, `out[k] = v` (TIME-7; nodes.rs:2704)
-    Eval(Expr), Invalidate { path: Vec<Step> }, Activity { input: LocalId, on: bool },  // value dropped (FN-7); END-4; END-11
-    Designate { input: LocalId, how: Designated, at: Option<Expr>, leaves: bool },  // FN-16
-    Leave, Return(Option<Expr>),                         // a hook's bare `return` ends the evaluation (FN-7); a value function's (CTRL-5)
-    Yield { after: Expr, value: Expr }, Typed(Box<hir::Stmt>),  // SOURCE-2; `Typed`: not lowered yet, migration only
-}
-pub struct Expr { pub at: Location, pub ty: Type, pub kind: ExprKind, pub fails: bool, pub changes: bool, pub allocates: bool, pub varies: Varies }
-pub enum ExprKind {                                      // Varies: Never | AtStart | EachCycle
-    Literal(Value), Local(LocalId), Setting(usize), Cell(usize), Constant(ConstId), Typed(Box<hir::Expr>),
-    Woke(Wake), IsNull(Box<Expr>), Widen(Box<Expr>), Not(Box<Expr>),  // Woke: `scheduled()`, `modified([])` read as values (TIME-3, TIME-9)
-    Read { input: LocalId, path: Vec<Step>, what: What, proved: bool },  // What: Value | Delta | Valid | AllValid | Modified | LastModified | IsActive (TIME-1, TIME-9, END-3, END-8)
-    Take { of: Box<Expr>, how: ReadKind },               // result to T or fail, T? to T or fail, or null, proved present (ERR-5, ERR-12, ERR-15)
-    And(Box<Expr>, Box<Expr>), Or(Box<Expr>, Box<Expr>), If { cond: Box<Expr>, then: Block, otherwise: Option<Block> }, Do(Block),  // lazy (EXPR-6, CTRL-10)
-    Call { target: Target, args: Vec<Arg>, ordered: bool },  // args in evaluation order, defaults filled in (EXPR-2, UNIT-7, UNIT-8; calls.rs:340)
-    Make { shape: Shape, parts: Vec<Expr> },             // tuple, list, set, dict, struct, delta, ok/err, error (EXPR-9, TYPE-16)
-    Part { of: Box<Expr>, step: Step, checked: bool },   // field, position, key; `checked` may fail `value.index_out_of_range` (EXPR-7)
-}
-pub struct Arg { pub parameter: usize, pub value: Expr, pub pass: Pass }  // Pass: Value | Copy | Refer | Place | CopyBack | Endpoint (FN-15; calls.rs:934)
-pub enum Target { Native(OpId, Vec<GenericArgument>), Function(DeclId, Option<InstanceId>), Anonymous(Box<Block>) }
-pub struct Place { pub root: LocalId, pub path: Vec<Step> }  // Step: Field(n) | Position(n) | Index(Expr) | Key(Expr)
-pub struct Template {                   // a graph or child graph as a piece that start-up, `map`, `switch`, `reduce` make copies of
-    pub graph: GraphId,                 // its wiring is the Graph IR's `selection::Graph`, unchanged; a call step names its NodeId
-    pub given: Vec<(NodeUse, Vec<Given>)>,  // each setting: Known(ConstantValue) | AtStart(Operand)
-    pub boundary: Vec<Port>, pub fixed: bool,  // key, element, accumulator, captures (MAP-5, RED-5, CTRL-4); fixed: no setting decides its wiring
-}
+pub struct Place    { pub root: LocalId, pub path: Vec<Part> }                      // the root's Role says what it is
+pub struct Part     { pub at: Location, pub step: Step, pub reach: Reach }
+pub enum   Step     { Member(usize), At(Box<Value>), Present }                      // + a child the type names; one a value chooses; through a `T?`
+pub enum   Reach    { Stored, Candidates { get: Target, set: Option<Target> } }     // + GEN-20d to f
+pub struct Read     { pub what: What, pub form: Form, pub guard: Guarded, pub take: Use }   // + all four
+// What: Value | Delta | Left.  Form: Plain | Nullable | Result (ERR-14).  Guarded: Proved | Admitted | Checked.  Use: Lend | Copy | Move.
+pub struct Call     { pub at: Location, pub target: Target, pub arguments: Vec<Argument>, pub text: Option<Text> }  // + text (FMT-3, FMT-5)
+pub enum   Target   { Operation(OperationId), Function { declaration: DeclId, instance: Option<InstanceId> }, Anonymous(Box<Function>) }
+pub struct Argument { pub parameter: usize, pub value: Value, pub pass: Pass, pub hold: Hold }   // in written order (EXPR-2)
+pub enum   Pass     { Value, Copy, Place, CopyBack, Endpoint { writes: bool } }     // + Endpoint (TIME-9, FN-15)
+pub enum   Hold     { No, InTurn, AsValue }                                         // one function in lowering, over `fails` and `changes`
+
+// A graph or a child graph, as start-up and its host make copies of it. Its wiring is the Graph IR's `Graph`.
+pub struct Template { pub graph: GraphId, pub checks: Vec<Check>,                   // a graph's `expect`, checked where it is built (FN-20)
+                      pub placed: Vec<Placed>, pub pieces: Vec<Range<u32>>,         // by `seq`; a piece is a run of `seq`
+                      pub ports: Vec<Port>, pub result: Gives }
+pub struct Placed   { pub what: Placing, pub seq: u32, pub at: Location,            // Placing: Node(NodeId) | Host { step, children, fixed, quiet }
+                      pub given: Vec<Given>,                                        // per setting: Known(Constant) | AtStart(Operand)
+                      pub links: Vec<Link>, pub readers: Vec<Reader> }              // per input: Direct | ByReference; who reads which part of the output
+pub struct Port     { pub role: PortRole, pub ty: Type, pub value: bool, pub designation: bool }  // PortRole: Key | Member | Accumulator | Capture
+pub enum   Gives    { Nothing, Made(u32), Passed(Operand) }                         // a node of this graph writes it; an endpoint or a reference passed on
 ```
-- **Failures.** HGL has no `raise`. A failure comes from a `Read`, `Take`, `Part`, native `Call`, `Check` or `Switch`; each has `fails`
-  and its own `at`. A failure is (code, `at`, `NodeKey`, phase), the phase being the block it stands in (ERR-4, CRUN-6).
-- **`uses`, `writes`, `read_between`, `revalidation`** are neutral facts. The hgraph emitter derives its devices from them (observers,
-  loss records, staging, the invalidation mark); a Rust engine sizes inputs and outputs from them. `Template` adds to the Graph IR only
-  what start-up needs; what `map`, `switch`, `reduce` do with children stays the engine's.
+- **`Demand::Whole` [P], said plainly: it replaces the settled `AllValid`.** A `when` header never sets it: `all_valid` "is a
+  condition of the handler ... and sets no admission" (TIME-3), so it is a `Guard::Holds(Ask AllValid)`. `Whole` is what a
+  lifted input and an `expect` line's read need: the input can be read whole, at every depth (FN-11, FN-12, FN-20). The
+  question `AllValid` is one level deep (END-7). For a written node `required` is `None` or `Valid`.
+- **`required` [S, N1]** is TIME-4's aggregate: what every handler that can run requires, less what an `expect` line does
+  not read (FN-20); with no such handler, nothing. References are in it from the first day: a `ref` input that holds no
+  reference holds back no default admission (TIME-10; references.rs:140). A handler's further demands are its
+  `Guard::Valid`s; its whole demand is the two together. Where hgraph cannot ask the aggregate before `eval` (a result
+  that follows an input, references.rs:286; an input that may be lost, nodes.rs:773; the watch of #2157), the C++ emitter
+  tests it in `eval`: its own choice, and no part of the IR.
+- **Lifted [S, slice 2].** `required` is `Valid` or `Whole`, by the type. With a `fallback` an input that is not valid binds
+  it; one that is valid and not whole holds the node back, fallback or not (FN-11).
+- **`Handler.selects` [P]** is the header's `modified` selector: every input, the named ones, or none (`modified([])`). In a
+  handler that selects none, `modified([])` in the body is `Literal(true)` (TIME-3); lowering writes that, and a `Typed`
+  body is printed with it (scheduling.rs:237).
+- **`Cell` [P].** An initialiser stays on its cell; it is not a statement of `start`. Section 3 gives the order.
+- **`Check` [P]** stands on every callable that may have `expect`: a `Node`, a `Function`, a `Template`. `written` is the
+  failure's message after "expect " (FN-20). `on_false` is `GiveErr` in a value function that gives a `result<U, error>`.
+  A node's line with no `reads` is checked as the node starts; any other in each evaluation.
+- **`Output` facts [P].** `writes` counts the actions a path can make, an `invalidate` among them, so `out = v` and then
+  `invalidate(out)` is `Many` (END-4, END-5). `clears`: an `invalidate` of `out` or of a place in it stands in the node, so
+  a write checks `value.write_after_invalidate` and the state before the evaluation must be kept (TIME-7). `read`: `out` is
+  read as a value or lent, anywhere (TIME-7). `asks_before`: `last_modified(out)` is asked; it is the time before the
+  evaluation (END-6). `follows`: each endpoint a `ref` result can designate, as a root and the kinds of its steps;
+  `Logical` for an input or a child path, `Sampled` for a whole `ref` input (FN-16).
+- **`Uses` [P]:** for the whole input and for each child path the body names: value, delta, left, modified, valid,
+  last-modified, lent. An engine keeps only what is asked; hgraph derives its observers from it (section 9).
+- **`Convert`** holds what the analyser inserts and cannot fail: `i64` to `f64` (EXPR-5, NUM-1), a T or a result as a `T?`
+  and a T as a result (ERR-15's table), a list of structs as a list of their parent (OPS-6), a `delta<V>` where a
+  `delta<V?>` is expected (TYPE-16). `Take` holds what can fail (`Value`), what the analyser proved (`Proved`), and the E
+  of a result proved to be an `err` (`Error`).
+- **`Read` of an endpoint (ERR-14).** `what`: its value, its delta, or what left a window (`removed_value`). `form`: what
+  the place expects, so a miss fails (`Plain`), is null (`Nullable`) or is an `err` (`Result`). `guard`: `Proved` by a
+  dominating guard (TIME-4), `Admitted` where `all_valid` of the parent admits it, so an optional child that is not valid
+  reads null and a child the parent does not hold still fails (TIME-9, END-7, END-8), or `Checked` when it runs. A read of
+  an ordinary place is `Value`, `Plain`, `Proved`.
+- **`Use` [P]** is on the read, not on the binding. `Lend`: the value is only looked at by what takes it. `Copy`: it is
+  kept (bound, set, made part of, given, published, yielded, captured) and its source lives on. `Move`: it is kept and this
+  is the last use of a local that owns it. The C++ emitter ignores `Lend` and `Move`. `hgl_lower::copies` has no last-use
+  pass today; until one exists every kept read is `Copy`, which is right and may copy once too often.
 
-## 2. Three examples
-IR in the printed form of `hgl_lower::print` (`name#n`; `!` may fail); `core.add<i64,i64>` stands for an `OpId`. Lines are joined to save space.
-The Rust is a sketch: the engine's API is not designed, so `cx`, `In`, `Out`, `rt::`, `.at(n)` (the site's index) are placeholders (inferred).
-
-**a) A scalar calculating node.** `demo.temporal`:7, golden `mod-demo-temporal.cpp`:14. The `+` is lifted (FN-6).
-```text
-HGL   export fn add_one(value: i64) -> i64 { return value + 1 }
-IR    node lifted demo.temporal:add_ @8
-        input lhs#0: i64  active, required valid, uses value      setting rhs#1: i64 (given: known 1)      output i64  writes one
-        handler @8 wake any:  publish core.add<i64,i64>(read lhs#0 proved, rhs#1)! ; leave
-C++   static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
-      { out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value())); return; }
-Rust  pub struct Add { lhs: In<i64>, rhs: i64, out: Out<i64> }      // rhs filled in at start, or folded where known
-      fn eval(&mut self, cx: &mut Cycle) -> Fallible { cx.set(self.out, rt::add_i64(cx.value(self.lhs), self.rhs).at(0)?); Ok(()) }
-```
-One operand may fail, so `ordered` is false and C++ nests the call. `proved` (inferred: the analyser's admission proof, TIME-4) lets Rust read untested.
-
-**b) `state` and two handlers.** `demo.timing`:138, golden `mod-demo-timing.cpp`:748 (three binding lines and a comment left out).
-```text
-HGL   fn alarm_asked_once(value: i64) -> str {    state asked: bool = false    inject alarm
-          when scheduled() && valid([]) { return "woke" }
-          when modified(value) { if !asked { schedule(alarm, 3us); asked = true }; return "input" } }
-IR    node demo.timing::alarm_asked_once @138
-        input value#0: i64  active, not required, uses valid modified    output str  writes one    cell asked#1: bool = false    timer alarm#2
-        handler @141 wake timer:  publish "woke"; leave
-        handler @142 wake input, valid value#0, modified [value#0]:
-          if not(asked#1) { eval core.schedule<Alarm,duration>(alarm#2, 3us)! ; asked#1 = true }
-          publish "input"; leave
-C++   [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
-      [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
-      [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
-      if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-      // when, line 141 (TIME-3)
-      if (timer_woke_) { out_.set(::hgraph::Str{"woke"}); return; }
-      // when, line 142 (TIME-3)
-      if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
-      { if ((!asked_hgl)) { ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{3}); asked_hgl = true; } out_.set(::hgraph::Str{"input"}); return; }
-Rust  pub struct AlarmAskedOnce { value: In<i64>, out: Out<Str>, alarm: Alarm, asked: bool }   // start(): self.asked = false
-      fn eval(&mut self, cx: &mut Cycle) -> Fallible {
-          let woke = cx.woke();                                     // read once on entry (TIME-9, TIME-11)
-          if woke.timer() { cx.set(self.out, Str::lit("woke")); return Ok(()); }
-          if woke.input() && cx.valid(self.value) && cx.modified(self.value) {
-              if !self.asked { rt::schedule(&mut self.alarm, cx, Duration::micros(3)).at(0)?; self.asked = true; }
-              cx.set(self.out, Str::lit("input")); return Ok(()); }
-          Ok(()) }
-```
-Loss watch, `start_time_`, `input_valid_0_` and the early `return` are not in the IR: hgraph also evaluates a node for what is no wake (nodes.rs:744-768).
-
-**c) A dictionary entry written.** `demo.keyed`:90, golden `mod-demo-keyed.cpp`:306. Six `if`s of one shape; one shown.
-```text
-HGL   fn write_book(step: i64) -> dict<str, i64> {    inject out
-          when { ...; if step == 1 { return delta<dict<str, i64>>(updated: ["A": 7]) }; ...; invalidate(out) } }
-IR    node demo.keyed::write_book @90
-        input step#0: i64  active, required valid, uses value      output dict<str,i64>  writes one, revalidation yes
-        handler @92 wake any:
-          if core.eq<i64,i64>(read step#0 proved, 1, 0.0, 0.0) { publish delta make delta<dict>(updated: ["A": 7], removed: [])! ; leave }
-          invalidate out
-C++   ::hglrt::Invalidation invalidated_;
-      if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
-      { ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}}), ::hglrt::set<::hgraph::Str>{}})); return; }
-      (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
-Rust  if rt::eq_i64(cx.value(self.step), 1, 0.0, 0.0) { cx.out(self.out).update(Str::lit("A"), 7).at(1)?; return Ok(()); }
-      cx.out(self.out).invalidate();
-```
-The `Make` is the `Publish`'s own operand, so Rust writes the entry straight into the output and builds no dictionary. The `0.0, 0.0` are defaults lowering filled in. `out[key] = v` is the same `Publish` with a `path`; hgraph does not write it yet (nodes.rs:2768).
-
-## 3. Level
-**A tree, not a control-flow graph.** HGL value code has `if`, `switch`, `for`, `while`, an early `return` and failure; no `break`,
-`continue` or jump (`hir::Stmt`). Both targets are structured, and so is today's C++: from a graph the C++ emitter would have to rebuild
-blocks and nest operands again to print the same bytes. Only a source's `yield` needs a state machine in Rust (inferred: no stable
-generators on the pinned Rust 1.100; to be checked); that is a later pass over the tree (§4).
-
-| Question | Decided in the IR | Left to an emitter |
+## 3. Order: what each form fixes
+| Form | Order | Rule |
 | --- | --- | --- |
-| Order of evaluation | The stored order, left to right (EXPR-2, EXPR-13, EXPR-18). `ordered` says where it can be observed: more than one operand may fail, or one changes what another reads (calls.rs:716) | C++ holds operands in turn where `ordered`; Rust nests them |
-| Temporaries | None. A construct says what is fixed before later steps: `Assign` (indices, the right operand, then the place is read), `Arg.pass`, `Switch.on`, `For.over` | How a value is held, and its name |
-| Short circuit; null tests; reads of `T?` and `result` | `And`, `Or`, `If`, `Do` are forms, never calls. `IsNull`; `Take` with its kind and site; `proved` where the analyser proved it | Spelling |
-| Checked arithmetic | Which operation: an `OpId` of core, its policies as arguments (NUM-2, NUM-3). Not expanded | The runtime's function of that id, both tested against one list |
-| Copied, referred, moved | `Bind` and `Pass` from `copies`: a copy only where the place changes while the name lives; a move is `Own` at a last use (§5) | `const T` or `const T&`; `clone()`, `&` or a move |
-| Net delta | Writes accumulate; the net is taken when the evaluation ends, by a failure too (END-5, ERR-8; my reading). `writes`, `read_between`, `revalidation` | Direct write or staging |
-| What woke the node, which handler runs | `WakeBy`, the order of `guards`, `required` | Asked of the engine, or tested in `eval` |
+| `Call` | Arguments in the stored order, which is the written one; defaults after them, in parameter order. The index values of a `Place` argument in their turn. The place is looked up after the last argument; a miss fails then. The call. Write-backs in parameter order | EXPR-2, EXPR-13, FN-15 |
+| `Hold` | `No`: may be nested, in any order: nothing can show. `InTurn`: bound before the next argument is evaluated. `AsValue`: bound as a value of its own, since a later argument can change what it read. Arguments are held where one changes, a place has steps to hold, or more than one may fail (calls.rs:716) | EXPR-2 [S] |
+| Compound assignment | `Do(Call)` of the identity: the place's index values, the options in written order, the right operand, then the candidate reads the place. On `out`, the place is `Pass::Endpoint { writes: true }` | EXPR-18, ASG-5 |
+| `Set` | The place's index values, the value, then the place is looked up, once, and written. A miss or a null on the way fails at the look-up | EXPR-3, EXPR-7, GEN-20g |
+| `Reach::Candidates` | `get` into a temporary, the change, `set` back, the innermost first. A failure anywhere: no write-back | GEN-20e.3, GEN-20f.1 |
+| `Pass::CopyBack` | Copied in, written back in parameter order, on a failure too: "no change it had made is undone" | FN-15 |
+| `Publish`, `Yield` | The change's value, whole. Then its check against the output (`value.write_after_invalidate`, a position past the size). Then the write: all of it or none. `Yield`: the time once, then the payload once, then the target is checked | ERR-5, TIME-7, TYPE-16f, SOURCE-2 |
+| `Let` with `Bind::Endpoint` | The index values at the `let`. Nothing is read and nothing fails there. Each later read is checked where it stands | ERR-14; endpoints.rs:116 |
+| `Switch`, `For` | `on` once; `over` once, before the first pass | CTRL-6, CTRL-17 |
+| `And`, `Or`, `If`, `Do` | Lazy; forms, never calls | EXPR-6, CTRL-10 |
+| A node's start | Each `State` cell: its restored value, else its `first`. Each `Cache` cell: its `first`, at every start. The checks that read no input. Then `start`. A failure of any is of the phase "start" | TIME-6, FN-20, TIME-5 |
+| A node's evaluation | The checks that read an input, in order, each where every input it reads is `Whole`. Then the handlers in order; a body that ends with no `Leave` lets the next be tested | FN-20, TIME-3 |
+| A function's call | Its checks, in order, before its body | FN-20 |
 
-Against drift: a printed form with goldens and a checker, as the Graph IR has; the Rust emitter reads no `hir` from its first day (a counted test at 0) and the C++ emitter's count falls to 0; the same evals are compared cycle by cycle on both targets.
+A `Make` under a `Publish` may be written part by part only where no part after the first can fail and the change needs no
+check as a whole; then nothing differs. Version 1's example c did it with a part that may fail: withdrawn.
 
-## 4. hgraph: what stays out, and where equality costs
-Stays in `hgl_hgraph`: `In`, `Out`, `Scalar`, `Port`, `REF`, input validity modes; loss records and the start time; the start filter of an
-active `ref`; observers and counts of fixed lists; the result bundle and its mode scalar; the dropped-wake log; `KeyedEvaluation` and
-when it is used (it follows hgraph versions, keyed.rs:574-588); `#line` and `source_location`; names; lambdas.
+## 4. Failures
+- **What can fail.** A `Literal` of a zone (LEX-12) and a constant read that checks one (UNIT-13); a `Read` that is
+  `Checked` (`value.unset_read`); a `Part` or a `Place` step (`value.index_out_of_range`, `value.missing_key`,
+  `value.null`, a native property); a `Take` (`value.null`, the result's error); a `Make` of an enum from a value
+  (`enum.no_member`) or of a set or a dictionary whose key may hold `any` (`key.unstable`); a `Call`; a `Check`; a `Switch`
+  that is `Unmatched`; a `Publish`; a `Yield`. A `Make` of a delta does not fail: "the write that publishes it fails"
+  (TYPE-16f). HGL has no `raise`.
+- **The place (ERR-17.3).** `Value.at` is the operator's symbol, the name a call calls, the index; for a `Take`, where the
+  expression read begins. `Statement.at` is where the statement begins. Lowering writes these once; no emitter chooses.
+- **Core is one operation (ERR-17.4).** A failure inside a `Function` with `reports: AtCall` is at the call outside core
+  that led to it. A function a program gives to core is `Own`.
+- **A node with no operation of its own (ERR-17.5):** a native node and a lifted call of a native or of core fail at
+  `Placed.at`, the first of the equal calls in wiring (FN-3).
+- **A check (ERR-17.3)** fails at the call it is checked of, and the report names `Check.at` as well.
+- **A failure** is (code, place, a second place for a check, node, phase). The phase is where the block stands: `start`
+  with the cell initialisers, a handler or a source's body, `stop`, a graph's building, a test, an application. What raising
+  means there is the owner's: the node fails, the source fails, the phase fails, a function with `GivesErr` gives its E
+  (ERR-5). So no `Take` repeats `hir::Raise`.
+- **The first (ERR-17.1, .2).** Within a body, section 3's order. Between the nodes of one graph, `seq`. Between two nodes
+  of one rank, between a host's members, and between a nested graph's nodes and the nodes outside its host, no order
+  exists: either report is right, and a comparison of targets accepts either.
+- **A piece is a run of `seq`** (engine-core 2). Printing several nodes into one function never reorders them, so merging
+  cannot change which failure is first or what has run. Version 1's fusing by `pure` and `ticks`, which moved a body to
+  another rank, is withdrawn.
+- **Withdrawn: `varies: AtStart`.** `100 // d` in a handler fails in "evaluate", where it stands, or not at all (rule 3).
 
-Where today's C++ bends the IR if every byte must hold:
-1. **Coarse facts.** `revalidation` must mean "some handler invalidates and some handler writes" (nodes.rs:2505) to print `write_book`'s
-   mark, though no write can follow its `invalidate`. The exact fact is by path. Move the coarse one first; refine it in its own change.
-2. **Temporary numbers.** `argument_00_`, `outcome_00_` are numbered in the order the emitter prints. An IR printer must walk in exactly
-   that order. I would compare modulo these numbers, with a normaliser in `scripts/compare-emit.sh`.
-3. **Refusals.** A `target.unsupported` that is really the language's (#1942, evidence 3) changes code and text once lowering makes it; diagnostics are compared.
-4. **Value code spelled by node context** (`selected_empty`, `observed`, `marks_invalidation`): the IR makes each a form (`Woke`, `Read.what`, `Take`). No byte changes.
-5. **Sources.** C++ uses a coroutine. If both targets are to share the resumption logic (SOURCE-2 to 4), that C++ changes whole.
+## 5. Types: what a definition answers [P]
+The IR holds a `Type` and asks one record a type, made from the type's definition. Nothing else knows a type's kind.
 
-So: byte for byte for every move, modulo 2 and 3. Equivalence, proved by the eval goldens and core's packs with traces compared, for 1
-and 5, each in a change that does only that, and for nothing else without a named reason.
+| Asked by | The definition answers |
+| --- | --- |
+| `Step::Member`, `Step::At`, `Follow.steps` | Its children: none; named members, each optional or not; or children chosen by a value of a key type, counted from the end or not, growing or not, and the code of a miss |
+| `Change::Whole`, `Delta`; `Read Delta` | Whether it publishes whole, and its delta type (TYPE-16) |
+| `Change::Arrive`, `Read Left` | Whether values of another type arrive in it and leave it (TYPE-11) |
+| `Demand::Whole`, `Ask AllValid`, `Guarded` | What a whole read needs, and what `all_valid` of it means (TIME-1, TIME-9, FN-11) |
+| `Use`, `Bind`, `Pass` | Copied as bits, copied deep, or never (a native handle, NATIVE-6) |
+| `Same`, a key, a trace | Equal, hash, order, text |
+| `Make` | How parts become a value: by members, by entries in turn, by pairs |
+| `Yield.time` | Relative or absolute (SOURCE-2) |
 
-## 5. Optimisation later
-- **Fusing nodes** is IR to IR: a producer's `Publish` becomes a `Let`, the consumer's `Read` a `Local`, its `Modified` a bool. `Facts`
-  (`pure`, `ticks`), `Input.uses` and `Output.writes` say when it is allowed. A site keeps its `NodeKey`: a failure names the node written (ERR-4).
-- **Constants known at start.** `Given::Known` folds in lowering, with the one evaluator of `constant.rs`. `varies: AtStart` marks what
-  is computed once in `start` and kept in the node. `Template.fixed` says where a whole piece can be merged when compiled.
-- **No allocation.** `allocates` on each expression gives a checked "this handler allocates nothing". `Bind` and `Pass` leave no hidden
-  copy; a `Make` under a `Publish` is written in place; `Assign.append` is in place; a last-use move is one more `Bind`.
+- **No IR enum has a variant a type.** Version 1's `Shape`, `Designated`, `Forms` and `Step::{Field, Position, Index, Key}`
+  are gone; `hgl_lower::nodes::Designated` becomes a path. A counted test holds `match` arms on `Type` at 0 in the IR's
+  lowering and in the Rust emitter's node code, outside that record.
+- **A scalar-like type** (decimal, uuid, a native handle) adds its record and its rows in the checked list of operations
+  (N4a). No IR form, no arm in either emitter's node code.
+- **A type with children or with members** adds its record: `Member` and `At` already name its parts.
+- **A new kind of change**, as an arrival was, costs one `Change` and one `What`, an engine part and an emitter part.
+- Today's cost: `type-cost-today.md`. Sites this removes from a new type's path: `copies.rs:816` `by_value`,
+  `keyed.rs:77`, `:140`, `nullables.rs:62`, `:81`, `structs.rs:182` (deny-lists that pass a new type by default).
 
-## 6. Migration
-Each slice lands alone: the C++ goldens are not edited, `compare-emit.sh` exits 0, the `hir` count falls, IR goldens are added.
-Added to the architect's sketch: the whole `Node` stored from slice 1; `uses`, `writes`, `revalidation`; `Bind`, `Pass`, `Place`; `ordered`, `allocates`, `varies`; `Template`; the list of operations; slice 0.
+## 6. Templates: children, references, order
+- **The wiring is the Graph IR's**, unchanged: `Step` (`Wire`, `KeyedMap`, `Reduction`, `Selection`, `Each`, `Evaluate`,
+  `Choice`, `Block`, `Reserve`, `Leave`), `Wired`, `Operand`. Its ordinary values (`Evaluate.statement`, `Ordinary.value`,
+  `Operand::Value`) become `Statement` and `Value`; an `Inside` is a `Wires`. `Wired::Read.reads` hold `Convert`s.
+- **`seq` [D, P]** is the order of evaluation, of the due set and of failures inside one graph: rank first (TIME-2), then
+  the order of wiring [P]. A host has one `seq`, in its own graph. A child's `placed` has its own `seq`, from 0, seen by
+  nobody outside. Nothing orders the members of a host. Sources that take arrivals hold the lowest `seq` (G13).
+- **Children are laid out by wiring** (FN-3: "a child that starts is made from what wiring laid out"). `Given` is `Known`
+  or `AtStart`; there is no `OnActivation`. `Host.fixed`: the children live as long as the host (a `map` over a
+  `list<V, N>`, a captured graph), so they start inside the host's start, in `seq` order (G3, RUN-4).
+- **Equal calls are one `Placed`** (FN-3, G1): lowering joins them where every setting is `Known`; where one is `AtStart`,
+  the assembler joins at start, comparing as HGL does.
+- **A boundary port has two facts [P]:** `value`, it is read or projected inside; `designation`, a designation of it
+  reaches a reference reader inside, a `ref` parameter or a whole follower. Both may hold of one connection (`relay(q)`
+  and `q.bid`). They are computed in lowering by the passes of `hgl_lower::references` (`preserved_inputs`,
+  `capture_references`, `map_references`, `reduction_references`, `map_split_references`) and stored; today the C++
+  emitter asks for them and they walk `hir`. hgraph derives its second port from the two (control.rs:663); the engine
+  derives a resolver or a constant link (`references.md` 2). No rule asks for a device: "not how a reference is carried"
+  (TIME-10, END-10).
+- **`Link`** says whether an input's source is a reference; **`Gives`** whether the result is made by a node of the graph
+  or is an endpoint or a reference passed on (FN-7). `Host.quiet` [P]: a selection written
+  `tick_on_change: false` leaves out the sample on a new selection and nothing else (CTRL-13). No field of `hgl_lower`
+  was found to hold the option by that name; not traced further.
+- **`Placed.readers`** give, per part of an output, who reads it; from them an output is interior to its piece or exported,
+  and subscriber lists are per part. Hooks and drops follow from `start`, `stop` and the cells' types.
 
-| Slice | Moves into `hgl_lower` | Rust then runs |
-| --- | --- | --- |
-| 0 | **An experiment, not landed** (below) | |
-| 1 | `Node` whole in `Lowered::nodes`, bodies `Typed`: parts, activity, `required`, `uses`, absent handlers, checks, timer; printed form, checker (N1 of #2929) | |
-| 2 | Guards, `WakeBy`; `Let`, `If`, `Publish`, `Leave` (N2). Scalar expressions: reads, literals, `Widen`, `Not`, `And`, `Or`, `IsNull`, `Take`, `If` as a value; `fails`, `changes` (N3) | |
-| 3 | `Call`: `OpId` from one checked list of core's natives (#1942 stage 6a), argument order, defaults, `ordered` (N4); the run's comparison (N5) | slice 1 of #2929 |
-| 4 | Cells, `start` and `stop`, capabilities, timers, checks | `state` |
-| 5 | Places: `Assign`, `Bind`, `Pass`, `Switch`, `For`, `While` | value functions whole |
-| 6 | `Make`, deltas, `Publish` paths, `writes`, `revalidation`; lifted `admits`; forms and reader variants; `ref` | lists, dictionaries |
-| 7 | `Template`; then windows, sources, services, adaptors | `map`, `switch`, `reduce`, and on |
+| The engine asks (engine-core 2, references 2) | Here |
+| --- | --- |
+| `seq` and piece of each node | `Placed.seq`, `Template.pieces` |
+| An output exported or interior; readers per field | `Placed.readers` |
+| An input passive by declaration | `Input.active == false` and `switched == false` |
+| The facts on writes | `Output.writes`, `clears`, `read`, `asks_before` |
+| The result made or returned | `Template.result` |
+| A `ref` result's candidates as lists of steps, logical or sampled | `Output.follows` |
+| An input `Value` or `Ref`; its source a reference | `Input.reference`; `Link` |
+| A port: value, designation or both | `Port.value`, `Port.designation` |
+| G1, G2, G3, G13; G12 | Equal calls; `seq`; `Host.fixed`; sources first; the type's record (hash, equal). G4 to G11 ask nothing of the IR |
 
-**The riskiest question, first:** can one tree with no temporaries give both the same C++ and Rust that passes the borrow checker with
-no copy beyond what `copies` says? Scalars prove nothing; places do: `book["b"] += { book["b"] = 3; ... }`, two `var` arguments under one
-root, a `let` into a `var` that changes later. Experiment: write the IR by hand for the place cases of `demo.values`, `demo.composites`,
-`demo.mutable_places`, `demo.var_places`, `demo.rebind_place`. A throw-away C++ printer must give today's lines modulo temporary numbers; a throw-away
-Rust printer must compile with no `unsafe` and pass the same tests. Two to three days, a kept branch. If it fails, `Expr` needs explicit holds: to know before slice 2.
+## 7. Examples
+IR in the printed form of `hgl_lower::print` (`name#n`; `!` may fail). C++ and Rust lines are sketches.
 
-## 7. Rejected
-- **A control-flow graph in SSA form** (as rustc's MIR). It serves optimisations that rustc and the C++ compiler already do on what we
-  emit; ours are at node and graph level and work on the tree. It costs the byte comparison and a rebuild of structure in both emitters.
-- **No value-code IR: a node description, and plans beside the typed tree** (#1942's recommendation of 19 Dec, "plans first"). The Rust emitter would print `hir::Expr` (about 60 kinds)
-  and repeat each decision the C++ printer makes as it walks: order, holds, null reads. That is the 15,000 to 17,000 line emitter of #1942, and two printers that can differ silently.
+**a) Named arguments out of parameter order** (finding 1). `y>1`: given to parameter 1. `xs[0]` is first; nested Rust would run `1 // z` first.
+```text
+HGL   const fn first_failure(xs: list<i64>, z: i64) -> i64 => diff(y: xs[0], x: 1 // z)
+IR    give call diff( y>1 in turn: read xs#0[at 0]! , x>0 in turn: core.floordiv<i64,i64>(1, read z#1)! )
+Rust  let a0 = rt::at(&xs, 0).at(0)?; let a1 = rt::floordiv_i64(1, z).at(1)?; diff(a1, a0)
+```
+**b) A held endpoint, three forms of one read, an input passed on** (findings 8, 9).
+```text
+HGL   when all_valid(parts) && valid(i) && valid(w) {            // parts: list<i64?>, w: rolling_window<i64, 3s, 1s>
+          let elem = parts[i]
+          let arrived: i64? = delta_value(w)
+          let evicted: result<i64, error> = removed_value(w)
+          return (elem, arrived, if is_ok(evicted) { evicted.value } else { null }) }
+IR    input parts#0  active      input i#1  active, required valid      input w#2  active, required valid
+      handler selects every, holds ask all_valid parts#0:
+        let elem#3 (endpoint) = endpoint parts#0[at read i#1]    -- `i` is read here; the child is not
+        let arrived#4 (own) = read w#2 delta nullable checked
+        let evicted#5 (own) = read w#2 left result checked
+        publish out whole make(0: read elem#3 value plain admitted!, 1: read arrived#4,
+                               2: if test evicted#5 ok { take evicted#5 proved } else { null })
+        leave
+      -- `return quote` of a struct input:  publish out passed-on quote#1 ; leave    (no delta: no write, no failure, TIME-7)
+```
+**c) A designation by path; one connection on two routes** (finding 7).
+```text
+HGL   fn select_bid(key: str, book: dict<str, Quote>) -> ref f64 { when modified(key) { return book[key].bid } }
+IR    output ref f64  follows [book#1: at, member 0: logical]
+      handler selects [key#0], modified [key#0]:  publish out designate book#1[at read key#0].0 ; leave
+HGL   fn dual_branch(open: bool, q: Quote) -> tuple<Quote, f64> { if open { (relay(q), q.bid) } else { (q, 0.0) } }
+IR    template dual_branch.then   port capture q: Quote  value yes, designation yes
+```
+**d) A covered `switch`, a case's binding, a comprehension** (finding 10).
+```text
+HGL   const fn quoted(side: Side, n: i64) -> tuple<str, list<i64, 3>> {
+          switch side { case .buy: let label = "bid"   case .sell: return ("ask", [0, 0, 0]) }
+          let squares: list<i64, 3> = [for i in 0..<3: (i + n) * (i + n)]
+          return (label, squares) }
+IR    var label#2
+      switch read side#0 { [Side.buy]: { label#2 = "bid" }  [Side.sell]: { give make(..) } } covered
+      let squares#3 (own) = collect i#4 over range(0, 3) size 3: core.mul<i64,i64>(..)!
+      give make(0: read label#2 move, 1: read squares#3 move)
+```
+`covered` prints `::std::unreachable()` in C++ today (statements.rs:694) and no arm in Rust.
 
-## For the owner
-1. **Form**: a) a tree with facts; b) a control-flow graph. Recommend a.
-2. **Reach**: a) one value-code form for nodes, value functions, tests and graphs' value steps; b) nodes only. Recommend a.
-3. **Equality**: a) every byte, always; b) every byte for moves, modulo temporary numbers and moved refusal texts, with equivalence only in named changes of their own (§4); c) equivalence only. Recommend b.
-4. **A failure's place**: no rule asks for one (ERR-4, CRUN-6: node and phase). a) a rule: file and line of the operation that failed, the first in evaluation order, the same on both targets; b) each target's own. Recommend a; it also settles "which of two failures".
-5. **Sources**: a) `Yield` stays in the tree and a shared pass makes the resumable form for Rust, hgraph decided later; b) both now. Recommend a.
-6. **Operations**: a) one checked list of core's natives in the compiler, both runtimes tested against it, in slice 3; b) each target its own. Recommend a.
-7. **Slice 0**: a) run the place experiment before slice 2's expressions; b) start at slice 1 and find out. Recommend a; slice 1 need not wait.
+**e) Cells** (finding 6). C++ prints both as assignments in `start`, as today; the engine restores `seen` and still makes `next`.
+```text
+HGL   fn counter(x: i64) -> i64 { state seen: i64 = 0   cache next: i64 = seen + 1   when { seen = next; return seen } }
+IR    cell seen#1: i64 state first 0     cell next#2: i64 cache first core.add<i64,i64>(read seen#1, 1)!     start: {}
+```
+**f) A source** (earlier review, P1-1).
+```text
+IR    node examples.source::replay  setting values#0, every#1   injected logger#2   output f64 writes one
+      start: do core.log_info(logger#2, "replay starts")        stop: do core.log_info(logger#2, "replay ends")
+      work source: for value#3 (refer) in read values#0 { let doubled#4 (own) = core.mul<f64,f64>(read value#3, 2.0)! ;
+                                                           yield read every#1: whole read doubled#4 }
+```
+
+## 8. Every construct
+The check: `hir::ExprKind` (61 variants), `hir::Stmt` (17), the Graph IR's `Step`, `Wired` and `Operand`, and the emitter's
+arms and families, as listed in `node-ir-census.md`. A test in lowering enumerates the two `hir` enums against this table,
+so a new variant cannot be forgotten [P].
+
+| Construct | Where the IR holds it | Rule | First slice |
+| --- | --- | --- | --- |
+| A node, a generic instance, inputs taken in another form | `Node`, `NodeId` | FN-2, GEN-2, ERR-15 | N1 |
+| A `const` parameter | `Setting`; its value `Placed.given` | FN-1 | N1 |
+| A temporal input; a `ref` input | `Input`, `Input.reference` | TIME-1, FN-16, TIME-10 | N1 |
+| Subscription; `activate`, `passivate`, `is_active` | `Input.active`, `switched`; `Activity`; `Ask IsActive` | TIME-3, TIME-4, END-11 | N1; 2 |
+| Node-wide validity | `Input.required` | TIME-4 | N1 |
+| `when`: selectors, conditions, order | `Handler.selects`, `guards`; the stored order | TIME-3 | N1, N2 |
+| A handler no wake reaches | Absent | TIME-3 | N1 |
+| `scheduled()`, `modified([])` as a value | `Guard::Woken`, `ValueKind::Woken` | TIME-3, TIME-9, TIME-11 | N2, 2 |
+| `state`, `cache`, their initialisers | `Cell { kept, first }` | TIME-5, TIME-6 | N1; 2 |
+| `inject` of a capability; scheduler, alarm; `out` | `injected`, `timer`; Role `Out` | TIME-7, TIME-8, CAP-4, CAP-5 | N1 |
+| The store, `global_state` | `injected` and a `Call` with a constant key; in a graph, evaluated at wiring | TIME-12, CAP-6, FN-9 | 3 |
+| `start`, `stop` | `Node.start`, `stop` | TIME-5 | N1 |
+| `expect` of a node, a value function, a graph, a source | `checks` on `Node`, `Function`, `Template` | FN-20 | N1; 2; 4 |
+| A lifted call | `Node` with `Origin::Lifted`, one handler; `fallback`; `Demand::Whole` | FN-6, FN-11, FN-12 | 2 |
+| A source | `Work::Source`, `Yield { time, change }` | SOURCE-1; SOURCE-2 to 4 are proposed in the rules | 3 |
+| A native node | `Origin::Native`, `Work::Provided`; facts at their most careful (section 12) | NATIVE-1 to 4 | [O] |
+| A native value function or candidate | `Target::Function` with no body; core's: `Target::Operation` | NATIVE-5, GEN-4 | N4a |
+| A native type | `Type` and its record; a property is `Step::Member` | NATIVE-6 | 3 |
+| `let`: owned, referred, copied; of an endpoint | `Let.bind` | EXPR-3, FN-13, ERR-14 | N2; 3 |
+| `var`; a name a `switch` case binds | `Var` | CTRL-11, UNIT-12 | 2 |
+| Assignment to a local, a field, an index, a key | `Set`, `Place.path`, `Step::Member`, `Step::At` | EXPR-3, EXPR-7 | 2; 3 |
+| A place of a program's type; through a `T?` | `Reach::Candidates`; `Step::Present` | GEN-20d to g | 3 |
+| `+=` and its like; with options; on `out` | `Do(Call)` | EXPR-18, ASG-5 | 2 |
+| `if`, a block as a value | `If`, `Do` | CTRL-10 | N2, N3 |
+| `switch`: default, covered, unmatched | `Switch.otherwise` | CTRL-6, CTRL-11 | 2 |
+| `for`, a range, `while` | `For`, `Over`, `While` | CTRL-12, CTRL-17, EXPR-16 | 2 |
+| `[for x in xs: e]` | `Collect`; in composition, the Graph IR | EXPR-17 | 2 |
+| A hook's `return v`, `return`; a function's | `Publish` then `Leave`; `Leave`; `Give` | TIME-7, FN-7, CTRL-5 | N2; 2 |
+| `out = v`, `out.bid = v`, `out[k] = v` | `Publish { to, change: Whole }` | TIME-7 | N2; 3 |
+| A delta written | `Change::Delta` | TYPE-16 | 3 |
+| An input passed on | `Change::PassedOn` | TIME-7, ERR-14 | 3 |
+| A value that arrives in a window | `Change::Arrive` | TYPE-11 | 5 |
+| A `ref` result designates, also by a path | `Change::Designate`, `Output.follows` | FN-16, TIME-10 | 4 |
+| `invalidate` | `Change::Clear` | END-4, END-11 | 3 |
+| `out` read; `last_modified(out)` | `Read`, `Ask` with root `out`; `Output.read`, `asks_before` | TIME-7, END-6 | 3 |
+| `valid`, `all_valid`, `modified`, `last_modified` | `Ask` | TIME-9, END-7 | N2, N3 |
+| An input read; proved, admitted, checked; three forms | `Read { what: Value, form, guard }` | TIME-1, TIME-4, ERR-14 | N3; 3 |
+| `delta_value`; `removed_value` | `Read { what: Delta }`; `Read { what: Left, form: Result }` | ERR-14, END-3, END-9 | 3; 5 |
+| A child endpoint held or lent; `var endpoint<T>` | `Endpoint`, `Bind::Endpoint`, `Pass::Endpoint { writes }` | ERR-14, TIME-9, FN-15, FN-8 | 3 |
+| Literals, constants, enum members | `Literal` | LEX-12, UNIT-13, TYPE-7 | N3 |
+| `!`, `&&`, `||` | `Not`, `And`, `Or` | EXPR-6, EXPR-20 | N3 |
+| A null test; `is_ok`, `is_err` | `Test` | ERR-12, ERR-3 | N3; 2 |
+| A `T?` or a result read as T; `.value`, `.error` | `Take` | ERR-5, ERR-12, ERR-15, ERR-3 | N3; 2 |
+| `==` with null, of `any`, a `T?` with a T | `Same` | OPS-2, TYPE-8, TYPE-14 | N3; 3 |
+| Widening and the other conversions that cannot fail | `Convert` | EXPR-5, ERR-15, OPS-6, TYPE-16 | N3; 3 |
+| A call: operator, function, candidate; named, defaults | `Call`, `Argument` | EXPR-2, EXPR-13, EXPR-19, UNIT-7, GEN-5 | N4b |
+| A `var` parameter | `Pass::Place`, `Pass::CopyBack` | FN-15 | N4b |
+| A formatted text | `Call.text`: pattern and conversions | FMT-3, FMT-5 | 2 |
+| A function written in place; one given as an argument | `Target::Anonymous`, `Function.captures` | FN-14, FN-17 | 2 |
+| Struct, tuple, list, set, dictionary, `ok`, `err`, `error`, delta, enum from a value | `Make` | EXPR-9, TYPE-5, TYPE-7, TYPE-16, ERR-2, ERR-4 | 3 |
+| A field or an index of a value; an error's parts | `Part` | EXPR-7, ERR-4 | 3 |
+| Value code in a graph; a block there that wires | `Statement`, `Value`, `Wires` in the Graph IR | FN-3, FN-9 | 4 |
+| `switch` and `if` over a connection; `map`; `reduce`; `capture` | The Graph IR; a `Template` a child; `Placing::Host` | CTRL-2, CTRL-13, MAP-1 to 10, RED-1 to 8, ERR-7, ERR-8 | 4 |
+| A reference through a boundary | `Port.value`, `Port.designation`, `Link`, `Gives` | TIME-10, END-10, FN-7 | 4 |
+| A child selected by a connection, `d[k]` | `Wired::Child` | GEN-21, TIME-10 | 4 |
+| Order; equal calls | `Placed.seq`, `pieces`; one `Placed` | TIME-2, ERR-17, FN-3 | K1 |
+| A test | `Assert`, `AssertRaises`; `Run` into `hgl_lower::runs` | TST-3 to 17 | N5 |
+| An application's `run`, `run_config` | `hgl_lower::runs` | UNIT-14, RUN-1, RUN-6 | N5 |
+| Services, adaptors, channels, `bind` | None: `Services`, and an adaptor's body as a graph (services/adaptor.rs) | SVC-3 to 52 | 6 |
+| Packs | Entries are inputs before the IR | FN-8, FN-19 | N1 |
+
+| `hir::ExprKind` | IR |
+| --- | --- |
+| `Literal`, `Constant`, `EnumMember` | `Literal` |
+| `Local`, `Narrowed`; `Field`, `Index` of a place | `Read` (`Narrowed` under `Take Proved`) |
+| `Field`, `Index` of a value; `ErrorPart` | `Part` |
+| `Endpoint`, `ChildEndpoint` | `Ask`, `Woken`; the statements `Publish Clear`, `Activity` |
+| `EndpointOf`, `ChildEndpointOf`, `BoundChild` | `Endpoint` |
+| `CheckedChild`, `CheckedWindow`, `CheckedWhole`, `CheckedDelta`, `PresentChild` | `Read` with its form and guard |
+| `Block`, `If` | `Do`, `If` |
+| `Unary`, `Binary` | `Not`, `And`, `Or`, `Test`, `Same`; any other symbol is a `Call` (EXPR-19) |
+| `Widen`, `ParentList`, `OrNull` | `Convert` |
+| `Call` | `Call` |
+| `Construct`, `Tuple`, `Sequence`, `Pairs`, `Delta`, `Tagged`, `Error`, `EnumFrom` | `Make` |
+| `TagTest` | `Test` |
+| `Payload`, `Raised`, `NullRead` | `Take` |
+| `Range`; `ListComprehension` | `Over::Range`; `Collect` |
+| `Capture`, `Captured` | The Graph IR |
+| `Eval`, `Publications`, `Trace`, `TraceCompare` | `Run` |
+| `Receive`, `ServiceMember` | Rewritten by the adaptor's lowering; never value code |
+| `StaticCallable`, `GenericValue`, `PackEntry`, `PackedEndpoint`, the seven `Deferred*`, `Unread` | Gone before the IR |
+
+| `hir::Stmt` | IR |
+| --- | --- |
+| `Declare` | `Let`, `Var`; in a node `Cell` |
+| `Assign`, `AssignPlace` | `Set`; `Do(Call)` for a compound one; to `out`, `Publish` |
+| `Inject` | `Node.injected`, `timer`; `run_config`: the run plan |
+| `Hook` | `start`, `Work::Handlers`, `stop` |
+| `Return` | `Publish` then `Leave`; `Leave`; `Give` |
+| `Expr` | `Do(Call)`; `Publish Clear`; `Activity` |
+| `Assert`, `AssertRaises`, `Yield`, `For`, `While`, `Switch` | The same names |
+| `Output`, `ChannelStatus`, `Bind` | The adaptor's lowering and `Services` |
+| `Unread` | Never on a valid program |
+
+## 9. Stays in `hgl_hgraph`
+`In`, `Out`, `Scalar`, `Port`, `REF` and input validity modes; loss records and the start time; the start filter of an
+active `ref`; observers and counts of fixed lists, derived from `Input.uses` and the ports (a reader's sample on a new
+designation is every target's, TIME-10; the observer is hgraph's: "hgraph's list input holds no history of its
+designation", `hgl_lower` nodes.rs:214); the second port of a connection on two routes; the result bundle and the form in
+which a call takes a result [S]; holding operands in lambdas; the copy of a `list<bool>` element given to a `var`;
+`KeyedEvaluation` and when writes are staged (keyed.rs:478-578), derived from `Output.writes` and `read`; the invalidation
+mark, from `clears` and `writes`; dated wakes and the dropped-wake log; the coroutine of a source; `#line`; names.
+Until their own changes land: the watch for a failing read of a `T?` connection, which empties `required` in those variants
+(nodes.rs:581, :726; goes with #2157), and the branch built on selection (`Built::on_activation`; goes with #2429).
+
+## 10. Slices
+Every slice: the C++ goldens are not edited, `compare-emit.sh` exits 0, temporary numbers included, refusals keep their text
+and order, the count of `hir` read by the emitter falls, IR goldens are added [S]. The column says which printed text now
+rests on the IR and so is what a slice can break.
+
+| Slice | Moves into lowering | C++ text that then rests on the IR | Rust then runs |
+| --- | --- | --- | --- |
+| N0 | Done: 42 cases, no explicit holds [S] | | |
+| K1 | `Template { graph, placed.seq, pieces }`, one node a piece | The order nodes are written in; a change of it is a pull request of its own | |
+| N1 | `Node` whole but its bodies: `NodeId`, `origin`, roles, settings, `Input` (`reference`, `active`, `switched`, `required`, `reads`), `Output` (`ty`, `reference`), `Cell` (its `first` still `Typed`), `injected`, `timer`, `Check` (its `holds` still `Typed`), `Handler.selects`, absent handlers. Printed form, goldens, checker | Parameter order and validity modes; the TIME-4 test; which handlers are written; where each `expect` and each initialiser is printed | |
+| N2 | `Guard`s; `Let` (`Own`, `Refer`), `If`, `Publish { to: out, change: Whole }`, `Leave` | Guard text and order; `const T` or `const T&`; `set` then `return` | |
+| N3 | `Read` (empty path), `Literal`, `Convert` (widening), `Not`, `And`, `Or`, `Test Null`, `Take`, `If` as a value, `Ask`; `fails`, `changes`; `at` by ERR-17.3 | Spellings of reads and null tests | |
+| N4a | The checked list of core's operations | What a runtime is reported not to provide | |
+| N4b | `Call`, `Argument { parameter, pass, hold }`, defaults; the four cases N0 named, named arguments out of order among them | `argument_NN_` numbers; nested or held (calls.rs:716); copy-out and write-back | |
+| N5 | `assert eval ... == [...]` in the run plan | tests.rs `compared` | Slice 1: R2 to R4 |
+| 2 | `Function`, `Give`, checks of functions with `GiveErr`; lifted nodes: `fallback`, `Demand::Whole`; `Set`, `Do`, `Var`, `For` with `Bind::Copy` and `Over`, `While`, `Switch`, `Collect`, `Test Ok`/`Err`, `Take Error`; `Cell.first` and `Check.holds` lowered; timers, `Woken`, `Activity`; `Target::Anonymous`; `Call.text` | Value functions whole; the hoisted declaration and `unreachable` of a `switch`; `fn_admitted` | Value functions, lifted calls, `state`, timers |
+| 3 | `Part`, `Step`, `Reach`; `Make`, `Part` of a value, `Same`; `Change::Delta`, `PassedOn`, `Clear`; `Output.writes`, `clears`, `read`, `asks_before`; `Read` forms and guards, `Endpoint`, `Bind::Endpoint`, `Pass::Endpoint`; `Use`; `Input.uses`; `Work::Source`, `Yield` | Staged writes; the invalidation mark; writes by a struct path (structs.rs:846); the source's coroutine, which stays | Structs, lists, dictionaries, sources, the store |
+| 4 | `Template` whole: child templates, `ports` with their two facts, `links`, `result`, `readers`, graphs' checks; `Change::Designate`, `Output.follows`; value code of graphs | `REF` ports, the second port (control.rs:663), observers, the start filter | `map`, `switch`, `reduce`, `capture`, `ref` |
+| 5 | `Change::Arrive`, `What::Left` | windows.rs | Windows |
+| 6 | Nothing in the node IR; `ServicePlan` is there | Adaptors | Services |
+| With the first native node on hgl-rust | `Origin::Native`, `Work::Provided` | None: the C++ target reports them today (#519) | Native nodes |
+
+**So that no slice rebuilds an earlier one:**
+1. N1 computes `required` once, as the rule's aggregate with references in (section 2). hgraph's own cases are no part of
+   it, so neither #2157 nor slice 4 changes a stored value.
+2. `NodeId` never changes. `Input.reference` and `Output.reference` are stored from N1 (decision 12). `follows` arrives in
+   slice 4 [S]: `required` does not rest on it, and the C++ emitter's rule for a followed input reads `hir` until then.
+3. `Work` has its three variants' places from N1; a source stays `Typed` until slice 3 and a native node is reported.
+4. `Place` has its `path` from N2, empty; `Publish` its `Change` from N2. Slice 3 fills paths and adds changes.
+5. `Handler.selects` is stored from N1, so a `Typed` body prints `modified([])` as today.
+6. The printed form prints a field only where it differs from its default, so an IR golden of an earlier slice does not
+   change when a field arrives [P].
+7. `Typed` falls form by form; when a form moves, its old arm is deleted [S].
+
+**Changes of C++ text, each in a pull request of its own, never inside a move:** #2157 (a `T?` connection given where a T
+is expected is rejected; the watch variants go); #2429 (a branch's ordinary values are evaluated at wiring); N0's two (a key
+held though adding one cannot fail; a block that only binds a `let` makes an earlier operand copy); the write-after-
+invalidate check by path in place of "some handler invalidates and some handler writes" (nodes.rs:2505); the order of K1.
+
+## 11. Withdrawn from version 1, and rejected
+- **Withdrawn:** "Rust nests them" (section 3); a `Make` written in place under a `Publish`; fusing by `pure` and `ticks`;
+  `varies`, `allocates`, `pure`, `ticks` (they wait for an optimisation that reads them [S]); `Forms` in the node [S];
+  `Publish.leaves` [S]; `Assign.with` and `append`; `Designated`, `Shape`; `Demand::AllValid`; comparing C++ without its
+  temporary numbers [S]; "a move is `Own` at a last use"; the seven questions for the owner, all answered.
+- **Never added:** `Given::OnActivation` (FN-3, 169675); a failure watch on an input (FN-11, ERR-12, 169675); an order
+  between a host's members [D].
+- **Rejected, as before:** a control-flow graph in SSA form; no value-code IR and plans beside the typed tree. And now:
+  explicit holds in `Value`, since N0 passed without them.
+
+## 12. Open
+1. **[O] The order inside a rank** that `seq` writes: wiring order [P]. hgraph's is the order nodes become ready (G2).
+   ERR-17.2 accepts either report, so nothing waits for it.
+2. **[O] SOURCE-2 to 4 are proposed in the rules.** `Yield` holds what they need either way.
+3. **[O] A native node on hgl-rust:** the contract a provider implements is not designed. Its `Node` has every input
+   active and not required, `uses` all, `writes: Many`, `clears`, `read` and `asks_before` true.
+4. **[O] GEN-20d to f and configured compound assignment are in the IR by rule only:** the compiler dispatches no
+   `setitem_` or `iadd_` today and `+={` does not parse (#1051).
+5. **[O] When a held endpoint's index is evaluated:** at the `let` in the compiler (endpoints.rs:116); no rule text found.
+6. **[O] A malformed delta at run time is undefined** (TYPE-16h.3); a comparison of targets must not hold such a program.
+7. **[O] `Use::Move`** needs a last-use pass that does not exist.
+8. **Not checked:** whether a `Callee::Parameter` or a unary minus that is no call remains after instancing; `Bind` as the
+   program runs; that the analyser accepts `matrix[i][j]` as a designation (read, not run); the Rust lines above.
