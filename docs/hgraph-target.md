@@ -378,7 +378,7 @@ release and on every platform. A change to what is written for an unchanged
 declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
-`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`,
+`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/bytes.h`, `hglrt/values.h`,
 `hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h` and
 `hglrt/service_ids.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
 rejects a module that declares one, and a module with none keeps its bytes.
@@ -392,9 +392,11 @@ format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
 
-So is one that names `bytes`, though its header has it: formats 1 to 3 wrote it as
-`::hgraph::Bytes`, which generated code no longer has (#2823). Such a library runs
-`hgl prepare`, and its C++ then writes `::hglrt::bytes` for `::hgraph::Bytes`:
+Formats 1 to 3 wrote `bytes` as `::hgraph::Bytes`, which generated code no longer has
+(#2823). A committed header of one is accepted as it was written, and its provider is
+built. What names `bytes` in it, or a native type with a property that does, is
+reported where the program uses it. Such a library runs `hgl prepare`, and its C++
+then writes `::hglrt::bytes` for `::hgraph::Bytes`:
 
 | Before | Now |
 | --- | --- |

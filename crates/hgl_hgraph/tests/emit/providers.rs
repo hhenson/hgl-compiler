@@ -70,6 +70,7 @@ fn a_header_declares_each_type_in_scope() {
 // Written by hgl prepare, format 4: the provider of module demo.kinds for hgraph. Do not edit.
 #pragma once
 
+#include <hglrt/bytes.h>
 #include <hglrt/values.h>
 #include <hgraph/types/primitive_types.h>
 #include <hgraph/util/date_time.h>
@@ -470,6 +471,7 @@ fn a_header_declares_a_structs_delta() {
 // Written by hgl prepare, format 4: the provider of module std.socket for hgraph. Do not edit.
 #pragma once
 
+#include <hglrt/bytes.h>
 #include <hglrt/collections.h>
 #include <hglrt/connector.h>
 #include <hglrt/values.h>
@@ -1360,44 +1362,119 @@ fn a_native_type_not_written_yet_is_reported_and_left_out() {
 }
 
 /// NATIVE-7, TYPE-1: `bytes` is a type of the runtime library's own from format
-/// 4 on. An earlier header has it as hgraph's, so what names it there, at any
-/// depth, is reported where the program uses it, and the rest is as it was.
+/// 4 on. An earlier header has it as hgraph's, and is what the formats of its
+/// time wrote, to the byte. What names it there, at any depth, is reported where
+/// the program uses it, and the rest runs.
 #[test]
-fn a_header_of_an_earlier_format_leaves_bytes_out() {
-    for (declared, called) in [
+fn a_header_of_an_earlier_format_keeps_hgraphs_bytes() {
+    let one = "native const fn one() -> i64\ntest other { assert one() == 1 }\n";
+    let sent = "convert<bytes>(\"a\")";
+    for (format, declared, uses, refused, header) in [
         (
-            "native const fn y(a: bytes) -> i64",
-            "y(convert<bytes>(\"a\"))",
+            1,
+            "native const fn y(a: bytes) -> i64\nnative const fn all(a: list<bytes>) -> bytes?",
+            format!("assert y({sent}) == 1"),
+            "function `y`",
+            "#include <hglrt/values.h>\n#include <hgraph/types/primitive_types.h>\n\
+             #include <optional>\n\nnamespace hgl_native::demo_hgl::wires_hgl::n_\n{\n\
+             ::hgraph::Int y_hgl(const ::hgraph::Bytes& a_hgl);\n\
+             ::std::optional<::hgraph::Bytes> \
+             all_hgl(const ::hglrt::list<::hgraph::Bytes>& a_hgl);\n\
+             ::hgraph::Int one_hgl();\n}\n",
         ),
         (
+            3,
             "struct Part { data: list<bytes> }\nnative const fn y(a: Part) -> i64",
-            "y(Part(data: [convert<bytes>(\"a\")]))",
+            format!("assert y(Part(data: [{sent}])) == 1"),
+            "function `y`",
+            "#include <hglrt/values.h>\n#include <hgraph/types/primitive_types.h>\n\n\
+             namespace hgl_native::demo_hgl::wires_hgl::n_\n{\nstruct Part_hgl\n{\n    \
+             ::hglrt::list<::hgraph::Bytes> data_hgl;\n};\n\n\
+             ::hgraph::Int y_hgl(const ::hgl_native::demo_hgl::wires_hgl::n_::Part_hgl& a_hgl);\n\
+             ::hgraph::Int one_hgl();\n}\n",
+        ),
+        (
+            3,
+            // Neither function names `bytes`, and the type of both does.
+            "native const fn count(w: Wire) -> i64\nnative const fn wire(n: i64) -> Wire\n\
+             native type Wire { data: bytes }",
+            "assert count(wire(1)) == 1".to_string(),
+            "function `count`",
+            "#include <cstddef>\n#include <hgraph/types/primitive_types.h>\n\
+             #include <memory>\n\nnamespace hgl_native::demo_hgl::wires_hgl::n_\n{\n\
+             struct Wire_hgl\n{\n    \
+             /// What a value holds. The author defines it, and the functions below.\n    \
+             struct data;\n\n    \
+             static bool same(const data& lhs, const data& rhs);\n    \
+             static ::std::size_t hash(const data& value);\n    \
+             static ::hgraph::Str text(const data& value);\n    \
+             static ::hgraph::Bytes data_hgl(const data& value);\n\n    \
+             ::std::shared_ptr<const data> held;\n\n    \
+             friend bool operator==(const Wire_hgl& lhs, const Wire_hgl& rhs)\n    {\n        \
+             return lhs.held == rhs.held || (lhs.held && rhs.held && same(*lhs.held, *rhs.held));\n    \
+             }\n};\n\n\
+             ::hgraph::Int count_hgl(const ::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl& w_hgl);\n\
+             ::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl wire_hgl(::hgraph::Int n_hgl);\n\
+             ::hgraph::Int one_hgl();\n}\n",
         ),
     ] {
-        let source = format!(
-            "module demo.wires\n{declared}\nnative const fn one() -> i64\n\
-             test uses {{ assert {called} == 1 }}\ntest other {{ assert one() == 1 }}\n"
-        );
-        for format in 1..FORMAT {
+        let source = format!("module demo.wires\n{declared}\n{one}test uses {{ {uses} }}\n");
+        let run = |format: u32| {
             let files = ProviderFiles {
                 root: &|_| Ok("/lib".to_string()),
                 header: &move |_| Committed::Format(format),
             };
             let (said, output) = written(&source, files);
-            let why = format!("`y` (its header has format {format}, which leaves it out");
-            assert!(said.iter().any(|said| said.contains(&why)), "{said:?}");
             let blocked: Vec<_> = output.tests.iter().map(|it| it.blocked.is_some()).collect();
-            assert_eq!(blocked, [true, false]);
-            let text = &output.providers[0].provider.text;
-            assert_eq!(marked(text.as_bytes()), Some(1));
-            assert!(!text.contains("y_hgl"), "{text}");
-        }
-        let (said, output) = written(&source, kept());
-        assert_eq!(said, [""; 0]);
-        let text = &output.providers[0].provider.text;
+            let [native] = output.providers.as_slice() else {
+                panic!("one provider");
+            };
+            (said, blocked, native.provider.text.clone())
+        };
+        let (said, blocked, text) = run(format);
+        assert_eq!(
+            text,
+            format!(
+                "// Written by hgl prepare, format {format}: the provider of module demo.wires \
+                 for hgraph. Do not edit.\n#pragma once\n\n{header}"
+            )
+        );
+        assert_eq!(blocked, [false, true], "{said:?}");
+        let why =
+            format!("native {refused} (its header has format {format}, whose `bytes` is hgraph's");
+        assert!(
+            said.iter().any(|said| said.contains(&why)),
+            "{why}: {said:?}"
+        );
+        let (said, blocked, text) = run(FORMAT);
+        assert_eq!((said, blocked), (vec![], vec![false, false]));
         assert_eq!(marked(text.as_bytes()), Some(FORMAT));
         assert!(text.contains("::hglrt::bytes"), "{text}");
-        assert!(text.contains("#include <hglrt/values.h>\n"), "{text}");
+        assert!(text.contains("#include <hglrt/bytes.h>\n"), "{text}");
+        assert!(!text.contains("::hgraph::Bytes"), "{text}");
+    }
+}
+
+/// NATIVE-7: a header of a format before native types names none, in a function
+/// of one either. Its `bytes` is hgraph's all the same.
+#[test]
+fn a_header_that_leaves_a_native_type_out_names_it_nowhere() {
+    let source = "module demo.wires\nnative type Wire { data: bytes }\n\
+         native const fn count(w: Wire) -> i64\nnative const fn size(a: bytes) -> i64\n";
+    for format in [1, 2] {
+        let files = ProviderFiles {
+            root: &|_| Ok("/lib".to_string()),
+            header: &move |_| Committed::Format(format),
+        };
+        let (said, output) = written(source, files);
+        assert_eq!(said, [""; 0]);
+        let text = &output.providers[0].provider.text;
+        assert_eq!(marked(text.as_bytes()), Some(1));
+        assert!(!text.contains("Wire"), "{text}");
+        assert!(
+            text.contains("size_hgl(const ::hgraph::Bytes& a_hgl);"),
+            "{text}"
+        );
     }
 }
 

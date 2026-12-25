@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <ostream>
 
@@ -56,6 +57,9 @@ absl::Cord kept(absl::Cord part) {
 class octets_hash {
   public:
     void add(std::string_view piece) noexcept {
+        if (piece.empty()) {
+            return;
+        }
         size_ += piece.size();
         if (held_ != 0) {
             const std::size_t taken = std::min(piece.size(), sizeof(word_) - held_);
@@ -188,8 +192,14 @@ std::ostream& bytes::written(std::ostream& out) const { return out << hgraph::By
 void detail::register_stored_bytes(const hgraph::ValueTypeMetaData* meta) {
     // A reset of hgraph's registry, which only its tests make, forgets what was registered.
     static std::atomic<std::uint64_t> registered{~std::uint64_t{0}};
+    static std::mutex registering;
+    if (registered.load(std::memory_order_acquire) == hgraph::TypeRegistry::instance().reset_generation()) {
+        return;
+    }
+    // Two threads may be the first: hgraph is told by one of them, and the other waits until it has been.
+    const std::lock_guard lock{registering};
     const std::uint64_t generation = hgraph::TypeRegistry::instance().reset_generation();
-    if (registered.load(std::memory_order_acquire) == generation) {
+    if (registered.load(std::memory_order_relaxed) == generation) {
         return;
     }
     hgraph::register_binary_atom(

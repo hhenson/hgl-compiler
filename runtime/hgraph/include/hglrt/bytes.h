@@ -20,7 +20,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 
 namespace hglrt {
@@ -47,10 +46,11 @@ class [[gnu::visibility("default")]] bytes {
     /// Gives `read` each block in order, as a `std::string_view` that is good while this value is.
     template <class Read>
     void each_block(Read&& read) const {
-        using Reader = std::remove_reference_t<Read>;
-        visit([](const void* reader, std::string_view block) {
-            (*static_cast<Reader*>(const_cast<void*>(reader)))(block);
-        }, std::addressof(read));
+        // `read` may be a function, whose address is no `const void*`: that of what refers to it is.
+        const auto reader = [&read](std::string_view block) { read(block); };
+        visit([](const void* given, std::string_view block) {
+            (*static_cast<const decltype(reader)*>(given))(block);
+        }, std::addressof(reader));
     }
     /// All of the octets where they are in one block, with no copy.
     [[nodiscard]] std::optional<std::string_view> one_block() const;

@@ -71,7 +71,35 @@ hgraph::Value read_back(const hgraph::ValueTypeMetaData* schema, const std::stri
     return hgraph::bind_binary_converter(schema).read(in);
 }
 
+std::size_t octets_read = 0;
+void count_octets(std::string_view block) { octets_read += block.size(); }
+
 } // namespace
+
+TEST_CASE("several threads may be the first to ask for the schema of bytes") {
+    // Alone in a process, as with doctest's -tc, this is the first use. hgraph's library makes its registry here, as a
+    // thread sanitizer does not see how it is made.
+    (void)hgraph::TypeRegistry::instance();
+    std::vector<const hgraph::ValueTypeMetaData*> found(4);
+    {
+        std::vector<std::jthread> threads;
+        for (auto& each : found) {
+            threads.emplace_back([&each] { each = hgraph::scalar_descriptor<bytes>::value_meta(); });
+        }
+    }
+    for (const auto* each : found) {
+        CHECK(each == found.front());
+        CHECK_NOTHROW((void)hgraph::bind_binary_converter(each));
+    }
+}
+
+TEST_CASE("each block is given to a function as to an object") {
+    const bytes value = cut_at(octets(3'000), {1'000, 2'000});
+    octets_read = 0;
+    value.each_block(count_octets);
+    value.each_block(&count_octets);
+    CHECK(octets_read == 6'000);
+}
 
 TEST_CASE("bytes take octets of any length in one block, and give them back") {
     CHECK(bytes{}.empty());
