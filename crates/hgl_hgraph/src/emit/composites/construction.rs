@@ -1,7 +1,7 @@
 //! Writes constructors, field and delta properties, and access to their places.
 
 use hgl_analyser::hir::{Argument, Expr, ExprKind, Value};
-use hgl_analyser::{Detail, NamedKind, Type};
+use hgl_analyser::{Detail, NamedKind, Scalar, Type};
 use hgl_lower::calls::{DefaultValue, applied_field_default, field_default};
 use hgl_lower::types::inherited;
 
@@ -298,6 +298,11 @@ impl Emitter<'_> {
                         None => self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
                     },
                 }
+            }
+            // TYPE-24: `is_contiguous`, the one member of a `bytes`.
+            Type::Scalar(Scalar::Bytes) => {
+                let base = self.expression(scope, base);
+                super::contiguous(&base)
             }
             _ => self.missing_reason(value.at, &reasons::VALUE_PROPERTY),
         }

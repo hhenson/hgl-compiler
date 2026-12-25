@@ -22,7 +22,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
 use hgl_lower::copies::Copies;
 use hgl_lower::graphs::{alternative_statements, switch_cases_cover};
-use hgl_lower::optimise::Optimisations;
+use hgl_lower::optimise::{Optimisations, bytes_append};
 use hgl_lower::statement::statement_at;
 
 use super::Emitter;
@@ -360,6 +360,15 @@ impl Emitter<'_> {
                         let value = self.expression(scope, part);
                         text.push_str(&format!("{indent}{name}.append({value});\n"));
                     }
+                } else if let Some(more) = bytes_append(self.program, statement)
+                    && let nullable = matches!(body.locals[*local].ty, Type::Nullable(_))
+                    // The value may make the place null, which `*` does not take.
+                    && !(nullable && changes(more))
+                {
+                    let more = self.expression(scope, more);
+                    scope.read = true;
+                    let name = if nullable { format!("(*{name})") } else { name };
+                    text.push_str(&format!("{indent}{name} += {more};\n"));
                 } else {
                     let value = self.assigned_value(scope, *operator, value);
                     text.push_str(&format!("{indent}{name} = {value};\n"));
@@ -395,6 +404,14 @@ impl Emitter<'_> {
                     self.refuse(*at, &reasons::VALUE_ASSIGNMENT);
                     return;
                 };
+                // TYPE-1: C++ too evaluates the right of `+=` first (EXPR-18).
+                if let Some(more) = bytes_append(self.program, statement) {
+                    let more = self.expression(scope, more);
+                    scope.read = true;
+                    scope.acted |= reads_an_element(place);
+                    text.push_str(&format!("{indent}{written} += {more};\n"));
+                    return;
+                }
                 let outer = operator
                     .is_some()
                     .then(|| scope.read_as.replace((place.clone(), written.clone())));

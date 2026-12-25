@@ -8,7 +8,7 @@ use hgl_diagnostics::{Category, Diagnostics, Severity};
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
 use crate::program::{Declaration, DeclarationKind, Program};
-use crate::types::{Argument, Detail, GenericKind, Parameter, Signature, Type};
+use crate::types::{Argument, Detail, GenericKind, Parameter, Scalar, Signature, Type};
 use crate::{codes, error};
 
 use super::requirements::declared_requirement;
@@ -22,7 +22,7 @@ pub(crate) fn check_candidate_contracts(
     tests: bool,
 ) {
     let constants = Constants::default();
-    for module in &program.modules {
+    for (index, module) in program.modules.iter().enumerate() {
         for (candidate, detail) in module.declarations.iter().zip(&module.details) {
             let (Some((role, Some(operator))), Detail::Callable(signature)) =
                 (candidate.kind.candidate(), detail)
@@ -62,6 +62,38 @@ pub(crate) fn check_candidate_contracts(
                         "GEN-6",
                     )
                     .with_related(parameter.at, "the operator's parameter"),
+                );
+                continue;
+            }
+            // GEN-19, condition 6: no read selects the candidate. Core's own
+            // are core's to declare. The configuration comes first in
+            // `parameters`, and is none of what is read.
+            if program.core() == Some(operator.module)
+                && program.core() != Some(index)
+                && ["getattr_", "setattr_"].contains(&declared.name.as_str())
+                && let Some(first) = signature
+                    .parameters
+                    .iter()
+                    .find(|parameter| !parameter.configuration)
+                && let Some(read) = language_members(&first.ty)
+            {
+                let at = candidate
+                    .source_root(program, crate::body::Slot::ParamType(0))
+                    .map_or(first.at, |ty| ty.at());
+                let message = format!(
+                    "no read selects a member candidate for `{}`: the members of `{read}` are \
+                     the language's own",
+                    first.ty,
+                );
+                diagnostics.emit(
+                    error(
+                        Category::Operator,
+                        codes::IMPL_MEMBER,
+                        at,
+                        message,
+                        "GEN-37",
+                    )
+                    .with_related(declared.at, "the operator's declaration"),
                 );
                 continue;
             }
@@ -138,6 +170,18 @@ pub(crate) fn check_candidate_contracts(
         }
     }
     ties::check(program, diagnostics, tests);
+}
+
+/// The type a member read of a value of `ty` reads, where the language gives
+/// it all the members it has: a `bytes` (TYPE-24), through a `T?` and a
+/// `result<T, E>` (GEN-19e). The other types of GEN-19, condition 6, are left
+/// (hgl-compiler#1582, #1620).
+fn language_members(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Nullable(inner) | Type::Result { value: inner, .. } => language_members(inner),
+        Type::Scalar(Scalar::Bytes) => Some(ty),
+        _ => None,
+    }
 }
 
 /// GEN-6 and FN-15: a candidate preserves const. Only the candidate

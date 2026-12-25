@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use hgl_analyser::hir::{
     BinaryOperator, Body, Expr, ExprKind, Form, LocalId, Node, Stmt, Value, walk_statement_nodes,
 };
-use hgl_analyser::{DeclarationKind, LocalKind, Program, Role, Scalar, Type};
+use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Program, Role, Scalar, Type};
 
 /// The optimisation passes available when a checked body is written.
 pub struct Optimisations {
@@ -48,7 +48,7 @@ impl Optimisations {
             return None;
         }
         let core = program.core()?;
-        let (left, rhs) = string_add(program, core, value)?;
+        let (left, rhs) = core_add(program, core, value, Scalar::Str)?;
         if !matches!(left.kind, ExprKind::Local(target) | ExprKind::Narrowed(target) if target == *local)
         {
             return None;
@@ -57,7 +57,7 @@ impl Optimisations {
         let mut parts = Vec::new();
         let mut pending = vec![rhs];
         while let Some(part) = pending.pop() {
-            if let Some((left, right)) = string_add(program, core, part) {
+            if let Some((left, right)) = core_add(program, core, part, Scalar::Str) {
                 pending.extend([right, left]);
             } else if matches!(part.kind, ExprKind::Literal(Value::Str(_)))
                 || matches!(part.kind, ExprKind::Local(read) | ExprKind::Narrowed(read) if read != *local)
@@ -77,8 +77,104 @@ impl Optimisations {
     }
 }
 
-/// The checked builtin string `+`, with its inputs in evaluation order.
-fn string_add<'a>(program: &Program, core: usize, value: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+/// What a compound `+=` puts after a place that holds a `bytes` (TYPE-1,
+/// EXPR-3), where `statement` is one: a `var`, a `state`, a `cache`, a
+/// `var` parameter, or a part of one. The target can then write to the
+/// place where it is, which it looks up after the value (EXPR-18).
+pub fn bytes_append<'s>(program: &Program, statement: &'s Stmt) -> Option<&'s Expr> {
+    let (place, value) = match statement {
+        Stmt::Assign {
+            local,
+            operator: Some(BinaryOperator::Add),
+            value,
+            ..
+        } => (Err(*local), value),
+        Stmt::AssignPlace {
+            place,
+            operator: Some(BinaryOperator::Add),
+            value,
+            ..
+        } => (Ok(place), value),
+        _ => return None,
+    };
+    // ERR-12: the sum is held as a `bytes?` where the place is one that a
+    // test has proved is not null.
+    let sum = match &value.kind {
+        ExprKind::Widen(sum) => sum,
+        _ => value,
+    };
+    let (left, more) = core_add(program, program.core()?, sum, Scalar::Bytes)?;
+    let same = match place {
+        Ok(place) => place == left,
+        Err(local) => {
+            matches!(left.kind, ExprKind::Local(read) | ExprKind::Narrowed(read) if read == local)
+        }
+    };
+    same.then_some(more)
+}
+
+/// Whether the expression of a constant (UNIT-13) may make or read a
+/// `bytes`, each of which is in one block while it is evaluated (TYPE-24,
+/// conditions 3 and 5). It cannot where it has only literals, plain scalars
+/// and calls of native functions of them. A constant that is only named has
+/// its one value already.
+pub fn constant_with_bytes(program: &Program, value: &Expr) -> bool {
+    if matches!(value.kind, ExprKind::Constant { .. }) {
+        return false;
+    }
+    let mut found = false;
+    value.walk(&mut |part| {
+        found |= match &part.kind {
+            ExprKind::Literal(_) => false,
+            // A body, and a default left out, may do more than their type says.
+            ExprKind::Construct { .. } | ExprKind::Block { .. } => true,
+            ExprKind::Call { callee, .. } => {
+                callee.declaration().is_none_or(|(module, declaration)| {
+                    !matches!(
+                        program.modules[module].declarations[declaration].kind,
+                        DeclarationKind::NativeCandidate(..) | DeclarationKind::NativeFunction(_)
+                    )
+                }) || holds_more(&part.ty)
+            }
+            _ => holds_more(&part.ty),
+        };
+    });
+    found
+}
+
+/// True for any type but a scalar with no `bytes` in it and an enum.
+fn holds_more(ty: &Type) -> bool {
+    match ty {
+        Type::Scalar(scalar) => matches!(scalar, Scalar::Bytes | Scalar::Any),
+        Type::Named { kind, .. } => *kind != NamedKind::Enum,
+        _ => true,
+    }
+}
+
+/// Whether `value`, given to a `const` parameter, is a constant expression
+/// that reads no parameter (FN-1).
+pub fn reads_no_parameter(value: &Expr) -> bool {
+    let mut constant = true;
+    value.walk(&mut |part| {
+        constant &= !matches!(
+            part.kind,
+            ExprKind::Local(_)
+                | ExprKind::Narrowed(_)
+                | ExprKind::GenericValue { .. }
+                | ExprKind::EndpointOf(_)
+        );
+    });
+    constant
+}
+
+/// Core's own `+` of two values of `scalar`, with its inputs in evaluation
+/// order.
+fn core_add<'a>(
+    program: &Program,
+    core: usize,
+    value: &'a Expr,
+    scalar: Scalar,
+) -> Option<(&'a Expr, &'a Expr)> {
     let ExprKind::Call {
         callee,
         arguments,
@@ -93,14 +189,14 @@ fn string_add<'a>(program: &Program, core: usize, value: &'a Expr) -> Option<(&'
         return None;
     };
     let (module, declaration) = callee.declaration()?;
-    let text = Type::Scalar(Scalar::Str);
+    let operand = Type::Scalar(scalar);
     (module == core
         && matches!(
             program.modules[module].declarations[declaration].kind,
             DeclarationKind::NativeCandidate(Role::Value, _)
         )
-        && value.ty == text
-        && left.value.ty == text
-        && right.value.ty == text)
+        && value.ty == operand
+        && left.value.ty == operand
+        && right.value.ty == operand)
         .then_some((&left.value, &right.value))
 }

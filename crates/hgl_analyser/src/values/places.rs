@@ -6,7 +6,7 @@
 use super::Typer;
 use crate::codes;
 use crate::hir::{ErrorPart, Expr, ExprKind};
-use crate::types::{NamedKind, Type};
+use crate::types::{NamedKind, Scalar, Type};
 
 impl Typer<'_> {
     /// What a place reaches into that takes no assignment, and the rule
@@ -43,6 +43,9 @@ impl Typer<'_> {
                             kind: NamedKind::Native,
                             ..
                         } => return Some((format!("`{}`, a native type", base.ty), "NATIVE-6")),
+                        Type::Scalar(Scalar::Bytes) => {
+                            return Some(("a `bytes`".to_string(), "TYPE-24"));
+                        }
                         Type::Delta(_) => {
                             return Some((format!("`{}`, a delta", base.ty), "TYPE-16"));
                         }

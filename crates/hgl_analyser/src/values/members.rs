@@ -506,6 +506,24 @@ impl<'a> Typer<'a> {
                 _ => break,
             }
         }
+        // TYPE-24: `is_contiguous` is the one member of a `bytes`.
+        if base.ty == Type::Scalar(Scalar::Bytes) {
+            if name != crate::hir::IS_CONTIGUOUS {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`bytes` has no property `{name}`"),
+                    "TYPE-24",
+                ));
+                return (ExprKind::Unread, Type::Unknown);
+            }
+            let kind = ExprKind::Field {
+                base: Box::new(base),
+                member: 0,
+            };
+            return (kind, Type::Scalar(Scalar::Bool));
+        }
         // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary
         // V": an `atomic<Quote>` holds whole quotes, and its field is
         // the field of each, itself an atomic of the field's type, as
@@ -1022,7 +1040,8 @@ pub(super) fn has_members(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Struct | NamedKind::Native,
             ..
-        } | Type::Result { .. }
+        } | Type::Scalar(Scalar::Bytes)
+            | Type::Result { .. }
             | Type::Error
             | Type::ErrorContext
             | Type::Delta(_)

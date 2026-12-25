@@ -372,6 +372,11 @@ fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
     }
 }
 
+/// `value.is_contiguous` of a `bytes` (TYPE-24).
+pub(super) fn contiguous(value: &str) -> String {
+    format!("({value}).is_contiguous()")
+}
+
 /// True where `ty` is a struct, or the delta of a set, a dictionary, a
 /// nullable or a struct, whose field or property a read names in place,
 /// so that a `let` of the read may refer to it where its base is one a
