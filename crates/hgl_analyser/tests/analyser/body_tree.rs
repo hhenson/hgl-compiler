@@ -69,21 +69,6 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "EXPR-21: `in` inside `requires` and illustrative declarations",
     ),
     (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "module examples.branch_sample",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "module examples.branch_window",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "module examples.choice",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
         "hgl_spec/spec/language/source-documentation.md",
         "/** Runs `started`. */",
         "SDOC-1: a documentation comment before `application` (#2373)",
@@ -121,7 +106,8 @@ fn all_parse_errors_annotated(name: &str, text: &str, mut expected: Vec<(usize, 
         .iter()
         .map(|finding| {
             let rest = finding.at.strip_prefix(name)?.strip_prefix(':')?;
-            let line = rest.split_once(':')?.0.parse::<usize>().ok()?;
+            let (line, column) = rest.split_once(':')?;
+            let line = common::matched_line(text, line.parse().ok()?, column.parse().ok()?);
             let code = finding.code.strip_prefix("parse/")?.to_string();
             Some((line, code))
         })

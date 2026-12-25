@@ -11,7 +11,7 @@ use std::str::FromStr;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
-use hgl_lexer::{lex, literal};
+use hgl_lexer::{TokenKind, lex, literal};
 use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::{SourceMap, Span};
@@ -974,6 +974,34 @@ pub fn owner_spans(text: &str) -> Vec<(std::ops::RangeInclusive<usize>, Span)> {
     );
     let parsed_root = tree.syntax();
     owner_line_spans(sources.file(file), &parsed_root)
+}
+
+/// The line, from 1, that a parse error at `line` and `column` of `text`
+/// is matched at (TST-13): inside a text block or a block comment, the end
+/// of the file included where it is left unclosed, the line it begins on.
+pub fn matched_line(text: &str, line: usize, column: usize) -> usize {
+    let mut sources = SourceMap::new();
+    let file = sources.add("<sample>", text).expect("a source file");
+    let source = sources.file(file);
+    let at = (line, column);
+    let place = |offset: u32| {
+        let place = source.line_col(offset);
+        (place.line as usize, place.column as usize)
+    };
+    for token in lex(&sources, file, &mut Diagnostics::new()) {
+        let written = source.slice(token.span);
+        let closing = match token.kind {
+            TokenKind::Str if written.starts_with("\"\"\"") => "\"\"\"",
+            TokenKind::BlockComment => "*/",
+            _ => continue,
+        };
+        let (start, end) = (place(token.span.start), place(token.span.end));
+        let unclosed = written.len() < 2 * closing.len() || !written.ends_with(closing);
+        if start <= at && (at < end || (at == end && unclosed)) {
+            return start.0;
+        }
+    }
+    line
 }
 
 /// The rejections a sample says it has (TST-12): for each

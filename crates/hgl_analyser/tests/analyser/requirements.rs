@@ -7141,8 +7141,12 @@ fn a_candidates_condition_the_body_states_holds() {
         ),
     ] {
         for declared in [
-            // Core's own `reduce`, in a graph.
-            format!("fn total{stated} => reduce(add_, items)\n"),
+            // One candidate that is a graph, called in a graph.
+            format!(
+                "operator first_of<C>(items: C) -> i64\n\
+                 impl fn first_of<N>(items: list<i64, N>) -> i64 requires N != 0 => items[0]\n\
+                 fn total{stated} => first_of(items)\n"
+            ),
             // One value candidate, whose `N` declares its type.
             format!(
                 "operator pick<C>(items: C) -> i64\n\
@@ -7152,7 +7156,7 @@ fn a_candidates_condition_the_body_states_holds() {
         ] {
             let checked = module(&declared);
             // The second takes no `N` whose type the body leaves open.
-            if declared.starts_with("operator") && !stated.starts_with("<const") {
+            if declared.starts_with("operator pick") && !stated.starts_with("<const") {
                 continue;
             }
             let codes: Vec<_> = checked

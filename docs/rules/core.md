@@ -365,6 +365,12 @@ hgraph: planned
 
 - The operators of structs and tuples, part by part. Core declares none yet (hgl_core#753).
 
+## OPS-16
+
+hgraph: done
+
+- `contiguous` is the runtime library's `fn_contiguous` (`text.h`): one block is given back as it is, and more are copied once (#2824).
+
 ## LIST-1
 
 analyser: done
@@ -464,6 +470,12 @@ analyser: planned
 hgraph: planned
 
 - Reads each property in UTC, in the value's zone or as written (#2499).
+
+## IDX-9
+
+analyser: done
+
+- Reads `is_contiguous` of a `bytes`, by `getattr_` too, and lifts it for a connection; it is never assigned (#2824). Tests: `bytes_members`.
 
 ## TEN-1
 
@@ -936,6 +948,16 @@ hgraph: planned
 - The meanings of the clock's, the scheduler's and the logger's members are the engine's, reached
   through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
   examples of core's comments run them once examples run as tests (#458).
+
+## CAP-9
+
+analyser: done
+
+- A call of `make_buffer_pool` whose known settings condition 5 fails is `constant.failure` (UNIT-13, #2825). Tests: `buffer_pools`.
+
+hgraph: done
+
+- `BufferPool` is the runtime library's (`buffer_pool.h`): `make_buffer_pool`, `used_bytes`, `kept_bytes`, the run's own pool and those a program makes (#2825). Tests: `demo.pools`.
 
 ## CONF-1
 
@@ -1600,31 +1622,31 @@ hgraph: partial
 
 ## COLL-1
 
-hgraph: planned
+hgraph: done
 
-- `len`'s native value candidates (#1337). Core declares none yet (hgl_core#281); `examples.collections` is a pending module of the analyser corpus.
+- `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
 
 ## COLL-2
 
-hgraph: planned
+hgraph: done
 
 - `has` of a dictionary (#1337).
 
 ## COLL-3
 
-hgraph: planned
+hgraph: done
 
 - `has` of a set (#1337).
 
 ## COLL-4
 
-hgraph: planned
+hgraph: done
 
 - `remove` of a dictionary and of a set, through a `var` place as `append` (#1337).
 
 ## COLL-5
 
-hgraph: planned
+hgraph: done
 
 - Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
 

@@ -19,6 +19,8 @@
 mod common;
 
 use common::{corpus, entry_for, hgl_blocks, run};
+use hgl_diagnostics::Diagnostics;
+use hgl_lexer::{TokenKind, lex};
 use hgl_parser::documentation::documented_lines;
 use hgl_parser::{Entry, SyntaxNode};
 use hgl_source::SourceMap;
@@ -40,8 +42,6 @@ const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
 
 const MAPPING: &str = "hgl_core/spec/mapping.md";
-
-const CONTROL_FLOW: &str = "hgl_spec/spec/language/control-flow-and-sources.md";
 
 const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
@@ -101,21 +101,6 @@ const PENDING: &[Pending] = &[
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
     },
     Pending {
-        file: CONTROL_FLOW,
-        opening: "module examples.branch_sample",
-        reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    },
-    Pending {
-        file: CONTROL_FLOW,
-        opening: "module examples.branch_window",
-        reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    },
-    Pending {
-        file: CONTROL_FLOW,
-        opening: "module examples.choice",
-        reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    },
-    Pending {
         file: SOURCE_DOCS,
         opening: "/** Runs `started`. */",
         reason: "SDOC-1: a documentation comment before `application` (#2373)",
@@ -166,6 +151,34 @@ fn expected_parse_errors(text: &str, root: &SyntaxNode) -> Vec<(usize, String)> 
         .collect()
 }
 
+/// The line, from 1, that a parse error at `line` and `column` of `text`
+/// is matched at (TST-13): inside a text block or a block comment, the end
+/// of the file included where it is left unclosed, the line it begins on.
+fn matched_line(text: &str, line: usize, column: usize) -> usize {
+    let mut sources = SourceMap::new();
+    let file = sources.add("<sample>", text).expect("a source file");
+    let source = sources.file(file);
+    let at = (line, column);
+    let place = |offset: u32| {
+        let place = source.line_col(offset);
+        (place.line as usize, place.column as usize)
+    };
+    for token in lex(&sources, file, &mut Diagnostics::new()) {
+        let written = source.slice(token.span);
+        let closing = match token.kind {
+            TokenKind::Str if written.starts_with("\"\"\"") => "\"\"\"",
+            TokenKind::BlockComment => "*/",
+            _ => continue,
+        };
+        let (start, end) = (place(token.span.start), place(token.span.end));
+        let unclosed = written.len() < 2 * closing.len() || !written.ends_with(closing);
+        if start <= at && (at < end || (at == end && unclosed)) {
+            return start.0;
+        }
+    }
+    line
+}
+
 #[test]
 fn the_specification_corpus_parses_cleanly() {
     let samples = corpus();
@@ -199,10 +212,8 @@ fn the_specification_corpus_parses_cleanly() {
             .findings
             .iter()
             .map(|finding| {
-                let line = finding
-                    .at
-                    .split_once(':')
-                    .and_then(|(l, _)| l.parse::<usize>().ok())?;
+                let (line, column) = finding.at.split_once(':')?;
+                let line = matched_line(&sample.text, line.parse().ok()?, column.parse().ok()?);
                 Some((line, finding.code.clone()))
             })
             .collect();

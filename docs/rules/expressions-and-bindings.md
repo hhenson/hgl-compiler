@@ -501,3 +501,17 @@ hgraph: done
 analyser: planned
 
 - `x is S` of a value and `T is S` of a type, each a `bool` (#2779).
+
+## EXPR-35
+
+parser: planned
+
+- `x[a:b:c]` in an index (#2936).
+
+analyser: planned
+
+- The type of a slice for each row, and `slice.step` (#2936).
+
+hgraph: planned
+
+- A slice of a value, and of a connection (#2936).

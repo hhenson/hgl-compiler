@@ -209,6 +209,34 @@ fn expected_parse_errors(text: &str) -> Vec<(usize, String)> {
     expected
 }
 
+/// The line, from 1, that a parse error at `line` and `column` of `text`
+/// is matched at (TST-13): inside a text block or a block comment, the end
+/// of the file included where it is left unclosed, the line it begins on.
+fn matched_line(text: &str, line: usize, column: usize) -> usize {
+    let mut sources = SourceMap::new();
+    let file = sources.add("<sample>", text).expect("a source file");
+    let source = sources.file(file);
+    let at = (line, column);
+    let place = |offset: u32| {
+        let place = source.line_col(offset);
+        (place.line as usize, place.column as usize)
+    };
+    for token in lex(&sources, file, &mut Diagnostics::new()) {
+        let written = source.slice(token.span);
+        let closing = match token.kind {
+            TokenKind::Str if written.starts_with("\"\"\"") => "\"\"\"",
+            TokenKind::BlockComment => "*/",
+            _ => continue,
+        };
+        let (start, end) = (place(token.span.start), place(token.span.end));
+        let unclosed = written.len() < 2 * closing.len() || !written.ends_with(closing);
+        if start <= at && (at < end || (at == end && unclosed)) {
+            return start.0;
+        }
+    }
+    line
+}
+
 #[test]
 fn the_specification_corpus_lexes_cleanly() {
     let samples = corpus();
@@ -260,7 +288,8 @@ fn the_specification_corpus_lexes_cleanly() {
             let mut unexpected_char_lines = Vec::new();
             let source = sources.file(file);
             for diagnostic in diagnostics.as_slice() {
-                let line = source.line_col(diagnostic.primary.span.start).line as usize;
+                let place = source.line_col(diagnostic.primary.span.start);
+                let line = matched_line(&sample.text, place.line as usize, place.column as usize);
                 let code = diagnostic.code.as_str();
                 if diagnostic.category != hgl_diagnostics::Category::Parse {
                     failures.push(render::to_string(&sources, &diagnostics));
