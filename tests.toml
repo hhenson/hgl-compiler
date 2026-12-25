@@ -390,7 +390,8 @@ paths = [
     "crates/hgl_hgraph/ci/**", "crates/hgl_cpp/ci/**",
     "crates/hgl_driver/src/**", "crates/hgl_cli/src/**", "crates/hgl_diagnostics/src/lib.rs",
     "crates/hgl_source/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
-    "crates/hgl_analyser/src/**", "crates/hgl_lower/src/**", "crates/hgl_runner/src/**",
+    "crates/hgl_analyser/src/**", "crates/hgl_value_rules/src/**", "crates/hgl_lower/src/**",
+    "crates/hgl_runner/src/**",
     "crates/hgl_build_tool/src/main.rs", "crates/hgl_build_tool/src/core_gate*",
     "crates/hgl_build_tool/src/core_gate/**",
 ]

@@ -36,7 +36,7 @@ digest in `hgl.lock` (LIB-15d, #2356) are left.
 | lexer | `hgl_source`, `hgl_lexer` | Source text to tokens and literal values |
 | parser | `hgl_parser` | Tokens to a syntax tree |
 | formatter | planned | Syntax tree to source text |
-| analyser | `hgl_analyser` | Names, types, phases and constants: every source rejection the parser cannot make |
+| analyser | `hgl_analyser`, `hgl_value_rules` | Names, types, phases and constants: every source rejection the parser cannot make |
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
 | lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |
 | hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |

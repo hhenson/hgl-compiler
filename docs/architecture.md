@@ -42,6 +42,7 @@ Rules for every stage:
 | `hgl_lexer` | Source text to tokens; literal text to values | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Tokens to a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
 | `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests; the monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`): see [Analyser](architecture/analyser.md) |
+| `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12), with no dependency. The analyser's constant evaluator calls it; the Rust engine will (#2929). `runtime/hgraph/tests/scalar_cases.inc` checks it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md) |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`. See [CLI](architecture/cli.md) |

@@ -28,6 +28,7 @@ hgl_source = { path = "crates/hgl_source" }
 hgl_diagnostics = { path = "crates/hgl_diagnostics" }
 hgl_lexer = { path = "crates/hgl_lexer" }
 hgl_parser = { path = "crates/hgl_parser" }
+hgl_value_rules = { path = "crates/hgl_value_rules" }
 hgl_analyser = { path = "crates/hgl_analyser" }
 hgl_doc = { path = "crates/hgl_doc" }
 hgl_lower = { path = "crates/hgl_lower" }
