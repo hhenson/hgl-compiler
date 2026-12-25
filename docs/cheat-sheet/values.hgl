@@ -12,6 +12,20 @@ test a_struct {
     assert order.lots == 3
 }
 
+const fn spread<T>(levels: set<T>) -> i64 {
+    var count = 0
+    for level in levels { count += 1 }
+    return count
+}
+struct Limits<K, T> { sizes: dict<K, T> }
+
+test brackets_say_the_types {
+    assert spread([1, 2]) == 2
+    let limits = Limits(sizes: ["a": 1])
+    let sizes: dict<str, i64> = limits.sizes
+    assert sizes == ["a": 1]
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }
