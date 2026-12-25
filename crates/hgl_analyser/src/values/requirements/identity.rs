@@ -4,7 +4,7 @@
 //! are a `U`, whatever `U` is, and that no `list<U>` is an `i64`
 //! ([`types_may_meet`]).
 
-use super::{ConstraintKey, PackScope, Relation};
+use super::{ConstraintKey, PackScope};
 use crate::body::terms::Predicate;
 use crate::declared::{names_parameter, same_type};
 use crate::hir::TypePackArgument;
@@ -64,7 +64,7 @@ pub(super) fn one_type(
     let subject = (scope.symbolic)(&left, keys)?;
     let same = |operand: &SourceUse| {
         (scope.symbolic)(operand, keys).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
-            && scope.settles((&left, operand), Relation::Same, true, keys)
+            && scope.settles((&left, operand), keys)
     };
     match node.predicate()? {
         Predicate::Equal => same(&right).then_some(true),

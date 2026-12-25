@@ -3,21 +3,84 @@
 //! pack stands as one entry, whatever number of types an instance gives it, so
 //! an entry's place in the list is not its key.
 
+use super::ConstraintKey;
 use super::identity::types_may_meet;
-use super::{ConstraintKey, strip_null_where_resolved};
-use crate::declared::{
-    expand_pattern, names_parameter, substitute_storage, substitute_with_members,
-};
+use crate::declared::{names_parameter, substitute_with_members};
 use crate::hir::{PackKey, TypePackArgument};
-use crate::pack_types::PackTypes;
+use crate::pack_types::type_pack_bounds;
 use crate::program::Program;
 use crate::types::{Argument, Constant, ConstantValue, Type};
-use crate::values::fit::{parents_above, whole};
+use crate::values::fit::whole;
 use crate::values::inference::mentions;
 use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
 use crate::values::read_state::{PackEntry, PassName, Place};
 use hgl_diagnostics::Location;
 use std::cell::{Cell, RefCell};
+
+/// How a condition reads a caller's pack among the types of a pack.
+///
+/// It is read first by the lengths the caller's pack can have. Some conditions
+/// that way cannot judge: a member that instances take from different entries,
+/// and two types that differ as they are written but may be one in an instance.
+/// A condition that comes to one is read again by the entries (#3010).
+#[derive(Default)]
+pub(super) struct Way {
+    /// Each entry is one type and has one key, its place in the list. A
+    /// caller's pack need not be one type, so what this tells may fail in an
+    /// instance.
+    by_entries: Cell<bool>,
+    unjudged: Cell<bool>,
+}
+
+impl Way {
+    /// Notes that the lengths do not judge the condition.
+    fn note(&self) {
+        self.unjudged.set(true);
+    }
+
+    /// GEN-7c: `alike`, what is read of `left` and `right`, noting where the
+    /// two are read as two types that an instance may make one (TYPE-9,
+    /// GEN-10d).
+    pub(super) fn compared(
+        &self,
+        program: &Program,
+        (left, right): (&Type, &Type),
+        alike: Option<bool>,
+    ) -> Option<bool> {
+        let open = |ty: &Type| !whole(ty) || names_parameter(ty);
+        if alike == Some(false)
+            && (open(left) || open(right))
+            && types_may_meet(left, right, &|at| program.is_type_pack(at))
+        {
+            self.note();
+        }
+        alike
+    }
+
+    /// Notes a type whose form its payload decides, `atomic<U>`: no category
+    /// is known of it (TYPE-9, TYPE-16).
+    pub(super) fn formed(&self, ty: &Type) {
+        if matches!(ty, Type::Atomic(_) | Type::Delta(_)) && (!whole(ty) || names_parameter(ty)) {
+            self.note();
+        }
+    }
+
+    /// What `judge` says of a condition: by the lengths, or, where those do
+    /// not judge it, by the entries, once `again` has undone the first reading.
+    pub(super) fn verdict(
+        &self,
+        judge: &dyn Fn() -> Option<bool>,
+        again: &dyn Fn(),
+    ) -> Option<bool> {
+        let held = judge();
+        if !self.unjudged.get() {
+            return held;
+        }
+        again();
+        self.by_entries.set(true);
+        judge()
+    }
+}
 
 /// One pass of a quantifier over `arg_keys(Ps)`.
 pub(super) struct Pass {
@@ -60,10 +123,15 @@ fn lengths(program: &Program, pack: &TypePackArgument, ty: &Type) -> (u64, Optio
 /// The passes over the keys of `pack`, in its order: those that the bounds
 /// guarantee, those that a small upper bound admits, and else one for the rest.
 /// `at` is where the callee declares the pack.
-pub(super) fn passes(program: &Program, at: Location, pack: &TypePackArgument) -> Vec<Pass> {
+pub(super) fn passes(
+    program: &Program,
+    way: &Way,
+    at: Location,
+    pack: &TypePackArgument,
+) -> Vec<Pass> {
     // GEN-32 (proposed): the keys that named arguments gave the pack are as
     // many as its types, though one entry stands for several of those.
-    if !positional(pack) {
+    if way.by_entries.get() || !positional(pack) {
         let written = pack.keys.iter().enumerate();
         return written
             .map(|(entry, key)| Pass {
@@ -149,43 +217,9 @@ impl Count {
         }
     }
 
-    /// How many types a tuple or a struct has, `None` for any other type.
-    /// GEN-10d: a pack's marker or its expansion there spreads the pack.
-    fn within(program: &Program, ty: &Type) -> Option<Self> {
-        let parts: Vec<_> = match ty {
-            Type::Tuple(elements) => elements.iter().map(Some).collect(),
-            Type::Named { arguments, .. } => (arguments.iter())
-                .map(|argument| match argument {
-                    Argument::Type(ty) => Some(ty),
-                    Argument::Constant(_) | Argument::NoResult => None,
-                })
-                .collect(),
-            _ => return None,
-        };
-        let spread = |part: &Option<&Type>| match part {
-            Some(Type::Expansion { pack, .. }) => Some(*pack),
-            Some(Type::Parameter { at, .. }) => Some(*at).filter(|at| program.is_type_pack(*at)),
-            _ => None,
-        };
-        let sources: Vec<_> = parts.iter().filter_map(spread).collect();
-        Some(Self {
-            fixed: (parts.len() - sources.len()) as u64,
-            sources,
-        })
-    }
-
     /// Whether this is no less than `other` in every instance.
     fn covers(&self, program: &Program, other: &Self) -> bool {
-        self.covers_where(program, other, &[])
-    }
-
-    /// [`Count::covers`] of the instances where each pack at one of `nonempty`
-    /// has a type.
-    fn covers_where(&self, program: &Program, other: &Self, nonempty: &[Location]) -> bool {
-        let bounds = |at: &Location| {
-            let (minimum, maximum) = pack_lengths(program, *at).unwrap_or((0, None));
-            (minimum.max(u64::from(nonempty.contains(at))), maximum)
-        };
+        let bounds = |at: &Location| pack_lengths(program, *at).unwrap_or((0, None));
         let mut most = Some(other.fixed);
         let mut own = self.sources.clone();
         for source in &other.sources {
@@ -212,10 +246,14 @@ pub(super) struct Element {
     pub(super) place: Place,
 }
 
-/// A type that instances differ in, and one type in each. A bare
-/// `Type::Unknown` among a struct's arguments leaves open how many there are.
-fn open() -> Type {
-    Type::StripNull(Box::new(Type::Unknown))
+/// The fewest and the most types that the caller's pack at `at` has where a
+/// quantifier visits its marker.
+pub(super) fn visited(program: &Program, way: &Way, at: Location) -> Option<(u64, Option<u64>)> {
+    if way.by_entries.get() {
+        type_pack_bounds(program, at)
+    } else {
+        pack_lengths(program, at)
+    }
 }
 
 /// What `Ps[key]` is in the pack that the call gives `Ps`.
@@ -230,14 +268,11 @@ enum Member {
     Written,
 }
 
-/// The type that stands for a `Ps[key]`: from its pack, that pack's name, the
-/// key as it is written and the entry, `None` where instances differ in it.
-type EntryType<'a> = dyn Fn(Location, &str, &str, Option<usize>) -> Option<Type> + 'a;
-
 /// The packs and the names that a written type of the callee is read with.
 /// `map` is what the call gives, and `keys` the names the quantifiers bind.
 pub(super) struct Reading<'r> {
     pub(super) program: &'r Program,
+    pub(super) way: &'r Way,
     pub(super) packs: &'r [(Location, &'r TypePackArgument)],
     pub(super) map: &'r [(Location, &'r Argument)],
     pub(super) keys: &'r [ConstraintKey<'r>],
@@ -279,6 +314,9 @@ impl Reading<'_> {
         name: Option<Location>,
     ) -> Option<bool> {
         let pack = self.pack(at)?;
+        if self.way.by_entries.get() {
+            return Some(pack.member(key).is_some());
+        }
         let pass = (name.and_then(|name| self.pass(name)))
             .filter(|pass| matches!(pass.stands_for, PassName::Key(_)));
         if pass.is_some_and(|pass| pass.pack == at) {
@@ -436,6 +474,9 @@ impl Reading<'_> {
     /// each with its entry. A quantifier over the pack comes to those in each
     /// instance, where a marker alone does not say that it has a type.
     pub(super) fn met(&self, at: Location) -> Vec<(usize, Place)> {
+        if self.way.by_entries.get() {
+            return Vec::new();
+        }
         let passes = self.keys.iter().filter_map(|key| key.entry.as_ref());
         let elements: Vec<_> = passes.filter_map(|pass| self.element(pass)).collect();
         let Some(pack) = self.pack(at) else {
@@ -459,147 +500,38 @@ impl Reading<'_> {
     /// as [`TypePackArgument::member`] seeks it. `None` where a member or a
     /// key in it is not told.
     pub(super) fn entered(&self, ty: &Type) -> Option<Type> {
-        self.placed(ty, &|at, name, text, entry| {
-            let Some(entry) = entry else {
-                return Some(Type::Unknown);
-            };
-            Some(Type::PackMember {
-                pack: at,
-                name: name.to_string(),
-                key: Constant {
-                    text: text.to_string(),
-                    value: value(self.pack(at)?.keys.get(entry)?)?,
-                },
-            })
-        })
-    }
-
-    /// [`Reading::entered`], with `of_entry` giving the type for a `Ps[key]`.
-    fn placed(&self, ty: &Type, of_entry: &EntryType<'_>) -> Option<Type> {
+        if self.way.by_entries.get() {
+            return Some(ty.clone());
+        }
         let untold = self.untold();
         if untold.is_empty() && !self.packs.iter().any(|(_, pack)| forwards(pack)) {
             return Some(ty.clone());
         }
         // The lookup is a shared closure: the cell lets it say so.
         let lost = Cell::new(false);
-        let member = |at, name: &str, key: &Constant| match self.member(at, &key.value) {
-            Member::Entry(entry, _) => of_entry(at, name, &key.text, Some(entry)),
-            Member::Open => of_entry(at, name, &key.text, None),
-            Member::Untold => {
-                lost.set(true);
-                None
-            }
-            Member::Written => None,
+        let member = |at, name: &str, key: &Constant| {
+            let entry = match self.member(at, &key.value) {
+                Member::Entry(entry, _) => entry,
+                found @ (Member::Open | Member::Untold) => {
+                    if matches!(found, Member::Open) {
+                        self.way.note();
+                    }
+                    lost.set(true);
+                    return None;
+                }
+                Member::Written => return None,
+            };
+            Some(Type::PackMember {
+                pack: at,
+                name: name.to_string(),
+                key: Constant {
+                    text: key.text.clone(),
+                    value: value(self.pack(at)?.keys.get(entry)?)?,
+                },
+            })
         };
         let ty = substitute_with_members(ty, &[], &member, 1);
         (!lost.get() && !mentions(&ty, &untold)).then_some(ty)
-    }
-
-    /// `ty`, written in the callee, with [`open`] for each type of a
-    /// caller's pack that it names: the marker, one type for all of them, also
-    /// stands for the whole pack in a tuple. A pack of one length is spread as
-    /// so many types. `None` where `ty` is not told, or is no type.
-    fn opened(&self, types: &PackTypes<'_>, ty: &Type) -> Option<Type> {
-        let of_entry = |at, entry| {
-            let pack = self.pack(at)?;
-            let ty = pack.types.get(entry)?;
-            Some(match pack.element_source(ty) {
-                (Some(source), pattern) => expand_pattern(pattern, source, &open()),
-                (None, ty) => ty.clone(),
-            })
-        };
-        let is_value = |at: Location| {
-            let mut given = self.map.iter();
-            given.any(|(of, given)| *of == at && matches!(given, Argument::Constant(_)))
-        };
-        if ty.any_part(
-            &|part| matches!(part, Type::Parameter { at, .. } if is_value(*at)),
-            &|_| false,
-        ) {
-            return None;
-        }
-        let ty = self.placed(ty, &|at, _, _, entry| {
-            entry.map_or_else(|| Some(open()), |entry| of_entry(at, entry))
-        })?;
-        let names: Vec<(Location, Argument)> = (self.keys.iter())
-            .map(|key| {
-                let pass = key.entry.as_ref();
-                let one = pass
-                    .filter(|pass| pass.stands_for == PassName::Type)
-                    .and_then(|pass| of_entry(pass.pack, pass.position));
-                (
-                    key.at,
-                    one.map_or_else(|| key.argument.clone(), Argument::Type),
-                )
-            })
-            .collect();
-        let mut map = self.map.to_vec();
-        map.extend(names.iter().map(|(at, given)| (*at, given)));
-        let ty = strip_null_where_resolved(types.project(&ty, &map).ok()?);
-        let of_one_length = |at| {
-            let (minimum, maximum) = pack_lengths(self.program, at)?;
-            let count = usize::try_from(minimum).ok()?;
-            (maximum == Some(minimum) && count <= crate::INSTANCES).then(|| vec![open(); count])
-        };
-        Some(substitute_storage(&ty, &[], &|_, _, _| None, &of_one_length, 1).unwrap_or(ty))
-    }
-
-    /// GEN-7c: whether two types written in the callee that are read as two,
-    /// or, with `inherits`, the left as no struct that inherits from the right,
-    /// are so in every instance. TYPE-9, TYPE-16: `atomic<T>` can be a T, and
-    /// GEN-10d: a pack spread in a tuple or a struct is any number of types.
-    pub(super) fn apart(
-        &self,
-        types: &PackTypes<'_>,
-        (left, right): (&Type, &Type),
-        inherits: bool,
-    ) -> bool {
-        let (Some(left), Some(right)) = (self.opened(types, left), self.opened(types, right))
-        else {
-            return true;
-        };
-        // Two types known whole are told apart by what they are.
-        let known = |ty: &Type| whole(ty) && !names_parameter(ty);
-        if known(&left) && known(&right) {
-            return true;
-        }
-        let is_pack = |at| self.program.is_type_pack(at);
-        let may_meet = |left: &Type| {
-            types_may_meet(left, &right, &is_pack) && !self.differ_in_length(left, &right)
-        };
-        let mut meet = may_meet(&left);
-        if inherits && !meet {
-            parents_above(self.program, &left, &mut |above| {
-                meet = above.is_none_or(&may_meet);
-                !meet
-            });
-        }
-        !meet
-    }
-
-    /// Whether two tuples, or two applications of one struct, have not as many
-    /// types as each other in any instance that the enclosing passes are of.
-    fn differ_in_length(&self, left: &Type, right: &Type) -> bool {
-        let counts = Count::within(self.program, left).zip(Count::within(self.program, right));
-        let Some((left, right)) = counts else {
-            return false;
-        };
-        // GEN-10a: a pass over a pack is of one of its types.
-        let nonempty: Vec<_> = (self.keys.iter())
-            .filter_map(|key| {
-                let pass = key.entry.as_ref()?;
-                let pack = self.pack(pass.pack)?;
-                pack.element_source(pack.types.get(pass.position)?).0
-            })
-            .collect();
-        let longer = |one: &Count, other: &Count| {
-            let more = Count {
-                fixed: other.fixed.saturating_add(1),
-                sources: other.sources.clone(),
-            };
-            one.covers_where(self.program, &more, &nonempty)
-        };
-        longer(&left, &right) || longer(&right, &left)
     }
 
     /// The elements of the caller's packs that `ty`, written in the callee,
@@ -633,6 +565,9 @@ impl Reading<'_> {
     /// one pack are read as its marker, and a marker in a tuple as one element.
     pub(super) fn one(&self, left: &Type, right: &Type) -> bool {
         let bare = |ty: &Type| matches!(ty, Type::Parameter { .. } | Type::PackMember { .. });
+        if self.way.by_entries.get() {
+            return true;
+        }
         let (of_left, of_right) = (self.elements(left), self.elements(right));
         of_left == of_right
             || match (of_left.is_empty(), of_right.is_empty()) {
