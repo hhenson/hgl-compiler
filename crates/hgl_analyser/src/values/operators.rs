@@ -19,15 +19,16 @@ use super::operands::Read;
 use crate::body::TokenSite;
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
+use super::arguments::argument_place;
 use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
 use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
-use super::operands::ungrouped;
+use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
-use super::slots::Takes;
+use super::slots::{Takes, null_is_omission};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -2195,6 +2196,16 @@ impl<'a> Typer<'a> {
             });
             arguments.push((key, value, forwarded));
         }
+        // UNIT-8: a `null` that leaves its input out has taken its place,
+        // as it does in a function's call (`assign`). Every key is a name or
+        // a position of its own, so the arguments after it keep theirs.
+        arguments.retain(|(key, node, forwarded)| {
+            forwarded.is_some()
+                || !key
+                    .public_parameter(public)
+                    .is_some_and(|index| null_is_omission(&public.parameters[index]))
+                || !written_null(node)
+        });
         // The complete pack determines its cardinality (FN-8, FN-19).
         if before_spread {
             return arguments;
@@ -2340,7 +2351,10 @@ impl<'a> Typer<'a> {
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
         if given.retried {
-            self.committed_expression(given.source(), ty)
+            match argument_place(ty, given.source()) {
+                Some(ty) => self.committed_expression(given.source(), ty),
+                None => self.read_source(given.source(), None),
+            }
         } else {
             given.value
         }

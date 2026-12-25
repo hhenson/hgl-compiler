@@ -101,6 +101,32 @@ impl<'a> Typer<'a> {
                 } else {
                     parameter_default_type(&parameter.ty, written.null())
                 };
+                // UNIT-8: "`null` is the default only of a parameter whose
+                // type is written `T?` ... a generic parameter among them,
+                // whatever a call binds that parameter to". Its value is
+                // then not known, so no call that leaves it out reports it
+                // again (ERR-9).
+                // A window and an atomic written with no `?` are judged here
+                // too: their default is read as what they publish, which
+                // says nothing of a `null`.
+                let unfit_null = !borrowed_endpoint
+                    && !invalid_shape
+                    && written.null()
+                    && (names_parameter(&parameter.ty) || shaped(&parameter.ty))
+                    && !matches!(parameter.ty, Type::Nullable(_) | Type::Signal);
+                if unfit_null {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        written.at(),
+                        format!(
+                            "`null` is no default of `{}`, whose type is written with no `?`: \
+                             write `{}?`",
+                            parameter.name, parameter.ty
+                        ),
+                        "UNIT-8",
+                    ));
+                }
                 let expected = if !borrowed_endpoint && names_parameter(declared) {
                     &Type::Unknown
                 } else {

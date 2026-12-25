@@ -37,7 +37,7 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::slots::{Slot, Takes};
+use super::slots::{Slot, Takes, null_is_omission};
 use super::unification::{tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -1104,6 +1104,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
             })
             .collect();
         let options: Vec<_> = signature
@@ -1636,6 +1637,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: type_pack(parameter, generics),
                     listed,
+                    omits_null: null_is_omission(parameter),
                 })
                 .collect();
             let reported = self.results.diagnostics.len();
@@ -1746,6 +1748,7 @@ impl<'a> Typer<'a> {
                 written_out: read_pack_bounds(parameter, written_pack.as_ref()).1,
                 type_pack: type_pack(parameter, generics),
                 listed,
+                omits_null: null_is_omission(parameter),
             })
             .collect();
         let patterns: Vec<Type> = signature
@@ -2615,6 +2618,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed,
+                    omits_null: false,
                 };
                 let given = (signature.generics.as_slice(), deciding[position].as_slice());
                 let pattern = bind_settled_packs(&parameter.ty, given, &packs);
@@ -2784,6 +2788,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
             };
             self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
         }
@@ -3956,6 +3961,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed: false,
+                    omits_null: false,
                 }
             })
             .collect();

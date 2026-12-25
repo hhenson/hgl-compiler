@@ -3,7 +3,7 @@
 use crate::body::TokenSite;
 use crate::hir;
 use crate::hir::Expr;
-use crate::types::{Pack, Type};
+use crate::types::{Pack, Parameter, Type};
 use crate::values::SourceUse;
 
 /// What takes the arguments of a call.
@@ -83,6 +83,26 @@ pub(super) struct Slot<'a> {
     /// True for a parameter of a `const fn`: a trace given to it is the
     /// list of its publications there (TST-16).
     pub(super) listed: bool,
+    /// True where a written `null` is the argument left out
+    /// ([`null_is_omission`]).
+    pub(super) omits_null: bool,
+}
+
+/// UNIT-8: "For an optional signal input, writing `null` is equivalent to
+/// omission (TYPE-14), and so it is for any temporal parameter whose type is
+/// a `V?` of a V that is no ordinary value type". Such an argument takes its
+/// place, so that one after it keeps its own, and then gives no value. For
+/// an ordinary `T?` a written `null` is a value.
+pub(super) fn null_is_omission(parameter: &Parameter) -> bool {
+    !parameter.constant
+        && parameter.pack.is_none()
+        && (marks_omission(&parameter.ty) || parameter.ty == Type::Signal && parameter.has_default)
+}
+
+/// True for a `V?` whose `?` marks only that the input may be left out
+/// (TYPE-14).
+pub(super) fn marks_omission(ty: &Type) -> bool {
+    ty.omission_removed() != ty
 }
 
 impl Slot<'_> {

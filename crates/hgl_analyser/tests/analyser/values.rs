@@ -1734,6 +1734,9 @@ fn a_null_is_no_value_of_an_any_in_a_block_or_an_if() {
         "if c { null }",
         "if c { null } else { null }",
         "if c { if c { null } } else { { null } }",
+        "if c { 1 } else { null }",
+        "if c { null } else { 1 }",
+        "if c { 1 } else if c { null } else { 2 }",
     ]
     .into_iter()
     .enumerate()

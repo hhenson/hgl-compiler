@@ -15,7 +15,7 @@ use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::fit::{not_null, open, placed, whole};
 use super::forms::Taken;
-use super::held::{publications, trace_input_type, trace_pack_type};
+use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
@@ -2983,6 +2983,18 @@ impl<'a> Typer<'a> {
                         ) =>
             {
                 given(value)
+            }
+            // TST-5: read before its place was known to be a `signal`, and
+            // so no trace written out, which is read there again.
+            Some(value) if traced && takes_ticks(&slot.ty) => {
+                if !matches!(value.ty, Type::Unknown) {
+                    self.bound_ticks(node.at(), slot.name);
+                }
+                given(Expr {
+                    kind: hir::ExprKind::Unread,
+                    ty: Type::Unknown,
+                    ..value
+                })
             }
             Some(value) => given(self.fit_prepared_argument(value, slot, traced, takes)),
             None if traced && !pack_typed && slot.type_pack.is_some() => {

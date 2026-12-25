@@ -380,6 +380,7 @@ impl Typer<'_> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
             })
             .collect();
         let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);

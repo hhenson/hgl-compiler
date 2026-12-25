@@ -14,6 +14,7 @@ use std::cell::RefCell;
 
 use super::fit::{nullable, window_value};
 use crate::program::Program;
+use crate::signals::is_signal;
 
 /// The type of the value a connection of type `ty` holds, read whole.
 /// TYPE-9, TYPE-11: an `atomic<V>` inside it is its V, and a window the
@@ -257,6 +258,21 @@ pub(super) fn trace_input_type(ty: Type) -> Type {
         cell: Box::new(cell),
         style: None,
     }
+}
+
+/// TST-5: true for the trace of a parameter that is a `signal`, or that a
+/// generic argument makes one (GEN-2). It has "no value (TYPE-12) and no
+/// delta (TYPE-16) for a cell to be", so it takes "a trace of ticks".
+pub(super) fn takes_ticks(trace: &Type) -> bool {
+    matches!(trace, Type::Trace { cell, .. } if signal_cell(cell))
+}
+
+/// True for the cell of such a trace.
+pub(super) fn signal_cell(cell: &Type) -> bool {
+    is_signal(match cell {
+        Type::Delta(of) => of,
+        other => other,
+    })
 }
 
 /// FN-8 and TST-5: a captured trace supplies a type for the pack element,

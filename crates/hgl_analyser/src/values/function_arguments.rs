@@ -21,7 +21,7 @@ use super::dependent_packs::PackTypes;
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
-use super::slots::{Slot, Takes};
+use super::slots::{Slot, Takes, marks_omission, null_is_omission};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{same_type, substitute_within};
@@ -1448,6 +1448,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: template.value,
+                omits_null: !template.value && marks_omission(input.ty()),
             })
             .collect();
         let arguments = self.bind(name, list, &slots, Takes::Parameters);
@@ -1622,6 +1623,7 @@ impl<'a> Typer<'a> {
                     written_out: bounds.1,
                     type_pack,
                     listed: value,
+                    omits_null: null_is_omission(parameter),
                 }
             })
             .collect();

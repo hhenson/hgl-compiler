@@ -148,11 +148,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "COLL-1 to COLL-5, SET-3: declared by hgl_core#281 and hgl_core#282",
     ),
     (
-        "hgl_core/spec/testing-and-eval.md",
-        "examples.eval_signal",
-        "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
-    ),
-    (
         "hgl_core/spec/tenor-operations.md",
         "examples.fiscal",
         "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
@@ -266,11 +261,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
-    ),
-    (
-        "hgl_spec/spec/language/tests-and-eval.md",
-        "examples.signal_trace",
-        "TST-5: a `signal` input takes a trace of `true` and `_` (#1286)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
