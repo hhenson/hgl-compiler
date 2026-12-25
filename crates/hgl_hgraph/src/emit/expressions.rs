@@ -24,11 +24,13 @@
 //! piece is left out of the files.
 
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, Raise, Tenor, UnaryOperator, Value,
+    Argument, BinaryOperator, Callee, EndpointOperation, ErrorPart, Expr, ExprKind, Node, Raise,
+    Stmt, Tenor, UnaryOperator, Value,
 };
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::graphs::{plain, value_statements};
+use hgl_lower::copies::changes_in;
+use hgl_lower::graphs::{plain, returning, value_statements};
 
 use super::Emitter;
 use super::calls::{changes, may_fail};
@@ -41,7 +43,76 @@ use crate::runtime;
 impl Emitter<'_> {
     /// `value` as a C++ expression. A form that is not written yet is
     /// reported, and `0` stands in its place: the piece is left out.
+    ///
+    /// EXPR-2: after any form but a [`Self::certain`] one, nothing that
+    /// follows it may be evaluated ahead of it ([`Self::hoisted`]).
     pub(super) fn expression(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        let written = self.expression_text(scope, value);
+        if !self.certain(value) {
+            scope.acted = true;
+        }
+        written
+    }
+
+    /// True for a form that cannot fail and does nothing but read ordinary
+    /// bindings, once its parts are evaluated: each part answers for itself,
+    /// as it is an expression of its own, and so do the arms of a block or an
+    /// `if`. A form not named here is taken as one that may fail.
+    fn certain(&self, value: &Expr) -> bool {
+        match &value.kind {
+            // LEX-12: the run's provider checks a zone, which may fail.
+            ExprKind::Literal(Value::Temporal(temporal)) => temporal.zone.is_none(),
+            // UNIT-13: a constant's value is made where it is first read.
+            ExprKind::Constant {
+                module,
+                declaration,
+            } => matches!(
+                self.program.modules[*module].constants.get(*declaration),
+                Some(Some(constant))
+                    if matches!(constant.value.kind, ExprKind::Literal(_))
+                        && self.certain(&constant.value)
+            ),
+            // TIME-1: a read of an input or of `out` is checked.
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                self.input_reader(*local).is_none()
+                    && matches!(
+                        self.role(*local),
+                        super::nodes::Role::Plain | super::nodes::Role::Config
+                    )
+            }
+            // EXPR-7: a tuple's position is a constant; a list's index and a
+            // dictionary's key are checked.
+            ExprKind::Index { base, .. } => matches!(base.ty, Type::Tuple(_)),
+            // EXPR-9: a set or a dictionary checks its keys (TYPE-1).
+            ExprKind::Sequence(_) => matches!(value.ty, Type::List { .. }),
+            // OPS-2: another `==` may be one the program declares.
+            ExprKind::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => match operator {
+                BinaryOperator::And | BinaryOperator::Or => true,
+                BinaryOperator::Equal | BinaryOperator::NotEqual => is_null(left) || is_null(right),
+                _ => false,
+            },
+            ExprKind::Unary { operator, .. } => *operator == UnaryOperator::Not,
+            ExprKind::Literal(_)
+            | ExprKind::EnumMember { .. }
+            | ExprKind::Widen(_)
+            | ExprKind::Tuple(_)
+            | ExprKind::Field { .. }
+            | ExprKind::Tagged { .. }
+            | ExprKind::TagTest { .. }
+            | ExprKind::Payload { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// The text of [`Self::expression`].
+    fn expression_text(&mut self, scope: &mut Scope, value: &Expr) -> String {
         if let Some((place, written)) = &scope.read_as
             && place == value
         {
@@ -62,6 +133,11 @@ impl Emitter<'_> {
             return written;
         }
         if let Some(written) = self.form_expression(scope, value) {
+            // TIME-1, TIME-9: a read or a query of an endpoint, but for a
+            // binding, whose role says what it is (`certain`).
+            if value.local_read().is_none() {
+                scope.acted = true;
+            }
             return written;
         }
         if matches!(
@@ -338,7 +414,10 @@ impl Emitter<'_> {
                 then,
                 otherwise,
                 ..
-            } if plain(then) && otherwise.as_deref().is_none_or(plain) => {
+            } if plain(then)
+                && otherwise.as_deref().is_none_or(plain)
+                && !returning(Some(value)) =>
+            {
                 if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), condition) {
                     return "0".to_string();
                 }
@@ -553,15 +632,14 @@ impl Emitter<'_> {
     /// A block or an `if` that gives a value and has statements of its
     /// own, as a lambda called where it is written, which runs them and
     /// gives the value. One whose statements may return from the
-    /// function, or need what a `?` writes before them, is not written
-    /// yet.
+    /// function stands before the statement instead ([`Self::hoisted`]).
     fn evaluated(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if returning(Some(value)) {
+            return self.hoisted(scope, value);
+        }
         let Some(statements) = value_statements(value) else {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
-        if hgl_lower::graphs::returning(Some(value)) {
-            return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
-        }
         let Some(ty) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };
@@ -580,6 +658,34 @@ impl Emitter<'_> {
         text.push_str("}()");
         scope.acted = true;
         text
+    }
+
+    /// A block or an `if` that gives a value and may return from the
+    /// function (CTRL-10: a branch that returns "gives the `if` no value"):
+    /// its statements stand before the statement that uses it, in the
+    /// function's own body, and what a branch gives is held for it. It is
+    /// evaluated there, so one that runs only sometimes, or after something
+    /// that may fail, act or read what it changes (EXPR-2), is not written
+    /// yet, nor is a graph's, whose `return` is a connection.
+    fn hoisted(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if self.kind() == Some(super::nodes::Kind::Graph)
+            || scope.conditional > 0
+            || scope.acted
+            || (scope.read && assigns_outside(self.program, scope, value))
+        {
+            return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
+        }
+        let Some(ty) = self.written_type(&value.ty, value.at) else {
+            return "0".to_string();
+        };
+        let held = names::temporary("chosen", self.temporary());
+        let mut text = format!("::std::optional<{ty}> {held};\n");
+        // The place an assignment writes is not what these statements write.
+        let assigning = scope.assigning.take();
+        self.settled(scope, value, (&ty, &held), 0, &mut text);
+        scope.assigning = assigning;
+        scope.before.push(text);
+        format!("{ty}(*::std::move({held}))")
     }
 
     /// A result's success, eventually yielding the recorded raise
@@ -1158,6 +1264,37 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
     era * 146_097 + of_cycle - 719_468
+}
+
+/// True where evaluating `value` assigns a place bound outside it (EXPR-3,
+/// FN-15), or changes an endpoint (END-4, END-5), which something evaluated
+/// before it may have read.
+fn assigns_outside(program: &hgl_analyser::Program, scope: &Scope, value: &Expr) -> bool {
+    let mut inside = Vec::new();
+    let mut endpoint = false;
+    value.walk_nodes(&mut |node| match node {
+        Node::Statement(Stmt::Declare { local, .. }) => inside.push(*local),
+        Node::Expression(Expr {
+            kind:
+                ExprKind::Endpoint { operation, .. }
+                | ExprKind::PackedEndpoint { operation, .. }
+                | ExprKind::ChildEndpoint { operation, .. },
+            ..
+        }) => {
+            endpoint |= matches!(
+                operation,
+                EndpointOperation::Activate
+                    | EndpointOperation::Passivate
+                    | EndpointOperation::Invalidate
+            );
+        }
+        _ => {}
+    });
+    let locals = &scope.body.locals;
+    endpoint
+        || (0..locals.len())
+            .filter(|local| !inside.contains(local))
+            .any(|local| changes_in(program, locals, value, local))
 }
 
 /// True for `null`, written as itself.

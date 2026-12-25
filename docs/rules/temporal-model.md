@@ -147,8 +147,8 @@ hgraph: partial
 - Every input is passive in `stop`: `is_active` there is `false`, for an input
   active by its handler, one activated in evaluation and one passivated, on the
   SDK (#1794).
-- Left: an endpoint query on a captured input in an anonymous function written
-  in `stop`, `is_active` among them, is reported as not written (#397).
+- An endpoint query on a captured input in an anonymous function written in
+  `stop` is written; `is_active` is `false` there too (#397).
 
 ## TIME-6
 
@@ -181,6 +181,10 @@ hgraph: partial
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
+- Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
+  EXPR-3). An index or a key is evaluated before the value. A new key is added.
+  A position at or past the end of a list that grows extends it, as a delta that
+  sets the position does (TYPE-16). Left: a compound assignment to a part of `out`.
   A removal-only delta on a never-published or wholly invalidated dictionary
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
   Whole-output invalidation notifies readers of supported collections. A source

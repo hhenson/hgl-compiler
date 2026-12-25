@@ -1,0 +1,130 @@
+module demo.places_in_out
+# eval-run: compiler, 21 tests: assignments to a position or an entry of `out`, on the hgraph runtime
+
+# TIME-7, GEN-20: `out[i] = v` and `out[key] = v` publish that child, and a list
+# that grows is extended by a position past its end (TYPE-16).
+struct Quote { bid: f64
+    ask: f64 }
+struct Book { name: str
+    rows: list<f64, 2> }
+
+const fn at(n: i64) -> i64 => n
+const fn failing(n: i64) -> i64 => 1 // n
+
+fn out_key(key: str, value: i64) -> dict<str, i64> {
+    inject out
+    when modified(value) { out[key] = value }
+}
+fn out_index(i: i64, value: i64) -> list<i64, 2> {
+    inject out
+    when modified(value) { out[i] = value }
+}
+fn grows(i: i64, value: i64) -> list<i64> {
+    inject out
+    when modified(value) { out[i] = value }
+}
+fn rows(i: i64, bid: f64) -> Book {
+    inject out
+    when modified(bid) {
+        out.name = "x"
+        out.rows[at(i)] = bid
+    }
+}
+fn row_field(i: i64, bid: f64) -> list<Quote> {
+    inject out
+    when { out[at(i)].bid = bid }
+}
+fn lists(key: str, i: i64, v: i64) -> dict<str, list<i64>> {
+    inject out
+    when { out[key][i] = v }
+}
+fn twice(value: i64) -> dict<str, i64> {
+    inject out
+    when {
+        out["a"] = value
+        out["b"] = value + 1
+        out["a"] = value + 2
+    }
+}
+fn sets(key: str, value: i64) -> dict<str, set<i64>> {
+    inject out
+    when { out[key] = [value] }
+}
+fn whole_entry(key: i64, bid: f64) -> dict<i64, Quote> {
+    inject out
+    when { out[key] = Quote(bid: bid, ask: 2.0) }
+}
+fn entry_delta(key: i64, bid: f64) -> dict<i64, Quote> {
+    inject out
+    when { out[key].bid = bid }
+}
+fn nested(a: str, b: i64, v: i64) -> dict<str, dict<i64, i64>> {
+    inject out
+    when { out[a][b] = v }
+}
+fn pairs(i: i64, v: i64) -> tuple<list<i64, 2>, i64> {
+    inject out
+    when { out[0][i] = v }
+}
+fn optional(k: str, v: i64?) -> dict<str, i64?> {
+    inject out
+    when { out[k] = v }
+}
+fn after(clear: bool, value: i64) -> dict<str, i64> {
+    inject out
+    when {
+        if clear { invalidate(out) }
+        out["a"] = value
+    }
+}
+fn after_list(clear: bool, value: i64) -> list<i64> {
+    inject out
+    when {
+        if clear { invalidate(out) }
+        out[0] = value
+    }
+}
+fn looped(values: list<i64>) -> dict<i64, i64> {
+    inject out
+    when all_valid(values) { for v in values { out[v] = v * 2 } }
+}
+fn returning(k: i64, v: i64) -> dict<i64, i64> {
+    inject out
+    when { out[k] = if v < 0 { return } else { v } }
+}
+fn failed_value(k: i64, v: i64) -> dict<i64, i64> {
+    inject out
+    when { out[k] = failing(v) }
+}
+
+test keyed { assert eval out_key(key: ["a", "b", "a"], value: [1, 2, 1]) == [["a": 1], delta<dict<str, i64>>(updated: ["b": 2]), delta<dict<str, i64>>(updated: ["a": 1])] }
+test indexed { assert eval out_index(i: [0, 1, -1], value: [1, 2, 3]) == [delta<list<i64, 2>>(updated: [0: 1]), delta<list<i64, 2>>(updated: [1: 2]), delta<list<i64, 2>>(updated: [1: 3])] }
+test grown { assert eval grows(i: [0, 2, -1], value: [1, 2, 3]) == [[1], delta<list<i64>>(updated: [2: 2], size_modified: 3), delta<list<i64>>(updated: [2: 3])] }
+test fixed_outside { assert raises("value.index_out_of_range") { eval out_index(i: [2], value: [1]) } }
+test before_first { assert raises("value.index_out_of_range") { eval grows(i: [-1], value: [1]) } }
+test in_struct { assert eval rows(i: [0, 1], bid: [1.0, 2.0]) == [
+    delta<Book>(name: "x", rows: delta<list<f64, 2>>(updated: [0: 1.0])),
+    delta<Book>(name: "x", rows: delta<list<f64, 2>>(updated: [1: 2.0]))] }
+test in_rows { assert eval row_field(i: [0, 1], bid: [1.0, 2.0]) == [
+    delta<list<Quote>>(updated: [0: delta<Quote>(bid: 1.0)], size_modified: 1),
+    delta<list<Quote>>(updated: [1: delta<Quote>(bid: 2.0)], size_modified: 2)] }
+test in_lists { assert eval lists(key: ["a", "a"], i: [0, 1], v: [5, 6]) == [
+    ["a": [5]],
+    delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [1: 6], size_modified: 2)])] }
+test two_writes { assert eval twice(value: [1]) == [["a": 3, "b": 2]] }
+test set_entries { assert eval sets(key: ["a", "b", "a"], value: [1, 2, 3]) == [
+    delta<dict<str, set<i64>>>(updated: ["a": delta<set<i64>>(added: [1])]),
+    delta<dict<str, set<i64>>>(updated: ["b": delta<set<i64>>(added: [2])]),
+    delta<dict<str, set<i64>>>(updated: ["a": delta<set<i64>>(added: [3], removed: [1])])] }
+test whole_entries { assert eval whole_entry(key: [1], bid: [1.0]) == [[1: Quote(bid: 1.0, ask: 2.0)]] }
+test entry_deltas { assert eval entry_delta(key: [1], bid: [1.0]) == [delta<dict<i64, Quote>>(updated: [1: delta<Quote>(bid: 1.0)])] }
+test nesteds { assert eval nested(a: ["x", "x"], b: [1, 2], v: [5, 6]) == [
+    ["x": [1: 5]], delta<dict<str, dict<i64, i64>>>(updated: ["x": delta<dict<i64, i64>>(updated: [2: 6])])] }
+test positions { assert eval pairs(i: [1], v: [5]) == [(delta<list<i64, 2>>(updated: [1: 5]), null)] }
+test optionals { assert eval optional(k: ["a", "b"], v: [1, null]) == [["a": 1], delta<dict<str, i64?>>(updated: ["b": delta<i64?>()])] }
+test after_invalidate { assert raises("value.write_after_invalidate") { eval after(clear: [true], value: [1]) } }
+test after_none { assert eval after(clear: [false], value: [1]) == [["a": 1]] }
+test after_a_list { assert raises("value.write_after_invalidate") { eval after_list(clear: [true], value: [1]) } }
+test loops { assert eval looped(values: [[1, 2]]) == [[1: 2, 2: 4]] }
+test returns { assert eval returning(k: [1, 2], v: [1, -1]) == [[1: 1], _] }
+test fails { assert raises("numeric.division_by_zero") { eval failed_value(k: [1], v: [0]) } }

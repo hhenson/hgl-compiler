@@ -169,6 +169,8 @@ mod type_tests;
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]
 mod unbounded_source;
+#[path = "hgraph/value_code_forms.rs"]
+mod value_code_forms;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
 #[path = "hgraph/wake_guard.rs"]

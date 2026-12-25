@@ -51,6 +51,8 @@ mod expectations;
 mod fixed_lists;
 #[path = "emit/keyed_fields.rs"]
 mod keyed_fields;
+#[path = "emit/left_out_inputs.rs"]
+mod left_out_inputs;
 #[path = "emit/lifted_observations.rs"]
 mod lifted_observations;
 #[path = "emit/loop_captures.rs"]
@@ -65,6 +67,8 @@ mod private_natives;
 mod providers;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
+#[path = "emit/returning_values.rs"]
+mod returning_values;
 #[path = "emit/same_state.rs"]
 mod same_state;
 #[path = "emit/services.rs"]
