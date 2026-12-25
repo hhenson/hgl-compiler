@@ -3,8 +3,9 @@
 
 use super::candidates::{parameter_types, payload_fits, result_in_candidate};
 
-use hgl_diagnostics::{Category, Diagnostics, Severity};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Severity};
 
+use crate::body::Slot;
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
 use crate::program::{Declaration, DeclarationKind, Program};
@@ -65,36 +66,11 @@ pub(crate) fn check_candidate_contracts(
                 );
                 continue;
             }
-            // GEN-19, condition 6: no read selects the candidate. Core's own
-            // are core's to declare. The configuration comes first in
-            // `parameters`, and is none of what is read.
             if program.core() == Some(operator.module)
                 && program.core() != Some(index)
-                && ["getattr_", "setattr_"].contains(&declared.name.as_str())
-                && let Some(first) = signature
-                    .parameters
-                    .iter()
-                    .find(|parameter| !parameter.configuration)
-                && let Some(read) = language_members(&first.ty)
+                && let Some(rejection) = unread_member(program, candidate, declared, signature)
             {
-                let at = candidate
-                    .source_root(program, crate::body::Slot::ParamType(0))
-                    .map_or(first.at, |ty| ty.at());
-                let message = format!(
-                    "no read selects a member candidate for `{}`: the members of `{read}` are \
-                     the language's own",
-                    first.ty,
-                );
-                diagnostics.emit(
-                    error(
-                        Category::Operator,
-                        codes::IMPL_MEMBER,
-                        at,
-                        message,
-                        "GEN-37",
-                    )
-                    .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(rejection);
                 continue;
             }
             let Some(mut parameters) = parameter_types(public, signature, role) else {
@@ -170,6 +146,43 @@ pub(crate) fn check_candidate_contracts(
         }
     }
     ties::check(program, diagnostics, tests);
+}
+
+/// GEN-37 (proposed): the rejection of `candidate`, declared outside core,
+/// where `declared`, core's operator, is one of the two for members and no
+/// read selects the candidate, the type it reads having all the members that
+/// the language gives it (GEN-19, condition 6).
+fn unread_member(
+    program: &Program,
+    candidate: &Declaration,
+    declared: &Declaration,
+    signature: &Signature,
+) -> Option<Diagnostic> {
+    if !["getattr_", "setattr_"].contains(&declared.name.as_str()) {
+        return None;
+    }
+    // The configuration comes first in `parameters`, and is none of what is read.
+    let first = signature
+        .parameters
+        .iter()
+        .find(|parameter| !parameter.configuration)?;
+    let read = language_members(&first.ty)?;
+    let at = candidate
+        .source_root(program, Slot::ParamType(0))
+        .map_or(first.at, |ty| ty.at());
+    let message = format!(
+        "no read selects a member candidate for `{}`: the members of `{read}` are the \
+         language's own",
+        first.ty,
+    );
+    let rejection = error(
+        Category::Operator,
+        codes::IMPL_MEMBER,
+        at,
+        message,
+        "GEN-37",
+    );
+    Some(rejection.with_related(declared.at, "the operator's declaration"))
 }
 
 /// The type a member read of a value of `ty` reads, where the language gives
