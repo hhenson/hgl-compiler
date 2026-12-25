@@ -5,11 +5,17 @@
 
 #include <doctest/doctest.h>
 
+#include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace {
 
@@ -33,7 +39,112 @@ std::optional<std::string> code_raised(Call&& call) {
     return std::nullopt;
 }
 
+/// The cases shared with the Rust crate `hgl_value_rules`, as one string. The
+/// file says what a row is.
+constexpr const char* shared_cases =
+#include "scalar_cases.inc"
+    ;
+
+/// The number that is the whole of `text`, in `base`.
+template <class Number>
+Number number_in(const std::string& text, std::size_t from, int base) {
+    Number value{};
+    const char* const end = text.data() + text.size();
+    const auto [stopped, problem] = std::from_chars(text.data() + from, end, value, base);
+    if (problem != std::errc{} || stopped != end) {
+        throw std::invalid_argument("no operand: " + text);
+    }
+    return value;
+}
+
+/// An operand of a row that is an `i64`.
+i64 whole(const std::string& text) { return number_in<i64>(text, 0, 10); }
+
+/// An operand of a row that is an `f64`, written by its bits.
+f64 real(const std::string& text) {
+    if (!text.starts_with("0x")) {
+        throw std::invalid_argument("no bits of an f64: " + text);
+    }
+    return std::bit_cast<f64>(number_in<std::uint64_t>(text, 2, 16));
+}
+
+/// An `f64` result as a row writes it: any NaN is `nan` (UNIT-13).
+std::string written(f64 value) {
+    if (std::isnan(value)) {
+        return "nan";
+    }
+    std::string digits(16, '0');
+    char buffer[16];
+    const auto end = std::to_chars(buffer, buffer + 16, std::bit_cast<std::uint64_t>(value), 16).ptr;
+    const auto length = static_cast<std::size_t>(end - buffer);
+    digits.replace(16 - length, length, buffer, length);
+    return "0x" + digits;
+}
+
+/// What the library gives for a row's operation, as a row writes it. `right`
+/// is empty for a negation.
+std::string found_for(const std::string& operation, const std::string& left, const std::string& right) {
+    try {
+        if (operation == "negate") {
+            return std::to_string(hglrt::neg__i64(whole(left)));
+        }
+        if (operation == "add") {
+            return std::to_string(hglrt::add__i64_i64(whole(left), whole(right)));
+        }
+        if (operation == "subtract") {
+            return std::to_string(hglrt::sub__i64_i64(whole(left), whole(right)));
+        }
+        if (operation == "multiply") {
+            return std::to_string(hglrt::mul__i64_i64(whole(left), whole(right)));
+        }
+        if (operation == "floor_divide") {
+            return std::to_string(hglrt::floordiv__i64_i64(whole(left), whole(right)));
+        }
+        if (operation == "modulo") {
+            return std::to_string(hglrt::mod__i64_i64(whole(left), whole(right)));
+        }
+        if (operation == "divide") {
+            return written(hglrt::div__i64_i64(whole(left), whole(right)));
+        }
+        if (operation == "floor_divide_f64") {
+            return written(hglrt::floordiv__f64_f64(real(left), real(right)));
+        }
+        if (operation == "modulo_f64") {
+            return written(hglrt::mod__f64_f64(real(left), real(right)));
+        }
+    } catch (const hglrt::Failure& failure) {
+        const std::string code = failure.error().code.value_or("(no code)");
+        return code == "numeric.out_of_range"       ? "OutOfRange"
+               : code == "numeric.division_by_zero" ? "ZeroDivisor"
+                                                    : code;
+    }
+    throw std::invalid_argument("no operation: " + operation);
+}
+
 } // namespace
+
+TEST_CASE("the cases shared with hgl_value_rules hold (NUM-1, NUM-2, NUM-3, NUM-12)") {
+    std::istringstream lines{shared_cases};
+    int rows = 0;
+    for (std::string line; std::getline(lines, line);) {
+        std::istringstream words{line};
+        std::string operation, left, right, expected, more;
+        if (!(words >> operation) || operation.starts_with('#')) {
+            continue;
+        }
+        words >> left;
+        if (operation != "negate") {
+            words >> right;
+        }
+        words >> expected >> more;
+        INFO(line);
+        REQUIRE_FALSE(expected.empty());
+        REQUIRE(more.empty());
+        CHECK(found_for(operation, left, right) == expected);
+        ++rows;
+    }
+    CHECK(rows > 500);
+}
 
 TEST_CASE("i64 arithmetic is checked (NUM-2)") {
     CHECK(hglrt::add__i64_i64(2, 3) == 5);
