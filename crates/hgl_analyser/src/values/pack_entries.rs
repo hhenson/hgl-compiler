@@ -213,37 +213,73 @@ impl<'a> Typer<'a> {
     pub(super) fn type_condition(&self, condition: &SourceUse) -> Option<Option<bool>> {
         self.holds_type_test(condition)
             .then(|| self.constant_condition(condition))?
+            .and_then(|read| match read {
+                Folded::Holds(holds) => Some(Some(holds)),
+                Folded::InInstance => Some(None),
+                // It selects none, and fails where it is evaluated.
+                Folded::Fails => None,
+            })
     }
 
     /// EXPR-34: "Where the left side names a type, the test is GEN-3e's
     /// `T is S`". The written-type pass has recorded what names one.
     pub(super) fn tests_type(&self, node: &SourceUse) -> bool {
         node.predicate() == Some(Predicate::Is)
-            && node
-                .operand(Operand::Left)
-                .is_some_and(|left| self.env.written_of(left.owner, left.used).is_some())
+            && node.operand(Operand::Left).is_some_and(|left| {
+                super::tables::names_type(self.env.program, left.owner, left.used)
+                    && !self.gives_value(&left)
+            })
     }
 
-    fn holds_type_test(&self, condition: &SourceUse) -> bool {
+    /// GEN-13a, condition 4: a parameter whose kind nothing determines is
+    /// what the call supplies: a value, in `free<3>()`.
+    fn gives_value(&self, left: &SourceUse) -> bool {
+        let written = self.env.program.written_of(left.owner, left.used);
+        let Some(Type::Parameter { at, .. }) = written.map(|written| &written.ty) else {
+            return false;
+        };
+        let given = self.env.instance().iter().find(|(own, _)| own == at);
+        matches!(given, Some((_, Argument::Constant(_))))
+    }
+
+    /// EXPR-34: resolves the two types that the test `node` compares in this
+    /// reading, for [`Typer::constant_condition`].
+    pub(super) fn resolve_tested_types(&mut self, node: &SourceUse) {
+        for side in [Operand::Left, Operand::Right] {
+            let Some(side) = node.operand(side) else {
+                continue;
+            };
+            if let Some(ty) = self.written_type_at(side.owner, side.used) {
+                let ty = self.project_pack_pass_type(&ty, side.at());
+                let key = self.env.tree().annotation_key(side.owner, side.used);
+                self.tested_types.insert(key, ty);
+            }
+        }
+    }
+
+    pub(super) fn holds_type_test(&self, condition: &SourceUse) -> bool {
         condition.operations().any(|part| self.tests_type(&part))
     }
 
     /// The value of a condition that is a constant expression, by its parts.
-    fn constant_condition(&self, condition: &SourceUse) -> Option<Option<bool>> {
+    fn constant_condition(&self, condition: &SourceUse) -> Option<Folded> {
         let condition = condition.ungrouped();
         if self.tests_type(&condition) {
             let (left, right) = condition.predicate_pair()?;
             let ty = |side: &SourceUse| {
-                self.env
-                    .written_of(side.owner, side.used)
+                let key = self.env.tree().annotation_key(side.owner, side.used);
+                (self.tested_types.get(&key))
+                    .or_else(|| self.env.written_at(key))
                     .filter(|ty| closed(ty))
             };
-            return Some(ty(&left).zip(ty(&right)).and_then(|(tested, parent)| {
+            let holds = ty(&left).zip(ty(&right)).and_then(|(tested, parent)| {
                 super::fit::is_or_inherits(self.env.program, tested, parent)
-            }));
+            });
+            return Some(holds.map_or(Folded::InInstance, Folded::Holds));
         }
         if condition.predicate() == Some(Predicate::Membership) {
-            return Some(self.read_pack_condition(&condition, None).ok());
+            let holds = self.read_pack_condition(&condition, None);
+            return Some(holds.map_or(Folded::InInstance, Folded::Holds));
         }
         if let Term::Apply {
             head: Head::Identity(CoreName::Unary(UnaryOperator::Not)),
@@ -252,7 +288,10 @@ impl<'a> Typer<'a> {
             && !condition.configured()
         {
             let read = self.constant_condition(&condition.operand(Operand::Sole)?)?;
-            return Some(read.map(|holds| !holds));
+            return Some(match read {
+                Folded::Holds(holds) => Folded::Holds(!holds),
+                read => read,
+            });
         }
         if let Term::Apply {
             head: Head::Identity(CoreName::Binary(operator)),
@@ -270,22 +309,39 @@ impl<'a> Typer<'a> {
             if of_tests {
                 let left = self.constant_condition(&condition.operand(Operand::Left)?)?;
                 let right = self.constant_condition(&condition.operand(Operand::Right)?)?;
-                return Some(left.zip(right).map(|(left, right)| match operator {
-                    BinaryOperator::And => left && right,
-                    BinaryOperator::Or => left || right,
-                    BinaryOperator::Equal => left == right,
-                    _ => left != right,
-                }));
+                // EXPR-6: "the right operand is evaluated only where the
+                // left does not decide". One that fails there says nothing.
+                let decides = match operator {
+                    BinaryOperator::And => Some(Folded::Holds(false)),
+                    BinaryOperator::Or => Some(Folded::Holds(true)),
+                    _ => None,
+                };
+                return Some(match (left, right) {
+                    (left, _) if Some(left) == decides => left,
+                    (Folded::Holds(left), Folded::Holds(right)) => Folded::Holds(match operator {
+                        BinaryOperator::And | BinaryOperator::Or => right,
+                        BinaryOperator::Equal => left == right,
+                        _ => left != right,
+                    }),
+                    (Folded::Holds(_), right) => right,
+                    (left, _) => left,
+                });
             }
         }
         let expected = Type::Scalar(Scalar::Bool);
         let read = self
             .pack_pass_constant(&condition, &expected, None)
             .or_else(|_| self.source_constant(&condition, Some(&expected)));
-        match read.ok()? {
-            ConstantValue::Bool(value) => Some(Some(value)),
-            value => self.left_to_instances(&value).then_some(None),
+        match read {
+            Ok(ConstantValue::Bool(value)) => Some(Folded::Holds(value)),
+            Ok(value) => (self.left_to_instances(&value)).then_some(Folded::InInstance),
+            Err(Fault::Failed) => Some(Folded::Fails),
+            Err(_) => None,
         }
+        .or_else(|| {
+            let typed = self.typed_value(condition.view(), Some(&expected)).ok()?;
+            typed.evaluation_failed().then_some(Folded::Fails)
+        })
     }
 
     /// A constant read in one pass over a pack, with the key the pass binds
@@ -565,6 +621,17 @@ impl<'a> Typer<'a> {
             widened: false,
         }
     }
+}
+
+/// What a condition that is a constant expression comes to (CTRL-16).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Folded {
+    /// It holds, or does not.
+    Holds(bool),
+    /// It names a generic parameter, or a type that has been reported.
+    InInstance,
+    /// Its evaluation fails (UNIT-13).
+    Fails,
 }
 
 /// Whether an instance has nothing more to say of `ty`: it names no generic

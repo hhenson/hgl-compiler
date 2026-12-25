@@ -17,7 +17,11 @@ fn a_test_of_a_value_is_refused_until_it_is_read() {
          struct Round : Shape { radius: f64 }\n\
          const fn value(shape: Shape) -> bool => shape is Round #! local:type/expression.is EXPR-34\n\
          const fn held<T>(x: T) -> bool => x is Round #! local:type/expression.is EXPR-34\n\
-         const fn number<const N: i64>() -> bool => N is i64 #! local:type/expression.is EXPR-34\n",
+         const fn number<const N: i64>() -> bool => N is i64 #! local:type/expression.is EXPR-34\n\
+         struct Box<T> { value: T }\n\
+         const fn made() -> bool => Box<i64>(value: \"bad\") is Box<i64> #! local:type/expression.is EXPR-34\n\
+         const fn free<T>() -> bool => T is Round\n\
+         const fn given() -> bool => free<3>() #! local:type/expression.is EXPR-34\n",
     )]);
 }
 
@@ -50,6 +54,17 @@ fn the_selected_branch_is_judged_in_the_instance() {
     as_annotated(
         "is_tests.rejected.hgl",
         include_str!("fixtures/is_tests.rejected.hgl"),
+    );
+}
+
+/// CTRL-16, EXPR-34: what each side of a test may be, which conditions select,
+/// what the operand that is not evaluated says (EXPR-6), and the sizes and the
+/// `requires` of the types in a branch that is read, and in one that is not.
+#[test]
+fn a_condition_selects_where_it_is_a_constant_expression() {
+    as_annotated(
+        "is_tests.conditions.hgl",
+        include_str!("fixtures/is_tests.conditions.hgl"),
     );
 }
 

@@ -418,7 +418,16 @@ impl<'a> Typer<'a> {
         let otherwise = node.branch(false);
         let guard = ungrouped(condition.clone());
         let mut checked_condition = None;
-        let mut by_type = false;
+        // CTRL-16: "an `if` in any body whose condition is a constant
+        // expression that holds a test of a type" (EXPR-34). The condition
+        // is read first: that resolves the types it compares.
+        let by_type = !self.modes.lexical_default_dependencies()
+            && guard.predicate() != Some(Predicate::Membership)
+            && self.holds_type_test(&guard);
+        if by_type {
+            checked_condition = Some(self.condition(&condition));
+        }
+        let by_type = by_type.then(|| self.type_condition(&guard));
         let selected = if self.modes.lexical_default_dependencies() {
             None
         } else if guard.predicate() == Some(Predicate::Membership) {
@@ -431,11 +440,7 @@ impl<'a> Typer<'a> {
                     return self.instance_branches(kind, branches, expected, value_use, node);
                 }
             }
-        } else if let Some(answer) = self.type_condition(&guard) {
-            // CTRL-16: "an `if` in any body whose condition is a constant
-            // expression that holds a test of a type" (EXPR-34).
-            self.condition(&condition);
-            by_type = true;
+        } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
                 let branches = (&then, otherwise.as_ref());
@@ -454,7 +459,10 @@ impl<'a> Typer<'a> {
             // operand's calls, whose checks, as a bare `eq_` callback's
             // parts, the guard still makes (OPS-2, FN-17, #1788). The
             // operand is typed, not evaluated.
-            if !self.flow.field_passes().is_empty() && holds_type_query(&condition) {
+            if checked_condition.is_none()
+                && !self.flow.field_passes().is_empty()
+                && holds_type_query(&condition)
+            {
                 checked_condition = Some(self.condition(&condition));
             }
             self.active_field_condition(&condition)
@@ -478,7 +486,7 @@ impl<'a> Typer<'a> {
             // checks only the selected branch.
             if let Some(branch) = if selected { Some(then) } else { otherwise } {
                 self.report_pack_branch(&branch);
-                if by_type {
+                if by_type.is_some() {
                     self.branch_types(&branch);
                 }
                 let (value, outcome, source) =
@@ -515,6 +523,14 @@ impl<'a> Typer<'a> {
                 outcome,
                 node.used,
             );
+        }
+        // CTRL-16: "A condition that is no constant expression checks both
+        // branches, as any `if` does", with the types written in them.
+        if by_type.is_some() {
+            for branch in [Some(&then), otherwise.as_ref()].into_iter().flatten() {
+                self.report_pack_branch(branch);
+                self.branch_types(branch);
+            }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
         // CTRL-1: "A wiring-time condition chooses which branch to

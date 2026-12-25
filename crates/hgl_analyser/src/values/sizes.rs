@@ -24,6 +24,7 @@ use crate::body::{
     walk,
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use std::collections::HashMap;
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
@@ -590,19 +591,33 @@ impl Fault {
 /// give it". A fault is reported where the type is written, once for
 /// each type written.
 pub(super) fn applied_sizes(program: &Program, diagnostics: &mut Diagnostics) {
+    let mut unselected = HashMap::new();
     for module in &program.modules {
-        for written in module.annotations() {
-            let mut applications = Vec::new();
-            applications_in(&written.ty, &mut applications);
-            for application in applications {
-                let mut seen = Vec::new();
-                if let Some(fault) = struct_fault(program, application, &[], 0, &mut seen) {
-                    let what = format!("`{application}`");
-                    diagnostics.emit(fault.report(written.at, &what, None));
-                }
+        for (key, written) in module.keyed_annotations() {
+            // CTRL-16: a branch that is not read, or that an instance
+            // selects, has its types judged there ([`branch_size`]).
+            let branches = unselected
+                .entry(key.owner())
+                .or_insert_with(|| super::tables::unjudged_branches(program, key.owner()));
+            if (branches.iter()).any(|&branch| program.body_tree.contains_term(branch, key)) {
+                continue;
+            }
+            for report in applied_faults(program, written) {
+                diagnostics.emit(report);
             }
         }
     }
+}
+
+/// The fault of each struct application in `written`, by its own arguments.
+fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Diagnostic> {
+    let mut applications = Vec::new();
+    applications_in(&written.ty, &mut applications);
+    let faults = applications.into_iter().filter_map(|application| {
+        let fault = struct_fault(program, application, &[], 0, &mut Vec::new())?;
+        Some(fault.report(written.at, &format!("`{application}`"), None))
+    });
+    faults.collect()
 }
 
 /// The first fault in the sizes `declared` has once `given` is put in
@@ -687,6 +702,9 @@ pub(super) fn branch_size(
     given: &[(Location, &Argument)],
     name: &str,
 ) -> Option<Diagnostic> {
+    if let Some(report) = applied_faults(program, written).into_iter().next() {
+        return Some(report);
+    }
     let own: Vec<Location> = given.iter().map(|(at, _)| *at).collect();
     let mut seen = Vec::new();
     let fault = fault_in(program, &written.ty, (given, &own), (&[], 0), &mut seen)?;

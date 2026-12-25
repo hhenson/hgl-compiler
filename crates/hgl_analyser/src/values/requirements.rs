@@ -220,7 +220,9 @@ impl<'a> Typer<'a> {
     /// taken for the default.
     pub(super) fn applications(&mut self) {
         let program = self.env.program;
-        for (at, ty) in program.owner_types(self.env.declaration.typing_owner()) {
+        let owner = self.env.declaration.typing_owner();
+        let branches = super::tables::type_test_branches(program, owner);
+        for (at, ty) in program.owner_types(owner, branches) {
             self.check_struct_applications(at, ty);
         }
     }
@@ -234,9 +236,23 @@ impl<'a> Typer<'a> {
         let (annotations, applications) = program.types_in_branch(branch.owner, branch.used);
         let given = self.env.instance().to_vec();
         let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
+        // The sizes of a branch that the declaration reads are held with the
+        // rest of its body's ([`Program::judged_branches`]).
+        let site = crate::body::Site {
+            owner: branch.owner,
+            origin: crate::body::walk::own(branch.body(), branch.used).at,
+        };
+        if given.is_empty() {
+            program.judged_branches.borrow_mut().insert(site);
+        }
+        let sized = !program.judged_branches.borrow().contains(&site);
         for (key, written) in annotations {
             if let Some(ty) = self.env.written_at(key) {
-                self.check_struct_applications(written.at, ty);
+                let ty = self.project_pack_pass_type(ty, written.at);
+                self.check_struct_applications(written.at, &ty);
+            }
+            if !sized {
+                continue;
             }
             let name = &self.env.declaration.name;
             if let Some(report) = super::sizes::branch_size(program, written, &given, name) {
@@ -249,7 +265,8 @@ impl<'a> Typer<'a> {
             };
             for (at, argument) in &call.arguments {
                 if let Argument::Type(ty) = argument {
-                    self.check_struct_applications(*at, ty);
+                    let ty = self.project_pack_pass_type(ty, *at);
+                    self.check_struct_applications(*at, &ty);
                 }
             }
         }
