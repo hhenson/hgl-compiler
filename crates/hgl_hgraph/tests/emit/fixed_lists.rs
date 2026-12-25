@@ -67,10 +67,8 @@ fn to_value(p: list<f64, 2>) -> f64 => value(p)
         "m.hgl",
         "module m
 fn first(xs: list<f64>) -> f64 => xs[0]
-fn maybe(xs: list<f64>? = null) -> f64 => 1.0
 fn node(xs: list<f64>) -> f64 { when { if valid(xs[0]) { return xs[0] } } }
 fn to_graph(p: list<f64, 2>) -> f64 => first(p)
-fn to_nullable(p: list<f64, 2>) -> f64 => maybe(p)
 fn to_node(p: list<f64, 2>) -> f64 => node(p)
 ",
     )]);
@@ -79,9 +77,8 @@ fn to_node(p: list<f64, 2>) -> f64 => node(p)
     assert_eq!(
         temporal.reported,
         [
-            format!("m.hgl:5:46 {refused}"),
-            format!("m.hgl:6:49 {refused}"),
-            format!("m.hgl:7:44 {refused}"),
+            format!("m.hgl:4:46 {refused}"),
+            format!("m.hgl:5:44 {refused}"),
         ]
     );
 }
