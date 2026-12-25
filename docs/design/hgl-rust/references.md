@@ -6,12 +6,11 @@ core `5c2b628` (`fmain`), compiler `1ffba3f` (`fmain`), hgraph `2fbf6ec83`; copi
 rule states; † marks a row where the rules are silent or two readings exist. Section 10 says what was not tested.
 
 **Result in one paragraph.** The designation as a value, read with a generation compare, holds: 19 row tests and 60,000 random
-graphs agree with the model on three designs. Three things in version 2 do not hold up. (1) A reader per reference that resolves and registers for
+graphs agree with the model on three designs. Two things in version 2 do not hold up. (1) A reader per reference that resolves and registers for
 itself costs 10.5 ns a read against 6.3 direct, 20 at depth 4, and 23 to 43 ns a reader at a change that moves its watch; one resolver a
 reference (hgraph's own pattern 4, as a small piece in the plan) costs 16 to 36 ns a reference a tick and leaves every reader a plain
 reader: 6.4 ns, flat with depth, 7 a reader at a change. (2) A reader without state cannot give END-4, a removal by what it held, or "same endpoint,
-no tick" across two references; the resolver holds those bits once. (3) Concerned an option that the owner has since dropped
-(hgl_spec#648). Re-pointed links (hgraph refined) pass too, after three faults of the kind
+no tick" across two references; the resolver holds those bits once. Re-pointed links (hgraph refined) pass too, after three faults of the kind
 December's fixes show; they are the dearest at a change. Recommended: version 2's `RefSlot`, watches and wanted keys, placed in
 one resolver a reference; inline only where the readers are few and in one instance (a setting: three to ten); no collection copied.
 
@@ -51,11 +50,11 @@ An ordinary reader of a `ref` result. Notation of the tests: number = ticks with
 | --- | --- | --- | --- | --- |
 | 1 | Scalar, `follow(pick(flag, bid, ask))` | Another endpoint: ticks that cycle with the held value, target silent or not. Same designation again: nothing. Endpoint left behind: nothing. New target without a value: not valid; woken once, not modified, only if valid before; ticks at its first publication | FN-16, TIME-10, END-4, END-10 | `r01` (2), core's `[2,3,_,1,4,_]`, `[1,_,7,_,1]`, `[7,-1,_,9]` |
 | 2 | Field, `return q.bid`; `return p.bid` of a `ref` parameter | As 1 on the field; the second follows `p` as it is re-designated | FN-16 | `r02` |
-| 3 | Whole struct or fixed list | At a change: every valid child updated; a child never held is not removed, even if the new target loses it in that cycle. A child held and not valid in the new target is removed, by what the reader held (the owner, hgl_spec#648; the test covers only "never held") | FN-16, CTRL-2, CTRL-13, END-3 | `r03` |
+| 3 | Whole struct or fixed list | At a change: every valid child updated; a child never held is not removed, even if the new target loses it in that cycle. A child held and not valid in the new target is removed, by what the reader held before the cycle, at every depth (CTRL-13 as `648.v1` on hgl_spec#648 has it; the test covers only "never held") | FN-16, CTRL-2, CTRL-13, END-3 | `r03` |
 | 4 | Element: `d[k]` in a graph; `return input[key]` in a node | Selection: designates the entry of now or nothing, first in the cycle its graph starts; live to empty is a change of the reference. In a node: the logical entry, the key as the `return` ran | GEN-21a, FN-16 | `r04` (2) |
 | 5 | Key appears later, is removed, comes back | Logical: `_ 1 2 x 5 31 35 _`. A saved designation: row 11 | FN-16, END-10 | `r04_r05` |
 | 6 | Child of `map` that returns `ref` † | Silent: MAP-7 to MAP-10 have no word on references. Assumed: the entry observes the endpoint as a reader would; `delta_value` holds the entries whose target ticked | - | `r06` |
-| 7 | Result of `switch` or temporal `if` at a flip | Samples: one tick with the held value, also where both branches give one connection; a repeat of the selector: nothing; selector lost: woken once, no tick. All of the new target updated, removed = shown before less shown now, for keys and children alike | CTRL-13, CTRL-2 | `r07` (3) |
+| 7 | Result of `switch` or temporal `if` at a flip | Samples: one tick with the held value, also where both branches give one connection; a repeat of the selector: nothing; selector lost: woken once, no tick. Every collection, tuple and struct: all of the new target updated, removed = held before the cycle less held now, at every depth (section 4.1). A list's size only where it differs; two equal sets give a tick that names no change | CTRL-13, CTRL-2 | `r07` (3) |
 | 8 | `ref` through `ref` | A relay that returns its `ref` parameter samples as it runs: `[1,2,3,11,12]`. An ordinary input given a `ref` result and returned follows: `[1,10,11]`. A sampled copy of a selection does not follow the key † (ruled, section 9; one more word is awaited, OPEN.md C17; the prototype had it follow). No `ref<ref<T>>` | FN-16, TYPE-12 | `r08` |
 | 9 | Absent | Never written, or `invalidate(out)`: `valid(param)` false, reader not valid and silent; clearing wakes an active follower once, `modified` false. Empty designation: a valid reference to nothing. A `ref` parameter is passive to its target: `[1,_,_]` | TIME-10, FN-16 | `r09` (2) |
 | 10 | In a struct or collection | No type holds one (TYPE-12). A list literal of connections: each element its own link; one re-pointed, the other reports in place | TYPE-12 | `r10` |
@@ -111,6 +110,37 @@ reader's link re-pointed when it changes, exact subscriber lists, no code inside
 | Readers in other instances | each registers at the target | read the resolver like any outer endpoint | each link registers |
 | Unsafe | none new; a typed offset is forged from data in three helpers | same | same |
 Not suited to S: a collection or a window (the copy is by size); those readers resolve inline, with held bits (P).
+
+### 4.1 What a reader held, at every depth
+**Proposed; not built.** CTRL-13 (`648.v1`) counts a change of endpoint from what the reader held BEFORE the cycle, at every depth:
+with a `dict<str, Quote>` whose entry x stays but has no ask in the new target, the delta is x with `ask` removed. The prototype's
+readers hold a bit a key, which cannot say that. The old target as it is now cannot either: it can change or go in the same cycle.
+
+- **A value that the resolver copies** (16 B or less): its copy is what the readers held. Before it takes the new value it goes over
+  the children; one that was valid and is not in the new target gets the stamp `-now`, as at any loss.
+- **A value that is read through:** the reader keeps nothing a key. In the cycle of a move the resolver holds the old designation
+  beside the new one, and whether it showed a value at all. What was held is then the old target as it was before the cycle, read from
+  the old target's own stamps and marks when the delta is read:
+
+  | A child of the old target, at any depth | Held before the cycle T |
+  | --- | --- |
+  | stamp above 0 and before T | yes |
+  | stamp `-T`: it lost its value in this cycle | yes |
+  | stamp T: it ticked in this cycle | yes, unless it is marked "had no value before" |
+  | stamp 0, or a loss before T | no |
+  | a member of a set, or an entry that has no stamp of its own: held and not `added`, or `removed` | yes |
+
+  Two facts are new. (1) The mark "had no value before": the writer sets it at the end of its evaluation, where it still has the old
+  stamp (engine-core 3). It is read only beside a stamp T and written with it, so nothing clears it. Its place is open, since the slot word of a table is full. (2) A list keeps the size from before its last
+  change beside its size, so that `size_modified` is given only where the two differ.
+- **An old target that goes in the same cycle** is still there: nothing is freed inside a cycle, and its drops wait for the drain. This
+  read goes by place, as that of a delta's `removed` does, and not through the designation, which has expired. So a `switch` may reuse
+  the region of the branch it leaves only where no reader can ask what its result held (dynamic-children 3).
+- **Cost:** nothing at a tick but the mark, nothing a reader; at a move by the size of the two values, and only if the delta is read.
+- **Not taken:** bits at every depth in each reader. Every reader would pay by the size of the value, at every change, for a move that
+  may never come.
+
+What was never held is not named, even if the new target loses it in that cycle. A first selection, and one after a loss, removes nothing.
 
 ## 5. The prototype and its faults
 `ref-bench/src`: `store.rs` (slot table with `gen`, `pre`, late retire; watches by slot, wanted keys by key), `eng.rs` (designation,
@@ -176,22 +206,20 @@ against 113), and wins from about three where a change moves watches or the chai
 | --- | --- | --- |
 | R1 structures | rows 11, 12 by hand-written pieces | this prototype's `r11`, `r12` |
 | 4e-1 scalar, resolver | rows 1, 8, 9, 14 | core `reference_ticks.hgl` (pick, relay, wakes); `hgl_cli/tests/hgraph/ref_start.rs` |
-| 4e-2 selections, keys | rows 4, 5, 11, 12 | `reference_children.hgl`, expiry tests of `reference_ticks.hgl`; `dictionary_selection.rs`, `absent_children.rs` |
-| 4e-3 whole struct, list | rows 2, 3, 10 | `list_whole_selection.rs`, `made_of_connections.rs`; Carbon 7's `pick_list` |
-| 4e-4 `switch`, `if` | rows 7, 15 | `branch_samples.rs`, spec `examples.branch_sample`; Carbon 3's `in_branch` with a plain `if` |
+| 4e-2 selections, keys | rows 4, 5, 11, 12 | `reference_children.hgl`, expiry tests of `reference_ticks.hgl`; `dictionary_selection.rs`, `absent_children.rs`; `by_key` of `examples.changed_endpoint` |
+| 4e-3 whole struct, list | rows 2, 3, 10 | `list_whole_selection.rs`, `made_of_connections.rs`; Carbon 7's `pick_list`; `by_reference` of `examples.changed_endpoint` |
+| 4e-4 `switch`, `if` | rows 7, 15 | `branch_samples.rs`, spec `examples.branch_sample`; Carbon 3's `in_branch` with a plain `if`; the rest of `examples.changed_endpoint` |
 | 5 `map`, `reduce` | row 6, readers in children | `keyed_map_key_changes.hgl`, `map_children.rs`; Carbon 3's `in_map`, 4's `nested_read`, `pin_tail` |
 | 6 services | row 13 | `captured_reference.hgl`, service conformance |
 
 ## 8. Against version 2 and Carbon
 - Carbon 3a (reader in a child of an outer reference): with S the child reads the resolver as any outer endpoint; no new path.
-  3b (`map` child returning `ref`): prototyped, the host forwards through watches with an inbox. 3c falls away
-  with its option (hgl_spec#648): the resolver knows "changed" and "selected", and no third fact.
+  3b (`map` child returning `ref`): prototyped, the host forwards through watches with an inbox.
 - Carbon 4a, 4b (`books[v][s]`, `xs[-1]`): steps in the designation; only one keyed step and chains of cells are prototyped.
   4c (first write after expiry): prototyped, `r11`.
 - Finding 1, against "one `RefSlot` read a reader" and "a reader registers": section 6. Finding 2: two stamps on the writer cannot
   tell a reader that was valid from one whose old target first published in that cycle (END-4), nor a child it held (row 3), nor the
   same endpoint through another designation (row 15: the v2 reader ticks with the held value, hgraph and P/S do not).
-  Finding 3 falls away with the same option.
   Finding 4: a `map` result as `RefSlot`s makes every read of the result a read through; copy values of 16 B or less.
 - Confirmed: withdrawing "subscribes to all candidates" (10 to 12 ns a reader a wasted tick); wanted keys; expiry by generation;
   delta of a re-pointed collection by size only when read; watches by the million cost 24 B and 22 to 26 ns each.
@@ -218,7 +246,7 @@ against 113), and wins from about three where a change moves watches or the chai
 
 ## 10. Not tested
 Several instances: a reader in a child block, a designation into a branch, a freed child, watches across instances. Nested dynamic
-collections, list positions from the end, sets, windows through a reference, several steps in one `return`. Generated code: the
+collections, what was held at more than one depth (4.1), list positions from the end, sets, windows through a reference, several steps in one `return`. Generated code: the
 nodes are hand-written and generic. No run against hgraph cycle by cycle: the expected sequences are the core's tests and the
 spec's examples, copied by hand. Checkpoints, per-requester service references, a real feedback loop, structs above two fields.
 Timings on an idle host; the break-even between inline and resolver comes from two runs at one size of node.

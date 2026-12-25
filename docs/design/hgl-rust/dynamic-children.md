@@ -83,8 +83,9 @@ restored in one evaluation of the source: neither list runs; the member is woken
   `init`s, hooks; its first evaluation; in H's epilogue the resolver's slot takes the new result or, if the branch gave none,
   loses its value. hgraph withdraws the old value (switch_node.cpp:360-376 (helper); OPEN G12 is with the architect).
 - **Regions, not a block per branch.** Two regions of the largest branch's size, used alternately, as hgraph
-  (switch_node.cpp:543-549 (read)); one region where no branch owns memory, since nothing then waits for the drain and the
-  old bytes have no reader after the hooks. Own links are relative (`scale.md`), so a branch runs in either.
+  (switch_node.cpp:543-549 (read)). One region only where no branch owns memory and none makes a collection, a tuple or a
+  struct as its result: nothing then waits for the drain, and the old bytes have no reader after the hooks. Otherwise a
+  reader still asks in the cycle of the flip what the old result held (CTRL-13, `references.md` 4.1). Own links are relative (`scale.md`), so a branch runs in either.
 - **A flip every cycle.** The region wanted is the one stopped a cycle ago. If its drain has not run, the host runs it
   before the image copy (bounded by one branch), as the table takes back a slot that awaits the drain.
 - **Flip back:** the image again, fresh (CTRL-2). A repeat of the selector: nothing. Selector without a value: stop, no start,
@@ -183,7 +184,7 @@ gave up threads inside a graph; this is the one place the owner's ruling opens.
 | # | Engine-core | Here | Reason |
 | --- | --- | --- | --- |
 | 1 | A pair of the tree holds one bit | Two: section 4's table | RED-2: an `f` that ran and gave none lets the other side pass; one that waits does not |
-| 2 | A `switch` holds a block per branch | Two regions of the largest, or one | Bytes in every member that holds a `switch` with many cases; a start is an image copy either way |
+| 2 | A `switch` holds a block per branch | Two regions of the largest, or one (section 3) | Bytes in every member that holds a `switch` with many cases; a start is an image copy either way |
 | 3 | `start_no`, a run counter, 8 B a child, one sort at the end | The cycle of the start, already in the header, then the place in the structure; nothing at all if "For the owner" 3 is b | A shared counter cannot be taken by members in parallel, and the order between members is not promised |
 | 4 | "Removal walks the value" | Not for a stopped member's result; inner `gen`s stay | Section 2: no restore is possible, the outer `gen` closes every path |
 | 5 | Ordered form reads "the last valid step below" | An index of 4 B a position | No search, no copy of the accumulated value |

@@ -57,7 +57,7 @@ are vendored and the build is offline.
 15. Missing service rules: agreed, written with slices 6c and 8a.
 16. `all_valid`: agreed, one level deep; it does not ask optional children (END-7).
 17. A stop asked by a node: left out; core has no such operation, so there is nothing to rule.
-18. Rule text after the owner's answers: agreed (CTRL-12 stays as it is, by A1; a member that returns a reference, by A4; CTRL-13 now goes by C18 and hgl_spec#648).
+18. Rule text after the owner's answers: agreed (CTRL-12 stays as it is, by A1; a member that returns a reference, by A4; CTRL-13 is written: `648.v1` on hgl_spec#648, not landed).
 
 ## C. The points taken as a study recommends
 
@@ -80,8 +80,8 @@ The answers are in comment 172045 on hgl-compiler#2929, those to 7 and 9 in hgl_
 14. Time is given at ingress, in the cycle that takes the value, and engine time never goes back. Back-pressure is the queue and its limits, by the engine's rules (DESIGN.md 14).
 
 ### Answered by the owner (25 December): 16 and 18, references and branches
-16. Yes: a child that the new target lacks is removed in the delta, for a list and a struct as for a `dict`. `if go { b } else { a }`, `a` holds bid 1 and ask 9, `b` only bid 2: when `go` turns true the delta is bid 2 and "ask removed".
-18. The option `if{tick_on_change}` is dropped, since hgraph's `if_then_else` has none (hgl_spec#648, not landed). A change from one endpoint to another always gives the whole difference, removals included: `bids` holds x and y, `asks` holds x; the change to `asks` gives x and "y removed".
+16. Yes: a child that the new target lacks is removed in the delta, for a list, a tuple and a struct as for a `dict`, at every depth (hgl_spec#648). `if go { b } else { a }`, `a` holds bid 1 and ask 9, `b` only bid 2: when `go` turns true the delta is bid 2 and "ask removed".
+18. Falls away: the option `if{tick_on_change}` is dropped, since hgraph's `if_then_else` has none (`648.v1` on hgl_spec#648, not landed). A change from one endpoint to another always gives the whole difference, removals included: `bids` holds x and y, `asks` holds x; the change to `asks` gives x and "y removed".
 
 ### 15 to 42: only where hgl-rust would differ from hgraph
 The text is that of comment 172630, for the owner; name a number to change it. 16 and 18 are answered above and **17 is
@@ -230,7 +230,7 @@ The program of the first three is `bill` of `645.v1` (hgl_spec#645), captured, w
 | `try_except_` keeps the child graph and its state. Work due in the failed cycle is dropped, later timers stay | The part stops and its state and timers are gone. A new one starts at the next input tick (ERR-8) | Ruled by the owner |
 | `exception_time_series` keeps the node and its state | The same rule as for a graph | Ruled by the owner |
 | No setting | `capture{restart: bool}`, default true | Ruled by the owner |
-| At a change of target, a child of a list or a struct that the new target lacks silently stops being valid (the program of C16) | It is removed in the delta, as a key of a `dict` is (CTRL-13, hgl_spec#648) | Ruled by the owner |
+| At a change of target, a child of a list, a tuple or a struct that the new target lacks silently stops being valid; hgraph names a lost child for a TSD only (the program of C16) | It is removed in the delta, as a key of a `dict` is (CTRL-13, hgl_spec#648) | Ruled by the owner |
 | A branch, a `map` or a `capture` that holds a sink is dropped where nothing reads its result, and the sink with it | It stays with its sink (FN-3, hgl_spec#643 item 2; hgl-compiler#3016) | To be validated |
 
 hgraph is not changed. For the hgraph target the compiler declines `restart: false` with a clear message; a plain `capture`

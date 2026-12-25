@@ -225,10 +225,12 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
 **Behaviour** (`references.md` section 1 is the table of rows). A reader of a reference observes the designated
 endpoint as if wired to it (END-10). Given the designation it holds, a reader gets no tick; a new one samples the
 target; a flip of `switch` or `if` ticks once with the held value, also to the same connection (CTRL-13). A change from
-one endpoint to another always gives the whole difference: what the reader was shown and the new target lacks is removed,
-a child of a list or a struct as a key of a `dict` (hgl_spec#648) [O C16, C18]. A table entry designated expires for
+one endpoint to another always gives the whole difference, from what the reader held before the cycle to what it holds
+now, at every depth: a child of a list, a tuple or a struct that the new target lacks is removed as a key of a `dict` is;
+a list's size is given only where it differs; two equal sets give a tick that names no change (CTRL-13, `648.v1` on
+hgl_spec#648, not landed) [O C16, C18]. A table entry designated expires for
 good, a selection `d[k]` binds again when the key returns or first appears (TIME-10); away and back in one evaluation is
-nothing (TIME-7). Test: the 19 row
+nothing (TIME-7). Test: `examples.changed_endpoint` of `648.v1`, the 19 row
 tests and random graphs against the model, pack, record; Miri: a stale designation never reaches a new occupant.
 **Mechanism.** No link is ever re-pointed.
 - Known at assembly (a result passed on, an alias, a field, a capture, a member's own key, the pairs of a `reduce`):
@@ -237,8 +239,8 @@ tests and random graphs against the model, pack, record; Miri: a stale designati
   producer publishes a `RefSlot`; the assembler puts ONE resolver piece after the source and its candidates, below
   every reader. It holds what the reference named and showed, the watch on the target or the wanted key, and copies
   a value of 16 B or less into an ordinary endpoint: readers are plain, in any instance, and none registers. Larger
-  values, collections and windows are read through; such a reader holds the bits of what it showed, so its delta
-  after a move is membership now against membership shown.
+  values, collections and windows are read through. The delta after a move compares the new target with the old one as
+  it was before the cycle, at every depth and only when it is read (`references.md` 4.1) [P].
 - A watch belongs to a resolver or a host: a head a slot and wanted keys by key in Sched, fired from the owner's
   epilogue, 24 B, dropped by generation when met.
 - One resolver [S]: 6.4 ns a reader with 1,000 readers against 10.5 to 13.8 where each resolves; flat with depth; its
@@ -297,7 +299,7 @@ The host of a `capture` (comment 172936 on hgl-compiler#2929):
 | The start of a new part | In the host's turn, as `switch` starts a branch: fresh image, new generation, inputs sampled |
 | What wakes the host while the part is ended | A tick of any connection the part takes, also one it reads passively. The host joins those readers' lists at the end and leaves them at the new start, as for an input passivated at run time (section 8). A living part pays nothing for this |
 | `restart: false` | The host joins no list. Later input ticks evaluate nothing, and the part's memory may be freed, but for the result |
-| `.value` | It outlasts the part, so the host holds it, not the part's frame. The old value stays until the new part's result holds one. A collection then ticks with the difference between the two, removed keys included. A window of a duration still loses values by age while the part is ended, so that wake is the host's |
+| `.value` | It outlasts the part, so the host holds it, not the part's frame. The old value stays until the new part's result holds one. A collection or struct then ticks with the difference between the two, removed keys and children included (section 10). A window of a duration still loses values by age while the part is ended, so that wake is the host's |
 | `.error` | A cell of the host |
 | A failing `stop` | The other nodes still stop, then the run fails |
 

@@ -215,15 +215,16 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   us. It loses with one reader (38.8 against 25.9 ns a cycle). The state is needed by rule: END-4 in the cycle of a move, a removal by what
   the reader held, and one endpoint reached through two references (FN-16: no tick) cannot be told from stamps on the writer. "Each reader
   registers" and `sampled_at` are withdrawn.
-- **Collections and windows** are not copied: their readers resolve inline and hold the bits of what they showed, so the delta of a
-  re-pointed reader is membership now against membership shown, by key (G5); by size, and only when the delta is read (5.8 to 23 ns an entry
+- **Collections and windows** are not copied: their readers resolve inline. The delta of a re-pointed reader is what it holds now against
+  what it held before the cycle, by key and at every depth (G5; how, `references.md` 4.1: the prototype's bits a key do not reach a nested
+  child); by size, and only when the delta is read (5.8 to 23 ns an entry
   there).
 - **Watches** belong to resolvers and hosts: a head a slot and wanted keys by key in Sched, fired from the owner's epilogue; an entry is
   `(path, argument)`, 24 B; a host has an inbox. A stale one is dropped when met, by its generation.
 - **A selection is not a saved `ref`** (F11, G4). `d[k]` keeps its keys and its resolver resolves level by level: a level with an entry is
   watched, one without is in that table's wanted keys, looked at on insertion only; a growing list: a watch on its size.
-- **A change of endpoint always gives the whole difference** (the owner, hgl_spec#648): what the reader was shown and the new target lacks is
-  removed, a child of a list or a struct as a key of a `dict`. Every flip of `if` or `switch` ticks the resolver's slot, also when both
+- **A change of endpoint always gives the whole difference** (CTRL-13, `648.v1` on hgl_spec#648): what the reader held before the cycle and the new
+  target lacks is removed, at every depth, a child of a list, a tuple or a struct as a key of a `dict`. Every flip of `if` or `switch` ticks the resolver's slot, also when both
   branches are one connection (F5b, CTRL-13). A `ref` input, a follower, wakes on `changed_at`; after its target expired, a write of the empty designation wakes the
   follower once and no value reader (C4, TIME-10).
 - **Away and back** in one evaluation nets to nothing (G6, TIME-7): the resolver runs after the writer and sees one designation.
@@ -309,7 +310,6 @@ A node whose result nothing uses is wired out (FN-3, hgl_spec#643): a test's pro
 | F4, G7, A3, C6 | Two planes | `let r = map(f, prices)`, `f` silent: adding "a" ticks `keys(r)`, not `r`, and `valid(r)` is false; `invalidate(out)` in the child later ticks `r` with `removed: ["a"]`, not `keys(r)` |
 | F5a | A sample has no delta | `map(f, prices, w)`, `w` a valid window; add a key: the child sees `modified(w)` and `delta_value(w)` is `err` |
 | F5b | A flip ticks | `if c { a } else { a }`: a flip of `c` ticks the reader once with the held value |
-| F5c | Lost children | `if c { a } else { b }` over `list<i64, 2>`, a struct and a `dict`; `b` lacks a child that `a` holds: the flip gives `b`'s values and that child removed |
 | F5d, F9, C6 | Tick on validity | `out: set<i64>` never published; add 1 and remove 1 in one evaluation: valid, empty, one tick |
 | F6, C8 | Due bit from `start` | `map(f, prices)`, `f`: `start { schedule(scheduler, 0s) }`, `when scheduled() { out = 1 }`: 1 in the cycle the key enters |
 | F7 | `held` | `map{join: .outer}(f, xs, ys)`; one cycle removes "a" from `xs` and adds it to `ys`: the child's state survives |
@@ -321,7 +321,7 @@ A node whose result nothing uses is wired out (FN-3, hgl_spec#643): a test's pro
 | A5b | A result read inside the child | `fn f(p: f64) -> f64 { let m = mid(p); log(m); m }` under `map`: the log and the entry agree in every cycle |
 | A2, G3 | Fixed children | `map(f, xs)` with `xs: list<f64, 3>`, `f` logs in `start` and `stop`: three starts in graph order during the graph's start, stops reversed |
 | G1 | Equal calls | `let a = f(x, n); let b = f(x, m)`, launch `const n = 1, m = 1`, `f` logs in `start`: one line |
-| G5 | Re-pointed set | `a = {1, 2}`, `b = {2, 3}`, `let s = if c { a } else { b }`; flip `c`: added `{3}`, removed `{1}` |
+| G5 | Re-pointed set | `a = {1, 2}`, `b = {2, 3}`, `let s = if c { a } else { b }`; flip `c`: added `{3}`, removed `{1}`. The same at every depth: `examples.changed_endpoint` of `648.v1` |
 | G6 | Away and back | A node sets its `ref` result to `b` and back to `a` in one evaluation: the reader is not evaluated |
 | G8, L5 | Wall clock, T | `yield 10ms` a hundred times: times are exact multiples. A wall-clock wake already due: the next cycle (integration tier) |
 | G10 | Stepped run | `step(to)` past a pending wake: refused, the wake is not lost |
