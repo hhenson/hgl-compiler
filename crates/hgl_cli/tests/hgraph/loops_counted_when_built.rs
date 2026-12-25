@@ -152,7 +152,7 @@ fn a_range_counted_when_built_runs_on_the_sdk() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "passed   rejection   {file}:45 fn sized\n\
+            "passed   rejection   {file}:42 fn sized\n\
              passed   executable  demo.ranges_counted::ranges_run\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 1 passed, 0 failed, 0 not run\n"
