@@ -219,6 +219,40 @@ impl Piece for Once {
 }
 
 stored! {
+    /// Asks for a wake and fails in the same evaluation.
+    pub struct AsksAndFails { wakes: Wakes }
+}
+impl Piece for AsksAndFails {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "asks_and_fails",
+        at: AT,
+    };
+    const SINK: bool = true;
+    type Consts = ();
+    type In = (i64,);
+    type Out = ();
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(AsksAndFails {
+            wakes: Wakes::new(),
+        })
+    }
+    fn wakes(&mut self) -> Option<&mut Wakes> {
+        Some(&mut self.wakes)
+    }
+    fn run(
+        &mut self,
+        (): &(),
+        _: (In<'_, i64>,),
+        _: &mut Out<'_, ()>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        self.wakes.at(cx.now() + 5);
+        Err(Fault::new("test.fails", AT))
+    }
+}
+
+stored! {
     /// Gives its input on. After a 3 it takes the step `break`, which a test
     /// may tell to fail or to panic.
     pub struct Breaks {}

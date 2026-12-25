@@ -9,6 +9,7 @@ use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
 use crate::sched::{InstanceId, Sched};
+use crate::views::NEVER;
 use crate::wakes::Found;
 use crate::wiring::NodeId;
 
@@ -47,8 +48,13 @@ impl Instance {
     /// first. If the state of a node cannot be made, none had started.
     ///
     /// In the middle of a cycle, that is after [`Sched::begin`] with the same
-    /// time, a wake that a `start` asks for at `now` belongs to that cycle.
+    /// time and before [`Sched::next`], a wake that a `start` asks for at `now`
+    /// belongs to that cycle: its node is due at once. The hints of the other
+    /// instances are left alone.
+    ///
+    /// Panics if `now` is no time of a run (CRUN-3).
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
+        assert!(now > NEVER, "a graph starts at a time above 0");
         let mut making = 0;
         let made = caught(|| {
             Frame::start(&plan.layout, |start| {
@@ -76,9 +82,6 @@ impl Instance {
         if let Err(first) = instance.start_nodes(sched) {
             return Err(Failures::new(first, instance.end()));
         }
-        if sched.began(now) {
-            sched.fire(&mut instance, now);
-        }
         Ok(instance)
     }
 
@@ -93,6 +96,9 @@ impl Instance {
                     .records
                     .call(seq, Job::Start(&mut self.frame, &mut cx));
                 failure(flow, Phase::Start)?;
+                if std::mem::take(&mut cx.woken) {
+                    self.due.add(seq);
+                }
             }
             Ok(())
         });

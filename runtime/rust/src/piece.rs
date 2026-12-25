@@ -52,6 +52,8 @@ pub struct Cx<'r> {
     now: Time,
     /// The `seq` of the node whose body runs.
     pub(crate) node: u32,
+    /// Whether its `start` asked for a wake in the cycle that is under way.
+    pub(crate) woken: bool,
     /// The number of the graph's instance and what it shares with others, or
     /// `None` when it ends: then no wake can come any more.
     run: Option<(InstanceId, &'r mut Sched)>,
@@ -61,13 +63,30 @@ impl<'r> Cx<'r> {
     /// For the start and the walk of an instance.
     pub(crate) fn new(now: Time, instance: InstanceId, sched: &'r mut Sched) -> Self {
         let run = Some((instance, sched));
-        Cx { now, node: 0, run }
+        let (node, woken) = (0, false);
+        Cx {
+            now,
+            node,
+            woken,
+            run,
+        }
     }
 
     /// For the end of an instance.
     pub(crate) fn ending(now: Time) -> Self {
-        let run = None;
-        Cx { now, node: 0, run }
+        let (node, woken, run) = (0, false, None);
+        Cx {
+            now,
+            node,
+            woken,
+            run,
+        }
+    }
+
+    /// Whether this is inside a cycle, and not between two.
+    pub(crate) fn in_cycle(&self) -> bool {
+        let sched = self.run.as_ref().map(|(_, sched)| sched);
+        sched.is_some_and(|sched| sched.began(self.now))
     }
 
     /// Adds a hint for the node whose body ran.

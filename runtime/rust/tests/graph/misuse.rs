@@ -1,9 +1,10 @@
 //! What the wiring and an instance refuse. What does not compile is in the
 //! engine's `src/refused.rs`.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use hgl_engine::{Wire, Wiring};
+use hgl_engine::{FOREVER, Instance, NEVER, Sched, Wire, Wiring};
 
 use crate::common::Alone;
 use crate::nodes::{Pass, Play};
@@ -58,5 +59,18 @@ fn a_result_is_read_as_its_type() {
 #[should_panic(expected = "a graph starts at a time above 0")]
 fn a_graph_does_not_start_at_never() {
     let (wiring, _) = source();
-    let _ = Alone::start(&Arc::new(wiring.plan()), hgl_engine::NEVER);
+    let _ = Alone::start(&Arc::new(wiring.plan()), NEVER);
+}
+
+/// The run has a good start, and the instance in it has none.
+#[test]
+fn an_instance_does_not_start_at_never_or_before() {
+    let plan = Arc::new(source().0.plan());
+    for now in [NEVER, NEVER - 1] {
+        let mut sched = Sched::new(5, FOREVER);
+        let start = || Instance::start(&plan, now, &mut sched).is_ok();
+        let said = catch_unwind(AssertUnwindSafe(start)).expect_err("it is refused");
+        let said = said.downcast_ref::<&str>();
+        assert_eq!(said, Some(&"a graph starts at a time above 0"));
+    }
 }

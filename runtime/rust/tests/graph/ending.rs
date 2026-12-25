@@ -5,12 +5,12 @@
 use std::sync::Arc;
 
 use hgl_engine::{
-    Driver, Failure, Instance, InstanceId, Instances, Next, Phase, Plan, Sched, Time, Wiring,
+    Driver, Failure, Instance, InstanceId, Instances, Next, Phase, Plan, Run, Sched, Time, Wiring,
 };
 
 use crate::common::every;
 use crate::nodes::{fail, log};
-use crate::timed::{Breaks, Once, OnceAfter, Ticking};
+use crate::timed::{AsksAndFails, Breaks, Once, OnceAfter, Ticking};
 
 /// When the runs of these tests start.
 const T0: Time = 100;
@@ -221,4 +221,91 @@ fn a_part_that_starts_in_a_cycle_runs_in_it() {
     assert_eq!(begin(&mut sched, &mut held), Some(now + 1));
     held.0[1].cycle(now + 1, &mut sched).expect("no node fails");
     assert_eq!(value(&held.0[1]), Some((1, now + 1 - T0)));
+}
+
+/// Before the first cycle there is none under way, whatever the times of the
+/// starts: no instance takes the wakes of another.
+#[test]
+fn a_part_that_starts_before_the_run_leaves_the_wakes_of_others() {
+    let mut sched = Sched::new(100, 200);
+    let mut start = |now, gap| Instance::start(&other(gap), now, &mut sched).expect("it starts");
+    // They ask for 60 and 71, and both come late, in the first cycle.
+    let mut held = Held(vec![start(50, 10), start(70, 1)]);
+    assert_eq!(sched.hints(), 2);
+    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::Cycle(100));
+    sched.begin(&mut held, 100);
+    for held in &mut held.0 {
+        assert!(held.is_due());
+        held.cycle(100, &mut sched).expect("no node fails");
+        assert_eq!(held.result::<i64>().expect("it has one").value(), Some(&1));
+    }
+}
+
+/// Another instance has a hint for the time of the cycle in the queue while a
+/// part starts in that cycle. The part takes no hint but its own.
+#[test]
+fn a_part_that_starts_in_a_cycle_leaves_the_wakes_of_others() {
+    let mut sched = Sched::new(T0, T0 + 100);
+    let mut held = Held(vec![
+        Instance::start(&other(4), T0, &mut sched).expect("it starts"),
+    ]);
+    let now = begin(&mut sched, &mut held).expect("it ticks");
+    // Its wake is for `now`, from a start that came before.
+    let early = Instance::start(&other(1), now - 1, &mut sched).expect("it starts");
+    held.0.push(early);
+    let before = sched.hints();
+    let mut new = Instance::start(&part(0), now, &mut sched).expect("it starts");
+    // The wake at `now` made its node due without a hint. The ticks and node 3
+    // have theirs.
+    assert!(new.is_due());
+    assert_eq!(sched.hints(), before + 2);
+    log();
+    new.cycle(now, &mut sched).expect("no node fails");
+    assert_eq!(log(), [format!("run 2 woken at {now}")]);
+    held.0[0].cycle(now, &mut sched).expect("no node fails");
+    // The other's wake comes late, and is not lost.
+    assert_eq!(begin(&mut sched, &mut held), Some(now + 1));
+    assert!(held.0[1].is_due());
+}
+
+/// After a cycle is over, a wake at its time has a cycle of its own.
+#[test]
+fn a_part_that_starts_after_a_cycle_gets_the_next() {
+    let mut sched = Sched::new(T0, T0 + 100);
+    let mut held = Held(vec![
+        Instance::start(&other(4), T0, &mut sched).expect("it starts"),
+    ]);
+    let now = begin(&mut sched, &mut held).expect("it ticks");
+    held.0[0].cycle(now, &mut sched).expect("no node fails");
+    let next = sched.next(&mut held, Driver::Simulation);
+    assert_eq!(next, Next::Cycle(now + 4));
+    let late = Instance::start(&part(0), now, &mut sched).expect("it starts");
+    assert!(!late.is_due());
+    held.0.push(late);
+    log();
+    assert_eq!(begin(&mut sched, &mut held), Some(now + 1));
+    held.0[1].cycle(now + 1, &mut sched).expect("no node fails");
+    assert_eq!(log(), [format!("run 2 woken at {}", now + 1)]);
+}
+
+/// A wake that a body asked for before it failed leaves nothing in the queue.
+#[test]
+fn a_node_that_fails_leaves_no_hint() {
+    let mut wiring = Wiring::new();
+    let ticks = wiring.node::<Ticking>(every(1, 1), ());
+    wiring.node::<Once>(OnceAfter { id: 1, after: 1 }, (ticks,));
+    let plan = Arc::new(wiring.plan());
+    let mut sched = Sched::new(T0, T0 + 100);
+    fail(&["start 1"]);
+    assert!(Instance::start(&plan, T0, &mut sched).is_err());
+    // That of the ticks, which had started.
+    assert_eq!(sched.hints(), 1);
+
+    let mut wiring = Wiring::new();
+    let x = wiring.node::<Ticking>(every(1, 1), ());
+    wiring.node::<AsksAndFails>((), (x,));
+    let mut run = Run::start(&Arc::new(wiring.plan()), T0, T0 + 100).expect("it starts");
+    assert_eq!(run.next(Driver::Simulation), Next::Cycle(T0 + 1));
+    assert!(run.cycle(T0 + 1).is_err());
+    assert_eq!(run.hints(), 0);
 }

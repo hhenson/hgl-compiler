@@ -98,7 +98,7 @@ pub struct Plan { layout: Arc<Layout>, records: Records, starts: Box<[u32]>, sto
                                                          // Records: one block in storage order, and the offsets by seq; later: ports, image
 pub struct Header { start_no: u64, due: u64 }            // head of every frame; start_no says "started this cycle"; a longer due set follows
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
-pub struct Cx<'r> { now: Time, node: u32, run: Option<(InstanceId, &'r mut Sched)> /* None in the end of an instance */ }  // later: first_start, outer
+pub struct Cx<'r> { now: Time, node: u32, woken: bool, run: Option<(InstanceId, &'r mut Sched)> /* None in the end of an instance */ }  // later: first_start, outer
 pub struct Wakes { pending: Time, hint: Time, delivered: bool }  // in the struct of a node with a timer, which gives it in Piece::wakes
 pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Fault, &'static NodeDesc) }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
@@ -107,7 +107,7 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { hints: Hints, numbered: u64, earliest: Time, end: Time,  // as built; the rest is later
+pub struct Sched { hints: Hints, numbered: u64, earliest: Time, end: Time, began: Option<Time>,  // as built; the rest is later
                    watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
                    retire: Retire, books: Books, channels: Vec<Channel>, tap: Option<Tap> }
 pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
@@ -217,7 +217,8 @@ each later than the last (CRUN-3, CRUN-5); an arrival never joins a cycle under 
   again, so a queue that has grown allocates nothing.
 - T is one pure function of the driver (`Simulation`, `RealTime` with the clock's time, `Step`), the first live hint, the
   first time allowed and the end. The engine reads no clock and does not sleep: `Next::Wait` tells the caller to.
-- An instance that starts inside a cycle fires its own wakes of that time at once, so they run in it.
+- In an instance that starts inside a cycle, a wake that `start` asks for at that time sets the due bit of its node and
+  makes no hint, so it runs in that cycle. A cycle lasts from `Sched::begin` until `Sched::next` is asked again.
 
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order

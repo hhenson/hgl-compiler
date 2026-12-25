@@ -110,6 +110,9 @@ pub struct Sched {
     /// The first time that the next cycle may have.
     earliest: Time,
     end: Time,
+    /// The cycle that is under way: from [`begin`](Self::begin) until the
+    /// caller asks what follows.
+    began: Option<Time>,
 }
 
 impl Sched {
@@ -123,6 +126,7 @@ impl Sched {
             numbered: 0,
             earliest: start,
             end,
+            began: None,
         }
     }
 
@@ -138,19 +142,20 @@ impl Sched {
         InstanceId(self.numbered)
     }
 
-    /// Whether a cycle at `now` has begun.
+    /// Whether the cycle at `now` is under way.
     pub(crate) fn began(&self, now: Time) -> bool {
-        now < self.earliest
+        self.began == Some(now)
     }
 
     pub(crate) fn hint(&mut self, at: Time, hint: Hint) {
         self.hints.push(at, hint);
     }
 
-    /// What follows. It changes nothing that a program can see: hints that are
+    /// What follows. The cycle before is over with this. It changes nothing that a program can see: hints that are
     /// out of date go, and a wake that a node withdrew makes no cycle (CAP-4,
     /// CRUN-4).
     pub fn next(&mut self, held: &mut impl Instances, driver: Driver) -> Next {
+        self.began = None;
         let hint = self.first_wake(held);
         choose(driver, hint, self.earliest, self.end)
     }
@@ -179,11 +184,7 @@ impl Sched {
             "a cycle lies at the end of the run or after"
         );
         self.earliest = now + 1;
-        self.fire(held, now);
-    }
-
-    /// Makes each node due whose wake is at `now` or before.
-    pub(crate) fn fire(&mut self, held: &mut impl Instances, now: Time) {
+        self.began = Some(now);
         while let Some((at, hint)) = self.hints.first()
             && at <= now
         {

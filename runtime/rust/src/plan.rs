@@ -17,7 +17,7 @@ use crate::flow::{Flow, Job};
 use crate::memory::{
     Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time, Wakes,
 };
-use crate::piece::{Cx, Inputs, Piece, Reader};
+use crate::piece::{Cx, Fault, Inputs, Piece, Reader};
 use crate::wiring::{AnyLink, Edge, Graph, NodeId, Storage, Wiring};
 
 /// The `seq` of a node that the plan leaves out.
@@ -95,8 +95,16 @@ impl<P: Piece> Called for Record<P> {
             Job::Start(frame, cx) => {
                 let own = &mut frame.split(*at).1.own(*at).own;
                 let done = own.start(consts, cx);
-                // The start itself is a time to wake at (CAP-4).
-                after(own, cx.now(), cx);
+                // The start itself is a time to wake at (CAP-4). In the cycle
+                // that is under way it needs no hint: the node is due.
+                let now = cx.now();
+                let wakes = own.wakes();
+                cx.woken = done.is_ok()
+                    && cx.in_cycle()
+                    && wakes.is_some_and(|wakes| wakes.pending == now);
+                if !cx.woken {
+                    after(own, &done, now, cx);
+                }
                 done
             }
             Job::Run(frame, cx) => {
@@ -111,7 +119,7 @@ impl<P: Piece> Called for Record<P> {
                 }
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
-                after(own, cx.now() + 1, cx);
+                after(own, &done, cx.now() + 1, cx);
                 done
             }
             Job::Stop(frame, cx) => {
@@ -144,9 +152,14 @@ impl<P: Piece> Called for Record<P> {
 }
 
 /// Settles the wake of a node after its body. One before `earliest` is
-/// dropped.
-fn after<P: Piece>(own: &mut P, earliest: Time, cx: &mut Cx<'_>) {
-    if let Some(at) = own.wakes().and_then(|wakes| wakes.after(earliest)) {
+/// dropped, and so is any after a failure, which ends the instance.
+fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &mut Cx<'_>) {
+    let Some(wakes) = own.wakes() else {
+        return;
+    };
+    if done.is_err() {
+        *wakes = Wakes::new();
+    } else if let Some(at) = wakes.after(earliest) {
         cx.hint(at);
     }
 }
