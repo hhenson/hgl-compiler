@@ -281,8 +281,11 @@ const OCTET: i64 = DATA[0]
 const LETTER: str = "abc"[1]
 const fn by_letter<const L: str>() -> str => L
 const fn is_last() -> str => by_letter<NAME[-1]>()
-const PATTERN: str = "né{}"
-const fn wide(value: list<i64, 2>) -> i64 => value[0]
+const fn only<const L: str>() -> str requires L == "é" => L
+const fn valued() -> str => only<NAME[-1]>()
+const fn other() -> str => only<NAME[0]>() #! constraint/requires.unmet GEN-3
+const BAD: str = NAME[2] #! type/constant.failure UNIT-13
+const BELOW: str = NAME[-3] #! type/constant.failure UNIT-13
 "#,
     )]);
 }
