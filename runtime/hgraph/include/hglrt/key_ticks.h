@@ -1,0 +1,119 @@
+// A tick for each change of a dictionary's keys in a connection (SET-1). A
+// key with no value changes them with no tick of the dictionary, or of what
+// is around it, so a node that copies a connection watches them beside it.
+#pragma once
+
+#include <hglrt/key_sets.h>
+#include <hglrt/list_endpoints.h>
+#include <hglrt/structs.h>
+#include <hglrt/values.h>
+
+#include <hgraph/types/generated.h>
+
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace hglrt::key_ticks {
+
+/// Ticks as `one` or `other` does.
+struct EitherTicks {
+    static constexpr auto name = "hgl.either_ticks";
+
+    static void eval(hgraph::In<"one", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::In<"other", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>, hgraph::DateTime now,
+                     hgraph::Out<hgraph::TS<hgraph::DateTime>> out) {
+        out.set(now);
+    }
+};
+
+/// Where `any`, `of` gives a connection that ticks as the keys of a dictionary
+/// in a connection of `S` change, at any depth. A key with no value changes
+/// them with no other tick (SET-1).
+template <class S>
+struct KeyTicks {
+    static constexpr bool any = false;
+};
+
+/// The key ticks of each of `parts` that has any, as one connection.
+inline hgraph::Port<void> all_key_ticks(hgraph::Wiring& wiring, const std::vector<hgraph::Port<void>>& parts) {
+    hgraph::Port<void> all = parts.front();
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        all = hgraph::Port<void>{wiring, hgraph::wire<EitherTicks>(wiring, all, parts[i]).erased()};
+    }
+    return all;
+}
+
+/// The key ticks of a value of a dictionary, in a child of its own for each key.
+template <class V>
+struct RowKeyTicks {
+    static constexpr auto name = "hgl.row_key_ticks";
+
+    static hgraph::Port<hgraph::TS<hgraph::DateTime>> compose(hgraph::Wiring& wiring, hgraph::Port<V> row) {
+        const hgraph::Port<void> ticks = KeyTicks<V>::of(wiring, row);
+        return hgraph::wire<EitherTicks>(wiring, ticks, ticks);
+    }
+};
+
+template <class K, class V>
+struct KeyTicks<hgraph::TSD<K, V>> {
+    static constexpr bool any = true;
+
+    static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSD<K, V>>& dictionary) {
+        std::vector<hgraph::Port<void>> parts{{wiring, key_sets_detail::dictionary_keys(dictionary.erased())}};
+        if constexpr (KeyTicks<V>::any) {
+            parts.emplace_back(wiring, hgraph::compiled::map_(wiring, dictionary.erased(), {},
+                                                              hgraph::compile_subgraph<RowKeyTicks<V>>(wiring)));
+        }
+        return all_key_ticks(wiring, parts);
+    }
+};
+
+template <class S>
+    requires hglrt::detail::bundle<S>
+struct KeyTicks<S> {
+    using positions = std::make_index_sequence<hglrt::detail::field_count<S>>;
+
+    static constexpr bool any = []<std::size_t... I>(std::index_sequence<I...>) {
+        return (KeyTicks<typename hglrt::detail::field_of<I, S>::schema>::any || ...);
+    }(positions{});
+
+    static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<S>& whole)
+        requires any
+    {
+        std::vector<hgraph::Port<void>> parts;
+        const auto add_part = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            if constexpr (KeyTicks<typename hglrt::detail::field_of<I, S>::schema>::any) {
+                parts.push_back(KeyTicks<typename hglrt::detail::field_of<I, S>::schema>::of(wiring, field_port<I>(whole)));
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (add_part(std::integral_constant<std::size_t, I>{}), ...);
+        }(positions{});
+        return all_key_ticks(wiring, parts);
+    }
+};
+
+template <class V, auto N>
+struct KeyTicks<hgraph::TSL<V, N>> {
+    static constexpr bool any = KeyTicks<V>::any;
+
+    static hgraph::Port<void> of(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<V, N>>& list)
+        requires any
+    {
+        if constexpr (hglrt::detail::list_schema<hgraph::TSL<V, N>>::growing) {
+            return {wiring, hgraph::compiled::map_(wiring, list.erased(), {},
+                                                   hgraph::compile_subgraph<RowKeyTicks<V>>(wiring))};
+        } else {
+            // One with no position never changes.
+            std::vector<hgraph::Port<void>> parts;
+            for (std::size_t i = 0; i < hglrt::detail::list_schema<hgraph::TSL<V, N>>::size; ++i) {
+                parts.push_back(KeyTicks<V>::of(wiring, element_port(list, static_cast<i64>(i))));
+            }
+            return parts.empty() ? hgraph::Port<void>{wiring, list.erased()} : all_key_ticks(wiring, parts);
+        }
+    }
+};
+
+} // namespace hglrt::key_ticks

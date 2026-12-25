@@ -1,12 +1,15 @@
 // EXPR-9, EXPR-15, EXPR-17, SET-1, TIME-3, TIME-9: the growing list and the
 // dictionary made of connections, and a fixed list with an element replaced.
 #include "core_nodes.h"
+#include "../src/map_entries.h"
 
 #include <hglrt/made.h>
 
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
+#include <hgraph/types/time_series/output_mutation.h>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -155,6 +158,65 @@ TEST_CASE("an element replaced is counted from the end below zero, and must be i
     CHECK(replaced(1) == std::vector<i64>{5, 6});
     CHECK(replaced(-2) == std::vector<i64>{6, 5});
     CHECK(hglrt_test::code_raised([&] { (void)replaced(2); }) == "value.index_out_of_range");
+}
+
+/// A dictionary whose keys come and go with no value, as a map's result can
+/// give them (SET-1): `1` has a value from the first cycle, `3` comes with none
+/// in the second and goes in the third.
+using Row = hgraph::TSD<i64, Item>;
+struct SilentKeys {
+    static constexpr auto name = "test::silent_keys";
+
+    static void eval(hgraph::In<"tick", Item> tick, hgraph::Out<Row> out) {
+        const hgraph::Value three{i64{3}};
+        const hgraph::TSOutputView& row = out.base();
+        switch (tick.value()) {
+        case 0: hgraph::upsert(out, i64{1}, i64{5}); break;
+        case 1: hglrt::keyed_detail::hold_key(row, three.view()); break;
+        default: hglrt::keyed_detail::drop_key(row, three.view()); break;
+        }
+    }
+};
+std::vector<std::vector<i64>> keys_seen;
+struct ObserveKeys {
+    static constexpr auto name = "test::observe_keys";
+
+    static void eval(hgraph::In<"keys", hgraph::TSS<i64>> keys) {
+        std::vector<i64> now;
+        for (const i64 key : keys.values()) {
+            now.push_back(key);
+        }
+        std::ranges::sort(now);
+        keys_seen.push_back(now);
+    }
+};
+const std::vector<std::vector<i64>> silent_keys{{1}, {1, 3}, {1}};
+
+TEST_CASE("a key that comes or goes with no value is in what is made of its dictionary (SET-1, EXPR-9)") {
+    const auto row = [](hgraph::Wiring& wiring) {
+        return hgraph::wire<SilentKeys>(wiring, replayed(wiring, Dense<i64>{0, 1, 2})).template as<Row>();
+    };
+    keys_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+        const auto made = hglrt::made_list<Row>(wiring, {row(wiring).erased()});
+        hgraph::wire<ObserveKeys>(wiring, hglrt::wire_keys_dict_K__V_(wiring, hglrt::element_port(made, 0)));
+    });
+    CHECK(keys_seen == silent_keys);
+}
+
+TEST_CASE("a default that is null leaves its field out, and any other is its constant (TYPE-5, UNIT-8)") {
+    const auto read = [](std::optional<i64> held) {
+        seen.clear();
+        (void)hglrt::testing::run([held](hgraph::Wiring& wiring, hglrt::datetime) {
+            const auto part = hglrt::left_out<Item, std::optional<i64>>(
+                wiring, held, [&](const std::optional<i64>& value) { return hglrt::constant<i64>(wiring, *value); });
+            const auto made = hglrt::made_dictionary<i64, Item>(wiring, {i64{1}}, {part.erased()});
+            hgraph::wire<ObserveEntries>(wiring, made, replayed(wiring, Dense<i64>{0}));
+        });
+        return seen;
+    };
+    CHECK(read(std::nullopt) == std::vector<Seen>{{false, false, 1, {}}});
+    CHECK(read(7) == std::vector<Seen>{{true, true, 1, {7}}});
 }
 
 } // namespace
