@@ -7,7 +7,9 @@
 
 use std::marker::PhantomData;
 
-use crate::memory::{In, Link, Lower, Out, Stored, Time};
+use crate::hints::Hint;
+use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
+use crate::sched::{InstanceId, Sched};
 use crate::wiring::{Edges, Sources, Wire};
 
 /// A place in the HGL source.
@@ -48,15 +50,32 @@ pub struct NodeDesc {
 /// The run, as the body of a node sees it.
 pub struct Cx<'r> {
     now: Time,
-    /// The scheduler will be borrowed here.
-    run: PhantomData<&'r mut ()>,
+    /// The `seq` of the node whose body runs.
+    pub(crate) node: u32,
+    /// The number of the graph's instance and what it shares with others, or
+    /// `None` when it ends: then no wake can come any more.
+    run: Option<(InstanceId, &'r mut Sched)>,
 }
 
-impl Cx<'_> {
-    pub(crate) fn new(now: Time) -> Self {
-        Cx {
-            now,
-            run: PhantomData,
+impl<'r> Cx<'r> {
+    /// For the start and the walk of an instance.
+    pub(crate) fn new(now: Time, instance: InstanceId, sched: &'r mut Sched) -> Self {
+        let run = Some((instance, sched));
+        Cx { now, node: 0, run }
+    }
+
+    /// For the end of an instance.
+    pub(crate) fn ending(now: Time) -> Self {
+        let run = None;
+        Cx { now, node: 0, run }
+    }
+
+    /// Adds a hint for the node whose body ran.
+    pub(crate) fn hint(&mut self, at: Time) {
+        let node = self.node;
+        if let Some((instance, sched)) = &mut self.run {
+            let instance = *instance;
+            sched.hint(at, Hint { instance, node });
         }
     }
 
@@ -97,6 +116,12 @@ pub trait Piece: Stored + Sized {
 
     /// Makes the node's state when an instance of the graph starts.
     fn init(consts: &Self::Consts) -> Result<Self, Fault>;
+
+    /// The node's wake, if it has a timer: a field of the struct. The engine
+    /// asks for it around each body, and when a hint of the node comes first.
+    fn wakes(&mut self) -> Option<&mut Wakes> {
+        None
+    }
 
     /// The hook of the same name in HGL.
     fn start(&mut self, consts: &Self::Consts, cx: &mut Cx<'_>) -> Result<(), Fault> {

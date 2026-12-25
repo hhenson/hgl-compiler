@@ -57,6 +57,16 @@ impl Due {
         }
     }
 
+    /// Whether no node is due.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.words.first().is_none_or(|top| *top == 0)
+    }
+
+    /// Takes all nodes out of the set.
+    pub(crate) fn clear(&mut self) {
+        self.words.fill(0);
+    }
+
     /// Takes the first node that is due out of the set.
     pub(crate) fn take(&mut self) -> Option<u32> {
         let levels = &self.levels[..self.depth];
@@ -106,12 +116,19 @@ mod tests {
             some.dedup();
             assert_eq!(all(&mut due), some, "of {nodes}");
             assert_eq!(due.words.iter().sum::<u64>(), 0);
+            assert!(due.is_empty());
+            due.add(nodes - 1);
+            assert!(!due.is_empty());
+            due.clear();
+            assert_eq!((due.is_empty(), due.take()), (true, None));
         }
     }
 
     #[test]
     fn a_set_of_no_node_is_empty() {
-        assert_eq!(Due::new(0).take(), None);
+        let mut due = Due::new(0);
+        due.clear();
+        assert_eq!((due.is_empty(), due.take()), (true, None));
     }
 
     /// One word a level.

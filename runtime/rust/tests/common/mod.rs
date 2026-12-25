@@ -2,8 +2,11 @@
 //! hgl-compiler#2929, as the emitter will write them. They use the public part
 //! of the engine and no `unsafe`.
 
+use std::sync::Arc;
+
 use hgl_engine::{
-    Cx, Fault, In, NodeDesc, NodeId, Out, Parts, Piece, Place, Time, Wire, Wiring, stored,
+    Cx, FOREVER, Failure, Fault, In, Instance, NodeDesc, NodeId, Out, Parts, Piece, Place, Plan,
+    Sched, Stored, Time, Wakes, Wire, Wiring, stored,
 };
 
 /// When every run starts. A source gives its first value 1 us later.
@@ -218,9 +221,101 @@ impl Piece for Tracked {
     }
 }
 
+stored! {
+    /// When a [`Ticking`] ticks: first so long after the start, then with so
+    /// long between, and how many times.
+    pub struct Every { pub first: i64, pub gap: i64, pub times: i64 }
+}
+
+/// `times` ticks, each so long after the last, and the first after the start.
+pub const fn every(gap: i64, times: i64) -> Every {
+    let first = gap;
+    Every { first, gap, times }
+}
+
+stored! {
+    /// `while at < times { at += 1; yield gap: at }`
+    pub struct Ticking { at: i64, wakes: Wakes }
+}
+impl Piece for Ticking {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "ticking",
+        at: at(60),
+    };
+    const STARTS: bool = true;
+    type Consts = Every;
+    type In = ();
+    type Out = i64;
+
+    fn init(_: &Every) -> Result<Self, Fault> {
+        Ok(Ticking {
+            at: 0,
+            wakes: Wakes::new(),
+        })
+    }
+
+    fn wakes(&mut self) -> Option<&mut Wakes> {
+        Some(&mut self.wakes)
+    }
+
+    fn start(&mut self, every: &Every, cx: &mut Cx<'_>) -> Result<(), Fault> {
+        self.wakes.at(cx.now() + every.first);
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        every: &Every,
+        (): (),
+        out: &mut Out<'_, i64>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if self.wakes.delivered() {
+            self.at += 1;
+            out.write(self.at);
+            if self.at < every.times {
+                self.wakes.at(cx.now() + every.gap);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Wires `length` steps in a row.
 pub fn chained(wiring: &mut Wiring, value: Wire<i64>, length: i64) -> Wire<i64> {
     (0..length).fold(value, |last, by| wiring.node::<Step>(by, (last,)))
+}
+
+/// An instance with a `Sched` of its own, for a test that names each cycle and
+/// each node to wake.
+#[must_use]
+pub struct Alone {
+    instance: Instance,
+    sched: Sched,
+}
+
+impl Alone {
+    pub fn start(plan: &Arc<Plan>, now: Time) -> Result<Self, Failure> {
+        let mut sched = Sched::new(now, FOREVER);
+        let instance = Instance::start(plan, now, &mut sched).map_err(|failed| failed.first)?;
+        Ok(Alone { instance, sched })
+    }
+
+    pub fn wake(&mut self, node: NodeId) {
+        self.instance.wake(node);
+    }
+
+    pub fn cycle(&mut self, now: Time) -> Result<(), Failure> {
+        self.instance.cycle(now, &mut self.sched)
+    }
+
+    pub fn result<T: Stored>(&self) -> Option<In<'_, T>> {
+        self.instance.result()
+    }
+
+    pub fn stop(mut self) -> Result<(), Failure> {
+        self.instance.end()
+    }
 }
 
 /// A baseline program over `n` ticks: wires it, with its result, and gives its

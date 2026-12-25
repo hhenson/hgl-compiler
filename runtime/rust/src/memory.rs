@@ -76,6 +76,24 @@ unsafe impl Stored for () {}
 // SAFETY: a time and a `Stored` value.
 unsafe impl<T: Stored> Stored for Stamped<T> {}
 
+crate::stored! {
+    /// The wake of a node that has a timer. It keeps one in its own struct,
+    /// and gives it to the engine in [`Piece::wakes`](crate::Piece::wakes).
+    ///
+    /// The body asks for a wake with [`at`](Self::at). The engine does the
+    /// rest before and after it, so a body cannot forget a step.
+    #[derive(Default)]
+    pub struct Wakes {
+        /// When the node wakes, or `NEVER`.
+        pub(crate) pending: i64,
+        /// The time of the hint that counts, or `NEVER`. While a wake is
+        /// pending, it is not later than that.
+        pub(crate) hint: i64,
+        /// Whether a wake is due in the evaluation that runs.
+        pub(crate) delivered: bool,
+    }
+}
+
 /// `Clone` and `Copy`, whatever `T` is: `derive` would ask that `T` has them.
 macro_rules! copied {
     ($($name:ty),*) => {$(

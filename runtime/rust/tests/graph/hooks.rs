@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use hgl_engine::{Failure, Instance, NodeId, Phase, Plan, Storage, Wiring};
+use hgl_engine::{Failure, NodeId, Phase, Plan, Storage, Wiring};
 
+use crate::common::Alone;
 use crate::nodes::{Act, Pass, Play, Quiet, Run, fail, log, play};
 
 /// Two chains that meet in no node: 1 is read by 2 and 2 by 3, and 4 by 5. By
@@ -23,13 +24,13 @@ fn two_chains() -> (Arc<Plan>, [NodeId; 2]) {
 
 /// The failure of a start.
 fn refused(plan: &Arc<Plan>) -> Failure {
-    Instance::start(plan, 5).err().expect("it does not start")
+    Alone::start(plan, 5).err().expect("it does not start")
 }
 
 #[test]
 fn state_is_made_in_the_order_of_memory_and_hooks_run_by_rank() {
     let (plan, [source, other]) = two_chains();
-    let mut run = Run(Instance::start(&plan, 5).expect("it starts"));
+    let mut run = Run(Alone::start(&plan, 5).expect("it starts"));
     let made = ["init 1", "init 2", "init 3", "init 4", "init 5"];
     let started = [1, 4, 2, 5, 3].map(|id| format!("start {id} at 5"));
     assert_eq!(log(), [&made.map(str::to_owned)[..], &started].concat());
@@ -55,7 +56,7 @@ fn a_start_that_fails_stops_what_had_started() {
     // The failure of a `stop` after it is not the first.
     fail(&["start 2", "stop 4"]);
     let failed = refused(&plan);
-    assert_eq!((failed.phase, failed.fault.at.line), (Phase::Start, 2));
+    assert_eq!((failed.phase, failed.at.line), (Phase::Start, 2));
     assert_eq!(failed.node.name, "Pass");
     let said = log().split_off(5);
     let expected = [
@@ -73,22 +74,22 @@ fn an_init_that_fails_starts_nothing() {
     let (plan, _) = two_chains();
     fail(&["init 3"]);
     let failed = refused(&plan);
-    assert_eq!((failed.phase, failed.fault.at.line), (Phase::Init, 3));
+    assert_eq!((failed.phase, failed.at.line), (Phase::Init, 3));
     assert_eq!(log(), ["init 1", "init 2", "init 3"]);
     // The plan is as good as before.
     fail(&[]);
-    let run = Instance::start(&plan, 5).expect("it starts");
+    let run = Alone::start(&plan, 5).expect("it starts");
     run.stop().expect("it stops");
 }
 
 #[test]
 fn a_stop_that_fails_does_not_end_the_stopping() {
     let (plan, _) = two_chains();
-    let run = Run(Instance::start(&plan, 5).expect("it starts"));
+    let run = Run(Alone::start(&plan, 5).expect("it starts"));
     log();
     fail(&["stop 5", "stop 4"]);
     let failed = run.0.stop().expect_err("two nodes fail");
-    assert_eq!((failed.phase, failed.fault.at.line), (Phase::Stop, 5));
+    assert_eq!((failed.phase, failed.at.line), (Phase::Stop, 5));
     assert_eq!(
         log(),
         [3, 5, 2, 4, 1].map(|id| format!("stop {id} at 5, out never"))
@@ -99,7 +100,7 @@ fn a_stop_that_fails_does_not_end_the_stopping() {
 #[test]
 fn a_graph_is_stopped_after_a_cycle_that_failed() {
     let (plan, [source, _]) = two_chains();
-    let mut run = Run(Instance::start(&plan, 5).expect("it starts"));
+    let mut run = Run(Alone::start(&plan, 5).expect("it starts"));
     log();
     fail(&["run 2"]);
     play(&[(1, Act::Write(3))]);
@@ -129,7 +130,7 @@ fn an_instance_goes_on_when_another_stops() {
         wiring.store(storage);
         let plan = Arc::new(wiring.plan());
         let [mut one, mut two] =
-            [5, 7].map(|now| Run(Instance::start(&plan, now).expect("it starts")));
+            [5, 7].map(|now| Run(Alone::start(&plan, now).expect("it starts")));
         let source = [source.node()];
         one.walk(10, &source, &[(1, Act::Write(3))]);
         assert_eq!((one.result(), two.result()), (Some((3, 10)), None));

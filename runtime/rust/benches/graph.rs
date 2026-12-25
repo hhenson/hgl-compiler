@@ -2,13 +2,18 @@
 //! (`docs/design/hgl-rust/DESIGN.md`, 2).
 //!
 //! ```text
-//! cargo bench -p hgl_engine --bench graph -- [--rounds N] [NODES ...]
+//! cargo bench -p hgl_engine --bench graph -- [--rounds N] [--timers N] [NODES ...]
 //! ```
 //!
 //! For each number of nodes it gives the least time of the rounds, in
 //! nanoseconds a node: of each part up to the end of the first cycle, of those
 //! together (`first`), and of a later cycle (`warm`). The graph is one source,
 //! read by chains of 16 nodes of 16 types, so that neighbours differ.
+//!
+//! Then the timers: 100,000 nodes, or `--timers N`, that each set their timer
+//! again whenever it fires. It gives the nanoseconds for each hint that is
+//! pushed and fired, with the evaluation of its node and its part of a cycle,
+//! where all are due at one time, ten at a time, and each at its own.
 
 #![forbid(unsafe_code)]
 
@@ -16,8 +21,10 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
 
-use common::{START, Ticks};
-use hgl_engine::{Cx, Fault, In, Instance, NodeDesc, Out, Piece, Place, Wire, Wiring, stored};
+use common::{Alone, Every, START, Ticking, Ticks};
+use hgl_engine::{
+    Cx, Driver, FOREVER, Fault, In, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring, stored,
+};
 
 #[path = "../tests/common/mod.rs"]
 #[expect(dead_code, reason = "of the baseline programs this takes the nodes")]
@@ -125,7 +132,7 @@ fn round(chains: i64) -> [f64; PARTS.len()] {
     let wire = lap();
     let plan = Arc::new(wiring.plan());
     let planned = lap();
-    let mut run = Instance::start(&plan, START).expect("it starts");
+    let mut run = Alone::start(&plan, START).expect("it starts");
     let start = lap();
     let mut walk = |time| {
         run.wake(tick.node());
@@ -142,15 +149,49 @@ fn round(chains: i64) -> [f64; PARTS.len()] {
     [wire, planned, start, cycle, first, warm]
 }
 
+/// The nanoseconds a hint of `timers` nodes, of which so many share a time.
+fn hints(timers: i64, share: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    let gap = (timers + share - 1) / share;
+    for timer in 0..timers {
+        let first = 1 + timer / share;
+        let times = i64::MAX;
+        let ticks = wiring.node::<Ticking>(Every { first, gap, times }, ());
+        wiring.node::<Sink>((), (ticks,));
+    }
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts");
+    // Once around to grow the queue. Then for some million hints.
+    let rounds = (1_000_000 / timers).max(2);
+    let mut walk = |until| {
+        while let Next::Cycle(now) = run.next(Driver::Simulation)
+            && now <= START + until
+        {
+            run.cycle(now).expect("no node fails");
+        }
+    };
+    walk(gap);
+    let begin = Instant::now();
+    walk(gap * (1 + rounds));
+    let time = begin.elapsed().as_nanos() as f64 / (timers * rounds) as f64;
+    run.end().expect("it stops");
+    time
+}
+
 fn main() {
     let mut rounds = 7;
+    let mut timers = 100_000;
     let mut sizes = Vec::new();
     // `cargo bench` adds an option of its own, `--bench`.
     let mut words = std::env::args().skip(1).filter(|word| word != "--bench");
     while let Some(word) = words.next() {
+        let mut number = || {
+            let number = words.next().and_then(|number| number.parse().ok());
+            number.expect("the option takes a number")
+        };
         if word == "--rounds" {
-            let count = words.next().expect("--rounds takes a number");
-            rounds = count.parse().expect("--rounds takes a number");
+            rounds = number();
+        } else if word == "--timers" {
+            timers = number();
         } else {
             sizes.push(word.parse().expect("a number of nodes"));
         }
@@ -169,5 +210,10 @@ fn main() {
         }
         let least = least.map(|time| format!("{time:.1}"));
         println!("{}\t{}", chains * 16, least.join("\t"));
+    }
+    println!("\n{timers} timers\tns/hint");
+    for (name, share) in [("one time", timers), ("ten a time", 10), ("own times", 1)] {
+        let times = (0..rounds).map(|_| hints(timers, share));
+        println!("{name}\t{:.1}", times.fold(f64::INFINITY, f64::min));
     }
 }

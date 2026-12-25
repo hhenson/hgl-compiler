@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use hgl_engine::{Instance, Wire, Wiring};
+use hgl_engine::{Wire, Wiring};
 
+use crate::common::Alone;
 use crate::nodes::{Pass, Play};
 
 /// A wiring with one source.
@@ -32,7 +33,7 @@ fn the_result_refuses_a_wire_of_another_wiring() {
 #[should_panic(expected = "a node of one wiring used on an instance of another")]
 fn an_instance_refuses_a_node_of_another_wiring() {
     let ((wiring, _), (_, other)) = (source(), source());
-    let mut run = Instance::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+    let mut run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
     run.wake(other.node());
 }
 
@@ -49,7 +50,7 @@ fn a_run_has_one_result() {
 fn a_result_is_read_as_its_type() {
     let (mut wiring, wire) = source();
     wiring.result(wire);
-    let run = Instance::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+    let run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
     run.result::<f64>();
 }
 
@@ -57,5 +58,5 @@ fn a_result_is_read_as_its_type() {
 #[should_panic(expected = "a graph starts at a time above 0")]
 fn a_graph_does_not_start_at_never() {
     let (wiring, _) = source();
-    let _ = Instance::start(&Arc::new(wiring.plan()), hgl_engine::NEVER);
+    let _ = Alone::start(&Arc::new(wiring.plan()), hgl_engine::NEVER);
 }

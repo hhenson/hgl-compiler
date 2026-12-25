@@ -1,0 +1,78 @@
+//! A run of one graph: its instance, and the time of its cycles.
+//!
+//! It is the holder of the one instance that is not inside another graph. It
+//! does nothing that [`Sched`] and [`Instance`] do not: it calls them in order.
+
+use std::sync::Arc;
+
+use crate::failure::{Failure, Failures};
+use crate::instance::Instance;
+use crate::plan::Plan;
+use crate::sched::{Driver, Next, Sched};
+use crate::views::Time;
+
+/// A run of a graph.
+///
+/// The caller asks for the [`next`](Self::next) cycle and runs it, until there
+/// is none or it fails. It then calls [`end`](Self::end).
+///
+/// ```no_run,standalone_crate
+/// # use std::sync::Arc;
+/// use hgl_engine::{Driver, Failures, Next, Plan, Run, Time};
+///
+/// fn simulate(plan: &Arc<Plan>, start: Time, end: Time) -> Result<(), Failures> {
+///     let mut run = Run::start(plan, start, end)?;
+///     while let Next::Cycle(now) = run.next(Driver::Simulation) {
+///         run.cycle(now)?;
+///     }
+///     run.end().map_err(|first| Failures { first, stop: None })
+/// }
+/// ```
+#[must_use = "a run that is dropped calls no `stop`"]
+pub struct Run {
+    root: Instance,
+    sched: Sched,
+}
+
+impl Run {
+    /// Starts a graph at `start`, for cycles from then on and before `end`
+    /// (CRUN-2). [`FOREVER`](crate::FOREVER) is no end.
+    pub fn start(plan: &Arc<Plan>, start: Time, end: Time) -> Result<Self, Failures> {
+        let mut sched = Sched::new(start, end);
+        let root = Instance::start(plan, start, &mut sched)?;
+        Ok(Run { root, sched })
+    }
+
+    /// What follows: see [`Sched::next`].
+    pub fn next(&mut self, driver: Driver) -> Next {
+        self.sched.next(&mut self.root, driver)
+    }
+
+    /// Runs the cycle at `now`. If a node fails, the graph is ended.
+    pub fn cycle(&mut self, now: Time) -> Result<(), Failures> {
+        self.sched.begin(&mut self.root, now);
+        let done = self.root.cycle(now, &mut self.sched);
+        done.map_err(|first| Failures::new(first, self.root.end()))
+    }
+
+    /// Ends the run, and gives the first failure of a `stop`. After a cycle
+    /// that failed it does nothing.
+    pub fn end(&mut self) -> Result<(), Failure> {
+        self.root.end()
+    }
+
+    /// The graph, to read its result.
+    pub fn root(&self) -> &Instance {
+        &self.root
+    }
+
+    /// The graph, to wake a node of it.
+    pub fn root_mut(&mut self) -> &mut Instance {
+        &mut self.root
+    }
+
+    /// The hints that wait: see [`Sched::hints`].
+    pub fn hints(&self) -> usize {
+        self.sched.hints()
+    }
+}

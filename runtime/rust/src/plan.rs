@@ -14,8 +14,10 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored};
-use crate::piece::{Inputs, Piece, Reader};
+use crate::memory::{
+    Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time, Wakes,
+};
+use crate::piece::{Cx, Inputs, Piece, Reader};
 use crate::wiring::{AnyLink, Edge, Graph, NodeId, Storage, Wiring};
 
 /// The `seq` of a node that the plan leaves out.
@@ -90,7 +92,13 @@ impl<P: Piece> Called for Record<P> {
                 let out = Stamped::never(P::Out::default());
                 start.make(*at, Node { out, own });
             }),
-            Job::Start(frame, cx) => frame.split(*at).1.own(*at).own.start(consts, cx),
+            Job::Start(frame, cx) => {
+                let own = &mut frame.split(*at).1.own(*at).own;
+                let done = own.start(consts, cx);
+                // The start itself is a time to wake at (CAP-4).
+                after(own, cx.now(), cx);
+                done
+            }
             Job::Run(frame, cx) => {
                 // All that the node reads lies below it, and only its own
                 // struct is exclusive.
@@ -98,15 +106,33 @@ impl<P: Piece> Called for Record<P> {
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                 let Node { out, own } = upper.own(*at);
                 let mut out = Out::new(out, cx.now());
+                if let Some(wakes) = own.wakes() {
+                    wakes.before(cx.now());
+                }
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
+                after(own, cx.now() + 1, cx);
                 done
             }
             Job::Stop(frame, cx) => {
                 let (lower, upper) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                 let Node { out, own } = upper.own(*at);
+                if let Some(wakes) = own.wakes() {
+                    // A panic may have left the mark of a delivery.
+                    *wakes = Wakes::new();
+                }
                 own.stop(consts, inputs, In::new(out, cx.now()), cx)
+            }
+            Job::Find(frame, hint, found) => {
+                if let Some(wakes) = frame.split(*at).1.own(*at).own.wakes() {
+                    *found = wakes.find(hint);
+                }
+                Ok(())
+            }
+            Job::Describe(node) => {
+                *node = Some(P::DESC);
+                Ok(())
             }
         };
         match done {
@@ -114,6 +140,14 @@ impl<P: Piece> Called for Record<P> {
             Ok(()) if changed => Flow::Ran(readers),
             Ok(()) => Flow::Idle,
         }
+    }
+}
+
+/// Settles the wake of a node after its body. One before `earliest` is
+/// dropped.
+fn after<P: Piece>(own: &mut P, earliest: Time, cx: &mut Cx<'_>) {
+    if let Some(at) = own.wakes().and_then(|wakes| wakes.after(earliest)) {
+        cx.hint(at);
     }
 }
 
