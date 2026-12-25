@@ -153,6 +153,8 @@ mod result_only;
 mod run_entry_order;
 #[path = "hgraph/same_state.rs"]
 mod same_state;
+#[path = "hgraph/saved_entries.rs"]
+mod saved_entries;
 #[path = "hgraph/services.rs"]
 mod services;
 #[path = "hgraph/source_yields.rs"]
