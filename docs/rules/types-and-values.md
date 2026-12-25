@@ -443,6 +443,7 @@ analyser: done
 - In a graph a temporal operator candidate's `signal` parameter, an option among them, takes a connection of any type, as a function's does: it is matched and bound so (GEN-5, GEN-6)
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
+- An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 
 lowering: partial
@@ -487,8 +488,7 @@ analyser: partial
   including when the binding leaves its type unwritten (CTRL-10). An `any` gives
   `any?` (#2073).
 - A `null` is no value of an `any`, written alone or as what a block or an `if`
-  comes to (CTRL-10, TYPE-8, #2121). Left: the null branch of an `if` whose other
-  branch has a value, `if c { 1 } else { null }`, which only the target refuses.
+  comes to, whatever its other branch is (CTRL-10, TYPE-8, #2121, #1293).
 
 lowering: partial
 

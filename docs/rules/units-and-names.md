@@ -68,6 +68,8 @@ analyser: partial
 - Any parameter but a pack may have a default; a pack's is rejected under FN-8
 - A parameter that may be omitted follows every one that may not within the parentheses. Configuration parameters in braces can stand in any order. A value function's call may omit a parameter written `T?`.
 - A default is read as a value of its parameter's type (`type.mismatch`) and kept for the stages after, `Module::defaults`
+- A `null` default of a parameter whose type is written with no `?`, `value: T = null` or a window's among them, rejects where it is declared, once (`type.mismatch`, #1294)
+- A `null` written for an optional `signal`, or for a `V?` of a V that is no ordinary value type, is the argument left out: it takes its place and is counted there (EXPR-2), and is then no argument, in a call, in braces, of an operator and in an eval (#1306, #1295). Left: one deeper in the type, `list<rolling_window<i64, 2>>?` (#2064), and for an option only a candidate declares (GEN-6).
 - A native `endpoint<T>` parameter's default is held to the borrowed-binding requirement in its cold defining scope (TIME-9, UNIT-7), including for a generic payload. An ordinary literal, null or module constant is `endpoint.argument`.
 - A bool generic law default is evaluated from the static function supplied at the call; an explicit bool value overrides it (GEN-18).
 - A default on a `ref` parameter is checked against the type after its mode (FN-16).
