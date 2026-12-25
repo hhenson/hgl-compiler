@@ -90,6 +90,9 @@ pub(super) struct Modes {
     /// reflected template before the call's shared packs settle (GEN-17),
     /// where it is checked once they have, if the call reported nothing.
     defer_parts: bool,
+    /// Reads a branch that is left to the instances for what the types of its
+    /// tests of a value name (EXPR-34, GEN-7j).
+    naming_tests: bool,
 }
 
 /// One temporary position of [`Modes`], for [`Typer::with_position`]. Only
@@ -135,6 +138,8 @@ impl Modes {
     pub(super) const TRYING_MEMBER: Position<bool> = Position(|modes| &mut modes.trying_member);
     /// A callback whose part check waits (OPS-2).
     pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
+    /// A trial of a branch for what its tests name (EXPR-34, GEN-7j).
+    pub(super) const NAMING_TESTS: Position<bool> = Position(|modes| &mut modes.naming_tests);
 }
 
 /// What a reader asks of its modes.
@@ -242,6 +247,11 @@ impl Modes {
     /// Whether a callback's part check waits (OPS-2).
     pub(super) fn defer_parts(&self) -> bool {
         self.defer_parts
+    }
+
+    /// Whether a branch is read for what its tests name (EXPR-34, GEN-7j).
+    pub(super) fn naming_tests(&self) -> bool {
+        self.naming_tests
     }
 }
 

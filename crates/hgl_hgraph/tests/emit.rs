@@ -51,10 +51,14 @@ mod expectations;
 mod fixed_lists;
 #[path = "emit/keyed_fields.rs"]
 mod keyed_fields;
+#[path = "emit/left_out_inputs.rs"]
+mod left_out_inputs;
 #[path = "emit/lifted_observations.rs"]
 mod lifted_observations;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
+#[path = "emit/losses.rs"]
+mod losses;
 #[path = "emit/made.rs"]
 mod made;
 #[path = "emit/part_equality.rs"]
@@ -65,6 +69,8 @@ mod private_natives;
 mod providers;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
+#[path = "emit/returning_values.rs"]
+mod returning_values;
 #[path = "emit/same_state.rs"]
 mod same_state;
 #[path = "emit/services.rs"]
@@ -1854,8 +1860,7 @@ fn list_and_tuple_traces_keep_the_window_arrival_delta() {
     let fixed = format!("::std::array<{samples}, 2>");
     let grown = format!("::hglrt::list<{samples}>");
     let paired = format!("::std::tuple<{samples}, ::hgraph::Int>");
-    let pair_change =
-        "::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>";
+    let pair_change = format!("::hglrt::tuple_delta<{paired}, ::hgraph::Int, ::hgraph::Int>");
     for (held, change) in [
         (
             fixed.clone(),
@@ -1865,7 +1870,7 @@ fn list_and_tuple_traces_keep_the_window_arrival_delta() {
             grown.clone(),
             format!("::hglrt::list_delta<{grown}, ::hgraph::Int>"),
         ),
-        (paired.clone(), pair_change.to_string()),
+        (paired.clone(), pair_change.clone()),
     ] {
         let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
         assert!(
@@ -6121,7 +6126,9 @@ test concrete {
     assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));
     assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Mixed_hgl\n{"));
     // The delta's property holds each position's delta, as the pack does.
-    assert!(types.contains("::std::optional<::hglrt::delta_t<Ts_p_>>...>"));
+    assert!(types.contains(
+        "::std::optional<::hglrt::tuple_delta_t<::std::tuple<::hgraph::Str, ::hglrt::held_t<Ts_p_>...>, ::hgraph::Str, ::hglrt::delta_t<Ts_p_>...>>"
+    ), "{types}");
     let module = text_of("modules/mod-demo-pack_struct.cpp");
     assert!(
         module.contains("Row_hgl<::hgraph::Str, ::hgraph::Int>"),
@@ -7378,8 +7385,7 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
         .text;
     let list = "::hglrt::list<::hgraph::Int>";
     let entry = format!("::std::tuple<::std::optional<{list}>, ::hgraph::Int>");
-    let entry_delta =
-        format!("::std::tuple<::std::optional<{list_opt}>, ::std::optional<::hgraph::Int>>");
+    let entry_delta = format!("::hglrt::tuple_delta<{entry}, {list_opt}, ::hgraph::Int>");
     for written in [
         format!("::hglrt::list_delta<::hglrt::list<::std::optional<{list}>>, {list_opt}>"),
         format!("::hglrt::dict_delta<::hgraph::Str, ::std::optional<{list}>, {list_opt}>"),

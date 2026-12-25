@@ -17,7 +17,7 @@
 //! | `[1, 2]` as a set, `["a": 1]` | `::hglrt::set<K>{1, 2}`, `::hglrt::dict_of<K, V>({{"a", 1}})` |
 //! | `book[key]`, `book[key] = value`, `book[key] += value` | `::hglrt::entry_at(book, key)`, which fails with `value.missing_key` (ERR-6); `::hglrt::entry(book, key) = value`, which adds the key (EXPR-3); `::hglrt::entry_at(book, key) = ...`; `bump(book[key])` gives `::hglrt::entry_at(book, key)`, which fails where the key is not there (FN-15) |
 //! | `for x in members`, `for k, v in book` | `for (const K& x : members)`, `for (const auto& [k, v] : book)` |
-//! | `delta<set<i64>>(added: [1])`, of a dictionary, a list, a nullable, a struct | `::hglrt::set_delta<::hgraph::Int>{...}`, `::hglrt::dict_delta`, `::hglrt::list_delta_of<L>(...)`, `::hglrt::nullable_delta<T, D>{...}`, `d_::Point{...}` |
+//! | `delta<set<i64>>(added: [1])`, of a dictionary, a list, a tuple, a nullable, a struct | `::hglrt::set_delta<::hgraph::Int>{...}`, `::hglrt::dict_delta`, `::hglrt::list_delta_of<L>(...)`, `::hglrt::tuple_delta_of<D>(...)`, `::hglrt::nullable_delta<T, D>{...}`, `d_::Point{...}` |
 //! | `Side(1)`, `Side("buy")` | `::hglrt::enum_member<Side, ::hgraph::Int>(1, {{0, Side::buy}, ...})` |
 //! | `change == count` of a `delta<i64?>?` and an `i64?` | `(change == ::std::optional<::hglrt::nullable_delta<...>>(count))`: the narrower is made the wider, null where it is null (TYPE-16g) |
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |
@@ -78,7 +78,7 @@ pub(super) fn composite_type(
 }
 
 /// The C++ type of `delta<of>` where it is a type of its own (TYPE-16):
-/// a set's, a dictionary's, a list's and a nullable's of the library, a
+/// a set's, a dictionary's, a list's, a tuple's and a nullable's of the library, a
 /// struct's the struct's delta.
 /// "In a generic declaration it stays as written until T is known": in a
 /// generic struct, `hglrt::delta_t` of the parameter.
@@ -107,6 +107,29 @@ fn delta_type(
             cpp_type_in_with(program, of, within, keeps)?,
             member_delta(program, element, within, keeps)?
         ),
+        // The tuple, and each position's delta. One that names a struct's
+        // type pack may be of `tuple<>` (GEN-10).
+        Type::Tuple(positions) if !positions.is_empty() => {
+            let mut parts = vec![cpp_type_in_with(program, of, within, keeps)?];
+            let mut packed = false;
+            for position in positions {
+                let delta =
+                    cpp_type_in_with(program, &Type::delta(position.clone()), within, keeps)?;
+                let pack = within.is_some() && names_pack(program, position);
+                packed |= pack;
+                parts.push(if pack { format!("{delta}...") } else { delta });
+            }
+            format!(
+                "::{}::{}<{}>",
+                runtime::NAMESPACE,
+                if packed {
+                    "tuple_delta_t"
+                } else {
+                    "tuple_delta"
+                },
+                parts.join(", ")
+            )
+        }
         // "A nullable's delta is an optional: it holds what was
         // published, a null among them", and a type of its own, which is
         // no nullable: the library's, of the payload and its delta.
@@ -366,7 +389,8 @@ impl Emitter<'_> {
 /// True where a value of `ty` is one where `expected`, no nullable, is
 /// expected: the same type, a struct that inherits from it (TYPE-3), or
 /// where it is a nullable's delta, the payload's (TYPE-16: "A `delta<V>`
-/// is a value where a `delta<V?>` is expected"; the atomic's twin is W).
+/// is a value where a `delta<V?>` is expected"; the atomic's twin is W), or
+/// where it is a tuple's delta, a tuple of its `updated`'s type (TYPE-16d).
 fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
     if expected == ty || inherits(program, ty, expected) {
         return true;
@@ -379,15 +403,17 @@ fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
         Type::Atomic(inner) => {
             matches!(&**inner, Type::Nullable(payload) if takes(program, payload, ty))
         }
+        Type::Tuple(positions) => *ty == Type::updated_positions(positions),
         _ => false,
     }
 }
 
-/// True where `ty` is a struct, or the delta of a set, a dictionary, a
+/// True where `ty` is a struct, or the delta of a set, a dictionary, a tuple, a
 /// nullable or a struct, whose field or property a read names in place,
 /// so that a `let` of the read may refer to it where its base is one a
 /// `let` may refer to (`statements::refers`). A list's delta's
-/// `updated` and `removed` are made where they are read.
+/// `updated` and `removed`, and a tuple's `removed`, are made where they are
+/// read.
 pub(super) fn field_refers(base: &Type, member: usize) -> bool {
     match base {
         Type::Named {
@@ -396,6 +422,7 @@ pub(super) fn field_refers(base: &Type, member: usize) -> bool {
         } => true,
         Type::Delta(of) => match &**of {
             Type::List { .. } => member == 2,
+            Type::Tuple(_) => member == 0,
             Type::Set(_) | Type::Dict { .. } | Type::Nullable(_) => true,
             Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => true,
             Type::Named {
