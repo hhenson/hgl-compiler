@@ -11,6 +11,7 @@ use crate::types::{Argument, Constant, GenericKind, GenericParameter, Type};
 use crate::values::inference::defaulted_argument;
 use crate::values::{SourceUse, Typer, quantifiers};
 use hgl_diagnostics::Location;
+use std::collections::HashSet;
 
 /// Where each argument that [`Typer::settle_omitted`] resolved is from. One
 /// entry for each generic parameter; `false` in all is what was known.
@@ -53,16 +54,33 @@ impl Typer<'_> {
     /// unresolved takes its default", and "`requires` may then bind another
     /// parameter from the defaults". So no binding is ever compared with a
     /// default that it comes before, nor taken from one that is replaced.
+    ///
+    /// An argument still to settle may decide a parameter at one of `late`
+    /// (GEN-12): no type is bound to that one before it has.
     pub(in crate::values) fn settle_omitted(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
         packs: &[hir::TypePackArgument],
-        defaults: &[Option<Constant>],
+        (defaults, late): (&[Option<Constant>], &HashSet<Location>),
         found: &mut [Option<Argument>],
     ) -> Omitted {
+        let bind = |found: &mut [Option<Argument>]| {
+            let mut trial = found.to_vec();
+            self.bind_by_requirement(declaration, generics, packs, &mut trial);
+            let taken =
+                (generics.iter().zip(&*found).zip(&trial)).any(|((generic, found), trial)| {
+                    let ty = !matches!(generic.kind, GenericKind::Value(_));
+                    ty && late.contains(&generic.at) && found.is_none() && trial.is_some()
+                });
+            if taken {
+                self.generic_value_equalities(declaration, generics, found);
+            } else {
+                found.clone_from_slice(&trial);
+            }
+        };
         let known: Vec<bool> = found.iter().map(Option::is_some).collect();
-        self.bind_by_requirement(declaration, generics, packs, found);
+        bind(found);
         let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         let mut defaulted = vec![false; generics.len()];
@@ -96,7 +114,7 @@ impl Typer<'_> {
         };
         // What the `requires` then binds may be what another default names.
         while take_defaults(found) {
-            self.bind_by_requirement(declaration, generics, packs, found);
+            bind(found);
         }
         let resolved = (known.iter().zip(&*found))
             .map(|(known, found)| !known && found.is_some())

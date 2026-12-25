@@ -1709,7 +1709,7 @@ impl<'a> Typer<'a> {
         self.infer_written_values(places, &given.assigned, &learned.late, &mut learned.found);
         self.read_late_callbacks(places, &mut given, &mut learned.found);
         self.infer_from_result(name, places, &mut learned.found);
-        let omitted = self.settle_defaults(places, &given, &mut learned.found);
+        let omitted = self.settle_defaults(places, &given, &learned.late, &mut learned.found);
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
         // Its part check waits for the shared packs (OPS-2).
@@ -2272,6 +2272,7 @@ impl<'a> Typer<'a> {
         &self,
         places: &Places,
         given: &GivenArguments,
+        late: &HashSet<Location>,
         found: &mut [Option<Argument>],
     ) -> Omitted {
         let packs = self.read_packs(places, given, found);
@@ -2279,7 +2280,7 @@ impl<'a> Typer<'a> {
             places.declaration,
             places.generics,
             &packs,
-            &places.defaults,
+            (&places.defaults, late),
             found,
         )
     }

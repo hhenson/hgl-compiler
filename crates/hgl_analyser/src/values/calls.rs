@@ -17,7 +17,7 @@ use crate::body::TokenSite;
 use crate::declared::is_optional;
 use crate::values::SourceUse;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
@@ -1943,7 +1943,8 @@ impl<'a> Typer<'a> {
             // binds comes before the defaults taken while they were not.
             omitted.withdraw(&mut found);
             let settle = |typer: &Self, found: &mut [Option<Argument>]| {
-                typer.settle_omitted(callee, generics, &known_packs, &places.defaults, found)
+                let defaults = (places.defaults.as_slice(), &HashSet::new());
+                typer.settle_omitted(callee, generics, &known_packs, defaults, found)
             };
             if !values.is_empty() {
                 // GEN-13: what the call writes takes its parameter's type,
@@ -4039,30 +4040,24 @@ impl<'a> Typer<'a> {
                 let Inferred {
                     mut arguments,
                     mut found,
-                    omitted,
+                    mut omitted,
                     type_packs,
                     contextual,
                     reopened,
                     unknown,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
-                // GEN-2d, GEN-10b: with every pack known, as for a call.
-                omitted.withdraw(&mut found);
-                let omitted = self.settle_omitted(
-                    declared,
-                    &read.generics,
-                    &type_packs,
-                    &places.defaults,
-                    &mut found,
-                );
-                if unknown {
-                    // A field that settles later may say what only a default
-                    // does now.
-                    for (index, found) in found.iter_mut().enumerate() {
-                        if omitted.fallback[index] && !omitted.defaulted[index] {
-                            *found = None;
-                        }
-                    }
+                // GEN-2d, GEN-10b: with every pack known, as for a call. A
+                // field that settles later still has the first word.
+                if !unknown {
+                    omitted.withdraw(&mut found);
+                    omitted = self.settle_omitted(
+                        declared,
+                        &read.generics,
+                        &type_packs,
+                        (&places.defaults, &HashSet::new()),
+                        &mut found,
+                    );
                 }
                 // GEN-1c, GEN-7: the graph instance decides these.
                 for (generic, found) in read.generics.iter().zip(&mut found) {
