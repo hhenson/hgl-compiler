@@ -166,9 +166,13 @@ impl<'a> Timing<'a, '_> {
         if binding.native {
             return None;
         }
-        let body = plan.graphs[graph]
-            .body
-            .unwrap_or(BodyId::Declared(binding.adaptor));
+        let (body, generics) = match plan.graphs[graph].body {
+            Some(body) => (body, &[][..]),
+            None => (
+                BodyId::Declared(binding.adaptor),
+                plan.graphs[graph].generics.as_slice(),
+            ),
+        };
         let locals = match body {
             BodyId::Declared((module, declaration)) => {
                 &self.program.modules[module].bodies[declaration]
@@ -184,7 +188,7 @@ impl<'a> Timing<'a, '_> {
             Children::Followed => &mut self.flows,
             Children::Whole => &mut self.whole,
         };
-        flows.graph(body, &options)
+        flows.graph_with_generics(body, &options, generics)
     }
 
     fn kind(&self, instance: usize) -> InterfaceKind {

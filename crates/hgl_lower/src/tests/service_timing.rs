@@ -1269,6 +1269,101 @@ fn client(y: i64) -> i64 => ask(echo_sent<N + 1>()).request",
         cyclic[0].starts_with(&format!("{CYCLE} `ask(echo_sent<N + 1>())`")),
         "{cyclic:#?}"
     );
+
+    // SVC-23, SVC-39: known generic value arguments beside an unknown one stay
+    // known in the walk and cache for an unmade bound adaptor (PR #3073).
+    let generic_gated = |bind_spy: &str, k: i64| {
+        format!(
+            "{SHARED}const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
+feed echo_km<const K: i64, const M: i64>() -> i64
+adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {{
+    wire_km = 0
+    echo_km = if K > 0 {{ wire_km.send + M }} else {{ M }}
+}}
+adaptor caller serves ask {{ ask = acks(wire_km<{k}, N + 1>(total_of(ask.requests))) }}
+fn client(y: i64) -> i64 => ask(echo_km<{k}, N + 1>()).request
+test t {{
+    bind {bind_spy}
+    bind caller
+    assert eval client([1]) == [1]
+}}
+"
+        )
+    };
+    for (bind_spy, k, cyclic_expected) in [
+        ("spy_km", 1, true),
+        ("spy_km<1, N + 1>", 1, true),
+        ("spy_km", 0, false),
+        ("spy_km<0, N + 1>", 0, false),
+    ] {
+        let source = generic_gated(bind_spy, k);
+        let failed = failures(&[("m.hgl", &source)]);
+        if cyclic_expected {
+            assert_eq!(failed.len(), 1, "{bind_spy} K={k}: {failed:#?}");
+            assert!(
+                failed[0].starts_with(&format!("{CYCLE} `ask(echo_km<{k}, N + 1>())`")),
+                "{bind_spy} K={k}: {failed:#?}"
+            );
+        } else {
+            assert!(failed.is_empty(), "{bind_spy} K={k}: {failed:#?}");
+        }
+    }
+
+    // Both K=0 and K=1 of one unmade adaptor in the same run must not collide
+    // in the flow cache.
+    let both_in_one_run = text(
+        "const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
+feed echo_km<const K: i64, const M: i64>() -> i64
+adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {
+    wire_km = 0
+    echo_km = if K > 0 { wire_km.send + M } else { M }
+}
+adaptor caller serves ask { ask = acks(wire_km<1, N + 1>(total_of(ask.requests))) }
+fn client(y: i64) -> i64 {
+    let first = echo_km<0, N + 1>()
+    return ask(echo_km<1, N + 1>()).request + first
+}",
+        "spy_km, caller",
+        "client([1])",
+    );
+    let failed = failures(&[("m.hgl", &both_in_one_run)]);
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(
+        failed[0].starts_with(&format!("{CYCLE} `ask(echo_km<1, N + 1>())`")),
+        "{failed:#?}"
+    );
+
+    // SVC-23: known K beside unknown M decides feedback accurately.
+    let feedback_km = |k: i64| {
+        text(
+            &format!(
+                "const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+subscribe keyed_km<const K: i64, const M: i64>(key: i64) -> i64
+adaptor store_km<const K: i64, const M: i64> serves keyed_km<K, M> {{
+    keyed_km = if K > 0 {{ known(count_of(keyed_km.keys) + M) }} else {{ known(M) }}
+}}
+fn read_keyed(x: i64) -> i64 => keyed_km<{k}, N + 1>(x)"
+            ),
+            "store_km",
+            "read_keyed([1])",
+        )
+    };
+    assert_eq!(timing(&[("m.hgl", &feedback_km(1))]).0, ["keyed_km.keys"]);
+    assert!(timing(&[("m.hgl", &feedback_km(0))]).0.is_empty());
 }
 
 /// SVC-39: an unmade pass-through graph that calls no service keeps its
@@ -1349,6 +1444,84 @@ fn client(y: i64) -> i64 => ask(relay<N + 1>(echo_sent<N + 1>())).request",
         failed[0].starts_with(&format!("{CYCLE} `ask(relay<N + 1>(echo_sent<N + 1>()))`")),
         "{failed:#?}"
     );
+
+    // EXPR-7, SVC-39: selecting an element of a generic fixed list keeps the
+    // selected element's flow alone instead of joining the whole list as
+    // certain (PR #3073).
+    let list_helpers = "const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+fn head<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[0]
+fn tail<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[-1]
+fn pick<const L: i64, const I: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[I]
+fn maybe_km<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
+fn wrap_km<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<K, M>(x, y)
+";
+    for (body, cyclic_call) in [
+        (
+            "    let xs: list<i64, 2> = [y, echo_sent()]\n    return ask(head<2, N + 1>(xs)).request",
+            None,
+        ),
+        (
+            "    let xs: list<i64, 2> = [echo_sent(), y]\n    return ask(head<2, N + 1>(xs)).request",
+            Some("ask(head<2, N + 1>(xs))"),
+        ),
+        (
+            "    let xs: list<i64, 2> = [echo_sent(), y]\n    return ask(tail<2, N + 1>(xs)).request",
+            None,
+        ),
+        (
+            "    let xs: list<i64, 2> = [y, echo_sent()]\n    return ask(tail<2, N + 1>(xs)).request",
+            Some("ask(tail<2, N + 1>(xs))"),
+        ),
+        (
+            "    let xs: list<i64, 2> = [y, echo_sent()]\n    return ask(pick<2, 0, N + 1>(xs)).request",
+            None,
+        ),
+        (
+            "    let xs: list<i64, 2> = [y, echo_sent()]\n    return ask(pick<2, 1, N + 1>(xs)).request",
+            Some("ask(pick<2, 1, N + 1>(xs))"),
+        ),
+        // Known K beside unknown M in an unmade graph (direct, nested, and
+        // cache-isolated in one body).
+        (
+            "    return ask(maybe_km<1, N + 1>(echo_sent(), y)).request",
+            Some("ask(maybe_km<1, N + 1>(echo_sent(), y))"),
+        ),
+        (
+            "    return ask(maybe_km<0, N + 1>(echo_sent(), y)).request",
+            None,
+        ),
+        (
+            "    return ask(wrap_km<1, N + 1>(echo_sent(), y)).request",
+            Some("ask(wrap_km<1, N + 1>(echo_sent(), y))"),
+        ),
+        (
+            "    return ask(wrap_km<0, N + 1>(echo_sent(), y)).request",
+            None,
+        ),
+        (
+            "    let first = maybe_km<0, N + 1>(echo_sent(), y)\n    return ask(maybe_km<1, N + 1>(echo_sent(), y)).request + first",
+            Some("ask(maybe_km<1, N + 1>(echo_sent(), y))"),
+        ),
+    ] {
+        let source = format!("{}{list_helpers}", spied(body));
+        match cyclic_call {
+            Some(call) => {
+                let failed = failures(&[("m.hgl", &source)]);
+                assert_eq!(failed.len(), 1, "{body}: {failed:#?}");
+                assert!(
+                    failed[0].starts_with(&format!("{CYCLE} `{call}`")),
+                    "{body}: {failed:#?}"
+                );
+            }
+            None => {
+                assert!(reports(&[("m.hgl", &source)]).is_empty(), "{body}");
+            }
+        }
+    }
 }
 
 /// FN-15, SVC-23: and so in the body of an adaptor.
