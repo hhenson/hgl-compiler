@@ -515,11 +515,7 @@ impl<'a> Typer<'a> {
     fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
         let boolean = Type::Scalar(Scalar::Bool);
         if self.tests_type(node) {
-            for side in [Operand::Left, Operand::Right] {
-                if let Some(side) = node.operand(side) {
-                    self.written_type_at(side.owner, side.used);
-                }
-            }
+            self.resolve_tested_types(node);
             let kind = match self.type_condition(node).flatten() {
                 Some(holds) => ExprKind::Literal(Value::Bool(holds)),
                 None => ExprKind::DeferredPackCondition,

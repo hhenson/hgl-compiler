@@ -198,6 +198,11 @@ pub struct Program {
     /// it is declared. Such a test proves no struct (EXPR-34, condition 5),
     /// and an instance, which reads `x` with its own type, is told so.
     pub(crate) unproved_tests: std::cell::RefCell<HashSet<Location>>,
+    /// The branches of an `if` on a test of a type that the declaration
+    /// itself reads: its condition names no generic parameter and selects
+    /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
+    /// The types written there are judged as the rest of the body's are.
+    pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as

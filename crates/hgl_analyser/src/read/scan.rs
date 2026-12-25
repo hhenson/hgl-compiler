@@ -165,7 +165,7 @@ impl Reader<'_> {
                 // EXPR-34: "`T is S` asks the same of a type".
                 Term::Ref(NameKey::Lexical(_)) if self.tested_type(node) => {
                     if !self.read.contains_key(&node.term) {
-                        let ty = self.named(node, Position::OPERAND);
+                        let ty = self.named(node, Position::PLAIN);
                         self.record(node, self.span(node), ty);
                     }
                 }
@@ -252,10 +252,11 @@ impl Reader<'_> {
                 Some(Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,
-                }) => self
-                    .generics
-                    .iter()
-                    .any(|generic| generic.at == *at && generic.kind == GenericKind::Type),
+                }) => self.generics.iter().any(|generic| {
+                    // GEN-13a, condition 4: one whose kind nothing
+                    // determines is what the call supplies.
+                    generic.at == *at && !matches!(generic.kind, GenericKind::Value(_))
+                }),
                 Some(Binding::Declarations {
                     module,
                     declarations,

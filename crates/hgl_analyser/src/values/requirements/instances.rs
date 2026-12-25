@@ -163,7 +163,8 @@ pub(in crate::values) fn instances_hold(
             // UNIT-14: an application's sees the application's.
             let test_only = module.declarations[position].test_only;
             let scope = crate::TestCandidateScope::of(program, module, test_only);
-            for (at, ty) in program.owner_types(module.declarations[position].typing_owner()) {
+            for (at, ty) in unselected_types(program, module.declarations[position].typing_owner())
+            {
                 applied_in(ty, at, scope, &mut made);
             }
             if !declared.is_empty()
@@ -261,7 +262,7 @@ pub(in crate::values) fn instances_hold(
         let scope = crate::TestCandidateScope::of(program, module, true);
         // Its helpers have separate owners and check their own types.
         for test in &module.tests {
-            for (at, ty) in program.owner_types(test.owner) {
+            for (at, ty) in unselected_types(program, test.owner) {
                 applied_in(ty, at, scope, &mut given);
             }
         }
@@ -2506,4 +2507,14 @@ fn answered_in(
             .unwrap_or(hir::Answer::Unread),
         hir::Answer::Unread => hir::Answer::Unread,
     }
+}
+
+/// The types that `owner` writes, but for those in a branch that only an
+/// instance selects (GEN-7j, condition 2), whose reading judges them.
+fn unselected_types(
+    program: &Program,
+    owner: crate::body::OwnerId,
+) -> impl Iterator<Item = (Location, &Type)> {
+    let branches = values::tables::unjudged_branches(program, owner);
+    program.owner_types(owner, branches)
 }

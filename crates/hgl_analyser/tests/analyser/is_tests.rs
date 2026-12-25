@@ -67,6 +67,17 @@ fn the_selected_branch_is_judged_in_the_instance() {
     );
 }
 
+/// CTRL-16, EXPR-34: what each side of a test may be, which conditions select,
+/// what the operand that is not evaluated says (EXPR-6), and the sizes and the
+/// `requires` of the types in a branch that is read, and in one that is not.
+#[test]
+fn a_condition_selects_where_it_is_a_constant_expression() {
+    as_annotated(
+        "is_tests.conditions.hgl",
+        include_str!("fixtures/is_tests.conditions.hgl"),
+    );
+}
+
 /// UNIT-10: the names on either side are looked up as any are.
 #[test]
 fn a_test_looks_its_names_up() {

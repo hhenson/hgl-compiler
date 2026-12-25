@@ -125,7 +125,10 @@ impl Parser<'_> {
             };
             // GEN-14: inside generic arguments `>` closes the list.
             // GEN-17 membership is a comparison expression of its own.
+            // EXPR-34: `x is Round + 1` is no sum. The grammar has only
+            // another comparison, or a looser operator, after the type.
             if tier < lowest
+                || tier > COMPARISON && self.type_test_end == Some(self.position)
                 || membership && tier >= COMPARISON
                 || (operator == Gt && self.context.no_gt)
             {
@@ -147,6 +150,7 @@ impl Parser<'_> {
             // takes no option.
             if operator == KwIs {
                 self.type_();
+                self.type_test_end = Some(self.position);
                 self.wrap(mark, IsExpr);
                 continue;
             }

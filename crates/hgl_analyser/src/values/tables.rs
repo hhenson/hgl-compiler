@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use hgl_diagnostics::Location;
 
 use super::{PackTypes, Selecting, dependent_packs::MemberFault, read_results::ResolvedWritten};
-use crate::body::terms::{CoreName, Head, Match, Predicate, Primitive};
+use crate::body::terms::{Head, Match, Predicate, Primitive};
 use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
-use crate::program::{Binding, DeclarationKind, LocalKind, Module, Program};
+use crate::program::{Binding, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
 use crate::types::{Argument, CallArguments, Type};
 
@@ -432,14 +432,17 @@ impl Program {
     /// GEN-3: the types a declaration or test writes, each where it is
     /// written: its annotations, then the generic arguments of its calls
     /// and of the functions it gives by name (GEN-8). Those in a branch that
-    /// a test of a type selects are [`Self::types_in_branch`]'s.
-    pub(super) fn owner_types(&self, owner: OwnerId) -> impl Iterator<Item = (Location, &Type)> {
+    /// a test of a type selects, `branches`, are [`Self::types_in_branch`]'s.
+    pub(super) fn owner_types(
+        &self,
+        owner: OwnerId,
+        branches: Vec<Site>,
+    ) -> impl Iterator<Item = (Location, &Type)> {
         let site = Site {
             owner,
             origin: self.body_tree.owner(owner).at,
         };
         let unit = super::required(self.module_of(owner));
-        let branches = type_test_branches(self, owner);
         let judged = move |key: TermKey| {
             !(branches.iter()).any(|&branch| self.body_tree.contains_term(branch, key))
         };
@@ -532,7 +535,7 @@ impl Program {
         used: crate::body::Use,
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
         let unit = super::typer::required(self.module_of(owner));
-        let branches = type_test_branches(self, owner);
+        let branches = unjudged_branches(self, owner);
         self.lexical_slots(
             Site {
                 owner,
@@ -599,55 +602,36 @@ pub(super) fn selects_branch(program: &Program, owner: OwnerId, guard: Use) -> b
         || tests_a_type(program, owner, guard)
 }
 
-/// EXPR-34, CTRL-16: whether `condition` is a constant expression that holds a
-/// test of a type, as its names tell: a type is one where the written-type
-/// pass has recorded it. The name of a loop is no constant here. The typer
-/// knows the pass it is in, and judges such a condition there.
+/// EXPR-34, CTRL-16: whether `condition` holds a test of a type. Where it is a
+/// constant expression, one branch is selected. The typer alone tells that,
+/// and judges both branches where it is not (`Typer::conditional`).
 fn tests_a_type(program: &Program, owner: OwnerId, condition: Use) -> bool {
     let body = program.body_tree.owner(owner);
-    let mut holds = false;
-    let mut left = vec![condition];
-    while let Some(used) = left.pop() {
-        let used = walk::ungrouped(body, used);
-        match body.term(used.term) {
-            Term::Atom(_) => {}
-            Term::Ref(_) => match program.binding_of(owner, used) {
-                Some(Binding::Local {
-                    kind:
-                        LocalKind::GenericParameter | LocalKind::PackKey | LocalKind::PackIterationKey,
-                    ..
-                }) => {}
-                Some(Binding::Declarations {
-                    module,
-                    declarations,
-                }) if declarations.iter().all(|&index| {
-                    program.modules[*module].declarations[index].kind == DeclarationKind::Constant
-                }) => {}
-                _ => return false,
-            },
-            Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
-                ..
-            } => {}
+    walk::written(body, [condition]).into_iter().any(|part| {
+        matches!(
+            body.term(part.term),
             Term::Apply {
                 head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
                 inputs,
-            } => {
-                let of_type = (inputs.first())
-                    .is_some_and(|left| program.written_of(owner, left.value).is_some());
-                if !of_type {
-                    return false;
-                }
-                holds = true;
-            }
+            } if inputs.first().is_some_and(|left| names_type(program, owner, left.value))
+        )
+    })
+}
+
+/// EXPR-34: whether `used`, the left side of an `is`, "names a type": the
+/// written-type pass has recorded one there, and it is no call, which records
+/// the type that it constructs.
+pub(super) fn names_type(program: &Program, owner: OwnerId, used: Use) -> bool {
+    let body = program.body_tree.owner(owner);
+    let own = walk::own(body, walk::ungrouped(body, used));
+    program.written_of(owner, used).is_some()
+        && !matches!(
+            body.term(own.term),
             Term::Apply {
-                head: Head::Identity(CoreName::Unary(_) | CoreName::Binary(_)),
-                inputs,
-            } => left.extend(inputs.iter().map(|input| input.value)),
-            _ => return false,
-        }
-    }
-    holds
+                head: Head::Callable(_),
+                ..
+            }
+        )
 }
 
 /// CTRL-16: written branch sites of the conditionals that compose the branch
@@ -659,8 +643,17 @@ pub(crate) fn selected_branches(program: &Program, owner: OwnerId) -> Vec<Site> 
 /// GEN-7j, condition 2: the branches of [`selected_branches`] that a test of a
 /// type selects. "D1 to D4 judge neither branch": the types written in one are
 /// judged where it is selected.
-fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
     branches_on(program, owner, tests_a_type)
+}
+
+/// Those of [`type_test_branches`] that no reading of the declaration itself
+/// has judged ([`Program::judged_branches`]), once the bodies are read.
+pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    let mut branches = type_test_branches(program, owner);
+    let judged = program.judged_branches.borrow();
+    branches.retain(|branch| !judged.contains(branch));
+    branches
 }
 
 /// The written branch sites of the conditionals in `owner` whose guard is one

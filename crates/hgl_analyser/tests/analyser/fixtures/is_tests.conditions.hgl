@@ -1,0 +1,187 @@
+module is_tests.conditions
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Box<T> { value: T }
+
+struct Window<const N: i64 = 3> { value: i64 }
+
+struct Sizes<const N: i64> { xs: list<i64, N> }
+
+struct Held<T> requires T is Shape { v: T }
+
+struct Tag<const K: Type> { rank: i64 }
+
+const FLAGS: list<bool> = [true]
+
+const Z: zoned_datetime = @2026-07-01T00:00:00[Europe/London]
+
+const fn takes(a: Round, b: i64) -> i64 => b
+
+# each side is a type, as a local's is
+const fn bare() -> bool {
+    # expect-error(type, "generic.argument_count")
+    return Box is Box<i64>
+}
+
+const fn bare_right() -> bool {
+    # expect-error(type, "generic.argument_count")
+    return Box<i64> is Box
+}
+
+const fn a_value<const N: i64, T>(x: T) -> bool {
+    # expect-error(type, "type.not_a_type")
+    return T is N
+}
+
+const fn a_pack<...Ps>(f: const fn(...{Ps}) -> i64) -> bool {
+    # expect-error(type, "type.not_a_type")
+    return Ps is Round
+}
+
+const fn defaulted() -> i64 {
+    if Window is Window<3> { return 1 } else { return "" }
+}
+
+# the call gives the kind of a parameter that nothing in the signature does
+const fn free<T>() -> i64 {
+    if T is Round { return 1 }
+    return 0
+}
+
+# a pack's member in each pass
+const fn count<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 {
+    var n = 0
+    for k in arg_keys(Ps) {
+        if Ps[k] is Round { let h: Held<Ps[k]>? = null } else { let m: i64 = n }
+        if Ps[k] is Round { n = n + 1 }
+    }
+    return n
+}
+
+const fn every<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 {
+    for k in arg_keys(Ps) { if Ps[k] is Round { let n = 1 } else { return "" } }
+    return 0
+}
+
+const fn unheld<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 {
+    for k in arg_keys(Ps) { if Ps[k] is Round { let n = 1 } else { let h: Held<Ps[k]>? = null } }
+    return 0
+}
+
+# a query in a type is answered first
+const fn queried(x: i64) -> i64 {
+    if Tag<type(x)> is Tag<type(0)> { return 1 } else { return "" }
+}
+
+const fn queried_other(x: i64) -> i64 {
+    if Tag<type(x)> is Tag<type("")> { return "" } else { return 1 }
+}
+
+# a constant that is indexed selects: the type in the other branch is not judged
+const fn indexed() -> i64 {
+    if Round is Shape && FLAGS[0] { return 1 } else { let h: Held<i64>? = null }
+    return 2
+}
+
+# LEX-12: a condition that reads such a datetime selects none, as one on a parameter does
+const fn zoned() -> i64 {
+    # expect-error(type, "type.mismatch")
+    if Round is Shape && Z == Z { return 1 } else { return "" }
+}
+
+const fn no_constant(flag: bool) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    if Round is Shape && flag { return 1 } else { let h: Held<i64>? = null }
+    return 2
+}
+
+const fn no_constant_size(flag: bool) -> i64 {
+    # expect-error(type, "list.size")
+    if Round is Shape && flag { return 1 } else { let w: Sizes<-1>? = null }
+    return 2
+}
+
+const fn decided_and_no_constant(flag: bool) -> i64 {
+    # expect-error(type, "type.mismatch")
+    if Round is Round || flag { return 1 } else { return "" }
+}
+
+# EXPR-6: what the left operand decides, the right does not undo
+const fn decided() -> i64 {
+    if Round is Round || 1 // 0 > 0 { return 1 } else { return "" }
+}
+
+const fn decided_not() -> i64 {
+    if Round is i64 && 1 // 0 > 0 { return "" } else { return 1 }
+}
+
+const fn typed_still() -> i64 {
+    # expect-error(type, "type.mismatch")
+    if Round is Round || 1 { return 1 }
+    return 2
+}
+
+const fn fails() -> i64 {
+    # expect-error(type, "type.mismatch")
+    if Round is Round && 1 // 0 > 0 { return 1 } else { return "" }
+}
+
+# the sizes of a branch
+const fn skipped_size() -> i64 {
+    if Round is Round { return 1 } else { let w: Sizes<-1>? = null }
+    return 2
+}
+
+const fn read_size() -> i64 {
+    # expect-error(type, "list.size")
+    if Round is Round { let w: Sizes<-1>? = null }
+    return 2
+}
+
+const fn size_by_type<T>(x: T) -> i64 {
+    if T is Round { let w: Sizes<-1>? = null }
+    return 2
+}
+
+const fn sized<const N: i64>() -> i64 {
+    if Round is Round { let xs: list<i64, N - 3>? = null } else { let ys: list<i64, N - 9>? = null }
+    return 2
+}
+
+const fn sized_field<const N: i64>() -> i64 {
+    if Round is Round { let xs: Sizes<N - 3>? = null }
+    return 2
+}
+
+const fn sized_inside<const N: i64>() -> i64 {
+    if Round is Round { if Round is Shape { let xs: list<i64, N - 3>? = null } }
+    return 2
+}
+
+test conditions {
+    let round = Round(name: "round", radius: 2.0)
+    assert [free<Round>(), free<i64>()] == [1, 0]
+    assert count(takes) == 1
+    assert [defaulted(), queried(1), queried_other(1), indexed()] == [1, 1, 1, 1]
+    assert [decided(), decided_not(), skipped_size()] == [1, 1, 1]
+    assert [sized<3>(), sized_field<3>(), sized_inside<3>(), size_by_type(1)] == [2, 2, 2, 2]
+}
+
+test in_an_instance {
+    let round = Round(name: "round", radius: 2.0)
+    # expect-error(type, "type.mismatch")
+    assert every(takes) == 0
+    # expect-error(constraint, "requires.unmet")
+    assert unheld(takes) == 0
+    # expect-error(type, "list.size")
+    assert sized<2>() == 2
+    # expect-error(type, "list.size")
+    assert sized_field<2>() == 2
+    # expect-error(type, "list.size")
+    assert sized_inside<2>() == 2
+    # expect-error(type, "list.size")
+    assert size_by_type(round) == 2
+}
