@@ -12,7 +12,10 @@ struct Unit {
     size: i64
 }
 struct Empty { }
-struct Link { tail: Link? = null }
+struct Link {
+    n: i64
+    tail: Link? = null
+}
 struct Packed<const N: i64, ...Ts> {
     cells: tuple<...Ts>
     sizes: list<i64, N>
@@ -48,12 +51,12 @@ fn beside_empty(xs: atomic<tuple<i64, Empty>>) -> i64 {
 fn through_empties(x: i64) -> i64 => beside_empty(empties(x))
 
 fn mixed(x: i64) -> atomic<tuple<i64, Pairs?, Link>> {
-    when { return (x, Pairs(pairs: [(x, 2)]), Link(tail: Link())) }
+    when { return (x, Pairs(pairs: [(x, 2)]), Link(n: x, tail: Link(n: x))) }
 }
 fn mixed_first(xs: atomic<tuple<i64, Pairs?, Link>>) -> i64 {
     when {
         let held = xs[1]
-        if held != null and xs[2].tail != null { return held.pairs[0][0] }
+        if held != null && xs[2].tail != null { return held.pairs[0][0] }
         return 0
     }
 }
