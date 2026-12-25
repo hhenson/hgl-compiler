@@ -141,6 +141,7 @@ results_writers = 1
 "canonical" = 3
 "test_candidates" = 3
 "signals" = 3
+"ordinary" = 3
 "lookup" = 3
 # 4 Names
 "assemble" = 4

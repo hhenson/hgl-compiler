@@ -200,18 +200,63 @@ channel structured(send: Pair) -> list<Pair>
     );
 }
 
+/// SVC-41, TYPE-12: a T of the parameter's `T?` is no ordinary value type
+/// where an `atomic` is at any depth of it, the argument of a `delta`
+/// aside. One that a struct's own declaration writes leaves the struct an
+/// ordinary value type; one given as its generic argument does not, but
+/// where the parameter stands inside a `delta`.
+#[test]
+fn a_nullable_parameter_has_no_atomic_at_any_depth() {
+    channels(
+        r#"struct Holder { pair: atomic<Pair> }
+struct Box<T> { value: T }
+struct Outer<T> { inner: Box<T> }
+struct Timed<T> { value: delta<T> }
+struct Within<T> { inner: Box<Timed<T>> }
+struct Child<T>: Parent<T> { count: i64 }
+abstract struct Parent<T> { value: T }
+struct Chain<T> { value: delta<T>
+ next: Chain<T>? }
+struct Recent { prices: rolling_window<i64, 2> }
+channel listed(send: list<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel keyed(send: dict<str, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel tupled(send: tuple<i64, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel deep(send: list<dict<str, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel boxed(send: Box<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested(send: Outer<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel inherited(send: Child<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel recent(send: Recent?) #! local:type/channel.type SVC-41
+channel boxed_recent(send: Box<Recent>?) #! local:type/channel.type SVC-41
+channel plain(send: list<atomic<Pair>>)
+channel whole(send: list<Pair>?)
+channel held(send: Holder?)
+channel boxed_pair(send: Box<Pair>?)
+channel timed(send: Timed<atomic<Pair>>?)
+channel within(send: Within<atomic<Pair>>?)
+channel chained(send: Chain<atomic<Pair>>?)
+channel recent_whole(send: Timed<Recent>?)
+channel deltas(send: delta<list<atomic<Pair>>>?)
+"#,
+    );
+}
+
 /// SVC-41: "Each instantiation is tested, wherever a call, a `serves` or a
 /// `bind` gives its arguments".
 #[test]
 fn each_instantiation_of_a_channel_is_tested() {
     channels(
-        r#"adaptor calls serves heard {
+        r#"channel maybe<T>(send: T?)
+adaptor calls serves heard {
     heard = quiet<i64>(1)
     let bad = batches<rolling_window<i64, 2>>() #! local:type/channel.type SVC-41
 }
 adaptor called serves heard {
     heard = quiet<i64>(1)
     let good = batches<i64>()
+}
+adaptor sends serves heard {
+    heard = quiet<i64>(1)
+    maybe(quiet<list<atomic<Pair>>>(1)) #! local:type/channel.type SVC-41
 }
 adaptor stub serves batches<i64> { batches = quiet<dict<str, i64>>(1) }
 adaptor bad serves batches<rolling_window<i64, 2>> { #! local:type/channel.type SVC-41

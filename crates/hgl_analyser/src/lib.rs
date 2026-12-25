@@ -108,6 +108,7 @@ mod laws;
 mod lookup;
 pub mod monomorphise;
 pub mod obligations;
+mod ordinary;
 pub mod pack_slots;
 mod pack_types;
 mod phases;
