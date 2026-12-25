@@ -1513,15 +1513,20 @@ hgraph: partial
 
 hgraph: partial
 
-- Core's value candidate writes and flushes one line to the program's standard output
-  where it is executed. Its output stays separate from publications and test outcomes.
-- Left: the HGL graph candidate (#434).
+- Core's candidates write and flush one line to the program's standard output where the
+  call is executed. The line stays separate from publications and test outcomes. The
+  bytes are checked against Core's record of each case (`hgl_cli`'s `hgraph/formatting.rs`).
+- Left: a graph call that lifts the value candidate (#1570, DBG-2).
 
 ## DBG-2
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- Writes Core's graph and start candidates as it does any node: a line in each cycle an
+  argument ticks, and with no arguments and an option given, one line at each start of
+  the graph or child. With neither, the value candidate writes while the graph is wired.
+- Left: an argument that is no `i64`, `f64`, `bool` or `str` selects the value candidate,
+  lifted, which is not written (#1570).
 
 ## DBG-3
 
@@ -1536,40 +1541,42 @@ hgraph: done
 
 ## DBG-4
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- `sample` writes the nth line, the 2nth and so on; one below 1 fails as the graph starts, with `numeric.out_of_range`, and no line is written. At a start it counts that start alone.
+- Left: `print_delta`, which Core does not declare yet (hgl_core#423).
 
 ## DBG-5
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- An argument with no value is written `<not valid>`; with `require_valid: true` no line is written until every argument is valid.
 
 ## DBG-6
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- A marked place writes `*` before its value where its argument ticked in the cycle.
 
 ## DBG-7
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them.
 
 ## DBG-8
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- Writes Core's trigger candidate: a line in each cycle the trigger ticks and in no other, with or without arguments.
+- Left: arguments of other types than `i64`, `f64`, `bool` and `str` (hgl_core#423).
 
 ## DBG-9
 
 hgraph: partial
 
-- The bundled HGL value candidate calls `format` and `write` with flushing.
-- Left: the HGL graph candidate and its options (#434).
+- Writes Core's HGL candidates on `format` and `write`; `require_valid` is false unless given. The sentence that begins "Proposed:" is implemented as written, in Core: the graph and trigger candidates call what `format`'s call, so a program's candidate of `format` changes no line.
+- Left: `print_delta` (DBG-4).
 
 ## COLL-1
 
@@ -1641,165 +1648,165 @@ hgraph: planned
 
 ## LIFT-1
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An unsized list's node asks for ordinary validity alone, of the list and not of its elements.
 
 ## LIFT-2
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A valid input is read at its held value each time another input wakes the node, and a repeated publication wakes it again.
 
 ## LIFT-3
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The whole list is read as one value, for one call of the helper.
 
 ## LIFT-4
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An input with no default that admits no null is one hgraph asks to be valid before it evaluates the node.
 
 ## LIFT-5
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node binds null where such an input is not valid.
 
 ## LIFT-6
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node binds the declared default where the input is not valid.
 
 ## LIFT-7
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A valid null is read as any published value: only an input that is not valid takes the default.
 
 ## LIFT-8
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A default changes admission alone. The node has no start hook, so only a notification of an input evaluates it.
 
 ## LIFT-9
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The list is read at its present length.
 
 ## LIFT-10
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An empty list that is valid is given as it is.
 
 ## LIFT-11
 
-lowering: partial
+lowering: done
 
-- Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`).
-- Left: the forms the `hgraph` entry lists.
+- Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`), and which can hold a lifted call back (`may_hold_back`).
 
-hgraph: partial
+hgraph: done
 
-- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A node's `expect` line asks it (FN-20), tested in `hgl_cli`'s `hgraph/expect_guards.rs`.
-- Left: a lifted call still asks `fn_all_valid` one level deep: lowering gives the flag (`hgl_lower::wire::lifting`), and the emitter chooses the helper (`emit/lifting.rs`, #1409).
+- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A lifted call asks it of every input before it binds a value (`hgl_cli`'s `hgraph/lifted_admission.rs`), and so does a node's `expect` line (FN-20, `hgraph/expect_guards.rs`).
 
 ## LIFT-12
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node returns before it binds the default where the input is valid and not admitted (LIFT-11).
 
 ## LIFT-13
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An optional field that never published does not hold the helper back, and is read as null.
 
 ## LIFT-14
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The helper is given a value of its own, read whole, and its result is published as one. A later change of the input reaches neither.
 
 ## LIFT-15
 
-hgraph: planned
+analyser: done
 
-- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+- An endpoint operation or a native `endpoint<T>` parameter takes an input of the function, a child of one, or `out`: a local holds a payload and a literal none, so neither is one (`endpoint.argument`). What a provider does with a view inside the call is the provider's.
 
 ## LIFT-16
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- Each publication of the trigger calls the helper with what `value` then holds: the default, a present null or the value.
 
 ## LIFT-17
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- With no default the node binds null for an input that is not valid.
 
 ## LIFT-18
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A published null ticks and is held, as any value is.
 
 ## LIFT-19
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The helper's own test of null decides what it gives; the node adds none.
 
 ## LIFT-20
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A null member is a value of the list, and nothing is asked of a list's members.
 
 ## LIFT-21
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A missing element does not hold the helper back, and one read of the whole list gives its length. Reading the missing payload fails with `value.unset_read`.
 
 ## LIFT-22
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A retained result is a value of its own (LIFT-14).
 
 ## LIFT-23
 
-hgraph: planned
+analyser: done
 
-- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+- `endpoint<T>` is the type of a native value function's parameter and of nothing else (`endpoint.position`): no field, result or HGL body keeps a borrow past its call.
 
 ## TADD-1
 
-hgraph: planned
+analyser: done
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- The option selects core's temporal candidate; without it the value candidate is selected and lifted (OPS-9).
 
 ## TADD-2
 
-hgraph: planned
+analyser: partial
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- The candidate is admitted where the value operations it requires exist for the operands' one type, asked of T for a `T?` (GEN-16). It converts nothing.
+- Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## TADD-3
 
-hgraph: planned
+hgraph: partial
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- Writes core's node: both operands, the left alone, the right alone, and otherwise a null or an invalidated output, in that order.
+- Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## CSVC-1
 

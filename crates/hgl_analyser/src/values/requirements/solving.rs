@@ -794,7 +794,7 @@ impl<'a> Typer<'a> {
     /// `None` when it cannot be told.
     ///
     /// A requirement names a value operation, whatever declares it:
-    /// core's OPS-9 has "Addition requires a value `add_(T, T) -> T`",
+    /// core's OPS-9 has "Addition requires a value `add_(T, T) -> T`" (TADD-2),
     /// which a node's hook calls (FN-3), and a graph that states the
     /// same requirement may call that node's candidate. So it is tested
     /// against the operator's value candidates.

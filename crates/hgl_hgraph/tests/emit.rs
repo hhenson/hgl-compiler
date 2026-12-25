@@ -49,6 +49,8 @@ mod expectations;
 mod fixed_lists;
 #[path = "emit/keyed_fields.rs"]
 mod keyed_fields;
+#[path = "emit/lifted_observations.rs"]
+mod lifted_observations;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
 #[path = "emit/made.rs"]
