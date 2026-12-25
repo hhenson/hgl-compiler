@@ -103,6 +103,8 @@ mod list_indices;
 mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
+#[path = "hgraph/lost_children.rs"]
+mod lost_children;
 #[path = "hgraph/made_of_connections.rs"]
 mod made_of_connections;
 #[path = "hgraph/native_types.rs"]
@@ -7356,11 +7358,11 @@ fn atomic_nullable_composite_deltas_run_on_hgraph() {
             "    let p_bare = page_bare()\n",
             "    assert p_bare.lines == own_value()\n",
             "    assert p_bare.quote == delta<atomic<Quote?>>(value: Quote(bid: 7))\n",
-            "    assert tup_unchanged()[0] == null\n",
-            "    assert tup_null()[0] != null\n",
-            "    assert tup_null()[0] == own_null()\n",
-            "    assert tup_bare()[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
-            "    assert tup_bare()[1] == \"ok\"\n",
+            "    assert tup_unchanged().updated[0] == null\n",
+            "    assert tup_null().updated[0] != null\n",
+            "    assert tup_null().updated[0] == own_null()\n",
+            "    assert tup_bare().updated[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
+            "    assert tup_bare().updated[1] == \"ok\"\n",
             "    let pair_d: delta<atomic<tuple<i64, str>?>> = delta<atomic<tuple<i64, str>?>>(value: (5, \"hi\"))\n",
             "    assert pair_d.value == (5, \"hi\")\n",
             "    assert delta<atomic<tuple<i64, str>?>>().value == null\n",

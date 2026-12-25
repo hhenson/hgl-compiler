@@ -384,6 +384,9 @@ impl Emitter<'_> {
                 reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
             );
         }
+        if super::losses::refuses_lost_field(self, ty, value) {
+            return "0".to_string();
+        }
         match FAMILIES
             .iter()
             .find_map(|family| family.cell(self, scope, ty, value, publication))

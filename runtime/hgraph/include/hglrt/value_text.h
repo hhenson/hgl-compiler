@@ -31,6 +31,25 @@ std::string scalar_text(const zoned_datetime& value);
 std::string scalar_text(const timezone& value);
 std::string scalar_text(const zoned_time& value);
 std::string scalar_text(const tenor& value);
+
+/// The text of the tuple's delta `value`, of the type `name`, whose `updated` is
+/// written `updated`: its constructor, with an `updated` that is null at every
+/// position and a `removed` that is empty left out (core's FMT-5).
+template <class T, class... D>
+std::string tuple_delta_text(std::string name, const tuple_delta<T, D...>& value, const std::string& updated) {
+    std::string parts;
+    if (std::apply([](const auto&... part) { return (part.has_value() || ...); }, value.updated)) {
+        parts = "updated: " + updated;
+    }
+    std::string removed;
+    for (const i64 position : value.removed) {
+        removed += (removed.empty() ? "" : ", ") + scalar_text(position);
+    }
+    if (!removed.empty()) {
+        parts += (parts.empty() ? "" : ", ") + std::string{"removed: ["} + removed + "]";
+    }
+    return std::move(name) + "(" + parts + ")";
+}
 } // namespace detail
 
 /// `value` as the language writes it, for a failure or an application result: a
@@ -73,6 +92,8 @@ std::string text_of(const T& value) {
             text += ", size_modified: " + text_of(*value.size_modified);
         }
         return text + ")";
+    } else if constexpr (hglrt::detail::is_tuple_delta<T>::value) {
+        return hglrt::detail::tuple_delta_text(type_name<T>(), value, text_of(value.updated));
     } else if constexpr (hglrt::detail::is_nullable_delta<T>::value) {
         // TYPE-16: `delta<i64?>(value: 7)`, and `delta<i64?>()` a published
         // null.

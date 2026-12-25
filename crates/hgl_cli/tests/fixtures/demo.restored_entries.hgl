@@ -29,7 +29,8 @@ test removed_then_full { assert eval chain(step: [0, 2]) == [12, 56] }
 test two_cycles { assert raises("value.unset_read") { let got = eval chain(step: [0, 3, 4]) } }
 test parts_accumulate { assert eval chain(step: [0, 5]) == [12, 78] }
 test new_key { assert raises("value.unset_read") { let got = eval chain(step: [7, 8]) } }
-fn delta_ok(d: dict<str, tuple<i64, i64>>) -> bool { when { return delta_value(d) == delta<dict<str, tuple<i64, i64>>>(updated: ["a": (5, null)]) } }
+# TYPE-16i: position 1 was valid before the cycle and is not after it.
+fn delta_ok(d: dict<str, tuple<i64, i64>>) -> bool { when { return delta_value(d) == delta<dict<str, tuple<i64, i64>>>(updated: ["a": delta<tuple<i64, i64>>(updated: (5, null), removed: [1])]) } }
 fn dchain(step: i64) -> bool => delta_ok(src(step))
 test delta_names_position_0 { assert eval dchain(step: [0, 6]) == [false, true] }
 # a dictionary of sets whose node reads `out` whole, so its writes are not staged

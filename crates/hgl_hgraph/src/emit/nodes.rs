@@ -1995,6 +1995,28 @@ impl Emitter<'_> {
         }
     }
 
+    /// [`Emitter::admitted`], of the part of `out` that the positions `path`
+    /// lead to.
+    pub(super) fn admitted_part(&self, view: &str, path: &[usize], value: &str) -> String {
+        if self.marks_invalidation() {
+            let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+            format!("{INVALIDATED}.admit<{}>({view}, {value})", path.join(", "))
+        } else {
+            value.to_string()
+        }
+    }
+
+    /// `invalidate(out.bid)`, `path` the positions that lead to the part, each
+    /// a C++ expression, and `at` where it is written (END-11).
+    pub(super) fn invalidate_part(&self, path: &[String], at: &str) -> String {
+        let made = if self.marks_invalidation() {
+            format!("{INVALIDATED}.part")
+        } else {
+            format!("::{}::invalidate_part", runtime::NAMESPACE)
+        };
+        format!("{made}({OUT}, {{{}}}, {at})", path.join(", "))
+    }
+
     /// The statement that stands before a designation is given to the `ref`
     /// result, which always counts as its value (FN-16, TIME-7).
     pub(super) fn admitted_designation(&self, indent: &str) -> String {
@@ -2612,6 +2634,10 @@ fn marks_invalidation(
                     operation: EndpointOperation::Invalidate,
                     inputs: Some(inputs),
                 } => invalidates |= inputs.iter().copied().any(is_out),
+                ExprKind::ChildEndpoint {
+                    operation: EndpointOperation::Invalidate,
+                    child,
+                } => invalidates |= child.place_root().local_read().is_some_and(is_out),
                 ExprKind::Call {
                     callee, arguments, ..
                 } => writes |= lends_out(program, callee, arguments, &is_out),
@@ -2814,6 +2840,7 @@ impl Family for Nodes {
                     return true;
                 };
                 if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::losses::refuses_lost_field(emitter, &result, value)
                     || super::windows::refuses_whole(emitter, value)
                 {
                     return true;
@@ -2839,6 +2866,7 @@ impl Family for Nodes {
                     return true;
                 };
                 if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::losses::refuses_lost_field(emitter, &result, value)
                     || super::windows::refuses_whole(emitter, value)
                 {
                     return true;

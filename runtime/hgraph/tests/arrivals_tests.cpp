@@ -107,7 +107,7 @@ TEST_CASE("CSVC-20, item 5: a delta of any other type never joins") {
     CHECK(collapsed<TS<Optional<i64>>>({i64{1}, {}}).size() == 2);
     CHECK(collapsed<TS<Optional<t::Pair>>>({PairD{.a = 1}, PairD{.b = 1}}).size() == 2);
     using Tuple = hgraph::UnNamedTSB<Field<"_0", Int>, Field<"_1", Int>>;
-    CHECK(collapsed<Tuple>({{1, std::nullopt}, {std::nullopt, 2}}).size() == 2);
+    CHECK(collapsed<Tuple>({{{1, std::nullopt}}, {{std::nullopt, 2}}}).size() == 2);
     Arrivals<i64> numbers;
     numbers.push(1);
     numbers.push(1);
@@ -185,6 +185,101 @@ TEST_CASE("CSVC-11, TIME-7: a nullable's delta that sets no part of it leaves wh
     CHECK(conflated<MaybeDeep>({cleared, empty}) == std::vector<MaybeDeepD>{cleared});
 }
 
+TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that has a value is a step of its own, which fails") {
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null{};
+    const MaybePairD given{PairD{.a = 1, .b = 2}};
+    const MaybePairD removal{PairD{.removed_ = {str{"a"}}}};
+    CHECK(conflated<MaybePair>({given, removal}) == std::vector<MaybePairD>{given, removal});
+    CHECK(conflated<MaybePair>({null, given, removal}) == std::vector<MaybePairD>{null, given, removal});
+    // Whether it had one is not known, so the removal comes first.
+    CHECK(conflated<MaybePair>({removal, given}) == std::vector<MaybePairD>{removal, given});
+    // A null has nothing to lose (TYPE-16h).
+    CHECK(conflated<MaybePair>({null, removal}) == std::vector<MaybePairD>{null});
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const MaybeDeepD cleared{t::d_::Deep{.pair = PairD{.a = 1}, .maybe = null}};
+    const MaybeDeepD of_null{t::d_::Deep{.maybe = removal}};
+    const MaybeDeepD of_pair{t::d_::Deep{.pair = *removal.value}};
+    CHECK(conflated<MaybeDeep>({cleared, of_null}) == std::vector<MaybeDeepD>{cleared});
+    CHECK(conflated<MaybeDeep>({cleared, of_pair}) == std::vector<MaybeDeepD>{cleared, of_pair});
+}
+
+TEST_CASE("CSVC-11, TYPE-16i: nothing later hides a removal from a nullable that may have a value") {
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null{};
+    const MaybePairD given{PairD{.a = 1, .b = 2}};
+    const MaybePairD removal{PairD{.removed_ = {str{"a"}}}};
+    CHECK(conflated<MaybePair>({given, removal, null}) == std::vector<MaybePairD>{given, removal, null});
+    CHECK(conflated<MaybePair>({removal, null}) == std::vector<MaybePairD>{removal, null});
+    CHECK(conflated<MaybePair>({removal, null, given}) == std::vector<MaybePairD>{removal, null, given});
+    CHECK(conflated<MaybePair>({null, removal, null}) == std::vector<MaybePairD>{null});
+    // A field within one.
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const MaybeDeepD none{};
+    const MaybeDeepD deep{t::d_::Deep{.pair = PairD{.a = 1, .b = 2}, .maybe = given}};
+    const MaybeDeepD of_maybe{t::d_::Deep{.maybe = removal}};
+    const MaybeDeepD cleared{t::d_::Deep{.maybe = null}};
+    for (const MaybeDeepD& later : {cleared, none}) {
+        CHECK(conflated<MaybeDeep>({deep, of_maybe, later}) == std::vector<MaybeDeepD>{deep, of_maybe, later});
+        CHECK(conflated<MaybeDeep>({of_maybe, later}) == std::vector<MaybeDeepD>{of_maybe, later});
+    }
+    CHECK(conflated<MaybeDeep>({none, of_maybe, cleared}).front() == none);
+}
+
+TEST_CASE("CSVC-11, TYPE-16i: a whole tuple does not hide a removal from a nullable one") {
+    using Tuple = std::tuple<i64, std::optional<t::Pair>>;
+    using MaybeTuple = TS<Optional<Tuple>>;
+    using MaybeTupleD = Change<MaybeTuple>;
+    using TupleD = typename MaybeTupleD::delta_type;
+    const auto made = [](std::optional<i64> first, std::optional<nullable_delta<t::Pair, PairD>> second,
+                         const std::vector<i64>& removed) {
+        TupleD change;
+        change.updated = {first, std::move(second)};
+        change.removed.insert(removed.begin(), removed.end());
+        return MaybeTupleD{std::move(change)};
+    };
+    const PairD pair{.a = 1, .b = 2};
+    const MaybeTupleD null{};
+    const MaybeTupleD given = made(1, pair, {});
+    const MaybeTupleD whole = made(2, pair, {});
+    const MaybeTupleD removal = made(std::nullopt, std::nullopt, {0});
+    const MaybeTupleD within = made(3, PairD{.removed_ = {str{"a"}}}, {});
+    CHECK(conflated<MaybeTuple>({given, whole}) == std::vector<MaybeTupleD>{whole});
+    for (const MaybeTupleD& later : {whole, null}) {
+        for (const MaybeTupleD& loses : {removal, within}) {
+            CHECK(conflated<MaybeTuple>({loses, later}) == std::vector<MaybeTupleD>{loses, later});
+            CHECK(conflated<MaybeTuple>({given, loses, later}) == std::vector<MaybeTupleD>{given, loses, later});
+        }
+        CHECK(conflated<MaybeTuple>({null, within, later}) == std::vector<MaybeTupleD>{null, within, later});
+    }
+    CHECK(conflated<MaybeTuple>({null, removal}) == std::vector<MaybeTupleD>{null});
+}
+
+TEST_CASE("CSVC-11, TYPE-16i: the removal of what holds a nullable does not hide a removal from it") {
+    using MaybePair = TS<Optional<t::Pair>>;
+    const Change<MaybePair> removal{PairD{.removed_ = {str{"a"}}}};
+    using Keyed = TSD<i64, MaybePair>;
+    using KeyedD = Change<Keyed>;
+    const KeyedD of_key{{{1, removal}}, {}};
+    const KeyedD key{{}, {1}};
+    CHECK(conflated<Keyed>({of_key, key}) == std::vector<KeyedD>{of_key, key});
+    using DeepTS = hgraph::NativeTSB<t::Deep>;
+    using DeepD = Change<DeepTS>;
+    const DeepD of_field{.maybe = removal};
+    const DeepD field{.removed_ = {str{"maybe"}}};
+    CHECK(conflated<DeepTS>({of_field, field}) == std::vector<DeepD>{of_field, field});
+    using Listed = Growing<MaybePair>;
+    using ListedD = Change<Listed>;
+    const ListedD of_position{.updated = {{0, removal}}};
+    for (const ListedD& later : {ListedD{.removed = {0}}, ListedD{.size_modified = 0}}) {
+        CHECK(conflated<Listed>({of_position, later}) == std::vector<ListedD>{of_position, later});
+    }
+}
+
 TEST_CASE("CSVC-11: what is held grows with the parts named, and not with the offers") {
     Conflated<PairsD, Pairs> pending;
     for (i64 offer = 0; offer < 10'000; ++offer) {
@@ -211,6 +306,36 @@ TEST_CASE("CSVC-11, TYPE-16e: a list that drops a count from a size not known st
     // The size is known once a delta has given one.
     CHECK(conflated<Rows>({{.size_modified = 3}, {.size_modified = -1}, {.updated = {{2, 5}}}}) ==
           std::vector<RowsD>{{.size_modified = 2}, {.updated = {{2, 5}}, .size_modified = 3}});
+}
+
+TEST_CASE("CSVC-11, TYPE-16h: a removed list keeps its size where it had no value, which a step of its own finds") {
+    using Listed = hgraph::UnNamedTSB<Field<"_0", Rows>, Field<"_1", Int>>;
+    using ListedD = Change<Listed>;
+    ListedD removal;
+    removal.removed = {0};
+    const auto rows = [](RowsD change) {
+        ListedD made;
+        std::get<0>(made.updated) = std::move(change);
+        return made;
+    };
+    const ListedD sized = rows({.size_modified = 1});
+    const ListedD valued = rows({.updated = {{0, 7}}});
+    const ListedD empty = rows({.size_modified = 0});
+    // Not known to have a value, so not known to lose its size.
+    CHECK(conflated<Listed>({sized, removal}) == std::vector<ListedD>{sized, removal});
+    CHECK(conflated<Listed>({removal, valued}) == std::vector<ListedD>{removal, valued});
+    CHECK(conflated<Listed>({removal, removal}) == std::vector<ListedD>{removal});
+    // Known: the list is left with no position, whatever it held.
+    CHECK(conflated<Listed>({valued, removal}) == std::vector<ListedD>{empty, removal});
+    CHECK(conflated<Listed>({valued, removal, sized}) == std::vector<ListedD>{empty, sized});
+    // So what is held does not grow with the offers that give it and remove it.
+    Conflated<ListedD, Listed> pending;
+    for (i64 offer = 0; offer < 10'000; ++offer) {
+        pending.push(ListedD{valued});
+        pending.push(ListedD{removal});
+    }
+    pending.begin_cycle();
+    CHECK(pending.take() == std::vector<ListedD>{empty, removal});
 }
 
 TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {

@@ -244,13 +244,13 @@ analyser: partial
 
 - Resolves declared conversions in value functions, node hooks and graph composition. A list of concrete structs converts to a list of their abstract parent (OPS-6).
 - Selects the enum candidates for a written enum destination or an enum operand. Other pairings are rejected at the operator.
-- Resolves both service ID conversions to `str` (CSVC-23). Nonempty tuple delta text awaits TYPE-16.
+- Resolves both service ID conversions to `str` (CSVC-23).
 
 hgraph: partial
 
 - Emits the selected core conversion with its result type and native template arguments.
   An admitted integer literal can be written directly as an f64.
-- Left: nonempty tuple delta text (FMT-5).
+- Left: struct text candidates (#751).
 
 ## OPS-5
 
@@ -584,7 +584,7 @@ analyser: partial
 - A direct input's delta read needs its validity admission (TIME-1, TIME-4), as a child's does. This reads no whole collection payload, so it does not require every child to be valid.
 - An admitted result or nullable form needs no static proof of a tick; it handles a cycle with no delta (ERR-14, ERR-15).
 - A node's read of its own result's delta is `out.tick_read` (TIME-9).
-- Left: check struct and tuple removals (TYPE-16i).
+- A struct's delta has `removed`, a `set<str>` of its fields' names, and a tuple's `removed`, a `set<i64>` of its positions (TYPE-16i).
 
 hgraph: partial
 
@@ -592,17 +592,19 @@ hgraph: partial
   and nullable forms where selected.
 - A mapped window sampled on entry ticks without an arrival. Its key is
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
-- Left: Reports delta reads outside supported endpoint forms. The temporal
+- A struct's and a tuple's delta names in `removed` each scalar child that lost its value in the cycle.
+- Left: a lost child that is no scalar is not named, and a scalar child with no value that is written and
+  cleared in one evaluation can be named (#2026). Reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
 ## END-4
 
 analyser: partial
 
-- `invalidate` takes only the node's own `out`; a direct value or reference input is `endpoint.argument`.
+- `invalidate` takes the node's own `out` or a part of it (END-11); a direct value or reference input is `endpoint.argument`.
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
-- Left: `invalidate` of a part of `out` (#2024).
+- The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
 
 hgraph: partial
 
@@ -724,9 +726,18 @@ hgraph: partial
 
 ## END-11
 
-analyser: planned
+analyser: partial
 
-- Accept `invalidate` on a writable child endpoint of `out`. The analyser currently rejects `invalidate(out.b)` and `invalidate(out[1])` with `phase/endpoint.argument` ([#2024](https://github.com/hhenson/hgl-compiler/issues/2024)).
+- `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
+- A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
+- Left: a place in an input is `endpoint.argument`, as an input itself is under END-4, where the text has `binding.immutable`.
+
+hgraph: partial
+
+- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
+- A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
+- A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
+- Left: a dictionary's entry.
 
 ## ASG-1
 
@@ -1450,7 +1461,7 @@ analyser: partial
 - Core declares a native value candidate for `convert<str>(Type)`.
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
-- Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set and dictionary delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
+- Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set, dictionary and tuple delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
 - The formatter rechecks a selected unsized list converter using the ordinary fixed-list argument fit (TYPE-10), including for a fixed list nested in another list or held in a nullable.
 - A nullable field checks the text conversion of its payload type. The target writes that text when present and `null` when absent.
 - Left: struct text candidates (#751).
@@ -1462,7 +1473,7 @@ hgraph: partial
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
 - The empty tuple's text is `()`, from Core's zero-member candidate (hgl_core#235).
 - The runtime's value text for a duration (`hglrt::text_of`) uses the shared default formatter, so a compound value writes every unit it needs, largest first (`1m30s`, `1s500ms`), zero is `0s`, and a negative value has one leading minus (`-1h30m5s`) (#1725).
-- Collection delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
+- Collection and tuple delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
 
 ## FMT-6
@@ -1910,10 +1921,10 @@ hgraph: done
 hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
-- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
+- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). So is a delta that removes a part of a nullable struct or tuple not known to be null, which fails where that has a value (TYPE-16i), and the removal of a field or a position holding a list that grows, where the offers do not show that the list had a value (TYPE-16h). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
 - `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
-- Left: a call of a native adaptor with another delta (#2483), and a field that a struct's delta removes (#2024).
+- Left: a call of a native adaptor with another delta (#2483).
 
 ## CSVC-12
 
@@ -1980,7 +1991,7 @@ hgraph: partial
 - The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
 - `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
 - Of a channel that an HGL adaptor serves: an arrival is the delta of its tick, and is joined with no other. An argument is sent where it is readable whole.
-- Left: a call of a native adaptor with a delta that is not its value (#2483), and a field that a struct's delta removes (#2024).
+- Left: a call of a native adaptor with a delta that is not its value (#2483).
 
 ## CSVC-21
 
@@ -2180,7 +2191,7 @@ hgraph: done
 hgraph: partial
 
 - `not_null` of a scalar `T?` and of a `Quote?` passes on each value.
-- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
 
 ## FILT-6
 

@@ -13,6 +13,7 @@
 //! | `delta_value(a)` (END-3, ERR-14) | the plain read, or the read whose place takes a `result` where the analyser recorded it so ([`ExprKind::CheckedDelta`]): `::hglrt::fn_delta_value(a)`, `fn_delta_value_checked(a)` for a scalar |
 //! | `last_modified(a)` (END-6) | `::hglrt::fn_last_modified(a)` |
 //! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)`, marked in `invalidated_` where a handler also writes `out` (TIME-7, `nodes`) |
+//! | `invalidate(out.bid)`, `invalidate(out[i])` (END-11) | `::hglrt::invalidate_part(out_, {0}, where)`, the field or position at each step, or `invalidated_.part(...)` where a handler also writes `out` |
 //! | `is_active(a)`, an `endpoint<T>` argument of a native (TIME-9, TYPE-12) | `::hglrt::fn_is_active(a)`: the view itself, which the natives take as it is |
 //! | `clock.evaluation_time`, a property of a capability (CAP-1) | `clock.evaluation_time()`: the library's capability, made at the top of the hook |
 //!
@@ -22,7 +23,7 @@
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt, Value};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, LocalId, Stmt, Value};
 use hgl_analyser::{DeclarationKind, Detail, Injectable, NamedKind, Program, Type};
 
 use super::Emitter;
@@ -83,6 +84,53 @@ pub(super) fn capability_type(
 /// The endpoints' family.
 pub(super) struct Endpoints;
 
+/// One step of a place in a node's `out`.
+enum PlaceStep<'e> {
+    /// The field at this place in its struct.
+    Field(usize),
+    /// The part at `index` of a value of the type `of`.
+    Index { of: &'e Type, index: &'e Expr },
+}
+
+/// The local that `place` is in, and each step from there to it, the outermost
+/// first; none where it is no place of fields and indices alone.
+fn place_steps(place: &Expr) -> Option<(LocalId, Vec<PlaceStep<'_>>)> {
+    let (base, step) = match &place.kind {
+        ExprKind::Field { base, member } => (base, PlaceStep::Field(*member)),
+        ExprKind::Index { base, index } => (
+            base,
+            PlaceStep::Index {
+                of: &base.ty,
+                index,
+            },
+        ),
+        _ => return Some((place.local_read()?, Vec::new())),
+    };
+    let (root, mut steps) = place_steps(base)?;
+    steps.push(step);
+    Some((root, steps))
+}
+
+/// The position of each field or tuple position on the way from a local to
+/// `place`, a part of it; none where a step is any other.
+pub(super) fn constant_path(place: &Expr) -> Option<Vec<usize>> {
+    let (_, steps) = place_steps(place)?;
+    steps
+        .into_iter()
+        .map(|step| match step {
+            PlaceStep::Field(member) => Some(member),
+            PlaceStep::Index {
+                of: Type::Tuple(_),
+                index,
+            } => match index.kind {
+                ExprKind::Literal(Value::Int(position)) => usize::try_from(position).ok(),
+                _ => None,
+            },
+            PlaceStep::Index { .. } => None,
+        })
+        .collect()
+}
+
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a
     /// bound child (ERR-14, FN-14). A copy still refers to the same endpoint.
@@ -105,6 +153,36 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let at = self.source_location(endpoint.at);
         self.endpoint_view(scope, endpoint, &mut None, &at)
+    }
+
+    /// `invalidate` of `place`, a part of the node's `out` (END-11).
+    pub(super) fn invalidated_part(&mut self, scope: &mut Scope, place: &Expr) -> String {
+        let Some(path) = self.part_path(scope, place) else {
+            return self.missing(place.at, "`invalidate` of a dictionary's entry");
+        };
+        scope.acted = true;
+        let at = self.source_location(place.at);
+        self.invalidate_part(&path, &at)
+    }
+
+    /// The field, or the position as C++ gives it, at each step from the node's
+    /// `out` to `place`; none through a dictionary's entry.
+    fn part_path(&mut self, scope: &mut Scope, place: &Expr) -> Option<Vec<String>> {
+        let (root, steps) = place_steps(place)?;
+        if self.role(root) != Role::Out {
+            return None;
+        }
+        steps
+            .into_iter()
+            .map(|step| match step {
+                PlaceStep::Field(member) => Some(member.to_string()),
+                PlaceStep::Index {
+                    of: Type::List { .. } | Type::Tuple(_),
+                    index,
+                } => Some(self.expression(scope, index)),
+                PlaceStep::Index { .. } => None,
+            })
+            .collect()
     }
 
     /// Walk an endpoint path. At a binding every variable position or
@@ -478,6 +556,10 @@ impl Family for Endpoints {
             value @ Expr {
                 kind:
                     ExprKind::Endpoint {
+                        operation: EndpointOperation::Invalidate,
+                        ..
+                    }
+                    | ExprKind::ChildEndpoint {
                         operation: EndpointOperation::Invalidate,
                         ..
                     },

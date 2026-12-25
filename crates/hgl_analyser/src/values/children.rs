@@ -1030,6 +1030,81 @@ impl Typer<'_> {
         )
     }
 
+    /// `invalidate` of `argument`, where that is written as a place in the
+    /// node's own `out`, `out.bid` or `out[1]` (END-11: "`out`, or a place in
+    /// `out` that is an endpoint of its own (END-8) and that the node may
+    /// write"); none where it is not so written. The place is named and not
+    /// read; an index in it is read, as any value is.
+    pub(super) fn invalidated_place(&mut self, argument: &SourceUse) -> Option<(ExprKind, Type)> {
+        let named = argument.view().ungrouped();
+        let root = named.named_root()?;
+        let out = self
+            .local_use(root)
+            .filter(|&local| Some(local) == self.flow.out())?;
+        if root.at() == named.at() {
+            return None;
+        }
+        let rejected = Some((ExprKind::Unread, Type::Unknown));
+        let hook = self.modes.hook();
+        if hook == Some(Hook::Stop) {
+            self.out_lifecycle(
+                named.at(),
+                "`out` is written only in a `when`, and this is `stop`".to_string(),
+            );
+            return rejected;
+        }
+        let reported = self.results.diagnostics.len();
+        let naming = Some(root.at());
+        let place = self.with_position(Modes::NAMING, naming, |typer| {
+            typer.expression_use(named, None)
+        });
+        // It is no place, or no hook writes `out` here.
+        if self.results.diagnostics.len() != reported || hook != Some(Hook::When) {
+            return rejected;
+        }
+        // FN-16: a `ref` result designates one endpoint whole, which the node
+        // does not write.
+        if self.designates(out) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::BINDING_IMMUTABLE,
+                    named.at(),
+                    "`out` of a `ref` result designates one endpoint whole, and no part of it \
+                     is invalidated"
+                        .to_string(),
+                    "END-11",
+                )
+                .with_note("`invalidate(out)` leaves the result designating nothing"),
+            );
+            return rejected;
+        }
+        if !self.own_place(&place) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::ENDPOINT_ARGUMENT,
+                    named.at(),
+                    format!(
+                        "`invalidate` takes `out` or an endpoint in it, and `{}` is a part of a \
+                         value that is held whole",
+                        named.text()
+                    ),
+                    "END-11",
+                )
+                .with_note("an `atomic<V>`, a window and a `V?` have no child"),
+            );
+            return rejected;
+        }
+        Some((
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::Invalidate,
+                child: Box::new(place),
+            },
+            Type::Unknown,
+        ))
+    }
+
     /// Reports `child`, given to an endpoint at `at`, where that is in
     /// `start` (TIME-5: `start` "gives none to an endpoint operation":
     /// it runs before any input has a value).
