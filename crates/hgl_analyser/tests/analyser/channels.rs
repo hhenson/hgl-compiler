@@ -544,6 +544,30 @@ channel one_held<...As, ...Bs>(send: Box<...tuple<As, rolling_window<i64, 2>>, .
     );
 }
 
+/// SVC-41: a type that no lengths give a channel is judged by what it writes
+/// itself, whatever the channel's other type asks of the lengths.
+#[test]
+fn a_type_is_judged_where_the_other_leaves_it_no_lengths() {
+    channels(
+        r#"struct Whole<...Us> { all: tuple<...Us> }
+struct Box<T> { value: T }
+struct Pair2<A, B> { a: A
+ b: B }
+channel split_unsat<...Ts>(send: Box<...Ts>) -> tuple<Pair2<...Ts>, rolling_window<i64, 2>> #! local:type/channel.type SVC-41
+channel split_turned<...Ts>(send: tuple<Pair2<...Ts>, rolling_window<i64, 2>>) -> Box<...Ts> #! local:type/channel.type SVC-41
+channel split_plain<...Ts>(send: Box<...Ts>) -> Pair2<...Ts>
+channel bad_send(send: Box<i64, i64>) -> rolling_window<i64, 2> #! local:type/channel.type SVC-41; type/generic.argument_count GEN-2
+channel plain_send(send: Box<i64>) -> i64
+channel ch<A, B>(send: A) -> B
+adaptor bad serves ch<Box<i64, i64>, rolling_window<i64, 2>> { ch = quiet<rolling_window<i64, 2>>(1) } #! local:type/channel.type SVC-41; type/generic.argument_count GEN-2
+adaptor good serves ch<Box<i64>, i64> { ch = quiet<i64>(1) }
+channel no_length<...Bs{2:1}>(send: rolling_window<i64, 2>) -> Whole<...Bs> #! local:type/channel.type SVC-41; type/pack.cardinality GEN-10
+channel no_length_turned<...Bs{2:1}>(send: Whole<...Bs>) -> rolling_window<i64, 2> #! local:type/channel.type SVC-41; type/pack.cardinality GEN-10
+channel no_length_plain<...Bs{2:1}>(send: i64) -> Whole<...Bs> #! type/pack.cardinality GEN-10
+"#,
+    );
+}
+
 /// SVC-41, TYPE-9: "`atomic<S>` normalizes to S", so an `atomic` in the
 /// pattern of an expansion counts only where its payload cannot be such.
 #[test]

@@ -67,6 +67,8 @@ pub(crate) fn never(program: &Program, asked: &[(&Type, Ask<'_>)], beside: &[&Ty
         .into_iter()
         .any(|(strict, beside)| {
             walk.strict = strict;
+            // Only a pack that these types name has to have a length.
+            walk.packs.clear();
             let types = asked.iter().map(|(ty, _)| ty).chain(beside);
             let fit = Goal::all(types.map(|ty| walk.goal(ty, Ask::Fit)).collect());
             let asked = asked.iter().map(|&(ty, ask)| walk.goal(ty, ask));

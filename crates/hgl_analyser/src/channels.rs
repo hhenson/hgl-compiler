@@ -176,7 +176,10 @@ fn faults<'t>(
         let before = held.len();
         for (ask, why) in asks {
             held.push(ask);
-            if never(program, &held, beside) {
+            // Where those before it leave no lengths, it is judged alone. That
+            // adds no other report: lengths that suit all of them suit it.
+            if never(program, &held, beside) || (before > 0 && never(program, &held[before..], &[]))
+            {
                 // What no lengths give is not asked together with the rest.
                 held.truncate(before);
                 faults.push((part, ty, why));
