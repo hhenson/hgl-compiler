@@ -4,7 +4,8 @@
 //! the graph around are its *ports*. A port is a node of the inner graph for
 //! those that read it: it has a wire, a rank and readers. But it has no place
 //! in the frame and no record, since the value lies elsewhere. First come the
-//! entries of the split dictionaries, then what [`Wiring::outer`] brought in.
+//! entries of the split dictionaries, then what [`Wiring::outer`] and its like
+//! brought in.
 //!
 //! The inner plan is made with the record of the host, when the graph around
 //! has given all outputs their places. So the way from a port to its value is
@@ -14,19 +15,23 @@ use std::any::Any;
 use std::cell::Cell;
 use std::sync::Arc;
 
+use super::refs::Leads;
 use super::{Edge, Heard, Hooks, Kind, Kinds, NodeId, Sources, Wire, Wired, Wiring};
 use crate::dict::Dict;
 use crate::flow::{Flow, Job};
-use crate::host::{Find, Host, Join, State, Template, find_split};
+use crate::host::{ByKey, Find, Host, Join, State, Template, find_split};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
 use crate::outer::{MOST_SPLITS, Tell, tell};
 use crate::piece::{NodeDesc, Place};
 use crate::plan;
+use crate::refs::Ref;
 
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
     /// The number of that wiring's layout.
     around: LayoutId,
+    /// What the references of that wiring may name, while this one is wired.
+    pub(super) leads: Leads,
     /// The ports. Those of the splits come first.
     pub(crate) ports: Vec<Port>,
     /// The node that holds the member's key, if a node asked for it.
@@ -39,7 +44,23 @@ pub(crate) struct Port {
     pub(crate) node: u32,
     /// The node around that it leads to.
     around: u32,
+    /// The kind of `node`, which is another one for each type.
+    kind: u32,
+    how: Through,
     lead: Lead,
+}
+
+/// What a port gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Through {
+    /// The member's entry of a dictionary that the host splits.
+    Split,
+    /// The value.
+    Whole,
+    /// A dictionary, whose entries a reference in the member may name.
+    ByKey,
+    /// What a reference names, for a `ref` parameter.
+    Name,
 }
 
 /// Finds where the port `nth` leads: asks the graph around for the place, and
@@ -57,6 +78,8 @@ struct Led {
 enum To {
     Split(Find),
     Whole(Tell),
+    /// A dictionary that is also looked at by key.
+    Dict(Tell, Find),
 }
 
 fn lead_split<V: Stored>(
@@ -72,6 +95,21 @@ fn lead_split<V: Stored>(
     Led {
         to: To::Split(find_split(dict)),
         seen: tell(entry),
+    }
+}
+
+/// For a dictionary that is read by key.
+fn lead_dict<V: Stored>(
+    _: usize,
+    around: &mut Sources<'_>,
+    inner: &mut Kinds,
+    node: &Wired,
+) -> Led {
+    let dict = around.next::<Dict<V>>();
+    inner.lead(node, dict.inner());
+    Led {
+        to: To::Dict(tell(dict), find_split(dict)),
+        seen: tell(dict.inner()),
     }
 }
 
@@ -240,14 +278,23 @@ impl Map {
             mut inner,
         } = self;
         let (mut splits, mut wholes, mut ports) = (Vec::new(), Vec::new(), Vec::new());
+        let mut by_key = Vec::new();
         let outer = inner.outer.as_ref();
         for (nth, port) in outer.iter().flat_map(|outer| &outer.ports).enumerate() {
             let node = &inner.graph.nodes[port.node as usize];
+            // Before the lead takes the connection.
+            let up = around.next_by_key();
             let Led { to, seen } = (port.lead)(nth, around, &mut inner.kinds, node);
             ports.push(seen);
             match to {
                 To::Split(find) => splits.push(find),
                 To::Whole(tell) => wholes.push(tell),
+                To::Dict(tell, find) => {
+                    wholes.push(tell);
+                    if inner.graph.refs.by_key(port.node).is_some() {
+                        by_key.push(ByKey { find, up });
+                    }
+                }
             }
         }
         let plan = inner.plan();
@@ -258,6 +305,7 @@ impl Map {
             plan: Arc::new(plan),
             splits: splits.into(),
             wholes: wholes.into(),
+            by_key: by_key.into(),
             ports: ports.into(),
             result: tell(result),
         };
@@ -274,7 +322,7 @@ pub struct Ports<'w> {
 
 impl Ports<'_> {
     fn split<V: Stored>(&mut self, dict: Wire<Dict<V>>) -> Wire<V> {
-        self.inner.port(dict.node, lead_split::<V>)
+        self.inner.port(dict.node, Through::Split, lead_split::<V>)
     }
 }
 
@@ -320,6 +368,8 @@ struct Reads {
     active: bool,
     /// Through one that hears also of keys.
     keys: bool,
+    /// Through one that hears of single keys, from the host.
+    by_key: bool,
 }
 
 impl Wiring {
@@ -346,6 +396,7 @@ impl Wiring {
             storage: self.storage,
             outer: Some(Outer {
                 around: self.layout.id(),
+                leads: std::mem::take(&mut self.graph.refs.leads),
                 ports: Vec::new(),
                 key: None,
             }),
@@ -355,6 +406,9 @@ impl Wiring {
         let split = member.ports().len();
         debug_assert!(split <= MOST_SPLITS);
         let result = inner(&mut member, entries);
+        if let Some(outer) = &mut member.outer {
+            self.graph.refs.leads = std::mem::take(&mut outer.leads);
+        }
         // First, as it refuses a wire of another wiring.
         member.result(result);
         let own = |port: &Port| port.node != result.node.index;
@@ -364,7 +418,7 @@ impl Wiring {
         );
 
         let sink = !member.sinks.is_empty();
-        let (edges, stops) = member.edges_around(split);
+        let (edges, stops) = member.edges_around(split, |port| self.is_by_key(port));
         let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<V>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -393,7 +447,52 @@ impl Wiring {
     ///
     /// Panics if it is of another one, or if this is no such inside.
     pub fn outer<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
-        self.port(wire.node, lead_whole::<T>)
+        self.port(wire.node, Through::Whole, lead_whole::<T>)
+    }
+
+    /// A dictionary of the graph around that the nodes of a member read by key:
+    /// for [`select`](Self::select), and for a [`Keyed`](crate::Keyed). A member
+    /// wakes for the keys that its references name, and not for the others.
+    ///
+    /// Panics as [`outer`](Self::outer) does.
+    pub fn outer_dict<T: Stored>(&mut self, dict: Wire<Dict<T>>) -> Wire<Dict<T>> {
+        self.port(dict.node, Through::ByKey, lead_dict::<T>)
+    }
+
+    /// What a reference leads to in the graph around, for the `ref` parameters
+    /// ([`Named`](crate::Named)) in a member. `wire` is one that
+    /// [`follow`](Self::follow), [`select`](Self::select) or this gave there.
+    ///
+    /// Panics if it is another, or as [`outer`](Self::outer) does. An input that
+    /// is no `ref` parameter takes the wire of `outer`: with this one,
+    /// [`plan`](Self::plan) panics.
+    pub fn outer_ref<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
+        let outer = self.outer.as_ref().expect(NO_OUTER);
+        let around = wire.node.of(outer.around);
+        let leads = outer.leads.get(&around);
+        let mut leads = leads
+            .expect("`outer_ref` takes what follows a reference")
+            .clone();
+        for candidate in &mut leads {
+            // Another type is not named, and has no port.
+            if !candidate.is::<T>() {
+                continue;
+            }
+            let node = NodeId {
+                index: candidate.node,
+                ..wire.node
+            };
+            let port = if candidate.keyed {
+                self.port::<Dict<T>>(node, Through::ByKey, lead_dict::<T>)
+                    .node
+            } else {
+                self.port::<T>(node, Through::Whole, lead_whole::<T>).node
+            };
+            candidate.node = port.index;
+        }
+        let name = self.port::<Ref<T>>(wire.node, Through::Name, lead_whole::<Ref<T>>);
+        self.graph.refs.leads.insert(name.node.index, leads);
+        self.wire(name.node.index)
     }
 
     /// The key of the member. Panics if this is not the inside of a
@@ -411,11 +510,17 @@ impl Wiring {
         key
     }
 
-    /// Adds the port that leads to a node around.
-    fn port<T: Stored>(&mut self, around: NodeId, lead: Lead) -> Wire<T> {
+    /// The port that leads to a node around. A value that comes in twice has one,
+    /// so that the host looks at it once.
+    fn port<T: Stored>(&mut self, around: NodeId, how: Through, lead: Lead) -> Wire<T> {
         let outer = self.outer.as_ref().expect(NO_OUTER);
         let around = around.of(outer.around);
         let (kind, PortsOf(ports)) = self.kinds.of::<PortsOf<T>>();
+        let same = |port: &&Port| (port.around, port.kind, port.how) == (around, kind, how);
+        let known = outer.ports.iter().find(same).map(|port| port.node);
+        if let Some(known) = known.filter(|_| how != Through::Split) {
+            return self.wire(known);
+        }
         let of_kind = ports.len() as u32;
         ports.push(None);
         let wire = self.add(kind, of_kind, 0, |_| {});
@@ -423,6 +528,8 @@ impl Wiring {
             outer.ports.push(Port {
                 node: wire.node.index,
                 around,
+                kind,
+                how,
                 lead,
             });
         }
@@ -434,10 +541,19 @@ impl Wiring {
         self.outer.as_ref().map_or(&[], |outer| &outer.ports)
     }
 
+    /// Whether a node of it is a dictionary around, read by key.
+    pub(super) fn is_by_key(&self, node: u32) -> bool {
+        let ports = self.ports();
+        let port = ports.binary_search_by_key(&node, |port| port.node);
+        port.is_ok_and(|port| ports[port].how == Through::ByKey)
+    }
+
     /// What the host of these members reads in the graph around, and how. The
     /// first `split` are dictionaries that it splits. A port after these that no
-    /// used node reads goes (FN-3). Gives too whether a used node has a `stop`.
-    fn edges_around(&mut self, split: usize) -> (Vec<Edge>, bool) {
+    /// used node reads goes (FN-3). `by_key` says of a node around whether it is
+    /// itself a port that is read by key. Gives too whether a used node has a
+    /// `stop`.
+    fn edges_around(&mut self, split: usize, by_key: impl Fn(u32) -> bool) -> (Vec<Edge>, bool) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
@@ -445,10 +561,11 @@ impl Wiring {
         let mut reads = vec![Reads::default(); used.len()];
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
-                let Reads { any, active, keys } = &mut reads[input.node() as usize];
-                *any = true;
-                *active |= !input.passive();
-                *keys |= input.keys();
+                let reads = &mut reads[input.node() as usize];
+                reads.any = true;
+                reads.active |= !input.passive();
+                reads.keys |= input.keys();
+                reads.by_key |= input.by_key();
             }
         }
         let mut edges = Vec::new();
@@ -461,15 +578,32 @@ impl Wiring {
             &outer.ports
         });
         for (nth, port) in ports.enumerate() {
-            let Reads { active, keys, .. } = reads[port.node as usize];
-            // What only passive inputs read in a member wakes none (TIME-3).
-            let passive = nth >= split && !active;
-            let keys = nth < split || keys;
-            let marks = if passive { Edge::PASSIVE } else { 0 } | if keys { Edge::KEYS } else { 0 };
+            let reads = reads[port.node as usize];
+            let mut marks = 0;
+            if nth < split || reads.keys || reads.by_key {
+                marks |= Edge::KEYS;
+            }
+            if port.how == Through::Name {
+                marks |= Edge::NAMES;
+            }
+            if reads.by_key {
+                self.graph.refs.by_key.push(port.node);
+            }
+            if nth >= split && !reads.active {
+                marks |= match (reads.by_key, by_key(port.around)) {
+                    // What only passive inputs read in a member wakes none (TIME-3).
+                    (false, _) => Edge::PASSIVE,
+                    // The host around wakes this one, for the keys that it wants.
+                    (true, true) => Edge::PASSIVE | Edge::BY_KEY,
+                    // In the frame of the dictionary, the host is one of its readers.
+                    (true, false) => 0,
+                };
+            }
             edges.push(Edge::new(port.around, marks));
         }
         (edges, stops)
     }
 }
 
+/// Why there is nothing around.
 const NO_OUTER: &str = "this wiring is not the inside of a `map`";

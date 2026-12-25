@@ -22,7 +22,7 @@
 
 use std::sync::Arc;
 
-use crate::dict::{Dict, Entries, Fate, Keys};
+use crate::dict::{Dict, Entries, Fate, Keys, last_generation};
 use crate::due::Due;
 use crate::failure::{Failure, Step};
 use crate::flow::{Flow, Job};
@@ -35,6 +35,7 @@ use crate::plan::Plan;
 use crate::sched::InstanceId;
 use crate::views::{NEVER, News, Time};
 use crate::wakes::Found;
+use crate::wants::Wants;
 
 /// Which keys have a member, where a `map` splits two dictionaries (MAP-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +97,8 @@ pub(crate) struct State {
     hints: Hints,
     /// The first of these, as the host's own wake.
     wakes: Wakes,
+    /// Which keys of the dictionaries around the members select.
+    wants: Wants,
     /// The first failure of the turn. It leaves the host at the end (MAP-12).
     failed: Option<Box<Failure>>,
     /// The first failure of a `stop` after a member that did not start. The end
@@ -120,6 +123,7 @@ impl State {
             raised: 0,
             hints: Hints::new(),
             wakes: Wakes::new(),
+            wants: Wants::new(),
             failed: None,
             unstopped: None,
         }
@@ -152,15 +156,6 @@ impl State {
         }
         self.raised = self.ended.len();
     }
-}
-
-/// A slot whose generation is this one gets no member any more: the next number
-/// would be one that it had.
-fn last_generation() -> u32 {
-    #[cfg(test)]
-    return crate::trial::last_generation();
-    #[cfg(not(test))]
-    u32::MAX
 }
 
 /// The number of a member in the queue of its host.
@@ -197,6 +192,15 @@ pub(crate) fn find_split<V: Stored>(link: Link<Dict<V>>) -> Find {
     Box::new(move |lower, now| Split::of(lower.input(link, now)))
 }
 
+/// A dictionary around that the members read by key.
+pub(crate) struct ByKey {
+    /// How to find it, as with one that is split.
+    pub(crate) find: Find,
+    /// Its number among those of the host around this one, where that wakes this
+    /// host by key too. Otherwise each tick of the dictionary does.
+    pub(crate) up: Option<u32>,
+}
+
 /// What a host is, but for the type of its result. It does not change, and all
 /// instances of the graph around share it.
 pub(crate) struct Template {
@@ -209,6 +213,8 @@ pub(crate) struct Template {
     pub(crate) splits: Box<[Find]>,
     /// What is new at each port that is no split, as the host sees it.
     pub(crate) wholes: Box<[Tell]>,
+    /// The dictionaries that they read by key.
+    pub(crate) by_key: Box<[ByKey]>,
     /// What is new at each port, as a member sees it.
     pub(crate) ports: Box<[Tell]>,
     /// What is new at a member's result.
@@ -297,6 +303,7 @@ impl Template {
             self.gather_split(turn, split);
         }
         self.gather_wholes(turn);
+        self.gather_wants(turn);
         self.gather_wakes(turn);
     }
 
@@ -407,6 +414,51 @@ impl Template {
                     self.wake_member(turn.slab, &mut turn.own.due, slot, port, news);
                 }
             }
+        }
+    }
+
+    /// The keys that the members select from a dictionary around. It goes through
+    /// those that changed or those that are wanted, whichever are fewer.
+    fn gather_wants(&self, turn: &mut Turn<'_>) {
+        let Turn {
+            now,
+            host,
+            slab,
+            own,
+            ..
+        } = turn;
+        let State { wants, due, .. } = &mut **own;
+        for (nth, by_key) in self.by_key.iter().enumerate() {
+            let split = (by_key.find)(host, *now);
+            let keys = split.keys();
+            let same = wants.there(nth, keys.is_some());
+            let wants = &*wants;
+            let mut wake = |key| self.wake_wanting(slab, due, wants, nth, key);
+            match keys {
+                // It was an entry itself, and came or left with all its keys.
+                _ if !same => wants.each_key(nth, wake),
+                None => {}
+                Some(keys) if keys.touched(*now).len() <= wants.keys(nth) => {
+                    let touched = keys.touched(*now).iter();
+                    let news = touched.filter(|at| keys.is_news(**at, *now));
+                    news.for_each(|at| wake(keys.key(*at)));
+                }
+                Some(keys) => wants.each_key(nth, |key| {
+                    if keys.find(key).is_some_and(|at| keys.is_news(at, *now)) {
+                        wake(key);
+                    }
+                }),
+            }
+        }
+    }
+
+    /// Makes whoever wants a key of a dictionary due, and its member. It needs
+    /// nothing of the other steps: the entry of the key may have changed between
+    /// two members (#3022).
+    fn wake_wanting(&self, slab: &mut Slab, due: &mut Due, wants: &Wants, dict: usize, key: i64) {
+        for (slot, node) in wants.of(dict, key) {
+            self.plan.levels.add(slab.one(slot).0.due(), node);
+            due.add(slot);
         }
     }
 
@@ -552,6 +604,7 @@ impl Template {
     fn stop_member(&self, turn: &mut Turn<'_>, slot: u32) -> Result<(), Box<Failure>> {
         let own = &mut *turn.own;
         own.due.remove(slot);
+        own.wants.leave(slot);
         own.members[slot as usize].live = false;
         own.ended.push(slot);
         let (frame, _) = turn.slab.one(slot);
@@ -561,7 +614,7 @@ impl Template {
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
             // That may be this cycle, where the graph around ends or fails.
-            started: frame.started(),
+            started: frame.read().started(),
             stops: true,
             others: None,
         };
@@ -588,14 +641,14 @@ impl Template {
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
             // Not "it was never walked": it may have waited in the middle.
-            started: frame.started(),
+            started: frame.read().started(),
             stops: false,
             others: Some(others),
         };
         let mut frame = frame.inside(&up);
         let generation = own.members[slot as usize].generation;
         let number = number(slot, generation);
-        let mut cx = Cx::new(turn.now, number, &mut own.hints, true);
+        let mut cx = Cx::new(turn.now, number, &mut own.hints, true).wanting(slot, &mut own.wants);
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
         if matches!(walked, Ok(Walked::Waits)) {
             own.due.add(slot);
@@ -638,7 +691,8 @@ impl Template {
     }
 
     /// Step 4, when no member is due: the slots that ended get their next
-    /// generation, and the host asks for the first wake of its members.
+    /// generation, and the host asks for the first wake of its members and for the
+    /// keys that these want.
     fn finish(&self, turn: &mut Turn<'_>, cx: &mut Cx<'_>) {
         let Turn { slab, own, .. } = turn;
         own.raise();
@@ -646,8 +700,10 @@ impl Template {
             members,
             hints,
             wakes,
+            wants,
             ..
         } = &mut **own;
+        wants.settle(|dict| self.by_key[dict as usize].up, cx);
         let first = hints.first_wake(|at, hint| find(&self.plan, slab, members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);
         if let Some(at) = wakes.after(turn.now + 1) {

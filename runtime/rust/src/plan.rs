@@ -42,6 +42,8 @@ pub struct Plan {
     /// The nodes with a `start` and those with a `stop`, by `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
+    /// The nodes that are due when an instance starts, by `seq`, rising.
+    pub(crate) begins: Box<[u32]>,
     /// The `seq` of each wired node, or [`UNUSED`].
     seqs: Box<[u32]>,
     result: Option<AnyLink>,
@@ -215,6 +217,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         result,
         storage,
         outer,
+        begins,
         ..
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
@@ -265,7 +268,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         (result.link)(&kinds, node)
     });
     let ports = ports.iter().map(|port| {
-        let Heard { all, splitters } = readers.hear(port.node, &seqs, &mut woken);
+        let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
         let all = all.into();
         Hearers { all, splitters }
     });
@@ -278,7 +281,11 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         at: kinds.key(),
         readers: readers.hear(key, &seqs, &mut woken).all.into(),
     });
+    let begins = begins.iter().map(|node| seqs[*node as usize]);
+    let mut begins: Vec<u32> = begins.filter(|seq| *seq != UNUSED).collect();
+    begins.sort_unstable();
     Plan {
+        begins: begins.into(),
         owners: layout.owners(),
         layout: Arc::new(layout),
         records,
@@ -386,45 +393,71 @@ impl Readers {
     }
 
     /// The nodes that a tick of `node` wakes, each once: those that read it
-    /// through an input that is not passive (TIME-3). With each comes whether
-    /// it hears also of keys without a value.
-    fn woken(&self, node: u32) -> impl Iterator<Item = (u32, bool)> {
+    /// through an input that is not passive (TIME-3). With each comes what it
+    /// hears of.
+    fn woken(&self, node: u32) -> impl Iterator<Item = (u32, Hears)> {
         let mut edges = self.of(node);
         std::iter::from_fn(move || {
             loop {
                 // What one node reads twice lies here twice in a row.
                 let reader = edges.first()?.node();
-                let (mut active, mut keys) = (false, false);
+                let (mut keys, mut value, mut name) = (false, false, false);
                 while let Some((edge, rest)) = edges.split_first()
                     && edge.node() == reader
                 {
-                    active |= !edge.passive();
                     keys |= !edge.passive() && edge.keys();
+                    value |= !edge.passive() && !edge.names();
+                    name |= !edge.passive() && edge.names();
                     edges = rest;
                 }
-                if active {
-                    return Some((reader, keys));
+                match (keys, value, name) {
+                    (_, false, false) => {}
+                    (true, ..) => return Some((reader, Hears::Keys)),
+                    (_, true, false) => return Some((reader, Hears::Value)),
+                    (_, true, true) => return Some((reader, Hears::Both)),
+                    (_, false, true) => return Some((reader, Hears::Name)),
                 }
             }
         })
     }
 
-    /// The same nodes by `seq`, those that hear of keys first. They are written
-    /// into `woken`.
+    /// The same nodes by `seq`, in the order of [`Hears`]. They are written into
+    /// `woken`.
     fn hear<'w>(&self, node: u32, seqs: &[u32], woken: &'w mut Vec<u32>) -> Heard<'w> {
         woken.clear();
-        let mut splitters = 0;
-        for (reader, keys) in self.woken(node) {
+        // Where the nodes of each kind end, but for the last kind.
+        let mut ends = [0; Hears::Name as usize];
+        for (reader, hears) in self.woken(node) {
+            let mut at = woken.len();
             woken.push(seqs[reader as usize]);
-            if keys {
-                let last = woken.len() - 1;
-                woken.swap(splitters, last);
-                splitters += 1;
+            // Each kind after its own gives its first place for its next one.
+            for end in ends[hears as usize..].iter_mut().rev() {
+                woken.swap(*end, at);
+                at = *end;
+                *end += 1;
             }
         }
-        let all = woken;
-        Heard { all, splitters }
+        let [splitters, names, values] = ends;
+        Heard {
+            all: woken,
+            splitters,
+            values,
+            names,
+        }
     }
+}
+
+/// What a reader hears of at an output.
+#[derive(Clone, Copy)]
+enum Hears {
+    /// The value, and also keys that come or go without one.
+    Keys,
+    /// The value.
+    Value,
+    /// The value, and what a reference names.
+    Both,
+    /// What a reference names, and not the value of that.
+    Name,
 }
 
 /// The used nodes, each after the last of its inputs, depth first.

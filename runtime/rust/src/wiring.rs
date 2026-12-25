@@ -9,7 +9,7 @@
 //! no node costs an allocation.
 //!
 //! A `map` has a graph of its own, which is wired by a [`Wiring`] inside this
-//! one (`map`).
+//! one (`map`). References and what they may name are wired in `refs`.
 
 use std::any::{Any, TypeId};
 use std::cell::Cell;
@@ -23,9 +23,11 @@ use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Plan, Record};
 
 mod map;
+mod refs;
 
 use map::Outer;
 pub use map::Splits;
+use refs::{Candidate, References};
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
 ///
@@ -92,26 +94,41 @@ impl Edge {
     /// The input is passive by declaration.
     pub(crate) const PASSIVE: u32 = 1 << 31;
     /// It hears also of keys that come or go without a value: a `map` splits
-    /// the dictionary (MAP-10).
+    /// the dictionary (MAP-10), or a reference names an entry of it.
     pub(crate) const KEYS: u32 = 1 << 30;
+    /// It reads what a reference names, and not the value of that.
+    pub(crate) const NAMES: u32 = 1 << 29;
+    /// It hears of single keys of a dictionary around the graph, from the host.
+    /// Such an input is passive too.
+    pub(crate) const BY_KEY: u32 = 1 << 28;
+    const MARKS: u32 = Self::PASSIVE | Self::KEYS | Self::NAMES | Self::BY_KEY;
 
     /// The connection to `node`, with some of the marks above.
     pub(crate) fn new(node: u32, marks: u32) -> Self {
-        assert!(node < Self::KEYS, "a graph has fewer than 2^30 nodes");
+        // A frame of 4 GiB has no room for more: a node takes 16 bytes.
+        assert!(node < Self::BY_KEY, "a graph has fewer than 2^28 nodes");
         Edge(node | marks)
     }
 
     pub(crate) fn node(self) -> u32 {
-        self.0 & !(Self::PASSIVE | Self::KEYS)
+        self.0 & !Self::MARKS
     }
 
     /// The marks alone.
     pub(crate) fn marks(self) -> u32 {
-        self.0 & (Self::PASSIVE | Self::KEYS)
+        self.0 & Self::MARKS
     }
 
     pub(crate) fn keys(self) -> bool {
         self.0 & Self::KEYS != 0
+    }
+
+    pub(crate) fn names(self) -> bool {
+        self.0 & Self::NAMES != 0
+    }
+
+    pub(crate) fn by_key(self) -> bool {
+        self.0 & Self::BY_KEY != 0
     }
 
     pub(crate) fn passive(self) -> bool {
@@ -136,6 +153,7 @@ pub(crate) struct Wired {
 pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
     edges: Vec<Edge>,
+    refs: References,
 }
 
 impl Graph {
@@ -158,13 +176,22 @@ pub struct Edges<'w> {
     /// The bits of `Piece::PASSIVE` from this input on.
     passive: u64,
     rank: u32,
+    /// What a reference that the node gives may name.
+    candidates: Vec<Candidate>,
+    /// Whether the node runs in the first cycle, whatever ticks.
+    begins: bool,
 }
 
 impl Edges<'_> {
     pub(crate) fn add<T>(&mut self, wire: Wire<T>) {
-        let node = wire.node.of(self.wiring);
+        self.add_marked(wire.node.of(self.wiring), 0);
+    }
+
+    /// Adds the connection of the input at hand.
+    fn add_marked(&mut self, node: u32, marks: u32) {
         let passive = self.passive & 1 != 0;
-        self.add_edge(Edge::new(node, if passive { Edge::PASSIVE } else { 0 }));
+        let passive = if passive { Edge::PASSIVE } else { 0 };
+        self.add_edge(Edge::new(node, marks | passive));
     }
 
     fn add_edge(&mut self, edge: Edge) {
@@ -248,31 +275,52 @@ impl Kinds {
         let mut from = Sources {
             kinds: self,
             graph,
+            node,
             edges,
+            candidates: 0,
         };
         self.all[kind as usize].record(of_kind, &mut from, readers, to);
     }
 }
 
-/// The nodes that hear of an output, by `seq`. The first ones hear also of keys
-/// that come or go without a value.
+/// The nodes that hear of an output, by `seq`. Those that hear of the same lie
+/// together.
 #[derive(Clone, Copy)]
 pub(crate) struct Heard<'a> {
     pub(crate) all: &'a [u32],
+    /// How many, the first ones, hear also of keys that come or go without a
+    /// value.
     pub(crate) splitters: usize,
+    /// How many, the first ones, hear of the value.
+    pub(crate) values: usize,
+    /// Where those begin that hear of what a reference names. They are the last
+    /// ones, and the first of them may hear of the value too.
+    pub(crate) names: usize,
 }
 
 /// Finds the places of one node's inputs, one after the other.
 pub struct Sources<'w> {
     kinds: &'w Kinds,
     graph: &'w Graph,
+    /// The node itself.
+    node: u32,
     edges: slice::Iter<'w, Edge>,
+    /// How many candidates the inputs so far have.
+    candidates: u32,
 }
 
 impl Sources<'_> {
     pub(crate) fn next<T: Stored>(&mut self) -> Link<T> {
-        let edge = self.edges.next().expect("a node has all its inputs");
-        self.kinds.link(&self.graph.nodes[edge.node() as usize])
+        let node = self.next_edge().node();
+        self.link(node)
+    }
+
+    fn next_edge(&mut self) -> Edge {
+        *self.edges.next().expect("a node has all its inputs")
+    }
+
+    fn link<T: Stored>(&self, node: u32) -> Link<T> {
+        self.kinds.link(&self.graph.nodes[node as usize])
     }
 }
 
@@ -404,6 +452,8 @@ pub struct Wiring {
     /// The nodes with a `stop`. A `map` whose members use one of them has a `stop`
     /// too.
     stops: Vec<u32>,
+    /// The nodes that run in the first cycle, whatever ticks.
+    pub(crate) begins: Vec<u32>,
     /// What it has of the wiring around, if it is that of a `map`'s members.
     pub(crate) outer: Option<Outer>,
 }
@@ -425,6 +475,7 @@ impl Wiring {
             result: None,
             storage: Storage::default(),
             stops: Vec::new(),
+            begins: Vec::new(),
             outer: None,
         }
     }
@@ -469,22 +520,36 @@ impl Wiring {
             graph: &mut self.graph,
             passive,
             rank: 0,
+            candidates: Vec::new(),
+            begins: false,
         };
         wire(&mut edges);
-        let rank = edges.rank;
+        let Edges {
+            rank,
+            candidates,
+            begins,
+            ..
+        } = edges;
         // A number that is too high fails when the node is read or planned.
         let index = self.graph.nodes.len() as u32;
+        if begins {
+            self.begins.push(index);
+        }
+        self.graph.refs.may_name(index, candidates);
         self.graph.nodes.push(Wired {
             kind,
             of_kind,
             rank,
             edges: first,
         });
+        self.wire(index)
+    }
+
+    /// The wire of one of its nodes, which gives a `T`.
+    fn wire<T>(&self, index: u32) -> Wire<T> {
+        let wiring = self.layout.id();
         Wire {
-            node: NodeId {
-                wiring: self.layout.id(),
-                index,
-            },
+            node: NodeId { wiring, index },
             of: PhantomData,
         }
     }

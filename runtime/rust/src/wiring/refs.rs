@@ -1,0 +1,263 @@
+//! The wiring of references: what each one may name, and the resolvers that
+//! follow them.
+//!
+//! What a reference may name is known when its node is wired: what the node's
+//! `ref` parameters may name, and the entries of the dictionaries that it may
+//! select from. So a resolver is wired after all of these, and hears of each.
+//! See `crate::refs` for what it does then.
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, DefaultHasher};
+
+use super::{Edge, Edges, Heard, Hooks, Kind, NodeId, Sources, Wire, Wiring};
+use crate::dict::Dict;
+use crate::memory::{Layout, Link, Off, Records, Room, Stored};
+use crate::refs::{self, Follower, KeyedLink, NamedLink, Ref, Resolver, Source};
+
+/// One endpoint, or one dictionary of endpoints, that a reference may name.
+#[derive(Clone, Copy)]
+pub(super) struct Candidate {
+    pub(super) node: u32,
+    /// Whether it is a dictionary, by its entries.
+    pub(super) keyed: bool,
+    /// The type of the endpoints.
+    of: TypeId,
+}
+
+impl Candidate {
+    fn new<T: Stored>(node: u32, keyed: bool) -> Self {
+        let of = TypeId::of::<T>();
+        Candidate { node, keyed, of }
+    }
+
+    /// Whether a `Ref<T>` may name it.
+    pub(super) fn is<T: Stored>(&self) -> bool {
+        self.of == TypeId::of::<T>()
+    }
+}
+
+/// What is listed by node. It is only looked up.
+type ByNode<T> = HashMap<u32, T, BuildHasherDefault<DefaultHasher>>;
+
+/// What each designation may name, by the node that holds it: a resolver, or a
+/// port for one.
+pub(super) type Leads = ByNode<Vec<Candidate>>;
+
+/// What a graph knows of its references.
+#[derive(Default)]
+pub(super) struct References {
+    /// What the result of a node may name, for each that has candidates.
+    results: ByNode<Vec<Candidate>>,
+    pub(super) leads: Leads,
+    /// The resolver of each result that is followed.
+    follows: ByNode<u32>,
+    /// The dictionaries around that are read by key, rising. The place in this
+    /// list is the number that the host knows one by.
+    pub(super) by_key: Vec<u32>,
+}
+
+impl References {
+    /// Notes what the result of a node may name.
+    pub(super) fn may_name(&mut self, node: u32, candidates: Vec<Candidate>) {
+        if !candidates.is_empty() {
+            self.results.insert(node, candidates);
+        }
+    }
+
+    /// The number of a dictionary that is read by key, if it is one.
+    pub(super) fn by_key(&self, node: u32) -> Option<u32> {
+        let nth = self.by_key.binary_search(&node).ok()?;
+        Some(nth as u32)
+    }
+}
+
+impl Edges<'_> {
+    /// Adds what a `ref` parameter is given.
+    pub(crate) fn add_named<T: Stored>(&mut self, wire: Wire<T>) {
+        let node = wire.node.of(self.wiring);
+        if let Some(leads) = self.graph.refs.leads.get(&node) {
+            self.candidates.extend(leads);
+            self.add_marked(node, Edge::NAMES);
+        } else {
+            // An ordinary connection. The reference to it is there from the
+            // start, and its ticks do not wake the node (TIME-10).
+            self.candidates.push(Candidate::new::<T>(node, false));
+            self.begins = true;
+            self.add_edge(Edge::new(node, Edge::PASSIVE));
+        }
+    }
+
+    /// Adds a dictionary whose entries the node may name.
+    pub(crate) fn add_keyed<T: Stored>(&mut self, dict: Wire<Dict<T>>) {
+        let node = dict.node.of(self.wiring);
+        self.candidates.push(Candidate::new::<T>(node, true));
+        self.add(dict);
+    }
+}
+
+impl Sources<'_> {
+    /// Where the next input, a `ref` parameter, is found.
+    pub(crate) fn named<T: Stored>(&mut self) -> NamedLink<T> {
+        let (edge, base) = (self.next_edge(), self.candidates);
+        let (cell, count) = if edge.names() {
+            let leads = &self.graph.refs.leads[&edge.node()];
+            (Some(self.link(edge.node())), leads.len() as u32)
+        } else {
+            (None, 1)
+        };
+        self.candidates += count;
+        NamedLink { base, cell }
+    }
+
+    /// Where the next input is found, if it is a dictionary with entries to name.
+    pub(crate) fn keyed<T: Stored>(&mut self) -> KeyedLink<T> {
+        let base = self.candidates;
+        self.candidates += 1;
+        let dict = self.next();
+        KeyedLink { base, dict }
+    }
+
+    /// Whether the next input hears of single keys, from the host: then the number
+    /// of the dictionary there.
+    pub(super) fn next_by_key(&self) -> Option<u32> {
+        let edge = self.edges.as_slice().first()?;
+        let number = || self.graph.refs.by_key(edge.node());
+        edge.by_key().then(number)?
+    }
+
+    /// What the resolver at hand may be told to follow.
+    fn candidates<T: Stored>(&mut self) -> Box<[refs::Candidate<T>]> {
+        let leads = &self.graph.refs.leads[&self.node];
+        let candidates = leads.iter().map(|candidate| {
+            if !candidate.is::<T>() {
+                return refs::Candidate::Other;
+            }
+            let by_key = self.next_by_key();
+            if candidate.keyed {
+                refs::Candidate::Dict(self.next(), by_key)
+            } else {
+                refs::Candidate::At(self.next())
+            }
+        });
+        candidates.collect()
+    }
+}
+
+/// The resolvers of the references to a `T`.
+struct ResolversOf<T: Stored>(Vec<ResolverOf<T>>);
+
+struct ResolverOf<T: Stored> {
+    /// Whether its source is a key, and not a reference.
+    selects: bool,
+    /// Its place, once it has one.
+    at: Option<Off<crate::memory::Node<T, Follower<T>>>>,
+}
+
+impl<T: Stored> Default for ResolversOf<T> {
+    fn default() -> Self {
+        ResolversOf(Vec::new())
+    }
+}
+
+impl<T: Stored + Copy + Default> Kind for ResolversOf<T> {
+    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
+        self.0[node as usize].at = Some(layout.place());
+        room.add::<Resolver<T>>(readers);
+        Hooks {
+            starts: false,
+            stops: false,
+        }
+    }
+
+    /// It has two outputs, of two types.
+    fn link(&self, node: u32, into: &mut dyn Any) {
+        let at = self.0[node as usize].at;
+        if let Some(into) = into.downcast_mut::<Option<Link<T>>>() {
+            *into = at.map(Off::link);
+        } else if let Some(into) = into.downcast_mut::<Option<Link<Ref<T>>>>() {
+            *into = at.map(Off::second);
+        }
+    }
+
+    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
+        let ResolverOf { selects, at } = self.0[node as usize];
+        let source = if selects {
+            Source::Key(from.next())
+        } else {
+            Source::Named(from.next())
+        };
+        let resolver = Resolver {
+            at: at.expect("every node was placed"),
+            source,
+            candidates: from.candidates(),
+            values: readers.values,
+            names: readers.names,
+        };
+        to.push(resolver, readers.all);
+    }
+}
+
+impl Wiring {
+    /// What the reference `wire` leads to, as an ordinary connection: its readers
+    /// observe the endpoint that the node names (TIME-10).
+    ///
+    /// Panics if the wire is of another `Wiring`.
+    pub fn follow<T: Stored + Copy + Default>(&mut self, wire: Wire<Ref<T>>) -> Wire<T> {
+        let source = wire.node.of(self.layout.id());
+        if let Some(known) = self.graph.refs.follows.get(&source) {
+            return self.wire(*known);
+        }
+        let candidates = self.graph.refs.results.get(&source);
+        // Without any, it can only name nothing.
+        let candidates = candidates.cloned().unwrap_or_default();
+        let resolver = self.resolver(wire.node, candidates, false);
+        let refs = &mut self.graph.refs;
+        refs.follows.insert(source, resolver.node.index);
+        resolver
+    }
+
+    /// `d[key]`: the entry that the key has in the dictionary, whichever that is
+    /// in each cycle, and nothing while it has none (TIME-10).
+    ///
+    /// Panics if a wire is of another `Wiring`.
+    pub fn select<T: Stored + Copy + Default>(
+        &mut self,
+        dict: Wire<Dict<T>>,
+        key: Wire<i64>,
+    ) -> Wire<T> {
+        let dict = dict.node.of(self.layout.id());
+        let candidates = vec![Candidate::new::<T>(dict, true)];
+        let resolver = self.resolver(key.node, candidates, true);
+        // It designates something from the first cycle on, if only nothing.
+        self.begins.push(resolver.node.index);
+        resolver
+    }
+
+    fn resolver<T: Stored + Copy + Default>(
+        &mut self,
+        source: NodeId,
+        candidates: Vec<Candidate>,
+        selects: bool,
+    ) -> Wire<T> {
+        let source = source.of(self.layout.id());
+        let mut edges = vec![Edge::new(source, 0)];
+        for candidate in candidates.iter().filter(|candidate| candidate.is::<T>()) {
+            let marks = match candidate.keyed {
+                false => 0,
+                true if self.is_by_key(candidate.node) => Edge::PASSIVE | Edge::BY_KEY,
+                // An entry may come or go without a value.
+                true => Edge::KEYS,
+            };
+            edges.push(Edge::new(candidate.node, marks));
+        }
+        let (kind, ResolversOf(resolvers)) = self.kinds.of::<ResolversOf<T>>();
+        let of_kind = resolvers.len() as u32;
+        resolvers.push(ResolverOf { selects, at: None });
+        let wire = self.add(kind, of_kind, 0, |to| {
+            edges.into_iter().for_each(|edge| to.add_edge(edge));
+        });
+        self.graph.refs.leads.insert(wire.node.index, candidates);
+        wire
+    }
+}

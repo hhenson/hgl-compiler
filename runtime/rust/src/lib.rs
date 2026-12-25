@@ -24,6 +24,9 @@
 //! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
 //!   graphs of a run and those of a `map` start, walk and end alike (`graph`),
 //!   and `outer` is what the inner ones see of those around.
+//! - [`Ref`] is a result that names an endpoint, and [`Wiring::follow`] what
+//!   leads its readers there (`refs`). A member of a `map` that follows a key of
+//!   a dictionary around it wakes for that key alone (`wants`).
 //!
 //! A `map` is the only nested graph yet, and its keys are `i64`: [`Dict`] is a
 //! stand-in for the engine's dictionary. Nothing comes in from outside, and
@@ -62,6 +65,7 @@ mod outer;
 mod piece;
 mod places;
 mod plan;
+mod refs;
 #[cfg(doctest)]
 mod refused;
 mod run;
@@ -71,6 +75,7 @@ mod stored;
 mod trial;
 mod views;
 mod wakes;
+mod wants;
 mod wiring;
 
 pub use dict::Dict;
@@ -80,6 +85,7 @@ pub use instance::Instance;
 pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
+pub use refs::{Keyed, Named, Ref};
 pub use run::Run;
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use views::{In, NEVER, Out, Time};

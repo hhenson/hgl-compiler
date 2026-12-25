@@ -27,6 +27,9 @@ pub struct Instance {
     frame: Frame,
     /// The time of the last cycle, or of the start before the first.
     now: Time,
+    /// Whether it has nodes that run in its first cycle, at the time of its start,
+    /// and has not had that cycle.
+    begins: bool,
     ended: bool,
 }
 
@@ -53,11 +56,20 @@ impl Instance {
         let in_cycle = sched.began(now);
         let mut cx = Cx::new(now, id, sched.queue(), in_cycle);
         graph::start(plan, &mut frame.write(), &mut cx)?;
+        // Such a node makes that cycle (TIME-10). In the one that is under way it
+        // is due, and needs no hint.
+        let first = plan.begins.first().filter(|_| !in_cycle);
+        if let Some(first) = first {
+            cx.node = *first;
+            cx.hint(now);
+        }
+        let begins = first.is_some();
         Ok(Instance {
             id,
             plan: Arc::clone(plan),
             frame,
             now,
+            begins,
             ended: false,
         })
     }
@@ -91,6 +103,9 @@ impl Instance {
     /// Compares the hint of a node for `at` with its wake.
     pub(crate) fn find(&mut self, at: Time, seq: u32) -> Found {
         let mut found = Found::Nothing;
+        if self.begins && !self.ended && at == self.now {
+            return Found::Due;
+        }
         if !self.ended {
             let job = Job::Find(self.frame.write(), at, &mut found);
             self.plan.records.call(seq, job);
@@ -116,6 +131,7 @@ impl Instance {
     pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
         assert!(now >= self.now, "a cycle lies before the last one");
         self.now = now;
+        self.begins = false;
         let mut cx = Cx::new(now, self.id, sched.queue(), true);
         match graph::walk(&self.plan, &mut self.frame.write(), &mut cx) {
             Ok(Walked::Done | Walked::Waits) => Ok(()),

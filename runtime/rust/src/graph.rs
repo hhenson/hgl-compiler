@@ -80,7 +80,8 @@ pub(crate) fn make<R>(
     })
 }
 
-/// Calls each `start`, by rank. If one fails, the nodes that had started are
+/// Calls each `start`, by rank, and makes the nodes due that run in the first
+/// cycle whatever ticks (TIME-10). If one fails, the nodes that had started are
 /// stopped, the last first. The one that failed has not started.
 pub(crate) fn start(
     plan: &Plan,
@@ -94,6 +95,9 @@ pub(crate) fn start(
             if std::mem::take(&mut cx.woken) {
                 plan.levels.add(frame.due(), seq);
             }
+        }
+        for &seq in &plan.begins {
+            plan.levels.add(frame.due(), seq);
         }
         Ok(())
     });

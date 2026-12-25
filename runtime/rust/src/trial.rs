@@ -21,10 +21,16 @@ pub(crate) struct Counts {
     /// Slots that a host went through to tell its members of a value from
     /// outside that they read as a whole.
     pub(crate) told: usize,
+    /// Runs of the resolver of a reference.
+    pub(crate) resolved: usize,
 }
 
 thread_local! {
-    static COUNTS: Cell<Counts> = const { Cell::new(Counts { words: 0, members: 0, nodes: 0, told: 0 }) };
+    static COUNTS: Cell<Counts> = const {
+        Cell::new(Counts { words: 0, members: 0, nodes: 0, told: 0, resolved: 0 })
+    };
+    /// See [`wants`].
+    static WANTS: Cell<isize> = const { Cell::new(0) };
     /// The state of the random numbers, and one of how many nodes waits.
     static WAITS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// See [`last_generation`].
@@ -42,6 +48,16 @@ pub(crate) fn count(add: impl FnOnce(&mut Counts)) {
 /// What was counted since the last call.
 pub(crate) fn counts() -> Counts {
     COUNTS.take()
+}
+
+/// Counts wants that came, or went.
+pub(crate) fn wants(by: isize) {
+    WANTS.set(WANTS.get() + by);
+}
+
+/// How many wants the hosts of this thread have.
+pub(crate) fn wanted() -> isize {
+    WANTS.get()
 }
 
 /// From now on, one node in so many waits before it is evaluated, or none.
@@ -78,7 +94,7 @@ pub(crate) fn members_to_start() -> Vec<i64> {
     })
 }
 
-/// How many members a slot may have: as many as there are numbers, or fewer
+/// How many members or entries a slot may have: as many as there are numbers, or fewer
 /// where [`allow_generations`] says so.
 pub(crate) fn last_generation() -> u32 {
     LAST.get()
