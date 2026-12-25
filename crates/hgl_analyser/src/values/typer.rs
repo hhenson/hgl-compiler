@@ -23,7 +23,7 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings,
+    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings, WrittenStep,
 };
 use super::requirement_solver::{Solver, SolverMark};
 use super::selection::{SelectionMark, Selector};
@@ -680,7 +680,12 @@ pub(super) enum Fact {
     ChildValid(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
-    /// A guard names a child of this entry before its shape is fitted.
-    /// The instance still checks the child's own admission (TIME-4, GEN-7).
-    DeferredChildGuard { pack: LocalId, key: hir::PackKey },
+    /// A guard names a child of this entry before its shape is fitted, by
+    /// the written `path` from it. The instance still checks the child's own
+    /// admission (TIME-4, GEN-7).
+    DeferredChildGuard {
+        pack: LocalId,
+        key: hir::PackKey,
+        path: Vec<WrittenStep>,
+    },
 }

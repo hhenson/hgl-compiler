@@ -33,9 +33,10 @@ use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
-use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step};
+use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step, WrittenStep, may_admit};
 use super::references::RefRead;
 use super::{BOOL, Fact, Read, Typer};
+use crate::constant::Fault;
 use crate::declared::agree;
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId, PackEndpointSelection,
@@ -766,15 +767,11 @@ impl Typer<'_> {
     /// `all_valid(rows)`, one level deep, does not give").
     fn admit_child(&mut self, path: ChildPath, node: Written<'_>, at: Location, whole: bool) {
         let written = node.text().to_string();
-        let parent = node.operand(Operand::Base);
-        let all_valid_parent = parent.as_ref().map_or_else(
-            || "`all_valid` of its parent".to_string(),
-            |base| format!("`all_valid({})`", base.text()),
-        );
         if whole {
             if self.flow.present().contains(&Fact::AllValid(path.clone())) {
                 return;
             }
+            let all_valid_parent = all_valid_parent(node.operand(Operand::Base).as_ref());
             self.results.diagnostics.emit(
                 error(
                     Category::Phase,
@@ -816,6 +813,17 @@ impl Typer<'_> {
         {
             return;
         }
+        self.unadmitted_child(node, at);
+        // One report for one child on a path.
+        self.flow.prove([Fact::ChildValid(path)]);
+    }
+
+    /// Reports the read of the child written at `node`, standing at `at`,
+    /// which nothing admits (TIME-1).
+    fn unadmitted_child(&mut self, node: Written<'_>, at: Location) {
+        let written = node.text().to_string();
+        let parent = node.operand(Operand::Base);
+        let all_valid_parent = all_valid_parent(parent.as_ref());
         self.results.diagnostics.emit(
             error(
                 Category::Phase,
@@ -842,8 +850,6 @@ impl Typer<'_> {
                 },
             )),
         );
-        // One report for one child on a path.
-        self.flow.prove([Fact::ChildValid(path)]);
     }
 
     /// The child an endpoint operation, or an `endpoint<T>` parameter,
@@ -1061,10 +1067,134 @@ impl Typer<'_> {
             key: Some(key),
         }) = self.deferred_pack_selection(child)
         {
-            return vec![Fact::DeferredChildGuard { pack, key }];
+            let path = self.deferred_child_path(child);
+            return vec![Fact::DeferredChildGuard { pack, key, path }];
         }
         Vec::new()
     }
+
+    /// The written path from the pack entry `child` is projected from.
+    fn deferred_child_path(&self, child: &Expr) -> Vec<WrittenStep> {
+        let mut root = child;
+        while let ExprKind::Index { base, .. } | ExprKind::DeferredMember { base, .. } = &root.kind
+        {
+            root = base;
+        }
+        self.retained_operand(Read::Selection, root.at)
+            .map(|entry| self.projected_path(entry.ungrouped()).0)
+            .unwrap_or_default()
+    }
+
+    /// The steps written from `node` on, outermost first, and the whole
+    /// projection they end at: `[0].bid` of `items[0]` in `items[0][0].bid`.
+    fn projected_path<'t>(&self, node: Written<'t>) -> (Vec<WrittenStep>, Written<'t>) {
+        let mut steps = Vec::new();
+        let mut last = node;
+        while let Some(next) = following_projection(last) {
+            steps.push(match next.projection() {
+                // The member's name is the last token (LEX-9).
+                Some(CoreName::GetAttr) => WrittenStep::Member(
+                    walk::tokens(next.body(), next.used)
+                        .last()
+                        .map(|name| name.text.to_string())
+                        .unwrap_or_default(),
+                ),
+                _ => match next
+                    .operand(Operand::Key)
+                    .map(|key| self.read_value(key, None))
+                {
+                    // One of another type names no child when the program
+                    // is compiled ([`label`]).
+                    Some(Ok(value))
+                        if value.key().is_none()
+                            || matches!(
+                                value,
+                                ConstantValue::Int(_)
+                                    | ConstantValue::Bool(_)
+                                    | ConstantValue::Str(_)
+                                    | ConstantValue::Float(_)
+                                    | ConstantValue::Member(_)
+                            ) =>
+                    {
+                        WrittenStep::Constant(value)
+                    }
+                    Some(Ok(_) | Err(Fault::NotConstant)) => WrittenStep::Runtime,
+                    _ => WrittenStep::Constant(ConstantValue::Unknown),
+                },
+            });
+            last = next;
+        }
+        (steps, last)
+    }
+
+    /// GEN-7: the read projected from `node`, the entry `key` of `pack`,
+    /// whose shape the instance gives. True where a guard on a child of that
+    /// entry settles it here: the read begins with that child's path, and
+    /// its admission is the instance's, or it is of another child, which no
+    /// shape the guard fits admits, and is reported (TIME-1).
+    pub(super) fn deferred_child_read(
+        &mut self,
+        node: Written<'_>,
+        pack: LocalId,
+        key: Option<&PackKey>,
+    ) -> bool {
+        if !self.reads_children() || following_projection(node).is_none() {
+            return false;
+        }
+        let guards: Vec<_> = self
+            .flow
+            .present()
+            .iter()
+            .filter_map(|fact| match fact {
+                Fact::DeferredChildGuard {
+                    pack: guarded,
+                    key: entry,
+                    path,
+                } if *guarded == pack && key == Some(entry) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let Some(key) = key.filter(|_| !guards.is_empty()) else {
+            return false;
+        };
+        let (path, read) = self.projected_path(node);
+        // ERR-14: an inferred `let` names the child and does not read it.
+        if self.modes.binding_child() == Some(read.at())
+            || guards.iter().any(|guard| may_admit(guard, &path))
+        {
+            return true;
+        }
+        let all_valid = [
+            Fact::AllValid(ChildPath::pack_entry(pack, key.clone())),
+            all_valid_fact(pack),
+            Fact::DeferredPackGuard {
+                pack,
+                all_valid: true,
+            },
+        ];
+        if all_valid
+            .iter()
+            .any(|fact| self.flow.present().contains(fact))
+        {
+            return false;
+        }
+        self.unadmitted_child(read, read.at());
+        // One report for one child on a path.
+        self.flow.prove([Fact::DeferredChildGuard {
+            pack,
+            key: key.clone(),
+            path,
+        }]);
+        true
+    }
+}
+
+/// The guard that admits every child of `parent`, as a report names it.
+fn all_valid_parent(parent: Option<&Written<'_>>) -> String {
+    parent.map_or_else(
+        || "`all_valid` of its parent".to_string(),
+        |base| format!("`all_valid({})`", base.text()),
+    )
 }
 
 /// The next field or index whose base is `node`, through grouping (EXPR-1).
