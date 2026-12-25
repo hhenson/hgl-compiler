@@ -24,6 +24,8 @@ impl Emitter<'_> {
             return "0".to_string();
         };
         match &value.ty {
+            // A lifted call of `make_set_` (EXPR-33, COLL-7) gives this too:
+            // its node publishes the change from the set it gave before.
             Type::Set(element) => {
                 if !entries
                     .iter()
@@ -43,7 +45,8 @@ impl Emitter<'_> {
     /// after the first runs statements, which may change what an earlier
     /// one read, each is first held as a value of its own. Where the
     /// compiler does not see that two keys are one, the value written last
-    /// is the one held (EXPR-9), which `dict_of` keeps.
+    /// is the one held (EXPR-9), which `dict_of` keeps. The node of a lifted
+    /// `make_dict_` calls a function whose result this is (EXPR-33, COLL-7).
     pub(in crate::emit) fn dict_literal(
         &mut self,
         scope: &mut Scope,

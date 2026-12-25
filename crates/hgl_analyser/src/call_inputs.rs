@@ -533,6 +533,26 @@ impl DefaultValue<'_> {
         Self::Specialized(Box::new(default))
     }
 
+    /// TYPE-5, TYPE-4: this default as a field of type `ty` takes it: an empty
+    /// collection, which its declaration may leave untyped, has the field's.
+    pub fn of_field(self, ty: &Type) -> Self {
+        let empty = match &self.checked().value.kind {
+            ExprKind::Sequence(entries) => entries.is_empty(),
+            ExprKind::Pairs(entries) => entries.is_empty(),
+            _ => false,
+        };
+        if !empty {
+            return self;
+        }
+        let mut default = self.checked().clone();
+        let mut held = ty;
+        while let Type::Nullable(inner) | Type::Atomic(inner) = held {
+            held = inner;
+        }
+        default.value.ty = held.clone();
+        Self::Specialized(Box::new(default))
+    }
+
     fn checked(&self) -> &DefaultExpr {
         match self {
             Self::Declared(default) => default,

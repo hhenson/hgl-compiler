@@ -1,0 +1,45 @@
+module demo.made_by_candidates
+# eval-run: compiler, 5 tests: a set and a dictionary written with connections that select a program's candidate, on the hgraph runtime
+
+# EXPR-33, GEN-4a: a candidate that GEN-5 selects "gives the form what it
+# gives". Core's is selected for every other type.
+impl const fn make_set_(members: ...i64) -> set<i64> => [7]
+impl const fn make_dict_(entries: ...tuple<i64, i64>) -> dict<i64, i64> => [1: 2]
+
+fn numbers(bid: i64, ask: i64) -> set<i64> => {bid, ask}
+fn bracketed(bid: i64, ask: i64) -> set<i64> => [bid, ask]
+fn unplaced(bid: i64, ask: i64) -> set<i64> {
+    let both = {bid, ask}
+    return both
+}
+fn names(name: str, other: str) -> set<str> => {name, other}
+fn pairs(key: i64, value: i64) -> dict<i64, i64> => [key: value]
+fn texts(key: str, value: i64) -> dict<str, i64> => [key: value]
+
+test the_programs_candidate {
+    assert eval numbers(bid: [1], ask: [2]) == [[7]]
+    assert eval bracketed(bid: [1], ask: [2]) == [[7]]
+    assert eval unplaced(bid: [1], ask: [2]) == [[7]]
+    assert eval pairs(key: [5], value: [6]) == [[1: 2]]
+}
+test cores_candidate_for_another_type {
+    assert eval names(name: ["a"], other: ["b"]) == [["a", "b"]]
+    assert eval texts(key: ["a"], value: [6]) == [["a": 6]]
+}
+
+# GEN-7: each instance selects its own.
+fn both_of<T>(first: T, second: T) -> set<T> => {first, second}
+fn of_numbers(first: i64, second: i64) -> set<i64> => both_of(first, second)
+fn of_names(first: str, second: str) -> set<str> => both_of(first, second)
+
+test an_instance_selects_its_candidate {
+    assert eval of_numbers(first: [5], second: [6]) == [[7]]
+    assert eval of_names(first: ["a"], second: ["b"]) == [["a", "b"]]
+}
+
+# EXPR-33: one with no connection is an ordinary value, and no call.
+const fn plain() -> set<i64> => [1, 2]
+fn keyed(value: i64) -> dict<i64, i64> => [5: value]
+
+test an_ordinary_set_is_no_call { assert plain() == {1, 2} }
+test ordinary_keys_are_no_call { assert eval keyed(value: [6]) == [[5: 6]] }
