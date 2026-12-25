@@ -443,9 +443,11 @@ impl Emitter<'_> {
         let mut statements = checks;
         statements.push_str(&admission);
         statements.push_str(&bindings);
+        self.selected = lifted.call.instance;
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut lifted_scope, &body.statements, 2, &mut statements);
         });
+        self.selected = None;
         // A node of a graph is a struct in the graph's own, named as the
         // piece's temporaries are. One of an eval is written at the scope
         // of the test's namespace, ahead of the test, where every test of

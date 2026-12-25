@@ -292,7 +292,7 @@ impl Program {
                         return Err(Unread);
                     }
                     reader.read_input(&given.value, INPUT_DEPTH, &[])?
-                } else if let Some(default) = self.inherited_configuration_default(callee, slot) {
+                } else if let Some(default) = self.inherited_default(callee, slot) {
                     if let Callee::Candidate {
                         operator,
                         operator_generics,

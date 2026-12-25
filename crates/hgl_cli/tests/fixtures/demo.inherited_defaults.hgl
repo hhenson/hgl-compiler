@@ -1,0 +1,98 @@
+module demo.inherited_defaults
+
+# GEN-4c, GEN-6g: a candidate that writes no default for a parameter its
+# operator declares takes the operator's, where its own parameter admits it.
+operator scale(value: f64, by: f64 = 2.0) -> f64
+impl const fn scale(value: f64, by: f64) -> f64 => value * by
+
+test a_value_call {
+    assert scale(1.0) == 2.0
+    assert scale(1.0, 5.0) == 5.0
+}
+
+# A temporal parameter left out is a constant of the default (UNIT-8).
+operator added(value: f64, by: f64 = 2.0) -> f64
+impl fn added(value: f64, by: f64) -> f64 {
+    when modified(value) || modified(by) { return value + by }
+}
+fn doubled(x: f64) -> f64 => scale(x)
+fn raised(x: f64) -> f64 => added(x)
+
+test a_graph {
+    assert eval doubled(x: [1.0, 4.0]) == [2.0, 8.0]
+    assert eval raised(x: [1.0, 4.0]) == [3.0, 6.0]
+}
+
+# TYPE-12: `null` leaves a signal that never ticks.
+operator pulse(tick: signal = null) -> i64
+impl fn pulse(tick: signal) -> i64 => 1
+operator quiet(value: i64, tick: signal = null) -> bool
+impl fn quiet(value: i64, tick: signal) -> bool {
+    when valid([]) { return !valid(tick) }
+}
+fn one() -> i64 => pulse()
+fn silent(value: i64) -> bool => quiet(value)
+
+test a_signal {
+    assert eval one() == [1]
+    assert eval silent(value: [1]) == [true]
+}
+
+# FN-11: the operator's default stands for an input that is not valid.
+operator plus(value: i64, by: i64 = 4) -> i64
+impl const fn plus(value: i64, by: i64) -> i64 => value + by
+fn sums(x: i64, y: i64) -> i64 => plus(x, y)
+
+test an_input_not_yet_valid {
+    assert eval sums(x: [1, 2], y: [_, 7]) == [5, 9]
+}
+
+# FN-3: a constant of the graph.
+operator times(value: i64, const by: i64 = 3) -> i64
+impl fn times(value: i64, const by: i64) -> i64 {
+    when modified(value) { return value * by }
+}
+fn tripled(x: i64) -> i64 => times(x)
+
+test a_constant {
+    assert eval tripled(x: [1, 2]) == [3, 6]
+}
+
+# GEN-6g: the operator's before the `null` that a `T?` has of itself.
+operator topped(value: i64, by: i64? = 5) -> i64
+impl const fn topped(value: i64, by: i64?) -> i64 => if by == null { value } else { value + by }
+
+test a_nullable_parameter {
+    assert topped(1) == 6
+    assert topped(1, null) == 1
+}
+
+# UNIT-8, GEN-2: with the call's generic arguments in place.
+const fn same<T>(value: T) -> T => value
+operator grown<T>(value: T, by: T = 1) -> T
+impl const fn grown(value: i64, by: i64) -> i64 => value + by
+impl const fn grown(value: f64, by: f64) -> f64 => value + by
+operator alone<T>(value: T, others: list<T> = []) -> bool
+impl const fn alone<T>(value: T, others: list<T>) -> bool => others == []
+operator called<T>(value: T, by: i64 = same<i64>(4)) -> i64
+impl const fn called<T>(value: T, by: i64) -> i64 => by
+
+test a_generic_operator {
+    assert grown(1) == 2
+    assert grown(1.5) == 2.5
+    assert alone("a")
+    assert called("a") == 4
+}
+
+# A default of the candidate's own, and a candidate that takes none: `null` is
+# no default of an `i64`, so the generic candidate alone admits the call.
+operator own(value: f64, by: f64 = 2.0) -> f64
+impl const fn own(value: f64, by: f64 = 3.0) -> f64 => value * by
+operator choose<T>(value: T, zero: T? = null) -> i64
+impl const fn choose<T>(value: T, zero: T? = null) -> i64 => 1
+impl const fn choose(value: i64, zero: i64) -> i64 => 2
+
+test a_candidates_own {
+    assert own(1.0) == 3.0
+    assert choose(1) == 1
+}

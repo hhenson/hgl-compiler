@@ -176,6 +176,7 @@ impl Builder<'_, '_> {
                     given: &positions,
                     defaults: &[],
                     raw: &raw,
+                    widened: &[],
                 },
             )?
         };

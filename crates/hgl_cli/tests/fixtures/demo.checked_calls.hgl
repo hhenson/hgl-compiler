@@ -1,0 +1,86 @@
+module demo.checked_calls
+
+struct Grade {
+    rank: i64
+}
+
+# GEN-10, GEN-16: a function with a type pack is called with what answers the
+# operations its `requires` names, given directly or as a function.
+const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool => a == b
+const fn apply(f: const fn(tuple<Grade, Grade>, tuple<Grade, Grade>, tuple<i64, i64>) -> bool, a: tuple<Grade, Grade>) -> bool => f(a, a, (1, 2))
+const fn given(x: tuple<Grade, Grade>) -> bool => apply(splat, x)
+const fn direct(x: tuple<Grade, Grade>, y: tuple<Grade, Grade>) -> bool => splat(x, y, (1, 2))
+
+operator weight<T>(value: T) -> i64
+impl const fn weight(value: i64) -> i64 => value * 10
+impl const fn weight(value: str) -> i64 => 3
+const fn first<U, ...Ps>(value: U, rest: ...Ps) -> i64 requires weight(U) -> i64 => weight(value)
+const fn outer<U, ...Ps>(value: U, rest: ...Ps) -> i64 requires weight(U) -> i64 => first(value, ...rest)
+const fn both<U, ...Ps>(value: U, rest: ...Ps) -> bool requires weight(U) -> i64 && eq_(U, U) -> bool =>
+    value == value && weight(value) > 0
+fn weighed(value: str, other: i64) -> i64 => first(value, other)
+
+test requirements_beside_a_type_pack {
+    let one = Grade(rank: 1)
+    let two = Grade(rank: 2)
+    assert given((one, two))
+    assert direct((one, two), (one, two))
+    assert !direct((one, two), (two, one))
+    assert first("abc", 1, 2.0) == 3
+    assert first(4) == 40
+    assert outer(4, "x") == 40
+    assert both("abc", 1)
+    assert eval weighed(value: ["ab"], other: [1]) == [3]
+}
+
+# FMT-3, GEN-2: a lifted value call is of the instance the graph's constant
+# selects, which the node's function is called with.
+const fn display(const p: str, v: i64) -> str => format(p, v)
+const fn shown<...Ps>(const p: str, args: ...Ps) -> str => format(p, ...args)
+const fn prefixed(v: i64, const p: str = "[{}]") -> str => format(p, v)
+const fn tried(const p: str, v: i64) -> result<str, error> =>
+    if v == 0 { err(error(message: "zero")) } else { ok(format(p, v)) }
+fn labelled(x: i64, const p: str) -> str => display(p, x)
+fn two_patterns(x: i64) -> tuple<str, str> => (display("USD {}", x), display("{} kg", x))
+fn packed(x: i64, y: f64, const p: str) -> str => shown(p, x, y)
+fn omitted(x: i64) -> str => prefixed(x)
+fn changed(x: i64) -> str => prefixed(x, "<{}>")
+fn read(x: i64, const p: str) -> str? => tried(p, x)
+
+test a_constant_pattern {
+    assert eval labelled(x: [1, 2], p: "<{}>") == ["<1>", "<2>"]
+    assert eval two_patterns(x: [7]) == [("USD 7", "7 kg")]
+    assert eval packed(x: [1], y: [2.5], p: "{}|{}") == ["1|2.5"]
+    assert eval omitted(x: [16]) == ["[16]"]
+    assert eval changed(x: [16]) == ["<16>"]
+    assert eval read(x: [1, 0], p: "={}") == ["=1", null]
+}
+
+# TYPE-14: a `T` given to a parameter of `T?` through a forwarding pack.
+fn plain(x: i64?) -> i64 {
+    when modified(x) { return if x == null { 0 } else { x + 10 } }
+}
+operator op_plain<T>(x: T?) -> i64
+impl fn op_plain(x: i64?) -> i64 {
+    when modified(x) { return if x == null { 0 } else { x + 20 } }
+}
+fn forward<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)
+fn through(x: i64) -> i64 => forward(plain, x)
+fn through_operator(x: i64) -> i64 => forward(op_plain, x)
+
+test a_value_forwarded_to_a_nullable {
+    assert eval through(x: [1, 2]) == [11, 12]
+    assert eval through_operator(x: [1, 2]) == [21, 22]
+}
+
+# ERR-12: a `V?` that is not narrowed is read where a `V` is taken, in the body
+# of a generic candidate too.
+operator seeded<L, C, const on: bool = true>(items: C, zero: L? = null) -> L
+impl const fn seeded<V, const on: bool = true>(items: list<V>, zero: V? = null) -> V
+    requires on && V in {i64, f64} => zero + items[0] + items[1]
+
+test a_nullable_operand {
+    assert seeded([1.5, 2.0], 1.0) == 4.5
+    assert seeded([2, 3], 1) == 6
+    assert raises("value.null") { seeded([1.5, 2.0]) }
+}

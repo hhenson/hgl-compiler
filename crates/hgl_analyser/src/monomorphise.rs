@@ -787,7 +787,9 @@ impl Monomorphised {
         {
             for (index, parameter) in signature.parameters.iter().enumerate() {
                 let key = (*module, *declaration, index);
-                if !(parameter.has_default || parameter.configuration)
+                if !(parameter.has_default
+                    || parameter.configuration
+                    || program.inherited_default(callee, index).is_some())
                     || arguments
                         .iter()
                         .any(|argument| argument.parameter == Some(index))

@@ -230,6 +230,17 @@ impl Builder<'_, '_> {
                         );
                     }
                 }
+                if held.widened.contains(&position) {
+                    of = self.push(
+                        value.at,
+                        Wired::View {
+                            of: Ok(of),
+                            ty: parameter.ty.clone(),
+                        },
+                        &parameter.ty,
+                        false,
+                    );
+                }
                 Ok(of)
             } else if parameter.constant {
                 Ok(self.ordinary(value))

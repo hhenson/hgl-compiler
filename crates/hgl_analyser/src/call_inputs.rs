@@ -340,6 +340,7 @@ pub fn keyed_map_call<'e>(
         let arg_key = name.map_or(PackKey::Position(ordinal), |name| {
             PackKey::Name(name.to_string())
         });
+        let mut widened = None;
         let (input, expr) = if name == Some(key_name.as_str()) {
             if item.declared().is_some_and(|parameter| parameter.constant) {
                 return Some(Err(KeyedMapProblem::ConstantKey(callback.at)));
@@ -358,30 +359,41 @@ pub fn keyed_map_call<'e>(
                     KeyedMapInput::Configuration(source),
                     Some(arg.value.clone()),
                 )
-            } else if &arg.value.ty == ty {
-                (KeyedMapInput::Whole(source), None)
-            } else if match (&arg.value.ty, key) {
-                (
-                    Type::Dict {
-                        key: actual,
-                        value: member,
-                    },
-                    Some(key),
-                ) => actual.as_ref() == key && member.as_ref() == ty,
-                // MAP-6: a growing list is split by position.
-                (
-                    Type::List {
-                        element: member,
-                        size: None,
-                    },
-                    None,
-                ) => member.as_ref() == ty,
-                _ => false,
-            } {
-                splits += 1;
-                (KeyedMapInput::Split(source), None)
             } else {
-                return None;
+                let member = match (&arg.value.ty, key) {
+                    (Type::Dict { key: actual, value }, Some(key)) if actual.as_ref() == key => {
+                        Some(value.as_ref())
+                    }
+                    // MAP-6: a growing list is split by position.
+                    (
+                        Type::List {
+                            element,
+                            size: None,
+                        },
+                        None,
+                    ) => Some(element.as_ref()),
+                    _ => None,
+                };
+                // MAP-2: "A parameter of `T?` also takes a `T` whole, and
+                // splits a `dict<K, T>`, a `list<T>`". The child reads the
+                // `T`, and its call widens it (TYPE-14).
+                let widens = |given: &Type| matches!(ty.omission_removed(), Type::Nullable(payload) if **payload == *given);
+                let whole = &arg.value.ty;
+                if whole == ty {
+                    (KeyedMapInput::Whole(source), None)
+                } else if member == Some(ty) {
+                    splits += 1;
+                    (KeyedMapInput::Split(source), None)
+                } else if widens(whole) {
+                    widened = Some(whole.clone());
+                    (KeyedMapInput::Whole(source), None)
+                } else if let Some(member) = member.filter(|member| widens(member)) {
+                    widened = Some(member.clone());
+                    splits += 1;
+                    (KeyedMapInput::Split(source), None)
+                } else {
+                    return None;
+                }
             }
         };
         let local = inputs.len();
@@ -391,10 +403,10 @@ pub fn keyed_map_call<'e>(
             pack: None,
             value: expr.unwrap_or_else(|| Expr {
                 kind: ExprKind::Local(local),
-                ty: ty.clone(),
+                widened: widened.is_some(),
+                ty: widened.unwrap_or_else(|| ty.clone()),
                 at: callback.at,
                 category: ValueCategory::Connection,
-                widened: false,
             }),
         });
     }
@@ -570,14 +582,15 @@ pub fn left_out<'p>(
     index: usize,
     parameter: &Parameter,
 ) -> Option<LeftOut<'p>> {
-    if parameter.configuration
-        && let Callee::Candidate {
-            operator,
-            operator_generics,
-            operator_type_packs,
-            ..
-        } = callee
-        && let Some(default) = program.inherited_configuration_default(callee, index)
+    // GEN-4c, GEN-6g: the operator owns the default of its configuration
+    // parameter, and gives that of any other the candidate writes none for.
+    if let Callee::Candidate {
+        operator,
+        operator_generics,
+        operator_type_packs,
+        ..
+    } = callee
+        && let Some(default) = program.inherited_default(callee, index)
     {
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let default = program.specialize_operator_default(
