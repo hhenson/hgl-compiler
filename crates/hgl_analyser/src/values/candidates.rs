@@ -74,8 +74,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, unsaid,
-    widening_input,
+    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
+    unsaid, widening_input,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
@@ -5005,10 +5005,8 @@ fn candidate_bindings(
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
-    // OPS-2: `==` and `!=` compare "two lists of one element type ...
-    // whatever the size of each". Core's `eq_<L, R>` takes such a pair once
-    // core declares `compare_` of lists (OPS-14); until then its `eq_<T>`
-    // and `ne_<T>` keep the pairs they take.
+    // OPS-2 compares lists "whatever the size of each": core's `eq_<T>` and
+    // `ne_<T>` take such a pair until core has `compare_` of lists (OPS-14).
     let sizes_compare = Some(module) == typer.env.program.core()
         && matches!(declaration.name.as_str(), "eq_" | "ne_");
     let mut type_packs = Vec::new();
@@ -5108,13 +5106,7 @@ fn candidate_bindings(
             // one that decided the parameter is not admitted.
             if !given.by_place
                 && !sizes_compare
-                && super::inference::resized_list(
-                    &parameter.ty,
-                    actual,
-                    generics,
-                    &by_argument,
-                    &found,
-                )
+                && resized_list(&parameter.ty, actual, generics, &by_argument, &found)
             {
                 return None;
             }
