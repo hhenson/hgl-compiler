@@ -1878,8 +1878,22 @@ fn written_evidence(
                 })
         }
         _ if takes_its_type(&node) => None,
+        // EXPR-8: a tuple with a `null` in it says no whole type of its own.
+        (Type::Parameter { .. }, _) if lacks_type(&node) => Some(Evidence::Partial),
         _ => Some(Evidence::Whole),
     }
+}
+
+/// GEN-2, GEN-8: true where `node`, given to a place of type `pattern`, can
+/// give the parameter at `at` its type once the graph settles.
+pub(super) fn can_supply(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+    at: Location,
+) -> bool {
+    mentions(pattern, &[at])
+        && written_evidence(node, pattern, generics, at) == Some(Evidence::Whole)
 }
 
 /// GEN-2 and GEN-2b, item 4: true where `node`, given to a place of type
@@ -3255,6 +3269,15 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
             | ExprKind::StaticCallable(_)
             | ExprKind::Construct { .. }
             | ExprKind::Tagged { .. } => false,
+            // GEN-2: a call with an argument that has no type of its own, kept
+            // for no other to give it one, takes it from its place alone.
+            ExprKind::Call {
+                callee: crate::hir::Callee::Function { contextual, .. },
+                arguments,
+                ..
+            } if contextual.is_empty() => {
+                arguments.iter().all(|argument| whole(&argument.value.ty))
+            }
             _ => true,
         };
     });

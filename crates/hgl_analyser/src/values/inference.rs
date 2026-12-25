@@ -2725,7 +2725,7 @@ impl<'a> Typer<'a> {
             provisional: facts.is_some()
                 && placing.generic_body
                 && placing.takes == Takes::Parameters
-                && node.callee().is_some()
+                && node.ungrouped().callee().is_some()
                 && reads_by_place(self.env.program, node),
         };
         let mut argument =
@@ -2909,7 +2909,9 @@ impl<'a> Typer<'a> {
                     || match placing.takes {
                         Takes::Parameters => {
                             needs_argument_place(node)
-                                || placing.generic_body && reads_by_place(program, node)
+                                || placing.generic_body
+                                    && reads_by_place(program, node)
+                                    && placing.others_supply(position, pattern)
                                 || matches!(slot.ty, Type::Function(_))
                                     && node.ungrouped().lambda()
                         }
@@ -3856,6 +3858,34 @@ struct Placing<'r, 's> {
 }
 
 impl Placing<'_, '_> {
+    /// GEN-2, GEN-8: whether another argument can give a parameter that
+    /// `pattern`, the place of the one at `position`, leaves unresolved, and
+    /// one of them can give each. Where none can, the instance finds nothing
+    /// more for this one, which says here what it lacks.
+    fn others_supply(&self, position: usize, pattern: &Type) -> bool {
+        let generics = self.places.generics;
+        let supplies = |entry: &Assigned, at: Location| {
+            entry.slot.is_some_and(|slot| {
+                super::shared_packs::can_supply(
+                    &entry.value,
+                    self.places.patterns[slot],
+                    generics,
+                    at,
+                )
+            })
+        };
+        let mut waits = false;
+        for &at in self.unfound.iter().filter(|at| mentions(pattern, &[**at])) {
+            let other = (self.assigned.iter().enumerate())
+                .any(|(other, entry)| other != position && supplies(entry, at));
+            if !other && !supplies(&self.assigned[position], at) {
+                return false;
+            }
+            waits |= other;
+        }
+        waits
+    }
+
     /// Whether a pack that a tuple or the values given supply later can
     /// give `pattern` its type. `value_pack` is the argument's own pack.
     fn supplies_context(

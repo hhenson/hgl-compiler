@@ -287,6 +287,7 @@ impl GraphDestinations {
             )
             .with_test_candidates(test_candidates)
         };
+        let reported = diagnostics.len();
         let mut typer = Typer::from_env(env, found.selecting, diagnostics);
         typer.sources = self.sources.clone();
         typer.modes.enter_graph();
@@ -301,6 +302,12 @@ impl GraphDestinations {
                 self.fit_destination(&mut typer, node, &rejected);
             });
             record(program, body, true);
+        }
+        // GEN-8, ERR-9: a call that waits for something still waits for good.
+        if typer.results.diagnostics.len() == reported {
+            hir::walk_statements(&body.statements, &mut |value| {
+                typer.report_unsettled_call(value);
+            });
         }
         if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
             hir::walk_statements(&body.statements, &mut |value| match &value.kind {
@@ -627,7 +634,16 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                if self.unsettled_keys.contains(at) {
+                // ERR-9: a call whose parameter has the key says so itself.
+                let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
+                    [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
+                        .map(Code::Catalogued)
+                        .contains(&report.code)
+                        && report.primary.file == at.file
+                        && report.primary.span.start <= at.span.start
+                        && at.span.end <= report.primary.span.end
+                });
+                if self.unsettled_keys.contains(at) && !reported {
                     crate::key_types::check_inferred_key(
                         typer.env.program,
                         ty,

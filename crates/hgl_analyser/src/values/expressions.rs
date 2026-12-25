@@ -1343,7 +1343,10 @@ impl<'a> Typer<'a> {
             key: Box::new(key.unwrap_or(Type::Unknown)),
             value: Box::new(value.unwrap_or(Type::Unknown)),
         };
-        self.check_inferred_key(&ty, node);
+        // One that waits for the instance is checked there.
+        if !waits[0] {
+            self.check_inferred_key(&ty, node);
+        }
         self.pairs(&items, Some(&ty), fit)
     }
 
@@ -1475,8 +1478,17 @@ impl<'a> Typer<'a> {
             // `dict<str, V>` says what `V` is from its values (#838).
             (Some(Type::Dict { .. }), Some((key, value))) => {
                 let side = |declared: &Type, column: &[&Expr], has_null: bool, waits: bool| {
-                    if whole(declared) || waits {
+                    if whole(declared) {
                         return declared.clone();
+                    }
+                    // TYPE-14: a `null` beside an entry that waits still
+                    // makes the type they come to share a `T?`.
+                    if waits {
+                        return if has_null {
+                            nullable(declared.clone())
+                        } else {
+                            declared.clone()
+                        };
                     }
                     let known: Vec<&Type> = column
                         .iter()

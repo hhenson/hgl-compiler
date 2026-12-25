@@ -3,7 +3,8 @@
 //! EXPR-5, EXPR-9, #2641).
 
 use super::pack_replay::both_codes;
-use super::{NONE, body, instance_called_by, late};
+use super::{NONE, body, instance_called_by, late, late_pack_call, walk_statements};
+use hgl_analyser::hir::Body;
 
 const HELPERS: &str = "\
 struct Box<V> {
@@ -26,7 +27,20 @@ fn check(declaration: &str, cases: &[(&str, &str, &[&str])]) {
         let [early, late] = both_codes(&declarations, chosen, call);
         assert_eq!(early, *codes, "{call} with {chosen}, directly");
         assert_eq!(late, *codes, "{call} with {chosen}, in a graph");
+        if codes.is_empty() {
+            let checked = late_pack_call(&declarations, chosen, call);
+            let instance = instance_called_by(&checked, body(&checked, "run_it"));
+            assert_settled(&instance, call);
+        }
     }
+}
+
+/// GEN-7: the instance leaves no part of the call without its type.
+fn assert_settled(instance: &Body, call: &str) {
+    walk_statements(&instance.statements, &mut |value| {
+        let ty = value.ty.to_string();
+        assert!(!ty.contains('_'), "{call}: {ty} in {:?}", value.kind);
+    });
 }
 
 const MISMATCH: &[&str] = &["type/type.mismatch"];
@@ -109,6 +123,13 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
                 "f((1, [chosen]), mk((1, if true { if true { [1] } else { [2] } })))",
                 &[],
             ),
+            // GEN-7: parentheses change nothing.
+            (
+                "1",
+                "f((1, [chosen]), (mk((1, if true { if true { [1] } else { [2] } }))))",
+                &[],
+            ),
+            ("1", "f((1, [chosen]), mk((1, id([]))))", &[]),
             ("1", "f((1, [chosen]), mk((1, [\"a\"])))", MISMATCH),
         ],
     );
@@ -216,5 +237,131 @@ fn a_dictionary_that_settles_late_is_judged_as_a_direct_one() {
             ("1.5", "takes({chosen: 1, 2: 1})", unstable),
             ("1.5", "takes({chosen: 1})", unstable),
         ],
+    );
+}
+
+const NULL_CONTEXT: &str = "type/null.context_type";
+const SEQUENCE_CONTEXT: &str = "type/sequence.context_type";
+
+/// GEN-8, EXPR-9, TYPE-14: a part that no other argument gives a type reports
+/// what it lacks, though a part beside it settles late.
+#[test]
+fn a_part_that_nothing_gives_a_type_is_reported() {
+    check(
+        "const fn takes<U, W>(x: tuple<U, W>) -> bool => true\n\
+         const fn boxed<U, W>(x: tuple<U, Box<W>>) -> bool => true\n\
+         const fn both<U, W>(x: tuple<U, W>, y: tuple<U, W>) -> bool => true\n\
+         const fn boxes<U, W>(x: tuple<U, Box<W>>, y: tuple<U, Box<W>>) -> bool => true\n\
+         const fn beside<U, W>(x: tuple<U, W>, u: U) -> bool => true",
+        &[
+            ("1", "takes((chosen, null))", &[NULL_CONTEXT]),
+            ("1", "takes((chosen, []))", &[SEQUENCE_CONTEXT]),
+            ("1", "takes((chosen, id([])))", &[SEQUENCE_CONTEXT]),
+            ("1", "boxed((chosen, mk((1, []))))", &[SEQUENCE_CONTEXT]),
+            (
+                "1",
+                "boxed((chosen, Box(val: (1, []))))",
+                &[SEQUENCE_CONTEXT],
+            ),
+            ("1", "beside((chosen, null), 2)", &[NULL_CONTEXT]),
+            // Neither argument helps the other.
+            (
+                "1",
+                "both((chosen, null), (chosen, null))",
+                &[NULL_CONTEXT, NULL_CONTEXT],
+            ),
+            (
+                "1",
+                "boxes((chosen, mk((1, []))), (chosen, mk((1, []))))",
+                &[SEQUENCE_CONTEXT, SEQUENCE_CONTEXT],
+            ),
+            // The other argument gives it.
+            ("1", "both((chosen, []), (chosen, [1]))", &[]),
+            (
+                "1",
+                "boxes((chosen, mk((1, []))), (chosen, mk((1, [2]))))",
+                &[],
+            ),
+            ("1", "same((chosen, mk([])), (1, mk([2])))", &[]),
+        ],
+    );
+}
+
+/// EXPR-9, TYPE-14: a `null` beside a late value makes the type the values
+/// share a `T?`, where the place is a dictionary known in part too.
+#[test]
+fn a_null_beside_a_late_dictionary_value_makes_it_nullable() {
+    for (chosen, entries, result) in [
+        ("1", "{1: 1, 2: chosen, 3: null}", "S<i64?>"),
+        ("1", "{1: null, 2: chosen}", "S<i64?>"),
+        ("1.5", "{1: 1, 2: chosen, 3: null}", "S<f64?>"),
+        ("1.5", "{1: 1, 2: chosen}", "S<f64>"),
+    ] {
+        let payload = &result[2..result.len() - 1];
+        let checked = late(&format!(
+            "struct S<V> {{ d: dict<i64, V> }}\n\
+             fn wrapper<T>(const input: T) -> dict<i64, {payload}> {{\n\
+                 let chosen = if predicate(input) {{ {chosen} }}\n\
+                 let kept = S(d: {entries})\n\
+                 return kept.d\n\
+             }}\n\
+             fn run_it() -> dict<i64, {payload}> => wrapper(1)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
+        let instance = instance_called_by(&checked, body(&checked, "run_it"));
+        assert_eq!(instance.locals[2].ty.to_string(), result, "{entries}");
+        assert_settled(&instance, entries);
+    }
+}
+
+/// ERR-9, TYPE-1, TYPE-14: a late key is reported once, with its settled type.
+#[test]
+fn a_late_dictionary_key_is_reported_once() {
+    for (chosen, call, code) in [
+        ("1.5", "keyed({chosen: 1})", "type/key.unstable"),
+        ("1.5", "takes({chosen: 1})", "type/key.unstable"),
+        (
+            "1",
+            "keyed({1: 1, chosen: 2, null: 3})",
+            "type/nullable.key",
+        ),
+        (
+            "1",
+            "takes({1: 1, chosen: 2, null: 3})",
+            "type/nullable.key",
+        ),
+    ] {
+        let checked = late_pack_call(
+            "const fn keyed<K>(d: dict<K, i64>) -> bool => true\n\
+             const fn takes<V>(d: V) -> bool => true",
+            chosen,
+            call,
+        );
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "{call}: {}", checked.report);
+        assert!(!checked.report.contains("`_"), "{call}: {}", checked.report);
+    }
+}
+
+/// GEN-2, EXPR-9: a list that decides last keeps no struct of its own, and is
+/// read in the type the later argument gives (#2108).
+#[test]
+fn a_list_that_decides_last_takes_the_structs_of_its_place() {
+    let list = "f([(if true { 1 }, Box(val: 1)), (1, Box(val: 1))], chosen)";
+    for declaration in [
+        "const fn f<V, W>(a: list<tuple<V, W>>, b: tuple<V, W>) -> bool => true",
+        "const fn f<...Ps>(a: list<tuple<...Ps>>, b: tuple<...Ps>) -> bool => true",
+    ] {
+        check(declaration, &[("(1, Box(val: 1.5))", list, &[])]);
+    }
+    check(
+        "const fn f<V, W>(b: tuple<V, W>, a: list<tuple<V, W>>) -> bool => true",
+        &[(
+            "(1, Box(val: 1.5))",
+            "f(chosen, [(if true { 1 }, Box(val: 1)), (1, Box(val: 1))])",
+            &[],
+        )],
     );
 }

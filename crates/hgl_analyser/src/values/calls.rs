@@ -3137,6 +3137,55 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-8, ERR-9: every graph value has settled and `call` has not. Each
+    /// argument kept for it is read alone, so that its `null`, its empty
+    /// sequence or a call in it says what it lacks (TYPE-14, EXPR-9), as where
+    /// no graph settles first. Where none does, the call says what it leaves
+    /// unresolved.
+    pub(super) fn report_unsettled_call(&mut self, call: &Expr) {
+        let ExprKind::Call {
+            callee:
+                Callee::Function {
+                    module,
+                    declaration,
+                    generics,
+                    type_packs,
+                    contextual,
+                    ..
+                },
+            ..
+        } = &call.kind
+        else {
+            return;
+        };
+        let Detail::Callable(signature) = &self.env.program.modules[*module].details[*declaration]
+        else {
+            return;
+        };
+        if contextual.is_empty() || !super::lifting::pending_function_inference(&call.kind) {
+            return;
+        }
+        let before = self.results.diagnostics.len();
+        self.index_instance_locals();
+        for source in contextual {
+            if let Some(node) = self.contextual_source(source.at) {
+                let previous = self.replay_facts(source);
+                self.read_alone(&node, before);
+                self.flow.replace_facts(previous);
+            }
+        }
+        if self.results.diagnostics.len() == before {
+            let found: Vec<_> = generics
+                .iter()
+                .map(|argument| {
+                    (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
+                })
+                .collect();
+            let callee = (*module, *declaration);
+            self.report_unresolved_after_pack(call.at, callee, signature, &found, type_packs);
+        }
+    }
+
     /// GEN-2b, GEN-10: scalar and pack bindings share a single inference
     /// table. A decided sibling supplies its width before any tuple splits.
     /// `None` while an input has yet to settle. Otherwise the packs, by
@@ -3701,13 +3750,20 @@ fn deciding_arguments<'t, 'a>(
             let Some((slot, own)) = pattern(argument) else {
                 return Vec::new();
             };
-            let partial = !whole(offer(position, argument));
+            // GEN-2, EXPR-9: one that says so last decides what none does.
+            let last = |position: usize| {
+                contextual
+                    .binary_search_by_key(&position, |source| source.position)
+                    .is_ok_and(|index| contextual[index].last)
+            };
+            let own_last = last(position);
+            let partial = own_last || !whole(offer(position, argument));
             // GEN-2b: those that can decide a pack before this one does, in
             // declared order, and what they settle.
             let mut before: Vec<_> = (arguments.iter().enumerate())
                 .filter_map(|(position, given)| {
                     let (other, ty) = pattern(given)?;
-                    (other < slot || partial && other != slot)
+                    ((other < slot || partial && other != slot) && (own_last || !last(position)))
                         .then(|| (other, (ty, offer(position, given))))
                 })
                 .collect();
