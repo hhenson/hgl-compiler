@@ -1305,7 +1305,10 @@ impl<'a> Typer<'a> {
         };
         let refined = matches!(
             operand.kind,
-            ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_) | ExprKind::PresentChild(_)
+            ExprKind::Narrowed(_)
+                | ExprKind::DeferredPresent(_)
+                | ExprKind::PresentChild(_)
+                | ExprKind::ProvedStruct(_)
         );
         if refined || self.takes_nullable_form(operand) || !never_null(written) {
             return false;

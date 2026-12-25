@@ -672,6 +672,10 @@ pub(super) enum Fact {
     Success(LocalId),
     /// It is a failure: a result whose `.error` may be read (ERR-3).
     Failure(LocalId),
+    /// It is an S, or of a struct that inherits from it: `shape is Round`
+    /// (EXPR-34). The last one of a binding is the closest: a test proves a
+    /// struct only where that inherits from the one proved before.
+    Struct(LocalId, Type),
     /// Every child of this type with children is valid, one level deep:
     /// `all_valid(parts)`, which "admits every child" (TIME-1).
     AllValid(ChildPath),

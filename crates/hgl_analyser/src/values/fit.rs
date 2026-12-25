@@ -18,7 +18,7 @@ use super::forms::received_type;
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
 use super::slots::Takes;
-use super::{Typer, Written};
+use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
     agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
@@ -676,7 +676,7 @@ impl<'a> Typer<'a> {
     /// GEN-7d, condition 3: whether the `requires` says that a `ty`, a
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
-    fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
+    pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
         let over = (self.flow.field_names().iter())
             .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
         let stated_of = |of: &StatedOf| match (of, over) {
@@ -790,6 +790,28 @@ pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Opt
         return Some(true);
     }
     told.then_some(false)
+}
+
+/// EXPR-34: "Where paths meet, the binding is after them the struct that one
+/// of them has proved and each other has proved too, as that struct or as one
+/// that inherits from it." The closest of a binding comes last.
+pub(super) fn structs_met(program: &Program, one: &[Fact], other: &[Fact]) -> Vec<Fact> {
+    let within = |ty: &Type, parent: &Type| is_or_inherits(program, ty, parent) == Some(true);
+    let mut met: Vec<Fact> = Vec::new();
+    for (own, across) in [(one, other), (other, one)] {
+        for fact in own {
+            let Fact::Struct(local, ty) = fact else {
+                continue;
+            };
+            let proved = |fact: &Fact| matches!(fact, Fact::Struct(at, found) if at == local && within(found, ty));
+            // One already met is closer, or is this one.
+            let closer = |fact: &Fact| matches!(fact, Fact::Struct(at, found) if at == local && !within(ty, found));
+            if across.iter().any(proved) && !met.iter().any(closer) && !met.contains(fact) {
+                met.push(fact.clone());
+            }
+        }
+    }
+    met
 }
 
 /// Gives `visit` each struct that `ty` inherits from until it answers

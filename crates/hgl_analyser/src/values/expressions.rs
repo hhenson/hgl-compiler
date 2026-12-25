@@ -38,10 +38,10 @@ use crate::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, LocalId, UnaryOperator, Value,
     ValueCategory,
 };
-use crate::program::{Binding, DeclarationKind, LocalKind};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::signals::is_signal;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 pub(super) use super::read_state::ExpressionFit;
 
@@ -510,8 +510,8 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-34: `T is S` is "a compile-time `bool`", which an instance knows
-    /// where it names a generic parameter. A test of a value, `x is S`, is
-    /// not read yet.
+    /// where it names a generic parameter. `x is S` asks the value that `x`
+    /// holds, "and takes it as it is": no `T?` is read for its T.
     fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
         let boolean = Type::Scalar(Scalar::Bool);
         if self.tests_type(node) {
@@ -526,14 +526,78 @@ impl<'a> Typer<'a> {
             };
             return (kind, boolean);
         }
-        self.results.diagnostics.emit(local_error(
-            Category::Type,
-            codes::local::EXPRESSION_IS,
-            node.at(),
-            "a test of a value by `is` is not read by this compiler yet".to_string(),
-            "EXPR-34",
-        ));
-        (ExprKind::Unread, boolean)
+        let (Some(tested), Some(asked)) =
+            (node.operand(Operand::Left), node.operand(Operand::Right))
+        else {
+            return (ExprKind::Unread, boolean);
+        };
+        let value = self.expression(&tested, None);
+        let Some(of) = self.written_type_at(asked.owner, asked.used) else {
+            return (ExprKind::Unread, boolean);
+        };
+        let of = of.into_owned();
+        let held = tested_type(&value.ty);
+        if !whole(held) || !whole(&of) {
+            return (ExprKind::Unread, boolean);
+        }
+        let program = self.env.program;
+        // Condition 3: "Where V or S names a generic parameter nothing
+        // rejects, and in an instance in which it can never hold the test
+        // is false." Where neither does, the declaration has rejected it.
+        if self.env.instance().is_empty() && !can_hold(program, held, &of) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                asked.at(),
+                format!("this is `{held}`, which is never a `{of}`"),
+                "EXPR-34",
+            ));
+            return (ExprKind::Unread, boolean);
+        }
+        let proves = self.proves_struct(node.at(), &value, &of);
+        let kind = ExprKind::StructTest {
+            value: Box::new(value),
+            of,
+            proves,
+        };
+        (kind, boolean)
+    }
+
+    /// EXPR-34, conditions 4 and 5: whether the test at `at` proves the
+    /// binding that `value` reads an `of`.
+    fn proves_struct(&self, at: Location, value: &Expr, of: &Type) -> bool {
+        let Some(local) = proof_binding(value) else {
+            return false;
+        };
+        let binding = &self.flow.locals()[local];
+        // "An immutable binding, a parameter, a `let` or an iteration
+        // binding, tested by its name".
+        let immutable = matches!(
+            binding.kind,
+            LocalKind::Parameter | LocalKind::Let | LocalKind::Iteration
+        );
+        // Not "an endpoint of a type with children": an input that is no
+        // `atomic<S>`, or a `let` that holds a child.
+        let endpoint = self.flow.bound_children().contains_key(&local)
+            || (self.modes.hook().is_some() || self.node_condition())
+                && self.is_temporal_input(local)
+                && !matches!(binding.ty.omission_removed(), Type::Atomic(_));
+        // Nor "a connection in composition".
+        let connection = self.modes.graph() && binding.category != ValueCategory::Value;
+        // Nor "a binding whose type is a type parameter", in an instance too.
+        let held = tested_type(&value.ty);
+        let program = self.env.program;
+        if matches!(held, Type::Parameter { .. } | Type::PackMember { .. }) {
+            program.leave_test_unproved(at);
+        }
+        // "That is so where S is V or inherits from V; of an S that is a type
+        // parameter the `requires` states that".
+        immutable
+            && !endpoint
+            && !connection
+            && !program.leaves_test_unproved(at)
+            && (super::fit::is_or_inherits(program, of, held) == Some(true)
+                || self.stated_as(of, held))
     }
 
     /// What a form this pass does not read assigns is not followed, so
@@ -1113,12 +1177,24 @@ impl<'a> Typer<'a> {
         } else {
             ty
         };
-        Expr {
+        let read = Expr {
             kind,
             ty,
             at,
             category: ValueCategory::Unsettled,
             widened: false,
+        };
+        // EXPR-34, condition 4: "Its fields are those of S there, and it is
+        // given there as an S." An endpoint that is named is not read.
+        match self.flow.proved_struct(local) {
+            Some(proved) if self.modes.naming() != Some(at) => Expr {
+                ty: proved.clone(),
+                kind: ExprKind::ProvedStruct(Box::new(read)),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            },
+            _ => read,
         }
     }
 
@@ -1187,6 +1263,7 @@ impl<'a> Typer<'a> {
                 inputs: &|| self.temporal_inputs(),
                 child_guard: &|operation, child| self.child_guard_facts(operation, child),
                 packed: &|entry| self.pack_endpoint_selection(entry),
+                program: self.env.program,
             },
             &[],
         )
@@ -1838,6 +1915,27 @@ struct Proofs<'p> {
     child_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
     /// Which direct pack entry a selector names (FN-19).
     packed: &'p dyn Fn(&Expr) -> Option<crate::hir::PackEndpointSelection>,
+    /// The structs, by which two paths that meet prove one (EXPR-34).
+    program: &'p Program,
+}
+
+/// EXPR-34, condition 3: V, "the type of the value that `x` gives there, its
+/// `?` aside: `Shape`, of a `Shape?` and of an `atomic<Shape>`".
+fn tested_type(ty: &Type) -> &Type {
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) => tested_type(inner),
+        ty => ty,
+    }
+}
+
+/// EXPR-34, condition 3: the test "is admitted where V is S or inherits from
+/// it, where S inherits from V, and where both are abstract structs, as one
+/// struct may inherit from the two". One not known is admitted.
+fn can_hold(program: &Program, held: &Type, of: &Type) -> bool {
+    super::fit::is_or_inherits(program, held, of) != Some(false)
+        || super::fit::is_or_inherits(program, of, held) != Some(false)
+        || super::requirements::abstract_struct(program, held) != Some(false)
+            && super::requirements::abstract_struct(program, of) != Some(false)
 }
 
 /// What a condition proves: where it holds, and where it does not.
@@ -1858,11 +1956,14 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         inputs,
         child_guard,
         packed,
+        program,
     } = proofs;
     let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
+        let structs = super::fit::structs_met(program, &first, &second);
         first
             .into_iter()
-            .filter(|fact| second.contains(fact))
+            .filter(|fact| !matches!(fact, Fact::Struct(..)) && second.contains(fact))
+            .chain(structs)
             .collect()
     };
     let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
@@ -1951,6 +2052,18 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
             } else {
                 (failure_where, success_where)
             }
+        }
+        // EXPR-34, condition 4: a binding "tested by its name, is an S where
+        // the test holds", and "whatever S is, a test that holds proves a
+        // nullable binding not null". "Where the test does not hold it
+        // proves nothing."
+        ExprKind::StructTest { value, of, proves } => {
+            let Some(local) = proof_binding(value) else {
+                return (Vec::new(), Vec::new());
+            };
+            let present = refinable(local).then_some(Fact::Present(local));
+            let proved = proves.then(|| Fact::Struct(local, of.clone()));
+            (present.into_iter().chain(proved).collect(), Vec::new())
         }
         ExprKind::Unary {
             operator: UnaryOperator::Not,

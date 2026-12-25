@@ -56,6 +56,9 @@ pub(super) struct Flow {
     /// are met, and is cut back to where it stood when a branch or a
     /// block ends.
     present: Vec<Fact>,
+    /// What the last block to end had proved of structs (EXPR-34): the
+    /// branch that is this block takes it to where the paths meet.
+    ended: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     provisional_locals: HashMap<LocalId, Type>,
     /// Inferred bindings of a generic value parameter of no one known
@@ -384,6 +387,28 @@ impl Flow {
         self.present.truncate(frame);
     }
 
+    /// EXPR-34: what the path has proved of structs since `frame`, for the
+    /// place where it meets another.
+    pub(super) fn structs_since(&self, frame: usize) -> Vec<Fact> {
+        self.present[frame..]
+            .iter()
+            .filter(|fact| matches!(fact, Fact::Struct(..)))
+            .cloned()
+            .collect()
+    }
+
+    /// Cuts the facts back where a block ends ([`Self::cut_facts`]), and
+    /// keeps what it proved of structs for the branch that it is.
+    pub(super) fn end_block(&mut self, frame: usize) {
+        self.ended = self.structs_since(frame);
+        self.cut_facts(frame);
+    }
+
+    /// What the block that has just ended proved of structs.
+    pub(super) fn take_ended(&mut self) -> Vec<Fact> {
+        std::mem::take(&mut self.ended)
+    }
+
     /// Reads on with the facts of another place, and gives those known
     /// here, for the caller to put back.
     pub(super) fn replace_facts(&mut self, facts: Vec<Fact>) -> Vec<Fact> {
@@ -608,12 +633,22 @@ impl Flow {
     /// ERR-12: the type visible at this read and whether the path proves
     /// presence. A generic graph can have that proof before it knows the type.
     pub(super) fn local_read_type(&self, local: LocalId) -> (&Type, bool) {
-        let present = self.present.contains(&Fact::Present(local));
+        // EXPR-34: "A null is no S".
+        let present =
+            self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some();
         let ty = match &self.locals[local].ty {
             Type::Nullable(inner) if present => inner.as_ref(),
             ty => ty,
         };
         (ty, present)
+    }
+
+    /// EXPR-34: the struct that tests have proved `local` holds here.
+    pub(super) fn proved_struct(&self, local: LocalId) -> Option<&Type> {
+        self.present.iter().rev().find_map(|fact| match fact {
+            Fact::Struct(proved, ty) if *proved == local => Some(ty),
+            _ => None,
+        })
     }
 
     /// Restores the snapshot, optionally retaining assignment and return
@@ -639,6 +674,7 @@ impl Flow {
         self.unsure = read.unsure;
         self.must_return = read.must_return;
         self.returning_tails = read.returning_tails;
+        self.ended = read.ended;
     }
 
     /// Checks the whole state, allowing only the path effects kept by restore.

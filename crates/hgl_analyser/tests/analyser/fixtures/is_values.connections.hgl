@@ -1,0 +1,74 @@
+module is_values.connections
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+# a graph: an ordinary lifted call, and no proof
+fn rounds(shape: atomic<Shape>) -> bool => shape is Round
+
+fn no_proof(shape: atomic<Shape>) -> f64 {
+    if shape is Round {
+        # expect-error(name, "member.unknown")
+        return shape.radius
+    }
+    return 0.0
+}
+
+# a node
+fn radii(shape: atomic<Shape>) -> f64 {
+    when {
+        if shape is Round { return shape.radius }
+    }
+}
+
+fn whole(shape: Shape) -> f64 {
+    when all_valid(shape) {
+        let held: Shape = shape
+        if held is Round { return held.radius }
+    }
+}
+
+fn children(shape: Shape) -> f64 {
+    when all_valid(shape) {
+        if shape is Round {
+            # expect-error(name, "member.unknown")
+            return shape.radius
+        }
+    }
+}
+
+# a let that holds a child of an input is that endpoint; one that writes the type reads it whole
+fn entry_radius(shapes: list<Shape, 2>) -> f64 {
+    when all_valid(shapes[0]) {
+        let entry = shapes[0]
+        if entry is Round {
+            # expect-error(name, "member.unknown")
+            return entry.radius
+        }
+    }
+}
+
+fn entry_whole(shapes: list<Shape, 2>) -> f64 {
+    when all_valid(shapes[0]) {
+        let entry: Shape = shapes[0]
+        if entry is Round { return entry.radius }
+    }
+}
+
+fn unguarded(shape: Shape) -> bool {
+    when {
+        # expect-error(phase, "payload.unguarded")
+        return shape is Round
+    }
+}
+
+# eval-run: compiler, 1 test: a test of a connection and of a hook's input (#2779)
+test is_connections {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", side: 3.0)
+    assert eval rounds(shape: [round, square]) == [true, false]
+    assert eval radii(shape: [square, round]) == [_, 2.0]
+}

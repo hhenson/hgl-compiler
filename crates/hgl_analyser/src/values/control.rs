@@ -139,6 +139,9 @@ struct Branch {
     assigned: Vec<bool>,
     /// True when every path through it has returned.
     returned: bool,
+    /// What it has proved of structs at its end, the condition's own facts
+    /// among them (EXPR-34).
+    structs: Vec<Fact>,
 }
 
 /// The value of a `switch` label, for telling two alike (CTRL-6).
@@ -244,7 +247,7 @@ impl<'a> Typer<'a> {
         // end.
         let frame = self.flow.present().len();
         let (expression, outcome) = self.block_read(node, expected, value_use, at, fit);
-        self.flow.cut_facts(frame);
+        self.flow.end_block(frame);
         (expression, outcome)
     }
 
@@ -371,12 +374,18 @@ impl<'a> Typer<'a> {
         let frame = self.flow.present().len();
         self.flow.prove(proved.iter().cloned());
         let (value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
+        let mut structs = self.flow.structs_since(frame);
+        // An `else if` proves what it does in this frame.
+        if node.ungrouped().block() {
+            structs.extend(self.flow.take_ended());
+        }
         self.flow.cut_facts(frame);
         Branch {
             value,
             outcome,
             assigned: self.flow.assigned().to_vec(),
             returned: self.flow.returned(),
+            structs,
         }
     }
 
@@ -588,10 +597,20 @@ impl<'a> Typer<'a> {
         let else_returned = other
             .as_ref()
             .map_or(before_returned, |other| other.returned);
+        // EXPR-34: a struct is followed to the end of a branch, and "where
+        // paths meet" is the one that each has proved.
+        let of_else = other.as_ref().map(|other| other.structs.as_slice());
         if then.returned && !else_returned {
-            self.flow.prove(when_false);
+            self.flow.prove(when_false.iter().cloned());
+            self.flow
+                .prove(of_else.into_iter().flatten().cloned().collect::<Vec<_>>());
         } else if else_returned && !then.returned && other.is_some() {
-            self.flow.prove(when_true);
+            self.flow.prove(when_true.iter().cloned());
+            self.flow.prove(then.structs.iter().cloned());
+        } else if !then.returned && !else_returned {
+            let of_else = of_else.unwrap_or(&when_false);
+            let met = super::fit::structs_met(self.env.program, &then.structs, of_else);
+            self.flow.prove(met);
         }
 
         // What is assigned after: by every branch that does not return.
@@ -1724,6 +1743,8 @@ impl<'a> Typer<'a> {
         // returned, and what the selector proves in it (ERR-3).
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
         let mut end_facts: Vec<(&[Fact], bool)> = Vec::new();
+        // EXPR-34: what each case has proved of structs at its end.
+        let mut end_structs: Vec<Vec<Fact>> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         let mut cases = Vec::new();
         let mut default = None;
@@ -1847,7 +1868,9 @@ impl<'a> Typer<'a> {
                     // that do not return (ERR-3).
                     let frame = self.flow.present().len();
                     self.flow.prove(case_facts.iter().cloned());
+                    self.flow.take_ended();
                     let body = self.read_statements(inside);
+                    end_structs.push(self.case_structs(frame, &body));
                     self.flow.cut_facts(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     end_facts.push((case_facts, false));
@@ -1869,7 +1892,9 @@ impl<'a> Typer<'a> {
                     };
                     let frame = self.flow.present().len();
                     self.flow.prove(default_facts.iter().cloned());
+                    self.flow.take_ended();
                     let body = self.read_statements(part.statements());
+                    end_structs.push(self.case_structs(frame, &body));
                     self.flow.cut_facts(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     end_facts.push((default_facts, true_taken && false_taken));
@@ -1908,21 +1933,33 @@ impl<'a> Typer<'a> {
             (false, true, false) => Some(&when_false),
             _ => None,
         };
-        let survivors: Vec<&[Fact]> = end_facts
-            .iter()
-            .zip(&ends)
-            .filter(|((_, unreachable), (_, returned))| !*unreachable && !*returned)
-            .map(|((facts, _), _)| *facts)
+        let survives = |position: usize| !end_facts[position].1 && !ends[position].1;
+        let survivors: Vec<&[Fact]> = (0..ends.len())
+            .filter(|&position| survives(position))
+            .map(|position| end_facts[position].0)
             .chain(unmatched)
             .collect();
-        let merged: Vec<Fact> = match survivors.split_first() {
+        let mut merged: Vec<Fact> = match survivors.split_first() {
             Some((first, rest)) => first
                 .iter()
+                .filter(|fact| !matches!(fact, Fact::Struct(..)))
                 .filter(|fact| rest.iter().all(|facts| facts.contains(fact)))
                 .cloned()
                 .collect(),
             None => Vec::new(),
         };
+        // EXPR-34, condition 4: "Where paths meet". A selector that no case
+        // names is a path that proves what its side does.
+        let left_out = match (exhaustive, true_taken && false_taken) {
+            (true, _) | (_, true) => None,
+            _ => Some(unmatched.unwrap_or_default().to_vec()),
+        };
+        let structs = (0..ends.len())
+            .filter(|&position| survives(position))
+            .map(|position| std::mem::take(&mut end_structs[position]))
+            .chain(left_out)
+            .reduce(|met, other| super::fit::structs_met(self.env.program, &met, &other));
+        merged.extend(structs.unwrap_or_default());
         self.flow.prove(merged);
         self.flow.leave_runtime_branch(outer);
         Stmt::Switch {
@@ -1931,6 +1968,18 @@ impl<'a> Typer<'a> {
             default,
             at,
         }
+    }
+
+    /// EXPR-34: what a case has proved of structs since `frame`, the block
+    /// that is the whole of its `body` included.
+    fn case_structs(&mut self, frame: usize, body: &[Stmt]) -> Vec<Fact> {
+        let mut structs = self.flow.structs_since(frame);
+        if let [Stmt::Expr(only)] = body
+            && matches!(only.kind, ExprKind::Block { .. })
+        {
+            structs.extend(self.flow.take_ended());
+        }
+        structs
     }
 
     /// The proof of a graph's continuation goes through its tail only.

@@ -163,6 +163,8 @@ impl<'a> Typer<'a> {
                 Fact::Failure(local) => {
                     Some(hir::ArgumentFact::Failure(self.flow.locals()[*local].at))
                 }
+                // EXPR-34: a connection in composition is proved no struct.
+                Fact::Struct(..) => None,
                 // Child reads consume these only in hooks
                 // (TIME-1); replay is graph composition.
                 Fact::AllValid(_)

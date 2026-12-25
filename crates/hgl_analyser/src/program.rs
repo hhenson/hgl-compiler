@@ -194,6 +194,10 @@ pub struct Program {
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
     pub(crate) reported_parts: std::cell::RefCell<ReportedParts>,
+    /// The tests `x is S` of a binding whose type is a type parameter where
+    /// it is declared. Such a test proves no struct (EXPR-34, condition 5),
+    /// and an instance, which reads `x` with its own type, is told so.
+    pub(crate) unproved_tests: std::cell::RefCell<HashSet<Location>>,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as
@@ -298,6 +302,17 @@ impl Program {
 
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
+
+    /// Records that the test at `at` proves no struct
+    /// ([`Program::unproved_tests`]).
+    pub(crate) fn leave_test_unproved(&self, at: Location) {
+        self.unproved_tests.borrow_mut().insert(at);
+    }
+
+    /// Whether the test at `at` proves no struct in any instance.
+    pub(crate) fn leaves_test_unproved(&self, at: Location) -> bool {
+        self.unproved_tests.borrow().contains(&at)
+    }
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub(crate) fn record_reported_part(&self, part: ReportedPart) {

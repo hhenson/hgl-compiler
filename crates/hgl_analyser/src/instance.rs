@@ -597,6 +597,10 @@ impl Program {
         if let ExprKind::Literal(Value::Type(ty)) = &mut expression.kind {
             **ty = instance.project(ty);
         }
+        // EXPR-34: "S ... may name a generic parameter".
+        if let ExprKind::StructTest { of, .. } = &mut expression.kind {
+            *of = instance.project(of);
+        }
         // ERR-14 and ERR-15: the generic child can look nonnullable
         // before placement. A nullable child compares its own payload
         // with null and still fails if the endpoint is unset.

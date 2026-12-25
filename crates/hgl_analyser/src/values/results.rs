@@ -35,7 +35,7 @@ pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
             ExprKind::BoundChild(local) => Some(*local),
             _ => None,
         },
-        ExprKind::PresentChild(read) => proof_binding(read),
+        ExprKind::PresentChild(read) | ExprKind::ProvedStruct(read) => proof_binding(read),
         _ => value.named_local(),
     }
 }

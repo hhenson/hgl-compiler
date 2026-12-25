@@ -398,6 +398,11 @@ impl Emitter<'_> {
                     format!("(!({tested}).has_value())")
                 }
             }
+            // EXPR-34: not written yet (hgl-compiler#2779, part 4).
+            ExprKind::StructTest { value: inner, .. } | ExprKind::ProvedStruct(inner) => {
+                self.expression(scope, inner);
+                self.missing_reason(value.at, &reasons::STRUCT_TEST)
+            }
             // ERR-3: the payload a guard has proved there.
             ExprKind::Payload { success, result } => {
                 let result = self.expression(scope, result);

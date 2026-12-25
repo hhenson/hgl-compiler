@@ -3,22 +3,36 @@
 
 use crate::common;
 
-use common::{as_annotated, marked};
+use common::as_annotated;
 
-/// EXPR-34: a test of a value is parsed, and refused until this compiler
-/// reads it. A generic value parameter is a value (GEN-13), and so is what
-/// names no struct.
+/// EXPR-34, conditions 1, 3 and 4: a test of a value, the struct that it
+/// proves on each path, and where the paths meet.
 #[test]
-fn a_test_of_a_value_is_refused_until_it_is_read() {
-    marked(&[(
-        "demo.is_tests.hgl",
-        "module demo.is_tests\n\
-         abstract struct Shape { name: str }\n\
-         struct Round : Shape { radius: f64 }\n\
-         const fn value(shape: Shape) -> bool => shape is Round #! local:type/expression.is EXPR-34\n\
-         const fn held<T>(x: T) -> bool => x is Round #! local:type/expression.is EXPR-34\n\
-         const fn number<const N: i64>() -> bool => N is i64 #! local:type/expression.is EXPR-34\n",
-    )]);
+fn a_test_of_a_value_proves_its_struct() {
+    as_annotated(
+        "is_values.proved.hgl",
+        include_str!("fixtures/is_values.proved.hgl"),
+    );
+}
+
+/// EXPR-34, conditions 3 to 5: a test that can never hold is refused, and
+/// one of a field, a `var` or an unrelated struct proves none.
+#[test]
+fn a_test_that_never_holds_or_proves_nothing_is_refused() {
+    as_annotated(
+        "is_values.rejected.hgl",
+        include_str!("fixtures/is_values.rejected.hgl"),
+    );
+}
+
+/// EXPR-34, conditions 2 and 5: a connection and an endpoint of a struct are
+/// tested, and not proved. A `let` that reads one whole is.
+#[test]
+fn a_connection_is_tested_and_not_proved() {
+    as_annotated(
+        "is_values.connections.hgl",
+        include_str!("fixtures/is_values.connections.hgl"),
+    );
 }
 
 /// EXPR-34, condition 6, CTRL-16: an `if` on a test of a type composes the

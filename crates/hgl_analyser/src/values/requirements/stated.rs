@@ -995,7 +995,7 @@ impl Subject<'_> {
 
 /// Whether `ty` is an abstract struct. `None` where it is not known, as of a
 /// type that an instance gives.
-fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
+pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
     if matches!(
         ty,
         Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)
