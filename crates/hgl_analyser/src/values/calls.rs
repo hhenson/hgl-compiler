@@ -1757,6 +1757,7 @@ impl<'a> Typer<'a> {
             slots: &slots,
             patterns: patterns.iter().collect(),
             generics,
+            declaration: callee,
             settled: !computed && !expected.is_some_and(open),
             aside: &value_names,
             values: &values,
@@ -1776,9 +1777,7 @@ impl<'a> Typer<'a> {
             checked,
             mut found,
             unknown,
-            defaulted,
-            defaultable,
-            mut fallback,
+            omitted,
             contextual,
             missing_pack_context,
             type_packs: reflected,
@@ -1930,7 +1929,7 @@ impl<'a> Typer<'a> {
         if wait_for_pack || wait_for_values {
             // GEN-2d: contextual defaults and values derived from them
             // must leave room for bindings from the settled arguments.
-            for (value, provisional) in found.iter_mut().zip(&fallback) {
+            for (value, provisional) in found.iter_mut().zip(&omitted.fallback) {
                 if *provisional {
                     *value = None;
                 }
@@ -1940,7 +1939,27 @@ impl<'a> Typer<'a> {
             let ready = ready_values(generics, &mut values, &found);
             self.generic_values(name, callee, generics, (&ready, &[]), &mut found);
         } else {
-            super::quantifiers::bind(program, callee, generics, &known_packs, &mut found);
+            // GEN-2d, GEN-10b: every pack is known now, so what an `any`
+            // binds comes before the defaults taken while they were not.
+            omitted.withdraw(&mut found);
+            let settle = |typer: &Self, found: &mut [Option<Argument>]| {
+                typer.settle_omitted(callee, generics, &known_packs, &places.defaults, found)
+            };
+            if !values.is_empty() {
+                // GEN-13: what the call writes takes its parameter's type,
+                // which a binding or a default may complete.
+                let mut trial = found.clone();
+                settle(self, &mut trial);
+                let open: Vec<bool> = trial.iter().map(Option::is_none).collect();
+                self.generic_values(name, callee, generics, (&values, &[]), &mut trial);
+                for (index, value) in trial.into_iter().enumerate() {
+                    if open[index] || values.iter().any(|(written, _)| *written == index) {
+                        found[index] = value;
+                    }
+                }
+            }
+            let omitted = settle(self, &mut found);
+            let defaulted = omitted.defaults();
             self.function_law_defaults(
                 (module, declaration),
                 signature,
@@ -1948,19 +1967,8 @@ impl<'a> Typer<'a> {
                 &defaulted,
                 &mut found,
             );
-            self.generic_values(name, callee, generics, (&values, &[]), &mut found);
-            self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
-            let unresolved_defaults: Vec<usize> = defaultable
-                .into_iter()
-                .filter(|&index| fallback[index])
-                .collect();
-            self.generic_values(
-                name,
-                callee,
-                generics,
-                (&[], &unresolved_defaults),
-                &mut found,
-            );
+            self.bind_by_requirement(callee, generics, &known_packs, &mut found);
+            self.generic_values(name, callee, generics, (&[], &defaulted), &mut found);
         }
 
         if !faulty && self.results.diagnostics.len() == reported {
@@ -3400,7 +3408,6 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
-        let mut fallback = vec![false; generics.len()];
         let reported = self.results.diagnostics.len();
         // GEN-13: a provisional constant reserves a written slot, but
         // its value cannot be copied by an equality or default yet.
@@ -3426,7 +3433,7 @@ impl<'a> Typer<'a> {
                     continue;
                 }
             }
-            self.generic_value_equalities(declared, generics, found, &mut fallback);
+            self.generic_value_equalities(declared, generics, found);
             if missing(found) < before {
                 continue;
             }
@@ -3847,6 +3854,47 @@ fn given_types(arguments: &[hir::Argument]) -> Vec<Type> {
 }
 
 impl<'a> Typer<'a> {
+    /// Reports the parameters of a struct, of `generics`, that its
+    /// constructor `name` leaves unresolved (GEN-2, GEN-2e): nothing is
+    /// `found` for them. A pack is reported nowhere yet (#2154).
+    fn report_unresolved_construction(
+        &mut self,
+        name: &TokenSite,
+        generics: &[GenericParameter],
+        found: &[Option<Argument>],
+    ) -> bool {
+        let unresolved: Vec<String> = generics
+            .iter()
+            .zip(found)
+            .filter(|(generic, found)| {
+                found.is_none() && !matches!(generic.kind, GenericKind::Pack { .. })
+            })
+            .map(|(generic, _)| format!("`{}`", generic.name))
+            .collect();
+        if unresolved.is_empty() {
+            return false;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                Location::new(self.env.file, name.span),
+                format!(
+                    "this construction of `{}` leaves {} unresolved: no field and no expected \
+                     type says what it is",
+                    name.text.as_ref(),
+                    unresolved.join(", ")
+                ),
+                "GEN-2",
+            )
+            .with_note(format!(
+                "a constructor may write its generic arguments: `{}<...>(...)`",
+                name.text.as_ref()
+            )),
+        );
+        true
+    }
+
     /// The construction of the struct `declaration` of `module`. `given`
     /// is its generic arguments, when they are written or expected.
     ///
@@ -3894,7 +3942,7 @@ impl<'a> Typer<'a> {
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is
         // then not known, and nothing more is reported of it (ERR-9).
-        let reported = given.as_ref().is_some_and(|given| !applies(read, given));
+        let mut reported = given.as_ref().is_some_and(|given| !applies(read, given));
         let given = given.filter(|_| !reported);
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
@@ -3971,6 +4019,7 @@ impl<'a> Typer<'a> {
                     slots: &slots,
                     patterns: read.members.iter().map(|member| &member.ty).collect(),
                     generics: &read.generics,
+                    declaration: declared,
                     settled,
                     aside: &[],
                     values: &[],
@@ -3990,12 +4039,31 @@ impl<'a> Typer<'a> {
                 let Inferred {
                     mut arguments,
                     mut found,
-                    defaulted,
+                    omitted,
                     type_packs,
                     contextual,
                     reopened,
+                    unknown,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
+                // GEN-2d, GEN-10b: with every pack known, as for a call.
+                omitted.withdraw(&mut found);
+                let omitted = self.settle_omitted(
+                    declared,
+                    &read.generics,
+                    &type_packs,
+                    &places.defaults,
+                    &mut found,
+                );
+                if unknown {
+                    // A field that settles later may say what only a default
+                    // does now.
+                    for (index, found) in found.iter_mut().enumerate() {
+                        if omitted.fallback[index] && !omitted.defaulted[index] {
+                            *found = None;
+                        }
+                    }
+                }
                 // GEN-1c, GEN-7: the graph instance decides these.
                 for (generic, found) in read.generics.iter().zip(&mut found) {
                     if reopened.contains(&generic.at) {
@@ -4018,7 +4086,7 @@ impl<'a> Typer<'a> {
                     name,
                     declared,
                     &read.generics,
-                    (&[], &defaulted),
+                    (&[], &omitted.defaults()),
                     &mut found,
                 );
                 if self.results.diagnostics.len() == before {
@@ -4032,6 +4100,16 @@ impl<'a> Typer<'a> {
                         .collect();
                     let at = Location::new(self.env.file, name.span);
                     self.check_inferred_values(at, &read.generics, None, &inputs, &found);
+                }
+                // GEN-2: every parameter is resolved, or the construction
+                // rejects. Not where something else was reported, a field
+                // is not known, or the place may yet say (ERR-9).
+                if settled
+                    && !unknown
+                    && reopened.is_empty()
+                    && self.results.diagnostics.len() == before
+                {
+                    reported = self.report_unresolved_construction(name, &read.generics, &found);
                 }
                 // GEN-31 (proposed), GEN-2: a pack a field binds gives
                 // the struct its types, in the pack's place among its

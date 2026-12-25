@@ -1,0 +1,212 @@
+//! What a call or a construction resolves of the generic parameters that
+//! neither it, its place nor its arguments say anything of: what the
+//! `requires` binds, and then the defaults (GEN-2d, GEN-3c). Part of the
+//! `requires` checks ([`super`]).
+
+use crate::body::terms::Predicate;
+use crate::declared::substitute_within;
+use crate::hir;
+use crate::program::{Binding, Declaration};
+use crate::types::{Argument, Constant, GenericKind, GenericParameter, Type};
+use crate::values::inference::defaulted_argument;
+use crate::values::{SourceUse, Typer, quantifiers};
+use hgl_diagnostics::Location;
+
+/// Where each argument that [`Typer::settle_omitted`] resolved is from. One
+/// entry for each generic parameter; `false` in all is what was known.
+#[derive(Clone, Default)]
+pub(in crate::values) struct Omitted {
+    /// It was resolved here, by the `requires` or by a default.
+    pub(in crate::values) resolved: Vec<bool>,
+    /// It is a default, or a binding that is known only from defaults.
+    pub(in crate::values) fallback: Vec<bool>,
+    /// It is the parameter's own default.
+    pub(in crate::values) defaulted: Vec<bool>,
+}
+
+impl Omitted {
+    /// The parameters that took their own defaults, by position.
+    pub(in crate::values) fn defaults(&self) -> Vec<usize> {
+        let defaulted = self.defaulted.iter().enumerate();
+        defaulted
+            .filter_map(|(index, &defaulted)| defaulted.then_some(index))
+            .collect()
+    }
+
+    /// Takes back what was resolved here, leaving what was known before.
+    pub(in crate::values) fn withdraw(&self, found: &mut [Option<Argument>]) {
+        for (value, &resolved) in found.iter_mut().zip(&self.resolved) {
+            if resolved {
+                *value = None;
+            }
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// Resolves what is not yet `found` of the generic parameters of
+    /// `declaration`, whose packs hold `packs`.
+    ///
+    /// GEN-2d: "Defaults are taken together and last of all: each parameter
+    /// that what is written, the place, the arguments and what `requires`
+    /// binds, by an equality or a positive `any` (GEN-3, GEN-10), leave
+    /// unresolved takes its default", and "`requires` may then bind another
+    /// parameter from the defaults". So no binding is ever compared with a
+    /// default that it comes before, nor taken from one that is replaced.
+    pub(in crate::values) fn settle_omitted(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        defaults: &[Option<Constant>],
+        found: &mut [Option<Argument>],
+    ) -> Omitted {
+        let known: Vec<bool> = found.iter().map(Option::is_some).collect();
+        self.bind_by_requirement(declaration, generics, packs, found);
+        let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
+        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+        let mut defaulted = vec![false; generics.len()];
+        // A default may name one declared later, so all that can be worked
+        // out are taken before the `requires` reads any.
+        let mut take_defaults = |found: &mut [Option<Argument>]| {
+            let mut taken = false;
+            loop {
+                let mut changed = false;
+                for (index, default) in defaults.iter().enumerate() {
+                    if found[index].is_none()
+                        && let Some(default) = default
+                        && let Some(argument) = defaulted_argument(
+                            self.env.program,
+                            default.clone(),
+                            index,
+                            &own,
+                            found,
+                        )
+                    {
+                        found[index] = Some(argument);
+                        defaulted[index] = true;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return taken;
+                }
+                taken = true;
+            }
+        };
+        // What the `requires` then binds may be what another default names.
+        while take_defaults(found) {
+            self.bind_by_requirement(declaration, generics, packs, found);
+        }
+        let resolved = (known.iter().zip(&*found))
+            .map(|(known, found)| !known && found.is_some())
+            .collect();
+        let fallback = (before_defaults.iter().zip(&*found))
+            .map(|(before, found)| !before && found.is_some())
+            .collect();
+        Omitted {
+            resolved,
+            fallback,
+            defaulted,
+        }
+    }
+
+    /// What the `requires` of `declaration` binds of its parameters from
+    /// those `found`, by an equality of types or of values, or by a positive
+    /// `any`, to a fixed point (GEN-3c, GEN-10b). It replaces nothing.
+    pub(in crate::values) fn bind_by_requirement(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+    ) {
+        let unresolved = |found: &[Option<Argument>]| {
+            let missing = found.iter().filter(|argument| argument.is_none());
+            missing.count()
+        };
+        loop {
+            let before = unresolved(found);
+            if before == 0 {
+                break;
+            }
+            quantifiers::bind(self.env.program, declaration, generics, packs, found);
+            self.generic_value_equalities(declaration, generics, found);
+            if unresolved(found) == before {
+                break;
+            }
+        }
+    }
+
+    /// Binds generic value parameters from the positive conjunctive
+    /// equalities of values of `declaration`, `N == M + 1`, revisiting them
+    /// until no more can be resolved (GEN-3c).
+    pub(in crate::values) fn generic_value_equalities(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+    ) {
+        let Some(condition) = declaration.written_condition(self.env.program) else {
+            return;
+        };
+        let mut conjuncts = Vec::new();
+        quantifiers::positive(&condition, &mut conjuncts);
+        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+        let parameter = |operand: &SourceUse| {
+            let Binding::Local { at, .. } = operand
+                .named_type()
+                .then(|| self.binding(operand))
+                .flatten()?
+            else {
+                return None;
+            };
+            generics.iter().position(|generic| {
+                generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
+            })
+        };
+        loop {
+            let mut changed = false;
+            for relation in &conjuncts {
+                if relation.predicate() != Some(Predicate::Equal) {
+                    continue;
+                }
+                let Some((ref left, ref right)) = relation.predicate_pair() else {
+                    continue;
+                };
+                let open = |index: &usize| found[*index].is_none();
+                let (index, constant) =
+                    match (parameter(left).filter(open), parameter(right).filter(open)) {
+                        (Some(index), None) => (index, right),
+                        (None, Some(index)) => (index, left),
+                        _ => continue,
+                    };
+                let GenericKind::Value(ty) = &generics[index].kind else {
+                    continue;
+                };
+                let resolved: Vec<Argument> = found
+                    .iter()
+                    .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
+                    .collect();
+                let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
+                let expected = substitute_within(ty, &map);
+                let Ok(value) =
+                    self.instance_default_value(constant.view(), &expected, (generics, &resolved))
+                else {
+                    continue;
+                };
+                if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
+                    continue;
+                }
+                found[index] = Some(Argument::Constant(Constant {
+                    text: constant.text().trim().to_string(),
+                    value,
+                }));
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+}

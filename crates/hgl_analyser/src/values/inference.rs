@@ -18,6 +18,7 @@ use super::forms::Taken;
 use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
+use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
@@ -1708,7 +1709,7 @@ impl<'a> Typer<'a> {
         self.infer_written_values(places, &given.assigned, &learned.late, &mut learned.found);
         self.read_late_callbacks(places, &mut given, &mut learned.found);
         self.infer_from_result(name, places, &mut learned.found);
-        let defaults = self.settle_defaults(places, &own, &mut learned.found);
+        let omitted = self.settle_defaults(places, &given, &mut learned.found);
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
         // Its part check waits for the shared packs (OPS-2).
@@ -1718,7 +1719,7 @@ impl<'a> Typer<'a> {
             places,
             &mut given,
             &mut learned.found,
-            &defaults.defaulted,
+            &omitted.defaults(),
         );
         for (pack, bound_reported) in
             self.settle_call_packs(list, places, &given, &mut learned, &mut packs)
@@ -1801,9 +1802,7 @@ impl<'a> Typer<'a> {
             checked: placed.checked,
             found: learned.found,
             unknown,
-            defaulted: defaults.defaulted,
-            defaultable: defaults.defaultable,
-            fallback: defaults.fallback,
+            omitted,
             contextual: placed.contextual,
             reopened: learned.reopened,
             missing_pack_context: placed.missing_pack_context,
@@ -2265,70 +2264,70 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-8: "A generic value parameter the call does not give takes
-    /// its default, when it has one", last of all (GEN-8d): the call,
-    /// its place and its arguments have not said what it is, and it is
-    /// its default before any argument is held to its place.
+    /// GEN-2d: what the `requires` binds, and last of all the defaults:
+    /// the call, its place and its arguments have not said what these are,
+    /// and each is known before any argument is held to its place. A pack
+    /// that is settled only later is read again by the caller.
     fn settle_defaults(
         &self,
         places: &Places,
-        own: &[Location],
+        given: &GivenArguments,
         found: &mut [Option<Argument>],
-    ) -> SettledDefaults {
-        let Places {
-            generics, defaults, ..
-        } = places;
-        let mut defaulted = Vec::new();
-        let mut defaultable = Vec::new();
-        for (index, default) in defaults.iter().enumerate() {
-            if found[index].is_none()
-                && let Some(default) = default
+    ) -> Omitted {
+        let packs = self.read_packs(places, given, found);
+        self.settle_omitted(
+            places.declaration,
+            places.generics,
+            &packs,
+            &places.defaults,
+            found,
+        )
+    }
+
+    /// The packs whose every type the values read so far give, for a
+    /// positive `any` to bind from before a default is taken (GEN-10b).
+    fn read_packs(
+        &self,
+        places: &Places,
+        given: &GivenArguments,
+        found: &[Option<Argument>],
+    ) -> Vec<hir::TypePackArgument> {
+        let mut packs = Vec::new();
+        for (index, generic) in places.generics.iter().enumerate() {
+            if !matches!(generic.kind, GenericKind::Pack { .. }) {
+                continue;
+            }
+            let slot = (places.slots.iter()).position(|slot| slot.type_pack == Some(index));
+            let entries: Option<Vec<_>> = if let Some(slot) = slot {
+                let of_pack = (given.assigned.iter().zip(&given.values))
+                    .filter(|(entry, _)| entry.slot == Some(slot));
+                of_pack
+                    .enumerate()
+                    .map(|(position, (entry, value))| {
+                        let listed = places.slots[slot].listed;
+                        let ty = self.inferred_from(listed, value.as_ref()?, Takes::Parameters);
+                        let key = entry.pack.clone().map(|(_, key)| key);
+                        Some((key.unwrap_or(hir::PackKey::Position(position)), ty))
+                    })
+                    .collect()
+            } else if let Some(Argument::Type(Type::Tuple(types))) = &found[index] {
+                let keyed = types.iter().enumerate();
+                Some(
+                    keyed
+                        .map(|(position, ty)| (hir::PackKey::Position(position), ty.clone()))
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            if let Some(entries) = entries
+                && !given.computed
+                && entries.iter().all(|(_, ty)| whole(ty))
             {
-                defaultable.push(index);
-                if let Some(argument) =
-                    defaulted_argument(self.env.program, default.clone(), index, own, found)
-                {
-                    found[index] = Some(argument);
-                    defaulted.push(index);
-                }
+                packs.push(hir::TypePackArgument::keyed(index, entries));
             }
         }
-        // GEN-2 and GEN-3: solve positive value equalities before the
-        // arguments take their final contextual types. Recompute dependent
-        // fallbacks after each equality pass so `M = N` follows the value
-        // settled for N, including when M could not initially be evaluated.
-        let mut fallback: Vec<bool> = (0..generics.len())
-            .map(|index| defaultable.contains(&index))
-            .collect();
-        if let Some((module, declaration, _)) = places.callable {
-            for _ in 0..=generics.len() {
-                let before = (found.to_vec(), fallback.to_vec());
-                self.generic_value_equalities(
-                    &self.env.program.modules[module].declarations[declaration],
-                    generics,
-                    found,
-                    &mut fallback,
-                );
-                for &index in &defaultable {
-                    if fallback[index]
-                        && let Some(default) = &defaults[index]
-                        && let Some(argument) =
-                            defaulted_argument(self.env.program, default.clone(), index, own, found)
-                    {
-                        found[index] = Some(argument);
-                        fallback[index] = true;
-                    }
-                }
-                if *found == before.0 && fallback == before.1 {
-                    break;
-                }
-            }
-        }
-        SettledDefaults {
-            defaulted,
-            defaultable,
-            fallback,
-        }
+        packs
     }
 
     /// Reads the callbacks whose parameters are a pack of the callable's,
@@ -3565,6 +3564,8 @@ pub(super) struct Places<'s> {
     pub(super) patterns: Vec<&'s Type>,
     /// The generic parameters being found.
     pub(super) generics: &'s [GenericParameter],
+    /// The declaration they are of, whose `requires` may bind them.
+    pub(super) declaration: &'s Declaration,
     /// True when nothing later says more of these places: the call's
     /// own place is known, or it has none. False while the call is read
     /// before its place is, which may yet say what a parameter is.
@@ -3602,14 +3603,8 @@ pub(super) struct Inferred {
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type.
     pub(super) unknown: bool,
-    /// The generic value parameters that took their defaults, by their
-    /// positions among the generic parameters.
-    pub(super) defaulted: Vec<usize>,
-    /// Every omitted parameter with a default, including one whose value was
-    /// initially unavailable because it named another unresolved parameter.
-    pub(super) defaultable: Vec<usize>,
-    /// Which arguments are still derived only from fallback defaults.
-    pub(super) fallback: Vec<bool>,
+    /// What the `requires` and the defaults resolved of `found`.
+    pub(super) omitted: Omitted,
     /// The context-dependent arguments still waiting on graph types.
     pub(super) contextual: Vec<hir::ContextualArgument>,
     /// The type parameters that a field still to settle can widen: `found`
@@ -3705,14 +3700,6 @@ struct FirstReading<'r> {
     pattern: &'r Type,
     /// The parameter it can widen ([`widenable`]).
     widenable: Option<usize>,
-}
-
-/// What the generic value parameters with defaults came to (GEN-8), as
-/// [`Inferred`] gives it on.
-struct SettledDefaults {
-    defaulted: Vec<usize>,
-    defaultable: Vec<usize>,
-    fallback: Vec<bool>,
 }
 
 /// The type packs of a call while its arguments are read.
