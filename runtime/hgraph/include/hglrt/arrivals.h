@@ -26,6 +26,12 @@
 // either. It starts a step of its own, as does a delta that no list can take,
 // so that the run fails on it as it would alone (TYPE-16f).
 //
+// So is the removal of a struct's field, or of a tuple's position, that holds a
+// list which grows. Of one that has no value it takes nothing, and such a list
+// keeps its size (TYPE-16h); of any other it takes the size as well. Where the
+// deltas do not say which it is, what one names of the field and what another
+// removes of it are steps apart.
+//
 // Each also holds the tokens that came with the offers (connector.h; CSVC-9,
 // item 9), and lets none go itself: the end of a token is the provider's code,
 // which may call the connector, and here its lock is held. `give_up` hands over
@@ -211,24 +217,29 @@ struct Collapsing<S> {
 // What several deltas of one form come to. Each class below has:
 //
 //   takes_any    whether it merges any delta of its form
+//   keeps_size   whether its part can have no value and yet the size of a list
+//                that grows, in it or its own (TYPE-16)
 //   (fresh)      made for a part that holds nothing before the first delta, as
 //                one does that was removed, or for one of which that is not known
 //   takes(d)     whether it can merge `d`, asked before `merge`
 //   merge(d)     merges `d`, the later
 //   before()     the first of the two deltas, or none where `after` says all
 //   after()      the second, which takes what is held: called last, and once
+//   gives()      whether its part has a value after the deltas, whatever it held
 
 /// Of a delta that is all that its part then holds: the last.
 template <class D>
 class Last {
   public:
     static constexpr bool takes_any = true;
+    static constexpr bool keeps_size = false;
 
     explicit Last(bool) {}
     [[nodiscard]] bool takes(const D&) const { return true; }
     void merge(D&& change) { last_.emplace(std::move(change)); }
     [[nodiscard]] std::optional<D> before() const { return std::nullopt; }
     [[nodiscard]] D after() { return *std::move(last_); }
+    [[nodiscard]] bool gives() const { return last_.has_value(); }
 
   private:
     std::optional<D> last_;
@@ -240,6 +251,9 @@ class Last {
 template <class M>
 struct MergedEntry {
     bool removed = false;
+    /// Of a struct's or a tuple's list that grows, whether a removal is known to
+    /// have left it with no position.
+    bool emptied = false;
     std::optional<M> set{};
 
     void remove() {
@@ -264,6 +278,7 @@ template <class D, class... M>
 class MergedParts {
   public:
     static constexpr bool takes_any = (M::takes_any && ...);
+    static constexpr bool keeps_size = (M::keeps_size || ...);
 
     explicit MergedParts(bool fresh) : fresh_(fresh) {}
 
@@ -271,17 +286,26 @@ class MergedParts {
         if constexpr (takes_any) {
             return true;
         } else {
-            const auto taken = [&](const auto& held, const auto& given) {
+            const auto taken = [&]<class Part>(const MergedEntry<Part>& held, const auto& given, bool removed) {
+                if constexpr (Part::keeps_size) {
+                    if (removed && held.set.has_value() && !empties(held)) {
+                        return false;
+                    }
+                    if (given.has_value() && held.removed && !held.emptied) {
+                        return false;
+                    }
+                }
                 return !given.has_value() || held.takes(*given, fresh_);
             };
             return [&]<std::size_t... I>(std::index_sequence<I...>) {
-                return (taken(std::get<I>(parts_), part_of<I>(change)) && ...);
+                return (taken(std::get<I>(parts_), part_of<I>(change), removes_part<I>(change)) && ...);
             }(all);
         }
     }
     void merge(D&& change) {
         const auto one = [&](auto& held, auto& given, bool removed) {
             if (removed) {
+                held.emptied = held.emptied || empties(held);
                 held.remove();
             }
             if (given.has_value()) {
@@ -297,6 +321,15 @@ class MergedParts {
         bool any = false;
         const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
             auto& held = std::get<I>(parts_);
+            if (held.emptied) {
+                // With no position left, the list has lost what it held and its
+                // size, whether or not it had a value.
+                if constexpr (requires { part_of<I>(made)->size_modified; }) {
+                    part_of<I>(made).emplace().size_modified = 0;
+                    any = true;
+                }
+                return;
+            }
             if (!held.set.has_value()) {
                 return;
             }
@@ -328,9 +361,24 @@ class MergedParts {
         }(all);
         return made;
     }
+    [[nodiscard]] bool gives() const {
+        return std::apply(
+            [](const auto&... held) { return ((held.set.has_value() && held.set->gives()) || ...); }, parts_);
+    }
 
   private:
     static constexpr std::index_sequence_for<M...> all{};
+
+    /// Whether the removal of what `held` says of a list that grows leaves it with
+    /// no position: it has a value then, which is lost with its size.
+    template <class Part>
+    [[nodiscard]] static bool empties(const MergedEntry<Part>& held) {
+        if constexpr (requires { requires Part::grows; }) {
+            return held.set.has_value() && held.set->gives();
+        } else {
+            return false;
+        }
+    }
 
     std::tuple<MergedEntry<M>...> parts_{};
     bool fresh_;
@@ -342,6 +390,7 @@ template <class D>
 class MergedSet {
   public:
     static constexpr bool takes_any = true;
+    static constexpr bool keeps_size = false;
 
     explicit MergedSet(bool) {}
     [[nodiscard]] bool takes(const D&) const { return true; }
@@ -357,6 +406,8 @@ class MergedSet {
     }
     [[nodiscard]] std::optional<D> before() const { return std::nullopt; }
     [[nodiscard]] D after() { return std::move(net_); }
+    /// A set with no member is a value (TIME-7).
+    [[nodiscard]] bool gives() const { return true; }
 
   private:
     D net_{};
@@ -367,6 +418,7 @@ template <class D, class M>
 class MergedDict {
   public:
     static constexpr bool takes_any = M::takes_any;
+    static constexpr bool keeps_size = false;
 
     explicit MergedDict(bool fresh) : fresh_(fresh) {}
 
@@ -414,6 +466,8 @@ class MergedDict {
         }
         return made;
     }
+    /// A dictionary with no key is a value (TIME-7).
+    [[nodiscard]] bool gives() const { return true; }
 
   private:
     using Key = typename decltype(D::removed)::value_type;
@@ -429,6 +483,8 @@ template <class D, class M, class Shape>
 class MergedList {
   public:
     static constexpr bool takes_any = false;
+    static constexpr bool grows = Shape::growing;
+    static constexpr bool keeps_size = grows || M::keeps_size;
 
     explicit MergedList(bool fresh) : fresh_(fresh) {
         if (Shape::growing && fresh) {
@@ -546,6 +602,13 @@ class MergedList {
         }
         return made;
     }
+    /// A list with no position is a value, and one with positions has one where a
+    /// position does (TYPE-16).
+    [[nodiscard]] bool gives() const {
+        return size_ == std::size_t{0} || std::ranges::any_of(entries_, [](const auto& entry) {
+                   return entry.second.set.has_value() && entry.second.set->gives();
+               });
+    }
 
   private:
     using Entry = MergedEntry<M>;
@@ -627,6 +690,7 @@ template <class T, class D, bool AtEndpoint>
 class MergedNullable {
   public:
     static constexpr bool takes_any = true;
+    static constexpr bool keeps_size = false;
     using Delta = nullable_delta<T, D>;
 
     explicit MergedNullable(bool) {}
@@ -676,6 +740,8 @@ class MergedNullable {
         }
         return null_ ? Delta{} : Delta{D{}};
     }
+    /// A null is a value.
+    [[nodiscard]] bool gives() const { return null_ || there_; }
 
   private:
     bool null_ = false;

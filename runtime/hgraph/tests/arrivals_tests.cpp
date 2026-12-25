@@ -213,6 +213,36 @@ TEST_CASE("CSVC-11, TYPE-16e: a list that drops a count from a size not known st
           std::vector<RowsD>{{.size_modified = 2}, {.updated = {{2, 5}}, .size_modified = 3}});
 }
 
+TEST_CASE("CSVC-11, TYPE-16h: a removed list keeps its size where it had no value, which a step of its own finds") {
+    using Listed = hgraph::UnNamedTSB<Field<"_0", Rows>, Field<"_1", Int>>;
+    using ListedD = Change<Listed>;
+    ListedD removal;
+    removal.removed = {0};
+    const auto rows = [](RowsD change) {
+        ListedD made;
+        std::get<0>(made.updated) = std::move(change);
+        return made;
+    };
+    const ListedD sized = rows({.size_modified = 1});
+    const ListedD valued = rows({.updated = {{0, 7}}});
+    const ListedD empty = rows({.size_modified = 0});
+    // Not known to have a value, so not known to lose its size.
+    CHECK(conflated<Listed>({sized, removal}) == std::vector<ListedD>{sized, removal});
+    CHECK(conflated<Listed>({removal, valued}) == std::vector<ListedD>{removal, valued});
+    CHECK(conflated<Listed>({removal, removal}) == std::vector<ListedD>{removal});
+    // Known: the list is left with no position, whatever it held.
+    CHECK(conflated<Listed>({valued, removal}) == std::vector<ListedD>{empty, removal});
+    CHECK(conflated<Listed>({valued, removal, sized}) == std::vector<ListedD>{empty, sized});
+    // So what is held does not grow with the offers that give it and remove it.
+    Conflated<ListedD, Listed> pending;
+    for (i64 offer = 0; offer < 10'000; ++offer) {
+        pending.push(ListedD{valued});
+        pending.push(ListedD{removal});
+    }
+    pending.begin_cycle();
+    CHECK(pending.take() == std::vector<ListedD>{empty, removal});
+}
+
 TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {
     using Two = TSL<Int, 2>;
     using TwoD = Change<Two>;
