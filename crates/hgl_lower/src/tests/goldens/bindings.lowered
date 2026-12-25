@@ -407,27 +407,27 @@
 === runs 0
 === graphs 1
 --- m graph `chosen` @0:150..156 line 5
-  graph inputs [flag#0, a#1, b#2] configured [] stores [] built gives [return: i64]
+  graph inputs [flag#0, a#1, b#2] configured [] stores [] gives [return: i64]
     steps
       reserve x#3
     steps
       x#3 = selection if flag#0: bool @0:216..220 inputs [a#1, b#2] configured [] stores [] @0:213..245
-        branch true declares [x#3] sources [x#3]
-          body inputs [a#1, b#2] configured [] stores [] built gives [x#3]
+        branch true declares [x#3] sources [x#3] built
+          body inputs [a#1, b#2] configured [] stores [] gives [x#3]
             steps
               x#3 = alias a#1 @0:223..228
             steps
-        branch false declares [x#3] sources [x#3]
-          body inputs [a#1, b#2] configured [] stores [] built gives [x#3]
+        branch false declares [x#3] sources [x#3] built
+          body inputs [a#1, b#2] configured [] stores [] gives [x#3]
             steps
               x#3 = alias b#2 @0:238..243
             steps
     steps
       %0: i64 = selection if flag#0: bool @0:260..264 inputs [b#2, x#3] configured [] stores [] @0:257..281
-        branch true declares [] sources [x#3]
-          body inputs [b#2, x#3] configured [] stores [] built gives [%0: i64]
+        branch true declares [] sources [x#3] built
+          body inputs [b#2, x#3] configured [] stores [] gives [%0: i64]
             steps
-        branch false declares [] sources [b#2]
-          body inputs [b#2, x#3] configured [] stores [] built gives [%0: i64]
+        branch false declares [] sources [b#2] built
+          body inputs [b#2, x#3] configured [] stores [] gives [%0: i64]
             steps
       return: i64 = alias %0 @0:250..281

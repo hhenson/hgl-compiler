@@ -34,12 +34,13 @@ pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
 use finite::FiniteDomains;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
-    limit_reported, made_by, packs_pass_on, passes_on, plain_forwarding, reflects, unmet_reported,
+    limit_reported, made_by, pack_types, packs_pass_on, passes_on, plain_forwarding, reflects,
+    unmet_reported,
 };
 pub(in crate::values) use instances::{
     IndependentSourceBodies, Made, MakingPath, contains_location, cycle, cycle_flip,
     cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
-    made_forwarded_callee, pack_types, passes_value_on, past_pack_growth_limit, past_the_limit,
+    made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
     rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
@@ -3357,13 +3358,25 @@ fn category_facts(
                 true,
             )
         }
-        Some(Predicate::Membership) => {
+        Some(relation @ (Predicate::Membership | Predicate::Is)) => {
             let Some((left, right)) = node.predicate_pair() else {
                 return Vec::new();
             };
-            if !right.category_operand() {
+            // GEN-3e: what is an S is a struct of either kind where S is
+            // abstract, and otherwise S itself. What is none is anything.
+            let stated = if relation == Predicate::Is {
+                let right = right.ungrouped();
+                let parent = program.written_of(right.owner, right.used);
+                match parent.and_then(|parent| Categories::of(program, &parent.ty)) {
+                    Some(Some(Categories::ABSTRACT_STRUCT)) if positive => Categories::ANY_STRUCT,
+                    Some(Some(category)) if positive => category,
+                    _ => return Vec::new(),
+                }
+            } else if right.category_operand() {
+                Categories::written(&right)
+            } else {
                 return Vec::new();
-            }
+            };
             let matches = match subject {
                 CategorySubject::Parameter(at) => matches!(
                     program.binding_of(left.owner, left.used),
@@ -3385,7 +3398,7 @@ fn category_facts(
             if !matches {
                 return Vec::new();
             }
-            vec![(Categories::written(&right), positive)]
+            vec![(stated, positive)]
         }
         _ => Vec::new(),
     }
@@ -3425,8 +3438,10 @@ pub(super) struct Condition<'c> {
     /// Whether a named operator requirement written in the condition
     /// holds at the call (GEN-16). `None` when it cannot be told.
     pub(super) callable: &'c dyn Fn(&SourceUse) -> Option<bool>,
-    /// A category fact, including a caller's stated generic requirement.
-    pub(super) category: &'c dyn Fn(&SourceUse, Categories) -> Option<bool>,
+    /// The type an operand means, which may name a generic parameter of the
+    /// caller: what the caller's `requires` states of it answers a category
+    /// and a parent (GEN-3b, GEN-3e).
+    pub(super) caller_type: &'c dyn Fn(&SourceUse) -> Option<Type>,
     /// Set where a comparison is not told because a value it compares
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as
@@ -3873,8 +3888,8 @@ fn requires_holds(
     let equal = |left: &SourceUse, right: &SourceUse, keys: &[(Location, &Argument)]| {
         (place.equal)(left, right, &[map.as_slice(), keys].concat())
     };
-    let category = |node: &SourceUse, category| {
-        let raw = (node.named_type())
+    let caller_type = |node: &SourceUse| {
+        (node.named_type())
             .then(|| node.name())
             .flatten()
             .and_then(|name| {
@@ -3890,8 +3905,7 @@ fn requires_holds(
             .or_else(|| {
                 let read = program.written_of(node.owner, node.used)?;
                 pack_types.project(&read.ty, &map).ok()
-            })?;
-        category_holds(program, &raw, category)
+            })
     };
     holds_with_packs(
         condition,
@@ -3907,7 +3921,7 @@ fn requires_holds(
             },
             annotation: &written,
             callable: place.callable,
-            category: &category,
+            caller_type: &caller_type,
             unvalued: place.unvalued,
         },
         Some(&PackScope {
@@ -4359,7 +4373,7 @@ fn category_membership(
     {
         return Some(held);
     }
-    (of.category)(left, category)
+    category_holds(of.program, &(of.caller_type)(left)?, category)
 }
 
 /// The verdict for a condition with any resolved type packs in scope.
@@ -4511,6 +4525,28 @@ fn holds_with_packs(
                 })
             };
             if let Some(held) = scope.and_then(|scope| identity::one_type(node, scope, keys)) {
+                return Some(held);
+            }
+            // GEN-3e: a struct, or one that inherits from it. A type of the
+            // caller's is judged by what the caller states of it (GEN-7c).
+            let of_caller = |operand: &SourceUse| {
+                written(operand)
+                    .or_else(|| queried_type(operand, of, scope))
+                    .or_else(|| (scope?.symbolic)(operand, keys))
+                    .or_else(|| {
+                        (keys.is_empty())
+                            .then(|| (of.caller_type)(operand))?
+                            .filter(whole)
+                    })
+            };
+            if node.predicate() == Some(Predicate::Is) {
+                return stated::is_or_inherits_as_stated(
+                    of.program,
+                    &of_caller(left)?,
+                    &of_caller(right)?,
+                );
+            }
+            if let Some(held) = stated::stated_equality(node, of.program, &of_caller) {
                 return Some(held);
             }
             // A generic parameter of the candidate: the condition is of

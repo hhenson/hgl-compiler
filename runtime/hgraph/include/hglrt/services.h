@@ -888,6 +888,8 @@ struct Publish {
     }
 };
 
+using key_ticks::KeyTicks;
+
 /// [`Publish`] of an argument with a dictionary in it. `keys` ticks as the keys
 /// of one change, which the argument need not (SET-1).
 template <class S>
@@ -1262,9 +1264,9 @@ void publish(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S
     detail::Instance& instance = detail::found(name, detail::Kind::publish, typeid(S));
     const detail::Shared<detail::PublishBook> shared{instance.published};
     const auto client = [&] {
-        if constexpr (keyed_detail::KeyTicks<S>::any) {
+        if constexpr (KeyTicks<S>::any) {
             return detail::add<detail::PublishKeyed<S>>(wiring, shared, argument, argument,
-                                                        keyed_detail::KeyTicks<S>::of(wiring, argument));
+                                                        KeyTicks<S>::of(wiring, argument));
         } else {
             return detail::add<detail::Publish<S>>(wiring, shared, argument, argument);
         }

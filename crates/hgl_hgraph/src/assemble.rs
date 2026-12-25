@@ -212,6 +212,7 @@ pub(crate) fn output(
                 (include_tests || !test_only)
                     && blocked.is_none()
                     && !(piece.text.is_empty()
+                        && piece.native_traits.is_empty()
                         && piece.declaration.is_empty()
                         && piece.layout.is_none())
             })
@@ -232,11 +233,13 @@ pub(crate) fn output(
             continue;
         }
         // The module's types are in a header of their own, which its
-        // header includes; its other declarations are in its header.
-        let (typed, functions): (Vec<&Piece>, Vec<&Piece>) = defined
-            .iter()
-            .map(|(_, _, piece)| *piece)
-            .partition(|piece| piece.is_type);
+        // header includes; its other declarations are in its header. A native
+        // type has a part in each.
+        let pieces = || defined.iter().map(|(_, _, piece)| *piece);
+        let typed: Vec<&Piece> = pieces()
+            .filter(|piece| piece.is_type || !piece.native_traits.is_empty())
+            .collect();
+        let functions: Vec<&Piece> = pieces().filter(|piece| !piece.is_type).collect();
         // The modules whose enums and structs its declarations name: its
         // header includes their types headers, and no other module's
         // header. An instance is written in its declaration's module
@@ -256,8 +259,9 @@ pub(crate) fn output(
         if !typed.is_empty() {
             header.push_str(&format!("#include \"{}\"\n", types_header_name(path)));
             let types = types_header_path(path);
+            let native = provider_of.get(&index).map(|&own| &providers[own]);
             files.push(File {
-                text: restored(types_header(program, index, &typed), &types),
+                text: restored(types_header(program, index, &typed, native), &types),
                 path: types,
             });
         }
@@ -691,10 +695,11 @@ fn provider_check(native: &Native) -> File {
          defines: this\n// object needs what the provider's has to define.\n{}\nnamespace\n{{\n",
         provider_include(native)
     );
-    for (index, function) in functions.iter().enumerate() {
+    let defined = functions.iter().flat_map(|function| &function.defined);
+    for (index, function) in defined.enumerate() {
         text.push_str(&format!(
             "[[gnu::used]] auto* const needed_{index}_ = &::{namespace}::{};\n",
-            function.defined
+            function.name
         ));
     }
     text.push_str("}\n");
@@ -787,12 +792,19 @@ fn unit_text(
 
 /// The types header of module `index`, of the pieces `typed` that
 /// declare its types (`emit::Layout`): the types headers of the modules
-/// whose types they name; the enums, which a struct's generic parameter
+/// whose types they name; the header of its provider, `native`, and what
+/// each native type of it tells the runtime library (NATIVE-6), which a
+/// struct that holds one asks; the enums, which a struct's generic parameter
 /// may be of, and each struct declared; what each struct inherits from;
 /// the structs, each after those it holds, as C++ needs a struct defined
 /// before a struct that holds it, though a type may name one declared
 /// after it (UNIT-6); and what each struct tells the runtime library.
-fn types_header(program: &Program, index: usize, typed: &[&Piece]) -> String {
+fn types_header(
+    program: &Program,
+    index: usize,
+    typed: &[&Piece],
+    native: Option<&Native>,
+) -> String {
     let path = &program.modules[index].path;
     let namespace = module_namespace(path);
     let declared = namespace.trim_start_matches("::");
@@ -810,6 +822,15 @@ fn types_header(program: &Program, index: usize, typed: &[&Piece]) -> String {
             "#include \"{}\"\n",
             types_header_name(&program.modules[module].path)
         ));
+    }
+    let traits: Vec<&str> = typed
+        .iter()
+        .map(|piece| piece.native_traits.as_str())
+        .filter(|traits| !traits.is_empty())
+        .collect();
+    if let Some(native) = native.filter(|_| !traits.is_empty()) {
+        text.push_str(&provider_include(native));
+        text.push_str(&format!("\n{}", traits.join("\n")));
     }
     // The structs, each after those it holds; the order declared
     // otherwise. A struct that holds itself does so through a field
@@ -859,7 +880,7 @@ fn types_header(program: &Program, index: usize, typed: &[&Piece]) -> String {
     // its forward declaration names.
     let enums: Vec<String> = typed
         .iter()
-        .filter(|piece| piece.layout.is_none() && !piece.declaration.is_empty())
+        .filter(|piece| piece.is_type && piece.layout.is_none() && !piece.declaration.is_empty())
         .map(|piece| piece.declaration.clone())
         .collect();
     let mut first = format!("\n{}", enums.join("\n"));

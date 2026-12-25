@@ -15,6 +15,7 @@
 
 #include <hglrt/composing.h>
 #include <hglrt/failure.h>
+#include <hglrt/key_forwards.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
@@ -160,7 +161,7 @@ template <class S>
 hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
     if constexpr (keyed_detail::is_dictionary_form<S>::value) {
         return keyed_detail::dictionary_result(wiring, source);
-    } else if constexpr (keyed_detail::KeyTicks<S>::any) {
+    } else if constexpr (key_ticks::KeyTicks<S>::any) {
         return keyed_detail::parts_result(wiring, source);
     } else {
         return hgraph::wire<detail::SelectedChildForward<S>>(wiring, source).template as<S>();

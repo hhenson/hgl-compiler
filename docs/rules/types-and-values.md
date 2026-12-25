@@ -100,8 +100,14 @@ hgraph: partial
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
 - Recursive omission is diagnosed in source as `default.cycle` (UNIT-8).
-- Left: Reports defaults whose specialization cannot be emitted (#728) and
-  constructors assembled directly from live graph connections. Cold evaluation
+- A constructor given a connection in a graph is a structural port of its fields,
+  at any depth, and makes no node (`hglrt::made`, #1225). A field is the
+  connection, or the constant of the ordinary value, `null` among them, that it
+  is given. One left out is its default's constant, or a child that is never
+  valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
+  to it before the port is made (#1328).
+- Left: Reports defaults whose specialization cannot be emitted (#728), and a
+  constructor whose struct has no temporal form here (TYPE-9). Cold evaluation
   of failures is tracked separately (#240).
 
 ## TYPE-6
@@ -144,6 +150,10 @@ analyser: done
 - A call of the enum's name constructs a member from an `i64` or a `str`, one argument by position; a constant that is no member's number or name is `member.unknown`
 - A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
 - Core's `convert` candidates select explicit conversions to a member's name or number and from its number (OPS-4, OPS-7).
+
+lowering: done
+
+- In a graph a constructor given a connection is a lifted value function of the number or the name (`wire::written`, FN-6) (#1584).
 
 hgraph: done
 
@@ -277,13 +287,13 @@ hgraph: partial
   struct is a node's result and input, an eval's trace, an atomic struct's
   whole value and a window's held value (#1815). A window position of a
   generic struct's tuple, of a pack or a type parameter, keeps its extent
-  in the bundle (TYPE-11). That is the TYPE-9 part of
-  #1815. Its first repro, which constructs `Plain(cells: ("AAPL", size))`
-  directly from a connection in a graph (TYPE-5, EXPR-8), is not written:
-  `hgl check` accepts it, as it does the scalar-only `Scalar(size: size)`,
-  and `hgl test --target hgraph` exits 2 with the test not run at the
-  constructor, "a value made of connections". Direct graph construction is
-  #1225, and the tuple of a constant and a connection in it #1327.
+  in the bundle (TYPE-11).
+- Holds a struct's field of an optional error or result, `outcome:
+  result<i64, error>?`, as hgraph's `Optional` of the atomic it is (#1328).
+- Holds a struct's field that is a `requestor_id` or a `request_id`, or a request's
+  key, the tuple of both (CSVC-6, CSVC-23), as the library's scalar, so such a
+  struct is written wherever one with a `str` field is, and an id alone is a
+  connection of one endpoint (#2832).
 - Holds a struct's field of a nullable bundled struct, `working: Order?`, in
   its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
   struct is an atomic struct's whole value, `atomic<Book>` (#1894), a

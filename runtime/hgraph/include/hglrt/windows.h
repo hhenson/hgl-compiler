@@ -241,7 +241,8 @@ class WindowArrival {
 
     /// `return value` or `out = value`: `value` is the cycle's arrival, in
     /// place of any written before it in the evaluation.
-    void hold(const window_value_t<E>& value) {
+    void hold(const window_value_t<E>& value, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(window_, value, where);
         held_ = value;
         preview_.reset();
     }
@@ -276,9 +277,11 @@ class WindowArrival {
     /// The live result used for observations before an arrival is held.
     const E& published() const { return window_; }
 
-    /// END-4: withdraw even a pending first publication, then let a later
-    /// write start a fresh history. Repeated withdrawals alone stay silent.
+    /// END-4: withdraw even a pending first publication. No write follows in
+    /// this evaluation (TIME-7), and one of a later cycle starts a fresh
+    /// history. Repeated withdrawals alone stay silent.
     void invalidate() {
+        invalidation_.mark();
         if (!window_.valid()) {
             arrive();
         }
@@ -315,46 +318,13 @@ class WindowArrival {
     const E& window_;
     std::optional<window_value_t<E>> held_{};
     std::optional<hgraph::TSOutput> preview_{};
+    Invalidation invalidation_{};
 };
 
 /// END-1 and TIME-7: the pending arrival makes the result valid.
 template <window_view E>
 bool fn_valid(const WindowArrival<E>& arrival) {
     return arrival.pending().has_value() || fn_valid(arrival.published());
-}
-
-/// END-2 and TIME-7: a pending arrival is a modification this cycle.
-template <window_view E>
-bool fn_modified(const WindowArrival<E>& arrival) {
-    return arrival.pending().has_value() || fn_modified(arrival.published());
-}
-
-/// END-3 and END-9: a held arrival is the window's delta.
-template <window_view E>
-window_value_t<E> fn_delta_value(const WindowArrival<E>& arrival,
-                                 std::source_location where = std::source_location::current()) {
-    if (const auto& pending = arrival.pending(); pending) {
-        return *pending;
-    }
-    return fn_delta_value(arrival.published(), where);
-}
-
-/// END-3 and ERR-14: the same delta in its result form.
-template <window_view E>
-result<window_value_t<E>> fn_delta_value_checked(const WindowArrival<E>& arrival) {
-    if (const auto& pending = arrival.pending(); pending) {
-        return *pending;
-    }
-    return fn_delta_value_checked(arrival.published());
-}
-
-/// END-6 and TIME-7: a pending arrival was made in this evaluation.
-template <window_view E>
-std::optional<datetime> fn_last_modified(const WindowArrival<E>& arrival) {
-    if (arrival.pending()) {
-        return arrival.published().evaluation_time();
-    }
-    return fn_last_modified(arrival.published());
 }
 
 /// A read of a window's value in a hook or for a lifted helper (TYPE-11,

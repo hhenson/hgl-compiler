@@ -41,6 +41,7 @@
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
+#include <hglrt/key_forwards.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/structs.h>
 #include <hglrt/traces.h>
@@ -374,18 +375,14 @@ struct endpoint_read<hgraph::TSS<K>> {
 
     template <class E>
     static set_delta<K> delta(const E& endpoint) {
-        if constexpr (requires { endpoint.staged_delta(); }) {
-            return endpoint.staged_delta();
-        } else {
-            set_delta<K> change;
-            for (const auto& member : detail::viewed(endpoint).added()) {
-                change.added.insert(keyed_detail::key_of<K>(member));
-            }
-            for (const auto& member : detail::viewed(endpoint).removed()) {
-                change.removed.insert(keyed_detail::key_of<K>(member));
-            }
-            return change;
+        set_delta<K> change;
+        for (const auto& member : detail::viewed(endpoint).added()) {
+            change.added.insert(keyed_detail::key_of<K>(member));
         }
+        for (const auto& member : detail::viewed(endpoint).removed()) {
+            change.removed.insert(keyed_detail::key_of<K>(member));
+        }
+        return change;
     }
 };
 
@@ -428,29 +425,23 @@ struct endpoint_read<hgraph::TSD<K, V>> {
 
     template <class E>
     static delta_type delta(const E& endpoint) {
-        if constexpr (requires { endpoint.staged_delta(); }) {
-            return endpoint.staged_delta();
-        } else {
-            delta_type change;
-            for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
-                // TYPE-11, CTRL-2: a window can tick with no arrival.
-                if (detail::has_update(child)) {
-                    change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
-                }
+        delta_type change;
+        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
+            // TYPE-11, CTRL-2: a window can tick with no arrival.
+            if (detail::has_update(child)) {
+                change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
             }
-            keyed_detail::each_lost_key(detail::viewed(endpoint), [&](const hgraph::ValueView& key) {
-                change.removed.insert(keyed_detail::key_of<K>(key));
-            });
-            return change;
         }
+        keyed_detail::each_lost_key(detail::viewed(endpoint), [&](const hgraph::ValueView& key) {
+            change.removed.insert(keyed_detail::key_of<K>(key));
+        });
+        return change;
     }
 
     /// TIME-7: no key came or went, and each entry that ticks does so for
     /// what left a window in it alone.
     template <class E>
-    static bool only_departures(const E& endpoint)
-        requires(!requires { endpoint.staged_delta(); })
-    {
+    static bool only_departures(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
         const auto data = view.data_view();
         if (data.structural_delta_current(view.evaluation_time())) {
@@ -974,7 +965,8 @@ void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& 
 }
 
 /// Hold the changes of a multiply written keyed result until the evaluation
-/// ends. Within the evaluation, the endpoint reads its staged state and delta.
+/// ends. Within the evaluation, `valid` and `all_valid` read what the writes so
+/// far have made. Its delta exists only once the evaluation has ended (TIME-9).
 template <class O>
 class KeyedEvaluation {
   public:
@@ -985,15 +977,7 @@ class KeyedEvaluation {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// Whether an earlier action in this evaluation established validity.
-    bool valid() const { return wrote_ || (!cleared_ && output_.valid()); }
-
-    /// Whether the staged writes would publish a tick on top of `output_`.
-    bool modified() const { return staged_tick() || (!cleared_ && output_.modified()); }
-
-    /// Time of the most recent staged or already published change.
-    hgraph::DateTime last_modified_time() const {
-        return staged_tick() ? output_.evaluation_time() : output_.last_modified_time();
-    }
+    bool valid() const { return wrote_ || output_.valid(); }
 
     /// TIME-9: one-level validity of a staged dictionary evaluation.
     bool staged_all_valid() const
@@ -1001,38 +985,30 @@ class KeyedEvaluation {
             writes.all_valid(output, true);
         }
     {
-        if (cleared_) {
-            return wrote_;
-        }
         return whole_.has_value() || staged_.all_valid(output_, wrote_);
     }
 
-    /// END-3: the effective delta accumulated so far in this evaluation.
-    Delta staged_delta() const {
-        if (!wrote_) {
-            return endpoint_read<schema>::delta(output_);
-        }
-        materialize_whole();
-        return staged_.delta();
-    }
-
-    /// END-4: clear the staged state and any pre-existing publication.
+    /// END-4: drop what is staged, and clear what the output holds. No write
+    /// follows in this evaluation (TIME-7).
     void invalidate() {
-        staged_.withdraw(original());
+        staged_ = {};
         whole_.reset();
         wrote_ = false;
-        cleared_ = true;
+        invalidation_.mark();
+        fn_invalidate(output_);
     }
 
     /// TIME-7: a whole write supersedes every earlier write. Leave it whole
     /// until an observation, later delta or commit computes the net change.
-    void write(Value value) {
+    void write(Value value, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(output_, value, where);
         whole_.emplace(std::move(value));
         wrote_ = true;
     }
 
     /// Record a delta against the sparse state of touched keys, in source order.
-    void write(const Delta& delta) {
+    void write(const Delta& delta, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(output_, delta, where);
         materialize_whole();
         wrote_ = true;
         staged_.record(original(), delta);
@@ -1068,30 +1044,12 @@ class KeyedEvaluation {
 
     bool staged_tick() const {
         materialize_whole();
-        return wrote_ && (staged_.has_change() || cleared_ || !output_.valid());
-    }
-
-    void touch_output() const {
-        if constexpr (detail::is_dict<Value>::value) {
-            keyed_detail::touch_dictionary(output_);
-        } else {
-            output_.base().as_set().begin_mutation(output_.evaluation_time()).touch();
-        }
+        return wrote_ && (staged_.has_change() || !output_.valid());
     }
 
     void commit() {
-        if (cleared_ && !wrote_) {
-            fn_invalidate(output_);
-            return;
-        }
         if (staged_tick()) {
-            if (cleared_ && output_.valid() && !staged_.has_change()) {
-                // END-4: invalidate followed by writes that leave every entry
-                // unchanged still ticks with an empty delta, matching staged_delta().
-                touch_output();
-            } else {
-                keyed_publish(output_, staged_.delta());
-            }
+            keyed_publish(output_, staged_.delta());
         }
     }
 
@@ -1099,7 +1057,7 @@ class KeyedEvaluation {
     mutable keyed_detail::KeyedWrites<schema> staged_{};
     mutable std::optional<Value> whole_{};
     bool wrote_{};
-    bool cleared_{};
+    Invalidation invalidation_{};
 };
 
 /// END-4: clear a staged keyed output within its evaluation.
@@ -1110,14 +1068,16 @@ void fn_invalidate(KeyedEvaluation<O>& out) {
 
 /// A keyed write within an evaluation is held until its result is known.
 template <class O>
-void keyed_publish(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta) {
-    out.write(delta);
+void keyed_publish(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta,
+                   std::source_location where = std::source_location::current()) {
+    out.write(delta, where);
 }
 
 /// A whole keyed publication replaces what the evaluation currently holds.
 template <class O>
-void keyed_publish(KeyedEvaluation<O>& out, typename KeyedEvaluation<O>::Value value) {
-    out.write(std::move(value));
+void keyed_publish(KeyedEvaluation<O>& out, typename KeyedEvaluation<O>::Value value,
+                   std::source_location where = std::source_location::current()) {
+    out.write(std::move(value), where);
 }
 
 namespace keyed_detail {
@@ -1195,7 +1155,7 @@ struct PublishedMapEntries {
 /// can write the element directly unless it owns its own endpoint topology.
 template <bool OwnTerminal, class V>
 hgraph::Port<V> keyed_map_child_result(hgraph::Wiring& wiring, hgraph::Port<V> source) {
-    if constexpr (keyed_detail::KeyTicks<V>::any && !keyed_detail::is_dictionary_form<V>::value) {
+    if constexpr (key_ticks::KeyTicks<V>::any && !keyed_detail::is_dictionary_form<V>::value) {
         // SET-1: a list's own node, a positional map's among them, does not tell
         // the enclosing map of a key without a value in a dictionary of it.
         return keyed_detail::parts_result(wiring, source);

@@ -97,6 +97,10 @@ mod list_indices;
 mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
+#[path = "hgraph/made_of_connections.rs"]
+mod made_of_connections;
+#[path = "hgraph/native_types.rs"]
+mod native_types;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
@@ -105,6 +109,8 @@ mod nullable_dict;
 mod nullable_struct_fields;
 #[path = "hgraph/optional_children.rs"]
 mod optional_children;
+#[path = "hgraph/own_tick.rs"]
+mod own_tick;
 #[path = "hgraph/own_validity.rs"]
 mod own_validity;
 #[path = "hgraph/parent_order.rs"]
@@ -125,6 +131,8 @@ mod ref_start;
 mod reference_children;
 #[path = "hgraph/reflected_packs.rs"]
 mod reflected_packs;
+#[path = "hgraph/requires_parent.rs"]
+mod requires_parent;
 #[path = "hgraph/result_marks.rs"]
 mod result_marks;
 #[path = "hgraph/result_only.rs"]
@@ -159,6 +167,8 @@ mod whole_forms;
 mod window_children;
 #[path = "hgraph/window_values.rs"]
 mod window_values;
+#[path = "hgraph/write_after_invalidate.rs"]
+mod write_after_invalidate;
 
 use std::fs;
 use std::path::Path;
@@ -1741,7 +1751,7 @@ fn windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 39 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4394,8 +4404,8 @@ fn keyed_temporal_code_runs_on_the_sdk() {
     );
 }
 
-/// TIME-7: all_valid and delta_value observers of a dictionary of scalars
-/// read its direct writes; hgraph 0.9.36 leaves it quiet where they cancel
+/// TIME-7: an all_valid observer of a dictionary of scalars reads its direct
+/// writes; hgraph 0.9.36 leaves it quiet where they cancel
 /// (hgraph#2005).
 #[cfg(feature = "nightly")]
 #[test]
@@ -4411,16 +4421,6 @@ export fn observes_all_valid(step: i64) -> dict<i64, i64> {
         if step == 1 { return [5: 1] }
         out = delta<dict<i64, i64>>(updated: [8: step])
         if all_valid(out) { out = delta<dict<i64, i64>>(removed: [8]) }
-    }
-}
-
-export fn observes_delta(step: i64) -> dict<i64, i64> {
-    inject out
-    when {
-        if step == 1 { return [5: 1] }
-        let change = delta<dict<i64, i64>>(updated: [8: step])
-        out = change
-        if delta_value(out) == change { out = delta<dict<i64, i64>>(removed: [8]) }
     }
 }
 "#,
@@ -4442,7 +4442,6 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_output_observers.cpp")).unwrap();
     assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 0, "{cpp}");
     assert!(cpp.contains("::hglrt::fn_all_valid(out_)"), "{cpp}");
-    assert!(cpp.contains("::hglrt::fn_delta_value(out_)"), "{cpp}");
 }
 
 /// TIME-7, END-4: keyed paths that combine `invalidate(out)` with a write or
@@ -4472,7 +4471,7 @@ export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
     inject out
     when {
         if step == 0 { return ["a": [1, 2], "z": [8]] }
-        invalidate(out)
+        if step == 1 { invalidate(out) }
         return ["a": [1, 2], "z": [9]]
     }
 }

@@ -781,7 +781,7 @@ run @0:764..827 sequenced simulation
   record list<i64, 2> core.record`list_i64__2_` whole
 === graphs 2
 --- m graph `selected` @0:153..161 line 5
-  graph inputs [xs#0, flag#1] configured [route#2] stores [] built gives [return: list<i64, 2>]
+  graph inputs [xs#0, flag#1] configured [route#2] stores [] gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %0 count 2 @0:233..353
         pass
@@ -875,15 +875,15 @@ run @0:764..827 sequenced simulation
                         }
           steps
             %0: i64 = selection if flag#1: bool @0:318..322 inputs [item#3, saved#4] configured [] stores [] @0:315..346
-              branch true declares [] sources [saved#4]
-                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+              branch true declares [] sources [saved#4] built
+                body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
-              branch false declares [] sources [item#3]
-                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+              branch false declares [] sources [item#3] built
+                body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
       return: list<i64, 2> = alias %0 @0:233..353
 --- m graph `nested_selected` @0:358..373 line 11
-  graph inputs [xs#0, flag#1] configured [route#2] stores [] built gives [return: list<i64, 2>]
+  graph inputs [xs#0, flag#1] configured [route#2] stores [] gives [return: list<i64, 2>]
     steps
       %0: list<i64, 2> = each children xs#0 count 2 names [item#3] entry %0 count 2 @0:445..611
         pass
@@ -982,10 +982,10 @@ run @0:764..827 sequenced simulation
                               }
           steps
             %0: i64 = selection if flag#1: bool @0:576..580 inputs [item#3, saved#4] configured [] stores [] @0:573..604
-              branch true declares [] sources [saved#4]
-                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+              branch true declares [] sources [saved#4] built
+                body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
-              branch false declares [] sources [item#3]
-                body inputs [item#3, saved#4] configured [] stores [] built gives [%0: i64]
+              branch false declares [] sources [item#3] built
+                body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
       return: list<i64, 2> = alias %0 @0:445..611

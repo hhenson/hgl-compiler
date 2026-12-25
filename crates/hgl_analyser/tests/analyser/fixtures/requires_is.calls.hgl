@@ -1,0 +1,136 @@
+module cases.requires_is_calls
+
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Flat { side: f64 }
+
+struct Other { size: i64 }
+
+struct Pair {
+    a: Round
+    b: Square
+}
+
+abstract struct Base<T> { v: T }
+
+struct Whole : Base<i64> { n: i64 }
+
+const fn kept<T>(x: T) -> T requires T is Shape => x
+
+const fn whole<T>(x: T) -> T requires T is Base<i64> => x
+
+const fn text<T>(x: T) -> T requires T is Base<str> => x
+
+const fn round_only<T>(x: T) -> T requires T is Round => x
+
+const fn number<T>(x: T) -> T requires T is i64 => x
+
+const fn above<T>(x: T) -> T requires Round is T => x
+
+const fn held<T>(x: T) -> T requires strip_null(T) is Shape => x
+
+const fn no_shape<T>(x: T) -> T requires !(T is Shape) => x
+
+const fn not_round<T>(x: T) -> T requires T is Shape && T != Round => x
+
+const fn all_shapes<...Ts>(xs: ...Ts) -> i64 requires each T in types(Ts) { T is Shape } => 1
+
+const fn any_shape<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T is Shape } => 1
+
+const fn drawn<S>(x: S) -> i64 requires each T in field_types(S) { T is Shape } => 1
+
+struct Holder<T> requires T is Shape { v: T }
+
+const fn applied(f: const fn(Round) -> Round, r: Round) -> f64 => f(r).radius
+
+operator dbl<T>(v: T) -> T
+
+impl const fn dbl<T>(v: T) -> T requires T is Shape => v
+impl const fn dbl(v: f64) -> f64 => v * 2.0
+
+operator tied<T>(value: T) -> str
+
+impl const fn tied<T>(value: T) -> str requires T is Shape => "shape"
+impl const fn tied<T>(value: T) -> str requires T is Flat => "flat"
+
+operator bounded<T>(value: T) -> str requires T is Shape
+
+impl const fn bounded(value: Round) -> str => "round"
+
+# expect-error(operator, "impl.requires")
+impl const fn bounded(value: i64) -> str => "i64"
+
+fn node_kept<T>(x: atomic<T>) -> atomic<T> requires T is Shape => x
+
+fn node_plain<T>(x: T) -> T requires T is Shape => x
+
+fn connection(r: atomic<Round>) -> atomic<Round> => node_kept(r)
+
+fn connection_plain(r: atomic<Round>) -> atomic<Round> {
+    # expect-error(constraint, "requires.unmet")
+    return node_plain(r)
+}
+
+const fn accepted(r: Round, s: Square, w: Whole, o: Other, shape: Shape) -> i64 {
+    let a = kept(s).side
+    let b = kept(shape).name
+    let c = kept<Shape>(r).name
+    let d = whole(w).n
+    let e = round_only(r).radius
+    let f = number(3)
+    let g = above(shape).name
+    let h = no_shape(o).size + no_shape(3)
+    let i = not_round(s).side
+    let j = all_shapes(r, s) + any_shape(o, s) + drawn(Pair(a: r, b: s))
+    let k = Holder(v: r).v.radius
+    let l = applied(kept, r)
+    let m = dbl(1)
+    let n = tied(r)
+    return 1
+}
+
+const fn nullable(r: Round?) -> Round? => held(r)
+
+const fn wrong_argument(w: Whole) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return text(w).n
+}
+
+const fn parent_is_no_child(shape: Shape) -> str {
+    # expect-error(constraint, "requires.unmet")
+    return round_only(shape).name
+}
+
+const fn list_is_none(xs: list<Round>) -> list<Round> {
+    # expect-error(constraint, "requires.unmet")
+    return kept(xs)
+}
+
+const fn negated(r: Round) -> f64 {
+    # expect-error(constraint, "requires.unmet")
+    return no_shape(r).radius
+}
+
+const fn one_is_none(r: Round, o: Other) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return all_shapes(r, o)
+}
+
+const fn struct_refused(o: Other) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return Holder(v: o).v.size
+}
+
+const fn two_equal(s: Square) -> str {
+    # expect-error(operator, "operator.ambiguous")
+    return tied(s)
+}
+
+const fn none_left(o: Other) -> str {
+    # expect-error(operator, "operator.no_candidate")
+    return tied(o)
+}

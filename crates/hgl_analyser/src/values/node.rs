@@ -4,6 +4,7 @@
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::read_state::Step;
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
@@ -17,7 +18,7 @@ use super::held::ordinary_place;
 use super::modes::{Initializer, Modes};
 use super::operands::ungrouped;
 use super::symbols::symbol_span;
-use super::{Fact, Typer, children};
+use super::{Fact, Typer, children, invalidated};
 use crate::RUN_CONFIG;
 use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
@@ -98,6 +99,30 @@ impl<'a> Typer<'a> {
             }
         }
         self.plain_cycle_reads(&statements);
+        // TIME-7, END-4: a write after an `invalidate` that the program shows.
+        if let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result) {
+            let node = invalidated::Node {
+                fields: &|ty| self.env.program.field_types(ty),
+                locals: self.flow.locals(),
+                out,
+                result,
+                reference: self.env.signature.reference,
+                inputs: self
+                    .temporal_inputs()
+                    .into_iter()
+                    .map(|local| (local, self.env.signature.parameters[local].ty.clone()))
+                    .collect(),
+                entry: &|read| self.packed_input(read),
+                constants: &self.delta_constants,
+                position: &|of, index| match self.step(of, index) {
+                    Some(Step::Position(position)) => Some(position),
+                    _ => None,
+                },
+            };
+            for report in invalidated::writes_after_invalidate(node, &statements) {
+                self.results.diagnostics.emit(report);
+            }
+        }
         Some(Body {
             locals: self.flow.take_locals(),
             statements,
@@ -819,18 +844,6 @@ impl<'a> Typer<'a> {
         self.input_payload_read(local, at, needs_all_valid, None);
     }
 
-    /// Reports a use of the node's output where TIME-7 has none: "`out`
-    /// is read in a `when` and in `stop`, and written only in a `when`:
-    /// `start` neither reads nor writes it".
-    pub(super) fn out_lifecycle(&mut self, at: Location, message: String) {
-        self.results.diagnostics.emit(
-            error(Category::Phase, codes::OUT_LIFECYCLE, at, message, "TIME-7").with_note(
-                "a node that publishes when the graph starts schedules itself in `start` and \
-                 writes in its first scheduled evaluation",
-            ),
-        );
-    }
-
     /// A value a node publishes to its result: by a `return` in a
     /// hook, an assignment to `out`, or a source's `yield`.
     ///
@@ -1086,13 +1099,6 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         }
-    }
-
-    /// True when `local` is an endpoint whose value is not read: a `ref`
-    /// parameter, or `out` of a `ref` result. FN-16, proposed:
-    /// "otherwise `out` of a `ref` result is as a `ref` parameter is".
-    pub(super) fn designates(&self, local: LocalId) -> bool {
-        self.is_reference(local) || (Some(local) == self.flow.out() && self.env.signature.reference)
     }
 }
 

@@ -105,8 +105,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 90
-functions_over_400 = 7
+functions_over_150 = 87
+functions_over_400 = 4
 largest_cycle = 90
 largest_cycle_without_doors = 63
 modes_writers = 1
@@ -148,6 +148,7 @@ results_writers = 1
 "imports" = 4
 "error_codes" = 4
 "resolve" = 4
+"struct_lines" = 4
 "body/selected" = 4
 # 5 Constants
 "constant" = 5
@@ -182,6 +183,7 @@ results_writers = 1
 "values/requirement_solver" = 7
 "values/selection" = 7
 "values/typer" = 7
+"values/list_extent" = 7
 # 8 Typing: type relations
 "values/fit" = 8
 "values/held" = 8
@@ -194,6 +196,7 @@ results_writers = 1
 "values/type_queries" = 8
 "values/constants" = 8
 "values/places" = 8
+"values/invalidated" = 8
 "values/references" = 8
 "values/slots" = 8
 "values/unification" = 8
@@ -312,18 +315,17 @@ results_writers = 1
 "values/anonymous" = 1
 "values/endpoints" = 4
 "values/expressions" = 1
-"values/node" = 1
 "values/results" = 2
 
 [exceptions."values/endpoints"]
 "values/control" = 1
-"values/node" = 5
+"values/node" = 2
 
 [exceptions."values/expressions"]
 "instance" = 2
 "values/control" = 10
 "values/evals" = 6
-"values/node" = 3
+"values/node" = 1
 "values/statements" = 1
 
 [exceptions."values/format_calls"]

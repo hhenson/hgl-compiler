@@ -53,8 +53,8 @@ use crate::runs::RunPlan;
 use crate::selection::{Form, Graph, Key, Output, Selection, Site, Step};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
-    Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Reduction, Run, Selector,
-    Unwritten, Wire, Wired,
+    Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Position, Reduction, Run,
+    Selector, Unwritten, Wire, Wired,
 };
 
 /// What a temp space may name, beyond the temps of its own steps.
@@ -568,7 +568,7 @@ impl Checker {
                 self.result(space, of);
                 match &**by {
                     Selector::Followed { key, .. } => self.result(space, key),
-                    Selector::At(index) => self.value(space, index),
+                    Selector::At { index, .. } => self.value(space, index),
                     Selector::Member { .. } => {}
                 }
             }
@@ -578,9 +578,25 @@ impl Checker {
                         self.result(space, entry);
                     }
                 }
+                Parts::Members(members) => {
+                    for member in members {
+                        self.result(space, &member.from);
+                    }
+                }
+                Parts::Keyed(entries) => {
+                    for (key, entry) in entries {
+                        self.operand(space, key);
+                        self.result(space, entry);
+                    }
+                }
                 Parts::Compound { part, .. } => self.result(space, part),
                 Parts::Replaced { place, part } => {
                     if let Ok(replacement) = place {
+                        for position in replacement.positions() {
+                            if let Position::At(index) = position {
+                                self.value(space, index);
+                            }
+                        }
                         self.operand(space, &replacement.root);
                     }
                     self.result(space, part);

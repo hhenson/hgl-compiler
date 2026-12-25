@@ -2,7 +2,7 @@
 //! when the graph is built (EXPR-17, #1637), as `hgl test` sees it on the
 //! hgraph target.
 
-use super::{hgl_in, scratch, text, write};
+use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// `shifted_unsized` and the two rejections of `examples.loop_forms`, and
 /// a fixed result over a call that awaits selection: each instance's call
@@ -48,20 +48,17 @@ const LOOPS: &str = concat!(
     "}\n",
 );
 
-/// EXPR-17, TYPE-10: the loop checks as a connection of `list<i64>`, and
-/// a fixed-size consumer rejects it. The hgraph target does not yet write
-/// a `list<T>` made of connections (#1327), so the eval is not run, with
-/// #1327's text, before the SDK is asked for; #1327 makes it pass.
+/// EXPR-17, TYPE-10: the loop is a connection of `list<i64>`, whose count
+/// the graph's building gives (#1327), and a fixed-size consumer rejects it.
 #[test]
-fn a_loop_counted_when_built_checks_and_waits_for_1327() {
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_loop_counted_when_built_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
     let root = scratch("loops-counted-when-built");
     let file = write(&root, "demo.loops_counted.hgl", LOOPS);
-    let output = hgl_in(
-        &["test", &file, "--target", "hgraph"],
-        &[],
-        &["HGL_HGRAPH_SDK", "HGL_HGRAPH_DEPS"],
-    );
-    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     assert_eq!(
         text(&output.stdout),
         format!(
@@ -70,10 +67,11 @@ fn a_loop_counted_when_built_checks_and_waits_for_1327() {
              passed   rejection   {file}:23 fn temporal\n\
              passed   rejection   {file}:31 fn bound_temporal\n\
              passed   rejection   {file}:34 fn bound_ordinary\n\
-             not run  executable  demo.loops_counted::shifted_unsized_runs\n    \
-             {file}:4:5: the hgraph target does not write a value made of connections yet\n\
+             passed   executable  demo.loops_counted::shifted_unsized_runs\n\
              rejection cases: 5 passed, 0 failed\n\
-             executable cases: 0 passed, 0 failed, 1 not run\n"
-        )
+             executable cases: 1 passed, 0 failed, 0 not run\n"
+        ),
+        "{}",
+        text(&output.stderr)
     );
 }

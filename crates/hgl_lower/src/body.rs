@@ -14,9 +14,8 @@ use hgl_analyser::hir::{Body, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Signature};
 
 use crate::each::expand_returning_loops;
-use crate::graphs::{composes_store, computed_while_built};
 use crate::instances::Instances;
-use crate::selection::{Built, Captures, Graph, Output, Site, Unwritten};
+use crate::selection::{Captures, Graph, Output, Site, Unwritten};
 use crate::services::{AdaptorBody, BodyId, Services};
 use crate::statement;
 use crate::wire::readers::Readers;
@@ -81,10 +80,6 @@ impl GraphBody {
                 configured,
                 stores: Vec::new(),
             }),
-            built: Built {
-                live_store: composes_store(program, instances, locals, statements, &[]),
-                fallible: computed_while_built(program, instances, statements, &[]),
-            },
             body: written,
             gives: signature
                 .result

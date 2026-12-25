@@ -1,0 +1,10 @@
+# A struct with a `result`, which a function gives.
+module demo.replies
+
+struct Reply { outcome: result<i64, error> }
+native const fn reply(number: i64) -> Reply
+
+test a_field_is_a_result {
+    let one = reply(4).outcome
+    assert is_ok(one) && one.value == 4
+}

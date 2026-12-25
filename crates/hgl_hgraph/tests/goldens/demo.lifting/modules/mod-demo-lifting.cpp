@@ -1215,14 +1215,16 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"command", ::hgraph::TS<::hgraph::Int>> command_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        // TIME-7, END-4: a write that would make `out` valid again fails.
+        ::hglrt::Invalidation invalidated_;
         // when, line 266 (TIME-3)
         {
             if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d72_(0.0, 0.0, ::hglrt::checked_value(command_hgl), 0))
             {
-                out_.set(::hglrt::checked_value(command_hgl));
+                out_.set(invalidated_.admit(out_, ::hglrt::checked_value(command_hgl)));
                 return;
             }
-            ::hglrt::fn_invalidate(out_);
+            (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
         }
     }
 };
@@ -1246,18 +1248,21 @@ struct impl_
     // The node's `state` and `cache` (TIME-6).
     struct state_type_
     {
-        // TIME-3, END-4: whether each input was valid as the last evaluation ended.
-        bool input_valid_0_{false};
+        // The cycle the node started in (CTRL-2).
+        ::hgraph::DateTime start_time_{};
+        // TIME-3, END-4: what is kept of each input as an evaluation ends.
+        ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_)
     {
         state_.set(state_type_{});
+        state_.modify().start_time_ = start_now_;
     }
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> x_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{x_hgl, state_.modify().input_valid_0_};
+        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{x_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
         if (!((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_)))) return;
         // when, line 273 (TIME-3)
         {

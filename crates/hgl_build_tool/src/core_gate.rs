@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
@@ -61,6 +61,14 @@ const SUITES: [Suite; 4] = [
     },
 ];
 
+/// What the names of the runtime pack's real-time cases start with, each of
+/// which carries the integration marker: an executable case's, by its module,
+/// and the listed name of a rejection, by its file.
+const REALTIME: [&str; 2] = [
+    "conformance.runtime.realtime::",
+    "conformance.runtime::realtime/",
+];
+
 static CASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?m)^(passed|FAILED|not run) +(rejection|executable) +([^\n]+)(?:\n    ([^\n]+))?$",
@@ -71,9 +79,8 @@ static UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^.+\.hgl:\d+:\d+: the hgraph target does not write (.+) yet$")
         .expect("target gap regex")
 });
-static REJECTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:.*/)?tests/(.+?):\d+ (?:\S+ )+(\S+)$").expect("rejection identity regex")
-});
+static REJECTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.+?):\d+ (?:\S+ )+(\S+)$").expect("rejection identity regex"));
 static NOT_REJECTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^expected \S+ on line \d+ of .+: not reported$").expect("rejection failure regex")
 });
@@ -154,12 +161,41 @@ fn listed_cases(list: &KnownGaps) -> Result<(Gaps<'_>, BTreeSet<&str>)> {
     Ok((gaps, failing.collect()))
 }
 
+/// The directory of a suite root in the checkout `core`, as the runner is
+/// given it.
+fn suite_directory(core: &Path, suite: &Suite) -> PathBuf {
+    suite
+        .root
+        .split('/')
+        .fold(core.join("tests"), |path, part| path.join(part))
+}
+
 /// The listed name of a rejection case: the suite's module, the file's path
 /// under the suite root (nested directories kept) and the function's name.
-fn rejection_key(suite: &Suite, name: &str) -> Option<String> {
+/// The runner writes a file's path from the root it was given, `directory`.
+fn rejection_key(suite: &Suite, directory: &Path, name: &str) -> Option<String> {
     let found = REJECTION.captures(name)?;
-    let path = found[1].strip_prefix(suite.root)?.strip_prefix('/')?;
-    Some(format!("{}::{path}::{}", suite.module, &found[2]))
+    let path: Vec<_> = Path::new(&found[1])
+        .strip_prefix(directory)
+        .ok()?
+        .components()
+        .map(Component::as_os_str)
+        .map(|part| part.to_string_lossy())
+        .collect();
+    Some(format!(
+        "{}::{}::{}",
+        suite.module,
+        path.join("/"),
+        &found[2]
+    ))
+}
+
+/// Whether `case` is of the real-time tier, which only an integration run
+/// selects.
+fn is_realtime(suite: &Suite, directory: &Path, case: &Case<'_>) -> bool {
+    let listed = rejection_key(suite, directory, case.name);
+    let name = listed.as_deref().unwrap_or(case.name);
+    REALTIME.iter().any(|prefix| name.starts_with(prefix))
 }
 
 fn gap(detail: &str) -> Option<&str> {
@@ -171,6 +207,7 @@ fn gap(detail: &str) -> Option<&str> {
 /// its trace, never for another reason.
 fn verify(
     suite: &Suite,
+    directory: &Path,
     discovered: &Run,
     result: &Run,
     expected: &Gaps<'_>,
@@ -206,6 +243,18 @@ fn verify(
     for (kind, name) in before.symmetric_difference(&after) {
         problems.push(format!("discovery and execution disagree on {kind} {name}"));
     }
+    // A real-time case that lost its integration marker is in both.
+    let realtime: BTreeSet<_> = inventory
+        .iter()
+        .chain(&actual)
+        .filter(|case| is_realtime(suite, directory, case))
+        .map(Case::key)
+        .collect();
+    for (kind, name) in realtime {
+        problems.push(format!(
+            "a real-time case is in the normal run, without its integration marker: {kind} {name}"
+        ));
+    }
 
     let mut counts = BTreeMap::<_, usize>::new();
     let mut blocked = BTreeSet::new();
@@ -218,7 +267,7 @@ fn verify(
     {
         *counts.entry((kind, status)).or_default() += 1;
         if kind == "rejection"
-            && let Some(listed) = rejection_key(suite, name)
+            && let Some(listed) = rejection_key(suite, directory, name)
             && failing.contains(listed.as_str())
         {
             if status != "FAILED" || !NOT_REJECTED.is_match(detail) {
@@ -357,10 +406,7 @@ fn write_list(path: &Path, text: &str, gaps: &Gaps<'_>) -> Result<()> {
 /// The arguments of one run of a suite root. No `--integration`: the
 /// real-time tier runs only when asked for, never in the normal check.
 fn suite_args(core: &Path, suite: &Suite, execute: bool) -> Vec<OsString> {
-    let root = suite
-        .root
-        .split('/')
-        .fold(core.join("tests"), |path, part| path.join(part));
+    let root = suite_directory(core, suite);
     let mut args = vec!["test".into(), root.into_os_string()];
     if execute {
         args.extend(["--target".into(), "hgraph".into()]);
@@ -450,7 +496,10 @@ pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bo
             .filter(|(name, _)| name.starts_with(&format!("{}::", suite.module)))
             .map(|(&name, &reason)| (name, reason))
             .collect();
-        problems.extend(verify(suite, &discovery, &result, &expected, &failing)?);
+        let directory = suite_directory(core, suite);
+        problems.extend(verify(
+            suite, &directory, &discovery, &result, &expected, &failing,
+        )?);
     }
     if regenerate_list {
         let references = found

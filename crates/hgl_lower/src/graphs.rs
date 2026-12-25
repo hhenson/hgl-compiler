@@ -5,7 +5,9 @@
 //! loop body as a child graph with these (CTRL-2, CTRL-7, CTRL-11,
 //! CTRL-14, CTRL-15).
 
-use crate::calls::{LeftOut, applied_field_default, field_default, left_out, may_fail};
+use crate::calls::{
+    LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
+};
 use crate::instances::Instances;
 use hgl_analyser::hir::{
     Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, Node, Stmt, ValueCategory,
@@ -696,27 +698,6 @@ fn composed_graph<'a>(
     Some((Some(identity), body))
 }
 
-/// FN-9, UNIT-7: the parent has already evaluated the supplied arguments.
-/// Only defaults and the selected graph body run while building this child.
-pub(crate) fn callback_built(
-    program: &Program,
-    instances: &Instances,
-    call: &Expr,
-) -> crate::selection::Built {
-    let body = composed_graph(program, instances, call).map(|(_, body)| body);
-    let live_store = body.is_some_and(|body| {
-        composes_store(program, instances, &body.locals, &body.statements, &[])
-    });
-    let fallible = default_may_fail(program, call)
-        || body.is_some_and(|body| {
-            computed_while_built(program, instances, &body.statements, &[]).is_some()
-        });
-    crate::selection::Built {
-        live_store,
-        fallible: fallible.then_some(call.at),
-    }
-}
-
 /// FN-9, CRUN-7: follow graph composition through lowered specializations
 /// and anonymous bodies. Node bodies run later in their hooks.
 fn composes_store_in(
@@ -874,6 +855,8 @@ fn computed_in(
             | ExprKind::Literal(_)
             | ExprKind::Sequence(_)
             | ExprKind::Pairs(_) => true,
+            // NATIVE-6: so is a property, which its provider's function gives.
+            ExprKind::Field { base, .. } => reads_native(base),
             _ => false,
         };
         if computed && may_fail(value) {

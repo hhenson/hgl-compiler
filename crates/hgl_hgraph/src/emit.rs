@@ -72,6 +72,7 @@ mod lifting;
 mod lists;
 mod mapping;
 mod names;
+mod natives;
 mod nodes;
 mod nullables;
 pub(crate) mod provider;
@@ -156,6 +157,10 @@ pub(crate) struct Piece {
     /// holds each, which the module's header includes before any
     /// function, which may name it wherever it is declared (UNIT-6).
     pub(crate) is_type: bool,
+    /// For a native type whose provider has it (NATIVE-6), what the module's
+    /// types header tells the runtime library of it, after the include of the
+    /// provider's header. Its `declaration` and `text` are its properties'.
+    pub(crate) native_traits: String,
     /// For the declaration of a struct, what the module's types header
     /// holds of it (`composites::Layout`); `None` for any other piece.
     /// An enum's is its `declaration`.
@@ -343,6 +348,11 @@ impl Emitter<'_> {
             // library's or a provider's (NATIVE-7), and a contract body
             // describes it:
             // each call is checked where it is written.
+            // NATIVE-7: a call of a provider's function that takes or gives
+            // a struct goes through one of the module's (`natives`).
+            DeclarationKind::NativeFunction(hgl_analyser::Role::Value) => {
+                self.native_function_declaration(index);
+            }
             DeclarationKind::Operator
             | DeclarationKind::Interface(_)
             | DeclarationKind::NativeAdaptor

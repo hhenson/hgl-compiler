@@ -22,6 +22,7 @@
 
 #include <hgraph/runtime/canonical_error.h>
 
+#include <cstdint>
 #include <exception>
 #include <expected>
 #include <optional>
@@ -48,6 +49,9 @@ namespace codes {
 /// A read needs a value that is not there: a payload, a child that is not
 /// valid, a whole that is not all valid (TIME-1, ERR-14).
 inline constexpr std::string_view unset_read = "value.unset_read";
+/// A write that gives a value to an output, or to a part of one, that the
+/// same evaluation has invalidated (TIME-7, END-4).
+inline constexpr std::string_view write_after_invalidate = "value.write_after_invalidate";
 /// A nullable value held null at a place requiring its payload (ERR-12).
 inline constexpr std::string_view null_read = "value.null";
 /// An enum construction whose number or name is no member's (TYPE-7).
@@ -115,6 +119,15 @@ class Failure : public hgraph::ExecutionFailure {
     std::source_location where_;
 };
 
+/// How many failures this thread, which runs one graph, has raised. A node
+/// that kept the number at its last evaluation tells by it that a pass may
+/// have ended before the node since (ERR-8).
+[[nodiscard]] std::uint64_t failures_raised() noexcept;
+
+/// Counts a failure that is raised as hgraph's own exception and not as a
+/// `Failure`, which counts itself.
+void count_failure() noexcept;
+
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).
 [[noreturn]] void fail(std::string_view code, std::string message,
                        std::source_location where = std::source_location::current());
@@ -157,8 +170,9 @@ T require_result(result<T> held, std::source_location where = std::source_locati
     return *std::move(held);
 }
 
-/// Take the nullable form of a result with a non-nullable success type
-/// (ERR-15). An already nullable success takes the result's value form.
+/// Take the nullable form of a result (ERR-15): null for a failure. A
+/// connection whose success is nullable already takes it too, and gives its
+/// success's null as null.
 /// The form is `nullable_of<T>`: an optional, or the `recursive<T>` of a
 /// struct that holds itself (TYPE-6), which the compiler names.
 template <class T>

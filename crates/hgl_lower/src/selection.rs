@@ -130,7 +130,7 @@ impl Output {
     }
 }
 
-/// What happens when this graph is built (FN-9, ERR-5). The operations
+/// What happens when a branch's graph is built (FN-9, ERR-5). The operations
 /// themselves stay in source order among its steps.
 #[derive(Debug, Clone)]
 pub struct Built {
@@ -163,8 +163,6 @@ pub struct Captures {
 pub struct Graph {
     /// The child boundary, shared by all arms of the same selection.
     pub captures: Rc<Captures>,
-    /// Work whose timing matters when building this graph.
-    pub built: Built,
     /// Its statements, in source order. A selection's branch that gives
     /// something has a last one of its own, in which [`Branch::sources`] are
     /// taken. The graph of a map, a reduction or a capture is one call
@@ -280,6 +278,8 @@ pub struct Branch {
     pub key: Key,
     /// The complete child graph.
     pub body: Graph,
+    /// Work whose timing matters when building it.
+    pub built: Built,
     /// Outer variables needing storage inside the child: first bindings, and
     /// ordinary variables carried by value into a returning continuation (CTRL-5).
     pub declares: Vec<usize>,
@@ -1228,9 +1228,9 @@ fn selection(
                 key: branch.key,
                 declares,
                 sources,
+                built,
                 body: Graph {
                     captures: Rc::clone(&captures),
-                    built,
                     body,
                     gives: gives.clone(),
                 },

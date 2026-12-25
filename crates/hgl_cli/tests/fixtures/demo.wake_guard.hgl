@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 58 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089)
+# eval-run: compiler, 84 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -356,4 +356,125 @@ test a_loss_while_held_back_is_over {
         xs: [[1], delta<list<i64>>(removed: {0,}), _, _],
         command: [1, 0, 1, _],
     ) == ["valid", _, _, "alarm"]
+}
+
+# ERR-8, END-4: `rate` fails at 1us, so the reader does not see what its input
+# did there. At 2us it still sees what the input loses, and no loss where the
+# input had nothing or had lost it at 1us.
+fn rate(lots: i64) -> i64 { when { return 12 // lots } }
+fn report(total: i64, fault: error) -> i64 {
+    when modified(fault) && valid(fault) {
+        if modified(total) || fault.code != "numeric.division_by_zero" { return -9 }
+        return -1
+    }
+    when modified(total) && valid(total) { return total }
+}
+fn pay_list(rate_now: i64, bids: list<i64>) -> i64 {
+    when valid(rate_now) {
+        if !valid(bids) { return -2 }
+        return rate_now
+    }
+}
+fn order_list(lots: i64, bids: list<i64>) -> i64 => pay_list(rate(lots), bids)
+fn watch_list(lots: i64, bids: list<i64>) -> i64 {
+    let bill = capture(order_list, lots, bids)
+    return report(bill.value, bill.error)
+}
+test list_arrived { assert eval watch_list([2,0], [_, delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(size_modified: 1)]) == [-2, -1, -2] }
+test list_vacant { assert eval watch_list([2,0], [_, delta<list<i64>>(size_modified: 2), delta<list<i64>>(size_modified: 1)]) == [-2, -1, _] }
+test list_departed { assert eval watch_list([2,0], [delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(removed: {1,}), delta<list<i64>>(size_modified: 1)]) == [6, -1, _] }
+test list_arrived_withdrawn { assert eval watch_list([2,0], [_, delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(removed: {1,})]) == [-2, -1, -2] }
+test list_held_lost { assert eval watch_list([2,0], [[7], [8], delta<list<i64>>(removed: {0,})]) == [6, -1, -2] }
+
+fn pay_deep(rate_now: i64, bids: list<list<i64>>) -> i64 {
+    when valid(rate_now) {
+        if !valid(bids) { return -2 }
+        return rate_now
+    }
+}
+fn order_deep(lots: i64, bids: list<list<i64>>) -> i64 => pay_deep(rate(lots), bids)
+fn watch_deep(lots: i64, bids: list<list<i64>>) -> i64 {
+    let bill = capture(order_deep, lots, bids)
+    return report(bill.value, bill.error)
+}
+test deep_arrived { assert eval watch_deep([2,0], [_, delta<list<list<i64>>>(updated: {1: delta<list<i64>>(updated: {1: 7})}), delta<list<list<i64>>>(size_modified: 1)]) == [-2, -1, -2] }
+test deep_inner { assert eval watch_deep([2,0], [_, delta<list<list<i64>>>(updated: {1: delta<list<i64>>(updated: {1: 7})}), delta<list<list<i64>>>(updated: {1: delta<list<i64>>(size_modified: 1)})]) == [-2, -1, -2] }
+
+fn pay_struct(rate_now: i64, bids: Sides) -> i64 {
+    when valid(rate_now) {
+        if !valid(bids) { return -2 }
+        return rate_now
+    }
+}
+fn order_struct(lots: i64, bids: Sides) -> i64 => pay_struct(rate(lots), bids)
+fn watch_struct(lots: i64, bids: Sides) -> i64 {
+    let bill = capture(order_struct, lots, bids)
+    return report(bill.value, bill.error)
+}
+test struct_arrived { assert eval watch_struct([2,0], [_, delta<Sides>(bid: delta<list<i64>>(updated: {1: 7})), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [-2, -1, -2] }
+
+fn pay_key(rate_now: i64, bid: i64) -> i64 {
+    when valid(rate_now) {
+        if !valid(bid) { return -2 }
+        return rate_now
+    }
+}
+fn watch_entry(lots: i64, book: dict<i64, i64>, k: i64) -> i64 {
+    let bill = capture(order_entry, lots, book[k])
+    return report(bill.value, bill.error)
+}
+fn order_entry(lots: i64, bid: i64) -> i64 => pay_key(rate(lots), bid)
+test entry_arrived { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {1: 7}), delta<dict<i64, i64>>(removed: {1,})], [1]) == [-2, -1, -2] }
+test entry_vacant { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {2: 7}), delta<dict<i64, i64>>(removed: {2,})], [1]) == [-2, -1, _] }
+test entry_moved_away { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {1: 7})], [1,_,2]) == [-2, -1, -2] }
+test entry_departed { assert eval watch_entry([2,0], [{1: 9}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {2: 7})], [1]) == [6, -1, _] }
+
+fn order_switch(lots: i64, other: bool, a: i64, b: i64) -> i64 => pay_key(rate(lots), choose_2(other, a, b))
+fn watch_switch(lots: i64, other: bool, a: i64, b: i64) -> i64 {
+    let bill = capture(order_switch, lots, other, a, b)
+    return report(bill.value, bill.error)
+}
+test switch_arrived { assert eval watch_switch([2,0], [false, _, true], [_, 7], [_, _, _, 9]) == [-2, -1, -2, 6] }
+test switch_vacant { assert eval watch_switch([2,0], [false, _, true], [_], [_, _, _, 9]) == [-2, -1, _, 6] }
+test switch_held { assert eval watch_switch([2,0], [false, _, true], [7], [_, _, _, 9]) == [6, -1, -2, 6] }
+test switch_departed { assert eval watch_switch([2,0], [false, true, false], [_, _, _, 9], [7]) == [-2, -1, _, 6] }
+# The old bid publishes in the cycle the reader leaves it, so only what came
+# before tells that it held one.
+test switch_updated_while_leaving { assert eval watch_switch([2,0], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, -1, -2, 6] }
+fn stay_switch(rate_now: i64, other: bool, a: i64, b: i64) -> i64 => pay_key(rate_now, choose_2(other, a, b))
+test switch_updated_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, 6, -2, 6] }
+test switch_gained_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, _, 8], [_, _, _, 9]) == [-2, _, _, 6] }
+
+# CTRL-2: what a producer loses in the cycle a branch starts in, the branch
+# never had. Its reader has what comes later, and loses that.
+fn gated_3(open: bool, x: i64, permit: i64) -> i64 {
+    if open { guarded_3(x, permit) }
+}
+fn opened_3(open: bool, cmd: i64, permit: i64) -> i64 => gated_3(open, issue_3(cmd), permit)
+test cleared_at_entry { assert eval opened_3([false, true, _], [7, -1, 9], [0, _, 1]) == [_, _, 9] }
+test cleared_after_entry {
+    assert raises("price.closed") { let trace = eval opened_3([true, _], [7, -1], [1, 0]) }
+}
+test cleared_again_after_entry {
+    assert raises("price.closed") { let trace = eval opened_3([false, true, _, _], [7, -1, 5, -1], [0, _, 1, 0]) }
+}
+fn gated_list(open: bool, xs: list<i64>, permit: i64) -> bool {
+    if open { checked_0(xs, permit) }
+}
+test lost_at_entry {
+    assert eval gated_list(
+        [false, true, _],
+        [delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(size_modified: 1), [9]],
+        [0, _, 1],
+    ) == [_, _, true]
+}
+test withdrawn_at_entry {
+    assert eval gated_list([false, true, _], [[7], delta<list<i64>>(removed: {0,}), [9]], [0, _, 1]) == [_, _, true]
+}
+
+# TIME-10: a connection moved to a producer that loses its value in that cycle.
+fn moved_3(other: bool, a: i64, cmd: i64, permit: i64) -> i64 => guarded_3(choose_2(other, a, issue_3(cmd)), permit)
+test cleared_at_move { assert eval moved_3([false, true, _], [_], [7, -1, 9], [0, _, 1]) == [_, _, 9] }
+test cleared_at_move_from_a_value {
+    assert raises("price.closed") { let trace = eval moved_3([false, true, _], [5], [7, -1, 9], [1, 0]) }
 }

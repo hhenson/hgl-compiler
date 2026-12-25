@@ -740,4 +740,33 @@ void publish_bad_tuple_at_hgl_source(const ListedTupleOutput& out) {
     hglrt::publish_as_form(out, delta, std::source_location::current());
 }
 
+TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it sets a part (TIME-7)") {
+    const hglrt::not_held none;
+    using Given = hglrt::gives_value<QuoteTS>;
+    CHECK(Given::of(none, t::Quote{1, 2}));
+    CHECK_FALSE(Given::of(none, t::d_::Quote{}));
+    CHECK(Given::of(none, t::d_::Quote{{}, 2}));
+    // A field whose own delta sets nothing gives nothing.
+    using GivenBook = hglrt::gives_value<BookTS>;
+    CHECK_FALSE(GivenBook::of(none, t::d_::Book{t::d_::Quote{}, {}}));
+    CHECK(GivenBook::of(none, t::d_::Book{t::d_::Quote{1, {}}, {}}));
+    using GivenPair = hglrt::gives_value<PairTS>;
+    using PairDelta = hglrt::delta_t<std::tuple<i64, i64>>;
+    CHECK(GivenPair::of(none, std::tuple<i64, i64>{1, 2}));
+    CHECK_FALSE(GivenPair::of(none, PairDelta{}));
+    CHECK(GivenPair::of(none, PairDelta{std::nullopt, 2}));
+    // A nullable tuple is null, or a tuple with a position given.
+    using GivenNullable = hglrt::gives_value<hgraph::TS<hgraph::Optional<std::tuple<i64, i64>>>>;
+    CHECK(GivenNullable::of(none, std::optional<std::tuple<i64, i64>>{}));
+    CHECK_FALSE(GivenNullable::of(none, PairDelta{}));
+    CHECK(GivenNullable::of(none, PairDelta{1, std::nullopt}));
+    // So is a nullable struct, whose delta may be wrapped (TYPE-16g).
+    using GivenOptional = hglrt::gives_value<hgraph::TS<hgraph::Optional<t::Quote>>>;
+    using OptionalDelta = hglrt::delta_t<std::optional<t::Quote>>;
+    CHECK(GivenOptional::of(none, OptionalDelta{}));
+    CHECK_FALSE(GivenOptional::of(none, t::d_::Quote{}));
+    CHECK_FALSE(GivenOptional::of(none, OptionalDelta{t::d_::Quote{}}));
+    CHECK(GivenOptional::of(none, OptionalDelta{t::d_::Quote{{}, 2}}));
+}
+
 } // namespace

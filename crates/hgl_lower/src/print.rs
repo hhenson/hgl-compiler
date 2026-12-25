@@ -62,7 +62,7 @@ use crate::services::BodyId;
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
-    Operand, Parent, Parts, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
+    Operand, Parent, Parts, Position, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
 };
 
 mod services;
@@ -699,7 +699,11 @@ impl<'a> Printer<'a> {
                 self.ty(ty),
                 if *save_parent { " saved" } else { "" }
             ),
-            Selector::At(index) => format!("at {}", self.ordinary(line, "index", index)),
+            Selector::At { index, save_parent } => format!(
+                "at {}{}",
+                self.ordinary(line, "index", index),
+                if *save_parent { " saved" } else { "" }
+            ),
             Selector::Followed { by, key, at: from } => {
                 let by = match by {
                     Follow::Position => "position".to_string(),
@@ -720,6 +724,23 @@ impl<'a> Printer<'a> {
                     .collect();
                 format!("entries [{}]", entries.join(", "))
             }
+            Parts::Members(members) => {
+                let members: Vec<_> = members
+                    .iter()
+                    .map(|member| format!("{}: {}", member.index, self.result(line, &member.from)))
+                    .collect();
+                format!("members [{}]", members.join(", "))
+            }
+            Parts::Keyed(entries) => {
+                let entries: Vec<_> = entries
+                    .iter()
+                    .map(|(key, entry)| {
+                        let key = self.operand(line, key);
+                        format!("{key}: {}", self.result(line, entry))
+                    })
+                    .collect();
+                format!("keyed [{}]", entries.join(", "))
+            }
             Parts::Compound { parents, part } => {
                 let parents: Vec<_> = parents.iter().map(|ty| self.ty(ty)).collect();
                 format!(
@@ -734,19 +755,28 @@ impl<'a> Printer<'a> {
                         let path: Vec<_> = replacement
                             .path
                             .iter()
-                            .map(|(index, ty)| format!("{index}: {}", self.ty(ty)))
+                            .map(|(position, ty)| {
+                                format!("{}: {}", self.position(line, position), self.ty(ty))
+                            })
                             .collect();
+                        let member = self.position(line, &replacement.member);
                         format!(
-                            "{} path [{}] member {}",
+                            "{} path [{}] member {member}",
                             self.operand(line, &replacement.root),
                             path.join(", "),
-                            replacement.member
                         )
                     }
                     Err(error) => unwritten(error),
                 };
                 format!("replaced {place} part {}", self.result(line, part))
             }
+        }
+    }
+
+    fn position(&self, line: &mut Line, position: &Position) -> String {
+        match position {
+            Position::Member(index) => index.to_string(),
+            Position::At(index) => format!("at {}", self.ordinary(line, "index", index)),
         }
     }
 
@@ -914,9 +944,10 @@ impl<'a> Printer<'a> {
             .map(|source| self.operand(&mut line, source))
             .collect();
         line.text = format!(
-            "branch {key} declares [{}] sources [{}]",
+            "branch {key} declares [{}] sources [{}] {}",
             declares.join(", "),
-            sources.join(", ")
+            sources.join(", "),
+            built(&branch.built)
         );
         self.flush(out, indent, line);
         self.graph_at(out, indent + INDENT, "body", &branch.body, Names::Locals);
@@ -950,7 +981,9 @@ impl<'a> Printer<'a> {
                 format!(
                     " entry {} count {}",
                     self.operand(&mut line, &entry.from),
-                    entry.count
+                    entry
+                        .count
+                        .map_or_else(|| "when built".to_string(), |count| count.to_string())
                 ),
             ),
             None => ("_".to_string(), String::new()),
@@ -968,10 +1001,9 @@ impl<'a> Printer<'a> {
     fn graph_at(&self, out: &mut String, indent: usize, label: &str, graph: &Graph, names: Names) {
         let _ = writeln!(
             out,
-            "{}{label} {} {} gives [{}]",
+            "{}{label} {} gives [{}]",
             pad(indent),
             self.captures(&graph.captures, names),
-            built(&graph.built),
             self.outputs(&graph.gives)
         );
         self.statements(out, indent + INDENT, &graph.body);

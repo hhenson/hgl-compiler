@@ -207,7 +207,8 @@ impl Emitter<'_> {
                 if !self.check_any_call_arguments(callee, arguments) {
                     return "0".to_string();
                 }
-                self.call(scope, callee, arguments, value)
+                let call = self.call(scope, callee, arguments, value);
+                self.lent(callee, arguments, call)
             }
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {

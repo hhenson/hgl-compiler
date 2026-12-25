@@ -157,7 +157,8 @@ struct Twice {
     }
 };
 
-/// END-4, END-5: the third arrival follows a withdrawal in the same evaluation.
+/// END-4: a reading of zero withdraws the window, after an arrival that is
+/// dropped. A write that follows in the same evaluation fails (TIME-7).
 template <class W>
 struct Restart {
     static constexpr auto name = "test::restart_window";
@@ -165,10 +166,16 @@ struct Restart {
     static void eval(hgraph::In<"reading", hgraph::TS<i64>> reading, hgraph::Out<W> out) {
         hglrt::WindowArrival<hgraph::Out<W>> arrival{out};
         arrival.run([&] {
-            if (reading.value() == 3) {
-                arrival.invalidate();
-            }
             arrival.hold(reading.value());
+            if (reading.value() == 0) {
+                arrival.invalidate();
+                try {
+                    arrival.hold(5);
+                    FAIL("a write after an invalidate was held");
+                } catch (const hglrt::Failure& failure) {
+                    CHECK(failure.error().code == hglrt::codes::write_after_invalidate);
+                }
+            }
         });
     }
 };
@@ -250,17 +257,19 @@ TEST_CASE("a window of a duration with a minimum of zero (END-9)") {
                          });
 }
 
-TEST_CASE("an arrival after same-cycle withdrawal starts a fresh window (END-3, END-4, END-9)") {
-    const Dense<i64> readings{1, 2, 3, 4};
+TEST_CASE("an arrival after a withdrawal starts a fresh window (TIME-7, END-3, END-4, END-9)") {
+    const Dense<i64> readings{1, 2, 0, 3, 4};
     SUBCASE("a full count window") {
         watched<hgraph::TSW<i64, 2, 1>, Restart>(readings);
     }
     SUBCASE("a duration window due to expire its oldest sample") {
         watched<hgraph::TSWDuration<i64, 1, 0>, Restart>(readings);
     }
-    REQUIRE(window_seen.size() >= 4);
-    CHECK(window_seen[2] == Seen{start + 2us, true, true, true, 3, std::nullopt, list<i64>{3}, start + 2us});
-    CHECK(window_seen[3] == Seen{start + 3us, true, true, true, 4, std::nullopt, list<i64>{3, 4}, start + 3us});
+    REQUIRE(window_seen.size() >= 5);
+    CHECK(window_seen[2].at == start + 2us);
+    CHECK_FALSE(window_seen[2].valid);
+    CHECK(window_seen[3] == Seen{start + 3us, true, true, true, 3, std::nullopt, list<i64>{3}, start + 3us});
+    CHECK(window_seen[4] == Seen{start + 4us, true, true, true, 4, std::nullopt, list<i64>{3, 4}, start + 4us});
 }
 
 TEST_CASE("two writes of a window in one evaluation are its one arrival (END-5, TYPE-11)") {
