@@ -1,0 +1,1962 @@
+//! Read the value of an expression that is known at compile time (UNIT-13,
+//! FN-1), within a bounded budget (layer 5): literals, module constants,
+//! the parts of a composite value, builtin operations and simple string
+//! helpers. `const_inputs`, the pattern reader and the typer ask it.
+
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+
+use hgl_diagnostics::Location;
+
+use crate::body::OwnerId;
+use crate::hir::{
+    Answer, Argument, BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, Stmt, UnaryOperator,
+    Value, ValueCategory,
+};
+use crate::program_tables::ConstInputFault;
+use crate::{
+    Argument as GenericArgument, Binding, ConstantValue, Detail, Program, Role, Scalar, Signature,
+    Type,
+};
+
+/// A declaration: its module and its place there.
+pub(crate) type Declaration = (usize, usize);
+
+/// Match the size bound used for a growing generic value argument (GEN-13).
+pub(crate) const INPUT_BUDGET: usize = 1 << 16;
+/// The most expressions one inside another that a read follows.
+pub(crate) const INPUT_DEPTH: usize = 64;
+
+/// Read a string for a source check when the expression's owner is known.
+pub(crate) fn known_store_key_in(
+    program: &Program,
+    owner: Option<OwnerId>,
+    expression: &Expr,
+) -> Option<String> {
+    if program.is_runtime_store_key_in(owner, expression.at)
+        && !program.proven_store_input(expression)
+    {
+        return None;
+    }
+    if let ExprKind::Literal(Value::Str(text)) = &expression.kind {
+        return Some(text.clone());
+    }
+    let mut reader = Reader::new(program);
+    reader.read_string_helpers = false;
+    let read = reader.read(expression, INPUT_DEPTH, &[]).ok()?;
+    match read.kind {
+        ExprKind::Literal(Value::Str(text)) => Some(text),
+        _ => None,
+    }
+}
+
+impl Program {
+    /// Every parameter this reified expression reads is fixed on this route.
+    pub(crate) fn proven_store_input(&self, value: &Expr) -> bool {
+        let contexts = self.store_input_contexts.borrow();
+        let Some(context) = contexts.last().filter(|context| !context.fixed.is_empty()) else {
+            return false;
+        };
+        let mut found = false;
+        let mut fixed = true;
+        value.walk(&mut |part| {
+            if let Some(parameter) = self.store_binding(part.at)
+                && context.parameters.contains(parameter)
+            {
+                found = true;
+                fixed &= context.fixed.contains(parameter);
+            }
+        });
+        found && fixed
+    }
+
+    /// TIME-12: HIR crossing the public boundary carries locations only.
+    /// Recover the occurrence from the owner's site index before lookup.
+    pub(crate) fn store_binding(&self, at: Location) -> Option<&Location> {
+        let store = &self.body_tree;
+        store.owners.iter().find_map(|body| self.local_at(body, at))
+    }
+
+    /// Equal-span wrappers can have no use. The index of a containing
+    /// test can also return a site in one of its helper declarations.
+    pub(crate) fn local_at(
+        &self,
+        body: &crate::body::OwnerBody,
+        at: Location,
+    ) -> Option<&Location> {
+        let store = &self.body_tree;
+        if store.files[body.key.file as usize].file != at.file {
+            return None;
+        }
+        body.sites.all_at(at.span).find_map(|site| {
+            let used = store.owner(site.owner).use_at(site.origin)?;
+            match self.binding_of(site.owner, used)? {
+                Binding::Local { at, .. } => Some(at),
+                _ => None,
+            }
+        })
+    }
+}
+
+/// One bounded read of a known value.
+pub(crate) struct Reader<'a> {
+    program: &'a Program,
+    /// Known values in a reached expression or a bounded helper body.
+    locals: Option<&'a [(LocalId, Rc<Expr>)]>,
+    /// The expressions this read may still visit.
+    pub(crate) steps_left: usize,
+    /// The bytes of text this read may still copy.
+    pub(crate) text_left: usize,
+    reading: Vec<(Declaration, Option<usize>)>,
+    /// Completed proofs share this read's budget, never another read's.
+    proven_helpers: HashSet<Declaration>,
+    /// Successful bounded helper reads, shared across lexical frames.
+    pub(crate) helper_reads: usize,
+    /// False where a call of a string helper stays unread.
+    pub(crate) read_string_helpers: bool,
+}
+
+/// Normalize a known value in an immediate anonymous call's lexical scope.
+/// Preserve the usual builtin operation and reader budget checks.
+pub(crate) fn immediate_value(
+    program: &Program,
+    expression: &Expr,
+    generics: &[(Location, GenericArgument)],
+    locals: &[(LocalId, Rc<Expr>)],
+) -> Result<Expr, ConstInputFault> {
+    let generics: Vec<_> = generics
+        .iter()
+        .map(|(at, argument)| (*at, argument))
+        .collect();
+    let mut reader = Reader::new(program);
+    reader.locals = Some(locals);
+    reader.read_string_helpers = false;
+    reader.read(expression, INPUT_DEPTH, &generics)
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn new(program: &'a Program) -> Self {
+        Self {
+            program,
+            locals: None,
+            steps_left: INPUT_BUDGET,
+            text_left: INPUT_BUDGET,
+            reading: Vec::new(),
+            proven_helpers: HashSet::new(),
+            helper_reads: 0,
+            read_string_helpers: true,
+        }
+    }
+
+    /// Check the whole input that used a helper, not only the root
+    /// visited by that helper (UNIT-13). Independent inputs retain
+    /// their own helper-use test while sharing the existing budgets.
+    pub(crate) fn read_input(
+        &mut self,
+        expression: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        let before = self.helper_reads;
+        let value = self.read(expression, depth, generics)?;
+        if self.helper_reads != before {
+            let mut roots = Vec::new();
+            expression.walk(&mut |value| match &value.kind {
+                ExprKind::Constant {
+                    module,
+                    declaration,
+                } => roots.push((*module, *declaration)),
+                ExprKind::Call {
+                    callee,
+                    form: Form::Named,
+                    ..
+                } => {
+                    if let Some(root) = callee.declaration() {
+                        roots.push(root);
+                    }
+                }
+                _ => {}
+            });
+            roots.sort_unstable();
+            roots.dedup();
+            for root in roots {
+                self.helper_dependencies(root)?;
+            }
+        }
+        Ok(value)
+    }
+
+    fn read_declaration(
+        &mut self,
+        declaration: Declaration,
+        field: Option<usize>,
+        value: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        let dependency = (declaration, field);
+        if self.reading.contains(&dependency) {
+            // UNIT-8 and UNIT-13 report these dependency cycles themselves.
+            return Err(ConstInputFault::Unread);
+        }
+        self.reading.push(dependency);
+        // A followed declaration has its own lexical local IDs (UNIT-7,
+        // UNIT-13). The immediate call's bindings do not belong to it.
+        let locals = self.locals;
+        self.locals = locals.map(|_| &[][..]);
+        let read = self.read(value, depth, generics);
+        self.locals = locals;
+        self.reading.pop();
+        read
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        expression: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::{ReaderLimit, TextLimit, Unread};
+
+        let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
+        self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+        let kind = match &expression.kind {
+            ExprKind::Literal(value) => {
+                if let Value::Str(text) = value {
+                    self.text_left = self.text_left.checked_sub(text.len()).ok_or(TextLimit)?;
+                }
+                ExprKind::Literal(value.clone())
+            }
+            ExprKind::EnumMember {
+                module,
+                declaration,
+                member,
+            } => ExprKind::EnumMember {
+                module: *module,
+                declaration: *declaration,
+                member: *member,
+            },
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                let locals = self.locals.ok_or(Unread)?;
+                let (_, value) = locals.iter().find(|(id, _)| id == local).ok_or(Unread)?;
+                return self.read(value, next, generics);
+            }
+            ExprKind::GenericValue { at, .. } => {
+                let (_, GenericArgument::Constant(given)) = generics
+                    .iter()
+                    .find(|(parameter, _)| parameter == at)
+                    .ok_or(Unread)?
+                else {
+                    return Err(Unread);
+                };
+                let value = given.value.literal().ok_or(Unread)?;
+                if let Value::Str(text) = &value {
+                    self.text_left = self.text_left.checked_sub(text.len()).ok_or(TextLimit)?;
+                }
+                ExprKind::Literal(value)
+            }
+            ExprKind::Constant {
+                module,
+                declaration,
+            } => {
+                let constant = self.program.modules[*module]
+                    .constants
+                    .get(*declaration)
+                    .and_then(Option::as_ref)
+                    .ok_or(Unread)?;
+                return self.read_declaration(
+                    (*module, *declaration),
+                    None,
+                    &constant.value,
+                    next,
+                    &[],
+                );
+            }
+            ExprKind::Call {
+                callee,
+                arguments,
+                form: Form::Named,
+                ..
+            } if self.read_string_helpers && expression.ty == Type::Scalar(Scalar::Str) => {
+                // UNIT-13: extend only a module constant's helper, retaining
+                // the established zero-argument sole-return read first.
+                let module_helper = self.reading.iter().any(|&((module, declaration), field)| {
+                    field.is_none()
+                        && self.program.modules[module].declarations[declaration].kind
+                            == crate::DeclarationKind::Constant
+                });
+                if !arguments.is_empty() {
+                    return if module_helper {
+                        self.string_helper(callee, arguments, next, generics)
+                    } else {
+                        Err(Unread)
+                    };
+                }
+                // Match the existing format reader's single-return string
+                // helpers. A general compile-time call is tracked separately.
+                let (module, declaration) = callee.declaration().ok_or(Unread)?;
+                let owner = &self.program.modules[module];
+                if owner.declarations[declaration].kind
+                    != crate::DeclarationKind::Function(Role::Value)
+                {
+                    return Err(Unread);
+                }
+                let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+                    return Err(Unread);
+                };
+                if !signature.generics.is_empty() || !signature.parameters.is_empty() {
+                    return Err(Unread);
+                }
+                let body = owner
+                    .bodies
+                    .get(declaration)
+                    .and_then(Option::as_ref)
+                    .ok_or(Unread)?;
+                let [
+                    Stmt::Return {
+                        value: Some(returned),
+                        ..
+                    },
+                ] = body.statements.as_slice()
+                else {
+                    return if module_helper {
+                        self.string_helper(callee, arguments, next, generics)
+                    } else {
+                        Err(Unread)
+                    };
+                };
+                return self.read_declaration((module, declaration), None, returned, next, &[]);
+            }
+            ExprKind::Tuple(parts) | ExprKind::Sequence(parts)
+                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. }) =>
+            {
+                let parts = parts
+                    .iter()
+                    .map(|part| self.read(part, next, generics))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if matches!(expression.kind, ExprKind::Tuple(_)) {
+                    ExprKind::Tuple(parts)
+                } else {
+                    ExprKind::Sequence(parts)
+                }
+            }
+            ExprKind::Pairs(entries) if matches!(expression.ty, Type::Dict { .. }) => {
+                let entries = entries
+                    .iter()
+                    .map(|(key, value)| {
+                        Ok((
+                            self.read(key, next, generics)?,
+                            self.read(value, next, generics)?,
+                        ))
+                    })
+                    .collect::<Result<_, _>>()?;
+                ExprKind::Pairs(entries)
+            }
+            ExprKind::Construct {
+                module,
+                declaration,
+                arguments,
+                ..
+            } => {
+                let Some(Detail::Struct(structure)) =
+                    self.program.modules[*module].details.get(*declaration)
+                else {
+                    return Err(Unread);
+                };
+                let mut fields = Vec::with_capacity(structure.members.len());
+                for (position, member) in structure.members.iter().enumerate() {
+                    let value = if let Some(given) =
+                        arguments.iter().find(|arg| arg.parameter == Some(position))
+                    {
+                        self.read(&given.value, next, generics)?
+                    } else {
+                        let default = member.default.ok_or(Unread)?;
+                        let value = &self.program.modules[default.module]
+                            .defaults
+                            .get(default.declaration)
+                            .and_then(|fields| fields.get(default.field))
+                            .and_then(Option::as_ref)
+                            .ok_or(Unread)?
+                            .value;
+                        self.read_declaration(
+                            (default.module, default.declaration),
+                            Some(default.field),
+                            value,
+                            next,
+                            generics,
+                        )?
+                    };
+                    fields.push(Argument {
+                        parameter: Some(position),
+                        pack: None,
+                        value,
+                    });
+                }
+                ExprKind::Construct {
+                    module: *module,
+                    declaration: *declaration,
+                    arguments: fields,
+                    infer_types: false,
+                    pending: crate::hir::PendingFields::default(),
+                }
+            }
+            ExprKind::Field { base, member } => {
+                let ExprKind::Construct { arguments, .. } = self.read(base, next, generics)?.kind
+                else {
+                    return Err(Unread);
+                };
+                arguments
+                    .into_iter()
+                    .find(|argument| argument.parameter == Some(*member))
+                    .ok_or(Unread)?
+                    .value
+                    .kind
+            }
+            ExprKind::Index { base, index } => {
+                // The bounded const-input reader normalizes tuples, lists and dictionaries.
+                if matches!(base.ty, Type::Dict { .. }) {
+                    self.dictionary_entry(base, index, next, generics)?.kind
+                } else {
+                    let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
+                        return Err(Unread);
+                    };
+                    let position = usize::try_from(position).map_err(|_| Unread)?;
+                    let (ExprKind::Tuple(entries) | ExprKind::Sequence(entries)) =
+                        self.read(base, next, generics)?.kind
+                    else {
+                        return Err(Unread);
+                    };
+                    entries.into_iter().nth(position).ok_or(Unread)?.kind
+                }
+            }
+            ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
+                ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
+                _ => return Err(Unread),
+            },
+            ExprKind::Block {
+                statements,
+                value: Some(value),
+            } if statements.is_empty()
+                || self.locals.is_some_and(|known| {
+                    statements.iter().all(|statement| {
+                        matches!(statement, Stmt::Declare { local, value: Some(_) }
+                        if known.iter().any(|(id, _)| id == local))
+                    })
+                }) =>
+            {
+                // A known immutable declaration adds no effect to the
+                // block's final expression (CTRL-10).
+                return self.read(value, next, generics);
+            }
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } => {
+                let branch = match self.scalar(condition, next, generics)? {
+                    ConstantValue::Bool(true) => then,
+                    ConstantValue::Bool(false) => otherwise.as_ref().ok_or(Unread)?,
+                    _ => return Err(Unread),
+                };
+                return self.read(branch, next, generics);
+            }
+            _ => return self.operation(expression, next, generics),
+        };
+        Ok(Expr {
+            kind,
+            at: expression.at,
+            ty: expression.ty.clone(),
+            category: ValueCategory::Value,
+            widened: false,
+        })
+    }
+
+    /// Read the straight-line string helper of a module constant (UNIT-13).
+    /// Calls with effects, mutation, packs or generic bodies stay unread.
+    fn string_helper(
+        &mut self,
+        callee: &Callee,
+        arguments: &[Argument],
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::{ReaderLimit, Unread};
+
+        let (module, declaration) = callee.declaration().ok_or(Unread)?;
+        let owner = &self.program.modules[module];
+        if owner.declarations[declaration].kind != crate::DeclarationKind::Function(Role::Value)
+            || self.reading.contains(&((module, declaration), None))
+        {
+            return Err(Unread);
+        }
+        let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+            return Err(Unread);
+        };
+        if !signature.generics.is_empty()
+            || signature.parameters.len() != arguments.len()
+            || signature
+                .parameters
+                .iter()
+                .any(|p| p.var || p.reference || p.pack.is_some())
+        {
+            return Err(Unread);
+        }
+        let body = owner
+            .bodies
+            .get(declaration)
+            .and_then(Option::as_ref)
+            .ok_or(Unread)?;
+        let Some((
+            Stmt::Return {
+                value: Some(returned),
+                ..
+            },
+            statements,
+        )) = body.statements.split_last()
+        else {
+            return Err(Unread);
+        };
+        if statements.iter().any(|statement| {
+            !matches!(statement, Stmt::Declare { local, value: Some(_) }
+                if body.locals.get(*local).is_some_and(|l| l.kind == crate::LocalKind::Let))
+        }) {
+            return Err(Unread);
+        }
+        let root = self
+            .reading
+            .iter()
+            .find_map(|&((unit, member), field)| {
+                (field.is_none()
+                    && self.program.modules[unit].declarations[member].kind
+                        == crate::DeclarationKind::Constant)
+                    .then_some((unit, member))
+            })
+            .ok_or(Unread)?;
+        self.helper_dependencies(root)?;
+        let bindings = arguments.len().saturating_add(statements.len());
+        if bindings > self.steps_left {
+            return Err(ReaderLimit);
+        }
+        let mut locals = Vec::with_capacity(bindings);
+        // Actual arguments belong to the caller. Normalize them before
+        // installing the callee's independent LocalId namespace (UNIT-7).
+        for argument in arguments {
+            let slot = argument.parameter.ok_or(Unread)?;
+            if argument.pack.is_some()
+                || slot >= signature.parameters.len()
+                || locals.iter().any(|(id, _)| *id == slot)
+            {
+                return Err(Unread);
+            }
+            locals.push((slot, Rc::new(self.read(&argument.value, depth, generics)?)));
+        }
+        self.reading.push(((module, declaration), None));
+        let read = (|| {
+            for statement in statements {
+                self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+                let Stmt::Declare {
+                    local,
+                    value: Some(value),
+                } = statement
+                else {
+                    return Err(Unread);
+                };
+                let value = self.in_local_scope(value, depth, &locals)?;
+                locals.push((*local, Rc::new(value)));
+            }
+            self.in_local_scope(returned, depth, &locals)
+        })();
+        self.reading.pop();
+        if read.is_ok() {
+            // Every call already spent a traversal step, bounding this count.
+            self.helper_reads += 1;
+        }
+        read
+    }
+
+    /// UNIT-13 follows written dependencies, including an unselected branch.
+    /// Prove only this reader's fixed helper subset; the final cycle pass
+    /// still reports failures and handles the rest of the language.
+    fn helper_dependencies(&mut self, root: Declaration) -> Result<(), ConstInputFault> {
+        use ConstInputFault::{ReaderLimit, Unread};
+        if self.proven_helpers.contains(&root) {
+            return Ok(());
+        }
+        let mut active = HashSet::new();
+        let mut done = HashSet::new();
+        let mut pending = vec![(root, INPUT_DEPTH, false)];
+        while let Some((declaration, depth, leaving)) = pending.pop() {
+            if leaving {
+                active.remove(&declaration);
+                done.insert(declaration);
+                continue;
+            }
+            if done.contains(&declaration) {
+                continue;
+            }
+            if !active.insert(declaration) {
+                return Err(Unread);
+            }
+            let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
+            self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+            let dependencies = self.helper_edges(declaration)?;
+            pending.push((declaration, depth, true));
+            pending.extend(dependencies.into_iter().map(|dep| (dep, next, false)));
+        }
+        self.proven_helpers.insert(root);
+        Ok(())
+    }
+
+    /// Gather only dependencies whose declaration and lexical body are fixed.
+    fn helper_edges(
+        &mut self,
+        (module, declaration): Declaration,
+    ) -> Result<Vec<Declaration>, ConstInputFault> {
+        use ConstInputFault::{ReaderLimit, Unread};
+        let program = self.program;
+        let owner = &program.modules[module];
+        let declared = &owner.declarations[declaration];
+        // Nominal storage and implicit defaults have their own dependency
+        // rules. This small helper reader does not prove those declarations.
+        let opaque_type = |ty: &Type| {
+            ty.any_part(
+                &|part| {
+                    matches!(
+                        part,
+                        Type::Named { .. }
+                            | Type::Parameter { .. }
+                            | Type::PackMember { .. }
+                            | Type::Function(_)
+                            | Type::Unknown
+                    )
+                },
+                &|_| false,
+            )
+        };
+        let (body, value, locals) = match &owner.details[declaration] {
+            Detail::Constant(ty) if !opaque_type(ty) => {
+                let value = owner
+                    .constants
+                    .get(declaration)
+                    .and_then(Option::as_ref)
+                    .ok_or(Unread)?;
+                (None, Some(&value.value), value.locals.as_slice())
+            }
+            Detail::Callable(signature)
+                if declared.kind == crate::DeclarationKind::Function(Role::Value)
+                    && signature.generics.is_empty()
+                    && signature.parameters.iter().all(|p| {
+                        !p.var
+                            && !p.reference
+                            && p.pack.is_none()
+                            && !p.has_default
+                            && !opaque_type(&p.ty)
+                    }) =>
+            {
+                let body = owner
+                    .bodies
+                    .get(declaration)
+                    .and_then(Option::as_ref)
+                    .ok_or(Unread)?;
+                (Some(body), None, body.locals.as_slice())
+            }
+            _ => return Err(Unread),
+        };
+        if locals.iter().any(|local| opaque_type(&local.ty)) {
+            return Err(Unread);
+        }
+        let mut dependencies = Vec::new();
+        let mut fault = None;
+        let mut visit = |value: &Expr| {
+            let Some(remaining) = self.steps_left.checked_sub(1) else {
+                fault = Some(ReaderLimit);
+                return;
+            };
+            self.steps_left = remaining;
+            if opaque_type(&value.ty) {
+                fault = Some(Unread);
+            }
+            match &value.kind {
+                ExprKind::Constant {
+                    module,
+                    declaration,
+                } => dependencies.push((*module, *declaration)),
+                ExprKind::Call {
+                    callee,
+                    form: Form::Named,
+                    ..
+                } => match callee.declaration() {
+                    Some(called)
+                        if program.modules[called.0].declarations[called.1].kind
+                            == crate::DeclarationKind::Function(Role::Value) =>
+                    {
+                        dependencies.push(called)
+                    }
+                    _ => fault = Some(Unread),
+                },
+                ExprKind::Call { .. } if !builtin_operation(program, value) => fault = Some(Unread),
+                _ => {}
+            }
+        };
+        if let Some(body) = body {
+            crate::hir::walk_statements(&body.statements, &mut visit);
+        }
+        if let Some(value) = value {
+            value.walk(&mut visit);
+        }
+        if let Some(fault) = fault {
+            return Err(fault);
+        }
+        // Resolved names also cover constant reads in local annotations and
+        // other written positions not retained as expression operands.
+        for (id, _, used) in owner.resolved_names() {
+            if id != declared.typing_owner() {
+                continue;
+            }
+            self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+            if let Binding::Declarations {
+                module,
+                declarations,
+            } = &used.binding
+            {
+                dependencies.extend(declarations.iter().filter_map(|&declaration| {
+                    (program.modules[*module].declarations[declaration].kind
+                        == crate::DeclarationKind::Constant)
+                        .then_some((*module, declaration))
+                }));
+            }
+        }
+        dependencies.sort_unstable();
+        dependencies.dedup();
+        Ok(dependencies)
+    }
+
+    /// Borrow one lexical frame without resetting the shared reader budgets.
+    fn in_local_scope(
+        &mut self,
+        expression: &Expr,
+        depth: usize,
+        locals: &[(LocalId, Rc<Expr>)],
+    ) -> Result<Expr, ConstInputFault> {
+        let mut scope = Reader {
+            program: self.program,
+            locals: Some(locals),
+            steps_left: self.steps_left,
+            text_left: self.text_left,
+            reading: self.reading.clone(),
+            proven_helpers: self.proven_helpers.clone(),
+            helper_reads: self.helper_reads,
+            read_string_helpers: self.read_string_helpers,
+        };
+        let read = scope.read(expression, depth, &[]);
+        self.steps_left = scope.steps_left;
+        self.text_left = scope.text_left;
+        self.proven_helpers = scope.proven_helpers;
+        self.helper_reads = scope.helper_reads;
+        read
+    }
+
+    fn scalar(
+        &mut self,
+        value: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<ConstantValue, ConstInputFault> {
+        match self.read(value, depth, generics)?.kind {
+            ExprKind::Literal(literal) => Ok(literal.into()),
+            _ => Err(ConstInputFault::Unread),
+        }
+    }
+
+    /// A known ordinary dictionary supplies its last entry for a key
+    /// (EXPR-7, EXPR-9). Missing or unknown keys supply no fixed value.
+    fn dictionary_entry(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::Unread;
+
+        let ExprKind::Pairs(entries) = self.read(base, depth, generics)?.kind else {
+            return Err(Unread);
+        };
+        let index = self.read(index, depth, generics)?;
+        if index.ty == Type::Scalar(Scalar::Any) {
+            return Err(Unread);
+        }
+        let mut wanted = String::new();
+        key_value(&index, &mut wanted)?;
+        let mut read = String::new();
+        for (key, value) in entries.into_iter().rev() {
+            if key.ty == index.ty {
+                read.clear();
+                key_value(&key, &mut read)?;
+                if read == wanted {
+                    return Ok(value);
+                }
+            }
+        }
+        Err(Unread)
+    }
+
+    fn operation(
+        &mut self,
+        value: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::Unread;
+
+        if !builtin_operation(self.program, value) {
+            return Err(Unread);
+        }
+        let calculated = if value.ty == Type::Scalar(Scalar::Str)
+            && matches!(value.kind.binary(), Some((BinaryOperator::Add, _, _)))
+        {
+            ConstantValue::Str(self.concatenation(value, depth, generics)?)
+        } else if let Some((operator, left, right)) = value.kind.binary() {
+            let left = self.scalar(left, depth, generics)?;
+            match (&left, operator) {
+                (ConstantValue::Bool(false), BinaryOperator::And)
+                | (ConstantValue::Bool(true), BinaryOperator::Or) => left,
+                _ => crate::constant::combined(
+                    operator,
+                    &left,
+                    &self.scalar(right, depth, generics)?,
+                ),
+            }
+        } else if let Some((operator, operand)) = value.kind.unary() {
+            crate::constant::negated_or_not(operator, &self.scalar(operand, depth, generics)?)
+        } else {
+            return Err(Unread);
+        };
+        Ok(Expr {
+            kind: ExprKind::Literal(calculated.literal().ok_or(Unread)?),
+            at: value.at,
+            ty: value.ty.clone(),
+            category: ValueCategory::Value,
+            widened: false,
+        })
+    }
+
+    /// The components of one joined pattern share the same depth budget.
+    fn concatenation(
+        &mut self,
+        value: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<String, ConstInputFault> {
+        let mut text = String::new();
+        let mut pending = vec![value];
+        while let Some(piece) = pending.pop() {
+            if piece.ty == Type::Scalar(Scalar::Str)
+                && builtin_operation(self.program, piece)
+                && let Some((BinaryOperator::Add, left, right)) = piece.kind.binary()
+            {
+                self.steps_left = self
+                    .steps_left
+                    .checked_sub(1)
+                    .ok_or(ConstInputFault::ReaderLimit)?;
+                pending.extend([right, left]);
+            } else {
+                let ConstantValue::Str(piece) = self.scalar(piece, depth, generics)? else {
+                    return Err(ConstInputFault::Unread);
+                };
+                text.push_str(&piece);
+            }
+        }
+        Ok(text)
+    }
+}
+
+/// A user's named candidate can run value code. Fold only the checked
+/// builtin arithmetic and Core's OPS-12 comparison defaults, with no
+/// opaque configuration operands or program-supplied overrides.
+pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Binary { .. } | ExprKind::Unary { .. } => true,
+        ExprKind::Call {
+            callee,
+            form,
+            arguments,
+            ..
+        } => {
+            let arity = match form {
+                Form::Binary(_) => 2,
+                Form::Unary(_) => 1,
+                Form::Named => return false,
+            };
+            if arguments.len() != arity {
+                return false;
+            }
+            let Callee::Candidate {
+                module,
+                declaration,
+                requirements,
+                ..
+            } = callee
+            else {
+                return false;
+            };
+            let comparison = match form {
+                Form::Binary(
+                    op @ (BinaryOperator::Equal
+                    | BinaryOperator::NotEqual
+                    | BinaryOperator::Less
+                    | BinaryOperator::LessEqual
+                    | BinaryOperator::Greater
+                    | BinaryOperator::GreaterEqual),
+                ) => Some(*op),
+                _ => None,
+            };
+            is_builtin_candidate(
+                program,
+                *module,
+                *declaration,
+                requirements,
+                comparison,
+                &[],
+                &mut Vec::new(),
+            )
+        }
+        _ => false,
+    }
+}
+
+/// True when `(module, declaration)` is Core's native value candidate,
+/// or an HGL implementation in Core whose body and resolved requirements
+/// implement Core's OPS-12 comparison semantics for `comparison`.
+fn is_builtin_candidate(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+    requirements: &[Answer],
+    comparison: Option<BinaryOperator>,
+    supplied_slots: &[usize],
+    visiting: &mut Vec<usize>,
+) -> bool {
+    let Some(core) = program.core() else {
+        return false;
+    };
+    if module != core || visiting.contains(&declaration) {
+        return false;
+    }
+    let owner = &program.modules[core];
+    let Some(declared) = owner.declarations.get(declaration) else {
+        return false;
+    };
+    match declared.kind {
+        crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator)) => {
+            operator.module == core
+                && owner
+                    .declarations
+                    .get(operator.declaration)
+                    .is_some_and(|op| comparison.is_none_or(|wanted| op.name == wanted.identity()))
+                && comparison.is_none_or(|_| {
+                    exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
+                })
+                && requirements.iter().all(|answer| {
+                    matches!(
+                        answer,
+                        Answer::Candidate {
+                            module,
+                            declaration,
+                            requirements,
+                            ..
+                        } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
+                    )
+                })
+        }
+        crate::DeclarationKind::Implementation(Role::Value, Some(operator)) => {
+            let Some(op) = comparison.filter(|op| {
+                matches!(
+                    op,
+                    BinaryOperator::Equal
+                        | BinaryOperator::NotEqual
+                        | BinaryOperator::Less
+                        | BinaryOperator::LessEqual
+                        | BinaryOperator::Greater
+                        | BinaryOperator::GreaterEqual
+                )
+            }) else {
+                return false;
+            };
+            if operator.module != core
+                || owner
+                    .declarations
+                    .get(operator.declaration)
+                    .is_none_or(|decl| decl.name != op.identity())
+                || !exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
+            {
+                return false;
+            }
+            visiting.push(declaration);
+            let recognized = is_builtin_comparison_body(
+                program,
+                core,
+                declaration,
+                requirements,
+                op,
+                visiting,
+            );
+            visiting.pop();
+            recognized
+        }
+        _ => false,
+    }
+}
+
+/// Positional `(lhs, rhs)` slots of a binary comparison candidate; all
+/// remaining parameters must be optional scalar defaults.
+fn comparison_operand_slots(signature: &Signature) -> Option<(usize, usize)> {
+    let mut positional = Vec::new();
+    for (index, parameter) in signature.parameters.iter().enumerate() {
+        if parameter.var || parameter.reference || parameter.pack.is_some() {
+            return None;
+        }
+        if !parameter.configuration && !parameter.has_default {
+            positional.push(index);
+        } else if !parameter.has_default {
+            return None;
+        }
+    }
+    match positional.as_slice() {
+        [lhs, rhs] => Some((*lhs, *rhs)),
+        _ => None,
+    }
+}
+
+/// True when every omitted non-operand option of `(core, declaration)` keeps
+/// its exact comparison default (`0.0` for `abs`/`rel`, `false` for `utc`).
+fn exact_comparison_omitted_defaults(
+    program: &Program,
+    core: usize,
+    declaration: usize,
+    supplied_slots: &[usize],
+) -> bool {
+    let owner = &program.modules[core];
+    let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+        return false;
+    };
+    let Some((lhs, rhs)) = comparison_operand_slots(signature) else {
+        return false;
+    };
+    signature.parameters.iter().enumerate().all(|(slot, _)| {
+        slot == lhs
+            || slot == rhs
+            || supplied_slots.contains(&slot)
+            || exact_comparison_default(program, core, declaration, slot)
+    })
+}
+
+/// True when an optional parameter default preserves exact unconfigured
+/// comparison semantics (`0.0` for `abs`/`rel`, `false` for `utc`).
+fn exact_comparison_default(
+    program: &Program,
+    core: usize,
+    declaration: usize,
+    slot: usize,
+) -> bool {
+    let owner = &program.modules[core];
+    let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+        return false;
+    };
+    let Some(parameter) = signature.parameters.get(slot) else {
+        return false;
+    };
+    let Some(default) = owner
+        .defaults
+        .get(declaration)
+        .and_then(|defaults| defaults.get(slot))
+        .and_then(Option::as_ref)
+    else {
+        return false;
+    };
+    match (parameter.name.as_str(), &default.value.kind) {
+        ("abs" | "rel", ExprKind::Literal(Value::Float(value))) => *value == 0.0,
+        ("utc", ExprKind::Literal(Value::Bool(value))) => !*value,
+        _ => false,
+    }
+}
+
+/// Resolve a direct or required callee inside Core's HGL candidate body.
+fn resolve_inner_callee<'a>(
+    program: &'a Program,
+    core: usize,
+    callee: &'a Callee,
+    requirements: &'a [Answer],
+    expected_operator: &'static str,
+) -> Option<(usize, &'a [Answer])> {
+    let owner = &program.modules[core];
+    match callee {
+        Callee::Candidate {
+            operator,
+            module,
+            declaration,
+            requirements,
+            ..
+        } if *module == core
+            && operator.0 == core
+            && owner
+                .declarations
+                .get(operator.1)
+                .is_some_and(|decl| decl.name == expected_operator) =>
+        {
+            Some((*declaration, requirements.as_slice()))
+        }
+        Callee::Required {
+            operator,
+            requirement,
+            ..
+        } if operator.0 == core
+            && owner
+                .declarations
+                .get(operator.1)
+                .is_some_and(|decl| decl.name == expected_operator) =>
+        {
+            let Some(Answer::Candidate {
+                module,
+                declaration,
+                requirements,
+                ..
+            }) = requirements.get(*requirement)
+            else {
+                return None;
+            };
+            (*module == core).then_some((*declaration, requirements.as_slice()))
+        }
+        _ => None,
+    }
+}
+
+/// True when `body` of `(core, declaration)` matches Core's OPS-12 comparison
+/// semantics for `op` and all its resolved requirements stay in Core.
+fn is_builtin_comparison_body(
+    program: &Program,
+    core: usize,
+    declaration: usize,
+    requirements: &[Answer],
+    op: BinaryOperator,
+    visiting: &mut Vec<usize>,
+) -> bool {
+    let owner = &program.modules[core];
+    let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+        return false;
+    };
+    let Some(body) = owner.bodies.get(declaration).and_then(Option::as_ref) else {
+        return false;
+    };
+    let Some((lhs, rhs)) = comparison_operand_slots(signature) else {
+        return false;
+    };
+    if requirements
+        .iter()
+        .any(|answer| !matches!(answer, Answer::Candidate { module, .. } if *module == core))
+    {
+        return false;
+    }
+
+    match (op, body.statements.as_slice()) {
+        (
+            BinaryOperator::Equal | BinaryOperator::Less | BinaryOperator::Greater,
+            [
+                Stmt::Return {
+                    value: Some(expr), ..
+                },
+            ],
+        ) => {
+            let expected = match op {
+                BinaryOperator::Equal => "equivalent",
+                BinaryOperator::Less => "less",
+                BinaryOperator::Greater => "greater",
+                _ => unreachable!(),
+            };
+            if cmp_outcome_member_check(program, core, expr, |target| {
+                is_cmp_outcome_of_compare(program, core, target, lhs, rhs, requirements, visiting)
+            }) == Some(expected)
+            {
+                return true;
+            }
+            op == BinaryOperator::Equal
+                && is_forwarded_comparison_call(
+                    program,
+                    core,
+                    declaration,
+                    signature,
+                    expr,
+                    (lhs, rhs),
+                    BinaryOperator::Equal,
+                    true,
+                    requirements,
+                    visiting,
+                )
+        }
+        (
+            BinaryOperator::LessEqual | BinaryOperator::GreaterEqual,
+            [
+                Stmt::Declare {
+                    local: outcome,
+                    value: Some(init),
+                },
+                Stmt::Return {
+                    value: Some(expr), ..
+                },
+            ],
+        ) => {
+            if !is_cmp_outcome_of_compare(program, core, init, lhs, rhs, requirements, visiting) {
+                return false;
+            }
+            let Some((BinaryOperator::Or, left, right)) = expr.kind.binary() else {
+                return false;
+            };
+            let is_outcome = |target: &Expr| matches!(target.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == *outcome);
+            let first = cmp_outcome_member_check(program, core, left, is_outcome);
+            let second = cmp_outcome_member_check(program, core, right, is_outcome);
+            let expected_order = if op == BinaryOperator::LessEqual {
+                "less"
+            } else {
+                "greater"
+            };
+            matches!(
+                (first, second),
+                (Some(a), Some("equivalent")) if a == expected_order
+            ) || matches!(
+                (first, second),
+                (Some("equivalent"), Some(b)) if b == expected_order
+            )
+        }
+        (
+            BinaryOperator::NotEqual,
+            [
+                Stmt::Return {
+                    value: Some(expr), ..
+                },
+            ],
+        ) => {
+            if let Some((UnaryOperator::Not, operand)) = expr.kind.unary()
+                && matches!(expr.kind, ExprKind::Unary { .. })
+                && is_forwarded_comparison_call(
+                    program,
+                    core,
+                    declaration,
+                    signature,
+                    operand,
+                    (lhs, rhs),
+                    BinaryOperator::Equal,
+                    true,
+                    requirements,
+                    visiting,
+                )
+            {
+                return true;
+            }
+            is_forwarded_comparison_call(
+                program,
+                core,
+                declaration,
+                signature,
+                expr,
+                (lhs, rhs),
+                BinaryOperator::NotEqual,
+                true,
+                requirements,
+                visiting,
+            )
+        }
+        _ => false,
+    }
+}
+
+/// Unwrap Core's unexported `cmp_outcome_number(arg)` call.
+fn cmp_outcome_number_arg<'a>(program: &Program, core: usize, expr: &'a Expr) -> Option<&'a Expr> {
+    let owner = &program.modules[core];
+    let ExprKind::Call {
+        callee:
+            Callee::Function {
+                module,
+                declaration,
+                ..
+            },
+        form: Form::Named,
+        arguments,
+        ..
+    } = &expr.kind
+    else {
+        return None;
+    };
+    if *module != core {
+        return None;
+    }
+    let [arg] = arguments.as_slice() else {
+        return None;
+    };
+    let declared = owner.declarations.get(*declaration)?;
+    (declared.kind == crate::DeclarationKind::NativeFunction(Role::Value)
+        && declared.name == "cmp_outcome_number")
+        .then_some(&arg.value)
+}
+
+/// Match `cmp_outcome_number(CmpResult.<member>)` and return `<member>`.
+fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) -> Option<&'a str> {
+    let arg = cmp_outcome_number_arg(program, core, expr)?;
+    let ExprKind::EnumMember {
+        module,
+        declaration,
+        member,
+    } = &arg.kind
+    else {
+        return None;
+    };
+    if *module != core {
+        return None;
+    }
+    let owner = &program.modules[core];
+    if owner
+        .declarations
+        .get(*declaration)
+        .is_none_or(|decl| decl.name != "CmpResult")
+    {
+        return None;
+    }
+    let Some(Detail::Enum(enum_ty)) = owner.details.get(*declaration) else {
+        return None;
+    };
+    enum_ty
+        .members
+        .get(*member)
+        .map(|entry| entry.name.as_str())
+}
+
+/// Match `target == cmp_outcome_number(CmpResult.<member>)` (in either order)
+/// using Core's native `eq_` on `i64`.
+fn cmp_outcome_member_check<'a>(
+    program: &'a Program,
+    core: usize,
+    expr: &Expr,
+    mut is_target: impl FnMut(&Expr) -> bool,
+) -> Option<&'a str> {
+    let owner = &program.modules[core];
+    let ExprKind::Call {
+        callee:
+            Callee::Candidate {
+                module,
+                declaration,
+                requirements,
+                ..
+            },
+        form: Form::Binary(BinaryOperator::Equal),
+        arguments,
+        ..
+    } = &expr.kind
+    else {
+        return None;
+    };
+    let [left, right] = arguments.as_slice() else {
+        return None;
+    };
+    if *module != core
+        || !requirements.is_empty()
+        || !exact_comparison_omitted_defaults(program, core, *declaration, &[])
+        || !owner.declarations.get(*declaration).is_some_and(|decl| {
+            matches!(
+                decl.kind,
+                crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
+                    if op.module == core
+                        && owner
+                            .declarations
+                            .get(op.declaration)
+                            .is_some_and(|op_decl| op_decl.name == "eq_")
+            )
+        })
+    {
+        return None;
+    }
+    if is_target(&left.value) {
+        cmp_result_member_name(program, core, &right.value)
+    } else if is_target(&right.value) {
+        cmp_result_member_name(program, core, &left.value)
+    } else {
+        None
+    }
+}
+
+/// Match `cmp_outcome_number(compare_(lhs, rhs))` calling Core's native `compare_`.
+fn is_cmp_outcome_of_compare(
+    program: &Program,
+    core: usize,
+    expr: &Expr,
+    lhs: usize,
+    rhs: usize,
+    requirements: &[Answer],
+    visiting: &mut Vec<usize>,
+) -> bool {
+    let Some(compare_expr) = cmp_outcome_number_arg(program, core, expr) else {
+        return false;
+    };
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &compare_expr.kind
+    else {
+        return false;
+    };
+    let Some((callee_decl, callee_reqs)) =
+        resolve_inner_callee(program, core, callee, requirements, "compare_")
+    else {
+        return false;
+    };
+    let owner = &program.modules[core];
+    if !owner.declarations.get(callee_decl).is_some_and(|decl| {
+        matches!(
+            decl.kind,
+            crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
+                if op.module == core
+                    && owner
+                        .declarations
+                        .get(op.declaration)
+                        .is_some_and(|op_decl| op_decl.name == "compare_")
+        )
+    }) || !callee_reqs.iter().all(|answer| {
+        matches!(
+            answer,
+            Answer::Candidate {
+                module,
+                declaration,
+                requirements,
+                ..
+            } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
+        )
+    }) {
+        return false;
+    }
+    let Some(Detail::Callable(inner_sig)) = owner.details.get(callee_decl) else {
+        return false;
+    };
+    let Some((inner_lhs, inner_rhs)) = comparison_operand_slots(inner_sig) else {
+        return false;
+    };
+    let [first, second] = arguments.as_slice() else {
+        return false;
+    };
+    first.parameter == Some(inner_lhs)
+        && second.parameter == Some(inner_rhs)
+        && matches!(first.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == lhs)
+        && matches!(second.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == rhs)
+}
+
+/// Match a forwarding call `eq_(lhs, rhs, ...)` or `ne_(rhs, lhs, ...)`
+/// whose forwarded and omitted defaults stay exact and whose target stays builtin.
+#[allow(clippy::too_many_arguments)]
+fn is_forwarded_comparison_call(
+    program: &Program,
+    core: usize,
+    outer_declaration: usize,
+    outer_signature: &Signature,
+    expr: &Expr,
+    (lhs, rhs): (usize, usize),
+    inner_op: BinaryOperator,
+    allow_swap: bool,
+    requirements: &[Answer],
+    visiting: &mut Vec<usize>,
+) -> bool {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &expr.kind
+    else {
+        return false;
+    };
+    let Some((callee_decl, callee_reqs)) =
+        resolve_inner_callee(program, core, callee, requirements, inner_op.identity())
+    else {
+        return false;
+    };
+    let owner = &program.modules[core];
+    let Some(Detail::Callable(inner_sig)) = owner.details.get(callee_decl) else {
+        return false;
+    };
+    let Some((inner_lhs, inner_rhs)) = comparison_operand_slots(inner_sig) else {
+        return false;
+    };
+    let mut given_lhs = None;
+    let mut given_rhs = None;
+    let mut supplied_slots = Vec::new();
+    for argument in arguments {
+        let Some(slot) = argument.parameter else {
+            return false;
+        };
+        let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = argument.value.kind else {
+            return false;
+        };
+        if slot == inner_lhs {
+            if given_lhs.replace(local).is_some() {
+                return false;
+            }
+        } else if slot == inner_rhs {
+            if given_rhs.replace(local).is_some() {
+                return false;
+            }
+        } else {
+            let Some(outer_param) = outer_signature.parameters.get(local) else {
+                return false;
+            };
+            let Some(inner_param) = inner_sig.parameters.get(slot) else {
+                return false;
+            };
+            if outer_param.name != inner_param.name
+                || !exact_comparison_default(program, core, outer_declaration, local)
+                || supplied_slots.contains(&slot)
+            {
+                return false;
+            }
+            supplied_slots.push(slot);
+        }
+    }
+    let valid_operands = matches!(
+        (given_lhs, given_rhs),
+        (Some(a), Some(b)) if (a == lhs && b == rhs) || (allow_swap && a == rhs && b == lhs)
+    );
+    valid_operands
+        && is_builtin_candidate(
+            program,
+            core,
+            callee_decl,
+            callee_reqs,
+            Some(inner_op),
+            &supplied_slots,
+            visiting,
+        )
+}
+
+/// Write keys from normalized values. Brackets frame lists, tuples and named
+/// structures without repeatedly escaping a nested part's text. A dictionary
+/// keeps the last value for each encoded key, then sorts and length-frames its
+/// entries, making their boundaries and order independent of the source.
+pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstInputFault> {
+    use ConstInputFault::Unread;
+    use std::fmt::Write;
+
+    let parts = match &value.kind {
+        ExprKind::Literal(Value::Str(text)) => {
+            let _ = write!(output, "str:{}:", text.len());
+            output.push_str(text);
+            return Ok(());
+        }
+        ExprKind::Literal(Value::Float(value)) => {
+            let _ = write!(output, "f64:{:016x}", value.to_bits());
+            return Ok(());
+        }
+        ExprKind::Literal(value) => {
+            output.push_str(&ConstantValue::from(value.clone()).key().ok_or(Unread)?);
+            return Ok(());
+        }
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => {
+            let _ = write!(output, "enum({module},{declaration},{member})");
+            return Ok(());
+        }
+        ExprKind::Tuple(parts) => {
+            output.push_str("tuple[");
+            parts
+        }
+        ExprKind::Sequence(parts) => {
+            output.push_str("list[");
+            parts
+        }
+        ExprKind::Pairs(entries) if matches!(value.ty, Type::Dict { .. }) => {
+            let mut normalized = BTreeMap::new();
+            for (key, value) in entries {
+                let mut key_text = String::new();
+                key_value(key, &mut key_text)?;
+                let mut value_text = String::new();
+                key_value(value, &mut value_text)?;
+                normalized.insert(key_text, value_text);
+            }
+            output.push_str("dict[");
+            for (key, value) in normalized {
+                let length = key.len() + 1 + value.len();
+                let _ = write!(output, "{length}:{key}:{value}");
+            }
+            output.push(']');
+            return Ok(());
+        }
+        ExprKind::Construct {
+            module,
+            declaration,
+            arguments,
+            ..
+        } => {
+            let _ = write!(output, "struct({module},{declaration})[");
+            for argument in arguments {
+                key_value(&argument.value, output)?;
+                output.push(',');
+            }
+            output.push(']');
+            return Ok(());
+        }
+        _ => return Err(Unread),
+    };
+    for part in parts {
+        key_value(part, output)?;
+        output.push(',');
+    }
+    output.push(']');
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::body::tests::analyse_files;
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+
+    use super::*;
+
+    /// UNIT-13's bounded helper reads have the same support boundary on
+    /// every check; another check must not have prepaid their proof work.
+    #[test]
+    fn module_helper_read_budgets_do_not_depend_on_previous_checks() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources.add("m.hgl", "module m\nconst fn pattern(s: str) -> str {\nlet text = s\nreturn text\n}\nconst P: str = pattern(\"{}\")\n").unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let declaration = program.modules[0].scope["P"][0];
+        let value = Expr {
+            kind: ExprKind::Constant {
+                module: 0,
+                declaration,
+            },
+            at: program.modules[0].declarations[declaration].at,
+            ty: Type::Scalar(Scalar::Str),
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let read = |budget| {
+            let mut reader = Reader::new(&program);
+            reader.steps_left = budget;
+            let value = reader.read_input(&value, INPUT_DEPTH, &[]);
+            (value, budget - reader.steps_left)
+        };
+        let (first, spent) = read(INPUT_BUDGET);
+        assert!(
+            matches!(first.unwrap().kind, ExprKind::Literal(Value::Str(ref text)) if text == "{}")
+        );
+        assert_eq!(read(INPUT_BUDGET).1, spent);
+        for _ in 0..2 {
+            assert_eq!(read(spent - 1).0, Err(ConstInputFault::ReaderLimit));
+            assert!(read(spent).0.is_ok());
+        }
+    }
+
+    /// Equal composite values have the same identity even when their named
+    /// fields are given in a different order. Floating keys keep their bits.
+    #[test]
+    fn const_keys_compare_normalized_parts() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                r#"module m
+struct Settings {
+    part: tuple<str, f64>
+    count: i64
+}
+const A: Settings = Settings(part: ("a", 0.0), count: 1)
+const B: Settings = Settings(count: 1, part: ("a", 0.0))
+const C: Settings = Settings(part: ("a", -0.0), count: 1)
+"#,
+            )
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let key = |name: &str| {
+            let module = &program.modules[0];
+            let declaration = module.scope[name][0];
+            let constant = module.constants[declaration].as_ref().unwrap();
+            let mut reader = Reader::new(&program);
+            let value = reader.read(&constant.value, INPUT_DEPTH, &[]).unwrap();
+            let mut output = String::new();
+            key_value(&value, &mut output).unwrap();
+            output
+        };
+        assert_eq!(key("A"), key("B"));
+        assert_ne!(key("A"), key("C"));
+    }
+
+    /// GEN-13 and EXPR-9: dictionary instance keys separate each key from
+    /// its value, keep only the last write and ignore distinct-entry order (#761).
+    #[test]
+    fn const_dictionary_keys_delimit_entries_and_ignore_pair_order() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                r#"module m
+const A: dict<i64, i64> = [1: 23, 12: 34]
+const B: dict<i64, i64> = [12: 3, 1: 234]
+const C: dict<i64, i64> = [1: 2, 3: 4]
+const D: dict<i64, i64> = [3: 4, 1: 2]
+"#,
+            )
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let key = |name: &str| {
+            let module = &program.modules[0];
+            let declaration = module.scope[name][0];
+            let constant = module.constants[declaration].as_ref().unwrap();
+            let mut reader = Reader::new(&program);
+            let value = reader.read(&constant.value, INPUT_DEPTH, &[]).unwrap();
+            let mut output = String::new();
+            key_value(&value, &mut output).unwrap();
+            output
+        };
+        assert_ne!(key("A"), key("B"));
+        assert_eq!(key("C"), key("D"));
+
+        let at = program.modules[0].declarations[0].at;
+        let integer = |number| Expr {
+            kind: ExprKind::Literal(Value::Int(number)),
+            at,
+            ty: Type::Scalar(Scalar::I64),
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let dictionary_type = Type::Dict {
+            key: Box::new(Type::Scalar(Scalar::I64)),
+            value: Box::new(Type::Scalar(Scalar::I64)),
+        };
+        let dictionary = |entries: &[(i64, i64)]| Expr {
+            kind: ExprKind::Pairs(
+                entries
+                    .iter()
+                    .map(|&(key, value)| (integer(key), integer(value)))
+                    .collect(),
+            ),
+            at,
+            ty: dictionary_type.clone(),
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let key_of = |value: &Expr| {
+            let mut output = String::new();
+            key_value(value, &mut output).unwrap();
+            output
+        };
+        let overwritten = dictionary(&[(1, 2), (1, 3)]);
+        let opposite = dictionary(&[(1, 3), (1, 2)]);
+        assert_ne!(key_of(&overwritten), key_of(&opposite));
+        assert_eq!(key_of(&overwritten), key_of(&dictionary(&[(1, 3)])));
+
+        let overwritten = dictionary(&[(1, 2), (1, 3), (3, 4)]);
+        let normalized = dictionary(&[(3, 4), (1, 3)]);
+        let pattern = Expr {
+            kind: ExprKind::Literal(Value::Str("{}".to_owned())),
+            at,
+            ty: Type::Scalar(Scalar::Str),
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let outer = Expr {
+            kind: ExprKind::Pairs(vec![(overwritten, pattern)]),
+            at,
+            ty: Type::Dict {
+                key: Box::new(dictionary_type),
+                value: Box::new(Type::Scalar(Scalar::Str)),
+            },
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let found = Reader::new(&program)
+            .dictionary_entry(&outer, &normalized, INPUT_DEPTH, &[])
+            .unwrap();
+        assert!(matches!(found.kind, ExprKind::Literal(Value::Str(text)) if text == "{}"));
+    }
+
+    /// OPS-12: Core comparison defaults count as built-in only when every
+    /// required candidate in their chain also stays inside Core.
+    #[test]
+    fn core_comparison_defaults_require_core_answers() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut files: Vec<_> = crate::CORE_FILES
+            .iter()
+            .map(|&(name, text)| sources.add(name, text).unwrap())
+            .collect();
+        let file = sources
+            .add(
+                "m.hgl",
+                r#"module m
+struct Box {
+    value: i64
+}
+impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .equivalent
+const OK: bool = 1.0 == 1
+"#,
+            )
+            .unwrap();
+        files.push(file);
+        let program = analyse_files(&sources, &files, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+
+        let core = program.core().expect("core module");
+        let user_module = program
+            .modules
+            .iter()
+            .position(|module| module.path == "m")
+            .expect("user module");
+        let eq_op = program.modules[core].scope["eq_"][0];
+        let eq_impl = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                        if op.module == core && op.declaration == eq_op
+                )
+            })
+            .expect("core eq_ implementation");
+        let add_op = program.modules[core].scope["add_"][0];
+        let add_impl = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                        if op.module == core && op.declaration == add_op
+                )
+            })
+            .expect("core add_ implementation");
+        let compare_op = program.modules[core].scope["compare_"][0];
+        let core_compare = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
+                        if op.module == core && op.declaration == compare_op
+                )
+            })
+            .expect("core native compare_");
+        let user_compare = program.modules[user_module]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(
+                    decl.kind,
+                    crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                        if op.module == core && op.declaration == compare_op
+                )
+            })
+            .expect("user compare_");
+
+        let core_answer = Answer::Candidate {
+            operator: (core, compare_op),
+            module: core,
+            declaration: core_compare,
+            generics: Vec::new(),
+            type_packs: Vec::new(),
+            requirements: Vec::new(),
+        };
+        let user_answer = Answer::Candidate {
+            operator: (core, compare_op),
+            module: user_module,
+            declaration: user_compare,
+            generics: Vec::new(),
+            type_packs: Vec::new(),
+            requirements: Vec::new(),
+        };
+
+        assert!(is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[core_answer],
+            Some(BinaryOperator::Equal),
+            &[],
+            &mut Vec::new(),
+        ));
+        assert!(!is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[user_answer],
+            Some(BinaryOperator::Equal),
+            &[],
+            &mut Vec::new(),
+        ));
+        assert!(!is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[Answer::Stated(0)],
+            Some(BinaryOperator::Equal),
+            &[],
+            &mut Vec::new(),
+        ));
+        assert!(!is_builtin_candidate(
+            &program,
+            core,
+            eq_impl,
+            &[Answer::Unread],
+            Some(BinaryOperator::Equal),
+            &[],
+            &mut Vec::new(),
+        ));
+        assert!(!is_builtin_candidate(
+            &program,
+            core,
+            add_impl,
+            &[],
+            None,
+            &[],
+            &mut Vec::new(),
+        ));
+
+        let foreign_call = Expr {
+            kind: ExprKind::Call {
+                callee: Callee::Function {
+                    module: user_module,
+                    declaration: program.modules[core].declarations.len() + 10,
+                    generics: Vec::new(),
+                    type_packs: Vec::new(),
+                    requirements: Vec::new(),
+                    defer_pack_members: false,
+                    contextual: Vec::new(),
+                    test_candidates: None,
+                    options: None,
+                },
+                arguments: vec![Argument {
+                    parameter: Some(0),
+                    pack: None,
+                    value: Expr {
+                        kind: ExprKind::Literal(Value::Int(0)),
+                        at: program.modules[user_module].declarations[0].at,
+                        ty: Type::Scalar(Scalar::I64),
+                        category: ValueCategory::Value,
+                        widened: false,
+                    },
+                }],
+                form: Form::Named,
+                text: None,
+                braced: Vec::new(),
+                lifted: false,
+            },
+            at: program.modules[user_module].declarations[0].at,
+            ty: Type::Scalar(Scalar::I64),
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        assert!(cmp_outcome_number_arg(&program, core, &foreign_call).is_none());
+    }
+}
