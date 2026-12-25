@@ -606,9 +606,11 @@ What is rejected there:
 alarm wakes the handler (TIME-3). It is that selector alone or as a
 top-level conjunct of its header; read as a bool, in a body or under a
 negation or a disjunction, it sets no subscription, and is not warned
-of. Where the node injects neither, or its
-`start` does not use the one it injects, the selector is warned of,
-`node.no_activation`, and the source is accepted. Any use in `start`
+of. Where the node injects neither, or uses the one it injects neither
+in `start` nor in a handler an input's tick runs, the selector is warned
+of, `node.no_activation`, and the source is accepted. Such a handler
+subscribes to an input, and its header has no `scheduled()` alone or as
+a top-level conjunct. Any use in either place
 counts, by the capability's name or by a local it is bound to: what a
 function given it does is not followed. The hooks may be written in any
 order, so the warning is given once the whole node is read. A node that

@@ -67,12 +67,15 @@ impl<'a> Typer<'a> {
                 _ => statements.push(self.unread(&statement)),
             }
         }
-        // TIME-3: "`modified([])` subscribes to no input: the node's
-        // scheduler or alarm is then what wakes the handler. Where the
-        // node injects neither, or its `start` does not use the one it
-        // injects, nothing wakes it: the node is dormant, and the
-        // selector is warned of (`node.no_activation`, ERR-10) ... A
-        // node that is dormant by design acknowledges the warning."
+        // TIME-3: `modified([])` subscribes to no input: the node's
+        // scheduler or alarm is then what wakes the handler. "Where the
+        // node injects neither, or uses the one it injects neither in
+        // `start` nor in a handler whose header subscribes to an input
+        // and has no `scheduled()` alone or as a top-level conjunct,
+        // nothing wakes the handler of an empty selection: that handler
+        // is dormant, and the selector is warned of
+        // (`node.no_activation`, ERR-10) ... A node that has a dormant
+        // handler by design acknowledges the warning."
         if !self.flow.driven() && !self.acknowledges(codes::NODE_NO_ACTIVATION) {
             for selector in self.flow.take_undriven() {
                 self.results.diagnostics.emit(
@@ -82,17 +85,18 @@ impl<'a> Typer<'a> {
                         selector,
                         format!(
                             "`modified([])` subscribes to no input, and nothing else wakes \
-                             `{}`: the node is dormant",
+                             this handler of `{}`: it is dormant",
                             self.env.declaration.name
                         ),
                         "TIME-3",
                     )
                     .with_note(
-                        "a scheduler or an alarm the node injects and uses in `start` wakes \
-                         it: `start { schedule(scheduler, delay) }`",
+                        "a scheduler or an alarm the node injects wakes it, used in `start`, \
+                         `start { schedule(scheduler, delay) }`, or in a handler that an \
+                         input's tick runs and that does not wait for `scheduled()`",
                     )
                     .with_note(
-                        "a node that is dormant by design says so: \
+                        "a node with a handler that is dormant by design says so: \
                          `@suppress_warning(\"node.no_activation\")` before the function",
                     ),
                 );
@@ -546,12 +550,18 @@ impl<'a> Typer<'a> {
         // manual admission must be dominated by a successful guard"),
         // so the record is learnt first (`header_requires`), and the
         // condition is then read where it stands.
+        self.flow.set_input_woken(false);
         if hook == Hook::When {
             let record = match &header {
                 Some(header) => self.header_requires(header),
                 None => self.header_of(None),
             };
             self.admit(&record);
+            // TIME-3: "An input's wake checks such a header with no wake
+            // of the scheduler or alarm due, so a use under it can ask
+            // for the first. The header's selectors alone are read."
+            let subscribes = !record.subscribed.is_empty() || !record.subscribed_entries.is_empty();
+            self.flow.set_input_woken(subscribes && !record.scheduled);
         }
         let reported = self.results.diagnostics.len();
         let condition = header.map(|condition| self.condition(&condition));
