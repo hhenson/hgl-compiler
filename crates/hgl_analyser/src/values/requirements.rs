@@ -4788,9 +4788,18 @@ fn holds_with_packs(
                             }
                         }
                         remaining = true;
+                        let same = match &member_ty {
+                            Some(member) => typed_alike(member, ty, of),
+                            // GEN-7c: a member that names a parameter of the
+                            // caller, `list<U>`, is no `i64` in any instance.
+                            None => of_caller(&member).and_then(|member| {
+                                let is_pack = |at| of.program.is_type_pack(at);
+                                (!identity::types_may_meet(ty, &member, &is_pack)).then_some(false)
+                            }),
+                        };
                         // One not told, a generic parameter of the caller,
                         // leaves the members after it to settle the set.
-                        match member_ty.and_then(|member| typed_alike(&member, ty, of)) {
+                        match same {
                             Some(true) => return Some(true),
                             Some(false) => {}
                             None => found = None,

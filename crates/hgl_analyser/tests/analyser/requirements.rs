@@ -3873,6 +3873,45 @@ fn a_recursive_candidate_requires_still_rejects_unmet_and_unsupplied() {
     );
 }
 
+/// GEN-3, GEN-7b, GEN-7c: a set member that names a parameter of the caller
+/// is ruled out for a known type that no instance makes it, `list<U>` for an
+/// `i64`, and is not told for one that an instance can (#3063).
+#[test]
+fn a_known_type_is_in_no_set_whose_symbolic_members_it_cannot_be() {
+    let cases = [
+        // The condition, the types of the two arguments, and whether it holds.
+        ("!(A in {B, str})", "i64", "list<U>", true),
+        ("!(A in {str, B})", "i64", "list<U>", true),
+        ("!(A in {list<B>, str})", "i64", "U", true),
+        ("!(A in {B, str})", "list<str>", "list<list<U>>", true),
+        ("A in {B, i64}", "i64", "list<U>", true),
+        ("!(A in {B, str})", "i64", "U", false),
+        ("!(A in {B, str})", "list<i64>", "list<U>", false),
+        ("!(A in {B, i64})", "i64", "list<U>", false),
+        ("A in {B, str}", "i64", "list<U>", false),
+    ];
+    for expected in [true, false] {
+        let (mut source, mut count) = (String::new(), 0);
+        for (index, (asked, a, b, held)) in cases.iter().enumerate() {
+            if *held == expected {
+                count += 1;
+                source += &format!(
+                    "operator keep{index}<A, B>(a: A, b: B) -> i64\n\
+                     impl const fn keep{index}<A, B>(a: A, b: B) -> i64 requires {asked} => 1\n\
+                     const fn outer{index}<U>(n: {a}, xs: {b}) -> i64 => keep{index}(n, xs)\n"
+                );
+            }
+        }
+        let checked = module(&source);
+        let refused = if expected { 0 } else { count };
+        assert_eq!(checked.findings.len(), refused, "{}", checked.report);
+        for finding in &checked.findings {
+            assert_eq!(finding.code, "operator/operator.no_candidate");
+            assert_eq!(finding.rule, "GEN-5");
+        }
+    }
+}
+
 /// GEN-3, GEN-16: a struct's operator requirement that waits for a
 /// candidate's own `requires` is told for each instance, and is not
 /// refused where the struct is applied with the body's parameter.
