@@ -389,6 +389,83 @@ fn a_captured_graph_takes_its_configuration() {
     assert_eq!(capture.child.captures.configured, [1]);
 }
 
+/// ERR-7, FN-14, FN-17: an anonymous function has no declaration. What it
+/// captures crosses the boundary after the written argument, a connection
+/// as one and an ordinary value as a configuration (#2461).
+#[test]
+fn a_captured_anonymous_function_takes_its_captures() {
+    use crate::wire::CaptureSource;
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         fn node(n: i64) -> i64 { when { return n } }\n\
+         fn guarded(step: fn(i64) -> i64, n: i64) -> i64? => capture(step, n).value\n\
+         fn given(n: i64, by: i64, const k: i64) -> i64? => guarded(fn(x) => node(x) + by + k, n)\n",
+    )]);
+    let instances = crate::tests::typed(
+        &program,
+        crate::instances::CallableLimits {
+            size: 128,
+            depth: 16,
+            growth: 16,
+        },
+    );
+    let instance = (0..)
+        .map_while(|index| instances.at(index))
+        .find(|instance| {
+            let (module, declaration) = instance.key().declaration;
+            program.modules[module].declarations[declaration].name == "guarded"
+        })
+        .expect("`guarded` for the anonymous function");
+    let body = &instance.body;
+    let parameters = &instance.signature.parameters;
+    let readers = crate::wire::readers::Readers::of(&program, &instances);
+    let bound: Vec<_> = (0..parameters.len()).collect();
+    let site = crate::selection::Site {
+        program: &program,
+        instances: &instances,
+        locals: &body.locals,
+        statements: &body.statements,
+        hoisted: &[],
+        bound: &bound,
+        is_connection: &|local| parameters.get(local).is_some_and(|one| !one.constant),
+        readers: &readers,
+        unrolled: false,
+        result: instance.signature.result.as_ref(),
+        passes: crate::tests::PASSES,
+    };
+    let run = crate::tests::value(&site, returned(body)).unwrap();
+    let Step::Wire(Wire {
+        what: Wired::Capture { capture },
+        ..
+    }) = &run.steps[0]
+    else {
+        panic!("boundary")
+    };
+    assert!(capture.origin.is_none());
+    assert!(matches!(
+        capture.inputs.as_slice(),
+        [written, by, k]
+            if matches!(written.source, CaptureSource::Connection)
+                && matches!(by.source, CaptureSource::Connection)
+                && matches!(&k.source, CaptureSource::Configuration(name) if name == "k")
+    ));
+    assert!(capture.inputs.iter().all(|input| input.from.is_ok()));
+    assert_eq!(capture.child.captures.configured, [2]);
+    let [
+        Step::Wire(Wire {
+            what: Wired::Call { call },
+            ..
+        }),
+    ] = capture.child.body[0].steps.as_slice()
+    else {
+        panic!("the call inside")
+    };
+    for (index, input) in call.inputs.iter().enumerate() {
+        assert!(matches!(input.from, Ok(Operand::Input { index: given }) if given == index));
+    }
+}
+
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
 /// separate node. A graph inside ERR-7 reads on the child side.
 #[test]
