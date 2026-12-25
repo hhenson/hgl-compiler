@@ -1,5 +1,7 @@
 module demo.map_no_result
 
+# eval-run: compiler, 13 tests: how the hgraph target writes a map with no result (#3149)
+
 # A native `map` of a function that gives no result gives none (MAP-10,
 # hgl-compiler#3149). A child has nothing to look at, so each notes what it did
 # in the run's store, under a name of its own as a map promises no order, and

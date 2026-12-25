@@ -1,5 +1,7 @@
 module demo.map_no_result_services
 
+# eval-run: compiler, 8 tests: how the hgraph target names the clients in a map with no result (#3149)
+
 # A map with no result whose children are clients of services (MAP-10, SVC-3,
 # SVC-13, SVC-51, hgl-compiler#3149), as a socket's `echo` is over its streams:
 # keys come and go during the run. `journal` tells what the children publish
