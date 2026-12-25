@@ -49,7 +49,7 @@ impl Typer<'_> {
                 .map(|generic| generic.at)
                 .collect();
             let arguments = written
-                .calls
+                .given
                 .iter()
                 .flat_map(|(_, call)| &call.arguments)
                 .filter_map(|(at, argument)| match argument {

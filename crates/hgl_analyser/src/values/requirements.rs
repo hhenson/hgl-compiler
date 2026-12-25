@@ -268,7 +268,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(report);
             }
         }
-        for (key, _) in written.calls {
+        for (key, _) in written.given {
             let Some(call) = self.env.call_at(key) else {
                 continue;
             };

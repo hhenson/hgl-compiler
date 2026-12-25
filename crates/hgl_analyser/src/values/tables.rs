@@ -61,7 +61,7 @@ pub(super) struct BranchTypes<'p> {
     /// The types it writes, by term.
     pub(super) types: Vec<(TermKey, &'p WrittenType)>,
     /// The explicit generic arguments it gives, by application (GEN-8).
-    pub(super) calls: Vec<(TermKey, &'p CallArguments)>,
+    pub(super) given: Vec<(TermKey, &'p CallArguments)>,
 }
 
 /// CTRL-16: faults held until the selected branch reads the type.
@@ -519,7 +519,7 @@ impl Program {
             .collect();
         BranchTypes {
             types: annotations,
-            calls: applications,
+            given: applications,
         }
     }
 
