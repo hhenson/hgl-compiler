@@ -6,8 +6,8 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::{
-    Aggregate, Binder, Head, Operand, Passing, Phase, Policy, Predicate, Primitive, Role, Term,
-    TypeConstructor,
+    Aggregate, Binder, Head, Literal, NameKey, Operand, Passing, Phase, Policy, Predicate,
+    Primitive, Role, Term, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{
@@ -888,8 +888,9 @@ impl Reader<'_> {
     }
 
     /// Notes each generic parameter a constraint of `declaration`
-    /// names. Which kind a constraint makes it is for the pass that
-    /// reads constraints.
+    /// names, and what a membership or an equality says its kind is. Which
+    /// kind any other constraint makes it is for the pass that reads
+    /// constraints.
     fn constrained(&mut self) {
         let body = self.body();
         let Some(clause) = body.root(Slot::Requires) else {
@@ -923,12 +924,139 @@ impl Reader<'_> {
             }
         }
         self.stated_types(clause);
+        let mut named: Vec<Location> = self.named_generics(clause).collect();
+        for relation in &written {
+            // GEN-13a: `X == X` holds of a type and of a value alike, and
+            // so says nothing of which X is.
+            if let Some(declared) = self.related_kinds(relation.term) {
+                for _ in 0..2 {
+                    if let Some(index) = named.iter().position(|at| *at == declared) {
+                        named.swap_remove(index);
+                    }
+                }
+            }
+        }
         self.in_signature = before;
-        let named: Vec<Location> = self.named_generics(clause).collect();
         for declared in named {
             if let Some(evidence) = self.evidence_of(declared) {
                 evidence.open = true;
             }
+        }
+    }
+
+    /// GEN-13a: notes the kind of a plain generic parameter that stands
+    /// alone on a side of the membership or equality `relation`: `T in {i64,
+    /// f64}` and `T == i64` make T a type, and `N in {1, 2}` makes N a
+    /// value. A set of both says neither. Gives the parameter of a relation
+    /// of one with itself, `X == X`.
+    fn related_kinds(&mut self, relation: TermId) -> Option<Location> {
+        let body = self.body();
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(predicate)),
+            inputs,
+        } = body.term(relation)
+        else {
+            return None;
+        };
+        let &[ref left, ref right] = inputs.as_slice() else {
+            return None;
+        };
+        let (left, right) = (left.value, right.value);
+        let sides = (self.lone_generic(left), self.lone_generic(right));
+        match predicate {
+            Predicate::Equal | Predicate::NotEqual => {
+                if let (Some((one, _)), Some((other, _))) = sides
+                    && one == other
+                {
+                    return Some(one);
+                }
+                self.note_related(sides.0, &[right]);
+                self.note_related(sides.1, &[left]);
+            }
+            Predicate::Membership => {
+                if let Term::Apply {
+                    head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
+                    inputs,
+                } = body.term(walk::own(body, right).term)
+                {
+                    let members: Vec<Use> = inputs.iter().map(|input| input.value).collect();
+                    self.note_related(sides.0, &members);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Notes that `generic`, where it is one, is of the kind of `others`.
+    fn note_related(&mut self, generic: Option<(Location, Location)>, others: &[Use]) {
+        let Some((declared, used)) = generic else {
+            return;
+        };
+        let kinds: Vec<Kind> = others
+            .iter()
+            .map(|&other| self.written_kind(other))
+            .collect();
+        match (kinds.contains(&Kind::Type), kinds.contains(&Kind::Value)) {
+            (true, false) => self.note_type(declared, used),
+            (false, true) => self.note_value(declared, used),
+            _ => {}
+        }
+    }
+
+    /// The generic parameter that `used` is the lone name of, and where the
+    /// name is written.
+    fn lone_generic(&self, used: Use) -> Option<(Location, Location)> {
+        let body = self.body();
+        let used = walk::ungrouped(body, used);
+        if !matches!(body.term(used.term), Term::Ref(_)) {
+            return None;
+        }
+        match self.binding(used)? {
+            Binding::Local {
+                at,
+                kind: LocalKind::GenericParameter,
+            } => Some((*at, self.at(walk::name(body, used)?.span))),
+            _ => None,
+        }
+    }
+
+    /// Whether the operand `used` of a constraint is a type or a value, as
+    /// far as what it is written with says. A name of a value, a constant or
+    /// a `const K: Type`, says nothing: that value can be a type (TYPE-18).
+    fn written_kind(&self, used: Use) -> Kind {
+        let body = self.body();
+        let used = walk::ungrouped(body, used);
+        match body.term(used.term) {
+            Term::Atom(Literal::Category(_) | Literal::Absent) => Kind::Unknown,
+            Term::Atom(_) => Kind::Value,
+            Term::Ref(NameKey::Lexical(_)) => match self.binding(used) {
+                Some(Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                }) => self
+                    .generics
+                    .iter()
+                    .find(|generic| generic.at == *at && generic.kind == GenericKind::Type)
+                    .map_or(Kind::Unknown, |_| Kind::Type),
+                Some(Binding::Declarations {
+                    module,
+                    declarations,
+                }) => match declarations.as_slice() {
+                    &[declaration] => {
+                        match self.program.modules[*module].declarations[declaration].kind {
+                            DeclarationKind::Struct
+                            | DeclarationKind::Enum
+                            | DeclarationKind::NativeType => Kind::Type,
+                            _ => Kind::Unknown,
+                        }
+                    }
+                    _ => Kind::Unknown,
+                },
+                _ => Kind::Unknown,
+            },
+            _ if super::type_position(body, used) => Kind::Type,
+            _ => Kind::Unknown,
         }
     }
 
