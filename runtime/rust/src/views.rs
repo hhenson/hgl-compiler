@@ -3,6 +3,7 @@
 //! the value lies is the business of [`memory`](crate::memory).
 
 use crate::memory::Stored;
+use crate::refs::To;
 
 /// A time of the engine, in microseconds. 0 is [`NEVER`].
 pub type Time = i64;
@@ -195,6 +196,9 @@ pub struct Out<'c, T> {
     now: Time,
     entry: Time,
     changed: bool,
+    /// What a reference named before the evaluation, once it was given a name in
+    /// it. Of any other value nothing is kept.
+    pub(crate) named: Option<To>,
 }
 
 impl<'c, T> Out<'c, T> {
@@ -207,6 +211,7 @@ impl<'c, T> Out<'c, T> {
             now,
             entry,
             changed: false,
+            named: None,
         }
     }
 

@@ -273,8 +273,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - A key that ticks runs as many resolvers as members select it: 1, 10 and 1,000 are counted, and none for another key.
 - **Limit, accepted:** a candidate from around that is no entry, as `bid` in `pick(flag, bid, ask)`, wakes that resolver in every member,
   whichever they name.
-- A node with a `ref` parameter given an ordinary connection is due at the start: that reference is there from the start and
-  never ticks (TIME-10). So a run with such a node has a cycle at its start time.
+- A node with an active `ref` parameter given an ordinary connection is due at the start: that reference is there from the start
+  and never ticks (TIME-10). So a run with such a node has a cycle at its start time. A passive one wakes nothing (TIME-3).
 
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order

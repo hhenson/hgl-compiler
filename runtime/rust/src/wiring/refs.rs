@@ -31,7 +31,7 @@ impl Candidate {
     }
 
     /// Whether a `Ref<T>` may name it.
-    pub(super) fn is<T: Stored>(&self) -> bool {
+    fn is<T: Stored>(&self) -> bool {
         self.of == TypeId::of::<T>()
     }
 }
@@ -40,14 +40,15 @@ impl Candidate {
 type ByNode<T> = ByNumber<u32, T>;
 
 /// What each designation may name, by the node that holds it: a resolver, or a
-/// port for one.
-pub(super) type Leads = ByNode<Vec<Candidate>>;
+/// port for one. `None` keeps the number of one that the designation cannot name,
+/// as it is of another type: nobody further on may take it for an endpoint.
+pub(super) type Leads = ByNode<Vec<Option<Candidate>>>;
 
 /// What a graph knows of its references.
 #[derive(Default)]
 pub(super) struct References {
     /// What the result of a node may name, for each that has candidates.
-    results: ByNode<Vec<Candidate>>,
+    results: ByNode<Vec<Option<Candidate>>>,
     pub(super) leads: Leads,
     /// The resolver of each result that is followed.
     follows: ByNode<u32>,
@@ -58,7 +59,7 @@ pub(super) struct References {
 
 impl References {
     /// Notes what the result of a node may name.
-    pub(super) fn may_name(&mut self, node: u32, candidates: Vec<Candidate>) {
+    pub(super) fn may_name(&mut self, node: u32, candidates: Vec<Option<Candidate>>) {
         if !candidates.is_empty() {
             self.results.insert(node, candidates);
         }
@@ -80,9 +81,10 @@ impl Edges<'_> {
             self.add_marked(node, Edge::NAMES);
         } else {
             // An ordinary connection. The reference to it is there from the
-            // start, and its ticks do not wake the node (TIME-10).
-            self.candidates.push(Candidate::new::<T>(node, false));
-            self.begins = true;
+            // start, and its ticks do not wake the node (TIME-10). If the
+            // parameter is passive, the start does not either (TIME-3).
+            self.candidates.push(Some(Candidate::new::<T>(node, false)));
+            self.begins |= self.passive & 1 == 0;
             self.add_edge(Edge::new(node, Edge::PASSIVE));
         }
     }
@@ -90,7 +92,7 @@ impl Edges<'_> {
     /// Adds a dictionary whose entries the node may name.
     pub(crate) fn add_keyed<T: Stored>(&mut self, dict: Wire<Dict<T>>) {
         let node = dict.node.of(self.wiring);
-        self.candidates.push(Candidate::new::<T>(node, true));
+        self.candidates.push(Some(Candidate::new::<T>(node, true)));
         self.add(dict);
     }
 }
@@ -129,9 +131,9 @@ impl Sources<'_> {
     fn candidates<T: Stored>(&mut self) -> Box<[refs::Candidate<T>]> {
         let leads = &self.graph.refs.leads[&self.node];
         let candidates = leads.iter().map(|candidate| {
-            if !candidate.is::<T>() {
+            let Some(candidate) = candidate else {
                 return refs::Candidate::Other;
-            }
+            };
             let by_key = self.next_by_key();
             if candidate.keyed {
                 refs::Candidate::Dict(self.next(), by_key)
@@ -226,7 +228,7 @@ impl Wiring {
         key: Wire<i64>,
     ) -> Wire<T> {
         let dict = dict.node.of(self.layout.id());
-        let candidates = vec![Candidate::new::<T>(dict, true)];
+        let candidates = vec![Some(Candidate::new::<T>(dict, true))];
         let resolver = self.resolver(key.node, candidates, true);
         // It designates something from the first cycle on, if only nothing.
         self.begins.push(resolver.node.index);
@@ -236,12 +238,15 @@ impl Wiring {
     fn resolver<T: Stored + Copy + Default>(
         &mut self,
         source: NodeId,
-        candidates: Vec<Candidate>,
+        mut candidates: Vec<Option<Candidate>>,
         selects: bool,
     ) -> Wire<T> {
         let source = source.of(self.layout.id());
+        for candidate in &mut candidates {
+            *candidate = candidate.filter(Candidate::is::<T>);
+        }
         let mut edges = vec![Edge::new(source, 0)];
-        for candidate in candidates.iter().filter(|candidate| candidate.is::<T>()) {
+        for candidate in candidates.iter().flatten() {
             let marks = match candidate.keyed {
                 false => 0,
                 true if self.is_by_key(candidate.node) => Edge::PASSIVE | Edge::BY_KEY,

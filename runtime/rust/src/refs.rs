@@ -94,10 +94,15 @@ impl<T> Ref<T> {
 
 impl<T: Stored> Out<'_, Ref<T>> {
     /// Names an endpoint: `return` of a `ref` parameter, or of an entry. The
-    /// designation that the result has already is quiet (END-10).
+    /// designation that the result had before the evaluation is quiet (END-10),
+    /// also if another one was named in between (END-5).
     pub fn name(&mut self, what: Ref<T>) {
-        if self.value().is_none_or(|had| had.to != what.to) {
-            self.write(what);
+        if !self.changed() {
+            self.named = self.value().map(|had| had.to);
+        }
+        self.write(what);
+        if self.named == Some(what.to) {
+            self.take_back();
         }
     }
 }

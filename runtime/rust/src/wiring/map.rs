@@ -473,11 +473,8 @@ impl Wiring {
         let mut leads = leads
             .expect("`outer_ref` takes what follows a reference")
             .clone();
-        for candidate in &mut leads {
-            // Another type is not named, and has no port.
-            if !candidate.is::<T>() {
-                continue;
-            }
+        // What it cannot name has no port.
+        for candidate in leads.iter_mut().flatten() {
             let node = NodeId {
                 index: candidate.node,
                 ..wire.node

@@ -66,6 +66,7 @@ node! {
             out.name(target.get());
         }
     }
+    const PASSIVE: u64 = 0b10;
 }
 
 node! {
@@ -101,6 +102,53 @@ node! {
             Some(2) if sel.modified() => out.invalidate(),
             _ => {}
         }
+    }
+}
+
+node! {
+    /// 1 designates `a` and 2 `b`, each after the other one.
+    AwayAndBack, 8, { names: i64 = 0, since: Time = 0 },
+    (sel: i64, a: Named<i64>, b: Named<i64>) -> Ref<i64>,
+    |own, out, cx| {
+        let sel = sel.value().copied().unwrap_or(0);
+        let (before, last) = if sel == 1 { (b, a) } else { (a, b) };
+        // Of the evaluations before, those count that changed what it names.
+        assert_eq!(out.last_modified().unwrap_or(0), own.since);
+        out.name(before.get());
+        out.name(last.get());
+        if own.names != sel {
+            (own.names, own.since) = (sel, cx.now());
+        }
+    }
+    const PASSIVE: u64 = 0b110;
+}
+
+node! {
+    /// Whether it is above 0.
+    Above, 9, {},
+    (v: i64) -> bool,
+    |_own, out, _cx| {
+        if let Some(v) = v.value() {
+            out.write(*v > 0);
+        }
+    }
+}
+
+node! {
+    /// `return b`, with a parameter of another type that it never names.
+    SecondOf, 10, {},
+    (_a: Named<i64>, b: Named<bool>) -> Ref<bool>,
+    |_own, out, _cx| {
+        out.name(b.get());
+    }
+}
+
+node! {
+    /// The same, the other way round.
+    SecondIn, 20, {},
+    (_a: Named<bool>, b: Named<i64>) -> Ref<i64>,
+    |_own, out, _cx| {
+        out.name(b.get());
     }
 }
 
@@ -268,7 +316,7 @@ fn sampled(wiring: &mut Wiring, take: &str, target: Wire<i64>) -> Wire<i64> {
 }
 
 /// All cases, by name.
-pub const CASES: [(&str, fn()); 16] = [
+pub const CASES: [(&str, fn()); 17] = [
     ("picks", picks),
     ("relays", relays),
     ("selections", selections),
@@ -285,6 +333,7 @@ pub const CASES: [(&str, fn()); 16] = [
     ("one endpoint twice", one_endpoint_twice),
     ("a pick of a pick", a_pick_of_a_pick),
     ("a key without a value", a_key_without_a_value),
+    ("away and back", away_and_back),
 ];
 
 /// Core: `a_reader_is_undisturbed_by_a_designation_given_again`,
@@ -777,6 +826,17 @@ fn a_key_without_a_value() {
     });
     wiring.result(made);
     gives::<Dict<i64>>(wiring, &["0 {7: 11}", "1 {7: 21}", "3 {7: 31}"]);
+}
+
+/// What counts is what a node names at the end of its evaluation: to name another
+/// endpoint in between is no change (END-5, TIME-7).
+fn away_and_back() {
+    shows("10 _ 20 _ 11", |wiring| {
+        let inputs = ["1 1 2 2 1", "10 _ _ 11 _", "20 _ _ _ _"];
+        let [sel, a, b] = inputs.map(|cells| row(wiring, cells));
+        let named = wiring.node::<AwayAndBack>((), (sel, a, b));
+        read::<Item>(wiring, named)
+    });
 }
 
 /// Two parameters that are given the same connection name one endpoint. From one

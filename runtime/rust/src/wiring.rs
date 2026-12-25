@@ -177,7 +177,7 @@ pub struct Edges<'w> {
     passive: u64,
     rank: u32,
     /// What a reference that the node gives may name.
-    candidates: Vec<Candidate>,
+    candidates: Vec<Option<Candidate>>,
     /// Whether the node runs in the first cycle, whatever ticks.
     begins: bool,
 }

@@ -410,6 +410,11 @@ impl Readers {
                     name |= !edge.passive() && edge.names();
                     edges = rest;
                 }
+                // One that hears of keys is told of the value alone, and not when
+                // only what a reference names changes. No node does both today, as
+                // no reference is to a dictionary. With those to come (4e.3 of
+                // PLAN.md) a host can split what a reference leads to and pass on
+                // its name: then this needs a kind for it.
                 match (keys, value, name) {
                     (_, false, false) => {}
                     (true, ..) => return Some((reader, Hears::Keys)),

@@ -5,7 +5,9 @@
 use super::{counted, with_waits};
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{Act, INNER, MAP, OUTER, Pair, Row, Size, dict, drive, value};
-use crate::common::refs::{CASES, Item, Pick, Sample};
+use crate::common::refs::{
+    Above, AwayAndBack, CASES, Item, Pick, Relay, Sample, SecondIn, SecondOf, row,
+};
 use crate::common::refs_model::random_refs;
 use crate::trial;
 use crate::{Dict, In, Join, Stored, Wiring};
@@ -285,6 +287,125 @@ fn a_saved_entry_is_wanted_until_it_goes() {
     });
     wiring.result(made);
     assert_eq!(wanted::<Dict<i64>>(wiring), [1, 3, 1, 1, 3]);
+}
+
+/// A passive `ref` parameter wakes nothing, also at a start: neither a cycle nor a
+/// node is there for it (TIME-3, TIME-4, CRUN-4). An active one is new then.
+#[test]
+fn a_passive_reference_wakes_no_node_at_the_start() {
+    let run = |active: bool| {
+        let mut wiring = Wiring::new();
+        let (take, target) = (row(&mut wiring, "_ _ 1 _"), row(&mut wiring, "_ 5 _ 6"));
+        let named = if active {
+            wiring.node::<Relay>((), (target,))
+        } else {
+            wiring.node::<Sample>((), (take, target))
+        };
+        let followed = wiring.follow(named);
+        let item = wiring.node::<Item>((), (followed,));
+        wiring.result(item);
+        let mut times = Vec::new();
+        let cycles = counted::<i64>(wiring, |time| times.push(time));
+        let nodes = cycles
+            .into_iter()
+            .map(|(text, counts)| (text, counts.nodes));
+        times.into_iter().zip(nodes).collect::<Vec<_>>()
+    };
+    let of = |time, text: &str, nodes| (time, (text.to_owned(), nodes));
+    // The source and the resolver, with the node that names and the reader at 2.
+    let passive = [of(1, "", 2), of(2, "5", 4), of(3, "6", 3)];
+    assert_eq!(run(false), passive);
+    assert_eq!(run(true), [of(0, "", 2), of(1, "5", 3), of(3, "6", 3)]);
+}
+
+/// The same in members that start.
+#[test]
+fn a_passive_reference_wakes_no_node_of_a_member_that_starts() {
+    let mut wiring = Wiring::new();
+    let who = vec![
+        (0, vec![Set(1, 1), Set(2, 2), Set(3, 3)]),
+        (3, vec![Set(4, 4)]),
+    ];
+    let who = dict(&mut wiring, who);
+    let (take, target) = (row(&mut wiring, "_ _ 1"), row(&mut wiring, "_ 5 _"));
+    let made = wiring.map(MAP, Join::Inner, (who,), |inner, _| {
+        let (take, target) = (inner.outer(take), inner.outer(target));
+        let sampled = inner.node::<Sample>((), (take, target));
+        let sampled = inner.follow(sampled);
+        inner.node::<Item>((), (sampled,))
+    });
+    wiring.result(made);
+    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let nodes = cycles.iter().map(|(_, counts)| counts.nodes);
+    // A source and the host, then the resolvers, and then all of the members. The
+    // last one finds `take` valid at its start (CTRL-2).
+    assert_eq!(nodes.collect::<Vec<_>>(), [2, 2 + 3, 2 + 3 * 3, 2 + 3]);
+}
+
+/// A parameter of another type is nothing that a reference can name, neither for
+/// its own followers nor for those of a reference that is made from it: no later
+/// resolver reads it, in the same graph or in a member. Unused nodes before it give
+/// it each number that a node in the member has, and some that none has.
+#[test]
+fn an_endpoint_of_another_type_is_no_candidate_further_on() {
+    for (before, inside) in (0..12).flat_map(|before| [(before, false), (before, true)]) {
+        let mut wiring = Wiring::new();
+        for _ in 0..before {
+            row(&mut wiring, "1 1 1 1");
+        }
+        let inputs = ["1 2 3 _", "1 _ _ _", "5 _ _ 7"];
+        let [other, above, v] = inputs.map(|cells| row(&mut wiring, cells));
+        let above = wiring.node::<Above>((), (above,));
+        let named = wiring.node::<SecondOf>((), (other, above));
+        let above = wiring.follow(named);
+        let cycles = if inside {
+            let who = dict(&mut wiring, vec![(0, vec![Set(1, 1)])]);
+            let made = wiring.map(MAP, Join::Inner, (who,), |inner, _| {
+                let (above, v) = (inner.outer_ref(above), inner.outer(v));
+                let named = inner.node::<SecondIn>((), (above, v));
+                let v = inner.follow(named);
+                inner.node::<Item>((), (v,))
+            });
+            wiring.result(made);
+            counted::<Dict<i64>>(wiring, |_| {})
+        } else {
+            let named = wiring.node::<SecondIn>((), (above, v));
+            let v = wiring.follow(named);
+            let item = wiring.node::<Item>((), (v,));
+            wiring.result(item);
+            counted::<i64>(wiring, |_| {})
+        };
+        let host = usize::from(inside);
+        // Both resolvers, none while only the other one ticks, and that of `v`.
+        let made = cycles.iter().map(|(_, counts)| counts.resolved);
+        let which = format!("{before} before, inside: {inside}");
+        assert_eq!(made.collect::<Vec<_>>(), [2, 0, 0, 1], "{which}");
+        let nodes = cycles[1..].iter().map(|(_, counts)| counts.nodes);
+        assert_eq!(nodes.collect::<Vec<_>>(), [1, 1, 3 + host]);
+        let texts = [&cycles[0].0, &cycles[3].0];
+        let expected = if inside {
+            ["{1: 5}", "{1: 7}"]
+        } else {
+            ["5", "7"]
+        };
+        assert_eq!(texts, expected);
+    }
+}
+
+/// A node that names another endpoint and then the one from before has changed
+/// nothing, and its resolver does not run (END-5).
+#[test]
+fn a_reference_away_and_back_runs_no_resolver() {
+    let mut wiring = Wiring::new();
+    let inputs = ["1 1 2 2 1", "10 _ _ _ _", "20 _ _ _ _"];
+    let [sel, a, b] = inputs.map(|cells| row(&mut wiring, cells));
+    let named = wiring.node::<AwayAndBack>((), (sel, a, b));
+    let followed = wiring.follow(named);
+    let item = wiring.node::<Item>((), (followed,));
+    wiring.result(item);
+    let cycles = counted::<i64>(wiring, |_| {});
+    let made = cycles.iter().map(|(_, counts)| counts.resolved);
+    assert_eq!(made.collect::<Vec<_>>(), [1, 0, 1, 0, 1]);
 }
 
 /// "Wake whoever wants this key" stands alone: it can be called between two
