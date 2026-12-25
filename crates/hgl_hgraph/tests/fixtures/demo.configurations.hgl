@@ -31,7 +31,7 @@ struct NestedScale {
 }
 
 struct TaggedScale {
-    tags: set<list<i64>>
+    tags: set<set<i64>>
     factor: f64
 }
 

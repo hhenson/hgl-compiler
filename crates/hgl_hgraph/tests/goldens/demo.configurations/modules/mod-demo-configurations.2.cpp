@@ -609,8 +609,8 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
         ::hglrt::check_graph_body();
-        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1}}, 0.0});
-        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1}}, ::hglrt::neg__f64(0.0)});
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1}}, 0.0});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::tagged_scaled_hgl(wiring_, x_hgl, ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl{::hglrt::set<::hglrt::set<::hgraph::Int>>{::hglrt::set<::hgraph::Int>{1}}, ::hglrt::neg__f64(0.0)});
         return ::hgl::demo_hgl::configurations_hgl::m_::w_::differ_hgl(wiring_, port_00_, port_01_);
     }
 };

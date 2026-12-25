@@ -1015,9 +1015,14 @@ impl<'a> Typer<'a> {
                 }
                 let outer_saw_temporal =
                     std::mem::replace(&mut self.selection.probe_saw_temporal, false);
-                let value = self.read_source(&node, None);
+                let read = self.read_source(&node, None);
+                let mut category = self.category(&read);
+                if category == ValueCategory::Unsettled && !whole(&read.ty) {
+                    category =
+                        self.placed_pair_category(name, list, &node, module, (value, temporal));
+                }
                 self.selection.probe_saw_temporal = outer_saw_temporal;
-                self.category(&value)
+                category
             };
             category = join_categories(category, operand);
         }
@@ -1038,6 +1043,87 @@ impl<'a> Typer<'a> {
             }
         }
         (category, all_fn_args_probed)
+    }
+
+    /// FN-4, GEN-5: the category of an operand that has no type of its own,
+    /// such as a call whose candidates differ only in their results. It is
+    /// read as the parameter it is given to in each definition, the value
+    /// definition's first: an all-scalar call takes that one.
+    fn placed_pair_category(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        node: &SourceUse,
+        module: usize,
+        (value, temporal): (usize, usize),
+    ) -> ValueCategory {
+        let details = &self.env.program.modules[module].details;
+        for declaration in [value, temporal] {
+            let Some(Detail::Callable(signature)) = details.get(declaration) else {
+                continue;
+            };
+            let Some(ty) = self
+                .pair_arguments(name, list, signature)
+                .into_iter()
+                .find_map(|(given, ty)| (given.site() == node.site()).then_some(ty))
+                .filter(|ty| whole(ty) && !names_parameter(ty))
+            else {
+                continue;
+            };
+            if !self.may_reread() {
+                break;
+            }
+            let mark = self.mark();
+            let read = self.read_source(node, Some(ty));
+            let category = self.category(&read);
+            if self.take_back(mark, false) && category != ValueCategory::Unsettled {
+                return category;
+            }
+        }
+        ValueCategory::Unsettled
+    }
+
+    /// The arguments written for the fixed parameters of `signature`, one
+    /// definition of a pair, each with the type its parameter declares.
+    fn pair_arguments(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        signature: &'a Signature,
+    ) -> Vec<(SourceUse, &'a Type)> {
+        let slots: Vec<_> = signature
+            .parameters
+            .iter()
+            .map(|parameter| Slot {
+                name: &parameter.name,
+                configuration: parameter.configuration,
+                constant: parameter.constant,
+                ty: Type::Unknown,
+                required: false,
+                pack: parameter.pack,
+                pack_bounds: (0, None),
+                written_out: None,
+                type_pack: None,
+                listed: false,
+            })
+            .collect();
+        let options: Vec<_> = signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+            .map(|generic| generic.name.as_str())
+            .collect();
+        let mark = self.mark();
+        let arguments = self.assign(name, list, &slots, Takes::Parameters, &options);
+        self.take_back(mark, false);
+        arguments
+            .into_iter()
+            .filter(|argument| argument.forwarded.is_none())
+            .filter_map(|argument| {
+                let parameter = signature.parameters.get(argument.slot?)?;
+                (parameter.pack.is_none()).then_some((argument.value, &parameter.ty))
+            })
+            .collect()
     }
 
     /// GEN-6 and FN-17: find the written arguments that take callable
@@ -1066,39 +1152,10 @@ impl<'a> Typer<'a> {
             return HashMap::new();
         }
         let given = |typer: &mut Self, signature: &'a Signature| {
-            let slots: Vec<_> = signature
-                .parameters
-                .iter()
-                .map(|parameter| Slot {
-                    name: &parameter.name,
-                    configuration: parameter.configuration,
-                    constant: parameter.constant,
-                    ty: Type::Unknown,
-                    required: false,
-                    pack: parameter.pack,
-                    pack_bounds: (0, None),
-                    written_out: None,
-                    type_pack: None,
-                    listed: false,
-                })
-                .collect();
-            let options: Vec<_> = signature
-                .generics
-                .iter()
-                .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-                .map(|generic| generic.name.as_str())
-                .collect();
-            let mark = typer.mark();
-            let arguments = typer.assign(name, list, &slots, Takes::Parameters, &options);
-            typer.take_back(mark, false);
-            arguments.into_iter().filter_map(move |argument| {
-                let parameter = signature.parameters.get(argument.slot?)?;
-                match &parameter.ty {
-                    Type::Function(template) if argument.forwarded.is_none() => {
-                        Some((argument.value, template.as_ref()))
-                    }
-                    _ => None,
-                }
+            let arguments = typer.pair_arguments(name, list, signature).into_iter();
+            arguments.filter_map(|(node, ty)| match ty {
+                Type::Function(template) => Some((node, template.as_ref())),
+                _ => None,
             })
         };
         let values: HashMap<_, _> = given(self, value)
@@ -1359,6 +1416,11 @@ impl<'a> Typer<'a> {
                 .0
         }) {
             return call;
+        }
+        // TIME-9: "`removed_value` of a window that is `out` or a place in it
+        // rejects with" the other reads of the node's own tick.
+        if removes(self.env.program, (module, declaration)) && self.removes_own(list) {
+            return (ExprKind::Unread, Type::Unknown);
         }
         // The call an `eval` stands for is this one, and not one among
         // its arguments.

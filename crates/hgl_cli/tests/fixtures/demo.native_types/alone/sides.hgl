@@ -1,0 +1,61 @@
+# A provider that gives no member of an enum, beside an index out of range
+# or a division by zero.
+module demo.sides
+
+enum Side { near, far }
+struct Peer { side: Side }
+native type Wire {
+    side: Side
+    peer: Peer
+}
+native const fn wire() -> Wire
+
+const fn pick(side: Side, n: i64) -> i64 => n
+const fn first(pair: tuple<Side, i64>, n: i64) -> i64 => n
+const fn later(n: i64, side: Side) -> i64 => n
+const fn bump(var n: i64, by: i64) { n += by }
+
+test alone {
+    let xs = [1]
+    let i = 5
+    let w = wire()
+    assert pick(w.side, xs[i]) == 1
+}
+test in_a_tuple {
+    let xs = [1]
+    let i = 5
+    let w = wire()
+    assert first((w.side, 1), xs[i]) == 1
+}
+test in_a_field {
+    let xs = [1]
+    let i = 5
+    let w = wire()
+    assert pick(w.peer.side, xs[i]) == 1
+}
+test an_earlier_index {
+    let xs = [1]
+    let i = 5
+    let w = wire()
+    assert later(xs[i], w.side) == 1
+}
+# EXPR-2, FN-15: a key is evaluated before a later argument or the value, and
+# only the entry's lookup comes after them.
+test a_var_arguments_key {
+    var d: dict<Side, i64> = [.near: 1]
+    let z = 0
+    let w = wire()
+    bump(d[w.side], 1 // z)
+}
+test an_assigned_key {
+    var d: dict<Side, i64> = [.near: 1]
+    let z = 0
+    let w = wire()
+    d[w.side] = 1 // z
+}
+test a_compound_key {
+    var d: dict<Side, i64> = [.near: 1]
+    let z = 0
+    let w = wire()
+    d[w.side] += 1 // z
+}

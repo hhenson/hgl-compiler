@@ -627,10 +627,11 @@ pub(super) fn names_type(program: &Program, owner: OwnerId, used: Use) -> bool {
     program.written_of(owner, used).is_some()
         && !matches!(
             body.term(own.term),
+            // GEN-14: a run that may be a construction is a selection.
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            }
+            } | Term::Select { .. }
         )
 }
 

@@ -340,12 +340,12 @@ struct StagedSetReplayWriter {
         hglrt::KeyedEvaluation<decltype(out)> staged{out};
         staged.run([&](auto& out_) {
             emit_set_replay_case(active_set_replay_case, step.value(), out_);
-            if (step.value() != 1) {
-                // TIME-7: an evaluation that leaves the set as it was marks
-                // nothing modified and stages no delta.
-                set_staged_modified.push_back(hglrt::fn_modified(out_));
-            }
         });
+        if (step.value() != 1) {
+            // TIME-7: an evaluation that leaves the set as it was marks
+            // nothing modified.
+            set_staged_modified.push_back(hglrt::fn_modified(out));
+        }
     }
 };
 

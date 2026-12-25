@@ -78,7 +78,7 @@ analyser: partial
 - The selected definition checks the call's signature
 - Nested anonymous callbacks given to pairs reuse phase checks across unread lexical locals, branches, and monotonic temporal probes, and skip redundant inner committed reads while probing a role so each callback is read a bounded number of times at arbitrary nesting depth. A referenced local whose category or type affects selection still keeps its actual phase and type. In a generic pair, an unresolved callback input leaves independent result and parameter-annotation evidence in declared argument order (GEN-2, FN-17).
 - A call in value code takes the value definition. An eval's target takes the temporal definition where it exists.
-- Left: When a graph calls a scalar callback parameter beside a contextual anonymous callback, the unused temporal definition can cause a requirement failure in the value call (#666).
+- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666).
 
 ## FN-5
 
@@ -317,7 +317,7 @@ parser: done
 
 analyser: partial
 
-- Left: reject `modified(out)` on a reference result with `out.tick_read`. In `start`, report only the lifecycle error for forbidden reads (TIME-9).
+- `modified(out)` of a `ref` result is `out.tick_read`, as of any result, and `delta_value(out)` is `ref.read`; in `start` each is the lifecycle error alone (TIME-9)
 - The mark is recorded on the parameter and on the signature, and is no part of the type (`Parameter::reference`, `Signature::reference`): a caller, a graph among them, gives a `ref` parameter a connection of its type, and a `ref` result is a connection of its type
 - A function fits a function type whether or not either marks its result `ref`, and the mark does not rank two function types (FN-17b, GEN-12). Where the type marks its result and the function does not, the function's own output is the connection
 - A value function given where the program writes `fn(...)` fits an `atomic<S>` input as its S and a window input as its list, as a lifted call of it does (FN-17a, GEN-5d). A temporal function does not. Left: a member of a collection given to `map`, `map(qty, orders)` over a `dict<str, atomic<Order>>`

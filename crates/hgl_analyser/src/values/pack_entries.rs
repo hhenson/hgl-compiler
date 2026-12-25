@@ -249,6 +249,16 @@ impl<'a> Typer<'a> {
             let Some(side) = node.operand(side) else {
                 continue;
             };
+            if self.gives_value(&side) {
+                self.results.diagnostics.emit(crate::error(
+                    hgl_diagnostics::Category::Type,
+                    crate::codes::TYPE_NOT_A_TYPE,
+                    side.at(),
+                    "this is given a value, and a test takes a type here".to_string(),
+                    "EXPR-34",
+                ));
+                continue;
+            }
             if let Some(ty) = self.written_type_at(side.owner, side.used) {
                 let ty = self.project_pack_pass_type(&ty, side.at());
                 let key = self.env.tree().annotation_key(side.owner, side.used);
@@ -317,6 +327,9 @@ impl<'a> Typer<'a> {
                     _ => None,
                 };
                 return Some(match (left, right) {
+                    // CTRL-16: a condition that names a generic parameter
+                    // selects in each instance, whatever the left decides.
+                    (_, Folded::InInstance) => Folded::InInstance,
                     (left, _) if Some(left) == decides => left,
                     (Folded::Holds(left), Folded::Holds(right)) => Folded::Holds(match operator {
                         BinaryOperator::And | BinaryOperator::Or => right,
