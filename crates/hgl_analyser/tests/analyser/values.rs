@@ -1968,6 +1968,29 @@ fn an_if_of_an_any_and_a_null_is_a_nullable_any() {
     );
 }
 
+/// CTRL-10: "Where the place expects a type, each branch's value is checked
+/// against it: a `null` written as a branch where a T is expected rejects
+/// (TYPE-14)", so beside a branch that is an `any` too. With no `else`, a
+/// place that expects a `T` "reads, failing for that null (ERR-12)".
+#[test]
+fn a_null_branch_beside_an_any_is_no_any() {
+    let checked = module(concat!(
+        "const fn null_else(c: bool, p: any) -> any => if c { p } else { null }\n",
+        "const fn null_then(c: bool, p: any) -> any => if c { null } else { p }\n",
+        "const fn no_else(c: bool, p: any) -> any => if c { p }\n",
+        "const fn nullable(c: bool, p: any) -> any? => if c { p } else { null }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:65 type/type.mismatch TYPE-14",
+            "m.hgl:3:54 type/type.mismatch TYPE-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// CTRL-11: "a `var` declared with no value is assigned after an `if`
 /// when every branch that does not return assigns it, so not by an `if`
 /// with no `else`; after a `switch` when every case that does not return
