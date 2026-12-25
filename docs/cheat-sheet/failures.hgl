@@ -32,6 +32,40 @@ test a_captured_failure {
     assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]
 }
 
+# Today the captured part is kept, a graph as a node is: its `state` stays, and
+# `start` does not run again. A change that ends the part and starts a new one
+# fails here, and the page is then corrected.
+fn starts(value: i64) -> i64 {
+    inject global_state
+    start {
+        let before: i64? = get<i64>(global_state, "starts")
+        if before == null { put(global_state, "starts", 1) } else { put(global_state, "starts", before + 1) }
+    }
+    when {
+        if value < 0 { return checked(value, 0) }
+        return get<i64>(global_state, "starts")
+    }
+}
+fn attempts_twice(value: i64) -> i64 => attempt_number(value) * 10
+fn twice_values(value: i64) -> i64 {
+    let seen = capture(attempts_twice, value)
+    return seen.value
+}
+fn starts_seen(value: i64) -> i64 {
+    let seen = capture(starts, value)
+    return seen.value
+}
+fn beside(value: i64) -> i64 {
+    let seen = capture(attempt_number, value)
+    return seen.value +{invalid: .identity} value
+}
+
+test what_a_failure_leaves_today {
+    assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 30]
+    assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 1]
+    assert eval beside(value: [8, -1, _, 9]) == [9, 0, _, 12]
+}
+
 # An `err` given back is a value of the node, and no failure of it.
 fn outcome(value: i64) -> result<i64, error> {
     when { return checked(value, value) }

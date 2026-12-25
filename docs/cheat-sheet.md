@@ -152,8 +152,12 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 ## When something fails
 
 `let seen = capture(f, x)` is hgraph's `try_except_(f, x)`, `try_except` in Python. It wires `f(x)` in a child graph of its own.
-`seen.value` is its normal output, hgraph's `out`. `seen.error` ticks each time an evaluation in it fails, hgraph's `exception`.
-The child stays live, with its state ([ERR-7][err], [ERR-8][err]).
+`seen.value` is its normal output, hgraph's `out`. `seen.error` ticks each time an evaluation in it fails, hgraph's `exception` ([ERR-7][err]).
+
+- **Decided, not built yet** (the owner, 25 December 2026). A failure inside a captured part ends that part: it stops, and its state is gone. The error is published, and everything outside goes on. A clean new instance starts when an input ticks again. A captured node is the same as a captured graph with only that node.
+- **Today** the part, node or graph, is not ended. The error is published and everything outside goes on, but the same instance stays, with its state, and runs again at its next tick; its `start` does not run again. [ERR-8][err] still says this.
+
+As it runs today:
 
 ```hgl
 const fn checked(value: i64, attempt: i64) -> result<i64, error> {
@@ -193,7 +197,7 @@ test a_captured_failure {
 | `seen.value` | 1 | no tick | no tick | 3 |
 | `seen.error` | no tick | `"negative input"` | no tick | no tick |
 
-The 3 shows that the failed evaluation counted. After cycle 2 `seen.error` stays valid, with its last error.
+The 3 is what is to change: today the count goes on through the failure, and a clean new instance gives 1. After cycle 2 `seen.error` stays valid, with its last error.
 
 | Not captured | What happens | Rule |
 | --- | --- | --- |
@@ -201,11 +205,11 @@ The 3 shows that the failed evaluation counted. After cycle 2 `seen.error` stays
 | `stop {` | So does a failure at stop | [ERR-8][err] |
 | `when { return checked(value, value) }` | In a node that gives a `result`, an `err(...)` is data: `seen.value` ticks it, `seen.error` does not | [ERR-7][err] |
 
-| With a `map` | What a failure stops | In hgraph |
-| --- | --- | --- |
-| `map(guarded, book)`, a `capture` in `guarded` | That member's evaluation alone: the others go on in the same cycle | `map_` of a graph with a `try_except` |
-| `capture(attempts, book)`, a `map` in `attempts` | That cycle's evaluation of the whole `map`, so other members too. One error, with no key. Each member stays live for its later ticks | `try_except` round the `map_` |
-| `map(guarded_error, book)` | As the first, and it gives the errors by key | `exception_time_series` of a `map_` |
+| With a `map` | What a failure ends, once built | Today | In hgraph |
+| --- | --- | --- | --- |
+| `map(guarded, book)`, a `capture` in `guarded` | That member alone: the others go on, in the same cycle too | That member's evaluation alone; its state stays | `map_` of a graph with a `try_except` |
+| `capture(attempts, book)`, a `map` in `attempts` | The whole `map`, with the state of every member. One error, with no key | That cycle's evaluation of the whole `map`, so other members too; the state of each stays | `try_except` round the `map_` |
+| `map(guarded_error, book)` | As the first, and it gives the errors by key | As the first | `exception_time_series` of a `map_` |
 
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
