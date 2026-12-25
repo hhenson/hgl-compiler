@@ -354,9 +354,346 @@ fn widened_pack_readings_stay_out_of_exact_matching() {
     }
 }
 
+/// A call `pick(id, ["x": 1])` of two candidates: the first takes the pairs
+/// as one of `types` and its condition fails, the second as `other`.
+fn condition_excludes(types: &str, other: &str) -> String {
+    picking(
+        "pick",
+        &[
+            &format!(
+                "each k in arg_keys(As) {{ As[k] in {{{types}}} }} \
+                 && any k in arg_keys(As) {{ As[k] == list<f64> }}"
+            ),
+            &format!("each k in arg_keys(As) {{ As[k] in {{{other}}} }}"),
+        ],
+        "fn call() -> i64 => pick(id, [\"x\": 1])\n",
+    )
+}
+
+#[test]
+fn a_candidate_its_condition_excludes_keeps_pairs_from_widening() {
+    // GEN-5i, conditions 1 and 2: the first candidate can read the pairs as
+    // the dictionary the second does, with an `i64`, in either order of its
+    // types. Its condition alone fails, so the literal stays an `i64`.
+    for types in [
+        "dict<str, i64>, list<tuple<str, i64>>",
+        "list<tuple<str, i64>>, dict<str, i64>",
+    ] {
+        let source = condition_excludes(types, "dict<str, f64>");
+        assert_eq!(
+            codes(&source),
+            ["operator/operator.no_candidate"],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
+    // GEN-5i, condition 1: the first candidate reads the pairs as a list
+    // alone and the second as a dictionary, or the reverse, so the first is
+    // not compared and the literal is taken as an `f64`.
+    for (types, other) in [
+        (
+            "list<tuple<str, i64>>, list<tuple<str, i64>, 1>",
+            "dict<str, f64>",
+        ),
+        ("dict<str, i64>, dict<str, i64?>", "list<tuple<str, f64>>"),
+        // GEN-5g, condition 8: an `any` takes the brackets as a list.
+        ("any, list<tuple<str, i64>>", "dict<str, f64>"),
+    ] {
+        let source = condition_excludes(types, other);
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn a_candidate_not_known_to_read_the_pairs_alike_does_not_keep_them() {
+    // GEN-5i, condition 1: the second candidate reads a list and a
+    // dictionary. The first can read no such pair, so it is not compared.
+    let first = "each k in arg_keys(As) { As[k] in {tuple<dict<str, i64>, dict<str, i64>>, \
+                 tuple<dict<str, i64>, list<tuple<str, i64>>>} } \
+                 && any k in arg_keys(As) { As[k] == list<f64> }";
+    let second = "each k in arg_keys(As) { As[k] in {tuple<any, dict<str, f64>>} }";
+    let call = "fn call() -> i64 => pick(id, ([\"x\": 1], [\"y\": 2]))\n";
+    let source = picking("pick", &[first, second], call);
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    // The first candidate reads a list either way, the second a set.
+    let first = "each k in arg_keys(As) { As[k] in {tuple<any, i64>, tuple<list<i64>, i64>} } \
+                 && any k in arg_keys(As) { As[k] == list<f64> }";
+    let second = "each k in arg_keys(As) { As[k] in {tuple<set<i64>, f64>} }";
+    let call = "fn call() -> i64 => pick(id, ([1], 2))\n";
+    let source = picking("pick", &[first, second], call);
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    // The list an `any` makes of a block's last value is not told, since the
+    // key is read outside the block.
+    let source = condition_excludes("any, list<tuple<str, i64>>", "dict<str, f64>").replacen(
+        "[\"x\": 1]",
+        "{\n    let j = \"x\"\n    [j: 1]\n}",
+        1,
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn a_call_not_known_to_count_as_a_whole_does_not_keep_pairs() {
+    // Another argument, or the operator's own condition, can leave it untold
+    // or exclude the first candidate. The first is not compared then (GEN-5i,
+    // condition 1, GEN-5j), and the pairs of the pack are widened.
+    let types = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} } \
+                 && any k in arg_keys(As) { As[k] == list<f64> }";
+    let other = "each k in arg_keys(As) { As[k] in {dict<str, f64>} }";
+    // The operator's generics, parameters and condition, those of each
+    // candidate, and the arguments.
+    let source = |public: [&str; 3], first: [&str; 2], second: [&str; 2], call: &str| {
+        let rest = "f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64";
+        let [generics, parameters, requires] = public;
+        format!(
+            "module m\nstruct Row {{ a: f64 }}\n\
+             fn id(a: i64) -> i64 => a\n\
+             operator pick<{generics}, R, ...Ps, ...As>({parameters}, {rest} {requires}\n\
+             impl fn pick<{}R, ...Ps, ...As>({}, {rest}\n    requires {types} => 1\n\
+             impl fn pick<{}R, ...Ps, ...As>({}, {rest}\n    requires {other} => 2\n\
+             fn call() -> i64 => pick({call}, id, [\"x\": 1])\n",
+            first[0], first[1], second[0], second[1],
+        )
+    };
+    let block = "{\n    let j = \"x\"\n    [j: 1]\n}";
+    let equal = "requires !(T != U || any F in field_types(Row) { F == str })";
+    for source in [
+        source(
+            ["T", "x: T", ""],
+            ["", "x: any"],
+            ["", "x: dict<str, i64>"],
+            block,
+        ),
+        source(
+            ["T, U", "x: T, y: U", equal],
+            ["U, ", "x: any, y: U"],
+            ["U, ", "x: bool, y: U"],
+            "true, true",
+        ),
+    ] {
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+    // Controls: every other sequence is read alike, and the condition holds.
+    let alike = ["", "x: dict<str, i64>"];
+    for source in [
+        source(["T", "x: T", ""], alike, alike, "[\"y\": 2]"),
+        source(
+            ["T, U", "x: T, y: U", equal],
+            ["U, ", "x: bool, y: U"],
+            ["U, ", "x: bool, y: U"],
+            "true, true",
+        ),
+    ] {
+        assert_eq!(
+            codes(&source),
+            ["operator/operator.no_candidate"],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_candidate_counts_only_beside_every_candidate_left() {
+    // GEN-5i, condition 1: the first candidate, which its condition excludes,
+    // is compared where it reads each sequence as every candidate that R1 and
+    // R2 leave does.
+    let types = |types: &str| {
+        format!(
+            "each k in arg_keys(As) {{ As[k] in {{{types}}} }} \
+             && any k in arg_keys(As) {{ As[k] == list<f64> }}"
+        )
+    };
+    let other = |ty: &str| format!("each k in arg_keys(As) {{ As[k] in {{{ty}}} }}");
+    let rest = "f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64";
+    let candidate = |parameters: &str, requires: &str| {
+        format!(
+            "impl fn pick<R, ...Ps, ...As>({parameters}, {rest}\n    requires {requires} => 1\n"
+        )
+    };
+    let head = format!(
+        "module m\nfn id(a: i64) -> i64 => a\n\
+         operator pick<T, U, R, ...Ps, ...As>(r: T, x: U, {rest}\n"
+    );
+    // R1 drops the third, which reads the result. The reading of the block
+    // that the second takes as an `any` is not told, and the third's does not
+    // stand for it. Taken as a dictionary it is told, and the call refused.
+    let pairs = types("dict<str, i64>, list<tuple<str, i64>>");
+    for (x, expected) in [
+        ("any", vec![]),
+        ("dict<str, i64>", vec!["operator/operator.no_candidate"]),
+    ] {
+        let source = format!(
+            "{head}{}{}{}fn call(const r: result<i64, error>) -> i64 => \
+             pick(r, {{\n    let j = \"x\"\n    [j: 1]\n}}, id, [\"x\": 1])\n",
+            candidate("r: result<i64, error>, x: dict<str, i64>", &pairs),
+            candidate(
+                &format!("r: result<i64, error>, x: {x}"),
+                &other("dict<str, f64>")
+            ),
+            candidate("r: i64, x: dict<str, i64>", &other("dict<str, f64>")),
+        );
+        assert_eq!(codes(&source), expected, "{source}");
+    }
+    // The last turns on an option that the body's caller gives. Where it is
+    // admitted it reads a list, which the first cannot, so the candidates
+    // left are not known in the body, and it is not refused. The third, a
+    // list that R1 drops, makes the readings differ.
+    let option = "R, ...Ps, ...As, const fast: bool = false";
+    let candidate = |r: &str, requires: &str| {
+        format!("impl fn pick<{option}>(r: {r}, {rest}\n    requires {requires} => 1\n")
+    };
+    let whole = "result<i64, error>";
+    let list = other("list<tuple<str, f64>>");
+    let source = format!(
+        "module m\nfn id(a: i64) -> i64 => a\noperator pick<T, {option}>(r: T, {rest}\n{}{}{}{}\
+         fn body<const quick: bool>(const r: {whole}) -> i64 => \
+         pick{{fast: quick}}(r, id, [\"x\": 1])\n\
+         fn call(const r: {whole}) -> i64 => body<true>(r)\n",
+        candidate(whole, &types("dict<str, i64>, dict<str, i64?>")),
+        candidate(whole, &other("dict<str, f64>")),
+        candidate("i64", &list),
+        candidate(whole, &format!("fast == true && {list}")),
+    );
+    assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+}
+
+#[test]
+fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
+    // GEN-5j: `R != i64` is a condition on a type, so it counts with the
+    // candidate's types, and it fails: the first candidate is not compared.
+    // One on an option is left to GEN-5i, and keeps the pairs' `i64`. A
+    // negation is told by the side that is, whatever its quantifier comes
+    // to (GEN-15), and not where only the quantifier would tell it.
+    let types = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
+    let other = "each k in arg_keys(As) { As[k] in {dict<str, f64>} }";
+    let call = "fn call() -> i64 => pick(id, [\"x\": 1])\n";
+    let some = "any k in arg_keys(As) { As[k] == list<f64> }";
+    for condition in ["R != i64", &format!("!(R == i64 || {some})")] {
+        let source = picking("pick", &[&format!("{types} && {condition}"), other], call);
+        assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
+    }
+    let quantified = format!("{types} && !(R != i64 || !{some})");
+    let source = picking("pick", &[&quantified, other], call);
+    assert_eq!(
+        codes(&source),
+        ["operator/operator.no_candidate"],
+        "{source}"
+    );
+    let source = picking("pick", &[&format!("{types} && fast == true"), other], call).replacen(
+        "impl fn pick<R, ...Ps, ...As>",
+        "impl fn pick<R, ...Ps, ...As, const fast: bool = false>",
+        1,
+    );
+    assert_eq!(
+        codes(&source),
+        ["operator/operator.no_candidate"],
+        "{source}"
+    );
+}
+
+#[test]
+fn only_a_candidate_known_to_count_keeps_pairs_from_widening() {
+    // GEN-5i, GEN-5j, GEN-15: every condition of a relation between types and
+    // a quantifier, joined and negated, that is false. The first candidate
+    // keeps the `i64` where the relation alone does not make it false and one
+    // of its types reads the pairs as the second candidate does.
+    let mut conditions = Vec::new();
+    for (relation, related) in [("R == i64", true), ("R != i64", false)] {
+        for (quantifier, quantified) in [
+            ("any k in arg_keys(As) { As[k] == list<f64> }", false),
+            ("!(any k in arg_keys(As) { As[k] == list<f64> })", true),
+            ("each k in arg_keys(As) { As[k] == list<f64> }", false),
+            ("!(each k in arg_keys(As) { As[k] == list<f64> })", true),
+        ] {
+            for negated in [false, true] {
+                // One side settles `&&` where it is false, `||` where true.
+                for (joined, settles) in [("&&", false), ("||", true)] {
+                    let whole = if related == settles || quantified == settles {
+                        settles
+                    } else {
+                        !settles
+                    };
+                    if whole == negated {
+                        let not = if negated { "!" } else { "" };
+                        let condition = format!("{not}(({relation}) {joined} ({quantifier}))");
+                        conditions.push((condition, related == settles));
+                    }
+                }
+            }
+        }
+    }
+    let (dictionary, list) = ("dict<str, i64>", "list<tuple<str, i64>>");
+    let mut source = "module m\nfn id(a: i64) -> i64 => a\n".to_owned();
+    let mut expected = Vec::new();
+    let mut calls = 0;
+    for (types, other, alike) in [
+        (format!("{dictionary}, {list}"), "dict<str, f64>", true),
+        (
+            format!("{list}, {dictionary}"),
+            "list<tuple<str, f64>>",
+            true,
+        ),
+        (format!("any, {dictionary}"), "dict<str, f64>", true),
+        (format!("any, {list}"), "dict<str, f64>", false),
+        // The second takes the pairs as they are, and nothing is widened.
+        (format!("{dictionary}, {list}"), "any", false),
+    ] {
+        for (condition, by_relation) in &conditions {
+            let name = format!("pick{calls}");
+            let first = format!("each k in arg_keys(As) {{ As[k] in {{{types}}} }} && {condition}");
+            let second = format!("each k in arg_keys(As) {{ As[k] in {{{other}}} }}");
+            let call = format!("fn call{calls}() -> i64 => {name}(id, [\"x\": 1])\n");
+            let picked = picking(&name, &[&first, &second], &call);
+            source.push_str(picked.split_once("=> a\n").unwrap().1);
+            if alike && !by_relation {
+                expected.push(format!(
+                    "{} {types} | {other} | {condition}",
+                    source.lines().count()
+                ));
+            }
+            calls += 1;
+        }
+    }
+    let checked = check(&[("m.hgl", &source)]);
+    let refused: Vec<_> = (checked.findings.iter())
+        .map(|finding| {
+            assert_eq!(
+                finding.code, "operator/operator.no_candidate",
+                "{}",
+                checked.report
+            );
+            finding.at.split(':').nth(1).unwrap().to_owned()
+        })
+        .collect();
+    let lines: Vec<_> = (expected.iter())
+        .map(|case| case.split_once(' ').unwrap().0.to_owned())
+        .collect();
+    assert_eq!(refused, lines, "{expected:#?}\n{}", checked.report);
+}
+
+#[test]
+fn an_empty_literal_is_read_as_its_callback_takes_it_before_the_group() {
+    // GEN-5i, condition 1: the callback's parameter makes the first
+    // candidate's `[]` a set, where the second reads a list. That it also
+    // admits a list does not make it read `[]` as the second does.
+    let source = "module m\n\
+        fn id(a: set<i64>, b: i64) -> i64 => b\n\
+        operator pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
+        impl fn pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+        requires each k in arg_keys(As) \
+        { As[k] in {set<i64>, list<i64>, dict<str, i64>, list<tuple<str, i64>>} }\n          \
+        && any k in arg_keys(As) { As[k] == list<f64> } => 1\n\
+        impl fn pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
+        requires each k in arg_keys(As) { As[k] in {list<i64>, dict<str, f64>} } => 2\n\
+        fn call() -> i64 => pick(id, [], [\"x\": 1])\n";
+    assert_eq!(codes(source), Vec::<String>::new(), "{source}");
+}
+
 /// GEN-5: a valid exact reading whose condition fails is not a misfit and must
-/// not admit another candidate through widening. The call is accepted today.
-#[ignore = "known: hgl-compiler#2912"]
+/// not admit another candidate through widening.
 #[test]
 fn a_failed_condition_admits_no_widening() {
     // EXPR-9 makes each `["x": 1]` a dictionary and a list of pairs, so the

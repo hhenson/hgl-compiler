@@ -4,6 +4,10 @@ enum Side { buy, sell }
 
 const fn price(big: bool) -> i64 => if big { 100 } else { 1 }
 const fn maybe(big: bool) -> i64? => if big { 100 }
+const fn doubled(size: i64) -> i64 {
+    let kept = if size < 0 { return 0 } else { size }
+    return kept * 2
+}
 const fn sign(side: Side) -> i64 {
     switch side {
         case .buy: { return 1 }
@@ -20,6 +24,8 @@ const fn flag_sign(b: bool) -> i64 {
 test in_value_code {
     assert price(true) == 100
     assert maybe(false) == null
+    assert doubled(-1) == 0
+    assert doubled(2) == 4
     assert sign(.sell) == -1
     assert flag_sign(true) == 1
     assert flag_sign(false) == -1

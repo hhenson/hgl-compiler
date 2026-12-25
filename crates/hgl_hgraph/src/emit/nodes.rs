@@ -2847,11 +2847,27 @@ impl Family for Nodes {
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 true
             }
-            // TIME-7: "admitted piecewise mutation" of `out` is the
-            // collections' work.
-            Stmt::AssignPlace { place, at, .. } if matches!(place.place_root().kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Out) =>
+            // TIME-7: "admitted piecewise mutation" of `out`, by an index or
+            // a key.
+            Stmt::AssignPlace {
+                place,
+                at,
+                operator,
+                value,
+            } if matches!(place.place_root().kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Out) =>
             {
-                emitter.unsupported(*at, "an assignment to a part of `out`");
+                if operator.is_some()
+                    || !super::out_places::assignment(
+                        emitter,
+                        scope,
+                        (place, value),
+                        *at,
+                        depth,
+                        text,
+                    )
+                {
+                    emitter.unsupported(*at, "an assignment to a part of `out`");
+                }
                 true
             }
             _ => false,

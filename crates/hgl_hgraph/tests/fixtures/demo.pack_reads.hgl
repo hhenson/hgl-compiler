@@ -141,12 +141,11 @@ test a_named_pack_field_in_a_value_function {
 # expect-error(phase, "endpoint.argument")
 fn nonstructural_pack_child(quote: atomic<PackQuote>) -> i64 => guarded_named_child(quote: quote)
 
+# TIME-1, GEN-7: no shape admits the sibling, so the declaration rejects.
 fn reads_a_sibling<...As>(items: ...{As}) -> i64 {
+    # expect-error(phase, "payload.unguarded")
     when valid(items["quote"].bid) { return items["quote"].ask }
 }
-
-# expect-error(phase, "payload.unguarded")
-fn unguarded_pack_child(quote: PackQuote) -> i64 => reads_a_sibling(quote: quote)
 
 # TYPE-11, ERR-14 and ERR-15: an underfilled window in a selected entry
 # gives the same checked forms as the corresponding ordinary input.

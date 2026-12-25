@@ -781,6 +781,12 @@ bool fn_is_active(const E& input) {
     return input.active();
 }
 
+/// The same of an input that an anonymous function captures (FN-14).
+template <class V>
+bool fn_is_active(const Child<V>& input) {
+    return input.present() && input.view().active();
+}
+
 /// `is_active` of the node's direct input in `stop` (TIME-5: "Every input
 /// is passive in `stop`"). hgraph passivates a node's inputs only after its
 /// stop callback returns, so the binding's own flag still says what it was
@@ -799,6 +805,14 @@ void fn_activate(E& input) {
     input.make_active();
 }
 
+/// The same of an input that an anonymous function captures (FN-14).
+template <class V>
+void fn_activate(const Child<V>& input) {
+    if (input.present()) {
+        V{input.view().base().borrowed_ref()}.make_active();
+    }
+}
+
 /// `passivate<T>(input: endpoint<T>)` (END-5, TIME-3: "Passivating an input
 /// removes it as a wake source"): makes the node's direct input passive. It
 /// is read as it was: "Active and passive inputs read the same validity,
@@ -807,6 +821,14 @@ template <class E>
     requires requires(E& input) { input.make_passive(); }
 void fn_passivate(E& input) {
     input.make_passive();
+}
+
+/// The same of an input that an anonymous function captures (FN-14).
+template <class V>
+void fn_passivate(const Child<V>& input) {
+    if (input.present()) {
+        V{input.view().base().borrowed_ref()}.make_passive();
+    }
 }
 
 } // namespace hglrt

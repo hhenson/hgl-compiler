@@ -460,6 +460,7 @@ impl Handler<'_> {
             }
             ExprKind::CheckedChild { read, .. } => return self.steps(read),
             ExprKind::PresentChild(inner)
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedWindow(inner)
             | ExprKind::ChildEndpointOf(inner) => return self.steps(inner),
@@ -861,6 +862,7 @@ impl Handler<'_> {
             },
             ExprKind::CheckedChild { read, .. } => self.declared(read, root),
             ExprKind::PresentChild(inner)
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedWindow(inner)
             | ExprKind::ChildEndpointOf(inner) => self.declared(inner, root),

@@ -955,7 +955,7 @@ pub(super) fn endpoint_type(
     local: usize,
 ) -> Option<Type> {
     match emitter.role(local) {
-        Role::Input => Some(locals[local].ty.clone()),
+        Role::Input => Some(locals[local].ty.omission_removed().clone()),
         Role::Out => emitter
             .temporal
             .as_ref()
@@ -1038,7 +1038,7 @@ fn parent_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
 /// The type whose form the child `value` has: `atomic<S>` where it is
 /// declared so, one endpoint of the whole struct though it reads as an S
 /// and takes one (TYPE-9, TIME-7), and any other's as it is read.
-fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
+pub(super) fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
     match declared_child(emitter, scope, value) {
         Some(declared @ Type::Atomic(_)) => declared,
         _ => value.ty.clone(),

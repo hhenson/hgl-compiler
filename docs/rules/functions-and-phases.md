@@ -112,6 +112,7 @@ hgraph: partial
   nullable-returning value function, is evaluated where the graph is built and held as the
   `std::optional` it gives (EXPR-14, ERR-6).
 - The node calls the instance that the call's own arguments select, also where a constant of the graph decides it, as the pattern of a `format` does (GEN-2, FMT-3, #745).
+- So does a helper with no result, as a `debug_print` of connections that no graph candidate takes (DBG-1, #1570).
 - Left: the forms the `lowering` entry reports.
 
 ## FN-7
@@ -124,6 +125,8 @@ analyser: partial
 - No value of a type is a function: a call of one, `plus_one(x)()`, `[x][0]()` or `(1 + 2)()`, is `type.mismatch`
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and in value code a `return` with no value is `type.mismatch`; in a graph a bare `return` is accepted (CTRL-14). A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
+- A graph's direct call that is given a connection checks the anonymous function as a `fn`: each parameter is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3).
+- Left: a graph's direct call given ordinary values alone is still checked as value code (#2448).
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 - Left: a node's construct in an anonymous function given as `fn` is not reported as `node.in_composition` (#2324, FN-17a).
 
@@ -145,8 +148,12 @@ hgraph: partial
   child it reads, `q.bid`, as an input of its own, where the hook has
   admitted it, and not the whole input, which `all_valid` alone admits
   (TIME-1). A child that its dictionary or unsized list may not hold is read
-  in the body, where a failure or a null is the read's own (#2423). A graph's direct call, and one waiting for pack inputs
-  (CTRL-16), is not closed and is declined.
+  in the body, where a failure or a null is the read's own (#2423). One
+  waiting for pack inputs (CTRL-16) is not closed and is declined.
+- A graph's direct call that is given a connection is composed as a `fn` is:
+  each parameter is a connection, and an ordinary argument is wired as a
+  constant (#1587).
+- Left: a graph's direct call given ordinary values alone is declined (#2448).
 - Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 
 ## FN-8
@@ -164,7 +171,8 @@ analyser: partial
 - A second positional pack or a second named pack in one declaration reports `pack.duplicate` at its parameter name. A declaration may have one of each kind.
 - A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied. An argument that matches no parameter left, or a generic value rejected in the call's braces (an exclusion given twice), is reported at the call alone; no instance is made, so its body reports nothing that follows (#1628). A mistyped exclusion also leaves a callback's bounded reflected pack unchecked: its cardinality (GEN-10) is checked once the exclusion is known (#1745). A callback argument that fails to read suppresses its reflected pack's `pack.cardinality`; an empty reflection from a callback that reads is still checked (#1762). Left: a sibling parameter typed `Ps[key]` can still report a follow-on `pack.name` (#713).
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
-- An operator call gives each entry of a pack declared for its callback as the callback's call would. A function entry is read against the callback parameter its key reaches. A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). Left: a plain generic function's dependent pack does not yet read a function entry; it reports `generic.unresolved`. Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
+- An entry of the enclosing declaration's pack given on to another pack, `inner(n: args["n"])`, has its type in the instance, which resolves that pack (GEN-7, #686).
+- An operator call gives each entry of a pack declared for its callback as the callback's call would. A function entry is read against the callback parameter its key reaches. A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
 
 lowering: partial
 
@@ -420,7 +428,7 @@ hgraph: partial
 - An anonymous target's identity also carries the normalized const inputs of its enclosing instance when those inputs determined its code (FN-1, FMT-3).
 - The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
 - The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
-- Left: `valid` on a temporal input captured by a value callback (#397).
+- An endpoint operation on an input that a value callback captures asks the caller's endpoint, and a read it guards waits for the answer (FN-14, TIME-9, #397).
 
 ## FN-18
 

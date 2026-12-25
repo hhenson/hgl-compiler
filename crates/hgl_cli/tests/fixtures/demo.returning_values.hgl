@@ -1,0 +1,130 @@
+module demo.returning_values
+# eval-run: compiler, 5 tests: a block or an `if` read as a value with an arm that returns, on the hgraph runtime
+
+# CTRL-10, CTRL-5: `return` in an arm leaves the function, and another arm gives the value.
+const fn returned_branch(open: bool) -> i64 {
+    let value = if open { return 1 } else { 2 }
+    return value + 10
+}
+
+test takes_the_value {
+    assert returned_branch(true) == 1
+    assert returned_branch(false) == 12
+}
+const fn sum(a: i64, b: i64) -> i64 => a * 10 + b
+const fn both(a: bool, b: bool) -> i64 =>
+    sum(if a { return 1 } else { 2 }, if b { return 3 } else { 4 })
+const fn identity(n: i64) -> i64 => n
+const fn choose(flag: bool) -> i64 {
+    return identity(if flag { return 5 } else { 7 }) * 2
+}
+test two_in_a_call {
+    assert both(true, true) == 1
+    assert both(false, true) == 3
+    assert both(false, false) == 24
+    assert choose(true) == 5
+    assert choose(false) == 14
+}
+
+const fn late(x: i64?) -> i64? {
+    let v = if x == null { return null } else { x }
+    return v
+}
+const fn chain(n: i64) -> i64 {
+    let value = if n == 0 { return 100 } else if n == 1 { 5 } else { let m = n * 2
+        if m > 10 { return m } else { m + 1 } }
+    return value + 1000
+}
+const fn in_call(n: i64) -> i64 {
+    return chain(if n < 0 { return -1 } else { n })
+}
+const fn first_operand(n: i64) -> i64 => (if n < 0 { return 0 } else { n }) + 1
+const fn after_read(n: i64, m: i64) -> i64 {
+    let total = m + (if n < 0 { return 0 } else { n })
+    return total
+}
+const fn assigned(n: i64) -> i64 {
+    var total = 1
+    total = if n < 0 { return -5 } else { n }
+    total += if n > 9 { return 9 } else { 1 }
+    return total
+}
+const fn looped(items: list<i64>) -> i64 {
+    var total = 0
+    for item in items {
+        let kept = if item == 0 { return total } else { item }
+        total += kept
+    }
+    return total
+}
+const fn no_else(n: i64) -> i64 {
+    let m = if n > 0 { if n > 5 { return 5 } else { n } }
+    if m == null { return -1 }
+    return m
+}
+const fn block(n: i64) -> i64 {
+    let v = { let k = n + 1
+        if k > 3 { return k } else { k * 10 } }
+    let k = 1
+    return v + k
+}
+const fn text(n: i64) -> str {
+    let s = if n > 0 { return "early" } else { "late" }
+    return s + "!"
+}
+
+fn hook(x: i64) -> i64 {
+    when modified(x) {
+        let y = if x < 0 { return 0 } else { x }
+        return y * 2
+    }
+}
+
+test all {
+    assert late(null) == null
+    assert late(3) == 3
+    assert chain(0) == 100
+    assert chain(1) == 1005
+    assert chain(6) == 12
+    assert chain(2) == 1005
+    assert in_call(-3) == -1
+    assert in_call(1) == 1005
+    assert first_operand(-3) == 0
+    assert first_operand(3) == 4
+    assert after_read(-3, 1) == 0
+    assert after_read(3, 1) == 4
+    assert assigned(-3) == -5
+    assert assigned(10) == 9
+    assert assigned(3) == 4
+    assert looped([1, 2, 0, 5]) == 3
+    assert looped([1, 2]) == 3
+    assert no_else(0) == -1
+    assert no_else(6) == 5
+    assert no_else(4) == 4
+    assert block(3) == 4
+    assert block(1) == 21
+    assert text(1) == "early"
+    assert text(0) == "late!"
+}
+test hooks { assert eval hook([1, -1, 3]) == [2, 0, 6] }
+
+# EXPR-2: what stands before the arm that returns cannot fail, as a read that a
+# test has proved, and what stands after it is not evaluated where it returns.
+const fn present(flag: bool, x: i64?) -> i64 {
+    if x == null { return 0 }
+    return x + (if flag { return 10 } else { 1 })
+}
+const fn payload(flag: bool, r: result<i64, error>) -> i64 {
+    if is_err(r) { return 0 }
+    return r.value + (if flag { return 10 } else { 1 })
+}
+const fn before(flag: bool, x: i64?) -> i64 => (if flag { return 10 } else { 1 }) + x
+test in_order {
+    assert present(true, 1) == 10
+    assert present(false, 1) == 2
+    assert present(true) == 0
+    assert payload(false, ok(4)) == 5
+    assert before(true) == 10
+    assert before(false, 3) == 4
+    assert raises("value.null") { before(false) }
+}
