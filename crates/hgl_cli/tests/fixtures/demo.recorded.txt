@@ -31,3 +31,13 @@ ended
 passed
 test demo.recorded::no_run
 passed
+test demo.recorded::atomics
+eval 81
+cell 0 [2, 1]
+cell 1 [3, 1]
+ended
+eval 82
+cell 0 delta<atomic<list<i64>?>>(value: [2, 1]), holding [2, 1]
+cell 1 delta<atomic<list<i64>?>>(), holding null
+ended
+passed

@@ -167,7 +167,7 @@ feed:
 | Line | Meaning |
 | --- | --- |
 | `test NAME` | The case, by its full name (TST-15). Its runs follow, in the order they began, then its outcome |
-| `eval LINE` | A run (CRUN-1) begins, made by the statement of the test that starts at `LINE` of its source |
+| `eval LINE` | A run (CRUN-1) begins, made by the statement of the test's own body that starts at `LINE` of its source |
 | `cell TIME TEXT` | The result published (TST-5). `TIME` is whole microseconds after the run's start |
 | `ended` | The run stopped normally |
 | `broke CODE` | The run failed, with its execution code, or `-` where it has none |
@@ -176,6 +176,9 @@ feed:
 | `stopped` | Its process stopped while it ran |
 | `not run` | The target did not run it |
 
+- **The line of a run** is that of the outermost statement: an `eval` on line
+  48, within an `assert raises` that starts on line 47, is `eval 47`. So is
+  each run of an `if` or a `for`, by the line where that starts.
 - **Runs.** Every `eval` in simulation, one inside `assert raises` too. An
   eval with no result has no cell. A run in real time is left out: its times
   differ from run to run. A run whose graph is not built, for its bounds or
@@ -189,21 +192,51 @@ feed:
   limit (TST-17), has no `ended` or `broke`.
 - **A failure's message** is in no line: it names a target's nodes.
 
-`TEXT` is what a failed trace comparison prints of a publication:
+`TEXT` is the value published, the delta, or the delta, `, holding ` and the
+value the result holds after its cycle. The result's type says which:
 
-- The delta. Where the type's delta is another type than its own and the test
-  reads the result whole, `, holding ` and the value held follow, if every
-  part of it is valid.
+| Result | `TEXT` | Example |
+| --- | --- | --- |
+| A type that is its own delta (TYPE-16): a scalar, an enum, a `result`, an `error`, a native type, an `any` | The value | `7`, `ok(7)` |
+| `P?`, where P is such a type | The value or `null`, not the delta | `7`, `null` |
+| `atomic<V>`, V not nullable | The value, once | `[1, 2]` |
+| `atomic<W?>`, where W is such a type | As `W?` | `7`, `null` |
+| `atomic<W?>`, any other W | The delta and the value held | `delta<atomic<list<i64>?>>(value: [2]), holding [2]`, `delta<atomic<list<i64>?>>(), holding null` |
+| A struct, a tuple, a list, a set, a dictionary, or a nullable one | The delta and the value held | `delta<tuple<i64, str>>(updated: (2, "a")), holding (2, "a")` |
+| `rolling_window<V, ...>` | What arrived, as an `atomic<V>` has it, and never a value held | `7` |
+
+- A value held whose parts are not all valid is left out, `, holding ` with it:
+  `delta<demo::Quote>(bid: 2)`.
+- Within a delta each changed part is its own delta: a nullable one is
+  `delta<i64?>(value: 3)`, or `delta<i64?>()` for a null, and not `3`. An
+  atomic one is its value.
+- A window within a composite is named with no bounds, `rolling_window<i64, ...>`,
+  and held as the list of its samples:
+  `delta<tuple<rolling_window<i64, ...>, i64>>(updated: (1, 1)), holding ([2, 1], 1)`.
+
+A failed trace comparison prints the same, but for an `atomic<V>`, whose value
+it may print twice. In every text:
+
 - A value is written as the language writes it. An `f64` has the shortest
   digits that read back as it; `-0.0` and `0.0` differ; every NaN is `nan`.
   From 1e16 and below 1e-4 it has an exponent: `1e16`, `5e-324`.
 - The members of a set and the entries of a dictionary are in the order of the
-  bytes of their text, at any depth, so 10 comes before 9. The positions a list's
+  bytes of their text, unsigned, at any depth, so 10 comes before 9. An entry's
+  text is the whole of `KEY: VALUE`: `10: "a"` comes before `1: "b"`, as `0`
+  comes before `:`. The positions a list's
   or a tuple's delta names are in the order of their numbers, and the fields of
   a struct in the order of its declaration.
 - A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`.
-- A result whose type, or a part of it, has no text gives one cell, `?`, where
-  it first published.
+- A `requestor_id` and a `request_id` are decimal numbers: the clients of a
+  run are 1, 2 and so on, and so are its requests, in the order they are made.
+  The rules give an id's text no form (CSVC-23): this one is the record's.
+- An `any` is the text of the value it holds, and `any()` where it holds none.
+  A value of an abstract struct is that of the struct it holds.
+- A native type's text is its author's (NATIVE-6). The one value with no text is
+  an error's context (ERR-4). A result whose type has a part with no text gives
+  one cell, `?`, where it first published. Where only the value has one, in an
+  `any` or an abstract struct, the cell of that publication is `?` and the
+  others are written.
 
 The test host writes the lines of the runs into its results file, between
 `start N` and the outcome, with the test's number after the first word and the

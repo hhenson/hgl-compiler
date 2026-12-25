@@ -90,15 +90,19 @@ fn parse(text: &str) -> std::result::Result<Record<'_>, String> {
                 let (time, _) = rest.split_once(' ').ok_or_else(wrong)?;
                 (line, Some(time.parse().map_err(|_| wrong())?))
             }
-            ("ended" | "broke", Some(line)) => {
+            ("ended", Some(line)) if text == word => {
+                run = None;
+                (line, None)
+            }
+            ("broke", Some(line)) if !rest.trim().is_empty() => {
                 run = None;
                 (line, None)
             }
             // The last three may leave a run open: the test's process stopped,
             // or was stopped at its limit.
-            ("passed", None) => (0, None),
+            ("passed", None) if text == word => (0, None),
             ("failed", _) => (rest.parse().map_err(|_| wrong())?, None),
-            ("stopped", at) => (at.unwrap_or(0), None),
+            ("stopped", at) if text == word => (at.unwrap_or(0), None),
             ("not", None) if rest == "run" && test.steps.is_empty() => (0, None),
             _ => return Err(wrong()),
         };
