@@ -1,9 +1,10 @@
-//! The driver on a program written by hand, `tests/goldens/scalar`, in the
-//! form that the transpiler will write (slice R2 of
-//! `docs/design/hgl-rust/PLAN.md`): `chain_10` and `chain_out_10` of the
-//! baseline programs, as the crates of `bench.common` and `bench.scalar` and
-//! the `main`. Its HGL is in `hgl/`, and `hgraph.txt` is hgraph's record of
-//! that, made with `hgl test hgl --target hgraph --record hgraph.txt`.
+//! The driver on a program whose nodes are written by hand,
+//! `tests/goldens/scalar`: `chain_10` and `chain_out_10` of the baseline
+//! programs, as the crates of `bench.common` and `bench.scalar` and the `main`.
+//! All but the nodes is what the transpiler writes, which a test of `hgl_rust`
+//! compares. Its HGL is in `hgl/`, and `hgraph.txt` is hgraph's record of that,
+//! made with `hgl test hgl --target hgraph --record hgraph.txt`. `generated` is
+//! of programs that the transpiler writes whole.
 //!
 //! The tests that build it need Cargo, which the hosts that run the tests of a
 //! pull request do not have. The builder runs them (`hgl-rust-cargo` of
@@ -22,6 +23,8 @@ use hgl_rust::{Crate, File, Test};
 use hgl_source::Span;
 
 use super::*;
+
+mod generated;
 
 const COMMON: &str = "crates/bench_common/src/lib.rs";
 const SCALAR: &str = "crates/bench_scalar/src/lib.rs";
@@ -72,18 +75,7 @@ impl Checked {
     /// The program, to be built in `keep`.
     fn new(keep: &Path) -> Self {
         let limits = Limits::default();
-        let arguments = TestArgs {
-            roots: vec![SourcePath::given(golden().join("hgl"))],
-            debug_build: None,
-            keep: Some(keep.to_path_buf()),
-            record: None,
-            limits: LimitArgs {
-                nesting_limit: limits.nesting,
-                tree_depth_limit: limits.tree_depth,
-            },
-            // `CARGO_BUILD_JOBS` says, which the builder sets.
-            jobs: None,
-        };
+        let arguments = arguments(&golden().join("hgl"), keep);
         let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
         let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
         let sources = parsed.sources;
@@ -158,6 +150,38 @@ impl Checked {
     fn place(&self, index: usize) -> String {
         place(&self.sources, self.output.tests[index].statements[0])
     }
+}
+
+/// The arguments of `hgl test ROOT --keep KEEP`.
+fn arguments(root: &Path, keep: &Path) -> TestArgs {
+    let limits = Limits::default();
+    TestArgs {
+        roots: vec![SourcePath::given(root.to_path_buf())],
+        debug_build: None,
+        keep: Some(keep.to_path_buf()),
+        record: None,
+        limits: LimitArgs {
+            nesting_limit: limits.nesting,
+            tree_depth_limit: limits.tree_depth,
+        },
+        // `CARGO_BUILD_JOBS` says, which the builder sets.
+        jobs: None,
+    }
+}
+
+/// What `cargo build` of the workspace in `directory` says, with no option but
+/// `--offline`: its warnings and errors. It succeeds.
+fn built_by_hand(directory: &Path) -> String {
+    let output = std::process::Command::new("cargo")
+        .args(["build", "--offline", "--quiet"])
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTFLAGS")
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{said}");
+    said
 }
 
 /// A directory for a test's workspace, removed when the value is dropped.
@@ -297,7 +321,7 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    let eval = "test.eval(at(24), |wiring| {";
+    let eval = "test.eval(crate::at(24), |wiring| {";
     let divides = checked.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0)");
     let (_, ran) = checked.run(&divides).unwrap();
     for (index, (outcome, ending)) in ran.iter().enumerate() {
@@ -323,7 +347,9 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert!(said(&ran[1].0).ends_with("before this test"));
     assert_eq!((&*ran[0].1, &*ran[1].1), ("stopped", "not run"));
 
-    let (_, ran) = checked.run(&stops("test.eval(at(25), |wiring| {")).unwrap();
+    let (_, ran) = checked
+        .run(&stops("test.eval(crate::at(25), |wiring| {"))
+        .unwrap();
     assert_eq!((&*ran[0].1, &*ran[1].1), ("passed", "stopped"));
 }
 
@@ -359,16 +385,8 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
     workspace::write(&checked.output, directory.path()).unwrap();
-    let output = std::process::Command::new("cargo")
-        .args(["build", "--offline", "--quiet"])
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTFLAGS")
-        .current_dir(directory.path())
-        .output()
-        .unwrap();
     // Nor does Cargo or the compiler warn of anything.
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
-    assert!(output.status.success());
+    assert_eq!(built_by_hand(directory.path()), "");
     assert!(directory.path().join("target/debug").is_dir());
 
     let broken = checked.with(SCALAR, "const FILE: &str", "const FILE: i64");
@@ -377,7 +395,7 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
         "which is a fault of hgl and not of the program. It is in ",
         &directory.path().display().to_string(),
         "error[E0308]: mismatched types",
-        "crates/bench_scalar/src/lib.rs:7",
+        "crates/bench_scalar/src/lib.rs:14",
     ] {
         assert!(reason.contains(part), "{part}\n{reason}");
     }
