@@ -231,6 +231,42 @@ const LAWS: &str = concat!(
 );
 
 #[test]
+fn a_law_is_asked_of_the_operands_and_not_of_the_configuration() {
+    // GEN-18 condition 2, FN-18: an option of the operator, or of its
+    // candidate alone, is no operand of the function given (#2270).
+    let asks = "const fn asks<T>(f: const fn(T, T) -> T, a: T) -> T requires associative(f) => f(a, a)\n\
+                const fn lacks<T>(f: const fn(T, T) -> T, a: T) -> T requires !associative(f) => f(a, a)\n";
+    for (option, candidate) in [
+        ("{hi: bool = true}", "{hi: bool}"),
+        ("", "{hi: bool = true}"),
+    ] {
+        let source = format!(
+            "module m\n\
+             operator pick<T>{option}(a: T, b: T) -> T properties<i64> {{ associative }}\n\
+             impl const fn pick{candidate}(a: i64, b: i64) -> i64 => a + b\n\
+             {asks}"
+        );
+        let accepted = check(&[(
+            "m.hgl",
+            &format!("{source}const fn good() -> i64 => asks(pick, 2)\n"),
+        )]);
+        assert!(!accepted.rejected, "{candidate}: {}", accepted.report);
+        let rejected = check(&[(
+            "m.hgl",
+            &format!("{source}const fn bad() -> i64 => lacks(pick, 2)\n"),
+        )]);
+        assert!(
+            rejected
+                .findings
+                .iter()
+                .any(|finding| finding.code == "constraint/requires.unmet"),
+            "{candidate}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
 fn one_property_clause_gives_both_laws_and_a_typed_identity_to_each_domain() {
     // GEN-9, GEN-18: one clause supplies both operand types. EXPR-5
     // admits the integer literal where the identity must be an f64.
