@@ -308,12 +308,7 @@ pub(crate) fn warn_hidden_callables(
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
         }
-        hidden_declarations(
-            store,
-            &module.hidden_declarations,
-            |at| typed.get(&at).copied(),
-            diagnostics,
-        );
+        hidden_declarations(program, store, module, &typed, diagnostics);
     }
 }
 
@@ -322,19 +317,32 @@ pub(crate) fn warn_hidden_callables(
 /// (`name.hides_declaration`), whichever of the three it hides". `typed`
 /// says of each local read, by where it is bound, whether it is of a
 /// function type: a call of one that hides a function calls the local, which
-/// is "a warning (`name.hides_function`), the one warning it then has". A
-/// local that hides a function and was not read says nothing sure (ERR-9).
+/// is "a warning (`name.hides_function`), the one warning it then has". Of a
+/// local that was not read, one in a branch no instance selects (CTRL-16) or
+/// in a generic declaration nothing instantiates, its text says it
+/// ([`written_as_function`]).
 fn hidden_declarations(
+    program: &Program,
     store: &BodyStore,
-    hidden: &[HiddenDeclaration],
-    typed: impl Fn(Location) -> Option<bool>,
+    module: &Module,
+    typed: &HashMap<Location, bool>,
     diagnostics: &mut Diagnostics,
 ) {
-    for found in hidden {
-        if found.callable && typed(found.at) != Some(false)
-            || suppresses_warning(store.owner(found.owner), codes::NAME_HIDES_DECLARATION)
-        {
+    for found in &module.hidden_declarations {
+        if suppresses_warning(store.owner(found.owner), codes::NAME_HIDES_DECLARATION) {
             continue;
+        }
+        if found.callable {
+            let function = match typed.get(&found.at) {
+                Some(&function) => function,
+                None => {
+                    written_as_function(program, store, module, found.owner, found.at, typed)
+                        || rejected_binding(store.owner(found.owner), found.at, diagnostics)
+                }
+            };
+            if function {
+                continue;
+            }
         }
         diagnostics.emit(
             warning(
@@ -355,6 +363,120 @@ fn hidden_declarations(
             ),
         );
     }
+}
+
+/// Whether a declaration of `kind` is one a call names: a function, an
+/// operator or a service.
+fn names_callable(kind: DeclarationKind) -> bool {
+    kind == DeclarationKind::Operator || kind.binding_role().is_some()
+}
+
+/// The binder of an owner whose name is written at `at`: a parameter's, an
+/// anonymous function's parameter's, or a local's.
+fn binder_at(body: &OwnerBody, at: Location) -> Option<&Binder> {
+    let locals = body.terms.iter().flat_map(|term| match term {
+        Term::Bind { binder } => std::slice::from_ref(&**binder),
+        Term::Lambda { params, .. } => params.as_slice(),
+        _ => &[],
+    });
+    body.declaration
+        .parameters
+        .iter()
+        .chain(locals)
+        .find(|binder| {
+            binder
+                .name
+                .as_ref()
+                .is_some_and(|name| name.span == at.span)
+        })
+}
+
+/// Whether the binding at `at`, which no typed body holds, is written as one
+/// of a function type (FN-17): a parameter with that type, which no local can
+/// be written with, or a local whose initializer is an anonymous function, a
+/// declared function or operator, or another binding that is one. No other
+/// initializer gives a function, which is no value.
+fn written_as_function(
+    program: &Program,
+    store: &BodyStore,
+    module: &Module,
+    owner: OwnerId,
+    mut at: Location,
+    typed: &HashMap<Location, bool>,
+) -> bool {
+    let body = store.owner(owner);
+    // An initializer reads only what is bound before it (UNIT-10), so each
+    // binding followed stands above the last. The bound is for a program that
+    // breaks that rule.
+    for _ in 0..=body.terms.len() {
+        if let Some(&function) = typed.get(&at) {
+            return function;
+        }
+        let Some(binder) = binder_at(body, at) else {
+            return false;
+        };
+        if let Some(annotation) = binder.annotation {
+            return matches!(
+                body.term(walk::ungrouped(body, annotation).term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Type(TypeConstructor::Function(_))),
+                    ..
+                }
+            );
+        }
+        let Some(initializer) = binder.default else {
+            return false;
+        };
+        let initializer = walk::ungrouped(body, initializer);
+        let named = match body.term(initializer.term) {
+            Term::Lambda { .. } => return true,
+            Term::Ref(_) => initializer,
+            // `helper<i64>`, a function with its generic arguments.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                inputs,
+            } => {
+                let callee = inputs
+                    .iter()
+                    .find(|input| input.role == InputRole::Operand(Operand::Callee));
+                match callee {
+                    Some(callee) => callee.value,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        };
+        match module.bindings.get(&TermKey::new(owner, named.term)) {
+            Some(Binding::Local { at: bound, .. }) => at = *bound,
+            Some(Binding::Declarations {
+                module,
+                declarations,
+            }) => {
+                let declared = &program.modules[*module].declarations;
+                return declarations
+                    .iter()
+                    .any(|&index| names_callable(declared[index].kind));
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+/// ERR-9: whether an error is reported in the statement that binds the local
+/// at `at`, or in the lines the parser could not read whole. What such a
+/// local is says nothing sure.
+fn rejected_binding(body: &OwnerBody, at: Location, diagnostics: &Diagnostics) -> bool {
+    let Some(binder) = binder_at(body, at) else {
+        return true;
+    };
+    let statement = body.origin(binder.at).span;
+    diagnostics.as_slice().iter().any(|report| {
+        report.severity == hgl_diagnostics::Severity::Error
+            && report.primary.file == at.file
+            && report.primary.span.start < statement.end
+            && statement.start < report.primary.span.end
+    })
 }
 
 fn visit_body_bindings(body: &hir::Body, visit: &mut dyn FnMut(&hir::Local)) {
@@ -2882,8 +3004,7 @@ impl<'a> Resolver<'a> {
         } else {
             self.module_or_prelude(name)
         }?;
-        (declaration.kind == DeclarationKind::Operator || declaration.kind.binding_role().is_some())
-            .then_some(declaration.at)
+        names_callable(declaration.kind).then_some(declaration.at)
     }
 
     // ---- Looking up ----
