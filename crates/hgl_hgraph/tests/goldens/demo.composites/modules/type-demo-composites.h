@@ -1122,6 +1122,12 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl>
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Empty_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
+{
+    static constexpr bool is_concrete() noexcept { return true; }
+    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>(); }
+};
+template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Empty_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Empty";
@@ -1586,6 +1592,12 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl>
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Stocked_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>
+{
+    static constexpr bool is_concrete() noexcept { return true; }
+    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>(); }
+};
+template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Stocked_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Stocked";
@@ -1681,6 +1693,12 @@ template <>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
+{
+    static constexpr bool is_concrete() noexcept { return true; }
+    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>(); }
 };
 template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>

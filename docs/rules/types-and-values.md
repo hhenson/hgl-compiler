@@ -250,7 +250,9 @@ hgraph: partial
 - Writes an atomic of a list, a set or a dictionary, `atomic<list<i64>>`, as one
   endpoint of the whole collection (`emit/wholes.rs`), which a `burst` gives
   (SVC-16). hgraph registers it by its name, so a concrete struct in it is
-  named (`hglrt::type_named`) whether or not it has a nominal bundle (#2906).
+  named (`hglrt::type_named`) whether or not it has a nominal bundle, and one
+  that has none is a scalar of hgraph's, as a position of an atomic tuple
+  must be (#2906).
 - Writes an atomic of a tuple, and of a nullable composite, `atomic<Quote?>` and
   `atomic<list<i64>?>`, as one endpoint of the whole value or a null, whose
   delta is that optional (TYPE-16) (#2562).

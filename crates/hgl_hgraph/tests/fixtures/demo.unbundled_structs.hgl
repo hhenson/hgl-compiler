@@ -1,9 +1,10 @@
 module demo.unbundled_structs
 
 # TYPE-9, TYPE-3, GEN-10: a struct with no nominal bundle in hgraph, here for
-# a field it has no form for, for no field, or for a type pack beside a
-# generic value, is still named, so an atomic collection of it is one
-# endpoint of the whole collection (#2906).
+# a field it has no form for, for no field, for a type pack beside a
+# generic value, or for holding itself (TYPE-6), is still named, and is a
+# scalar of hgraph's, so an atomic collection or tuple of it is one endpoint
+# of the whole value (#2906).
 
 struct Pairs { pairs: list<tuple<i64, i64>> }
 struct Unit {
@@ -11,6 +12,7 @@ struct Unit {
     size: i64
 }
 struct Empty { }
+struct Link { tail: Link? = null }
 struct Packed<const N: i64, ...Ts> {
     cells: tuple<...Ts>
     sizes: list<i64, N>
@@ -45,6 +47,18 @@ fn beside_empty(xs: atomic<tuple<i64, Empty>>) -> i64 {
 }
 fn through_empties(x: i64) -> i64 => beside_empty(empties(x))
 
+fn mixed(x: i64) -> atomic<tuple<i64, Pairs?, Link>> {
+    when { return (x, Pairs(pairs: [(x, 2)]), Link(tail: Link())) }
+}
+fn mixed_first(xs: atomic<tuple<i64, Pairs?, Link>>) -> i64 {
+    when {
+        let held = xs[1]
+        if held != null and xs[2].tail != null { return held.pairs[0][0] }
+        return 0
+    }
+}
+fn through_mixed(x: i64) -> i64 => mixed_first(mixed(x))
+
 fn packs(x: i64) -> atomic<list<Packed<2, i64, str>>> {
     when { return [Packed<2, i64, str>(cells: (x, "a"), sizes: [1, 2])] }
 }
@@ -66,7 +80,10 @@ test a_dictionary_of_structs_with_an_empty_tuple {
 test a_tuple_with_an_empty_struct {
     assert eval through_empties(x: [1, 2]) == [1, 2]
 }
+test a_tuple_with_a_nullable_and_a_self_holding_struct {
+    assert eval through_mixed(x: [1, 2]) == [1, 2]
+}
 test a_list_of_structs_of_a_value_and_a_pack {
     assert eval through_packs(x: [1, 2]) == [1, 2]
 }
-# eval-run: compiler, 4 tests: C++ names of structs with no nominal bundle in atomic collections (TYPE-9, #2906)
+# eval-run: compiler, 5 tests: C++ names of structs with no nominal bundle in atomic collections and tuples (TYPE-9, #2906)

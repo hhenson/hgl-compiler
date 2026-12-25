@@ -3,10 +3,11 @@
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
-/// TYPE-9: an atomic collection of a struct that hgraph has no bundle of,
-/// for a field, for no field or for its generic parameters, compiles and
-/// crosses a connection whole: hgraph registers it by its name, which the
-/// struct's own name is part of.
+/// TYPE-9: an atomic collection or tuple of a struct that hgraph has no
+/// bundle of, for a field, for no field, for its generic parameters or for
+/// holding itself (TYPE-6), compiles and crosses a connection whole: hgraph
+/// registers a collection by its name, which the struct's own name is part
+/// of, and a tuple by the scalar each position is.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn atomic_collections_of_unbundled_structs_run_on_the_sdk() {
@@ -28,7 +29,7 @@ fn atomic_collections_of_unbundled_structs_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

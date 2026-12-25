@@ -67,14 +67,40 @@ fn a_struct_without_a_bundle_is_named() {
                 format!("struct hglrt::type_named<::hgl::m_hgl::m_::{scope}S_hgl{arguments}>\n");
             assert_eq!(types.matches(&named).count(), 1, "{named}:\n{types}");
         }
+        let scalar =
+            format!("struct hgraph::scalar_descriptor<::hgl::m_hgl::m_::S_hgl{arguments}>\n");
+        assert_eq!(types.matches(&scalar).count(), 1, "{scalar}:\n{types}");
         assert!(!types.contains("native_bundle<"), "{declared}:\n{types}");
     }
 }
 
-/// TYPE-9: a struct with a bundle is named once, as before.
+/// TYPE-9, TYPE-6: a struct that holds itself is a scalar of hgraph's too.
+/// An abstract struct has neither a name nor a scalar (#2778).
+#[test]
+fn a_self_holding_struct_is_a_scalar_and_an_abstract_one_is_not() {
+    let types = types(
+        "module m\n\
+         struct Link { tail: Link? = null }\n\
+         abstract struct Base { x: i64 }\n\
+         struct Kid: Base { y: i64 }\n",
+    );
+    assert_eq!(
+        types
+            .matches("struct hgraph::scalar_descriptor<::hgl::m_hgl::m_::Link_hgl>\n")
+            .count(),
+        1,
+        "{types}"
+    );
+    assert_eq!(types.matches("scalar_descriptor<").count(), 1, "{types}");
+    assert!(!types.contains("type_named<::hgl::m_hgl::m_::Base_hgl>"));
+}
+
+/// TYPE-9: a struct with a bundle is named once, as before, and has its
+/// schema from the bundle alone.
 #[test]
 fn a_struct_with_a_bundle_is_named_once() {
     let types = types("module m\nstruct S { size: i64 }\n");
     assert_eq!(types.matches("struct hglrt::type_named<").count(), 2);
     assert_eq!(types.matches("struct hgraph::native_bundle<").count(), 1);
+    assert!(!types.contains("scalar_descriptor<"), "{types}");
 }
