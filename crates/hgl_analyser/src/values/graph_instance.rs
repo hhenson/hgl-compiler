@@ -46,6 +46,8 @@ pub(crate) struct GraphDestinations {
     /// A known tuple's index whose category awaited selection (FN-3).
     unsettled_tuple_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
+    /// The dictionaries whose key type the source did not know (EXPR-9).
+    unsettled_keys: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     /// The sequences of loops already reported in source (CTRL-12, CTRL-15).
     rejected_sequences: HashSet<Location>,
@@ -62,6 +64,7 @@ impl GraphDestinations {
         let mut index_bases = HashSet::new();
         let mut unsettled_tuple_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
+        let mut unsettled_keys = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
         let mut rejected_sequences = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -91,6 +94,10 @@ impl GraphDestinations {
             };
             if !whole(&value.ty) {
                 expressions.insert(value.at);
+            }
+            if matches!((&value.kind, &value.ty), (ExprKind::Pairs(_), Type::Dict { key, .. }) if !whole(key))
+            {
+                unsettled_keys.insert(value.at);
             }
             match &value.kind {
                 ExprKind::Range { lower, upper } => {
@@ -165,6 +172,7 @@ impl GraphDestinations {
             index_bases,
             unsettled_tuple_indices,
             list_assignments,
+            unsettled_keys,
             unsettled_iterations,
             rejected_sequences,
             replay_source,
@@ -615,10 +623,21 @@ impl GraphDestinations {
             }
             NodeMut::Expression(Expr {
                 kind: ExprKind::Pairs(entries),
-                ty: Type::Dict { key, value },
+                ty: ty @ Type::Dict { .. },
                 at,
                 ..
             }) => {
+                if self.unsettled_keys.contains(at) {
+                    crate::key_types::check_inferred_key(
+                        typer.env.program,
+                        ty,
+                        *at,
+                        typer.results.diagnostics,
+                    );
+                }
+                let Type::Dict { key, value } = &*ty else {
+                    unreachable!("the pattern names a dictionary");
+                };
                 let settled = (self.expressions.contains(at), true);
                 for (entry_key, entry_value) in entries {
                     if whole(key) {

@@ -1291,22 +1291,23 @@ impl<'a> Typer<'a> {
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
         // commit the complete reads only once both types are available.
-        let mut known = [Vec::new(), Vec::new()];
+        let mut read = [Vec::new(), Vec::new()];
         let mut has_null = [false, false];
         let mark = self.mark();
         for pair in &items {
             for (side, part) in pair.entries().into_iter().take(2).enumerate() {
                 has_null[side] |= branch_is_null(&part);
                 if !branch_takes_its_type(&part) {
-                    known[side].push(self.expression(&part, Some(&Type::Unknown)).ty);
+                    read[side].push(self.expression(&part, Some(&Type::Unknown)));
                 }
             }
         }
         self.take_back(mark, false);
+        let known = [0, 1].map(|side| read[side].iter().map(|entry| &entry.ty).collect::<Vec<_>>());
         // EXPR-9: a key or a value that is a connection of `signal` rejects
         // where no other type is expected of it, as an entry of brackets does.
         let misplaced = expected.is_some_and(|expected| !open(expected));
-        if !misplaced && known.iter().flatten().any(is_signal) {
+        if !misplaced && known.iter().flatten().any(|ty| is_signal(ty)) {
             let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
             let parts: Vec<Expr> = parts
                 .iter()
@@ -1315,8 +1316,18 @@ impl<'a> Typer<'a> {
             self.signal_entries(&parts, "an entry of a dictionary", "EXPR-9");
             return (ExprKind::Unread, Type::Unknown);
         }
+        let [keys, values] = [0, 1].map(|side: usize| read[side].iter().collect::<Vec<_>>());
+        let waits = self.columns_wait([&keys, &values], has_null);
         let [key, value] = std::array::from_fn(|side| {
-            sequence_element(&known[side].iter().collect::<Vec<_>>(), has_null[side])
+            let of = sequence_element(&known[side], has_null[side]);
+            if waits[side] {
+                of.map(|ty| match ty {
+                    Type::Nullable(_) => Type::Nullable(Box::new(Type::Unknown)),
+                    _ => Type::Unknown,
+                })
+            } else {
+                of
+            }
         });
         if (key.is_none() || value.is_none()) && !expected.is_some_and(open) {
             self.results.diagnostics.emit(error(
@@ -1334,6 +1345,36 @@ impl<'a> Typer<'a> {
         };
         self.check_inferred_key(&ty, node);
         self.pairs(&items, Some(&ty), fit)
+    }
+
+    /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
+    /// waits for a graph value that can still change the type the entries
+    /// share, as one of a list does. Where the first entry of either has its
+    /// type, one that waits repairs no conflict among those that have theirs,
+    /// and the dictionary is judged now.
+    fn columns_wait(&self, columns: [&[&Expr]; 2], has_null: [bool; 2]) -> [bool; 2] {
+        if !self.modes.graph() {
+            return [false; 2];
+        }
+        let conflicts = |side: usize| {
+            let settled = || columns[side].iter().filter(|entry| whole(&entry.ty));
+            let known: Vec<_> = settled().map(|entry| &entry.ty).collect();
+            columns[side].first().is_some_and(|first| whole(&first.ty))
+                && sequence_element(&known, has_null[side]).is_some_and(|of| {
+                    settled().any(|entry| {
+                        !(self.admits(&of, &entry.ty)
+                            || is_integer_literal(entry) && accepts_float(&of))
+                    })
+                })
+        };
+        if conflicts(0) || conflicts(1) {
+            return [false; 2];
+        }
+        columns.map(|column| {
+            column.iter().any(|entry| {
+                !whole(&entry.ty) && super::shared_packs::waiting_for_input(self, entry)
+            })
+        })
     }
 
     fn check_inferred_key(&mut self, ty: &Type, node: &SourceUse) {
@@ -1433,8 +1474,8 @@ impl<'a> Typer<'a> {
             // (`keyed_literal`): an eval cell of a generic target's
             // `dict<str, V>` says what `V` is from its values (#838).
             (Some(Type::Dict { .. }), Some((key, value))) => {
-                let side = |declared: &Type, column: &[&Expr], has_null: bool| {
-                    if whole(declared) {
+                let side = |declared: &Type, column: &[&Expr], has_null: bool, waits: bool| {
+                    if whole(declared) || waits {
                         return declared.clone();
                     }
                     let known: Vec<&Type> = column
@@ -1446,9 +1487,10 @@ impl<'a> Typer<'a> {
                 };
                 let keys: Vec<&Expr> = entries.iter().map(|(key, _)| key).collect();
                 let values: Vec<&Expr> = entries.iter().map(|(_, value)| value).collect();
+                let waits = self.columns_wait([&keys, &values], [key_null, value_null]);
                 Type::Dict {
-                    key: Box::new(side(key, &keys, key_null)),
-                    value: Box::new(side(value, &values, value_null)),
+                    key: Box::new(side(key, &keys, key_null, waits[0])),
+                    value: Box::new(side(value, &values, value_null, waits[1])),
                 }
             }
             (Some(expected), Some(_)) => expected.clone(),
