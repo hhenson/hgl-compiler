@@ -75,7 +75,7 @@ The answers are in comment 172045 on hgl-compiler#2929, those to 7 and 9 in hgl_
 9. No: an unused node is wired out, as in hgraph; `null_sink` keeps one (hgl_spec#643, which replaces the answer of 21 December). The pruning is part of making the plan, at start (DESIGN.md 6).
 10. Yes: the result of `reduce` ticks in every cycle a member ticks, as a lifted call does (patterns 7). `drop_dups` stays the program's own choice; a property on an output that drops equal values may be considered later.
 11. Yes: a feedback carries the cycle's delta, one smallest step later (patterns 4).
-12. `mesh` will come, so "no room is kept" is withdrawn. It is not in version 1; dynamic-children 5 says how ranks between members can change later.
+12. `mesh` will come, so "no room is kept" is withdrawn. It is not in version 1; dynamic-children 5 says how ranks between members can change later. Answered since, on hgl-compiler#3022: its spelling, which keys a result shows, that equal calls are one mesh, and that any reader may ask a mesh by key (`mesh.md`).
 13. Yes, but the owner validates each case: where hgraph and a rule differ, hgl-rust follows the rule and the case joins the list of differences (part D) with its program. It counts as settled only after that, since the rule may be the bad one.
 14. Time is given at ingress, in the cycle that takes the value, and engine time never goes back. Back-pressure is the queue and its limits, by the engine's rules (DESIGN.md 14).
 
