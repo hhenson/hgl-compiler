@@ -49,6 +49,8 @@ mod collection_operations;
 mod composite_entries;
 #[path = "emit/core_filters.rs"]
 mod core_filters;
+#[path = "emit/elements.rs"]
+mod elements;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/fixed_lists.rs"]

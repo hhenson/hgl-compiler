@@ -15,7 +15,10 @@ fn passes(name: &str, source: &str) {
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let said = text(&output.stdout) + &text(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{said}");
-    let summary = format!("{} passed, 0 failed, 0 not run", source.matches("\ntest ").count());
+    let summary = format!(
+        "{} passed, 0 failed, 0 not run",
+        source.matches("\ntest ").count()
+    );
     assert!(said.contains(&summary), "{said}");
     let rejections = source.matches("# expect-error").count();
     assert!(
