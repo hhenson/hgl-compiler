@@ -1215,14 +1215,16 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"command", ::hgraph::TS<::hgraph::Int>> command_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        // TIME-7, END-4: a write that would make `out` valid again fails.
+        ::hglrt::Invalidation invalidated_;
         // when, line 266 (TIME-3)
         {
             if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d72_(0.0, 0.0, ::hglrt::checked_value(command_hgl), 0))
             {
-                out_.set(::hglrt::checked_value(command_hgl));
+                out_.set(invalidated_.admit(out_, ::hglrt::checked_value(command_hgl)));
                 return;
             }
-            ::hglrt::fn_invalidate(out_);
+            (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
         }
     }
 };

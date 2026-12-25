@@ -16,12 +16,9 @@ const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(
 /** A price moved by `bps` basis points of itself. */
 const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
 
-/** A bid and an ask as one quote. */
-const fn quote_of(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
-
 /** The fair price: the mid of the latest quote, moved by the skew. */
 export fn fair(bid: f64, ask: f64, skew_bps: f64) -> f64 {
-    let market = quote_of(bid, ask)
+    let market = Quote(bid: bid, ask: ask)
     return shifted(mid_of(market), skew_bps)
 }
 
@@ -29,7 +26,7 @@ export fn fair(bid: f64, ask: f64, skew_bps: f64) -> f64 {
 export fn widest_spread_bps(bid: f64, ask: f64) -> f64 {
     state widest: f64 = 0.0
     when {
-        let spread = spread_bps_of(quote_of(bid, ask))
+        let spread = spread_bps_of(Quote(bid: bid, ask: ask))
         if spread > widest {
             widest = spread
             return widest

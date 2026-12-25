@@ -9,6 +9,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::fit::{nullable, placed};
+use super::list_extent::ListConstant;
 use crate::hir::{Expr, ExprKind};
 use crate::program::Program;
 
@@ -209,11 +210,11 @@ impl<'a> Typer<'a> {
     /// with what it is as a constant of the property's element or key
     /// type (`crate::constant`). One that is no constant is known only
     /// as the program runs, and is left out.
-    fn delta_entries(
+    fn delta_entries<'w>(
         &self,
-        written: &[(usize, Written<'_>, Type)],
+        written: &[(usize, Written<'w>, Type)],
         position: usize,
-    ) -> Vec<(Location, ConstantValue)> {
+    ) -> Vec<(Written<'w>, ConstantValue)> {
         let mut entries = Vec::new();
         for (_, value, ty) in written.iter().filter(|(at, _, _)| *at == position) {
             let element = match ty {
@@ -239,7 +240,7 @@ impl<'a> Typer<'a> {
                     entry
                 };
                 if let Ok(constant) = self.read_value(entry, Some(element)) {
-                    entries.push((entry.at(), constant));
+                    entries.push((entry, constant));
                 }
             }
         }
@@ -298,6 +299,7 @@ impl<'a> Typer<'a> {
             Some(ConstantValue::Int(size)) => Some(*size),
             _ => None,
         };
+        let mut constants = Vec::new();
         // TYPE-16f.1, TYPE-16f.7: the size a compile-time constant
         // written for `size_modified` gives, when it is no reduction.
         let given = written
@@ -306,6 +308,7 @@ impl<'a> Typer<'a> {
             .and_then(|(_, value, expected)| {
                 let constant = self.read_value(*value, Some(expected)).ok()?;
                 note_symbolic(&constant, value.at());
+                constants.push((*value, constant.clone()));
                 match constant {
                     ConstantValue::Int(size) if size >= 0 => Some(size),
                     _ => None,
@@ -315,8 +318,10 @@ impl<'a> Typer<'a> {
         // holds positions.
         let mut outside = Vec::new();
         for position in [0, 1] {
-            for (at, value) in self.delta_entries(written, position) {
+            for (entry, value) in self.delta_entries(written, position) {
+                let at = entry.at();
                 note_symbolic(&value, at);
+                constants.push((entry, value.clone()));
                 let ConstantValue::Int(value) = value else {
                     continue;
                 };
@@ -336,6 +341,27 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 outside.push((at, value, bound));
+            }
+        }
+        // UNIT-13: an `updated` or a `removed` that names a null constant.
+        for (_, value, expected) in written.iter().filter(|(position, _, _)| *position < 2) {
+            if value.ungrouped().aggregate().is_none()
+                && let Ok(constant @ ConstantValue::Null) = self.read_value(*value, Some(expected))
+            {
+                constants.push((*value, constant));
+            }
+        }
+        for (written, value) in constants {
+            let value = match value {
+                ConstantValue::Int(value) => ListConstant::Int(value),
+                ConstantValue::Null => ListConstant::Null,
+                _ => continue,
+            };
+            // EXPR-1: the typed value has the place of what a group holds,
+            // or the group's.
+            for at in [written.at(), written.ungrouped().at()] {
+                let known = self.delta_constants.entry(at).or_insert(Some(value));
+                *known = known.filter(|known| *known == value);
             }
         }
         let rejected = !outside.is_empty();
@@ -392,7 +418,8 @@ impl<'a> Typer<'a> {
             let clash = removed
                 .iter()
                 .find(|(_, other)| other.equals(&value) == Some(true))
-                .map(|(gone, _)| *gone);
+                .map(|(gone, _)| gone.at());
+            let changed = changed.at();
             if let Some(gone) = clash {
                 let later = if gone.span.start > changed.span.start {
                     gone

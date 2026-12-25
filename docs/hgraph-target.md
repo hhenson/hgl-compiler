@@ -219,10 +219,54 @@ namespace hgl_native::std_hgl::text_hgl::n_
 - The functions are in source order, their parameters as declared. An
   argument the caller leaves out is filled in by the caller (UNIT-8).
 - A parameter is taken by value, and by `const` reference where it can hold
-  memory of its own: `str`, `bytes`, a nullable of either, a list.
+  memory of its own: `str`, `bytes`, a nullable of either, a list, a struct, a
+  native type.
+- Types come first, then the functions, then the adaptors.
 - The header includes what its signatures name, and not `<hglrt/hglrt.h>`.
 - The source defines nothing until the author does, so a function not
   implemented cannot run and give a made-up result (NATIVE-7).
+
+**A native type** (NATIVE-6) is a shared pointer to data that the author defines in
+the source, so nothing can change a value once it is made. This is
+`native type Wire { peer: Address }` of module `demo.wires`:
+
+```cpp
+struct Wire_hgl
+{
+    /// What a value holds. The author defines it, and the functions below.
+    struct data;
+
+    static bool same(const data& lhs, const data& rhs);
+    static ::std::size_t hash(const data& value);
+    static ::hgraph::Str text(const data& value);
+    static ::hgl_native::demo_hgl::wires_hgl::n_::Address_hgl peer_hgl(const data& value);
+
+    ::std::shared_ptr<const data> held;
+
+    friend bool operator==(const Wire_hgl& lhs, const Wire_hgl& rhs);  // by `same`
+};
+
+::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl wire_hgl(::hgraph::Int number_hgl);
+```
+
+The author defines `data` and each function:
+
+```cpp
+struct Wire_hgl::data { ::hgraph::Int number; Address_hgl peer; };
+bool Wire_hgl::same(const data& lhs, const data& rhs) { return lhs.number == rhs.number; }
+Wire_hgl wire_hgl(::hgraph::Int number) { return {::std::make_shared<const Wire_hgl::data>(number, Address_hgl{})}; }
+```
+
+- `same` is HGL's `==` of two values, and `hash` places one as a key. Two values
+  that `same` calls equal must have one `hash`. `text` is what a failed test
+  prints.
+- Each property is one function, named after it. A struct it gives is one of the
+  header's own, which the generated code converts.
+- Any thread may call these functions.
+- A function that gives a value with an empty `held` fails the call, naming the
+  function. So none is ever given one.
+- The program's type is this one. The module's types header includes the
+  provider's header, and tells hgraph the type's name, hash and text.
 
 **A native adaptor** (SVC-30, core's CSVC-9) is a class in its module's
 header, after the functions. This is module `std.file`, whose channel is
@@ -269,7 +313,22 @@ struct file_reader_hgl
   it, as a plain struct with every field in order or an `enum class`. One of
   another module is in `m_::` and that module's path inside the namespace.
   The generated call converts at the boundary.
+- `requestor_id` and `request_id` are the library's own types,
+  `::hglrt::requestor_id` and `::hglrt::request_id` of `<hglrt/service_ids.h>`, on
+  both sides, so a request's key is a `std::tuple` of the two (CSVC-6). A provider
+  copies a key and gives it back: an answer whose request is gone is dropped.
 - `<hglrt/connector.h>` (#2570) declares `link` and `connector`.
+- An offer may come with a token (CSVC-9, item 9), a `std::shared_ptr` to an
+  object of the author's: `out.try_send(piece, std::move(room))`. It is moved, as
+  a copy that the author keeps puts off its destructor. The connector lets it go
+  when the cycle that took the offer has ended, and several in the order of their
+  offers. That says that the program is done with the piece, and not always that
+  it had it: a token also goes as the call returns where the offer is refused or
+  no call names the channel, when the run ends with an arrival that no cycle
+  took, and under `conflate` as a later offer brings one. The destructor may run
+  on any thread and after the adaptor has gone. It may call `try_send` and set
+  the status, and may not wait or throw
+  ([example](../examples/venue-link/README.md)).
 - A `make` that gives no object fails the run, naming the adaptor. An
   application or an integration test that binds the adaptor runs it
   ([example](../examples/venue-link/README.md)).
@@ -320,22 +379,28 @@ declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
 `hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`,
-`hglrt/connector.h` and `hglrt/collections.h`, stay where they are. Native
-adaptors are of format 1: each release that wrote it without them rejects a
-module that declares one, and a module with none keeps its bytes.
+`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h` and
+`hglrt/service_ids.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
+rejects a module that declares one, and a module with none keeps its bytes.
 
 A header has the first format that writes all its module declares. Format 2 is
-that of a module with a native adaptor of the types marked 2 below. A committed
-header of format 1 that leaves such an adaptor out is accepted, as is no header
-where format 1 would have none for the module: the adaptor is then reported
-where a run binds it, until `hgl prepare` writes the header again.
+that of a module with a native adaptor of the types marked 2 below, and format 3
+that of one with a native type, with a value function that takes or gives a
+struct, or with an adaptor of the types marked 3. A committed header of an earlier
+format that leaves a declaration out is accepted, as is no header where format 1
+would have none for the module: the declaration is then reported where the program
+uses it, until `hgl prepare` writes the header again.
 
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
-nullable of one, or a `list` of one with no fixed size. Reported and left
-out: a native candidate, a native type, a native temporal function, a
+nullable of one, a `list` of one with no fixed size, a native type of its own
+module, or a struct of what an adaptor's parameter may hold; and a native type
+whose properties are of what that parameter may be (below, both formats).
+Reported and left out: a native candidate, a native temporal function, a
 generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
-function with no result, one declared for tests, and any other type (#2106).
+function with no result, a declaration for tests, a property with the name of
+its type, and any other type (#2106), a native type of another module among
+them.
 
 Written for a native adaptor that is not generic, where a scalar is one of
 those above:
@@ -347,10 +412,11 @@ those above:
 | | 2 | Those, a `list` with or without a size, a `set`, a `dict`, a tuple, a `result<T, error>`, a struct, and a nullable or an `atomic` of any, at any depth |
 | The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
 | | 2 | Any of what a parameter may be, but for a tuple, or one in it, that is not in an `atomic` or a `result` |
+| Either | 3 | Those, with a `requestor_id` or a `request_id` wherever a scalar is, but as the key of a `set` or a `dict` |
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
-as a key, the delta of a tuple, a native type, `any` and a window are reported
-(#2483).
+as a key, the delta of a tuple, a native type that a module declares, `any` and a
+window are reported (#2483).
 
 A run that calls a channel whose result has a delta of its own is reported at
 the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
@@ -368,7 +434,7 @@ project's, a path library's or a fetched one's. Nothing is written there.
    tree's `native/hgraph/` is an include root, so it may include headers of
    its own from there. It is one file for each module.
 3. Before anything is linked, its object is asked for each function the
-   author defines, an adaptor's `make` among them.
+   author defines, an adaptor's `make` and a native type's among them.
 4. It is linked into each executable that links the module or calls it.
 
 A build is reused only while every file under each tree's `native/hgraph/` is

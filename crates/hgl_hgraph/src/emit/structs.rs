@@ -60,6 +60,7 @@ use super::forms::Family;
 use super::graphs::{Printer, WIRING};
 use super::keyed::id;
 use super::names;
+use super::natives::is_native_value;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::types::{Declaring, cpp_type, cpp_type_in};
@@ -196,21 +197,28 @@ fn bundle_field(
         Type::Named { .. } if enumeration(program, ty) => cpp_type(program, ty),
         // CSVC-6, CSVC-23: the id of a client or of a request is a scalar of
         // the library's (service_ids.h), so a request's key is a tuple of two.
-        Type::Named { .. } if id(program, ty) => cpp_type(program, ty),
+        // NATIVE-6: a native type of the program is a scalar of its provider's.
+        Type::Named { .. } if id(program, ty) || is_native_value(program, ty) => {
+            cpp_type(program, ty)
+        }
         // ERR-2, ERR-4: an error and a result are atomics of hgraph's, as
         // they are alone (`lifting`). Core's `response` holds one (CSVC-7).
         Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
-        // or nothing, as hgraph's `Optional` of it (`std::optional<S>`).
+        // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
+        // an optional error or result (ERR-15) the atomic it is.
         Type::Nullable(inner)
             if matches!(
                 **inner,
                 Type::Scalar(_)
+                    | Type::Error
+                    | Type::Result { .. }
                     | Type::Named {
                         kind: NamedKind::Struct,
                         ..
                     }
-            ) || enumeration(program, inner) =>
+            ) || enumeration(program, inner)
+                || is_native_value(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;
             Some(format!("::hgraph::Optional<{payload}>"))
@@ -861,6 +869,7 @@ impl Family for Structs {
         }
         let written = emitter.expression(scope, value);
         let ty = child_type(emitter, scope, place);
+        let written = emitter.admitted(&view, &written);
         let published = emitter.temporal_publish(&ty, &view, &written, *at);
         text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
         true
@@ -1019,7 +1028,7 @@ impl Emitter<'_> {
                 };
                 let child = format!("::{ns}::field_port<{index}>({port})");
                 if save_parent {
-                    printer.saved.save(port, index);
+                    printer.saved.save(port, super::graphs::Slot::Field(index));
                 }
                 child
             }

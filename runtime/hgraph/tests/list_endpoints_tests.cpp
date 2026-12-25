@@ -346,4 +346,36 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
     }
 }
 
+TEST_CASE("which list writes give an invalid list a value (TIME-7, END-3)") {
+    using Given = hglrt::gives_value<Growing>;
+    using GivenPair = hglrt::gives_value<Pair>;
+    using Delta = list_delta<list<i64>>;
+    using PairDelta = list_delta<std::array<i64, 2>>;
+    const hglrt::not_held none;
+    CHECK(Given::of(none, list<i64>{}));
+    CHECK(Given::of(none, list<i64>{1}));
+    // One that leaves no position makes the list valid and empty; one that
+    // leaves positions and gives none a value does not.
+    CHECK(Given::of(none, Delta{}));
+    CHECK(Given::of(none, Delta{.updated = {{0, 1}}}));
+    CHECK_FALSE(Given::of(none, Delta{.size_modified = 2}));
+    CHECK(GivenPair::of(none, std::array<i64, 2>{1, 2}));
+    CHECK_FALSE(GivenPair::of(none, PairDelta{}));
+    CHECK(GivenPair::of(none, PairDelta{.updated = {{1, 5}}}));
+    // A position outside the list is the publication's failure (TYPE-16f).
+    CHECK_FALSE(GivenPair::of(none, PairDelta{.updated = {{0, 1}, {2, 5}}}));
+    // TYPE-16e: a list that an earlier write left with positions.
+    struct Sized {
+        std::size_t count;
+        [[nodiscard]] std::size_t size() const { return count; }
+        hglrt::not_held operator[](std::size_t) const { return {}; }
+    };
+    const Sized two{2};
+    CHECK_FALSE(Given::of(two, Delta{}));
+    CHECK_FALSE(Given::of(two, Delta{.size_modified = -1}));
+    CHECK(Given::of(two, Delta{.size_modified = -2}));
+    CHECK(Given::of(two, Delta{.size_modified = 0}));
+    CHECK(Given::of(two, Delta{.updated = {{1, 5}}}));
+}
+
 } // namespace

@@ -286,6 +286,25 @@ void publish_as_form(const O& out, const V& value, std::source_location where) {
     }
 }
 
+/// Whether what a node publishes to an endpoint of the schema `S` that is not
+/// valid makes it valid (TIME-7): `of(endpoint, value)`, for a value or a
+/// delta. A complete value does, and so does the delta of a form that
+/// publishes whole and of a set or a dictionary, which one that names no
+/// change makes valid and empty. A form whose delta can leave it without a
+/// value specializes this beside its `publisher`. `endpoint` is what the value
+/// is about to be published to, or `not_held`.
+template <class S>
+struct gives_value {
+    template <class E, class V>
+    static bool of(const E&, const V&) {
+        return true;
+    }
+};
+
+/// The endpoint of a position that a list does not have yet, for
+/// `gives_value`: it holds nothing.
+struct not_held {};
+
 /// `valid<T>(input: endpoint<T>) -> bool` (END-1, END-7, END-9, END-10):
 /// whether the endpoint holds a payload, of a collection whether any child
 /// does, of a window whether it holds a value, and of a `ref` parameter
@@ -663,10 +682,9 @@ void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);
 
 /// `invalidate<T>(input: endpoint<T>)` (END-4): clears the validity,
 /// modification, payload and delta of the node's own result, `out`, or of a
-/// child of it. "Within a producer evaluation the last action determines
-/// the state": a publication after it in the same evaluation leaves the
-/// endpoint valid and modified. It takes an output's view: an input's
-/// value is its producer's to clear.
+/// child of it. A later write of the same evaluation that gives it a value is
+/// an error, which `Invalidation` finds. It takes an output's view: an
+/// input's value is its producer's to clear.
 template <class E>
     requires requires(const E& endpoint) { endpoint.begin_mutation(endpoint.evaluation_time()); }
 void fn_invalidate(const E& endpoint) {
@@ -692,6 +710,67 @@ template <class K, class V>
 void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
     static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
 }
+
+/// The mark that an evaluation has invalidated its node's result (TIME-7,
+/// END-4): "No write follows an `invalidate` in one evaluation". Each write of
+/// a node that can do both goes through it, and one that would make the result
+/// valid again fails before it publishes, with
+/// `value.write_after_invalidate`. It lives in the evaluation alone.
+class Invalidation {
+  public:
+    /// `invalidate(out)` runs.
+    void mark() { marked_ = true; }
+
+    /// `value`, a value or a delta that is about to be published to `out`, the
+    /// result or a part of it. Fails where it would give that a value.
+    template <class E, class V>
+    V&& admit(const E& out, V&& value, std::source_location where = std::source_location::current()) const {
+        if (marked_ && gives_value<schema_of<E>>::of(out, static_cast<const std::remove_cvref_t<V>&>(value))) {
+            refuse(where);
+        }
+        return std::forward<V>(value);
+    }
+
+    /// A designation is about to be given to a `ref` result. Any one counts as
+    /// its value, the empty one too (FN-16, END-10).
+    void designate(std::source_location where = std::source_location::current()) const {
+        if (marked_) {
+            refuse(where);
+        }
+    }
+
+    /// Runs `call`, a native's that takes `out` or a part of it as a `var`
+    /// endpoint (FN-15). Only the native knows what it writes, so what it
+    /// leaves is looked at once it returns.
+    template <class E, class F>
+    decltype(auto) lend(const E& out, F&& call,
+                        std::source_location where = std::source_location::current()) const {
+        if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+            std::forward<F>(call)();
+            returned(out, where);
+        } else {
+            decltype(auto) result = std::forward<F>(call)();
+            returned(out, where);
+            return result;
+        }
+    }
+
+  private:
+    [[noreturn]] static void refuse(std::source_location where) {
+        fail(codes::write_after_invalidate, "`out` is given a value after `invalidate(out)` in the same evaluation",
+             where);
+    }
+
+    template <class E>
+    void returned(const E& out, std::source_location where) const {
+        if (marked_ && fn_valid(out)) {
+            fn_invalidate(out);
+            refuse(where);
+        }
+    }
+
+    bool marked_{};
+};
 
 /// `is_active<T>(input: endpoint<T>) -> bool` (END-5, TIME-9): the current
 /// activity of the node's direct input, whether a publication of it wakes

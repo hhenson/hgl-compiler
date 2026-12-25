@@ -31,15 +31,9 @@ impl Builder<'_, '_> {
         sequence: &Expr,
         mut entry: &Expr,
     ) -> Operand {
-        let result = extent(&value.ty);
-        let Some((element, Some(count))) = result else {
-            let reason =
-                if matches!(result, Some((_, None))) && sequence.category == ValueCategory::Value {
-                    &reasons::UNSIZED_COMPOSED_LIST
-                } else {
-                    &reasons::COMPOSED_LIST_SIZE
-                };
-            return self.refused(value, Unwritten::new(value.at, reason));
+        let Some((element, count)) = extent(&value.ty) else {
+            let refusal = Unwritten::new(value.at, &reasons::COMPOSED_LIST_SIZE);
+            return self.refused(value, refusal);
         };
         let over = if sequence.category == ValueCategory::Value {
             crate::each::ordinary(&self.here(), names, sequence)

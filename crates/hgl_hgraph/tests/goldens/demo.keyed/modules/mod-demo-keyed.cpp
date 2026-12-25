@@ -14,37 +14,39 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"step", ::hgraph::TS<::hgraph::Int>> step_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TSS<::hgraph::Int>> out_)
     {
+        // TIME-7, END-4: a write that would make `out` valid again fails.
+        ::hglrt::Invalidation invalidated_;
         ::hglrt::KeyedEvaluation<decltype(out_)> keyed_evaluation_{out_};
         keyed_evaluation_.run([&](auto& out_) {
             // when, line 14 (TIME-3)
             {
                 if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}});
+                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}}));
                     return;
                 }
                 if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, ::hglrt::set<::hgraph::Int>{1});
+                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set<::hgraph::Int>{1}));
                     return;
                 }
                 if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 2, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, ::hglrt::set<::hgraph::Int>{1, 2});
+                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set<::hgraph::Int>{1, 2}));
                     return;
                 }
                 if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 3, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{9}});
+                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{9}}));
                     return;
                 }
                 if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 5, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{2, 3}, ::hglrt::set<::hgraph::Int>{}});
-                    ::hglrt::keyed_publish(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{1, 2}});
+                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{2, 3}, ::hglrt::set<::hgraph::Int>{}}));
+                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{1, 2}}));
                     return;
                 }
-                ::hglrt::fn_invalidate(out_);
+                (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
             }
         });
     }
@@ -310,39 +312,41 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"step", ::hgraph::TS<::hgraph::Int>> step_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> out_)
     {
+        // TIME-7, END-4: a write that would make `out` valid again fails.
+        ::hglrt::Invalidation invalidated_;
         // when, line 92 (TIME-3)
         {
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{}});
+                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{}}));
                 return;
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}}), ::hglrt::set<::hgraph::Str>{}});
+                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}}), ::hglrt::set<::hgraph::Str>{}}));
                 return;
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 2, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 9}}), ::hglrt::set<::hgraph::Str>{}});
+                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 9}}), ::hglrt::set<::hgraph::Str>{}}));
                 return;
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 3, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"B"}}});
+                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"B"}}}));
                 return;
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 5, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict<::hgraph::Str, ::hgraph::Int>{});
+                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}));
                 return;
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 6, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}}));
+                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}})));
                 return;
             }
-            ::hglrt::fn_invalidate(out_);
+            (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
         }
     }
 };

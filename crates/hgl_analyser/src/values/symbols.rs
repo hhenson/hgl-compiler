@@ -1491,6 +1491,29 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-33: the call of `operator`, core's `make_set_` or `make_dict_`
+    /// called `name`, that a literal at `at` is. `literal` is its type as
+    /// the literal alone, and `place` the one expected of it (GEN-5).
+    pub(super) fn call_of_literal(
+        &mut self,
+        name: &'static str,
+        operator: OperatorRef,
+        given: Vec<Given>,
+        at: Location,
+        literal: &Type,
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let symbol = Symbol {
+            form: Form::Named,
+            text: name,
+            at,
+            rule: "EXPR-33",
+            unjudged: literal.clone(),
+            place: place.cloned(),
+        };
+        self.call_symbol(symbol, operator, given)
+    }
+
     /// The operator of core's module that a symbol stands for, by its
     /// name: `add_` for `+`. GEN-4 and UNIT-3 apply to symbol calls too.
     pub(super) fn symbol_operator(

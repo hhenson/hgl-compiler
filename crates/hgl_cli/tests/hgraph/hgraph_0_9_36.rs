@@ -209,7 +209,8 @@ fn sequenced(step: i64) -> set<i64> {
 }
 
 # TIME-7, END-3, END-4: cancel inside a held child, then withdraw and
-# replace it. Only the replacement removes 10. Its empty sibling stays quiet.
+# replace it. Only the replacement removes 10. A cycle after an invalidation
+# starts afresh.
 fn nested(step: i64) -> dict<i64, dict<i64, i64>> {
     inject out
     when {
@@ -226,20 +227,20 @@ fn nested(step: i64) -> dict<i64, dict<i64, i64>> {
             out = add
         }
         if step == 4 {
+            out = add
             invalidate(out)
-            if valid(out) || modified(out) { return }
-            out = [1: [12: 200], 2: []]
-            if delta_value(out) != add { invalidate(out) }
         }
+        if step == 5 { out = [1: [12: 200], 2: []] }
     }
 }
 
 test nested_writes_publish_only_the_net_change {
-    assert eval nested(step: [1, 2, 3, 4]) == [
+    assert eval nested(step: [1, 2, 3, 4, 5]) == [
         [1: [10: 100], 2: []],
         _,
         delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200], removed: [10])]),
-        delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [12: 200])]),
+        _,
+        [1: [12: 200], 2: []],
     ]
 }
 
@@ -289,10 +290,6 @@ fn invalidating(step: i64) -> dict<i64, atomic<Fill>> {
             invalidate(out)
             return
         }
-        if step == 2 {
-            invalidate(out)
-            if valid(out) || modified(out) { return }
-        }
         let change = delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])
         out = change
         if delta_value(out) != change { invalidate(out) }
@@ -311,11 +308,11 @@ fn dictionary_wakes(step: i64) -> bool => awake(invalidating(step))
 fn membership_wakes(step: i64) -> bool => key_wake(keys(invalidating(step)))
 
 test unset_stays_quiet {
-    assert eval dictionary_wakes(step: [0, 1, 2, 0]) == [_, true, true, false]
+    assert eval dictionary_wakes(step: [0, 1, 2, 0, 1]) == [_, true, true, false, true]
 }
 
 test same_keys_stay_quiet {
-    assert eval membership_wakes(step: [1, 2, 0]) == [true, _, false]
+    assert eval membership_wakes(step: [1, 2, 0, 1]) == [true, _, false, true]
 }
 
 # TIME-7, END-3, END-5, SET-1: the order of a whole write and a delta
@@ -661,12 +658,14 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         directories
     };
     // Builds the runtime library in a configured build directory, in
-    // `config` where the generator is multi-config.
+    // `config` where the generator is multi-config. How many jobs is the
+    // caller's to say, `CMAKE_BUILD_PARALLEL_LEVEL`: a `--parallel` with no
+    // number has Ninja start one for each processor.
     let build = |name: &str, config: Option<&str>| {
         std::process::Command::new(&cmake)
             .arg("--build")
             .arg(root.join(format!("build-{name}")))
-            .args(["--target", "hglrt", "--parallel"])
+            .args(["--target", "hglrt"])
             .args(config.iter().flat_map(|config| ["--config", config]))
             .output()
             .expect("CMake runs")

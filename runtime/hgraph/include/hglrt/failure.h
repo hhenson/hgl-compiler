@@ -49,6 +49,9 @@ namespace codes {
 /// A read needs a value that is not there: a payload, a child that is not
 /// valid, a whole that is not all valid (TIME-1, ERR-14).
 inline constexpr std::string_view unset_read = "value.unset_read";
+/// A write that gives a value to an output, or to a part of one, that the
+/// same evaluation has invalidated (TIME-7, END-4).
+inline constexpr std::string_view write_after_invalidate = "value.write_after_invalidate";
 /// A nullable value held null at a place requiring its payload (ERR-12).
 inline constexpr std::string_view null_read = "value.null";
 /// An enum construction whose number or name is no member's (TYPE-7).

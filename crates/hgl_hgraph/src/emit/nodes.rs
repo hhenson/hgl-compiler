@@ -25,7 +25,10 @@
 //! `references`'s (FN-16). Not written yet, and reported: a read of
 //! `out`.
 
-use hgl_analyser::hir::{Body, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Stmt};
+use hgl_analyser::hir::{
+    Argument, Body, Callee, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node,
+    Stmt, walk_statement_nodes,
+};
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::{
@@ -53,6 +56,9 @@ pub(super) const IMPLEMENTATION: &str = "impl_";
 
 /// The name of the view of a node's result, `out` (TIME-7).
 pub(super) const OUT: &str = "out_";
+/// The mark of an evaluation that has invalidated `out` (TIME-7, END-4), in a
+/// node whose handlers can both invalidate it and write it.
+const INVALIDATED: &str = "invalidated_";
 /// The bundle keeping a projected node's declared endpoint and its
 /// externally visible connection (ERR-15).
 pub(super) const RESULT_OUT: &str = "result_out_";
@@ -150,6 +156,9 @@ pub(super) struct Context {
     /// (`let row = q[0]`), with the input: a read of the child takes the
     /// designation of the input's list (`observed`).
     pub(super) bound_roots: Vec<(usize, usize)>,
+    /// True where the node's handlers can both invalidate `out` and write it:
+    /// each write then goes through the evaluation's mark (TIME-7, END-4).
+    marks_invalidation: bool,
     /// The inputs whose loss of a value the node watches for, one that
     /// hgraph does not report being a wake all the same (TIME-3, END-4).
     pub(super) loses: Vec<usize>,
@@ -178,6 +187,7 @@ impl Context {
             routes_return: false,
             observed: Vec::new(),
             bound_roots: Vec::new(),
+            marks_invalidation: false,
             loses: Vec::new(),
         }
     }
@@ -1190,6 +1200,14 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
+        context.marks_invalidation = marks_invalidation(program, &context.roles, &running);
+        if context.marks_invalidation {
+            written.push_str(&format!(
+                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
+                 {indent}::{}::Invalidation {INVALIDATED};\n",
+                runtime::NAMESPACE
+            ));
+        }
         let mut handlers = String::new();
         for (handler, at) in running.iter().zip(&places) {
             if !self.handler(
@@ -1915,10 +1933,12 @@ impl Emitter<'_> {
             .as_ref()
             .and_then(|context| context.result_forms.clone())
         else {
-            return format!("{indent}{}\n", self.temporal_publish(ty, OUT, value, at));
+            let value = self.admitted(OUT, value);
+            return format!("{indent}{}\n", self.temporal_publish(ty, OUT, &value, at));
         };
         let held = names::temporary("outcome", self.temporary());
         let raw = self.temporal_publish(ty, OUT, &held, at);
+        let value = self.admitted(OUT, value);
         let mut text = format!("{indent}const auto {held} = {value};\n");
         for (form, ty) in [
             (ResultForm::Value, forms.success),
@@ -1946,6 +1966,58 @@ impl Emitter<'_> {
         }
         text.push_str(&format!("{indent}{{\n{indent}{INDENT}{raw}\n{indent}}}\n"));
         text
+    }
+
+    /// True where a write of `out` goes through the evaluation's mark
+    /// ([`Context::marks_invalidation`]).
+    fn marks_invalidation(&self) -> bool {
+        self.kind() == Some(Kind::Hook(Hook::When))
+            && self
+                .temporal
+                .as_ref()
+                .is_some_and(|context| context.marks_invalidation)
+    }
+
+    /// `value`, about to be published to `view`, `out` or a part of it: where
+    /// the evaluation has invalidated `out`, one that gives it a value fails
+    /// before it publishes (`value.write_after_invalidate`, TIME-7).
+    pub(super) fn admitted(&self, view: &str, value: &str) -> String {
+        if self.marks_invalidation() {
+            format!("{INVALIDATED}.admit({view}, {value})")
+        } else {
+            value.to_string()
+        }
+    }
+
+    /// The statement that stands before a designation is given to the `ref`
+    /// result, which always counts as its value (FN-16, TIME-7).
+    pub(super) fn admitted_designation(&self, indent: &str) -> String {
+        if self.marks_invalidation() {
+            format!("{indent}{INVALIDATED}.designate();\n")
+        } else {
+            String::new()
+        }
+    }
+
+    /// `invalidation`, the C++ that invalidates `out`, and the mark that it has.
+    pub(super) fn marked(&self, invalidation: String) -> String {
+        if self.marks_invalidation() {
+            format!("({INVALIDATED}.mark(), {invalidation})")
+        } else {
+            invalidation
+        }
+    }
+
+    /// `call`, a call given `arguments`: a native's that takes `out` or a
+    /// part of it as a `var` endpoint fails where it gave the result a value
+    /// after the evaluation invalidated it (FN-15, TIME-7).
+    pub(super) fn lent(&self, callee: &Callee, arguments: &[Argument], call: String) -> String {
+        let role = |local: usize| self.role(local) == Role::Out;
+        if self.marks_invalidation() && lends_out(self.program, callee, arguments, &role) {
+            format!("{INVALIDATED}.lend({OUT}, [&]() -> decltype(auto) {{ return {call}; }})")
+        } else {
+            call
+        }
     }
 
     /// Invalidate the declared output and the field exposed to the
@@ -2353,6 +2425,76 @@ fn reads_out(context: &Context, statements: &[Stmt]) -> bool {
         };
     });
     found
+}
+
+/// True where the call of `callee` gives `out`, by `is_out`, or a part of it,
+/// to a `var` endpoint parameter (FN-15), which only a native declares.
+fn lends_out(
+    program: &hgl_analyser::Program,
+    callee: &Callee,
+    arguments: &[Argument],
+    is_out: &dyn Fn(usize) -> bool,
+) -> bool {
+    let Some((module, declaration)) = callee.declaration() else {
+        return false;
+    };
+    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
+        return false;
+    };
+    arguments.iter().any(|argument| {
+        let taken = argument
+            .parameter
+            .and_then(|index| signature.parameters.get(index))
+            .is_some_and(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)));
+        let root = match &argument.value.kind {
+            ExprKind::EndpointOf(local) => Some(*local),
+            ExprKind::ChildEndpointOf(child) => child.place_root().local_read(),
+            _ => None,
+        };
+        taken && root.is_some_and(is_out)
+    })
+}
+
+/// True where the handlers `running`, whose locals have `roles`, can both
+/// invalidate `out` and write it in one evaluation (TIME-3, TIME-7).
+fn marks_invalidation(
+    program: &hgl_analyser::Program,
+    roles: &[Role],
+    running: &[Handler<'_>],
+) -> bool {
+    let is_out = |local: usize| roles.get(local) == Some(&Role::Out);
+    let (mut invalidates, mut writes) = (false, false);
+    for handler in running {
+        let mut look = |node: Node<'_>| match node {
+            Node::Statement(statement) => {
+                writes |= match statement {
+                    Stmt::Return { value, .. } => value.is_some(),
+                    Stmt::Assign { local, .. } => is_out(*local),
+                    Stmt::AssignPlace { place, .. } => {
+                        place.place_root().local_read().is_some_and(is_out)
+                    }
+                    _ => false,
+                };
+            }
+            Node::Expression(value) => match &value.kind {
+                ExprKind::Endpoint {
+                    operation: EndpointOperation::Invalidate,
+                    inputs: Some(inputs),
+                } => invalidates |= inputs.iter().copied().any(is_out),
+                ExprKind::Call {
+                    callee, arguments, ..
+                } => writes |= lends_out(program, callee, arguments, &is_out),
+                _ => {}
+            },
+        };
+        // The condition runs before the body, and may invalidate `out`
+        // (CTRL-9).
+        for condition in &handler.conditions {
+            condition.walk_nodes(&mut look);
+        }
+        walk_statement_nodes(handler.body, &mut look);
+    }
+    invalidates && writes
 }
 
 /// `text` inside the namespace `namespace`, under the module's own.

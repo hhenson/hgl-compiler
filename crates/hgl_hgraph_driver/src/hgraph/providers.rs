@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use hgl_diagnostics::Location;
 use hgl_driver::tree::{SourceTrees, Tree, TreeKind};
-use hgl_hgraph::provider::{Committed, FORMAT, Function, marked, no_provider};
+use hgl_hgraph::provider::{Committed, Defined, FORMAT, Function, marked, no_provider};
 use hgl_hgraph::{GENERATED_HEADER, Native, Output};
 use hgl_source::SourceMap;
 use object::{Object as _, ObjectSymbol as _};
@@ -419,13 +419,19 @@ impl Providers {
             let given = Symbols::read(&object(&provider_source(&planned.native)))?;
             let functions = &planned.native.provider.functions;
             for (function, at) in functions.iter().zip(&planned.places) {
-                if let Some(what) = lacking(function, &needed, &given) {
+                for defined in &function.defined {
+                    let Some(what) = lacking(defined, &needed, &given) else {
+                        continue;
+                    };
+                    // A native type has several, each with a name of its own.
+                    let part = defined.part.as_ref();
+                    let part = part.map_or(String::new(), |part| format!("`{part}` of "));
                     wrong.push(format!(
-                        "{at}: the native {} `{}` {what} {}. Its header declares\n    {}",
+                        "{at}: {part}the native {} `{}` {what} {}. Its header declares\n    {}",
                         function.kind,
                         function.name,
                         planned.native.source(),
-                        function.prototype
+                        defined.prototype
                     ));
                 }
             }
@@ -455,7 +461,8 @@ impl Providers {
                 if reason.contains(&function.identifier) {
                     said.push_str(&format!(
                         "\n{at}: `{}` is declared in its header as\n    {}",
-                        function.name, function.prototype
+                        function.name,
+                        prototypes(function)
                     ));
                 }
             }
@@ -464,9 +471,19 @@ impl Providers {
     }
 }
 
+/// The prototypes of what the author defines for `function`, a line each.
+fn prototypes(function: &Function) -> String {
+    let defined: Vec<&str> = function
+        .defined
+        .iter()
+        .map(|defined| defined.prototype.as_str())
+        .collect();
+    defined.join("\n    ")
+}
+
 /// Why `function` cannot be linked, where `given` lacks what `needed` asks
 /// of it.
-fn lacking(function: &Function, needed: &Symbols, given: &Symbols) -> Option<&'static str> {
+fn lacking(function: &Defined, needed: &Symbols, given: &Symbols) -> Option<&'static str> {
     // The ABI ends the name with `E`, after a tag of its result's type
     // where that has one: `trim_hgl` is not the start of `trim_hgl2`.
     let named = |symbol: &&String| {
@@ -563,7 +580,7 @@ impl Planned {
                     ),
                     None => format!(
                         "does not declare the native {kind} `{name}` of {at} as `{}`",
-                        function.prototype
+                        prototypes(function)
                     ),
                 };
             }
@@ -671,11 +688,14 @@ mod tests {
             kind: "function",
             name: name.to_string(),
             at: Location::new(file, Span::new(0, 0)),
-            prototype: format!("int {name}_hgl();"),
             declared: vec![format!("int {name}_hgl();\n")],
             identifier: format!("{name}_hgl"),
-            defined: format!("{name}_hgl"),
-            symbol: format!("_ZN1m{}{name}_hgl", name.len() + 4),
+            defined: vec![Defined {
+                part: None,
+                prototype: format!("int {name}_hgl();"),
+                name: format!("{name}_hgl"),
+                symbol: format!("_ZN1m{}{name}_hgl", name.len() + 4),
+            }],
         };
         Planned {
             native: Native {
@@ -768,7 +788,7 @@ mod tests {
     #[test]
     fn a_function_is_known_by_its_name_in_the_object() {
         let planned = planned("");
-        let trim = &planned.native.provider.functions[0];
+        let trim = &planned.native.provider.functions[0].defined[0];
         let symbols = |defined: &[&str], undefined: &[&str]| Symbols {
             defined: defined.iter().map(|name| name.to_string()).collect(),
             undefined: undefined.iter().map(|name| name.to_string()).collect(),

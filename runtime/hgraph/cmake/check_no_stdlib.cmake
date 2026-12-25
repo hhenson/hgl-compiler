@@ -1,7 +1,8 @@
 # Fails where libhglrt takes anything of hgraph's standard library or of
 # Arrow, which the hgraph target takes nothing from (docs/hgraph-target.md), or
-# where its public headers bring in hgraph's full wiring front end: the
-# test `hglrt_takes_no_stdlib` runs it, with
+# where its public headers bring in hgraph's full wiring front end or
+# Abseil, or it exports a name of Abseil's: the test `hglrt_takes_no_stdlib`
+# runs it, with
 #
 #   PREPROCESSED  the include set of the library's public headers,
 #                 preprocessed (tests/include_set.cpp): every header they
@@ -13,6 +14,7 @@
 #                 commands, on macOS) are read for a library they need: an
 #                 SDK built with Arrow fails it
 #                 (scripts/provision-hgraph-sdk.sh)
+#   NM, LIBRARY   nm, and the library whose exported names it reads
 #
 # Arrow's headers are under `arrow/`, hgraph's standard library's under
 # `hgraph/lib/`, and their shared objects are `libarrow*`, `libparquet*` and
@@ -22,7 +24,7 @@
 # for what it includes, and generated code uses neither.
 file(STRINGS "${PREPROCESSED}" markers REGEX "^# [0-9]+ \"")
 foreach(marker IN LISTS markers)
-    if(marker MATCHES "\"[^\"]*(hgraph/lib/|/arrow/|hgraph/types/graph_wiring\\.h|hgraph/types/subgraph_wiring\\.h)[^\"]*\"")
+    if(marker MATCHES "\"[^\"]*(hgraph/lib/|/arrow/|/absl/|hgraph/types/graph_wiring\\.h|hgraph/types/subgraph_wiring\\.h)[^\"]*\"")
         message(FATAL_ERROR "libhglrt's public headers bring in ${CMAKE_MATCH_0}")
     endif()
 endforeach()
@@ -32,6 +34,10 @@ foreach(source IN LISTS sources)
     file(STRINGS "${source}" includes REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"]")
     foreach(include IN LISTS includes)
         if(include MATCHES "[<\"](hgraph/lib/|arrow/)")
+            message(FATAL_ERROR "${source} includes ${include}")
+        endif()
+        # Nothing of the library uses Abseil yet (hgl-compiler#2823): its test alone does.
+        if(include MATCHES "[<\"]absl/" AND NOT source MATCHES "/tests/abseil_tests\\.cpp$")
             message(FATAL_ERROR "${source} includes ${include}")
         endif()
     endforeach()
@@ -50,3 +56,14 @@ foreach(binary IN LISTS BINARIES)
         message(FATAL_ERROR "${binary} needs ${CMAKE_MATCH_0}")
     endif()
 endforeach()
+
+# The library exports no name of Abseil's: a program that brings an Abseil of its own then shares nothing with it.
+if(OTOOL)
+    execute_process(COMMAND "${NM}" -gU "${LIBRARY}" OUTPUT_VARIABLE exported COMMAND_ERROR_IS_FATAL ANY)
+else()
+    execute_process(COMMAND "${NM}" -D --defined-only "${LIBRARY}" OUTPUT_VARIABLE exported COMMAND_ERROR_IS_FATAL ANY)
+endif()
+# What is exported for a type of ours that names one of Abseil's would be found too.
+if(exported MATCHES "[^\n]*(4absl|AbslInternal)[^\n]*")
+    message(FATAL_ERROR "${LIBRARY} exports ${CMAKE_MATCH_0}")
+endif()
