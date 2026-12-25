@@ -1013,8 +1013,12 @@ mod tests {
             "build/tests/test-m.cpp",
             "build/applications/app-m.cpp",
             "build/obj/modules/prov-m.o",
+            "build/obj/modules/prov-m.o.d",
             "build/obj/modules/prov-m.dwo",
+            "build/obj/modules/mod-m.gcno",
             "build/obj/tests/test-m.o",
+            "build/obj/tests/test-m.o.d",
+            "build/obj/applications/app-m.o",
             "build/bin/test-m",
             "build/run/app-m",
             "build/results/test-m.0.txt",
@@ -1032,12 +1036,61 @@ mod tests {
             "a.hpp",
             "build/config.hpp",
             "build/modules/own.hpp",
+            "build/obj/value.hpp",
+            "build/obj/mod-m.o",
+            "build/obj/modules/value.hpp",
+            "build/obj/modules/prov-m.hpp",
+            "build/obj/tests/value.hpp",
+            "build/obj/tests/test-m.hpp",
+            "build/obj/applications/value.hpp",
+            "build/obj/applications/app-m.hpp",
             "modules/own.hpp",
             "toolchains/k/a.hpp",
         ] {
             let files = Files::read(roots.clone()).unwrap();
-            write(input, "");
+            write(input, "first");
             assert!(!files.unchanged().unwrap(), "{input}");
+            let edited = Files::read(roots.clone()).unwrap();
+            write(input, "second");
+            assert!(!edited.unchanged().unwrap(), "{input} edit");
+        }
+    }
+
+    /// NATIVE-7, #2800: a user header placed directly under `obj/` or beside
+    /// compiled objects in `obj/modules/` is kept in both the provider key
+    /// (`Files`) and `.inputs`, so editing it invalidates reuse.
+    #[cfg(unix)]
+    #[test]
+    fn a_user_header_in_obj_stays_a_provider_input() {
+        let dir = tempdir().unwrap();
+        let project = dir.path().join("project");
+        let root = project.join("native/hgraph");
+        fs::create_dir_all(project.join("build/obj/modules")).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(project.join(format!("build/{LOCK}")), "").unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        let mut planned = planned("");
+        planned.native.root = root.to_str().unwrap().to_string();
+        let inputs = inputs_path(&planned.native);
+        let providers = Providers {
+            planned: vec![planned],
+        };
+        let workspace = project.join("build");
+        for header in ["build/obj/value.hpp", "build/obj/modules/value.hpp"] {
+            let path = project.join(header);
+            fs::write(&path, "#define PICKED 2\n").unwrap();
+            let before = Files::read(BTreeSet::from([root.clone()])).unwrap();
+            providers.write_inputs(&workspace, &before).unwrap();
+            let inputs_before = fs::read_to_string(workspace.join(&inputs)).unwrap();
+
+            fs::write(&path, "#define PICKED 3\n").unwrap();
+            let after = Files::read(BTreeSet::from([root.clone()])).unwrap();
+            providers.write_inputs(&workspace, &after).unwrap();
+            let inputs_after = fs::read_to_string(workspace.join(&inputs)).unwrap();
+
+            assert!(!before.unchanged().unwrap(), "{header}");
+            assert!(before != after, "{header}");
+            assert_ne!(inputs_before, inputs_after, "{header}");
         }
     }
 

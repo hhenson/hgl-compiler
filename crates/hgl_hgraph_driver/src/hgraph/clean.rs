@@ -46,16 +46,56 @@ fn is_canonical_index(text: &str) -> bool {
             && text.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The part of `name` after the driver's object stem prefix in `dir`, if any.
+fn object_stem<'a>(dir: &str, name: &'a str) -> Option<&'a str> {
+    match dir {
+        "obj/modules" => ["mod-", "test-mod-", "prov-", "check-"]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix)),
+        "obj/tests" => name.strip_prefix("test-"),
+        "obj/applications" => name.strip_prefix("app-"),
+        _ => None,
+    }
+}
+
+/// Compiler-emitted extensions beside an object `<stem>.o` (from `-o`,
+/// `-MD -MF $out.d`, `-gsplit-dwarf`, coverage, timing, diagnostics, or
+/// saved intermediates via `HGL_CPP_FLAGS`).
+const OBJECT_PRODUCT_SUFFIXES: [&str; 16] = [
+    ".o",
+    ".o.d",
+    ".d",
+    ".dwo",
+    ".gcno",
+    ".gcda",
+    ".su",
+    ".ci",
+    ".json",
+    ".opt.yaml",
+    ".opt.bitstream",
+    ".ii",
+    ".i",
+    ".s",
+    ".bc",
+    ".pdb",
+];
+
+/// Whether `name` in `dir` is a compiled object or a compiler side product
+/// beside one. Nothing is compiled directly into `obj/`, and user files
+/// (such as `.h` or `.hpp` headers) beside objects are not compiler products.
+fn is_object_product_name(dir: &str, name: &str) -> bool {
+    object_stem(dir, name).is_some_and(|rest| {
+        OBJECT_PRODUCT_SUFFIXES.iter().any(|suffix| {
+            rest.strip_suffix(suffix)
+                .is_some_and(|stem| !stem.is_empty())
+        })
+    })
+}
+
 fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     match dir {
-        "obj/modules" => {
-            ["mod-", "test-mod-", "prov-", "check-"]
-                .iter()
-                .any(|kind| name.starts_with(kind))
-                && name.ends_with(".o")
-        }
-        "obj/tests" => name.starts_with("test-") && name.ends_with(".o"),
-        "obj/applications" => name.starts_with("app-") && name.ends_with(".o"),
+        "obj/modules" | "obj/tests" | "obj/applications" => object_stem(dir, name)
+            .is_some_and(|rest| rest.strip_suffix(".o").is_some_and(|stem| !stem.is_empty())),
         "bin" => name.starts_with("test-") && name.ends_with(std::env::consts::EXE_SUFFIX),
         "run" => name.starts_with("app-") && name.ends_with(std::env::consts::EXE_SUFFIX),
         "results" => {
@@ -104,8 +144,10 @@ pub(super) fn is_output(path: &Path) -> bool {
                 || STAMP_FILES.contains(&name)
                 || NINJA_FILES.contains(&name)
         }
-        // A compiler's flags may add files of their own beside an object.
-        "obj" | "obj/modules" | "obj/tests" | "obj/applications" => true,
+        // A compiler's flags may add side products beside an object, but
+        // nothing is written directly under `obj/` and user files beside
+        // objects remain provider inputs (#2800).
+        "obj/modules" | "obj/tests" | "obj/applications" => is_object_product_name(dir, name),
         "debug-results" => name.ends_with(".txt"),
         _ => is_generated_source_name(dir, name) || is_recorded_product_name(dir, name),
     }
