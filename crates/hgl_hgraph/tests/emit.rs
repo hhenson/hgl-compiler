@@ -49,6 +49,8 @@ mod expectations;
 mod fixed_lists;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
+#[path = "emit/made.rs"]
+mod made;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]

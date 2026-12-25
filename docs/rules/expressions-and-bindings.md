@@ -215,7 +215,7 @@ hgraph: done
 - A set retains a member once if two value-dependent entries turn out to be equal.
 - A dictionary literal whose keys the compiler cannot tell apart holds the value written
   last for a key (`dict_of`'s `insert_or_assign`).
-- Writes a list of connections as a structural port where its type has a size (#1327). hgraph has no such port of a growing list or of a dictionary, so one node holds the children of each and gives each the changes of its connection in the same cycle (`hglrt::made_list`, `hglrt::made_dictionary`). The list has its elements from the first cycle in which one is valid. The dictionary has every key from when the graph starts (#1584).
+- Writes a list of connections as a structural port where its type has a size (#1327). hgraph has no such port of a growing list or of a dictionary, so one node holds the children of each and gives each the changes of its connection in the same cycle (`hglrt::made_list`, `hglrt::made_dictionary`). The list has its elements from the first cycle in which one is valid. The dictionary has every key from when the graph starts (#1584). A child with a dictionary in it is watched for its keys too, which change with no tick of it where they have no value (`hglrt::key_ticks`, SET-1).
 
 ## EXPR-10
 

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::forms::received_type;
+use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::slots::Takes;
 use super::{Typer, Written};
@@ -253,6 +253,24 @@ impl<'a> Typer<'a> {
         // its form from the place (ERR-15) ... and a `T?` where a T is
         // expected is read (ERR-12)."
         if let Some(taken) = self.taken(expected, &value.ty) {
+            // ERR-15: a connection of `result<T?, error>` gives a `T?` "a
+            // success's value, a null included; null for a failure", where an
+            // ordinary value of that type raises the failure.
+            let taken = match (taken, &value.ty) {
+                (
+                    Taken::Value,
+                    Type::Result {
+                        value: success,
+                        error,
+                    },
+                ) if matches!(**success, Type::Nullable(_))
+                    && **error == Type::Error
+                    && self.composes(&value) =>
+                {
+                    Taken::Nullable
+                }
+                _ => taken,
+            };
             return self.take_with(value, taken, context);
         }
         // GEN-7, ERR-12: a `T?` whose T has yet to settle in the graph is
@@ -353,7 +371,7 @@ impl<'a> Typer<'a> {
             widened: false,
         };
         if nullable {
-            self.take(result, super::forms::Taken::Nullable)
+            self.take(result, Taken::Nullable)
         } else {
             result
         }
