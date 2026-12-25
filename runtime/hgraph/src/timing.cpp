@@ -32,8 +32,9 @@ bool holds_value(const hgraph::TSDataView& data) {
             return true;
         }
     }
-    // A published empty list is a value.
-    return kind == hgraph::TSTypeKind::TSL && count == 0;
+    // A published one that has no part is a value: an empty list, `tuple<>`,
+    // a struct with no field.
+    return count == 0;
 }
 
 /// Whether `data`, which holds no value, held one before the cycle `now`.
@@ -74,8 +75,9 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
         }
         // One added in the cycle held nothing before it.
         count = std::min(count, before);
-    } else if (kind == hgraph::TSTypeKind::TSL && count == 0) {
-        // A fixed list of size zero has no part to ask.
+    } else if (count == 0) {
+        // A fixed list of size zero, `tuple<>` or a struct with no field has no
+        // part to ask.
         return cleared;
     }
     for (std::size_t index = 0; index < count; ++index) {
