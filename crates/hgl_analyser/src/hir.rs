@@ -2208,6 +2208,17 @@ impl TypePackArgument {
         }
         self.member(key)
     }
+
+    /// EXPR-7: the type at an integer position in `self.types` (counting
+    /// negative positions from the end), used for tuple positions `tuple<...Us>`
+    /// even when the pack's entries are keyed by name.
+    pub(crate) fn positional_element(&self, key: &crate::types::ConstantValue) -> Option<&Type> {
+        let crate::types::ConstantValue::Int(given) = key else {
+            return None;
+        };
+        let resolved = resolve_index(*given, self.types.len())?;
+        self.types.get(resolved)
+    }
 }
 
 /// EXPR-7, GEN-17a: the zero-based position `index` names in a sequence

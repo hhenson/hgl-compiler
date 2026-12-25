@@ -19,7 +19,7 @@ const fn walked(mids: list<i64>, seed: i64, volatility: i64) -> tuple<list<i64>,
 }
 
 /** The opening mid of each instrument. */
-const fn opens_of(instruments: list<tuple<str, i64>>) -> list<i64> => [for listing in instruments: listing[1]]
+const fn opens_of(instruments: list<tuple<str, i64>>) -> list<i64> => [for listing in instruments: listing[-1]]
 
 /** The names of the instruments, in the order given. */
 const fn names_of(instruments: list<tuple<str, i64>>) -> list<str> => [for listing in instruments: listing[0]]

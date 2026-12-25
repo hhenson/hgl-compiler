@@ -792,13 +792,17 @@ impl<'a> Typer<'a> {
                     ExprKind::PackEntry { key, .. } => Some(key.clone()),
                     _ => self.endpoint_key(node),
                 };
+                let entry_key = match &key {
+                    Some(key) => Some(super::read_state::EntryKey::Key(key.clone())),
+                    None => self.entry_key(pack, node),
+                };
                 // Check entry admission even when the shape is unfitted. A
                 // guard on a child of that entry decides the projection's
                 // here or leaves it to the instance, which sees the child.
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
                     && ty == Type::Unknown
                     && self.env.inputs.pack_inputs.is_none()
-                    && self.deferred_child_read(node, pack, key.as_ref());
+                    && self.deferred_child_read(node, pack, entry_key.as_ref());
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
@@ -1094,6 +1098,7 @@ impl<'a> Typer<'a> {
                 text: index.text().trim().to_owned(),
                 value: ConstantValue::Unknown,
             },
+            by_position: false,
         };
         (ExprKind::DeferredPackRead, member)
     }

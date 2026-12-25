@@ -85,7 +85,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
 | `quote: atomic<Quote>` | One connection: every tick is a whole quote | [TYPE-9][types] |
-| `sides: atomic<tuple<i64, i64>>`, `sides[0]` | One connection too: a position of it, or of an `atomic<list<T>>`, ticks with every whole | [TYPE-9][types], [EXPR-7][expr] |
+| `sides: atomic<tuple<i64, i64>>`, `sides[0]`, `sides[-1]` | One connection too: a position of it, or of an `atomic<list<T>>`, ticks with every whole; below zero counts from the end | [TYPE-9][types], [EXPR-7][expr] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value | [EXPR-33][expr] |
@@ -279,7 +279,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}` | What a generic asks of its types; also `==`, `is`, `!` and <code>&#124;&#124;</code>, and `strip_null(T)`, the T of a `T?` | `requires=` | [GEN-3][gen], [GEN-18][gen] |
 | `instantiate same<i64>` | That instance is made, though nothing calls it | none | [GEN-8][gen] |
-| `values: ...i64`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type | `*args` | [FN-8][fn] |
+| `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }` | The same asked of each in a pack; `any` asks it of one | `requires=` | [GEN-10][gen] |
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |

@@ -542,6 +542,7 @@ impl<'a> Reader<'a> {
                     text: key.text.to_string(),
                     value,
                 },
+                by_position: false,
             },
             Err(Fault::Reported) => Type::Unknown,
             Err(_) => {

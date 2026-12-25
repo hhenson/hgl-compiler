@@ -2204,8 +2204,13 @@ impl<'a> Typer<'a> {
             ty.any_part(
                 &|part| {
                     let mut members = members.borrow_mut();
-                    if let Type::PackMember { pack, key, .. } = part
-                        && guaranteed_member(program, *pack, key)
+                    if let Type::PackMember {
+                        pack,
+                        key,
+                        by_position,
+                        ..
+                    } = part
+                        && guaranteed_member(program, *pack, key, *by_position)
                         && !members.contains(part)
                     {
                         members.push(part.clone());
@@ -3391,12 +3396,17 @@ pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categorie
     }
     let (at, subject) = match ty {
         Type::Parameter { at, .. } => (*at, CategorySubject::Parameter(*at)),
-        Type::PackMember { pack, key, .. } => (
+        Type::PackMember {
+            pack,
+            key,
+            by_position,
+            ..
+        } => (
             *pack,
             CategorySubject::Member {
                 pack: *pack,
                 key,
-                guaranteed: guaranteed_member(program, *pack, key),
+                guaranteed: guaranteed_member(program, *pack, key, *by_position),
             },
         ),
         _ => return None,
@@ -3441,9 +3451,10 @@ enum CategorySubject<'a> {
 }
 
 /// GEN-7, GEN-10 and GEN-17a: only an existing member inherits universal facts.
-/// A non-negative key must be below the pack's effective minimum; in a pack
-/// declared by position, a negative key counts from the end within that minimum.
-fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool {
+/// A non-negative key must be below the pack's effective minimum; a negative
+/// key counts from the end within that minimum when selected by position from
+/// a tuple expansion (`by_position`) or from a pack declared by position.
+fn guaranteed_member(program: &Program, pack: Location, key: &Constant, by_position: bool) -> bool {
     let ConstantValue::Int(position) = key.value else {
         return false;
     };
@@ -3453,7 +3464,8 @@ fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool 
     if position >= 0 {
         u64::try_from(position).is_ok_and(|position| position < minimum)
     } else {
-        !super::pack_lengths::keyed_by_name(program, pack) && position.unsigned_abs() <= minimum
+        (by_position || !super::pack_lengths::keyed_by_name(program, pack))
+            && position.unsigned_abs() <= minimum
     }
 }
 

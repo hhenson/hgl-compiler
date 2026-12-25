@@ -34,7 +34,9 @@ use hgl_diagnostics::{Category, Location};
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
 use super::member_calls::MemberName;
-use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step, WrittenStep, may_admit};
+use super::read_state::{
+    ChildOrigin, ChildPath, EntryKey, LiftedChild, Step, WrittenStep, may_admit,
+};
 use super::references::RefRead;
 use super::{BOOL, Fact, Read, Typer};
 use crate::constant::Fault;
@@ -45,12 +47,12 @@ use crate::hir::{
 };
 
 use crate::program::{LocalKind, Program};
-use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{ConstantValue, Detail, NamedKind, Pack, Scalar, Type};
 use crate::{codes, error};
 
 impl ChildPath {
     /// The root of one selected input, rather than the whole pack.
-    pub(super) fn pack_entry(input: LocalId, entry: PackKey) -> Self {
+    pub(super) fn pack_entry(input: LocalId, entry: EntryKey) -> Self {
         Self {
             input,
             entry: Some(entry),
@@ -272,21 +274,16 @@ impl<'a> Typer<'a> {
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.local_use(root)?;
         let (key, ty) = match &value.kind {
-            ExprKind::PackEntry { pack, key } => {
-                (key.clone(), self.packed_input_type(*pack, Some(key))?)
-            }
+            ExprKind::PackEntry { pack, key } => (
+                EntryKey::Key(key.clone()),
+                self.packed_input_type(*pack, Some(key))?,
+            ),
             ExprKind::DeferredPackRead => {
                 // A homogeneous pack can already expose its child shape
-                // where the declaration is read, before any call.
+                // where the declaration is read, before any call. Keep a
+                // negative position on a positional pack relative to the end.
                 let ty = self.packed_input_type(input, None)?;
-                let index = self.read_value(written.operand(Operand::Key)?, None).ok()?;
-                let key = match index {
-                    ConstantValue::Int(position) => {
-                        PackKey::Position(usize::try_from(position).ok()?)
-                    }
-                    ConstantValue::Str(name) => PackKey::Name(name),
-                    _ => return None,
-                };
+                let key = self.entry_key(input, written)?;
                 (key, ty)
             }
             _ => return None,
@@ -391,9 +388,9 @@ impl<'a> Typer<'a> {
                     Some(child.as_ref().clone())
                 }
                 Type::Tuple(elements) => match self.step(&base.ty, index) {
-                    Some(Step::Position(position)) => usize::try_from(position)
-                        .ok()
-                        .and_then(|position| elements.get(position).cloned()),
+                    Some(Step::Position(position) | Step::DependentPosition(position)) => {
+                        super::pack_lengths::tuple_element(self.env.program, elements, position)
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -535,32 +532,50 @@ impl<'a> Typer<'a> {
         let value = self.read_value(written, Some(&key)).ok()?;
         match label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => {
-                // TIME-4: a position below zero counts from the end where the
-                // type fixes the size (a tuple or a fixed-length list), so
-                // `xs[2]` and `xs[-1]` map to one guard key; an unsized list
-                // and a dictionary keep the written integer.
-                let normalized = if value < 0 {
-                    let length = match of {
-                        Type::Tuple(elements) => {
-                            super::pack_lengths::exact_tuple_length(self.env.program, elements)
-                                .and_then(|len| usize::try_from(len).ok())
+                // TIME-4, GEN-7a: a position below zero counts from the end
+                // where the type fixes the size (a tuple or a fixed-length
+                // list). When that size depends on a generic parameter (`N`
+                // or a variable-length tuple pack), keep the step marked as
+                // dependent so opposite-sign guards defer to the instance;
+                // an unsized list and a dictionary keep exact integer keys.
+                let step = match of {
+                    Type::Tuple(elements) => {
+                        match super::pack_lengths::exact_tuple_length(self.env.program, elements)
+                            .and_then(|len| usize::try_from(len).ok())
+                        {
+                            Some(len) => {
+                                let normalized = if value < 0 {
+                                    crate::hir::resolve_index(value, len)
+                                        .and_then(|pos| i64::try_from(pos).ok())
+                                        .unwrap_or(value)
+                                } else {
+                                    value
+                                };
+                                Step::Position(normalized)
+                            }
+                            None => Step::DependentPosition(value),
                         }
-                        Type::List {
-                            size: Some(size), ..
-                        } => match size.value {
-                            ConstantValue::Int(len) => usize::try_from(len).ok(),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    length
-                        .and_then(|len| crate::hir::resolve_index(value, len))
-                        .and_then(|pos| i64::try_from(pos).ok())
-                        .unwrap_or(value)
-                } else {
-                    value
+                    }
+                    Type::List {
+                        size: Some(size), ..
+                    } => match size.value {
+                        ConstantValue::Int(len) if len >= 0 => {
+                            let normalized = if value < 0 {
+                                usize::try_from(len)
+                                    .ok()
+                                    .and_then(|len| crate::hir::resolve_index(value, len))
+                                    .and_then(|pos| i64::try_from(pos).ok())
+                                    .unwrap_or(value)
+                            } else {
+                                value
+                            };
+                            Step::Position(normalized)
+                        }
+                        _ => Step::DependentPosition(value),
+                    },
+                    _ => Step::Position(value),
                 };
-                Some(Step::Position(normalized))
+                Some(step)
             }
             key if matches!(of, Type::Dict { .. }) => Some(Step::Key(key)),
             _ => None,
@@ -887,6 +902,26 @@ impl<'a> Typer<'a> {
         Some(input)
     }
 
+    /// True where a guard at `guarded` can admit `target`, taking into account
+    /// relative pack entries before fitting and dependent fixed-list/tuple
+    /// positions whose sizes await an instance (FN-19, GEN-7a, TIME-4).
+    fn path_may_admit(&self, guarded: &ChildPath, target: &ChildPath) -> bool {
+        if guarded.input != target.input || guarded.steps.len() != target.steps.len() {
+            return false;
+        }
+        let entry_matches = match (&guarded.entry, &target.entry) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.may_match(b, self.pack_cardinality(target.input)),
+            _ => false,
+        };
+        entry_matches
+            && guarded
+                .steps
+                .iter()
+                .zip(&target.steps)
+                .all(|(g, t)| g.may_match(t))
+    }
+
     /// Reports the read of the child `path`, written at `node` and
     /// standing at `at`, where nothing admits it (TIME-1: "one that is
     /// not admitted rejects (`payload.unguarded`)"). Where `whole`, the
@@ -897,7 +932,10 @@ impl<'a> Typer<'a> {
     fn admit_child(&mut self, path: ChildPath, node: Written<'_>, at: Location, whole: bool) {
         let written = node.text().to_string();
         if whole {
-            if self.flow.present().contains(&Fact::AllValid(path.clone())) {
+            if self.flow.present().iter().any(|fact| match fact {
+                Fact::AllValid(guarded) => self.path_may_admit(guarded, &path),
+                _ => false,
+            }) {
                 return;
             }
             let all_valid_parent = all_valid_parent(
@@ -925,11 +963,12 @@ impl<'a> Typer<'a> {
                 .prove([Fact::ChildValid(path.clone()), Fact::AllValid(path)]);
             return;
         }
-        let admitted = self
-            .flow
-            .present()
-            .contains(&Fact::ChildValid(path.clone()))
-            || self.flow.present().contains(&Fact::AllValid(path.parent()));
+        let parent = path.parent();
+        let admitted = self.flow.present().iter().any(|fact| match fact {
+            Fact::ChildValid(guarded) => self.path_may_admit(guarded, &path),
+            Fact::AllValid(guarded) => self.path_may_admit(guarded, &parent),
+            _ => false,
+        });
         if admitted {
             return;
         }
@@ -1273,15 +1312,33 @@ impl<'a> Typer<'a> {
         if let Some(path) = self.tested_child(child) {
             return child_facts(operation, path);
         }
-        if let Some(PackEndpointSelection {
-            pack,
-            key: Some(key),
-        }) = self.deferred_pack_selection(child)
-        {
-            let path = self.deferred_child_path(child);
-            return vec![Fact::DeferredChildGuard { pack, key, path }];
+        if let Some(entry) = self.deferred_pack_selection(child) {
+            let key = entry
+                .key
+                .map(EntryKey::Key)
+                .or_else(|| self.deferred_pack_entry_key(child, entry.pack));
+            if let Some(key) = key {
+                let path = self.deferred_child_path(child);
+                return vec![Fact::DeferredChildGuard {
+                    pack: entry.pack,
+                    key,
+                    path,
+                }];
+            }
         }
         Vec::new()
+    }
+
+    /// The relative or concrete entry key of the deferred pack selection at
+    /// the root of `child` (FN-19, TIME-4).
+    fn deferred_pack_entry_key(&self, child: &Expr, pack: LocalId) -> Option<EntryKey> {
+        let mut root = child;
+        while let ExprKind::Index { base, .. } | ExprKind::DeferredMember { base, .. } = &root.kind
+        {
+            root = base;
+        }
+        let written = self.selected_entry(root.at)?;
+        self.entry_key(pack, written.view())
     }
 
     /// The written path from the pack entry `child` is projected from.
@@ -1353,11 +1410,12 @@ impl<'a> Typer<'a> {
         &mut self,
         node: Written<'_>,
         pack: LocalId,
-        key: Option<&PackKey>,
+        key: Option<&EntryKey>,
     ) -> bool {
         if !self.reads_children() || self.following_read(node).is_none() {
             return false;
         }
+        let bounds = self.pack_cardinality(pack);
         let guards: Vec<_> = self
             .flow
             .present()
@@ -1367,7 +1425,9 @@ impl<'a> Typer<'a> {
                     pack: guarded,
                     key: entry,
                     path,
-                } if *guarded == pack && key == Some(entry) => Some(path.clone()),
+                } if *guarded == pack && key.is_some_and(|key| entry.may_match(key, bounds)) => {
+                    Some(path.clone())
+                }
                 _ => None,
             })
             .collect();
@@ -1598,7 +1658,10 @@ pub(super) fn pack_guard_facts(
     entry: PackEndpointSelection,
 ) -> Vec<Fact> {
     match entry.key {
-        Some(key) => child_facts(operation, ChildPath::pack_entry(entry.pack, key)),
+        Some(key) => child_facts(
+            operation,
+            ChildPath::pack_entry(entry.pack, EntryKey::Key(key)),
+        ),
         None => vec![Fact::DeferredPackGuard {
             pack: entry.pack,
             all_valid: operation == EndpointOperation::AllValid,
@@ -1699,6 +1762,52 @@ impl<'a> Typer<'a> {
                     key: self.endpoint_key(written.view()),
                 })
             }
+            _ => None,
+        }
+    }
+
+    /// True when `pack` is a parameter pack declared by position (`...T` or `...Ts`).
+    pub(super) fn is_positional_pack(&self, pack: LocalId) -> bool {
+        self.env
+            .signature
+            .parameters
+            .get(pack)
+            .is_some_and(|parameter| parameter.pack == Some(Pack::Positional))
+    }
+
+    /// The admitted `(minimum, maximum)` entry count of pack parameter `pack`.
+    pub(super) fn pack_cardinality(&self, pack: LocalId) -> (u64, Option<u64>) {
+        let Some(parameter) = self.env.signature.parameters.get(pack) else {
+            return (0, None);
+        };
+        let (mut minimum, mut maximum) = parameter.pack_bounds;
+        if let Type::Parameter { at, .. } = &parameter.ty
+            && let Some((type_min, type_max)) =
+                super::pack_lengths::pack_lengths(self.env.program, *at)
+        {
+            minimum = minimum.max(type_min);
+            maximum = match (maximum, type_max) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        (minimum, maximum)
+    }
+
+    /// The constant key in a direct pack selection, keeping a negative integer
+    /// on a positional pack relative to the end until fitting (FN-19, TIME-4).
+    pub(super) fn entry_key(&self, pack: LocalId, written: super::Written<'_>) -> Option<EntryKey> {
+        match self
+            .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
+            .ok()?
+        {
+            ConstantValue::Int(position) if position >= 0 => Some(EntryKey::Key(
+                PackKey::Position(usize::try_from(position).ok()?),
+            )),
+            ConstantValue::Int(position) if self.is_positional_pack(pack) => {
+                Some(EntryKey::FromEnd(position.unsigned_abs()))
+            }
+            ConstantValue::Str(name) => Some(EntryKey::Key(PackKey::Name(name))),
             _ => None,
         }
     }
@@ -1810,7 +1919,7 @@ impl<'a> Typer<'a> {
             // The instance resolves its selector before it checks this read.
             return;
         }
-        let pack_path = key.map(|key| ChildPath::pack_entry(local, key));
+        let pack_path = key.map(|key| ChildPath::pack_entry(local, EntryKey::Key(key)));
         let valid = pack_path
             .as_ref()
             .map_or(Fact::Valid(local), |path| Fact::ChildValid(path.clone()));

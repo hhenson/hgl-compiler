@@ -17,7 +17,7 @@ use super::Typer;
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, written_generic_default};
-use super::pack_lengths::{resolved_tuple_position, tuple_element};
+use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use crate::constant::{Constants, Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
@@ -708,19 +708,15 @@ impl<'a> Typer<'a> {
                 Category::Type,
                 codes::TUPLE_INDEX,
                 index.at,
-                if elements.iter().any(|ty| matches!(ty, Type::Parameter { at, .. }
-                    if crate::pack_types::type_pack_bounds(self.env.program, *at).is_some())) {
-                    "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string()
-                } else if elements.is_empty() {
+                match exact_tuple_length(self.env.program, elements) {
+                    None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
                     // EXPR-8: no index selects an element of the empty
                     // tuple; the range `0 to 0` would misdescribe it.
-                    "the empty tuple has no elements; no index selects one".to_string()
-                } else {
-                    format!(
-                        "a tuple's index is a constant, here one of -{} to {}: it selects the element's type",
-                        elements.len(),
-                        elements.len() - 1
-                    )
+                    Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
+                    Some(len) => format!(
+                        "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
+                        len - 1
+                    ),
                 },
                 "EXPR-7",
             ));

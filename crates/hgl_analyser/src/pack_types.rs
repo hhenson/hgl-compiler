@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
-use crate::declared::{expand_pattern, substitute_storage, weight};
+use crate::declared::{expand_pattern, substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
 use crate::types::{
@@ -180,7 +180,7 @@ impl<'p> PackTypes<'p> {
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
-        let member = |at, name: &str, key: &Constant| {
+        let member = |at, name: &str, key: &Constant, by_position: bool| {
             if unresolved.contains(&at) {
                 return Some(Type::Unknown);
             }
@@ -189,10 +189,20 @@ impl<'p> PackTypes<'p> {
                 .iter()
                 .enumerate()
                 .find(|(_, (declared, _))| *declared == at)?;
-            let positional = self.positional[index] && pack.forwarded_from.is_none();
             let fault_here = match &key.value {
                 ConstantValue::Str(_) | ConstantValue::Int(_) => {
-                    if let Some(ty) = pack.member_at(&key.value, positional) {
+                    let found = if by_position {
+                        let negative = matches!(key.value, ConstantValue::Int(pos) if pos < 0);
+                        if negative && pack.forwarded_from.is_some() {
+                            None
+                        } else {
+                            pack.positional_element(&key.value)
+                        }
+                    } else {
+                        let positional = self.positional[index] && pack.forwarded_from.is_none();
+                        pack.member_at(&key.value, positional)
+                    };
+                    if let Some(ty) = found {
                         return Some(ty.clone());
                     }
                     if pack.forwarded_from.is_some() {
@@ -279,7 +289,8 @@ impl<'p> PackTypes<'p> {
         } else {
             self.heaviest
         };
-        let ty = substitute_storage(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
+        let ty =
+            substitute_storage_members(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
         let ty = if untold_sequence.get() {
             Type::Unknown
         } else {

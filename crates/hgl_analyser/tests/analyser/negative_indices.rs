@@ -392,3 +392,211 @@ fn delta_negative_positions_stay_refused() {
         checked.report
     );
 }
+
+/// GEN-7a, TIME-1: opposite-sign deferred child steps only defer when a
+/// representable positive `i64` length `pos - neg` exists.
+#[test]
+fn impossible_opposite_sign_deferred_child_lengths_reject_at_declaration() {
+    let checked = module(concat!(
+        "fn huge<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[0][9223372036854775807]) && valid([]) {\n",
+        "        return items[0][-9223372036854775808]\n",
+        "    }\n",
+        "}\n",
+        "fn min_bound<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[0][0]) && valid([]) {\n",
+        "        return items[0][-9223372036854775808]\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:16 phase/payload.unguarded TIME-1",
+            "m.hgl:9:16 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-19, TIME-4: a negative positional pack entry keeps its relative selector
+/// before fitting for both homogeneous collection packs and heterogeneous packs.
+#[test]
+fn negative_pack_entry_guards_work_before_and_after_fitting() {
+    let accepted = module(concat!(
+        "fn homo_decl(items: ...list<i64, 3>) -> i64 {\n",
+        "    when valid(items[-1][2]) { return items[-1][-1] }\n",
+        "}\n",
+        "fn homo_one(xs: list<i64, 3>) -> i64 => homo_decl(xs)\n",
+        "fn hetero_one<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[-1][0]) && valid([]) { return items[0][0] }\n",
+        "}\n",
+        "fn wire_one(xs: list<i64, 3>) -> i64 => hetero_one(xs)\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "fn homo_bad(items: ...list<i64, 3>) -> i64 {\n",
+        "    when valid(items[-1][1]) { return items[-1][-1] }\n",
+        "}\n",
+        "fn hetero_two<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[-1][0]) && valid([]) { return items[0][0] }\n",
+        "}\n",
+        "fn wire_two(xs: list<i64, 3>, ys: list<i64, 3>) -> i64 => hetero_two(xs, ys)\n",
+        "fn hetero_wrong_child<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[-1][0]) && valid([]) { return items[0][1] }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:3:39 phase/payload.unguarded TIME-1",
+            "m.hgl:8:59 phase/payload.unguarded TIME-1",
+            "m.hgl:10:52 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-7a/7l, TIME-4: opposite-sign child guards on a generic fixed-length list
+/// `list<T, N>` defer to the instance, accepting `N = 3` and rejecting `N = 4`.
+#[test]
+fn generic_fixed_list_size_defers_opposite_sign_guard_to_instance() {
+    let accepted = module(concat!(
+        "fn pos_then_neg<N>(xs: list<i64, N>) -> i64 {\n",
+        "    when valid(xs[2]) { return xs[-1] }\n",
+        "}\n",
+        "fn neg_then_pos<N>(xs: list<i64, N>) -> i64 {\n",
+        "    when valid(xs[-1]) { return xs[2] }\n",
+        "}\n",
+        "fn ok3(xs: list<i64, 3>) -> i64 => pos_then_neg(xs) + neg_then_pos(xs)\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "fn pos_then_neg<N>(xs: list<i64, N>) -> i64 {\n",
+        "    when valid(xs[2]) { return xs[-1] }\n",
+        "}\n",
+        "fn neg_then_pos<N>(xs: list<i64, N>) -> i64 {\n",
+        "    when valid(xs[-1]) { return xs[2] }\n",
+        "}\n",
+        "fn same_sign<N>(xs: list<i64, N>) -> i64 {\n",
+        "    when valid(xs[0]) { return xs[1] }\n",
+        "}\n",
+        "fn bad4_a(xs: list<i64, 4>) -> i64 => pos_then_neg(xs)\n",
+        "fn bad4_b(xs: list<i64, 4>) -> i64 => neg_then_pos(xs)\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:9:32 phase/payload.unguarded TIME-1",
+            "m.hgl:11:39 phase/payload.unguarded TIME-1",
+            "m.hgl:12:39 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// TIME-7: `out[-1]` on a tuple with a variable-length pack keeps its tail
+/// relative until concrete instantiation, avoiding spurious invalidation errors
+/// while still rejecting genuinely aliasing concrete instances.
+#[test]
+fn invalidated_tuple_out_with_pack_marker_defers_to_concrete_instance() {
+    let accepted = module(concat!(
+        "fn no_alias<...Ts{2:*}>(x: tuple<...Ts>) -> tuple<...Ts, i64> {\n",
+        "    inject out\n",
+        "    when {\n",
+        "        invalidate(out[1])\n",
+        "        out[-1] = 7\n",
+        "    }\n",
+        "}\n",
+        "fn call_ok(pair: tuple<i64, i64>) -> tuple<i64, i64, i64> => no_alias(pair)\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "fn maybe_alias<...Ts{1:*}>(x: tuple<...Ts>) -> tuple<...Ts> {\n",
+        "    inject out\n",
+        "    when all_valid(x) {\n",
+        "        invalidate(out[0])\n",
+        "        out[-1] = x[-1]\n",
+        "    }\n",
+        "}\n",
+        "fn ok_two(pair: tuple<i64, i64>) -> tuple<i64, i64> => maybe_alias(pair)\n",
+        "fn bad_one(single: tuple<i64>) -> tuple<i64> => maybe_alias(single)\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:10:49 phase/out.write_after_invalidate TIME-7"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// EXPR-7, GEN-10, GEN-17a: a tuple position `x[-1]` on `tuple<...Us>` stays
+/// guaranteed even when `Us` also backs a named argument pack `args: ...{Us}`,
+/// while `args[-1]` still rejects with `pack.name`.
+#[test]
+fn tuple_tail_proof_survives_named_pack_while_named_pack_refuses_negative_key() {
+    let accepted = module(concat!(
+        "struct P { x: i64 }\n",
+        "const fn need_struct<T>(x: T) -> bool requires T in struct => true\n",
+        "const fn both<...Us{1:*}>(x: tuple<...Us>, args: ...{Us}) -> bool\n",
+        "    requires each U in types(Us) { U in struct } => need_struct(x[-1])\n",
+        "test ok {\n",
+        "    assert both((P(x: 1), P(x: 2)), a: P(x: 1), b: P(x: 2))\n",
+        "}\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "struct P { x: i64 }\n",
+        "const fn need_struct<T>(x: T) -> bool requires T in struct => true\n",
+        "const fn bad_named<...Us{1:*}>(x: tuple<...Us>, args: ...{Us}) -> bool\n",
+        "    requires each U in types(Us) { U in struct } => need_struct(args[-1])\n",
+        "test bad {\n",
+        "    assert bad_named((P(x: 1), P(x: 2)), a: P(x: 1), b: P(x: 2))\n",
+        "}\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:7:12 type/pack.name GEN-17"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// EXPR-7 (#3068): `tuple.index` reports the expanded length for fixed-length
+/// `Type::Expansion` packs and the empty message for zero-length expansions.
+#[test]
+fn tuple_expansion_index_reports_expanded_bounds() {
+    let checked = module(concat!(
+        "const fn fixed_exp<...Ts{2}>(xs: tuple<...list<Ts>>) -> bool {\n",
+        "    let y = xs[-3]\n",
+        "    return true\n",
+        "}\n",
+        "const fn empty_exp<...Ts{0}>(xs: tuple<...list<Ts>>) -> bool {\n",
+        "    let y = xs[-1]\n",
+        "    return true\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:16 type/tuple.index EXPR-7",
+            "m.hgl:7:16 type/tuple.index EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked),
+        [
+            "a tuple's index is a constant, here one of -2 to 1: it selects the element's type",
+            "the empty tuple has no elements; no index selects one",
+        ]
+    );
+}

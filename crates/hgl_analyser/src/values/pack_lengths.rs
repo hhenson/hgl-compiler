@@ -217,6 +217,7 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
                             text: key.to_string(),
                             value: ConstantValue::Int(key),
                         },
+                        by_position: true,
                     };
                     return Some(match pattern {
                         Some(pattern) => expand_pattern(pattern, at, &member),
@@ -251,6 +252,7 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
                         text: position.to_string(),
                         value: ConstantValue::Int(position),
                     },
+                    by_position: true,
                 };
                 return Some(match pattern {
                     Some(pattern) => expand_pattern(pattern, at, &member),

@@ -115,6 +115,51 @@ pub(super) struct LiftedChild {
 
 // ---- Children of a temporal input (TIME-1) ----
 
+/// Which entry of an input pack a child path or deferred guard starts at.
+/// Before fitting, a negative position on a positional pack stays relative
+/// to the pack's end (`FromEnd(k)` for `-k`, `k >= 1`) so it is neither lost
+/// nor confused with a fixed position (FN-19, TIME-4).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum EntryKey {
+    Key(PackKey),
+    FromEnd(u64),
+}
+
+impl EntryKey {
+    /// True where two pack entry selectors can denote the same entry for
+    /// some pack length within `bounds = (minimum, maximum)`.
+    pub(super) fn may_match(&self, other: &Self, (minimum, maximum): (u64, Option<u64>)) -> bool {
+        if self == other {
+            return true;
+        }
+        let (pos, from_end) = match (self, other) {
+            (Self::Key(PackKey::Position(pos)), Self::FromEnd(from_end))
+            | (Self::FromEnd(from_end), Self::Key(PackKey::Position(pos))) => {
+                (u64::try_from(*pos).ok(), *from_end)
+            }
+            _ => return false,
+        };
+        let Some(required) = pos.and_then(|pos| pos.checked_add(from_end)) else {
+            return false;
+        };
+        // Required length must fit in `i64` and lie within the pack's bounds.
+        i64::try_from(required).is_ok()
+            && required >= minimum
+            && maximum.is_none_or(|max| required <= max)
+    }
+}
+
+/// TIME-4, GEN-7a: true where two opposite-sign integer positions can name
+/// the same element of a fixed-length list `list<T, N>` or tuple, whose
+/// length `N = pos - neg` must fit in a positive `i64`.
+pub(super) fn opposite_sign_possible_length(a: i64, b: i64) -> bool {
+    match (a >= 0, b >= 0) {
+        (true, false) => a.checked_sub(b).is_some(),
+        (false, true) => b.checked_sub(a).is_some(),
+        _ => false,
+    }
+}
+
 /// A child of a temporal input that the program names when it is
 /// compiled: the input, and each step from it to the child in turn.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,7 +167,7 @@ pub(super) struct ChildPath {
     /// The temporal input.
     pub(super) input: LocalId,
     /// Which physical input of a pack the path starts at.
-    pub(super) entry: Option<PackKey>,
+    pub(super) entry: Option<EntryKey>,
     /// The steps from it, outermost first. None for the input itself.
     pub(super) steps: Vec<Step>,
 }
@@ -134,9 +179,26 @@ pub(super) enum Step {
     Field(usize),
     /// A list's or a tuple's position, or a dictionary's integer key.
     Position(i64),
+    /// A constant position on a fixed-length collection whose size depends
+    /// on generic arguments (`list<T, N>` or a variable-length tuple pack),
+    /// where opposite-sign indices can alias in an instance (TIME-4, GEN-7a).
+    DependentPosition(i64),
     /// A dictionary's key of another kind, by its value: a string, a
     /// bool, a float or a member of the key's enum.
     Key(LabelValue),
+}
+
+impl Step {
+    /// True where this guarded step can admit `read`, including opposite-sign
+    /// positions on a generic fixed-length collection whose length can match.
+    pub(super) fn may_match(&self, read: &Self) -> bool {
+        match (self, read) {
+            (Self::DependentPosition(a), Self::DependentPosition(b)) => {
+                a == b || opposite_sign_possible_length(*a, *b)
+            }
+            _ => self == read,
+        }
+    }
 }
 
 /// One step of a child's path as it is written, before the shape it is
@@ -179,7 +241,8 @@ impl WrittenStep {
                 read.equals(guard) != Some(false)
                     || matches!(
                         (read, guard),
-                        (ConstantValue::Int(a), ConstantValue::Int(b)) if (*a >= 0) != (*b >= 0)
+                        (ConstantValue::Int(a), ConstantValue::Int(b))
+                            if opposite_sign_possible_length(*a, *b)
                     )
             }
             // GEN-8c: the instance says which member it is.
@@ -207,7 +270,7 @@ pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
-    pub(super) entry: Option<PackKey>,
+    pub(super) entry: Option<EntryKey>,
     pub(super) steps: Option<Vec<Step>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
