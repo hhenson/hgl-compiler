@@ -1271,7 +1271,9 @@ pub enum ExprKind {
         /// the delta of.
         member: usize,
     },
-    /// A graph member read awaiting the base type of a selected instance.
+    /// A member read awaiting a selected instance: the base type of a
+    /// graph's, or the name of one in a hook that a generic value
+    /// parameter gives (GEN-8c).
     DeferredMember {
         /// What the member is read from.
         base: Box<Expr>,

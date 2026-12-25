@@ -1082,3 +1082,116 @@ fn a_loop_over_field_names_in_a_hook_reads_its_index_and_no_input_in_start() {
         checked.report
     );
 }
+
+/// GEN-8c, TIME-9, TIME-5, FN-16: with a name each instance gives, the
+/// written call is a child only where its base has children, and what holds
+/// of every child is judged where the function is declared.
+#[test]
+fn a_member_an_instance_names_is_judged_as_a_child_where_it_is_declared() {
+    let declared = concat!(
+        "struct Quote {\n    bid: i64\n    ask: i64\n}\n",
+        "enum Side { buy, sell }\n",
+        "impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy\n",
+    );
+    let given = |input: &str, body: &str| {
+        module(&format!(
+            "{declared}fn f<const f: str>({input}) -> i64 {{\n    {body}\n}}\n"
+        ))
+        .summary()
+    };
+    for operation in ["valid", "modified"] {
+        for input in ["x: Side", "x: atomic<Quote>"] {
+            assert_eq!(
+                given(
+                    input,
+                    &format!("when {operation}(getattr_(x, f)) {{ return 1 }}")
+                )
+                .iter()
+                .filter(|report| report.contains("phase/endpoint.argument TIME-9"))
+                .count(),
+                1,
+                "{operation} of a {input}"
+            );
+        }
+        assert!(
+            given(
+                "x: Quote",
+                &format!("when {operation}(getattr_(x, f)) {{ return 1 }}")
+            )
+            .is_empty(),
+            "{operation}"
+        );
+    }
+    assert_eq!(
+        given(
+            "x: Quote",
+            "start { let a = valid(getattr_(x, f)) }\n    when valid(x) { return 1 }"
+        ),
+        ["m.hgl:9:21 phase/input.lifecycle TIME-5"]
+    );
+    for read in ["getattr_(x, f)", "delta_value(getattr_(x, f))"] {
+        let found = given(
+            "ref x: Quote",
+            &format!("when {{ let a: i64 = {read}\n        return 1 }}"),
+        );
+        assert!(
+            matches!(found.as_slice(), [report] if report.contains("phase/ref.read FN-16")),
+            "{read}: {found:?}"
+        );
+    }
+    assert!(
+        given(
+            "x: list<Quote, 2>, i: i64",
+            "when valid(x) && valid(i) {\n        let e = getattr_(x[i], f)\n        \
+             if valid(e) { return e }\n    }"
+        )
+        .is_empty()
+    );
+}
+
+/// GEN-8, TIME-1, FN-16: written generic arguments leave the read of a
+/// child what the dot's is, so its admission is judged, a nullable field's
+/// too, and a `ref` parameter's child is not read.
+#[test]
+fn a_member_read_with_written_generics_is_admitted_as_the_dot_is() {
+    let declared = "struct Quote {\n    bid: i64?\n    ask: result<i64, error>\n}\n";
+    let read = |input: &str, guard: &str, call: &str| {
+        module(&format!(
+            "{declared}fn f({input}) -> i64 {{\n    when {guard}{{\n        let a = {call}\n        \
+             return 1\n    }}\n}}\n"
+        ))
+        .summary()
+    };
+    for (types, name) in [
+        ("Quote, i64?", "bid"),
+        ("Quote, result<i64, error>", "ask"),
+        ("Quote?, i64?", "bid"),
+    ] {
+        let call = format!("getattr_<{types}>(x, \"{name}\")");
+        assert!(
+            read("x: Quote", &format!("valid(x.{name}) "), &call).is_empty(),
+            "{call}"
+        );
+        assert_eq!(
+            read("x: Quote, t: i64", "valid(t) ", &call),
+            read("x: Quote, t: i64", "valid(t) ", &format!("x.{name}")),
+            "{call}"
+        );
+        assert_eq!(
+            read("ref x: Quote", "", &call),
+            read("ref x: Quote", "", &format!("x.{name}")),
+            "{call}"
+        );
+    }
+    // V is the field's type: a result is not converted (GEN-8).
+    for (types, name) in [("Quote, i64", "bid"), ("Quote, i64", "ask")] {
+        assert_eq!(
+            read(
+                "x: Quote, t: i64",
+                "valid(t) ",
+                &format!("getattr_<{types}>(x, \"{name}\")")
+            ),
+            ["m.hgl:8:17 type/type.mismatch EXPR-5"]
+        );
+    }
+}

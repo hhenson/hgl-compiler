@@ -7,12 +7,14 @@ use super::Written;
 use crate::body::TokenSite;
 
 use super::Typer;
-use super::fit::field_value_type;
+use super::held::held_type;
 use super::member_calls::MemberName;
 use super::members::has_members;
-use crate::declared::agree;
-use crate::hir::{Expr, ExprKind, ValueCategory};
-use crate::types::{Argument, CallArguments, Type};
+use crate::declared::{agree, same_type};
+use crate::hir::{Expr, ExprKind};
+use crate::types::{Argument, CallArguments, Signature, Type};
+use crate::{codes, error};
+use hgl_diagnostics::{Category, Location};
 
 impl<'a> Typer<'a> {
     /// GEN-19: "`getattr_(x, name)` written with a name that is a
@@ -57,38 +59,26 @@ impl<'a> Typer<'a> {
             if generic || matches!(read, MemberName::Instance) {
                 self.results.defer_field_loop();
             }
-            let written = match generics {
-                Some(given) => {
-                    let call = call.retain();
-                    let given = self.explicit_generics(callee, public, &call, Some(given));
-                    match given {
-                        Some(given) if !given.faulty => given.fixed,
-                        _ => return Some((ExprKind::Unread, Type::Unknown)),
-                    }
-                }
-                None => Vec::new(),
-            };
-            let mut written = written.into_iter().map(|argument| match argument {
-                Some(Argument::Type(ty)) => Some(ty),
-                _ => None,
-            });
-            let base = self.fit_written(base, written.next().flatten(), member_owner);
-            let MemberName::Field(field) = read else {
+            let Some([owner, field_type]) = self.written_types(call, callee, public, generics)
+            else {
                 return Some((ExprKind::Unread, Type::Unknown));
             };
-            if matches!(base.kind, ExprKind::Unread) {
+            if !self.owner_as_written(&base, owner.as_ref(), &read, at) {
                 return Some((ExprKind::Unread, Type::Unknown));
             }
-            let (kind, ty) = self.member_of(base, &field, at);
-            let result = Expr {
-                kind,
-                ty,
-                at: call.at(),
-                category: ValueCategory::Unsettled,
-                widened: false,
+            let MemberName::Field(field) = read else {
+                return Some(self.awaited_member(base, name, at));
             };
-            let result = self.fit_written(result, written.next().flatten(), field_value_type);
-            return Some((result.kind, result.ty));
+            let (kind, ty) = self.member_of(base, &field, at);
+            // GEN-8: V is the type of the field. The read stays as the dot
+            // gives it, for its own checks in a hook (TIME-1, FN-16).
+            if let Some(written) = field_type
+                && !self.is_written(&written, &ty)
+            {
+                self.written_mismatch(&written, &ty, call.at());
+                return Some((ExprKind::Unread, Type::Unknown));
+            }
+            return Some((kind, ty));
         }
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
@@ -101,6 +91,13 @@ impl<'a> Typer<'a> {
             .find(|(bound, ..)| *bound == local)
             .map(|(_, over, item)| (over.clone(), item.clone()))?;
         let base = self.expression_use(value, None);
+        // GEN-8: each instance holds the second to its pass's field.
+        let written = self.written_types(call, callee, public, generics);
+        if !written.is_some_and(|[owner, _]| {
+            self.owner_as_written(&base, owner.as_ref(), &MemberName::Instance, at)
+        }) {
+            return Some((ExprKind::Unread, Type::Unknown));
+        }
         let ty = match item {
             Some(item) if base.ty == over => item,
             _ => Type::Unknown,
@@ -108,26 +105,107 @@ impl<'a> Typer<'a> {
         Some((ExprKind::Unread, ty))
     }
 
-    /// GEN-8, EXPR-5: `value` as the type a written generic argument says,
-    /// fitted as an argument or a result of that type is. `read` is the
-    /// type the member read itself takes or gives, which may be written too.
-    fn fit_written(&mut self, value: Expr, held: Option<Type>, read: fn(&Type) -> Type) -> Expr {
-        match held {
-            Some(held) if !agree(&held, &value.ty) && !agree(&held, &read(&value.ty)) => {
-                let reported = self.results.diagnostics.len();
-                let value = self.fit(value, &held, "the generic argument written for it");
-                if self.results.diagnostics.len() == reported {
-                    return value;
-                }
-                // ERR-9: one report for one mismatch.
-                Expr {
-                    kind: ExprKind::Unread,
-                    ty: Type::Unknown,
-                    ..value
-                }
-            }
-            _ => value,
+    /// GEN-8: the C and the V of core's `getattr_<C, V>` that the call
+    /// writes, each `None` where it writes none. `None` for arguments of a
+    /// wrong number or kind, which are reported.
+    fn written_types(
+        &mut self,
+        call: Written<'a>,
+        callee: &TokenSite,
+        public: &Signature,
+        generics: Option<&CallArguments>,
+    ) -> Option<[Option<Type>; 2]> {
+        let Some(given) = generics else {
+            return Some([None, None]);
+        };
+        let given = self.explicit_generics(callee, public, &call.retain(), Some(given))?;
+        if given.faulty {
+            return None;
         }
+        let mut types = given.fixed.into_iter().map(|argument| match argument {
+            Some(Argument::Type(ty)) => Some(ty),
+            _ => None,
+        });
+        Some([types.next().flatten(), types.next().flatten()])
+    }
+
+    /// GEN-8, EXPR-5: whether what the member is read of is a value of the
+    /// type `written` for it, which has the member too; reported where not.
+    /// GEN-19e: a `T?`, a result and an `atomic<S>` are read as what they
+    /// hold.
+    fn owner_as_written(
+        &mut self,
+        base: &Expr,
+        written: Option<&Type>,
+        name: &MemberName,
+        at: Location,
+    ) -> bool {
+        let Some(written) = written else {
+            return true;
+        };
+        let read = owner_shape(&base.ty);
+        if !self.admits(written, &base.ty) && !self.admits(written, read) {
+            self.written_mismatch(written, &base.ty, base.at);
+            return false;
+        }
+        // TYPE-5: a struct given as one of its parents has the parent's
+        // fields there.
+        let shape = owner_shape(written);
+        if let MemberName::Field(field) = name
+            && matches!(shape, Type::Named { .. })
+            && !agree(shape, read)
+            && self.struct_member(read, name)
+            && !self.struct_member(shape, name)
+        {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`{shape}` has no field `{field}`"),
+                "EXPR-7",
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// True where the field read, of type `ty`, is of the type `written`
+    /// for it: the field's own, or the one its value is read as (TYPE-9,
+    /// TYPE-11). A result is not converted, so a V that a `V?` or an `f64`
+    /// could take is another type.
+    fn is_written(&self, written: &Type, ty: &Type) -> bool {
+        let held = held_type(self.env.program, ty);
+        [ty, &held]
+            .into_iter()
+            .any(|ty| same_type(written, ty) != Some(false) && self.admits(written, ty))
+    }
+
+    /// Reports the type `written` for what is a `ty`, at `at`.
+    fn written_mismatch(&mut self, written: &Type, ty: &Type, at: Location) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!("this is `{ty}`, and the generic argument written for it is `{written}`"),
+            "EXPR-5",
+        ));
+    }
+
+    /// GEN-8c: the member of `base` whose name each instance gives. Of a
+    /// struct a hook reads the children of, the read keeps its base, so what
+    /// holds of every child is judged where it is declared (TIME-5, FN-16).
+    fn awaited_member(&self, base: Expr, name: Written<'_>, at: Location) -> (ExprKind, Type) {
+        let kind = if self.modes.hook().is_some() && self.input_of(&base).is_some() {
+            ExprKind::DeferredMember {
+                base: Box::new(base),
+                name: name.text().to_string(),
+                at,
+                variant_proven: false,
+            }
+        } else {
+            ExprKind::Unread
+        };
+        (kind, Type::Unknown)
     }
 
     /// GEN-3, GEN-7: a generic parameter its requirement states is a
@@ -175,8 +253,8 @@ fn language_member(ty: &Type) -> bool {
 
 /// GEN-19e: what a member of a value of `ty` is read of, through a `T?`,
 /// a result and an `atomic<S>`.
-fn member_owner(ty: &Type) -> Type {
-    super::members::index_base_shape(ty).clone()
+fn owner_shape(ty: &Type) -> &Type {
+    super::members::index_base_shape(ty)
 }
 
 /// True when only an instance says whether the language reads a member of

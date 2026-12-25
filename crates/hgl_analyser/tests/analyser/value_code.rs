@@ -271,6 +271,63 @@ fn a_member_read_can_write_its_generic_arguments() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
+/// GEN-8, GEN-19b: the generic arguments of a field loop's read are judged
+/// where the generic function is declared, and its field in each instance.
+/// A result is of the field's own type, and a struct given as its parent
+/// has the parent's fields.
+#[test]
+fn a_member_reads_written_generic_arguments_are_judged_in_every_form() {
+    let looped = |call: &str| {
+        module(&format!(
+            "struct Quote {{ bid: i64 }}\nconst fn f<S>(v: S) -> i64 requires S in struct {{\n    \
+             for name in v {{ let x = {call} }}\n    return 0\n}}\n\
+             const fn uses(q: Quote) -> i64 => f(q)\n"
+        ))
+        .summary()
+    };
+    assert_eq!(
+        looped("getattr_<S, i64, i64>(v, name)"),
+        ["m.hgl:4:29 type/generic.argument_count GEN-8"]
+    );
+    assert_eq!(
+        looped("getattr_<1, 2>(v, name)"),
+        [
+            "m.hgl:4:38 type/generic.argument_kind GEN-14",
+            "m.hgl:4:41 type/generic.argument_kind GEN-14",
+        ]
+    );
+    assert_eq!(
+        looped("getattr_<str, i64>(v, name)"),
+        [
+            "m.hgl:4:48 type/type.mismatch EXPR-5",
+            "m.hgl:7:35 type/type.mismatch EXPR-5",
+        ]
+    );
+    assert!(looped("getattr_<S, i64>(v, name)").is_empty());
+    assert_eq!(
+        looped("getattr_<S, str>(v, name)"),
+        ["m.hgl:7:35 type/type.mismatch EXPR-5"]
+    );
+    let checked = module(concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Quote: Base { bid: i64 }\n",
+        "const fn parent(q: Quote) -> i64 => getattr_<Base, i64>(q, \"id\")\n",
+        "const fn own(q: Quote) -> i64 => getattr_<Base, i64>(q, \"bid\")\n",
+        "const fn wider(q: Quote) -> i64? => getattr_<Quote, i64?>(q, \"bid\")\n",
+        "const fn float(q: Quote) -> f64 => getattr_<Quote, f64>(q, \"bid\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:57 name/member.unknown EXPR-7",
+            "m.hgl:6:37 type/type.mismatch EXPR-5",
+            "m.hgl:7:36 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7e, GEN-19 condition 6: an instance whose type is a struct reads the
 /// field, whatever generic candidate the declaration could select. One
 /// whose type has no members keeps the candidate.

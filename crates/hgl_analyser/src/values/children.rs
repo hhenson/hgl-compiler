@@ -205,6 +205,22 @@ impl<'a> Typer<'a> {
                 }
                 Some((origin, at))
             }
+            // GEN-8c: a member whose name each instance gives is a child of
+            // the struct, and which one it is the instance says.
+            ExprKind::DeferredMember { base, .. }
+                if matches!(
+                    base.ty,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) && !self.reads_atomic(base) =>
+            {
+                let (mut origin, at) = self.steps_of(base)?;
+                origin.parent = origin.steps.take();
+                origin.may_be_absent = false;
+                Some((origin, at))
+            }
             // A window or atomic child is no collection (TIME-9, TYPE-9):
             // its value is read as its ordinary payload, and a position
             // of that payload is no temporal child.
@@ -634,21 +650,6 @@ impl<'a> Typer<'a> {
         (base == node.used.term).then_some(parent)
     }
 
-    /// GEN-8c: a member read on the way to `node` whose name each instance
-    /// gives. Which child it is, the instance says.
-    fn awaits_member_name(&self, mut node: Written<'a>) -> bool {
-        loop {
-            node = node.ungrouped();
-            if matches!(self.member_call(node), Some((_, MemberName::Instance))) {
-                return true;
-            }
-            let Some(base) = self.read_base(node) else {
-                return false;
-            };
-            node = base;
-        }
-    }
-
     /// `value`, written at `node`, as a read in a hook: where it reads a
     /// child of a temporal input, the child's admission is judged.
     ///
@@ -993,8 +994,7 @@ impl<'a> Typer<'a> {
                 ))
             || (defer_child
                 && !matches!(child.kind, ExprKind::DeferredPackRead)
-                && self.deferred_pack_selection(&child).is_some())
-            || self.awaits_member_name(named);
+                && self.deferred_pack_selection(&child).is_some());
         Some(has_child.then_some(child))
     }
 
