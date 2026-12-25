@@ -115,8 +115,8 @@ namespace c_
 // listed_in_order() -> delta<list<i64>> (`const fn`), module demo.composites, line 281
 ::hglrt::list_delta<::hglrt::list<::hgraph::Int>> listed_in_order_hgl();
 
-// pair_change() -> tuple<f64?, i64?> (`const fn`), module demo.composites, line 289
-::std::tuple<::std::optional<::hgraph::Float>, ::std::optional<::hgraph::Int>> pair_change_hgl();
+// pair_change() -> delta<tuple<f64, i64>> (`const fn`), module demo.composites, line 289
+::hglrt::tuple_delta<::std::tuple<::hgraph::Float, ::hgraph::Int>, ::hgraph::Float, ::hgraph::Int> pair_change_hgl();
 
 // side_of(number: i64) -> Side (`const fn`), module demo.composites, line 292
 ::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_of_hgl(::hgraph::Int number_hgl);

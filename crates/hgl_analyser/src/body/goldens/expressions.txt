@@ -1,7 +1,7 @@
-file 0 SourceFile@0..1467/261 module demo.expressions ModuleDecl@0..23/2
+file 0 SourceFile@0..1595/281 module demo.expressions ModuleDecl@0..23/2
   use demo.lib UseDecl@24..42/2 alias="pc"@40..42
-  items=[o0, o1, o2, o3, o4, o5, o6] examples=[]
-  #0 SourceFile@0..1467/261 order=0
+  items=[o0, o1, o2, o3, o4, o5, o6, o7] examples=[]
+  #0 SourceFile@0..1595/281 order=0
   #1 ModuleDecl@0..23/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..23/1 order=2 name="demo"@7..11 dot="."@11..12 name="expressions"@12..23
   #3 UseDecl@24..42/2 order=3 keyword="use"@24..27 keyword="as"@37..39 name="pc"@40..42
@@ -555,3 +555,45 @@ n17 Atom integer("1") Integer@1361..1362/1
   #20 Integer@1352..1353/1 order=258 scope=#0 literal="2"@1352..1353
   #21 Integer@1355..1356/1 order=259 scope=#0 literal="0"@1355..1356
   #22 Integer@1361..1362/1 order=260 scope=#0 literal="1"@1361..1362
+owner o7 demo.expressions.round function file=0 FnDecl@1517..1594/20 name="round"@1526..1531 modifier="const"@1517..1522
+  generic[0] "T"@1532..1533 generic
+  param[0] "shape"@1535..1540 type=n0
+  result=n1 body=n2
+n0 Ref lexical(Shape) NamedType@1542..1547/1
+n1 Ref builtin(bool) ScalarType@1552..1556/1
+n2 Region ArrowBody@1557..1594/12 arrow="=>"@1557..1559 steps=[] tail=n3
+n3 Apply identity(or_) Binary@1560..1594/11 operator="||"@1581..1583
+  left -> n4   right:conditional -> n10
+n4 Apply identity(not_) Unary@1560..1580/7 operator="!"@1560..1561
+  operand -> n5 via Paren@1561..1580/6
+n5 Apply predicate(is) Is@1562..1579/5
+  left -> n6   right -> n7
+n6 Ref lexical(shape) Name@1562..1567/1
+n7 Apply specialize NamedType@1571..1579/3
+  callee -> n8   generic -> n9
+n8 Ref lexical(Round) NamedType@1571..1579/3
+n9 Ref lexical(T) NamedType@1577..1578/1
+n10 Apply predicate(is) Is@1584..1594/3
+  left -> n11   right -> n12
+n11 Ref lexical(T) Name@1584..1585/1
+n12 Ref lexical(Shape) NamedType@1589..1594/1
+  #0 FnDecl@1517..1594/20 order=261 scope=#0 modifier="const"@1517..1522 keyword="fn"@1523..1525 name="round"@1526..1531
+  #1 GenericParams@1531..1534/2 order=262 scope=#0 open="<"@1531..1532 close=">"@1533..1534
+  #2 GenericParam@1532..1533/1 order=263 scope=#0 name="T"@1532..1533
+  #3 ParamList@1534..1548/3 order=264 scope=#0 open="("@1534..1535 close=")"@1547..1548
+  #4 Param@1535..1547/2 order=265 scope=#0 name="shape"@1535..1540 colon=":"@1540..1541
+  #5 NamedType@1542..1547/1 order=266 scope=#0 name="Shape"@1542..1547
+  #6 ReturnType@1549..1556/2 order=267 scope=#0 wrapped=#7 arrow="->"@1549..1551
+  #7 ScalarType@1552..1556/1 order=268 scope=#0 keyword="bool"@1552..1556
+  #8 ArrowBody@1557..1594/12 order=269 scope=#8 arrow="=>"@1557..1559
+  #9 Binary@1560..1594/11 order=270 scope=#8 operator="||"@1581..1583
+  #10 Unary@1560..1580/7 order=271 scope=#8 operator="!"@1560..1561
+  #11 Paren@1561..1580/6 order=272 scope=#8 wrapped=#12 open="("@1561..1562 close=")"@1579..1580
+  #12 Is@1562..1579/5 order=273 scope=#8 keyword="is"@1568..1570
+  #13 Name@1562..1567/1 order=274 scope=#8 name="shape"@1562..1567
+  #14 NamedType@1571..1579/3 order=275 scope=#8 name="Round"@1571..1576
+  #15 GenericArgs@1576..1579/2 order=276 scope=#8 open="<"@1576..1577 close=">"@1578..1579
+  #16 NamedType@1577..1578/1 order=277 scope=#8 name="T"@1577..1578
+  #17 Is@1584..1594/3 order=278 scope=#8 keyword="is"@1586..1588
+  #18 Name@1584..1585/1 order=279 scope=#8 name="T"@1584..1585
+  #19 NamedType@1589..1594/1 order=280 scope=#8 name="Shape"@1589..1594

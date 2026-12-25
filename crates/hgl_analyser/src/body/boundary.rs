@@ -88,6 +88,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidates/exact.rs",
     "values/candidates/literals.rs",
     "values/candidates/report.rs",
+    "values/candidates/tag_tests.rs",
     "values/reports.rs",
     "values/readings.rs",
     "values/candidate_contracts.rs",
@@ -124,6 +125,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirements/pack_keys.rs",
     "values/requirements/stated.rs",
     "values/requirements/type_pass.rs",
+    "values/requirements/type_tests.rs",
     "values/quantifiers.rs",
     "values/requirement_solver.rs",
     // Slice 5 (#1441), C3: callbacks.
@@ -276,6 +278,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidates/exact.rs", 0),
     ("values/candidates/literals.rs", 0),
     ("values/candidates/report.rs", 0),
+    ("values/candidates/tag_tests.rs", 0),
     ("values/reports.rs", 0),
     ("values/readings.rs", 0),
     ("values/candidate_contracts.rs", 0),
@@ -313,6 +316,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/requirements/pack_keys.rs", 0),
     ("values/requirements/stated.rs", 0),
     ("values/requirements/type_pass.rs", 0),
+    ("values/requirements/type_tests.rs", 0),
     ("values/quantifiers.rs", 0),
     ("values/requirement_solver.rs", 0),
     // Slice 5 (#1441), C3: callbacks.

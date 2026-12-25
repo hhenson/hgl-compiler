@@ -213,6 +213,7 @@ struct Both {
 struct BothDelta {
     std::optional<Noted> a{};
     std::optional<Noted> b{};
+    set<str> removed_{};
 };
 using BothTS = hgraph::NominalTSB<Both, hgraph::Field<"a", hgraph::TS<Noted>>, hgraph::Field<"b", hgraph::TS<Noted>>>;
 
@@ -231,6 +232,17 @@ using Book = hgraph::TSD<str, hgraph::TS<i64>>;
 using BookDelta = hglrt::dict_delta<str, i64>;
 using Books = Script<BookDelta, i64, Book>;
 
+/// An enum of the program's, and the delta of its `struct Row { side: OurSide,
+/// sizes: list<i64> }`.
+enum class OurSide { sell = 2, buy = 4 };
+struct OurRowDelta {
+    std::optional<OurSide> side;
+    std::optional<hglrt::list_delta<list<i64>>> sizes;
+    set<str> removed_{};
+
+    friend bool operator==(const OurRowDelta&, const OurRowDelta&) = default;
+};
+
 } // namespace
 
 template <>
@@ -240,6 +252,14 @@ struct hglrt::delta_of<Both> {
 template <>
 struct hglrt::fields<BothDelta> {
     static constexpr auto members = std::tuple{&BothDelta::a, &BothDelta::b};
+};
+template <>
+struct hglrt::type_named<BothDelta> {
+    static constexpr std::array<std::string_view, 2> fields{"a", "b"};
+};
+template <>
+struct hglrt::type_named<OurRowDelta> {
+    static constexpr std::array<std::string_view, 2> fields{"side", "sizes"};
 };
 
 TEST_SUITE("connector") {
@@ -979,10 +999,9 @@ TEST_CASE("CSVC-33: the last value sent is kept only where the next may be no ti
 
 namespace {
 
-/// An enum and a struct as a provider's header declares them, and as the
-/// program has them (NATIVE-7).
+/// An enum and a struct as a provider's header declares them; `OurSide` and
+/// `OurRowDelta` are as the program has them (NATIVE-7).
 enum class TheirSide { buy, sell };
-enum class OurSide { sell = 2, buy = 4 };
 struct TheirRow {
     TheirSide side;
     list<i64> sizes;
@@ -993,12 +1012,6 @@ struct TheirRow {
         set<str> removed{};
     };
 };
-struct OurRowDelta {
-    std::optional<OurSide> side;
-    std::optional<hglrt::list_delta<list<i64>>> sizes;
-
-    friend bool operator==(const OurRowDelta&, const OurRowDelta&) = default;
-};
 /// What stands for the program's struct, whose values these tests have none of.
 struct OurRow {};
 
@@ -1008,8 +1021,8 @@ const auto side = [](const TheirSide& value) {
 };
 /// As the compiler writes it for a struct.
 const auto row = [](const TheirRow::delta& value) {
-    return (hglrt::channels::no_field_removed(value.removed, "m::Row"),
-            OurRowDelta{hglrt::channels::within(value.side, side), value.sizes});
+    return OurRowDelta{hglrt::channels::within(value.side, side), value.sizes,
+                       hglrt::channels::lost_fields<OurRowDelta>(value.removed)};
 };
 
 using TheirRows = hglrt::dict_delta<TheirSide, TheirRow, TheirRow::delta>;
@@ -1045,6 +1058,9 @@ TEST_CASE("TYPE-16, CSVC-20: each delta of a provider's types crosses as the pro
     const list_delta<list<i64>> sizes{{{1, 7}}, {}, {}};
     CHECK(rows({{{TheirSide::buy, {.sizes = sizes}}}, {TheirSide::sell}}) ==
           OurRows{{{OurSide::buy, {{}, sizes}}}, {OurSide::sell}});
+    // TYPE-16i: what a struct's delta removes crosses with what it sets.
+    CHECK(rows({{{TheirSide::buy, {.sizes = sizes, .removed = {"side"}}}}, {}}) ==
+          OurRows{{{OurSide::buy, {{}, sizes, {"side"}}}}, {}});
 }
 
 TEST_CASE("CSVC-9, CSVC-20: an offer is the program's delta before it is queued, and may be refused there") {
@@ -1057,10 +1073,8 @@ TEST_CASE("CSVC-9, CSVC-20: an offer is the program's delta before it is queued,
     script.start = [&](auto& out) {
         // Each of these two throws, so there is no answer to check.
         CHECK_THROWS_WITH_AS(
-            (void)out.try_send({{{TheirSide::buy, {.removed = {"sizes", "side"}}}}, {}}),
-            "hglrt: an offer that removes the field `side` of m::Row, which is not written yet "
-            "(hgl-compiler#2024)",
-            std::invalid_argument);
+            (void)out.try_send({{{TheirSide::buy, {.removed = {"sizes", "price"}}}}, {}}),
+            "the delta removes `price`, which is no field of its struct", hglrt::Failure);
         CHECK_THROWS_AS((void)out.try_send({{{static_cast<TheirSide>(9), {}}}, {}}), std::exception);
         // Neither took the one place there is.
         CHECK(out.try_send({{}, {TheirSide::sell}}));

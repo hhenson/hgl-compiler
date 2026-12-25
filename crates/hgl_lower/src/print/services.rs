@@ -158,6 +158,15 @@ impl Names<'_> {
         for &path in &sites.unread {
             let _ = writeln!(out, "  path not known {}", at(path));
         }
+        for unmade in &sites.unmade {
+            let _ = writeln!(
+                out,
+                "  no instance of {} ({:?}) {}",
+                self.declaration(unmade.declaration),
+                unmade.why,
+                at(unmade.at)
+            );
+        }
         for input in &sites.inputs {
             let reads: Vec<String> = input.reads.iter().map(|&read| at(read)).collect();
             let _ = writeln!(

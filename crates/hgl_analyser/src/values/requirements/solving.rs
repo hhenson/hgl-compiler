@@ -222,7 +222,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        laws: &[(crate::body::Site, Option<bool>)],
+        (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         // GEN-7b: a candidate whose condition on a pack the body states of
@@ -242,6 +242,7 @@ impl<'a> Typer<'a> {
                 stated: &stated,
                 laws,
                 options,
+                stated,
                 supplied_packs: true,
                 ..TrialFacts::default()
             },
@@ -496,6 +497,20 @@ impl<'a> Typer<'a> {
         self.answers_reading((module, declaration), (generics, &[]), uses, at)
     }
 
+    /// GEN-10, GEN-16: [`Typer::answers`] of a `callee` with type packs:
+    /// what answers each requirement its condition states of itself, a type
+    /// that spells one of `type_packs` read with the pack's types. One it
+    /// states of every member of a pack is not among them
+    /// ([`Typer::member_answers`]).
+    pub(in crate::values) fn scalar_answers(
+        &mut self,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) -> Vec<hir::Answer> {
+        self.answers_reading(callee, (generics, type_packs), &[], None)
+    }
+
     /// OPS-2, GEN-10, GEN-16: what answers each requirement of `callee`,
     /// at a call that takes it with `generics` and `type_packs`, for the
     /// part check alone: its scalar requirements, a type that spells a
@@ -507,7 +522,7 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &[hir::TypePackArgument],
     ) -> Vec<hir::Answer> {
-        let mut answers = self.answers_reading(callee, (generics, type_packs), &[], None);
+        let mut answers = self.scalar_answers(callee, generics, type_packs);
         answers.extend(self.member_answers(callee, generics, type_packs));
         answers
     }
@@ -804,7 +819,7 @@ impl<'a> Typer<'a> {
     /// `None` when it cannot be told.
     ///
     /// A requirement names a value operation, whatever declares it:
-    /// core's OPS-9 has "Addition requires a value `add_(T, T) -> T`",
+    /// core's OPS-9 has "Addition requires a value `add_(T, T) -> T`" (TADD-2),
     /// which a node's hook calls (FN-3), and a graph that states the
     /// same requirement may call that node's candidate. So it is tested
     /// against the operator's value candidates.

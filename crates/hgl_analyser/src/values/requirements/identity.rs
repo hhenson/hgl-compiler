@@ -122,8 +122,12 @@ pub(super) fn types_may_meet(
                 ..
             }
             | Type::Delta(_)
-            | Type::RollingWindow { .. }
-            | Type::Tuple(_) => true,
+            | Type::RollingWindow { .. } => true,
+            // TYPE-16: `delta<tuple<>>` is `tuple<>`, which a tuple of
+            // nothing but packs may come to (GEN-10).
+            Type::Tuple(elements) => elements
+                .iter()
+                .all(|element| matches!(element, Type::Parameter { .. } | Type::Expansion { .. })),
             Type::Atomic(inner) => match inner.as_ref() {
                 // TYPE-16: `delta<atomic<W?>>` is a type of its own when W
                 // is composite, and normalizes via TYPE-9 when W is not.

@@ -41,6 +41,8 @@
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
+#include <hglrt/key_forwards.h>
+#include <hglrt/key_ticks.h>
 #include <hglrt/structs.h>
 #include <hglrt/traces.h>
 #include <hglrt/value_text.h>
@@ -897,6 +899,14 @@ void publish_entries(const O& out, const typename keyed_form<schema_of<O>>::type
 
 } // namespace keyed_detail
 
+/// `out[key]` as the place that an assignment writes, or that holds the one it
+/// writes (TIME-7, GEN-20): the entry, added where the dictionary has not the
+/// key (EXPR-3).
+template <class O>
+auto out_entry(const O& out, const typename O::key_type& key) {
+    return keyed_detail::added_entry(out, key);
+}
+
 /// `return delta`, `out = delta` (TIME-7): a `delta<T>`, "published as that
 /// change", through hgraph's write of a delta, or through each entry's own
 /// publisher where the entries publish by their parts.
@@ -1153,22 +1163,28 @@ struct PublishedMapEntries {
 /// can write the element directly unless it owns its own endpoint topology.
 template <bool OwnTerminal, class V>
 hgraph::Port<V> keyed_map_child_result(hgraph::Wiring& wiring, hgraph::Port<V> source) {
-    const auto* node = source.node();
-    if (node && source.path().empty()) {
-        // A logical Port<V> can hide a REF<V> terminal (e.g. tsl_element).
-        // Deferred maps require the declared schema even for a single split.
-        const auto* type = node->builder.type().schema();
-        if (type && hgraph::time_series_schema_equivalent(type->output_schema, keyed_detail::ts_meta<V>()) &&
-            (!OwnTerminal || (node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty()))) {
+    if constexpr (key_ticks::KeyTicks<V>::any && !keyed_detail::is_dictionary_form<V>::value) {
+        // SET-1: a list's own node, a positional map's among them, does not tell
+        // the enclosing map of a key without a value in a dictionary of it.
+        return keyed_detail::parts_result(wiring, source);
+    } else {
+        const auto* node = source.node();
+        if (node && source.path().empty()) {
+            // A logical Port<V> can hide a REF<V> terminal (e.g. tsl_element).
+            // Deferred maps require the declared schema even for a single split.
+            const auto* type = node->builder.type().schema();
+            if (type && hgraph::time_series_schema_equivalent(type->output_schema, keyed_detail::ts_meta<V>()) &&
+                (!OwnTerminal || (node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty()))) {
+                return source;
+            }
+        } else if (!OwnTerminal) {
             return source;
         }
-    } else if (!OwnTerminal) {
-        return source;
-    }
-    if constexpr (keyed_detail::is_dictionary_form<V>::value) {
-        return keyed_detail::dictionary_result(wiring, source);
-    } else {
-        return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
+        if constexpr (keyed_detail::is_dictionary_form<V>::value) {
+            return keyed_detail::dictionary_result(wiring, source);
+        } else {
+            return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
+        }
     }
 }
 
@@ -1327,6 +1343,7 @@ template <class K>
 class Publisher<set<K>> {
   public:
     set_delta<K> operator()(const Cell<set<K>>& cell) {
+        given_ = true;
         set_delta<K> delta;
         if (cell.index() == 0) {
             delta = std::get<0>(cell);
@@ -1351,8 +1368,12 @@ class Publisher<set<K>> {
         return delta;
     }
 
+    /// Any delta of a set gives it a value, an empty one too (TIME-7).
+    [[nodiscard]] bool valid() const { return given_; }
+
   private:
     set<K> held_{};
+    bool given_ = false;
 };
 
 /// What each cell of a trace of a dictionary publishes (TST-9): a delta as
@@ -1365,6 +1386,7 @@ template <class K, class V>
 class Publisher<dict<K, V>> {
   public:
     dict_delta<K, V> operator()(const Cell<dict<K, V>>& cell) {
+        given_ = true;
         dict_delta<K, V> delta;
         if (cell.index() == 0) {
             delta = std::get<0>(cell);
@@ -1401,9 +1423,12 @@ class Publisher<dict<K, V>> {
         return delta;
     }
 
+    [[nodiscard]] bool valid() const { return given_; }
+
   private:
     /// What each key held publishes from, by key.
     dict<K, Publisher<V>> entries_{};
+    bool given_ = false;
 };
 
 } // namespace hglrt::testing::detail

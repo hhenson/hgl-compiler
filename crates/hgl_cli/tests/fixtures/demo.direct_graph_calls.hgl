@@ -1,0 +1,70 @@
+module demo.direct_graph_calls
+# eval-run: compiler, 22 tests: a graph's direct call of an anonymous function given a connection, on the hgraph runtime
+
+# FN-7: "A direct call in composition gives the anonymous function kind `fn`."
+const fn plus(x: i64) -> i64 => x + 1
+fn child(x: i64) -> i64 => x * 10
+fn kept(x: i64) -> i64 { when { return x } }
+
+fn g(a: i64) -> i64 => (fn(x) => x + 1)(a)
+fn written(a: i64) -> i64 => (fn(x: i64) -> i64 => child(plus(x)))(a)
+fn mixed(a: i64) -> i64 => (fn(x, k) => x * k)(a, 3)
+fn captured(a: i64, b: i64) -> i64 => (fn(x) => x + b)(a)
+fn ordinary(a: i64, const n: i64) -> i64 => (fn(x) => x + n)(a)
+fn local(a: i64) -> i64 {
+    let twice = a * 2
+    let y = (fn(x) { let z = x + twice
+        return kept(z) })(a)
+    return y + 1
+}
+fn nested(a: i64) -> i64 => (fn(x) => (fn(y) => y + x)(child(x)))(a)
+fn twice(a: i64) -> i64 => (fn(x) => x + 1)(a) + (fn(x) => x * 2)(a)
+fn argument(a: i64) -> i64 => child((fn(x) => x + 1)(a))
+fn chosen(c: bool, a: i64) -> i64 => (fn(p, x) => if p { x } else { child(x) })(c, a)
+fn tupled(a: i64) -> tuple<i64, i64> => (fn(x) => (x, child(x)))(a)
+fn sinks(a: i64) -> i64 {
+    (fn(x: i64) { debug_print("saw {}", x) })(a)
+    return a
+}
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+
+fn folded(a: i64) -> i64 => (fn(x, k) => if k > 2 { x } else { child(x) })(a, 3)
+fn generic<T>(a: T) -> T => (fn(x) => x)(a)
+fn named(a: i64, b: i64) -> i64 => (fn(x, y) => x - y)(y: a, x: b)
+fn looped(xs: list<i64, 3>) -> i64 {
+    var total = xs[0]
+    for i in 1..<3 { total = (fn(t, x) => t + x)(total, xs[i]) }
+    return total
+}
+fn inner(a: i64) -> i64 => (fn(x) => apply(fn(v) => v + 1, x))(a)
+fn mapped(xs: dict<str, i64>) -> dict<str, i64> => (fn(d) => map(fn(x: i64) => (fn(y) => y + 1)(x), d))(xs)
+fn conditional(c: bool, a: i64) -> i64 {
+    if c { return (fn(x) => x + 1)(a) } else { return (fn(x) => x - 1)(a) }
+}
+struct P { x: i64
+    y: i64 }
+fn fields(p: P) -> P => (fn(q) => P(x: q.y, y: q.x))(p)
+fn returns(a: i64) -> i64 => (fn(x) { if x > 1 { return x } else { return child(x) } })(a)
+
+test a_parenthesized_anonymous_function_may_be_called { assert (fn(x) => x + 1)(7) == 8 }
+test in_a_graph { assert eval g([1, 2]) == [2, 3] }
+test writtens { assert eval written([1, 2]) == [20, 30] }
+test an_ordinary_argument { assert eval mixed([1, 2]) == [3, 6] }
+test captures { assert eval captured(a: [1, 2], b: [10, _]) == [11, 12] }
+test captures_a_const { assert eval ordinary(a: [1, 2], n: 5) == [6, 7] }
+test locals { assert eval local([1, 2]) == [4, 7] }
+test nesteds { assert eval nested([1, 2]) == [11, 22] }
+test two { assert eval twice([1, 2]) == [4, 7] }
+test arguments { assert eval argument([1, 2]) == [20, 30] }
+test choices { assert eval chosen(c: [true, false], a: [1, _]) == [1, 10] }
+test tuples { assert eval tupled([1]) == [(1, 10)] }
+test a_sink { assert eval sinks([1, 2]) == [1, 2] }
+test foldeds { assert eval folded([1, 2]) == [1, 2] }
+test generics { assert eval generic<i64>([1, 2]) == [1, 2] }
+test named_ones { assert eval named(a: [1], b: [5]) == [4] }
+test loops { assert eval looped([[1, 2, 3]]) == [6] }
+test inners { assert eval inner([1]) == [2] }
+test maps { assert eval mapped([["a": 1]]) == [["a": 2]] }
+test conditionals { assert eval conditional(c: [true, false], a: [1, _]) == [2, 0] }
+test field { assert eval fields([P(x: 1, y: 2)]) == [P(x: 2, y: 1)] }
+test return_arms { assert eval returns([1, 2]) == [10, 2] }

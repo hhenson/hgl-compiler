@@ -124,6 +124,7 @@ impl Lower<'_> {
             K::ConstraintBinary
             | K::ConstraintNot
             | K::ConstraintRelation
+            | K::IsExpr
             | K::ConstraintCall
             | K::ConstraintEach
             | K::ConstraintAny

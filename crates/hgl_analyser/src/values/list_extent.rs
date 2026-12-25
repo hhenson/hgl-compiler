@@ -1,5 +1,5 @@
 //! How many positions each list of a node's result may have since an
-//! `invalidate(out)` (TYPE-16e), place by place: what `super::invalidated`
+//! `invalidate` of it or of a part of it (TYPE-16e), place by place: what `super::invalidated`
 //! must know to say whether an empty delta gives the result a value.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,6 +162,26 @@ impl Extent {
         if step.grows {
             self.grow(Some(at));
         }
+        self.put(at, part);
+    }
+
+    /// Records that the place that `steps` lead to from here was
+    /// invalidated: no list there has a position. A list that holds the
+    /// place keeps its size.
+    pub(super) fn clear(&mut self, steps: &[Step]) {
+        let Some((step, rest)) = steps.split_first() else {
+            *self = Extent::empty();
+            return;
+        };
+        let Some(at) = step.part.filter(|at| *at >= 0) else {
+            *self = Extent::unknown();
+            return;
+        };
+        if step.grows && self.size.is_some_and(|size| at >= size) {
+            return;
+        }
+        let mut part = self.part(Some(at));
+        part.clear(rest);
         self.put(at, part);
     }
 

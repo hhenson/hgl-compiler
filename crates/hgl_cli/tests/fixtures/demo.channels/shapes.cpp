@@ -128,20 +128,22 @@ struct Sink final : sink_hgl
     void on_input(const ::hglrt::result<Piece_hgl>&) override {}
 };
 
-/// Has `out` refuse `offer`, which says that a field lost its value (TYPE-16i).
+/// Has `out` refuse `offer`, which removes what is no field of its struct
+/// (TYPE-16i, `value.no_field`).
 template <class Out, class Offer>
-void unsayable(Out& out, Offer offer)
+void misnamed(Out& out, Offer offer)
 {
     try
     {
         // It is to throw: whatever it answers instead is the failure below.
         (void)out.try_send(::std::move(offer));
     }
-    catch (const ::std::invalid_argument&)
+    catch (const ::std::exception& refusal)
     {
-        return;
+        if (string{refusal.what()}.contains("which is no field of its struct")) { return; }
+        throw;
     }
-    throw ::std::logic_error("an offer that removes a field was taken");
+    throw ::std::logic_error("an offer that removes what is no field was taken");
 }
 
 /// An adaptor that makes its offers as it starts.
@@ -165,15 +167,18 @@ void boards(boarder_hgl::connector& out)
                                   .note_hgl = "a"});
     offered(out, Board_hgl::delta{.levels_hgl = {{.updated = {{0, high}}, .size_modified = 1}}});
     offered(out, Board_hgl::delta{.last_hgl = ::hglrt::nullable_delta<Level_hgl>{}, .piece_hgl = {{.level_hgl = high}}});
-    unsayable(out, Board_hgl::delta{.note_hgl = "b", .removed = {"last"}});
-    unsayable(out, Board_hgl::delta{.piece_hgl = {{.removed = {"id"}}}});
+    offered(out, Board_hgl::delta{.note_hgl = "b", .removed = {"last"}});
+    offered(out, Board_hgl::delta{.piece_hgl = {{.removed = {"id"}}}});
+    misnamed(out, Board_hgl::delta{.removed = {"price"}});
+    misnamed(out, Board_hgl::delta{.piece_hgl = {{.removed = {"last"}}}});
 }
 void pieces(piecer_hgl::connector& out)
 {
     using Change = ::hglrt::dict_delta<::hgraph::Int, Piece_hgl, Piece_hgl::delta>;
     offered(out, Change{.updated = {{1, {.id_hgl = 1, .level_hgl = low}}, {2, {.id_hgl = 2, .level_hgl = low}}}});
     offered(out, Change{.updated = {{1, {.level_hgl = high}}}, .removed = {2}});
-    unsayable(out, Change{.updated = {{1, {.removed = {"id"}}}}});
+    offered(out, Change{.updated = {{1, {.removed = {"id"}}}}});
+    misnamed(out, Change{.updated = {{1, {.removed = {"last"}}}}});
 }
 void choices(chooser_hgl::connector& out)
 {

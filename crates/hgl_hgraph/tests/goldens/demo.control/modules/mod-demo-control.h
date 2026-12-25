@@ -243,4 +243,10 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> guarded_rebound_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl);
 }  // namespace w_
 
+namespace w_
+{
+// return_silent(skip: bool, input: i64) -> i64 (graph), module demo.control, line 436
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> return_silent_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl);
+}  // namespace w_
+
 }  // namespace hgl::demo_hgl::control_hgl::m_
