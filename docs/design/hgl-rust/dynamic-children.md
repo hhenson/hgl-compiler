@@ -156,8 +156,9 @@ What `mesh` adds, as a host kind of its own; `map` and the other hosts pay nothi
 | --- | --- |
 | Rank of a member | An array of the host by slot, beside `gen`; not in the frame. The host's routine takes the due members by (rank, slot) |
 | Who reads whom | Per selection an edge: the key, slot and generation that it reads, a weak designation (`references.md` 4.2), listed at both members. A new edge puts the asked member below the reader where that moves nothing else, or raises the reader and its readers. The reader of an edge that closes a circle is held, and it is an error only if somebody still needs it at the end of the cycle (`mesh.md` 3) |
-| A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a member's selection gives it, and only the walk and the host read it, so generated code does not change |
+| A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a selection in a mesh gives it, and only the walk and the host read it, so generated code does not change |
 | A key that is absent | The wanted key starts a member in this cycle; it stops when nobody asks for it any more |
+| A reader outside | A `map` or the graph around may ask by key too. Its host answers "waits", and the walk runs the mesh's piece again and then the reader's. The whole of a result is closed after all who ask it (`mesh.md` 1) |
 | Two frames at once | The member that runs is exclusive, and all others are shared: a result of any size is read where it lies, and nothing is copied. Where each frame is an allocation of its own (#3018), the host takes the running one out of its table, and no new view is needed. The slab needs one function of the unsafe core, with its own Miri tests: this slot to write, all others to read, the same slot refused |
 
 - To keep from version 1 (PLAN.md section 4): the one routine that picks the next member, bits cleared piece by piece, and no
