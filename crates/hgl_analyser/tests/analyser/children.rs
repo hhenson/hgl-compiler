@@ -8,7 +8,10 @@
 use crate::common;
 
 use common::{Checked, body, check};
-use hgl_analyser::hir::{Callee, EndpointOperation, Expr, ExprKind, Stmt, walk_statements};
+use hgl_analyser::hir::{
+    AnonymousFunction, BinaryOperator, Body, Callee, EndpointOperation, Expr, ExprKind, Stmt,
+    walk_statements,
+};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -37,7 +40,32 @@ fn module(text: &str) -> Checked {
 
 /// The value the first `return` of `name`'s first hook gives.
 fn returned<'a>(checked: &'a Checked, name: &str) -> &'a Expr {
-    let Some(Stmt::Hook { body, .. }) = body(checked, name)
+    hook_returned(body(checked, name), name)
+}
+
+/// [`returned`], of the one instance the program makes of `name`.
+fn instance_returned(checked: &Checked, name: &str) -> Expr {
+    common::monomorphise(&checked.program);
+    let program = &checked.program;
+    let module = program.module_index("m").expect("module m exists");
+    let declaration = program.modules[module]
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == name)
+        .expect("the declaration exists");
+    let made = program
+        .instances()
+        .of_declaration((module, declaration))
+        .to_vec();
+    let [made] = made[..] else {
+        panic!("`{name}` has one instance");
+    };
+    hook_returned(program.instance(made).body(), name).clone()
+}
+
+/// The value the first `return` of the first hook of `body` gives, `name`'s.
+fn hook_returned<'a>(body: &'a Body, name: &str) -> &'a Expr {
+    let Some(Stmt::Hook { body, .. }) = body
         .statements
         .iter()
         .find(|statement| matches!(statement, Stmt::Hook { .. }))
@@ -331,6 +359,76 @@ fn a_whole_read_checked_in_a_helper_captures_the_endpoint() {
     };
     assert_eq!(captured("checked"), "endpoint<list<i64>>");
     assert_eq!(captured("plain"), "list<i64>");
+}
+
+/// FN-14, TIME-9 (#3078): a function that asks about a child of an input, or
+/// about an entry of a pack, captures the endpoint it asks. TIME-3: `valid` of
+/// several holds where each one is valid, `modified` where one is modified.
+#[test]
+fn an_operation_on_a_child_or_an_entry_in_a_helper_captures_the_endpoint() {
+    let checked = module(concat!(
+        "fn child(q: list<i64, 2>) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => valid(q[0]))() }\n",
+        "}\n",
+        "fn nested(q: list<i64, 2>) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => (fn() -> bool => valid(q[0]))())() }\n",
+        "}\n",
+        "fn every(a: i64, xs: ...i64) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => valid(a, xs[0]))() }\n",
+        "}\n",
+        "fn some(a: i64, xs: ...i64) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => modified(xs[0], a))() }\n",
+        "}\n",
+        "fn wired(a: i64, b: i64) -> bool {\n",
+        "    let first = every(a, b)\n",
+        "    return some(a, b)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let function = |value: &Expr| match &value.kind {
+        ExprKind::Call {
+            callee: Callee::Anonymous(function),
+            ..
+        } => function.clone(),
+        other => panic!("a direct call, not {other:?}"),
+    };
+    let captured = |function: &AnonymousFunction| {
+        (0..function.captures.len())
+            .map(|index| function.capture_type(index).to_string())
+            .collect::<Vec<_>>()
+    };
+    for name in ["child", "nested"] {
+        let called = function(returned(&checked, name));
+        assert_eq!(captured(&called), ["endpoint<list<i64, 2>>"], "{name}");
+    }
+    for (name, joined) in [("every", BinaryOperator::And), ("some", BinaryOperator::Or)] {
+        let called = function(&instance_returned(&checked, name));
+        assert_eq!(captured(&called), ["endpoint<i64>"; 2], "{name}");
+        let [
+            Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = called.body.statements.as_slice()
+        else {
+            panic!("`{name}` returns one value: {:?}", called.body.statements);
+        };
+        let ExprKind::Binary {
+            operator,
+            left,
+            right,
+            ..
+        } = &value.kind
+        else {
+            panic!("`{name}` asks each endpoint: {value:?}");
+        };
+        assert_eq!(*operator, joined, "{name}");
+        for asked in [left, right] {
+            let ExprKind::ChildEndpoint { child, .. } = &asked.kind else {
+                panic!("`{name}` asks an endpoint: {asked:?}");
+            };
+            assert!(matches!(child.kind, ExprKind::BoundChild(_)), "{child:?}");
+        }
+    }
 }
 
 /// ERR-14: an inferred `let` takes the endpoint and its uses are read
