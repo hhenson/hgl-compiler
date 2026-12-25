@@ -32,13 +32,13 @@ fn a_delta_of_a_signal_rejects_at_the_call() {
             "\
 fn written<T>(x: T) -> bool {
     when modified(x) {
-        let d: delta<T> = delta_value(x)
+        let change: delta<T> = delta_value(x)
         return true
     }
 }
 fn inferred<T>(x: T) -> bool {
     when modified(x) {
-        let d = delta_value(x)
+        let change = delta_value(x)
         return true
     }
 }
