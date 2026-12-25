@@ -37,7 +37,7 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
-use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
+use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
 use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
@@ -1122,6 +1122,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
                 any_size: takes_any_size(&parameter.ty),
             })
             .collect();
@@ -1713,6 +1714,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: type_pack(parameter, generics),
                     listed,
+                    omits_null: null_is_omission(parameter),
                     any_size: takes_any_size(&parameter.ty),
                 })
                 .collect();
@@ -1824,6 +1826,7 @@ impl<'a> Typer<'a> {
                 written_out: read_pack_bounds(parameter, written_pack.as_ref()).1,
                 type_pack: type_pack(parameter, generics),
                 listed,
+                omits_null: null_is_omission(parameter),
                 // GEN-2b: what the call writes and what its place expects
                 // are found already, and no argument is read yet.
                 any_size: takes_any_size(&parameter.ty)
@@ -2774,6 +2777,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed,
+                    omits_null: false,
                     any_size: takes_any_size(&parameter.ty),
                 };
                 let given = (signature.generics.as_slice(), deciding[position].as_slice());
@@ -2945,6 +2949,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
                 any_size: false,
             };
             self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
@@ -4361,6 +4366,7 @@ impl<'a> Typer<'a> {
                     written_out: None,
                     type_pack: None,
                     listed: false,
+                    omits_null: false,
                     any_size: false,
                 }
             })

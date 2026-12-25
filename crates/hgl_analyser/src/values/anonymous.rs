@@ -405,6 +405,7 @@ impl Typer<'_> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                omits_null: false,
                 any_size: ty.as_ref().is_some_and(takes_any_size),
             })
             .collect();

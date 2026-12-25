@@ -239,7 +239,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
-| `eval beats(beat: [true])` | A tick of a `signal`; **not yet** ([1286][i1286]) | [TST-5][tst] |
+| `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
 
 ## In a node
 
@@ -361,7 +361,6 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [c752]: https://github.com/hhenson/hgl_core/issues/752
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
-[i1286]: https://github.com/hhenson/hgl-compiler/issues/1286
 [i1337]: https://github.com/hhenson/hgl-compiler/issues/1337
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417

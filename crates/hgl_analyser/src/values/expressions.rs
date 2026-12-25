@@ -634,11 +634,17 @@ impl<'a> Typer<'a> {
                     // unqualified T." An `any` is one too: its box holds a
                     // value (TYPE-8). Only a type not known says nothing.
                     Some(expected) if *expected != Type::Unknown => {
+                        // TST-3: a trace has no written type to put a `?` on.
+                        let message = if matches!(expected, Type::Trace { .. }) {
+                            "`null` is no trace: one is written `[7, _, 9]`".to_string()
+                        } else {
+                            format!("`null` is no value of `{expected}`: write `{expected}?`")
+                        };
                         let report = error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
                             node.at(),
-                            format!("`null` is no value of `{expected}`: write `{expected}?`"),
+                            message,
                             "TYPE-14",
                         );
                         // TYPE-16: null in a delta's place is nothing
