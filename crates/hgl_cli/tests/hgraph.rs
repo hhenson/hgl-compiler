@@ -58,6 +58,8 @@ mod dictionary_selection;
 mod direct_calls;
 #[path = "hgraph/documents.rs"]
 mod documents;
+#[path = "hgraph/elements.rs"]
+mod elements;
 #[path = "hgraph/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]
