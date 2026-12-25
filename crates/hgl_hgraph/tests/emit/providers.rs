@@ -1088,47 +1088,60 @@ fn a_header_of_format_1_leaves_a_later_adaptor_out() {
     }
 }
 
-/// CSVC-11, CSVC-20: until the queue joins such arrivals, a run that calls a
-/// channel whose result has a delta of its own is reported (#2483). What the
-/// instance offers is converted all the same, where nothing calls it.
+/// SVC-16, CSVC-11, CSVC-20: a call of a channel whose result has a delta of its
+/// own is written in each form, and the instance is served with that result's
+/// form, by which the queue joins its deltas.
 #[test]
-fn a_call_that_receives_deltas_is_reported() {
-    let source = |body: &str| {
+fn a_call_that_receives_deltas_is_written() {
+    let source = |result: &str, call: &str| {
         format!(
             "module demo.wire\n\
-             channel wire() -> dict<i64, str>\n\
+             enum Level {{ low = 3, high = 1 }}\n\
+             struct Piece {{\n    id: i64\n    level: Level\n}}\n\
+             channel wire() -> {result}\n\
              native adaptor socket serves wire\n\
-             export feed heard() -> str\n\
-             adaptor ear serves heard {{ {body} }}\n\
+             export feed heard() -> bool\n\
+             fn told<T>(value: T) -> bool {{ when {{ return true }} }}\n\
+             adaptor ear serves heard {{ heard = told({call}) }}\n\
              integration_test binds {{\n    bind ear\n    bind socket\n    \
              let seen = run{{length: 1ms}} listened()\n}}\n\
-             fn listened() -> str => heard()\n"
+             fn listened() -> bool => heard()\n"
         )
     };
-    let run = |body: &str| {
-        let (_, program, mut diagnostics) = analysed(&[("m.hgl", &source(body))]);
-        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
-        let name = |_| "m.hgl".to_string();
-        hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
-        let said: Vec<_> = diagnostics
-            .as_slice()
-            .iter()
-            .map(|diagnostic| diagnostic.message.clone())
-            .collect();
-        said.join("\n")
-    };
-    assert_eq!(run("heard = \"a\""), "");
-    assert_eq!(
-        run("heard = wire()[1]"),
-        "the hgraph target does not write a call of the channel `wire`, which the native adaptor \
-         `socket` serves with a result of `dict<i64, str>`, whose delta is a type of its own yet"
-    );
+    for result in [
+        "dict<i64, str>",
+        "dict<i64, Piece>",
+        "set<Level>",
+        "list<Level>",
+        "Piece",
+        "Level?",
+        "atomic<Piece?>",
+    ] {
+        for (call, form) in [
+            ("wire()", "plain"),
+            ("burst(wire())", "burst"),
+            ("conflate(wire())", "conflate"),
+        ] {
+            let (_, program, mut diagnostics) = analysed(&[("m.hgl", &source(result, call))]);
+            assert!(!diagnostics.has_errors(), "{result}: {diagnostics:?}");
+            let lowered = hgl_lower::lower(
+                &program,
+                hgl_hgraph::CALLABLE_LIMITS,
+                hgl_hgraph::RETURNING_PASSES,
+                &mut diagnostics,
+            );
+            let name = |_| "m.hgl".to_string();
+            let output = hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
+            assert!(diagnostics.as_slice().is_empty(), "{call} of {result}: {diagnostics:?}");
+            let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+            // What the call and the instance say of the result is one form.
+            let called = format!("::hglrt::channels::Call<::hglrt::channels::Form::{form}, ");
+            let (_, called) = text.split_once(&called).expect("the call is written");
+            let (types, _) = called.split_once(", void, false, false>{").expect("its types");
+            let served = format!("::socket_hgl, {types}, void>(");
+            assert!(text.contains(&served), "{served:?} in {text}");
+        }
+    }
 }
 
 /// NATIVE-7, SVC-30: the check of a provider asks its object for an adaptor's
