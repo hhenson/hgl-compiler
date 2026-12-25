@@ -96,7 +96,7 @@ write of a later cycle, in the number of changes; there is no sweep. (6) Allocat
 
 **Each kind.** Scalars, structs, tuples, enums: in place; a struct published whole has one stamp. Optionals: `Option<T>`. Text: above.
 Lists as values: `Vec<T>`, read in place from the layout. Sets and dictionaries: one entry holds key, value and a 4 B word of marks (held,
-added, removed, changed, touched) with a 27-bit generation; slot numbers are stable; up to 16 members a find is a scan and there is no
+added, removed, changed, touched, valid now, invalidated in this evaluation) with a 25-bit generation; slot numbers are stable; up to 16 members a find is a scan and there is no
 index; the first block grows to 64 slots, later blocks (64, 128, ...) never move. Nested temporal values: `Dict<K, S>` takes any shape
 `S` (a cell, a set, the window); the child's net change is the parent's, and the parent drains only the children it touched. Validity and
 modified: the stamp, as engine-core has it; for an entry without a stamp, `modified` is its mark and `valid` is "held".
@@ -212,7 +212,8 @@ core was frozen for the proof. Mends: move on updates too, one load for the firs
 ## 6. Fit with the node IR, and the order of work
 
 - **Fit.** `Input.uses` picks the store: no entry stamp where no one reads `last_modified` of an entry; no touched list where no one
-  reads a delta; no key stamp where no one reads `keys(d)`. `Output.writes` picks the write (a key, or the whole value). A type's facts
+  reads a delta; no key stamp where no one reads `keys(d)`. A node that looks back at its own output keeps both the entry stamps and
+  the touched list, since its stamps are set at the end of the evaluation (#2929, comment 171039). `Output.writes` picks the write (a key, or the whole value). A type's facts
   (abilities, parts, fixed size) hang on the node IR's types as data, so both emitters read one source and name no type.
 - **From slice 1:** the value definition and its law harness, since every later kind hangs on it; the facts as data in the compiler,
   with no `match` on `Scalar` in new Rust-target code; the type table and one text form, so the trace compared with hgraph prints by

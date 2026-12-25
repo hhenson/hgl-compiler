@@ -53,7 +53,7 @@ and the build is offline. b) The release carries the toolchain: nothing to insta
 1. Slot layout: agreed, one word a slot and small stores may move, with five conditions (DESIGN.md 19); shared text keeps an atomic count.
 2. References: agreed, one resolver a reference; it is no node and takes no rank of its own, so it moves no order.
 3. Crates: agreed, one a module, opt 0 in dev; natives with `unsafe` of their own are a crate without the `forbid`.
-4. Stop order: agreed, by structure; it follows from decision 17 and hgraph's `map` does it; the new text is `838.v3` on hgl_core#838.
+4. Stop order: agreed, by structure; it follows from decision 17 and hgraph's `map` does it; the new text is `838.v4` on hgl_core#838.
 5. `reduce`, a member not whole: agreed, no value; only where `f` is a value function, a node or graph decides for itself.
 6. SOURCE-2 to 4: agreed as written; the spec text is marked agreed before slice 3d.
 7. Native nodes: the architect writes the note before slice 7c; `services.md` section 3 is the base.

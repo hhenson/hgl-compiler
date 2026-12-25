@@ -175,7 +175,7 @@ every cycle, against models that recompute everything:
 `children tick|life|reduce` print timings; engine-bench has the figures that count, these were not taken.
 
 ## For the owner
-Ruled (170601), so none of the three goes to the owner: 1 a, only where `f` is a value function; 2 d is allowed by MAP-12; 3 b, by structure (`838.v3` on hgl_core#838).
+Ruled (170601), so none of the three goes to the owner: 1 a, only where `f` is a value function; 2 d is allowed by MAP-12; 3 b, by structure (`838.v4` on hgl_core#838).
 1. **A step of a tree `reduce` that has given a result and then meets a member that is not whole.**
    ```hgl
    struct Quote { bid: f64  ask: f64 }

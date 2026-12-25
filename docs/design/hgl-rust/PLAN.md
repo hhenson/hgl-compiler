@@ -4,10 +4,10 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 170278 and 170601); the split inside them and all later names are this plan's.
 
 ## 1. Rules of the plan
-- **Hold.** No code before compiler release 2026.12.14 is out, and nothing we cannot deliver: a slice starts only
-  when what it needs has passed its gate and an author of the present seats is free. No new seats. Until the hold
-  ends only the notes of section 2 are written. Nothing in stage 1 waits for the owner. Only #2941 is filed; the
-  issues for N1, R1a.1 and H1 are still to be written.
+- **Hold.** The release (2026.12.14) is out since 25 December. Nothing we cannot deliver: a slice starts only
+  when what it needs has passed its gate and an author of the present seats is free. No new seats.
+  Nothing in stage 1 waits for the owner. Filed: #2941 (V1),
+  #3000 (R1a.1), #3001 (H1), #3002 (N1), #3003 (the Miri step).
 - **N1 starts later than the rest**: after #2898 and #2883 have landed (both change `nodes.rs`) and the compiler has
   moved to v3; #2887 and #2892 land before N3. While N1 to N4 are open, no other new task goes into `nodes.rs`,
   `calls.rs`, `expressions.rs` or `statements.rs`. Moving an existing pass to type facts is never part of N1 to N5.
@@ -25,7 +25,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | --- | --- | --- |
 | Layout (ruled) | One word a slot, small stores may move, an atomic count for shared text; five conditions (DESIGN.md 19) | 3a, 3b |
 | SOURCE-2 to 4 (ruled) | Agreed as written; the spec text is marked agreed | 3d |
-| Stop order and `reduce` (ruled) | By structure (`838.v3` on hgl_core#838); no value while a member is not whole, where `f` is a value function | 4b, 4c |
+| Stop order and `reduce` (ruled) | By structure (`838.v4` on hgl_core#838); no value while a member is not whole, where `f` is a value function | 4b, 4c |
 | Native nodes | The provider contract of a native node on hgl-rust; `services.md` section 3 is the base | 7c |
 | Merging | With the order by rank promised: how much can be merged unseen (nodes that cannot fail, log, touch the store or call native code). To the owner, with figures, only if that is too little | nothing in this plan |
 
@@ -88,8 +88,8 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
 | 3a | M | `TypeDef`, the one layout, generic equality, hash, order, text, delta, apply; law tests; memory report | Laws V1 to V6 on both targets; a test type added with no engine file changed | scalar 16 B, `str` 24 B | R4 |
-| 3b.1 to 3b.3 | M each | `Table`: slots, word, index; two planes, net delta, removal and drain; small stores and bounded growth | Pack END, CTRL-12, MAP-10; laws S1 to S7, grown before 3b.1 lands (a key with no value, `invalidate` of an entry and of a collection, the negative stamp, a whole write, lists and structs with a stamp a child); record | G3 table; worst insert at 1,000,000 <= 1 ms; more than 16,777,216 members works or fails by name; a tick against a plain map reported, budget 2 times | 3a |
-| 3c | M | IR `Part`, `Step`, `Make`, deltas, output facts; structs, tuples, lists in place; the old stamp in locals, `cx.undo` with the first output that needs it | Pack TYPE, endpoints; C++ byte for byte; `out[i] = 1.0; invalidate(out[j])`, `i == j`, on `list<f64, 4>` (locals), `list<f64, 100>` and a dictionary (list): equal; the same on a part of an empty struct: no tick | composite word; `touched` from 16 children | 2a, 3a |
+| 3b.1 to 3b.3 | M each | `Table`: slots, word, index; two planes, net delta, removal and drain; small stores and bounded growth; the two marks of an evaluation and the stamps set at its end | Pack END, CTRL-12, MAP-10; laws S1 to S7, grown before 3b.1 lands (a key with no value, `invalidate` of an entry and of a collection, the negative stamp, a whole write, lists and structs with a stamp a child); a failure between two writes, a write after `invalidate(out[k])` (fails) and after a removal (does not), `last_modified(out[k])` after a write; record | G3 table; worst insert at 1,000,000 <= 1 ms; more than 16,777,216 members works or fails by name; a tick against a plain map reported, budget 2 times; stamps at the end against stamping at once, where the node never looks back | 3a |
+| 3c | M | IR `Part`, `Step`, `Make`, deltas, output facts; structs, tuples, lists in place; the old stamp in locals | Pack TYPE, endpoints; C++ byte for byte; `out[i] = 1.0; invalidate(out[j])`, `i == j`, on `list<f64, 4>` (locals), `list<f64, 100>` and a dictionary (stamps at the end): equal; the same on a part of an empty struct: no tick | composite word; `touched` from 16 children | 2a, 3a |
 | 3d | M | Sources: `Work::Source`, `Yield` (first the experiment: `async` body or state machine) | Pack SOURCE; record | a source's state lies in its frame | SOURCE note, 3c |
 | 3e | S | Core's `record` and `replay` run on hgl-rust | One case through the engine's tap and through HGL: equal | none | 3b, 3c |
 
