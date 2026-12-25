@@ -45,6 +45,7 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
     let ExprKind::CheckedChild {
         read,
         result: false,
+        admitted,
     } = &value.kind
     else {
         return None;
@@ -53,6 +54,7 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
         kind: ExprKind::CheckedChild {
             read: read.clone(),
             result: true,
+            admitted: *admitted,
         },
         ty: Type::Result {
             value: Box::new(value.ty.clone()),
@@ -354,12 +356,30 @@ impl<'a> Typer<'a> {
             },
             _ => return value,
         };
+        let taken = nullable && self.takes_nullable_form(&value);
+        let value = self.checked_read(value, result_type, nullable);
+        if taken {
+            self.take(value, Taken::Nullable)
+        } else {
+            value
+        }
+    }
+
+    /// ERR-14: the checked temporal read `value` as the result it gives, of
+    /// type `result`; `nullable` where the place then takes that result as
+    /// its `T?`. Any other value is given back as it is.
+    pub(super) fn checked_read(&self, value: Expr, result: Type, nullable: bool) -> Expr {
         let at = value.at;
         let kind = match value.kind {
             ExprKind::CheckedChild {
                 read,
                 result: false,
-            } => ExprKind::CheckedChild { read, result: true },
+                admitted,
+            } => ExprKind::CheckedChild {
+                read,
+                result: true,
+                admitted,
+            },
             _ if self.window_read(&value) => ExprKind::CheckedWindow(Box::new(value)),
             _ if self.checked_whole_read(&value) => ExprKind::CheckedWhole(Box::new(value)),
             _ if reads_delta(&value) || (!nullable && reads_cycle(self.env.program, &value)) => {
@@ -367,17 +387,12 @@ impl<'a> Typer<'a> {
             }
             _ => return value,
         };
-        let result = Expr {
+        Expr {
             kind,
-            ty: result_type,
+            ty: result,
             at,
             category: ValueCategory::Unsettled,
             widened: false,
-        };
-        if nullable {
-            self.take(result, Taken::Nullable)
-        } else {
-            result
         }
     }
 

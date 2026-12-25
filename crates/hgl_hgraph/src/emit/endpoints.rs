@@ -228,12 +228,16 @@ fn bound_child(value: &Expr) -> bool {
     matches!(value.place_root().kind, ExprKind::BoundChild(_))
 }
 
-/// True where `value` is a part of what an atomic holds, `o.q` after
-/// `let o = book["a"]`: a member of that value and no endpoint (TYPE-9).
-fn part_of_atomic(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+/// True where `value` is a part of what an atomic or a window holds, `o.q`
+/// after `let o = book["a"]`: a member of that value and no endpoint (TYPE-9,
+/// TYPE-11).
+fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
     let mut part = value;
     while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &part.kind {
-        if matches!(declared_child(emitter, scope, base), Some(Type::Atomic(_))) {
+        if matches!(
+            declared_child(emitter, scope, base),
+            Some(Type::Atomic(_) | Type::RollingWindow { .. })
+        ) {
             return true;
         }
         part = base;
@@ -258,7 +262,7 @@ impl Family for Endpoints {
         let lib = runtime::NAMESPACE;
         match &value.kind {
             ExprKind::BoundChild(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
-                if bound_child(value) && !part_of_atomic(emitter, scope, value) =>
+                if bound_child(value) && !part_of_payload(emitter, scope, value) =>
             {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);
@@ -322,20 +326,26 @@ impl Family for Endpoints {
                     Some(format!("::{lib}::fn_{native}({view})"))
                 }
             }
-            ExprKind::CheckedChild { read, result } => {
+            ExprKind::CheckedChild {
+                read,
+                result,
+                admitted,
+            } => {
                 let view = emitter.read_endpoint_view(scope, read)?;
                 scope.read = true;
                 scope.acted = true;
+                let bound = bound_child(read);
+                let native = checked_reader(emitter, scope, read, *admitted, *result || bound);
                 if *result {
-                    Some(format!("::{lib}::checked_whole_result({view})"))
+                    Some(format!("::{lib}::{native}({view})"))
                 } else {
                     let at = emitter.source_location(value.at);
-                    if bound_child(read) {
+                    if bound {
                         Some(format!(
-                            "::{lib}::read_bound_child(::{lib}::checked_whole_result({view}), {at})"
+                            "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                         ))
                     } else {
-                        Some(format!("::{lib}::checked_whole({view}, {at})"))
+                        Some(format!("::{lib}::{native}({view}, {at})"))
                     }
                 }
             }
@@ -770,6 +780,25 @@ pub(super) fn optional_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> 
         Some(Type::Nullable(held)) => !matches!(*held, Type::Signal | Type::RollingWindow { .. }),
         Some(Type::Atomic(held)) => matches!(*held, Type::Nullable(_)),
         _ => false,
+    }
+}
+
+/// The library's reader of a child whose read is checked when it runs
+/// (ERR-14), in the form of a `result` or as the value. TIME-9: where
+/// `all_valid` of its parent admits it, an optional child that is not valid
+/// is null.
+pub(super) fn checked_reader(
+    emitter: &Emitter,
+    scope: &Scope,
+    read: &Expr,
+    admitted: bool,
+    result: bool,
+) -> &'static str {
+    match (admitted && optional_child(emitter, scope, read), result) {
+        (true, true) => "admitted_result",
+        (true, false) => "admitted_value",
+        (false, true) => "checked_whole_result",
+        (false, false) => "checked_whole",
     }
 }
 

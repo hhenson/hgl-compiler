@@ -80,13 +80,15 @@ const KEPT: &str = "kept_";
 /// node with an active `ref` parameter (TIME-3, TIME-10).
 const REF_START_PENDING: &str = "ref_start_pending_";
 /// The state member holding the evaluation time of the cycle in which this
-/// node started, scoping [`REF_START_PENDING`] to that cycle so a delayed
+/// node started. It scopes [`REF_START_PENDING`] to that cycle so a delayed
 /// first evaluation still checks `expect` guards and handlers (TIME-3,
-/// TIME-10, FN-20).
-const REF_START_TIME: &str = "ref_start_time_";
+/// TIME-10, FN-20), and tells a [`loss_watches`] that what a producer loses
+/// in that cycle the node never had (CTRL-2).
+const START_TIME: &str = "start_time_";
 /// The `::hgraph::DateTime` hook parameter carrying the current cycle's
-/// evaluation time into `start()` and `eval()` for [`REF_START_TIME`].
-const REF_START_NOW: &str = "ref_start_now_";
+/// evaluation time into `start()`, and into `eval()` for
+/// [`REF_START_PENDING`], to be kept in or compared with [`START_TIME`].
+const START_NOW: &str = "start_now_";
 /// The `eval()` local, written by [`ref_start_designation`], that holds
 /// whether the node's start cycle has an active `ref` parameter's initial
 /// designation (TIME-3, TIME-10, FN-20). What woke the node (TIME-11), the
@@ -734,6 +736,15 @@ impl Emitter<'_> {
             return;
         };
         let valid = designated.validity(valid);
+        // TIME-3, FN-20: hgraph also evaluates a node for what is no wake: a
+        // list with no valid position given another size (TIME-7), an input a
+        // branch starts with that holds nothing (CTRL-2), an entry with no
+        // value given for another (TIME-10). A line that reads an input, and
+        // a handler that asks for no publication, would run for it.
+        let runs_unasked = !evaluated.is_empty()
+            || running
+                .iter()
+                .any(|handler| !asks_publication(&handler.conditions));
         // The inputs that can wake it, now or once a hook activates them.
         let activated = activated_inputs(&inputs, body);
         let waking: Vec<usize> = inputs
@@ -743,7 +754,8 @@ impl Emitter<'_> {
             .collect();
         // TIME-3, END-4: a node that asks what woke it keeps the validity of
         // each input that can wake it and be evaluated while not valid.
-        if context.timer.is_some()
+        if runs_unasked
+            || context.timer.is_some()
             || filters_ref_start
             || designated.holds()
             || !watched.is_empty()
@@ -859,8 +871,15 @@ impl Emitter<'_> {
         if filters_ref_start {
             members.push_str(&format!(
                 "{indent}// TIME-3, TIME-10: true until the first evaluation in the start cycle.\n\
-                 {indent}bool {REF_START_PENDING}{{true}};\n\
-                 {indent}::hgraph::DateTime {REF_START_TIME}{{}};\n"
+                 {indent}bool {REF_START_PENDING}{{true}};\n"
+            ));
+        }
+        // Where the node asks when it started.
+        let dates_start = filters_ref_start || !context.loses.is_empty();
+        if dates_start {
+            members.push_str(&format!(
+                "{indent}// The cycle the node started in (CTRL-2).\n\
+                 {indent}::hgraph::DateTime {START_TIME}{{}};\n"
             ));
         }
         if tracks_drops {
@@ -871,11 +890,12 @@ impl Emitter<'_> {
         }
         if !context.loses.is_empty() {
             members.push_str(&format!(
-                "{indent}// TIME-3, END-4: whether each input was valid as the last evaluation ended.\n"
+                "{indent}// TIME-3, END-4: what is kept of each input as an evaluation ends.\n"
             ));
             for &local in &context.loses {
                 members.push_str(&format!(
-                    "{indent}bool {}{{false}};\n",
+                    "{indent}::{}::InputRecord {}{{}};\n",
+                    runtime::NAMESPACE,
                     names::input_was_valid(local)
                 ));
             }
@@ -932,14 +952,14 @@ impl Emitter<'_> {
                 ));
             }
             written.push_str(&prologue(body, &local_names, &states));
-            if filters_ref_start {
-                hook.push(format!("::hgraph::DateTime {REF_START_NOW}"));
+            if dates_start {
+                hook.push(format!("::hgraph::DateTime {START_NOW}"));
                 let target = if !states.is_empty() {
-                    format!("{KEPT}.{REF_START_TIME}")
+                    format!("{KEPT}.{START_TIME}")
                 } else {
-                    format!("{STATE}.modify().{REF_START_TIME}")
+                    format!("{STATE}.modify().{START_TIME}")
                 };
-                written.push_str(&format!("{INDENT}{INDENT}{target} = {REF_START_NOW};\n"));
+                written.push_str(&format!("{INDENT}{INDENT}{target} = {START_NOW};\n"));
             }
             // TIME-6: "Cache is reconstructible node-local value data,
             // initialized on every start"; a `state` is given its first
@@ -1057,7 +1077,7 @@ impl Emitter<'_> {
         // (hgl-compiler#2098).
         let start_designated = filters_ref_start.then_some(REF_START_DESIGNATED);
         if filters_ref_start {
-            hook.push(format!("::hgraph::DateTime {REF_START_NOW}"));
+            hook.push(format!("::hgraph::DateTime {START_NOW}"));
             written.push_str(&ref_start_designation(
                 &inputs,
                 &active,
@@ -1105,7 +1125,10 @@ impl Emitter<'_> {
             body,
             &context,
         ));
-        if !watched.is_empty() {
+        // A node that follows a designation has asked already
+        // (`designation_prologue`).
+        if !watched.is_empty() || (runs_unasked && !context.loses.is_empty() && !designated.holds())
+        {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| {
                 if observed.contains(&local) {
@@ -2184,6 +2207,17 @@ fn observed_woke(context: &Context, body: &Body, local: usize) -> String {
     format!("(::{library}::fn_is_active({name}) && {woke})")
 }
 
+/// True where a handler's `conditions` have a `modified` selector that asks
+/// for a publication (TIME-3), so that it runs in no evaluation without one.
+fn asks_publication(conditions: &[&Expr]) -> bool {
+    conditions.iter().any(|condition| {
+        matches!(&condition.kind, ExprKind::Endpoint {
+            operation: EndpointOperation::Modified,
+            inputs,
+        } if inputs.as_ref().is_none_or(|named| !named.is_empty()))
+    })
+}
+
 /// Those of a node's temporal inputs `inputs` that a hook of `body` makes
 /// active with `activate` (END-5).
 fn activated_inputs(inputs: &[usize], body: &Body) -> Vec<usize> {
@@ -2201,7 +2235,7 @@ fn activated_inputs(inputs: &[usize], body: &Body) -> Vec<usize> {
 }
 
 /// The declarations, as `eval` is entered, that say which of the inputs
-/// `context.loses` lost its value since the last evaluation (TIME-3, END-4).
+/// `context.loses` lost its value in it (TIME-3, END-4).
 fn loss_watches(context: &Context, body: &Body) -> String {
     let indent = INDENT.repeat(2);
     context
@@ -2209,7 +2243,7 @@ fn loss_watches(context: &Context, body: &Body) -> String {
         .iter()
         .map(|&local| {
             format!(
-                "{indent}[[maybe_unused]] const ::{}::LossWatch {}{{{}, {STATE}.modify().{}}};\n",
+                "{indent}[[maybe_unused]] const ::{}::LossWatch {}{{{}, {STATE}.modify().{}, {STATE}.ref().{START_TIME}}};\n",
                 runtime::NAMESPACE,
                 names::input_loss(local),
                 context.local_names.local(&body.locals, local),
@@ -2274,7 +2308,7 @@ fn ref_start_designation(
     format!(
         "{indent}// TIME-3, TIME-10, FN-20: an active `ref`'s initial designation wakes the start cycle.\n\
          {indent}const bool {REF_START_DESIGNATED} = {state}.{REF_START_PENDING} && \
-         {REF_START_NOW} == {state}.{REF_START_TIME} && ({});\n",
+         {START_NOW} == {state}.{START_TIME} && ({});\n",
         designations.join(" || ")
     )
 }
@@ -2284,7 +2318,7 @@ fn ref_start_designation(
 /// designations ([`REF_START_DESIGNATED`], including ordinary connections
 /// with no payload), active input ticks (including sampled inputs on branch
 /// entry), and due timers. Passive ticks alone do not qualify. Scoping to
-/// `REF_START_TIME` keeps a delayed first evaluation (for example when
+/// `START_TIME` keeps a delayed first evaluation (for example when
 /// node-wide validity blocked entry at start) from being suppressed, and
 /// clearing the flag immediately keeps later active withdrawals.
 fn ref_start_filter(
@@ -2313,7 +2347,7 @@ fn ref_start_filter(
             format!("{KEPT}.{REF_START_PENDING}"),
             format!(
                 "{inner}{KEPT}.{REF_START_PENDING} = false;\n\
-                 {inner}if ({REF_START_NOW} == {KEPT}.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+                 {inner}if ({START_NOW} == {KEPT}.{START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
             ),
         )
     } else {
@@ -2322,7 +2356,7 @@ fn ref_start_filter(
             format!(
                 "{inner}state_type_& ref_start_ = {STATE}.modify();\n\
                  {inner}ref_start_.{REF_START_PENDING} = false;\n\
-                 {inner}if ({REF_START_NOW} == ref_start_.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+                 {inner}if ({START_NOW} == ref_start_.{START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
             ),
         )
     };

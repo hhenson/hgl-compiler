@@ -9,7 +9,9 @@
 // The node keeps what its source's body reaches in a `std::unique_ptr`,
 // where it does not move.
 #include <hglrt/endpoints.h>
+#include <hglrt/failure.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -22,30 +24,54 @@ namespace hglrt {
 /// TIME-3, TIME-11, END-4: an active input wakes the node on a
 /// publication or a transition to invalid. The caller checks activity
 /// separately since passive inputs can also report either event. hgraph's
-/// `invalidated` sees a scalar cleared in place alone; `LossWatch` sees
-/// every other loss.
+/// `invalidated` sees a scalar cleared in place alone, by the producer and
+/// not as the input saw it; `LossWatch` sees every loss of the input.
 template <class E>
 bool ticked(const E& input) {
     return input.modified() || input.invalidated();
 }
 
-/// Whether an active input lost its value since its node last evaluated
-/// (TIME-3, END-4), whatever its type and however it lost it: a collection
-/// whose last child went, an entry whose key went or that the key no longer
-/// selects, a designation withdrawn. hgraph wakes the node for each with
-/// `modified` and `invalidated` false, so the node's state keeps, in `held`,
-/// whether the input was valid while active as the last evaluation ended.
+/// Whether an input that is not valid lost its value in the present cycle,
+/// read from the data it is bound to and from the binding it had before one
+/// that moved: a value cleared, a list's last value cut off, a key gone. So
+/// it is right after a cycle in which another node's failure ended the pass
+/// before the input's node (ERR-8). Nothing where the data does not say, as
+/// of an old binding that published in this cycle too.
+[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input);
+
+/// What a node's state keeps of an input from one evaluation to the next,
+/// for `LossWatch`.
+struct InputRecord {
+    /// Whether it was valid while active as the evaluation ended.
+    bool valid{false};
+    /// How many failures there had been by then, or as the node started.
+    std::uint64_t failures{failures_raised()};
+};
+
+/// Whether an active input lost its value in this evaluation (TIME-3,
+/// END-4), whatever its type and however it lost it: a collection whose last
+/// child went, an entry whose key went or that the key no longer selects, a
+/// designation withdrawn. hgraph wakes the node for each with `modified` and
+/// `invalidated` false. `lost_in_cycle` answers. Where it cannot, `record`
+/// does: the input lost what it held as the last evaluation ended. After a
+/// failure the node may have missed a cycle, and the value that came in it:
+/// hgraph's wake is then taken for a loss.
+///
+/// A node that starts in this cycle, at `started`, never had what a producer
+/// loses in it, and its input lost nothing (CTRL-2).
 ///
 /// It is made as `eval` is entered, before anything that can fail, and
-/// writes `held` as `eval` ends, by a failure too (ERR-8): a loss is one
+/// writes `record` as `eval` ends, by a failure too (ERR-8): a loss is one
 /// wake. A passive input holds nothing, and one made active in the
 /// evaluation holds the validity it has there, not that of before its pause.
 template <class E>
 class [[nodiscard]] LossWatch {
   public:
-    LossWatch(const E& input, bool& held)
-        : input_(input), held_(held), lost_(held && !fn_valid(input)) {}
-    ~LossWatch() { held_ = fn_is_active(input_) && fn_valid(input_); }
+    LossWatch(const E& input, InputRecord& record, hgraph::DateTime started)
+        : input_(input), record_(record), lost_(!fn_valid(input) && loses(input, record, started)) {}
+    ~LossWatch() {
+        record_ = {.valid = fn_is_active(input_) && fn_valid(input_), .failures = failures_raised()};
+    }
 
     LossWatch(const LossWatch&) = delete;
     LossWatch& operator=(const LossWatch&) = delete;
@@ -56,15 +82,22 @@ class [[nodiscard]] LossWatch {
     [[nodiscard]] bool lost() const noexcept { return lost_; }
 
   private:
+    static bool loses(const E& input, const InputRecord& record, hgraph::DateTime started) {
+        const auto& view = input.base();
+        return started != view.evaluation_time() &&
+               lost_in_cycle(view).value_or(record.valid || record.failures != failures_raised());
+    }
+
     const E& input_;
-    bool& held_;
+    InputRecord& record_;
     bool lost_;
 };
 
-/// `ticked` of an input whose losses `watch` sees.
+/// `ticked` of an input whose losses `watch` sees. hgraph's `invalidated` is
+/// the producer's, so it is not asked.
 template <class E>
 bool ticked(const E& input, const LossWatch<E>& watch) {
-    return ticked(input) || watch.lost();
+    return input.modified() || watch.lost();
 }
 
 // ---- What a source's body reaches (SOURCE-1, TIME-8) ------------------------
