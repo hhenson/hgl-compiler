@@ -104,7 +104,7 @@ hgraph: partial
   at any depth, and makes no node (`hglrt::made`, #1225). A field is the
   connection, or the constant of the ordinary value, `null` among them, that it
   is given. One left out is its default's constant, or a child that is never
-  valid. A connection of another type that the field takes (ERR-15) is adapted
+  valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
 - Left: Reports defaults whose specialization cannot be emitted (#728), and a
   constructor whose struct has no temporal form here (TYPE-9). Cold evaluation

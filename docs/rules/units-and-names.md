@@ -88,6 +88,7 @@ lowering: partial
 
 hgraph: partial
 
+- An omitted temporal argument whose default is null once evaluated, a function's result among them, binds an input that is never valid, as a literal `null` default does (`hglrt::left_out`).
 - Binds omitted defaults or null after explicit arguments. A literal null default is held as the selected nullable parameter type, including when its declaration names a generic. A graph call wires an omitted non-null temporal default as a constant and supplies a never-valid connection when an optional temporal input is omitted.
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
 - An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).

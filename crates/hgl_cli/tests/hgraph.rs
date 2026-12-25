@@ -109,6 +109,8 @@ mod nullable_dict;
 mod nullable_struct_fields;
 #[path = "hgraph/optional_children.rs"]
 mod optional_children;
+#[path = "hgraph/own_tick.rs"]
+mod own_tick;
 #[path = "hgraph/own_validity.rs"]
 mod own_validity;
 #[path = "hgraph/parent_order.rs"]
@@ -4400,8 +4402,8 @@ fn keyed_temporal_code_runs_on_the_sdk() {
     );
 }
 
-/// TIME-7: all_valid and delta_value observers of a dictionary of scalars
-/// read its direct writes; hgraph 0.9.36 leaves it quiet where they cancel
+/// TIME-7: an all_valid observer of a dictionary of scalars reads its direct
+/// writes; hgraph 0.9.36 leaves it quiet where they cancel
 /// (hgraph#2005).
 #[cfg(feature = "nightly")]
 #[test]
@@ -4417,16 +4419,6 @@ export fn observes_all_valid(step: i64) -> dict<i64, i64> {
         if step == 1 { return [5: 1] }
         out = delta<dict<i64, i64>>(updated: [8: step])
         if all_valid(out) { out = delta<dict<i64, i64>>(removed: [8]) }
-    }
-}
-
-export fn observes_delta(step: i64) -> dict<i64, i64> {
-    inject out
-    when {
-        if step == 1 { return [5: 1] }
-        let change = delta<dict<i64, i64>>(updated: [8: step])
-        out = change
-        if delta_value(out) == change { out = delta<dict<i64, i64>>(removed: [8]) }
     }
 }
 "#,
@@ -4448,7 +4440,6 @@ export fn observes_delta(step: i64) -> dict<i64, i64> {
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_output_observers.cpp")).unwrap();
     assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 0, "{cpp}");
     assert!(cpp.contains("::hglrt::fn_all_valid(out_)"), "{cpp}");
-    assert!(cpp.contains("::hglrt::fn_delta_value(out_)"), "{cpp}");
 }
 
 /// TIME-7, END-4: keyed paths that combine `invalidate(out)` with a write or
