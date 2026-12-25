@@ -154,10 +154,10 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 `let seen = capture(f, x)` is hgraph's `try_except_(f, x)`, `try_except` in Python. It wires `f(x)` in a child graph of its own.
 `seen.value` is its normal output, hgraph's `out`. `seen.error` ticks each time an evaluation in it fails, hgraph's `exception` ([ERR-7][err]).
 
-- **Decided, not built yet** (the owner, 25 December 2026). A failure inside a captured part ends that part: it stops, and its state is gone. The error is published, and everything outside goes on. A clean new instance starts when an input ticks again. A captured node is the same as a captured graph with only that node.
-- **Today** the part, node or graph, is not ended. The error is published and everything outside goes on, but the same instance stays, with its state, and runs again at its next tick; its `start` does not run again. [ERR-8][err] still says this.
+- **Decided for the coming Rust target, `hgl-rust`, not built yet** (the owner, 25 December 2026). A failure inside a captured part ends that part: it stops, and its state is gone. The error is published, and everything outside goes on. By default a clean new instance starts when an input ticks again. A captured node is the same as a captured graph with only that node.
+- **On hgraph**, today's target, the part, node or graph, is not ended, and for now that stays so. The error is published and everything outside goes on, but the same instance stays, with its state, and runs again at its next tick; its `start` does not run again. [ERR-8][err] still says this.
 
-As it runs today:
+As it runs on hgraph:
 
 ```hgl
 const fn checked(value: i64, attempt: i64) -> result<i64, error> {
@@ -197,7 +197,7 @@ test a_captured_failure {
 | `seen.value` | 1 | no tick | no tick | 3 |
 | `seen.error` | no tick | `"negative input"` | no tick | no tick |
 
-The 3 is what is to change: today the count goes on through the failure, and a clean new instance gives 1. After cycle 2 `seen.error` stays valid, with its last error.
+The 3 shows the count going on through the failure. On `hgl-rust` a clean new instance is to give 1 there. After cycle 2 `seen.error` stays valid, with its last error.
 
 | Not captured | What happens | Rule |
 | --- | --- | --- |
@@ -205,7 +205,7 @@ The 3 is what is to change: today the count goes on through the failure, and a c
 | `stop {` | So does a failure at stop | [ERR-8][err] |
 | `when { return checked(value, value) }` | In a node that gives a `result`, an `err(...)` is data: `seen.value` ticks it, `seen.error` does not | [ERR-7][err] |
 
-| With a `map` | What a failure ends, once built | Today | In hgraph |
+| With a `map` | What a failure ends on `hgl-rust`, once built | What it stops on hgraph | hgraph's form |
 | --- | --- | --- | --- |
 | `map(guarded, book)`, a `capture` in `guarded` | That member alone: the others go on, in the same cycle too | That member's evaluation alone; its state stays | `map_` of a graph with a `try_except` |
 | `capture(attempts, book)`, a `map` in `attempts` | The whole `map`, with the state of every member. One error, with no key | That cycle's evaluation of the whole `map`, so other members too; the state of each stays | `try_except` round the `map_` |

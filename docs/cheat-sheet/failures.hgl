@@ -32,9 +32,9 @@ test a_captured_failure {
     assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]
 }
 
-# Today the captured part is kept, a graph as a node is: its `state` stays, and
-# `start` does not run again. A change that ends the part and starts a new one
-# fails here, and the page is then corrected.
+# hgraph keeps the captured part, a graph as a node: its `state` stays, and
+# `start` does not run again. On `hgl-rust` a new instance is to start instead,
+# so these values are hgraph's alone.
 fn starts(value: i64) -> i64 {
     inject global_state
     start {
@@ -60,7 +60,7 @@ fn beside(value: i64) -> i64 {
     return seen.value +{invalid: .identity} value
 }
 
-test what_a_failure_leaves_today {
+test what_a_failure_leaves_on_hgraph {
     assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 30]
     assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 1]
     assert eval beside(value: [8, -1, _, 9]) == [9, 0, _, 12]
