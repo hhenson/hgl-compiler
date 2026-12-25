@@ -6,8 +6,9 @@
 //! that, made with `hgl test hgl --target hgraph --record hgraph.txt`.
 //!
 //! The tests that build it need Cargo, which the hosts that run the tests of a
-//! pull request do not have. They are run by name: `cargo test -p
-//! hgl_rust_driver -- --ignored`.
+//! pull request do not have. The builder runs them (`hgl-rust-cargo` of
+//! `recipe.toml`), and by hand `cargo test -p hgl_rust_driver -- --ignored`
+//! does.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,7 +81,8 @@ impl Checked {
                 nesting_limit: limits.nesting,
                 tree_depth_limit: limits.tree_depth,
             },
-            jobs: std::num::NonZeroUsize::new(4),
+            // `CARGO_BUILD_JOBS` says, which the builder sets.
+            jobs: None,
         };
         let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
         let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
