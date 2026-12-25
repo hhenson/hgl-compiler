@@ -392,6 +392,7 @@ if(BUILD_TESTING)
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
         tests/checked_tests.cpp
+        tests/collection_operations_tests.cpp
         tests/collections_tests.cpp
         tests/composing_tests.cpp
         tests/control_tests.cpp
