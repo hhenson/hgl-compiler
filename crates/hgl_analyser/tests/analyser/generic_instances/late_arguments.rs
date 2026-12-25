@@ -365,3 +365,33 @@ fn a_list_that_decides_last_takes_the_structs_of_its_place() {
         )],
     );
 }
+
+/// GEN-2, EXPR-9: brackets with a late entry are the set or the dictionary
+/// that their parameter writes, as they are directly (#2668).
+#[test]
+fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
+    check(
+        "const fn unique<V>(a: set<V>) -> bool => true\n\
+         const fn sets<V>(a: set<V>, b: set<V>) -> bool => true\n\
+         const fn table<K, V>(a: dict<K, V>) -> bool => true\n\
+         const fn tables<K, V>(a: dict<K, V>, b: dict<K, V>) -> bool => true\n\
+         const fn nested<K, V>(a: list<dict<K, V>>) -> bool => true\n\
+         const fn absent<V>(a: dict<i64, V>?) -> bool => true\n\
+         struct Table<K, V> { d: dict<K, V> }\n\
+         const fn given<V>(a: V) -> bool => true",
+        &[
+            ("1", "unique([1, chosen])", &[]),
+            ("1.5", "unique([1, chosen])", &["type/key.unstable"]),
+            ("1", "sets([chosen], [1, 2])", &[]),
+            ("1", "sets([], [chosen])", &[]),
+            ("1", "table([1: 1, chosen: 2])", &[]),
+            ("1.5", "table([1: 1, 2: chosen])", &[]),
+            ("1.5", "tables([2: chosen], [1: 1])", &[]),
+            ("1", "tables([], [1: chosen])", &[]),
+            ("1", "tables([1: 1, 2: chosen, 3: null], [1: null])", &[]),
+            ("1", "nested([[1: chosen]])", &[]),
+            ("1", "absent([1: chosen])", &[]),
+            ("1.5", "given(Table(d: [1: 1, 2: chosen]))", &[]),
+        ],
+    );
+}

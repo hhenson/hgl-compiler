@@ -2390,6 +2390,7 @@ impl<'a> Typer<'a> {
         }
         let listed = owner.declarations[*declaration].kind.role() == Some(Role::Value);
         let place = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
+        let place = (place, signature.generics.as_slice());
         if !self.settle_offers(contextual, arguments, place, (listed, Takes::Parameters)) {
             return false;
         }
@@ -2915,7 +2916,7 @@ impl<'a> Typer<'a> {
         &mut self,
         contextual: &mut [hir::ContextualArgument],
         arguments: &mut [hir::Argument],
-        place: impl Fn(usize) -> Option<&'t Type>,
+        (place, generics): (impl Fn(usize) -> Option<&'t Type>, &[GenericParameter]),
         (listed, takes): (bool, Takes),
     ) -> bool {
         let mut settled = true;
@@ -2937,39 +2938,44 @@ impl<'a> Typer<'a> {
                     *inference = hir::IfInference::None;
                 }
             });
-            let reads = !matches!(
-                argument.parameter.and_then(&place),
-                None | Some(Type::Function(_))
-            ) && !super::operands::takes_its_type(&node);
-            source.offers = Some(if reads && self.may_reread() {
-                self.index_instance_locals();
-                let previous = self.replay_facts(source);
-                let mut offer = |expected: Option<&Type>| {
-                    let mark = self.mark();
-                    let before = self.results.diagnostics.len();
-                    let value = self.read_source(&node, expected);
-                    let offered = self.inferred_from(listed, &value, takes);
-                    let judged = self.reports_two_types(before);
-                    self.take_back(mark, false);
-                    (offered, judged)
-                };
-                // EXPR-9: where the entries of a list fit the first one,
-                // its type is that of the list, if nothing else gives one.
-                let offered = match offer(Some(&Type::Unknown)).0 {
-                    open if !whole(&open) => match offer(None) {
-                        (alone, false) if whole(&alone) => {
-                            source.last = true;
-                            alone
-                        }
-                        _ => open,
-                    },
-                    offered => offered,
-                };
-                self.flow.replace_facts(previous);
-                offered
-            } else {
-                Type::Unknown
-            });
+            let pattern = argument
+                .parameter
+                .and_then(&place)
+                .filter(|pattern| !matches!(pattern, Type::Function(_)))
+                .filter(|_| !super::operands::takes_its_type(&node));
+            source.offers = Some(
+                if let Some(pattern) = pattern
+                    && self.may_reread()
+                {
+                    self.index_instance_locals();
+                    let previous = self.replay_facts(source);
+                    let mut offer = |expected: Option<&Type>| {
+                        let mark = self.mark();
+                        let before = self.results.diagnostics.len();
+                        let value = self.read_offer(&node, (pattern, generics), expected);
+                        let offered = self.inferred_from(listed, &value, takes);
+                        let judged = self.reports_two_types(before);
+                        self.take_back(mark, false);
+                        (offered, judged)
+                    };
+                    // EXPR-9: where the entries of a list fit the first one,
+                    // its type is that of the list, if nothing else gives one.
+                    let offered = match offer(Some(&Type::Unknown)).0 {
+                        open if !whole(&open) => match offer(None) {
+                            (alone, false) if whole(&alone) => {
+                                source.last = true;
+                                alone
+                            }
+                            _ => open,
+                        },
+                        offered => offered,
+                    };
+                    self.flow.replace_facts(previous);
+                    offered
+                } else {
+                    Type::Unknown
+                },
+            );
         }
         settled
     }
@@ -2983,6 +2989,7 @@ impl<'a> Typer<'a> {
         structure: &crate::types::StructType,
     ) -> Option<Type> {
         let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
+        let place = (place, structure.generics.as_slice());
         self.settle_offers(contextual, fields, place, (false, Takes::Fields))
             .then(|| self.infer_settled_fields(ty.clone(), (fields, contextual)))?
     }

@@ -2935,11 +2935,16 @@ impl<'a> Typer<'a> {
                             needs_argument_place(node)
                                 || placing.generic_body
                                     && reads_by_place(program, node)
-                                    && placing.others_supply(position, pattern)
+                                    && placing.instance_supplies(position, pattern)
                                 || matches!(slot.ty, Type::Function(_))
                                     && node.ungrouped().lambda()
                         }
-                        Takes::Fields => field_needs_argument_place(node),
+                        Takes::Fields => {
+                            field_needs_argument_place(node)
+                                || placing.generic_body
+                                    && brackets_select(pattern, node)
+                                    && placing.instance_supplies(position, pattern)
+                        }
                     };
                 needs_place && missing.peek().is_some() && missing.all(|at| late.contains(at))
             }
@@ -3381,6 +3386,29 @@ pub(super) fn infer_complete(
 }
 
 impl Typer<'_> {
+    /// EXPR-9, GEN-2, GEN-7: `node` read for what it says of the `generics`
+    /// that `pattern`, its place, names, with nothing else expected of it but
+    /// `expected`. Brackets are the collection the place writes, as they are
+    /// where the source reads them.
+    pub(super) fn read_offer(
+        &mut self,
+        node: &SourceUse,
+        (pattern, generics): (&Type, &[GenericParameter]),
+        expected: Option<&Type>,
+    ) -> Expr {
+        let found = vec![None; generics.len()];
+        let own = unfound(generics, &found);
+        let sequence = node.ungrouped().sequence();
+        let first = first_place((pattern, sequence), &own, generics, &found);
+        let selected = matches!(*first, Type::Dict { .. }).then_some(&*first);
+        let mut value = self.read_source(node, selected.or(expected));
+        if typed_by_place(node) {
+            let read = std::mem::replace(&mut value.ty, Type::Unknown);
+            value.ty = collected(pattern, &value, read);
+        }
+        value
+    }
+
     /// EXPR-9, GEN-2b: keeps the argument `node`, read as `value`, for its
     /// graph instance to read again, where `facts` says that it waits for its
     /// place and it still lacks a type or can never decide a pack. One that
@@ -3602,6 +3630,15 @@ fn reads_by_place(program: &Program, node: &SourceUse) -> bool {
             }
         }))
     })
+}
+
+/// EXPR-9: whether `node` writes brackets where `pattern`, its place, can say
+/// that they are a set or a dictionary.
+fn brackets_select(pattern: &Type, node: &SourceUse) -> bool {
+    pattern.any_part(
+        &|part| matches!(part, Type::Set(_) | Type::Dict { .. }),
+        &|_| false,
+    ) && super::braces::contains_sequence(node.view())
 }
 
 /// Whether an argument has no complete type without its expected place.
@@ -3922,8 +3959,10 @@ impl Placing<'_, '_> {
     /// GEN-2, GEN-8: whether another argument can give a parameter that
     /// `pattern`, the place of the one at `position`, leaves unresolved, and
     /// one of them can give each. Where none can, the instance finds nothing
-    /// more for this one, which says here what it lacks.
-    fn others_supply(&self, position: usize, pattern: &Type) -> bool {
+    /// more for this one, which says here what it lacks. Brackets that are a
+    /// set or a dictionary there wait for their own entries too: they are
+    /// that collection only where they are read in their place (EXPR-9).
+    fn instance_supplies(&self, position: usize, pattern: &Type) -> bool {
         let generics = self.places.generics;
         let supplies = |entry: &Assigned, at: Location| {
             entry.slot.is_some_and(|slot| {
@@ -3935,7 +3974,7 @@ impl Placing<'_, '_> {
                 )
             })
         };
-        let mut waits = false;
+        let mut waits = brackets_select(pattern, &self.assigned[position].value);
         for &at in self.unfound.iter().filter(|at| mentions(pattern, &[**at])) {
             let other = (self.assigned.iter().enumerate())
                 .any(|(other, entry)| other != position && supplies(entry, at));
