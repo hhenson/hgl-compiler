@@ -47,7 +47,9 @@ use crate::program::{
     LocalKind, Module, NameUse, PreludeName, Program,
 };
 use crate::struct_lines::{StructId, StructLines, Written};
-use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
+use crate::{
+    BUFFER_POOL, Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning,
+};
 
 /// Resolves the names of every module, filling in [`Module::uses`],
 /// [`Module::decisions`] and their forms by term, and adding to
@@ -1973,6 +1975,22 @@ impl<'a> Resolver<'a> {
                         "`inject` names one of `{}`",
                         INJECTABLES.join("`, `")
                     )),
+                );
+            } else if &*name.text == BUFFER_POOL
+                && self.program.core().is_some()
+                && self.program.buffer_pool_type().is_none()
+            {
+                // TIME-13 is later than the pin of core. A capability with
+                // no type would be of any (hgl_core#825).
+                self.diagnostics.emit(
+                    error(
+                        Category::Injectable,
+                        codes::INJECT_UNKNOWN_CAPABILITY,
+                        self.at(name),
+                        format!("`{BUFFER_POOL}` is not a capability yet"),
+                        "TIME-8",
+                    )
+                    .with_note("core declares no `BufferPool`"),
                 );
             }
             // It is bound all the same, so that its uses find it.

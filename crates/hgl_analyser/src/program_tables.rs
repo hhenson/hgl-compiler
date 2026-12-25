@@ -13,10 +13,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use hgl_diagnostics::Location;
 
-use crate::body::{BodyStore, OwnerId, Site, TokenSite, Use};
+use crate::body::{BodyStore, OwnerId, Site, TokenSite, Use, walk};
 use crate::hir::{self, Callee, Expr, Form, PackInput};
-use crate::program::OperatorRef;
-use crate::types::{Argument, FunctionType, Type};
+use crate::program::{Binding, OperatorRef};
+use crate::types::{Argument, Detail, FunctionType, Type};
 
 // Const inputs (FN-1, TIME-12 proposed): filled by `const_inputs`.
 
@@ -311,6 +311,93 @@ impl crate::Program {
     /// recorded.
     pub(crate) fn keep_obligations(&self, declaration: OwnerId, read: Arc<Vec<Obligation>>) {
         self.deferred_uses.borrow_mut().keep_read(declaration, read);
+    }
+}
+
+// Buffer pools (TIME-13): filled by `values/type_queries`, taken by `pools`.
+
+/// The operand of a `type(...)`, which is typed and then dropped, since
+/// nothing of it is evaluated (TYPE-18).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cold {
+    /// The operand, as one reading of the query has it: an instance of a
+    /// generic declaration reads its own branches of it (GEN-7, CTRL-16).
+    pub(crate) value: Expr,
+    /// The locals its reads name, those declared inside it among them.
+    pub(crate) locals: Vec<hir::Local>,
+    /// The owner that writes the query, and the query there.
+    pub(crate) query: (OwnerId, Use),
+}
+
+impl Program {
+    /// True where the reference `used` names a constant that is written
+    /// with the type `pool`, or core's `make_buffer_pool`.
+    pub(crate) fn names_pool(&self, owner: OwnerId, used: Use, pool: &Type) -> bool {
+        let Some(Binding::Declarations {
+            module,
+            declarations,
+        }) = self.binding_of(owner, used)
+        else {
+            return false;
+        };
+        declarations.iter().any(|&declaration| {
+            matches!(
+                self.modules[*module].details.get(declaration),
+                Some(Detail::Constant(ty)) if ty == pool
+            ) || self.makes_buffer_pool((*module, declaration))
+        })
+    }
+
+    /// Keeps the operand `value` of the `type(...)` at `at`, where it names
+    /// a buffer pool or one of `locals` is one. A place is read once for each
+    /// instance of what it is in, and each reading that differs is kept.
+    /// `arguments` are those of the instance read, and `generics` where its
+    /// declaration writes the parameters they are of.
+    pub(crate) fn keep_cold_pools(
+        &self,
+        at: Location,
+        query: (OwnerId, Use),
+        value: &Expr,
+        locals: &[hir::Local],
+        (arguments, generics): (&[(Location, Argument)], &[Location]),
+    ) {
+        let Some(pool) = self.buffer_pool_type() else {
+            return;
+        };
+        // One made with a pool for a type is left out, as `pools` leaves out
+        // its body: the call that gives it one is what is reported (ERR-9).
+        let given = |argument: &Argument| match argument {
+            Argument::Type(ty) => ty.any_part(&|part| *part == pool, &|_| false),
+            _ => false,
+        };
+        let mut arguments = arguments.iter();
+        if arguments.any(|(at, argument)| generics.contains(at) && given(argument)) {
+            return;
+        }
+        let (owner, used) = query;
+        let named = locals.iter().any(|local| local.ty.is_or_admits(&pool))
+            || walk::references(self.body_tree.owner(owner), used)
+                .any(|used| self.names_pool(owner, used, &pool));
+        if named {
+            let cold = Cold {
+                value: value.clone(),
+                locals: locals.to_vec(),
+                query,
+            };
+            let mut reads = self.cold_pool_reads.borrow_mut();
+            let kept = reads.entry(at).or_default();
+            if !kept.contains(&cold) {
+                kept.push(cold);
+            }
+        }
+    }
+
+    /// Takes the operands kept, in the order written, and those of one place
+    /// in the order read.
+    pub(crate) fn take_cold_pools(&self) -> Vec<Cold> {
+        let mut kept: Vec<_> = self.cold_pool_reads.take().into_iter().collect();
+        kept.sort_by_key(|(at, _)| (at.file.index(), at.span.start));
+        kept.into_iter().flat_map(|(_, reads)| reads).collect()
     }
 }
 

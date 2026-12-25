@@ -442,12 +442,12 @@ impl Emitter<'_> {
                 // which the analyser rejects.
                 Stmt::Inject { local, at, .. } => {
                     let name = &body.locals[*local].name;
-                    if body.locals[*local]
-                        .kind
-                        .injected()
-                        .and_then(super::endpoints::capability)
-                        .is_none()
-                    {
+                    let kind = body.locals[*local].kind.injected();
+                    // TIME-13: no source uses the pool it may name.
+                    if kind == Some(Injectable::BufferPool) {
+                        continue;
+                    }
+                    if kind.and_then(super::endpoints::capability).is_none() {
                         self.unsupported(*at, &format!("an injected `{name}` in a source"));
                         return None;
                     }

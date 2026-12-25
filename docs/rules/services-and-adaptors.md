@@ -140,6 +140,7 @@ analyser: done
 - Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
 - A `publish` gives SVC-52's member alone, and is owed no output (item 6).
+- Pending the pins: an option may be a `BufferPool` or a `BufferPool?` (item 1, TIME-13, #2825). The body reads neither for anything, a comparison with `null` included. An adaptor of HGL is given a `null` as it is written, and a native one the run's own pool.
 
 hgraph: done
 

@@ -6,6 +6,7 @@
 //! texts is a new `provider::FORMAT`, never an edit of the test alone.
 
 // Declared here, not in `emit.rs`, which is at its length limit.
+mod buffer_pools;
 mod bytes_in_blocks;
 
 use hgl_diagnostics::Diagnostics;
@@ -1578,7 +1579,8 @@ fn a_header_of_an_earlier_format_keeps_hgraphs_bytes() {
         );
         let (said, blocked, text) = run(FORMAT);
         assert_eq!((said, blocked), (vec![], vec![false, false]));
-        assert_eq!(marked(text.as_bytes()), Some(FORMAT));
+        // The format that has the library's `bytes`; a later one is of what these have not.
+        assert_eq!(marked(text.as_bytes()), Some(4));
         assert!(text.contains("::hglrt::bytes"), "{text}");
         assert!(text.contains("#include <hglrt/bytes.h>\n"), "{text}");
         assert!(!text.contains("::hgraph::Bytes"), "{text}");

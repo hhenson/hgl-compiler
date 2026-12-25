@@ -328,16 +328,32 @@ impl Emitter<'_> {
         }
         let place = self.place_of(index);
         let comment = format!("// const {}: {ty} (UNIT-13), {place}\n", declaration.name);
-        let value = if constant_with_bytes(program, source) {
+        // TIME-13, condition 3: "A constant that is a pool is one pool in each
+        // run", and a program may have several runs, so no `static` holds it.
+        let pool = super::endpoints::pool(program, ty);
+        let value = if !pool && constant_with_bytes(program, source) {
             in_one_block(&written, &value)
         } else {
             value
         };
         // The HGL file and line of the value, which a failure of it names.
-        let init = format!("{INDENT}static const {written} value_ = {value};\n");
+        let init = if pool {
+            format!(
+                "{INDENT}static const char which_{{}};\n\
+                 {INDENT}return ::{}::run_pools::constant(&which_, [&]() -> {written} {{ return {value}; }});\n",
+                runtime::NAMESPACE
+            )
+        } else {
+            format!("{INDENT}static const {written} value_ = {value};\n")
+        };
         let init = match self.line_directive(at) {
             Some(directive) => super::stamped(&directive, &init),
             None => init,
+        };
+        let returned = if pool {
+            String::new()
+        } else {
+            format!("{INDENT}return value_;\n")
         };
         self.piece.declaration = within(
             namespace.as_deref(),
@@ -345,7 +361,7 @@ impl Emitter<'_> {
         );
         self.piece.text = within(
             namespace.as_deref(),
-            &format!("{comment}const {written}& {name}()\n{{\n{init}{INDENT}return value_;\n}}\n"),
+            &format!("{comment}const {written}& {name}()\n{{\n{init}{returned}}}\n"),
         );
     }
 }

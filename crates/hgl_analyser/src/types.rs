@@ -387,6 +387,14 @@ impl Type {
         }
     }
 
+    /// True for the type `of`, and for `of?`.
+    pub(crate) fn is_or_admits(&self, of: &Type) -> bool {
+        match self {
+            Type::Nullable(inner) => **inner == *of,
+            ty => ty == of,
+        }
+    }
+
     /// True when `test` holds of this type or of a type inside it, at
     /// any depth: an element, a key, a value, a cell, a generic
     /// argument. `constant` is asked of each constant inside it: a
