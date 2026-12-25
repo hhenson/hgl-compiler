@@ -24,7 +24,7 @@ use crate::declared::names_parameter;
 use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
 use crate::program::{DeclarationKind, Program, Role};
 use crate::types::{
-    Argument, Detail, FieldRef, GenericKind, Parameter, Signature, StructType, Type,
+    Argument, Detail, FieldRef, GenericKind, Parameter, Scalar, Signature, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -410,10 +410,21 @@ pub(crate) fn reread_parameter_default(
     // parameter type when available, rather than the operator's projected type
     // (which remains `Unknown` for an unbound parameter or `any` on a
     // non-generic operator).
+    // GEN-6b.4, TYPE-8: keep the operator's concrete context when the candidate
+    // only boxes the value into `any` / `any?`, so rereading does not erase an
+    // empty aggregate's element type or re-infer `[1]` as `list<i64>`.
+    let projected = project(&read.parameters[index].ty);
     let ty = expected
-        .filter(|ty| !names_parameter(ty) && super::fit::whole(ty))
+        .filter(|ty| {
+            let base = parameter_default_type(ty, false);
+            let boxes_any = matches!(base, Type::Scalar(Scalar::Any))
+                || matches!(base, Type::Nullable(inner) if matches!(**inner, Type::Scalar(Scalar::Any)));
+            !names_parameter(ty)
+                && super::fit::whole(ty)
+                && !(boxes_any && !names_parameter(&projected) && super::fit::whole(&projected))
+        })
         .cloned()
-        .unwrap_or_else(|| project(&read.parameters[index].ty));
+        .unwrap_or(projected);
     signature.parameters = vec![Parameter {
         ty,
         ..read.parameters[index].clone()

@@ -1441,6 +1441,9 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
         "operator pick_required<T, C>(value: T, by: C = [1]) -> i64\n",
         "impl const fn pick_required(value: i64, by: list<f64>) -> i64 => 10\n",
         "impl const fn pick_required(value: str, by: str) -> i64 => 10\n",
+        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
+        // narrowing `any?` to `list<f64>?`; this checks default specialization
+        // for that non-generic operator path rather than GEN-6b.2 conformance.
         "operator pick_any(value: i64, by: any? = [1]) -> i64\n",
         "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "const fn generic_float_list() -> i64 => pick_list(7)\n",
@@ -1533,12 +1536,100 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
         );
     }
 
+    // Known validation limit (#2243): candidate selection on `main` still
+    // selects this incompatible non-nullable candidate; here we check only
+    // that `left_out` refuses to admit the default.
     let rejected_callee = sole_candidate_call(&checked, "non_nullable_rejects_list");
     let rejected_parameter = parameter_of(&rejected_callee);
     assert!(
         left_out(&checked.program, &rejected_callee, 1, &rejected_parameter).is_none(),
         "non-nullable candidate must not admit incompatible aggregate default"
     );
+}
+
+/// GEN-6b.4, TYPE-8, EXPR-5: a candidate that widens a concrete operator
+/// aggregate parameter to `any` or `any?` keeps the operator's concrete
+/// aggregate context when specializing an inherited default, rather than
+/// rereading under `any` (which would erase `[]` to `Unknown` or re-infer
+/// `[1]` as `list<i64>`) (#3058).
+#[test]
+fn boxing_candidate_keeps_concrete_operator_aggregate_default() {
+    let checked = module(concat!(
+        "operator box_empty(value: i64, by: list<i64> = []) -> i64\n",
+        "impl const fn box_empty(value: i64, by: any) -> i64 => value\n",
+        "operator box_empty_opt(value: i64, by: list<i64> = []) -> i64\n",
+        "impl const fn box_empty_opt(value: i64, by: any?) -> i64 => value\n",
+        "operator box_floats(value: i64, by: list<f64> = [1]) -> i64\n",
+        "impl const fn box_floats(value: i64, by: any) -> i64 => value\n",
+        "operator box_floats_opt(value: i64, by: list<f64>? = [1]) -> i64\n",
+        "impl const fn box_floats_opt(value: i64, by: any?) -> i64 => value\n",
+        "operator box_gen_empty<T>(value: T, by: list<T> = []) -> i64\n",
+        "impl const fn box_gen_empty(value: i64, by: any) -> i64 => value\n",
+        "operator box_gen_floats<T>(value: T, by: list<T> = [1]) -> i64\n",
+        "impl const fn box_gen_floats(value: f64, by: any?) -> i64 => 10\n",
+        "const fn c_empty() -> i64 => box_empty(7)\n",
+        "const fn c_empty_opt() -> i64 => box_empty_opt(7)\n",
+        "const fn c_floats() -> i64 => box_floats(7)\n",
+        "const fn c_floats_opt() -> i64 => box_floats_opt(7)\n",
+        "const fn c_gen_empty() -> i64 => box_gen_empty(7)\n",
+        "const fn c_gen_floats() -> i64 => box_gen_floats(1.5)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let list_of = |scalar| hgl_analyser::Type::List {
+        element: Box::new(hgl_analyser::Type::Scalar(scalar)),
+        size: None,
+    };
+    let i64_list = list_of(hgl_analyser::Scalar::I64);
+    let f64_list = list_of(hgl_analyser::Scalar::F64);
+
+    for (caller, expected_ty, expect_widen_entry) in [
+        ("c_empty", &i64_list, false),
+        ("c_empty_opt", &i64_list, false),
+        ("c_floats", &f64_list, true),
+        ("c_floats_opt", &f64_list, true),
+        ("c_gen_empty", &i64_list, false),
+        ("c_gen_floats", &f64_list, true),
+    ] {
+        let callee = sole_candidate_call(&checked, caller);
+        let (module, declaration) = callee.declaration().unwrap();
+        let hgl_analyser::Detail::Callable(signature) =
+            &checked.program.modules[module].details[declaration]
+        else {
+            unreachable!()
+        };
+        let parameter = &signature.parameters[1];
+        assert!(
+            checked
+                .program
+                .inherited_default(&callee, 1, parameter)
+                .is_some(),
+            "{caller}: expected boxing candidate to admit operator default"
+        );
+        let Some(LeftOut::Default(DefaultValue::Specialized(default))) =
+            left_out(&checked.program, &callee, 1, parameter)
+        else {
+            panic!("{caller}: expected specialized inherited default, not null/none");
+        };
+        assert_eq!(default.value.ty, *expected_ty, "{caller}: {default:?}");
+        let ExprKind::Sequence(entries) = &default.value.kind else {
+            panic!(
+                "{caller}: expected sequence literal, got {:?}",
+                default.value
+            );
+        };
+        if expect_widen_entry {
+            assert_eq!(entries.len(), 1, "{caller}: {entries:?}");
+            assert!(
+                matches!(entries[0].kind, ExprKind::Widen(_))
+                    && entries[0].ty == hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64),
+                "{caller}: expected widened f64 element, got {:?}",
+                entries[0]
+            );
+        } else {
+            assert!(entries.is_empty(), "{caller}: {entries:?}");
+        }
+    }
 }
 
 /// GEN-6g, UNIT-8, EXPR-5: monomorphisation substitutes a generic candidate's
@@ -1554,6 +1645,9 @@ fn monomorphise_substitutes_generic_candidate_parameter_for_inherited_default() 
         "impl const fn pick_generic<U>(value: U, by: list<U>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "operator reject_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64\n",
         "impl const fn reject_generic<U>(value: U, by: U?) -> i64 => if by == null { -1 } else { 10 }\n",
+        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
+        // narrowing `any?` to `list<f64>?`; this exercises monomorphisation of
+        // a non-generic operator's specialized default rather than GEN-6b.2.
         "operator pick_any(value: i64, by: any? = [tag(1)]) -> i64\n",
         "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "const fn picks() -> i64 => pick_generic(1.5) + pick_any(7)\n",
