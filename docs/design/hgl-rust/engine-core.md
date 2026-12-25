@@ -365,7 +365,7 @@ of 1 GiB took 73 s on this host (`scale.md`).
   stopped_at}` is `start_no` here. (5) `references.md`: its form S is taken whole (section 5); its five questions go to the owner as it
   states them. `memory-types.md` was not in this folder to read.
 - **For the owner, through the architect's batch.** What runs after a captured failure (L3, O1). The order of a `for` over a `dict` (O5):
-  slot order here; insertion order costs 8 B a slot. A `ref` through a feedback (S11). A launch figure for the size of a collection (P2-6).
+  slot order here, and no order is promised (OPEN.md A1). A `ref` through a feedback (S11). A launch figure for the size of a collection (P2-6).
   Whether `capture` may take a panic (here: no). The width of a stamp (`scale.md` question 2; R1 keeps 64 bits). Before slice 3 (170278):
   `memory-types.md` and this document differ on the slot layout, on moving small stores and on shared text; R1 needs none of them and keeps
   `Send + Sync`.

@@ -2,7 +2,7 @@
 
 For whoever builds it; the studies beside it hold the proofs and the figures. Labels: **[D n]** decided by the owner
 (README, decision n); **[S]** settled by the architect (comments 170278 and 170601 on hgl-compiler#2929); **[P]**
-proposed; **[O Ak]** open, item k of OPEN.md part A. Each part gives first the **behaviour** a program can see (rules,
+proposed; **[O Ak]** answered by the owner, item k of OPEN.md part A. Each part gives first the **behaviour** a program can see (rules,
 and the test on both targets), then the **mechanism**. The behaviour binds; the mechanism is tuned to Rust and may
 change on a measurement [D 14]. A pattern of hgraph is kept for the behaviour it guarantees [D 13].
 Tests: *pack* = core's and std's conformance cases; *record* = per cycle, time and value or delta of every output of an
@@ -84,7 +84,7 @@ pub struct Table {                                       // not generic: dict, s
     keys_at: Time, entries_at: Time, open: Time,         // tick of the key plane, of the entry plane; the cycle the marks belong to
     net_keys: i32, net_entries: i32, valid_entries: u32, published_empty: bool,
     words: Blocks<u64>,                                  // per slot: 7 marks (held, added, removed, changed, touched, valid now, invalidated in this evaluation), generation 25 bits, hash 32 bits
-    index: StepIndex, free: Blocks<u32>, touched: Blocks<u32>, order: Option<Blocks<u64>>,  // order: only where a reader iterates [O A1]
+    index: StepIndex, free: Blocks<u32>, touched: Blocks<u32>,  // a reader visits by slot: no order is promised [O A1]
     ops: &'static KeyOps }                               // size, align, hash, eq, drop of the key type
 pub enum Step { Field(u32), Entry { slot: u32, gen: u32 }, Position { at: i32, from_end: bool } }  // a designation is steps from a root
 pub struct RefSlot { changed_at: Time, to: Designation }
@@ -251,7 +251,7 @@ relative offsets) for wire, recording, checkpoint and shared memory, read in pla
 | To add | The author writes | Compiler | Engine |
 | --- | --- | --- | --- |
 | A type in HGL (`struct`, `enum`, `impl const fn`) | HGL only | none | none |
-| A native value type of a library (decimal, uuid) | `export native type`, one line per candidate, 2 to 4 lines of Rust and the candidates as functions | none wanted; its abilities must be declared [O A2] | none |
+| A native value type of a library (decimal, uuid) | `export native type`, one line per candidate, 2 to 4 lines of Rust and the candidates as functions | none wanted; its abilities follow from its candidates and one core operator for hash [O A2] | none |
 | A new shape (a container with its own delta) | a rule, one Rust file (`whole`, `delta`, `apply`, stamp) | one row | that file |
 Proof: three types added to a frozen prototype in 14 new files, no core file changed (`memory-types.md` 5). The
 compiler's passes ask a type's facts as data: no `match` on a scalar's name in new code, an old pass moves in a pull
@@ -314,8 +314,8 @@ open, naming both. Back-pressure is a message, never a hidden block. Test: the s
 link's pack; two processes in the live tier; kill tests and mutants of the queue.
 **Mechanism.** A link is frames `[kind][epoch][writer's time][body]` of kinds IMAGE, DELTA, END, over TCP or the
 shared-memory queue, in the one layout; a delta is read where it lies after one check, and a key is copied only
-where the result does not hold it. In HGL a link is a pair of adaptors over generic channels from a library `link`
-[O A3]. The queue is a log, not a ring: append-only segments that every process maps, each reader its own position,
+where the result does not hold it. In HGL a link is a pair of adaptors over generic channels from a library `link`;
+HGL names it, and the run's configuration has its address [O A3]. The queue is a log, not a ring: append-only segments that every process maps, each reader its own position,
 so a committed frame never changes and a `&T` to it is sound; `retain: n` on tmpfs is a live link, `retain: all` on
 disk is the recording. The reader's connector polls through the loop.
 
@@ -376,7 +376,7 @@ with a stamp a child; (4) more than 16,777,216 members works or fails by name; (
    and entry s ticks with the held ask (CTRL-13).
 7. "a" leaves `bids`: the join is `.inner` by default (MAP-5), so the member stops. Under `{join: .outer}` or `keys`
    it lives on: entry s is invalid and in `removed`, "a" stays in `keys(r)`; the host binds again when "a" returns.
-Findings: the rules are silent on a member that returns a reference [O A4]; the per-entry resolver state is 24 B
+Findings: a member that returns a reference makes its key tick with what it designates [O A4], a rule text to write; the per-entry resolver state is 24 B
 a watch against cost 3 and must be in the `map` slice's count; the reference tests so far ran in one instance only.
 
 **T3. A TCP or shared-memory adaptor feeding typed values into a service**: a native adaptor serves a channel of

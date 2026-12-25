@@ -64,3 +64,11 @@ impl Type {
 pub(crate) fn is_signal(ty: &Type) -> bool {
     matches!(ty.omission_removed(), Type::Signal)
 }
+
+/// True when an instance with these generic arguments binds a type
+/// parameter to `signal` or `signal?` (GEN-7 I11).
+pub(crate) fn binds_signal(generics: &[crate::types::Argument]) -> bool {
+    generics
+        .iter()
+        .any(|argument| matches!(argument, crate::types::Argument::Type(ty) if is_signal(ty)))
+}

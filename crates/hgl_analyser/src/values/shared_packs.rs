@@ -1895,8 +1895,22 @@ fn written_evidence(
                 })
         }
         _ if takes_its_type(&node) => None,
+        // EXPR-8: a tuple with a `null` in it says no whole type of its own.
+        (Type::Parameter { .. }, _) if lacks_type(&node) => Some(Evidence::Partial),
         _ => Some(Evidence::Whole),
     }
+}
+
+/// GEN-2, GEN-8: true where `node`, given to a place of type `pattern`, can
+/// give the parameter at `at` its type once the graph settles.
+pub(super) fn can_supply(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+    at: Location,
+) -> bool {
+    mentions(pattern, &[at])
+        && written_evidence(node, pattern, generics, at) == Some(Evidence::Whole)
 }
 
 /// GEN-2 and GEN-2b, item 4: true where `node`, given to a place of type
@@ -2710,6 +2724,19 @@ impl Typer<'_> {
         }
     }
 
+    /// ERR-9: whether an error reported since `from` is about a part of what
+    /// stands `at`.
+    pub(super) fn explained(&self, at: Location, from: usize) -> bool {
+        self.results.diagnostics.as_slice()[from..]
+            .iter()
+            .any(|report| {
+                report.severity == Severity::Error
+                    && report.primary.file == at.file
+                    && at.span.start <= report.primary.span.start
+                    && report.primary.span.end <= at.span.end
+            })
+    }
+
     /// Reads `node` with nothing expected of it for its reports alone, where
     /// no report since `from` is about a part of it already (ERR-9).
     pub(super) fn read_alone(&mut self, node: &SourceUse, from: usize) {
@@ -3006,16 +3033,7 @@ impl Typer<'_> {
     }
 
     fn report_alone(&mut self, node: &SourceUse, from: usize, keep: impl Fn(&Diagnostic) -> bool) {
-        let at = node.at();
-        let explained = self.results.diagnostics.as_slice()[from..]
-            .iter()
-            .any(|report| {
-                report.severity == Severity::Error
-                    && report.primary.file == at.file
-                    && at.span.start <= report.primary.span.start
-                    && report.primary.span.end <= at.span.end
-            });
-        if explained || !self.may_reread() {
+        if self.explained(node.at(), from) || !self.may_reread() {
             return;
         }
         let mark = self.mark();
@@ -3272,6 +3290,15 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
             | ExprKind::StaticCallable(_)
             | ExprKind::Construct { .. }
             | ExprKind::Tagged { .. } => false,
+            // GEN-2: a call with an argument that has no type of its own, kept
+            // for no other to give it one, takes it from its place alone.
+            ExprKind::Call {
+                callee: crate::hir::Callee::Function { contextual, .. },
+                arguments,
+                ..
+            } if contextual.is_empty() => {
+                arguments.iter().all(|argument| whole(&argument.value.ty))
+            }
             _ => true,
         };
     });

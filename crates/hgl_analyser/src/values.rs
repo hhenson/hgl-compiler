@@ -218,6 +218,8 @@ mod requests;
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
 mod sizes;
+// What an instance judges of the types its body writes (GEN-7 I10, I11).
+mod instance_types;
 // A function's body and its statements: `let`, `var`, assignment, `return` (FN-7, EXPR-3).
 mod statements;
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).

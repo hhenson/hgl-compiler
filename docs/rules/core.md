@@ -2198,7 +2198,8 @@ hgraph: partial
 analyser: partial
 
 - `ok_value` of a plain T rejects (`type.mismatch`).
-- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599), and of a `signal` (#1276).
+- `not_null` of a `signal` rejects at the call, as it has no delta (`delta.unsupported_shape`, GEN-7).
+- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599).
 
 hgraph: partial
 

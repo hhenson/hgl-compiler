@@ -193,6 +193,7 @@ results_writers = 1
 "values/forms" = 8
 "values/deltas" = 8
 "values/sizes" = 8
+"values/instance_types" = 8
 "values/children" = 8
 "values/lifting" = 8
 "values/capabilities" = 8

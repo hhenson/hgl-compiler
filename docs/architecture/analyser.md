@@ -1393,11 +1393,11 @@ a request past them is declined with its reason
 instance.
 
 What an instance reads again is what its declaration recorded
-(`obligations`, GEN-7's instance entries I1 to I6 and I8). Each
+(`obligations`, GEN-7's instance entries I1 to I6 and I8 to I11). Each
 obligation has its place and the instance input that makes it need a
 reading: a test's candidates, a function given at a parameter of
-function type, a type parameter bound to none, forwarded pack entries,
-const inputs, generic arguments, a node's endpoint shape, or every
+function type, a type parameter bound to none or to `signal`, forwarded
+pack entries, const inputs, generic arguments, a node's endpoint shape, or every
 instance. `checked_instance` reads the body again where one needs a
 reading. A typer that reads a body where it is declared records a use
 of a selected result whose check the provisional type fails
