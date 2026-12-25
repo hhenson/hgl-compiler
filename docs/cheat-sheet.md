@@ -16,6 +16,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Write | Get | Default | Rule |
 | --- | --- | --- | --- |
 | `map{join: .outer}(sum, bids, asks)` | Keys in any; `.left` in the first | `.inner`: in all | [MAP-5][map] |
+| `map{join: .outer}(either, bids, asks)` | `either(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)` | The parameter that takes the key | `"key"` | [MAP-9][map] |
 | `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary | the function's, as `add_` has | [RED-3][map], [RED-4][map] |

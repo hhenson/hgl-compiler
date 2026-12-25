@@ -151,6 +151,7 @@ analyser: partial
   conflicts in a module's test view. Plain `build` and `run` still diagnose
   test bodies. Their option-kind check uses the released candidate set,
   which excludes test-declared candidates.
+- A candidate that writes no default for a parameter in the parentheses takes its operator's, with the call's generic arguments in place, but not for a `var` and not a `null` for a type written with no `?` other than a `signal` (GEN-4c, GEN-6g, `Program::inherited_default`, #1298). Left: a default that does not fit the candidate's type still admits it (#2243).
 - A candidate declares its operator's configuration parameters. Named and symbolic calls bind those parameters in braces, and a candidate may use the operator's default (FN-18, EXPR-10).
 - Candidate-only options participate in candidate selection after the operator's public packs are reflected. A candidate whose required input narrows the operator's nullable input cannot inherit a written null default (UNIT-8).
 - A value candidate may mark a parameter `var`, which takes no part in selecting it (FN-15)
@@ -379,6 +380,7 @@ analyser: partial
 - A taken-back candidate reading restores the whole-test root, both repeat records and the cycle count, so a trial cannot change a later requirement's cycle verdict or explanation
 - A rejection whose test left a candidate out as a repeat names the candidate and the requirements from its `requires` back to it, in order (`operator.no_candidate`, `requires.unmet`, each citing GEN-16 beside its own rule): `same(P(x: 1), P(x: 1))` names `same<T>` requiring `differ(P, P)`, whose candidate requires `same(P, P)`; `show([1, 2])` names `show<T>` requiring `show(list<i64>)`; `two(1)` names the three requirements in order. One with no repeat in its test gains no note, and a repeat through a `field_types` view, which counts, is not named
 - Left: a predicate, and the arrow rejected on one; a requirement checked where it is declared
+- A call of a function with a type pack, and that function given as a callback, records what answers each requirement its condition states of itself, once the pack's types are settled (GEN-10, #1780).
 
 lowering: partial
 
