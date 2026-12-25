@@ -151,6 +151,10 @@ pub(super) struct Node<'t> {
     /// The position that an index into a value of a type names, where it is
     /// a constant (EXPR-7).
     pub(super) position: &'t dyn Fn(&Type, &Expr) -> Option<i64>,
+    /// The exact element count of a tuple whose packs all have fixed length;
+    /// `None` when a variable-length pack leaves the tail's slot unresolved
+    /// until the concrete instance (GEN-10, TIME-7).
+    pub(super) tuple_length: &'t dyn Fn(&[Type]) -> Option<i64>,
 }
 
 /// Reports each write in the hooks `statements` that gives `out`, or a place
@@ -580,13 +584,14 @@ impl Handler<'_> {
             Type::List {
                 size: Some(size), ..
             } => match size.value {
-                ConstantValue::Int(size) => Some(size),
+                ConstantValue::Int(size) if size >= 0 => Some(size),
                 _ => None,
             },
+            Type::Tuple(elements) => (self.node.tuple_length)(elements),
             _ => None,
         };
         Some(match count {
-            Some(count) if at < 0 => at.saturating_add(count),
+            Some(count) if at < 0 => at.checked_add(count).filter(|&pos| pos >= 0).unwrap_or(at),
             _ => at,
         })
     }

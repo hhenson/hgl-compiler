@@ -355,14 +355,14 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
             Some(place.to(type_input(at.body, at.used)?))
         }
         (WrittenForm::TupleType, Step::Entry(key)) if index(key) => {
-            // A tuple's index selects the element's type, and none
-            // counts from the end.
-            let ConstantValue::Int(position) = key.value else {
+            // EXPR-7: a tuple's index selects the element's type, and a
+            // position below zero counts from the end.
+            let ConstantValue::Int(index) = key.value else {
                 return None;
             };
-            let part = type_parts(at.body, at.used)
-                .into_iter()
-                .nth(usize::try_from(position).ok()?)?;
+            let parts = type_parts(at.body, at.used);
+            let at_index = position(index, parts.len())?;
+            let part = parts.into_iter().nth(at_index)?;
             Some(place.to(part))
         }
         (WrittenForm::DictType, Step::Entry(key)) => {

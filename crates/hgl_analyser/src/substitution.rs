@@ -17,6 +17,7 @@ use crate::types::{Argument, Constant, ConstantValue, Type};
 pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) -> Option<Type> + 'a;
 
 type PackMember<'a> = dyn Fn(Location, &str, &Constant) -> Option<Type> + 'a;
+type PackMemberPositioned<'a> = dyn Fn(Location, &str, &Constant, bool) -> Option<Type> + 'a;
 
 /// Replace generic parameters with their bound arguments throughout a type.
 ///
@@ -28,7 +29,7 @@ type PackMember<'a> = dyn Fn(Location, &str, &Constant) -> Option<Type> + 'a;
 pub(crate) fn substitute(
     ty: &Type,
     map: &[(Location, &Argument)],
-    member: &PackMember<'_>,
+    member: &PackMemberPositioned<'_>,
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     single: Option<Location>,
     resolve: Option<&QueryResolver<'_>>,
@@ -81,12 +82,18 @@ pub(crate) fn substitute(
             pattern: Box::new(expanded(pattern, *at, None, map, member, pack, resolve)),
         },
         // GEN-17: a key can be supplied before the pack is known.
-        Type::PackMember { pack, name, key } => {
+        Type::PackMember {
+            pack,
+            name,
+            key,
+            by_position,
+        } => {
             let key = constant(key);
-            member(*pack, name, &key).unwrap_or_else(|| Type::PackMember {
+            member(*pack, name, &key, *by_position).unwrap_or_else(|| Type::PackMember {
                 pack: *pack,
                 name: name.clone(),
                 key,
+                by_position: *by_position,
             })
         }
         Type::Named {
@@ -264,7 +271,7 @@ fn expanded(
     at: Location,
     each: Option<&Type>,
     map: &[(Location, &Argument)],
-    member: &PackMember<'_>,
+    member: &PackMemberPositioned<'_>,
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     resolve: Option<&QueryResolver<'_>>,
 ) -> Type {
@@ -288,7 +295,7 @@ pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type 
         at,
         Some(each),
         &[],
-        &|_, _, _| None,
+        &|_, _, _, _| None,
         &|_| None,
         None,
     )
@@ -302,7 +309,7 @@ pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type 
 pub(crate) fn with_inner_expansions(pattern: &Type, at: Location, types: &[Type]) -> Option<Type> {
     let pack = |pack: Location| (pack == at).then(|| types.to_vec());
     (substituted_weight(pattern, &[], &pack, Some((at, 1))) <= WEIGHT)
-        .then(|| substitute(pattern, &[], &|_, _, _| None, &pack, Some(at), None))
+        .then(|| substitute(pattern, &[], &|_, _, _, _| None, &pack, Some(at), None))
 }
 
 /// GEN-10, GEN-10d and GEN-30: whether `part` spreads the pack declared
@@ -330,7 +337,7 @@ fn expanded_each(
     at: Location,
     each: &Type,
     map: &[(Location, &Argument)],
-    member: &PackMember<'_>,
+    member: &PackMemberPositioned<'_>,
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     resolve: Option<&QueryResolver<'_>>,
 ) -> Type {
@@ -524,7 +531,7 @@ impl Program {
         // TYPE-18: the first dependent query can occur in a body, after
         // the declaration pass has finished looking for layout queries.
         if crate::constant::type_has_instance_query(&ty) {
-            substitute(&ty, &[], &|_, _, _| None, &|_| None, None, Some(resolve))
+            substitute(&ty, &[], &|_, _, _, _| None, &|_| None, None, Some(resolve))
         } else {
             ty
         }
@@ -641,7 +648,14 @@ pub(crate) fn substitute_with_packs(
         return Type::Unknown;
     }
     // GEN-10d: a struct's arguments take a pack as a tuple's elements do.
-    substitute(ty, map, member, pack, None, None)
+    substitute(
+        ty,
+        map,
+        &|at, name, key, _| member(at, name, key),
+        pack,
+        None,
+        None,
+    )
 }
 
 /// TYPE-18: project stored field types, including forwarded generic type
@@ -651,6 +665,24 @@ pub(crate) fn substitute_storage(
     ty: &Type,
     map: &[(Location, &Argument)],
     member: &PackMember<'_>,
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    pack_weight: usize,
+) -> Option<Type> {
+    substitute_storage_members(
+        ty,
+        map,
+        &|at, name, key, _| member(at, name, key),
+        pack,
+        pack_weight,
+    )
+}
+
+/// [`substitute_storage`] with `by_position` forwarded to `member`, so tuple
+/// positions stay positional even when the pack also has named arguments.
+pub(crate) fn substitute_storage_members(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    member: &PackMemberPositioned<'_>,
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     pack_weight: usize,
 ) -> Option<Type> {
