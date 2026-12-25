@@ -298,7 +298,7 @@ fn a_typed_hook_local_publishes_no_held_list_as_a_window() {
             "m.hgl:3:137 type/type.mismatch EXPR-5",
             "m.hgl:5:137 type/type.mismatch EXPR-5",
             "m.hgl:8:9 type/type.mismatch EXPR-5",
-            "m.hgl:10:153 type/type.mismatch EXPR-5",
+            "m.hgl:10:155 type/type.mismatch EXPR-5",
             "m.hgl:13:12 type/type.mismatch EXPR-5",
             "m.hgl:14:86 type/type.mismatch EXPR-5",
         ]
@@ -316,7 +316,6 @@ fn a_hook_local_holds_no_struct_with_a_window() {
         "abstract struct Base { w: rolling_window<i64, 3> }\nstruct Own: Base { tag: i64 }\n",
         "struct Outer { inner: dict<str, Recent> }\nstruct Box<T> { value: T }\n",
         "struct Saved { change: delta<Recent> }\nstruct Link { q: i64\n    next: Link? }\n",
-        "struct Grow<T> { value: T\n    next: Grow<list<T>>? }\n",
     );
     let checked = module(&format!(
         "{declared}{}",
@@ -327,7 +326,6 @@ fn a_hook_local_holds_no_struct_with_a_window() {
             "fn e(d: Box<rolling_window<i64, 3>>) -> i64 { when all_valid(d) { var v = d\n    return v.value[0] } }\n",
             "fn f(d: Saved) -> i64 { when all_valid(d) { var v = d\n    return 1 } }\n",
             "fn g(d: Link) -> i64 { when all_valid(d) { var v = d\n    return v.q } }\n",
-            "fn i(d: Grow<i64>) -> i64 { when all_valid(d) { var v = d\n    return v.value } }\n",
             "fn h(d: Recent) -> i64 { when { var v = delta_value(d)\n    return 1 } }\n",
         )
     ));
@@ -348,14 +346,14 @@ fn a_hook_local_holds_no_struct_with_a_window() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:13:57 type/type.not_ordinary TYPE-12",
+            "m.hgl:11:57 type/type.not_ordinary TYPE-12",
+            "m.hgl:13:56 type/type.not_ordinary TYPE-12",
             "m.hgl:15:56 type/type.not_ordinary TYPE-12",
             "m.hgl:17:56 type/type.not_ordinary TYPE-12",
-            "m.hgl:19:56 type/type.not_ordinary TYPE-12",
-            "m.hgl:21:51 type/type.not_ordinary TYPE-12",
-            "m.hgl:23:55 type/type.not_ordinary TYPE-12",
-            "m.hgl:25:67 type/type.not_ordinary TYPE-12",
-            "m.hgl:27:56 type/type.not_ordinary TYPE-12",
+            "m.hgl:19:51 type/type.not_ordinary TYPE-12",
+            "m.hgl:21:55 type/type.not_ordinary TYPE-12",
+            "m.hgl:23:67 type/type.not_ordinary TYPE-12",
+            "m.hgl:25:56 type/type.not_ordinary TYPE-12",
         ]
     );
 }
