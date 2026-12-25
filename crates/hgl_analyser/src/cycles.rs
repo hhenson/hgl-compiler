@@ -708,7 +708,7 @@ fn named_constants(
         {
             let arms = branches
                 .entry(position)
-                .or_insert_with(|| crate::values::pack_key_branches(store, owner));
+                .or_insert_with(|| crate::values::selected_branches(program, owner));
             if let Some(term) = reference
                 && let Some(&arm) = arms
                     .iter()

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use hgl_diagnostics::Location;
 
 use super::{PackTypes, Selecting, dependent_packs::MemberFault, read_results::ResolvedWritten};
-use crate::body::terms::Match;
-use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, WrittenForm, walk};
+use crate::body::terms::{Head, Match, Predicate, Primitive};
+use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
 use crate::program::{Binding, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
 use crate::types::{Argument, CallArguments, Type};
@@ -431,42 +431,95 @@ impl Program {
 
     /// GEN-3: the types a declaration or test writes, each where it is
     /// written: its annotations, then the generic arguments of its calls
-    /// and of the functions it gives by name (GEN-8).
-    pub(super) fn owner_types(&self, owner: OwnerId) -> impl Iterator<Item = (Location, &Type)> {
-        self.site_types(Site {
-            owner,
-            origin: self.body_tree.owner(owner).at,
-        })
+    /// and of the functions it gives by name (GEN-8). Those in a branch that
+    /// a test of a type selects, `branches`, are [`Self::types_in_branch`]'s.
+    pub(super) fn owner_types(
+        &self,
+        owner: OwnerId,
+        branches: Vec<Site>,
+    ) -> impl Iterator<Item = (Location, &Type)> {
+        let origin = self.body_tree.owner(owner).at;
+        self.site_types(Site { owner, origin }, branches)
     }
 
-    /// GEN-7: [`Program::owner_types`] inside one use of `owner`, its body.
+    /// GEN-7: [`Program::owner_types`] inside one use of `owner`, its body,
+    /// but for those in a branch that only an instance selects (GEN-7j).
     pub(super) fn types_in(
         &self,
         owner: OwnerId,
         used: crate::body::Use,
     ) -> impl Iterator<Item = (Location, &Type)> {
-        self.site_types(Site {
-            owner,
-            origin: used.at,
-        })
+        let origin = used.at;
+        self.site_types(Site { owner, origin }, unjudged_branches(self, owner))
     }
 
     /// The types written inside `site`, as [`Program::owner_types`] gives them.
-    fn site_types(&self, site: Site) -> impl Iterator<Item = (Location, &Type)> {
+    fn site_types(
+        &self,
+        site: Site,
+        branches: Vec<Site>,
+    ) -> impl Iterator<Item = (Location, &Type)> {
         let unit = super::required(self.module_of(site.owner));
-        let arguments = self
+        let judged = move |key: TermKey| {
+            !(branches.iter()).any(|&branch| self.body_tree.contains_term(branch, key))
+        };
+        let annotations: Vec<_> = self
+            .lexical_slots(site, true)
+            .into_iter()
+            .filter(|&slot| judged(unit.annotation_keys[slot]))
+            .collect();
+        let applications: Vec<_> = self
             .lexical_slots(site, false)
+            .into_iter()
+            .filter(|&slot| judged(unit.application_keys[slot]))
+            .collect();
+        let arguments = applications
             .into_iter()
             .flat_map(|slot| &unit.application(slot).arguments)
             .filter_map(|(at, argument)| match argument {
                 Argument::Type(ty) => Some((*at, ty)),
                 _ => None,
             });
-        self.lexical_slots(site, true)
+        annotations
             .into_iter()
             .map(|slot| unit.annotation(slot))
             .map(|written| (written.at, &written.ty))
             .chain(arguments)
+    }
+
+    /// GEN-7j, condition 2: the annotations and the applications written in
+    /// `branch`, which a test of a type has selected, but for those in a
+    /// branch inside it that another test selects.
+    pub(super) fn types_in_branch(
+        &self,
+        owner: OwnerId,
+        branch: Use,
+    ) -> (Vec<(TermKey, &crate::types::WrittenType)>, Vec<TermKey>) {
+        let store = &self.body_tree;
+        let site = Site {
+            owner,
+            origin: walk::own(store.owner(owner), branch).at,
+        };
+        let inside: Vec<_> = type_test_branches(self, owner)
+            .into_iter()
+            .filter(|&other| other != site && store.contains_site(site, other))
+            .collect();
+        let judged =
+            |key: TermKey| !(inside.iter()).any(|&branch| store.contains_term(branch, key));
+        let unit = super::required(self.module_of(owner));
+        let annotations = self
+            .lexical_slots(site, true)
+            .into_iter()
+            .map(|slot| (unit.annotation_keys[slot], unit.annotation(slot)))
+            .filter(|&(key, _)| judged(key))
+            .collect();
+        let applications = self
+            .lexical_slots(site, false)
+            .into_iter()
+            .map(|slot| unit.application_keys[slot])
+            .filter(|&key| judged(key))
+            .collect();
+        (annotations, applications)
     }
 
     /// FN-4, FN-17: preserve resolution order across dependent statements.
@@ -491,13 +544,15 @@ impl Program {
             })
     }
 
-    /// GEN-7: annotations inside one body use, in publication order.
+    /// GEN-7: annotations inside one body use, in publication order, but for
+    /// those of [`Self::types_in_branch`].
     pub(super) fn annotations_in(
         &self,
         owner: OwnerId,
         used: crate::body::Use,
     ) -> impl Iterator<Item = &crate::types::WrittenType> {
         let unit = super::typer::required(self.module_of(owner));
+        let branches = unjudged_branches(self, owner);
         self.lexical_slots(
             Site {
                 owner,
@@ -506,6 +561,10 @@ impl Program {
             true,
         )
         .into_iter()
+        .filter(move |&slot| {
+            let key = unit.annotation_keys[slot];
+            !(branches.iter()).any(|&branch| self.body_tree.contains_term(branch, key))
+        })
         .map(|slot| unit.annotation(slot))
     }
 
@@ -540,7 +599,7 @@ impl Program {
             if body.parents.root(key.term()) == Some(Slot::Requires)
                 || !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
                 || branches
-                    .get_or_init(|| pack_key_branches(store, owner))
+                    .get_or_init(|| selected_branches(self, owner))
                     .iter()
                     .any(|&branch| store.contains_term(branch, key))
             {
@@ -551,8 +610,78 @@ impl Program {
     }
 }
 
-/// CTRL-16: written branch sites of conditionals guarded by pack membership.
-pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<Site> {
+/// CTRL-16: whether an `if` on `guard` composes the branch it selects in any
+/// body: "`if key in arg_keys(Ps)`" does, and so does one whose condition is "a
+/// constant expression that holds a test of a type" (EXPR-34).
+pub(super) fn selects_branch(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    let body = program.body_tree.owner(owner);
+    walk::form(body, walk::ungrouped(body, guard)) == WrittenForm::PackKeyMembership
+        || tests_a_type(program, owner, guard)
+}
+
+/// EXPR-34, CTRL-16: whether `condition` holds a test of a type. Where it is a
+/// constant expression, one branch is selected. The typer alone tells that,
+/// and judges both branches where it is not (`Typer::conditional`).
+fn tests_a_type(program: &Program, owner: OwnerId, condition: Use) -> bool {
+    let body = program.body_tree.owner(owner);
+    walk::written(body, [condition]).into_iter().any(|part| {
+        matches!(
+            body.term(part.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                inputs,
+            } if inputs.first().is_some_and(|left| names_type(program, owner, left.value))
+        )
+    })
+}
+
+/// EXPR-34: whether `used`, the left side of an `is`, "names a type": the
+/// written-type pass has recorded one there, and it is no call, which records
+/// the type that it constructs.
+pub(super) fn names_type(program: &Program, owner: OwnerId, used: Use) -> bool {
+    let body = program.body_tree.owner(owner);
+    let own = walk::own(body, walk::ungrouped(body, used));
+    program.written_of(owner, used).is_some()
+        && !matches!(
+            body.term(own.term),
+            // GEN-14: a run that may be a construction is a selection.
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } | Term::Select { .. }
+        )
+}
+
+/// CTRL-16: written branch sites of the conditionals that compose the branch
+/// they select ([`selects_branch`]).
+pub(crate) fn selected_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    branches_on(program, owner, selects_branch)
+}
+
+/// GEN-7j, condition 2: the branches of [`selected_branches`] that a test of a
+/// type selects. "D1 to D4 judge neither branch": the types written in one are
+/// judged where it is selected.
+pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    branches_on(program, owner, tests_a_type)
+}
+
+/// Those of [`type_test_branches`] that no reading of the declaration itself
+/// has judged ([`Program::judged_branches`]), once the bodies are read.
+pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    let mut branches = type_test_branches(program, owner);
+    let judged = program.judged_branches.borrow();
+    branches.retain(|branch| !judged.contains(branch));
+    branches
+}
+
+/// The written branch sites of the conditionals in `owner` whose guard is one
+/// that `selects` admits.
+fn branches_on(
+    program: &Program,
+    owner: OwnerId,
+    selects: fn(&Program, OwnerId, Use) -> bool,
+) -> Vec<Site> {
+    let store = &program.body_tree;
     let body = store.owner(owner);
     let mut branches = Vec::new();
     let extras = walk::extras(body);
@@ -560,7 +689,7 @@ pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<Site> 
         if body.origin(node.site).form == WrittenForm::If
             && let Term::Select { arms, .. } = body.term(node.term)
             && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
-            && walk::form(body, walk::ungrouped(body, *test)) == WrittenForm::PackKeyMembership
+            && selects(program, owner, *test)
         {
             for used in arms.iter().map(|arm| arm.body).chain(
                 extras
@@ -576,7 +705,7 @@ pub(crate) fn pack_key_branches(store: &BodyStore, owner: OwnerId) -> Vec<Site> 
         }
     }
     for &child in &body.children {
-        branches.extend(pack_key_branches(store, child));
+        branches.extend(branches_on(program, child, selects));
     }
     branches
 }

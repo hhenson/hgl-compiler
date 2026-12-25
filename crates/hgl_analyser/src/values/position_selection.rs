@@ -13,12 +13,14 @@
 //! keyed to the resolved declaration, never to the spelling of the call:
 //! a program's own `at_position` is an ordinary operator.
 
+use crate::declared::substitute_within;
 use crate::hir::ExprKind;
 use crate::program::{DeclarationKind, OperatorRef, Program};
-use crate::types::{Argument, Detail, Scalar, Type};
+use crate::types::{Argument, Detail, Scalar, Signature, Type};
 
 use super::candidates::Given;
-use super::fit::{matches_template, whole};
+use super::fit::{fitted_input_pattern, matches_template, placed, whole};
+use super::requests::public_inputs;
 use super::{Read, SourceUse, Typer};
 
 /// The name core declares the selection under (`core/mapping.hgl`).
@@ -95,6 +97,14 @@ impl Typer<'_> {
         if !is_whole && !split {
             return None;
         }
+        // An entry is read at an `i64`. A whole argument reads none, so its
+        // `at` is held only to the parameter core declares: a key of any
+        // type where that is generic (MAP-2).
+        let at = if is_whole {
+            self.whole_position(public, explicit, given, position)?
+        } else {
+            Type::Scalar(Scalar::I64)
+        };
         let part = part.clone();
         // The two entries, taken out by value: `given` has exactly two.
         let [first, second]: [Given; 2] = std::mem::take(given).try_into().ok()?;
@@ -103,10 +113,8 @@ impl Typer<'_> {
         } else {
             (second, first)
         };
-        // The position is the call's `const at: i64`. A whole argument
-        // does not read it, but it is held to its parameter all the same.
         let key = position.node.as_ref().map(SourceUse::site);
-        let index = self.argument_value(position, &Type::Scalar(Scalar::I64), "`at`");
+        let index = self.argument_value(position, &at, "`at`");
         if !is_whole {
             let source = argument.node.as_ref().map(SourceUse::site);
             let base = self.argument_value(argument, &ty, "`arg`");
@@ -133,5 +141,34 @@ impl Typer<'_> {
             _ => self.argument_value(argument, &part, "`arg`"),
         };
         Some((value.kind, part))
+    }
+
+    /// MAP-2, GEN-2: the type of the `at` that selects a whole argument.
+    /// It is the one core declares for the parameter, with the generic
+    /// arguments the call writes, then those its arguments say, in place.
+    /// `None` where that leaves it unknown, as for a `null` or a `[]` given
+    /// to a generic `at`, and for a function: neither is a key, and the
+    /// ordinary candidates report the call.
+    fn whole_position(
+        &self,
+        public: &Signature,
+        explicit: &[Option<Argument>],
+        given: &[Given],
+        position: usize,
+    ) -> Option<Type> {
+        let position = &given[position];
+        if position.by_function {
+            return None;
+        }
+        let mut found = explicit.to_vec();
+        self.infer_operator_inputs(public, &mut found, &public_inputs(public, given));
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        let bindings: Vec<_> = own
+            .iter()
+            .zip(&found)
+            .filter_map(|(at, argument)| Some((*at, argument.as_ref()?)))
+            .collect();
+        let at = placed(substitute_within(&public.parameters[1].ty, &bindings), &own);
+        whole(&at).then(|| fitted_input_pattern(&position.value, &at).unwrap_or(at))
     }
 }

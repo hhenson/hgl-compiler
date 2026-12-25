@@ -11,7 +11,7 @@ use crate::{LocalKind, codes, error};
 
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
-    comprehension_extent_error, duplicate_switch_label, range_connection,
+    comprehension_extent_error, duplicate_switch_label, placed_label_value, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{index_collection, indexed_payload, iterates, tagged_side};
@@ -1144,12 +1144,10 @@ impl GraphDestinations {
 
 impl GraphReturnCheck {
     /// CTRL-6: each switch identified by source flow must cover every
-    /// enum member in the instance for the continuation to be complete.
-    fn needs_continuation(&self, typer: &Typer<'_>, statements: &[Stmt]) -> bool {
-        let Self::TailSwitches(switches) = self else {
-            return true;
-        };
-        let mut pending: HashSet<_> = switches.iter().copied().collect();
+    /// enum member or both values of a `bool` in the instance for every
+    /// path to return.
+    fn reaches_end(&self, typer: &Typer<'_>, statements: &[Stmt]) -> bool {
+        let mut pending: HashSet<_> = self.0.iter().copied().collect();
         hir::walk_statement_nodes(statements, &mut |node| {
             if let Node::Statement(Stmt::Switch {
                 selector,
@@ -1158,7 +1156,7 @@ impl GraphReturnCheck {
                 ..
             }) = node
                 && pending.contains(at)
-                && covers_enum(typer, selector, cases)
+                && covers_every_value(typer, selector, cases)
             {
                 pending.remove(at);
             }
@@ -1210,14 +1208,27 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
 }
 
 /// CTRL-6: the cases cover every member when all the distinct
-/// positions of the selector's own enum are among the settled labels.
-fn covers_enum(typer: &Typer<'_>, selector: &Expr, cases: &[hir::Case]) -> bool {
+/// positions of the selector's own enum are among the settled labels,
+/// and a `bool` when both its values are.
+fn covers_every_value(typer: &Typer<'_>, selector: &Expr, cases: &[hir::Case]) -> bool {
+    let resolved = |case: &hir::Case| {
+        case.value
+            .clone()
+            .or_else(|| placed_label_value(typer.env.program, &case.label))
+    };
+    if selector.ty == Type::Scalar(Scalar::Bool) {
+        return [true, false].iter().all(|side| {
+            cases
+                .iter()
+                .any(|case| resolved(case) == Some(hir::LabelValue::Bool(*side)))
+        });
+    }
     let Some(members) = typer.enum_members(&selector.ty) else {
         return false;
     };
     let covered: HashSet<_> = cases
         .iter()
-        .filter_map(|case| match case.value {
+        .filter_map(|case| match resolved(case) {
             Some(hir::LabelValue::Member(member))
                 if case.label.ty == selector.ty && member < members =>
             {
@@ -1257,8 +1268,7 @@ fn check_control(
     statements: &[Stmt],
     check_return: Option<&GraphReturnCheck>,
 ) {
-    let check_return =
-        check_return.is_some_and(|check| check.needs_continuation(typer, statements));
+    let reaches_end = check_return.is_some_and(|check| check.reaches_end(typer, statements));
     // The selectors are outside the branches they select.
     let mut runtime = Regions::default();
     hir::walk_statement_nodes(statements, &mut |node| match node {
@@ -1291,7 +1301,6 @@ fn check_control(
         }
         _ => {}
     });
-    let mut needs_continuation = false;
     hir::walk_statement_nodes(statements, &mut |node| {
         match node {
             Node::Expression(Expr { kind, at, .. }) => {
@@ -1305,11 +1314,6 @@ fn check_control(
                             inside,
                         );
                     }
-                }
-            }
-            Node::Statement(Stmt::Return { value, at }) => {
-                if check_return && value.is_some() && runtime.enclosing.contains_key(at) {
-                    needs_continuation = true;
                 }
             }
             Node::Statement(Stmt::Assign {
@@ -1359,16 +1363,16 @@ fn check_control(
             _ => {}
         }
     });
-    if needs_continuation
+    if reaches_end
         && let Some(result) = &typer.env.signature.result
         && required(result)
     {
         let at = typer.env.declaration.at;
         let name = format!("`{}`", typer.env.declaration.name);
-        typer
-            .results
-            .diagnostics
-            .emit(missing_return(at, &name, result));
+        let report = missing_return(at, &name, result);
+        if !typer.results.diagnostics.as_slice().contains(&report) {
+            typer.results.diagnostics.emit(report);
+        }
     }
 }
 

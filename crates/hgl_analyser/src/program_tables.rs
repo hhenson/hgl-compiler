@@ -642,15 +642,10 @@ pub(crate) struct SourceUse {
     pub(crate) used: Use,
 }
 
-/// A graph that may need a continuation check after selection, from
-/// the declaration's FN-7 and CTRL-14 return flow.
+/// A graph whose tail returns if all these switches cover their enums
+/// or both values of a `bool`, which an instance settles (FN-7, CTRL-6).
 #[derive(Debug, Clone)]
-pub(crate) enum GraphReturnCheck {
-    /// A path reaches the end of the body.
-    Fallthrough,
-    /// The tail returns if all these switches cover their enums.
-    TailSwitches(Vec<Location>),
-}
+pub(crate) struct GraphReturnCheck(pub(crate) Vec<Location>);
 
 /// Why a call's compile-time inputs could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

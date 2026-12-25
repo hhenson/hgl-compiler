@@ -802,7 +802,10 @@ impl<'a> Printer<'a> {
     }
 
     fn capture(&self, line: &mut Line, capture: &Capture) -> String {
-        let (module, declaration) = capture.origin;
+        let callee = capture.origin.map_or_else(
+            || "anonymous".to_string(),
+            |(module, declaration)| self.declaration(module, declaration),
+        );
         let inputs: Vec<_> = capture
             .inputs
             .iter()
@@ -821,8 +824,7 @@ impl<'a> Printer<'a> {
             })
             .collect();
         format!(
-            "capture {} call {} inputs [{}]",
-            self.declaration(module, declaration),
+            "capture {callee} call {} inputs [{}]",
             at(capture.at),
             inputs.join(", ")
         )

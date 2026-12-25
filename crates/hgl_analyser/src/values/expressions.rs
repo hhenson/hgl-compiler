@@ -41,7 +41,7 @@ use crate::hir::{
 use crate::program::{Binding, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 pub(super) use super::read_state::ExpressionFit;
 
@@ -360,6 +360,10 @@ impl<'a> Typer<'a> {
                 ..
             } => self.pack_key_membership(node),
             Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                ..
+            } => self.is_test(node),
+            Term::Apply {
                 head: Head::Identity(CoreName::Unary(_)),
                 ..
             } => self.unary(node, expected),
@@ -503,6 +507,29 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
+    }
+
+    /// EXPR-34: `T is S` is "a compile-time `bool`", which an instance knows
+    /// where it names a generic parameter. A test of a value, `x is S`, is
+    /// not read yet.
+    fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+        let boolean = Type::Scalar(Scalar::Bool);
+        if self.tests_type(node) {
+            self.resolve_tested_types(node);
+            let kind = match self.type_condition(node).flatten() {
+                Some(holds) => ExprKind::Literal(Value::Bool(holds)),
+                None => ExprKind::DeferredPackCondition,
+            };
+            return (kind, boolean);
+        }
+        self.results.diagnostics.emit(local_error(
+            Category::Type,
+            codes::local::EXPRESSION_IS,
+            node.at(),
+            "a test of a value by `is` is not read by this compiler yet".to_string(),
+            "EXPR-34",
+        ));
+        (ExprKind::Unread, boolean)
     }
 
     /// What a form this pass does not read assigns is not followed, so
