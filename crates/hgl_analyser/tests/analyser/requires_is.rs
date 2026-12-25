@@ -5,26 +5,7 @@
 
 use crate::common;
 
-use common::{check, expected_rejections, marked};
-
-/// Checks a complete module against its own `# expect-error` lines.
-#[track_caller]
-fn as_annotated(name: &str, text: &str) {
-    let checked = check(&[(name, text)]);
-    let mut found: Vec<_> = checked
-        .findings
-        .iter()
-        .map(|finding| {
-            let mut at = finding.at.rsplit(':');
-            let line = at.nth(1).and_then(|line| line.parse::<usize>().ok());
-            (line.expect("a line"), finding.code.clone())
-        })
-        .collect();
-    found.sort();
-    let mut wanted = expected_rejections(text);
-    wanted.sort();
-    assert_eq!(found, wanted, "{}", checked.report);
-}
+use common::{as_annotated, check, marked};
 
 /// GEN-3e: the example of the rule. Its test runs once the target reads a
 /// field through a type parameter (#2777).

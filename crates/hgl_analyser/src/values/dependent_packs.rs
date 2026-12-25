@@ -3,7 +3,7 @@
 use super::modes::Modes;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Location};
 
@@ -288,13 +288,21 @@ pub(super) fn reflected_bounds(
     generic: &GenericParameter,
 ) -> (u64, Option<u64>) {
     let (minimum, maximum) = reflects.bounds;
+    let (lower, upper) = declared_bounds(generic);
+    (minimum.max(lower), maximum.into_iter().chain(upper).min())
+}
+
+/// The bounds a generic pack is declared with (GEN-10c).
+fn declared_bounds(generic: &GenericParameter) -> (u64, Option<u64>) {
     match generic.kind {
-        crate::GenericKind::Pack {
-            minimum: lower,
-            maximum: upper,
-        } => (minimum.max(lower), maximum.into_iter().chain(upper).min()),
-        _ => reflects.bounds,
+        crate::GenericKind::Pack { minimum, maximum } => (minimum, maximum),
+        _ => (0, None),
     }
+}
+
+/// Whether a pack within `bounds` can hold `count` entries (GEN-10c).
+fn admits((low, high): (u64, Option<u64>), count: u64) -> bool {
+    count >= low && high.is_none_or(|high| count <= high)
 }
 
 impl Typer<'_> {
@@ -330,6 +338,8 @@ impl Typer<'_> {
         let evidence = dependent
             .map(|_| CallbackEvidence::from_callables(program, [(callable, map, defaulted)]));
         let mut packs = Vec::new();
+        // The packs whose own declared bound a callback has reported.
+        let mut bound_reported = HashSet::new();
         let mut rejected = false;
         for (index, parameter) in signature.parameters.iter().enumerate() {
             let Type::Function(template) = &parameter.ty else {
@@ -489,7 +499,8 @@ impl Typer<'_> {
                     .iter()
                     .position(|generic| generic.at == reflects.at)
             {
-                let bounds = reflected_bounds(reflects, &signature.generics[slot]);
+                let generic = &signature.generics[slot];
+                let bounds = reflected_bounds(reflects, generic);
                 let mut reflected = reflected_argument(slot, &template, &callback, reflected);
                 if let Type::Function(actual) = &callback.ty {
                     reflected.forwarded_from = actual.named_pack.as_ref().map(|pack| pack.at);
@@ -501,15 +512,27 @@ impl Typer<'_> {
                 // and reflects nothing; its read reported the failure (#1762).
                 let read = !matches!(callback.ty, Type::Unknown);
                 if reflected.forwarded_from.is_none() && !unknown && read {
+                    let count = reflected.types.len() as u64;
                     let counted = self.results.diagnostics.len();
+                    // GEN-10, ERR-9: the pack's own bound is one fact,
+                    // reported at the first callback that breaks it; the
+                    // bound a function type writes is that callback's.
+                    let held = if bound_reported.contains(&slot) {
+                        reflects.bounds
+                    } else {
+                        bounds
+                    };
                     self.check_pack_count(
                         list,
                         &reflects.name,
-                        bounds,
+                        held,
                         &vec![callback.at; reflected.types.len()],
                     );
                     let reported = self.results.diagnostics.len();
-                    defer &= reported == counted;
+                    if reported != counted && !admits(declared_bounds(generic), count) {
+                        bound_reported.insert(slot);
+                    }
+                    defer &= admits(bounds, count);
                     owned.extend(counted..reported);
                 }
                 packs.push(reflected);

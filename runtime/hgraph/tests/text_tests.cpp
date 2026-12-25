@@ -26,6 +26,21 @@ TEST_CASE("text is concatenated (OPS-1)") {
     CHECK(hglrt::add__str_str(str{"a\0b", 3}, "c").size() == 4);
 }
 
+TEST_CASE("bytes are joined, no octet checked or changed (OPS-1)") {
+    const bytes left{"PI"};
+    const bytes right{"NG"};
+    CHECK(hglrt::add__bytes_bytes(left, right) == bytes{"PING"});
+    CHECK(hglrt::add__bytes_bytes(right, left) == bytes{"NGPI"});
+    CHECK(hglrt::add__bytes_bytes(left, bytes{}) == left);
+    CHECK(hglrt::add__bytes_bytes(bytes{}, left) == left);
+    CHECK(hglrt::add__bytes_bytes(bytes{}, bytes{}) == bytes{});
+    // Two halves of one character join to it, and an octet that is no
+    // UTF-8, or is zero, stays as it is.
+    CHECK(hglrt::add__bytes_bytes(bytes{"\xc3"}, bytes{"\xa9"}) == bytes{"é"});
+    CHECK(hglrt::add__bytes_bytes(bytes{std::string{"\0\xff", 2}}, bytes{std::string{"\0", 1}}) ==
+          bytes{std::string{"\0\xff\0", 3}});
+}
+
 TEST_CASE("text is repeated a count of times (OPS-1)") {
     // core's case reverse_scaling: `mul_("ab", 2) == "abab"`.
     CHECK(hglrt::mul__str_i64("ab", 2) == "abab");

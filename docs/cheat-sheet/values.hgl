@@ -136,7 +136,7 @@ fn or_null(quantity: i64) -> i64? {
 }
 fn present(p: i64?) -> i64 => not_null(p)
 
-fn listed(prices: dict<str, i64>) -> bool {
+fn entry_listed(prices: dict<str, i64>) -> bool {
     when all_valid(prices) {
         let r: result<i64, error> = prices["b"]
         return is_ok(r)
@@ -150,7 +150,7 @@ fn listed_price(prices: dict<str, i64>) -> i64 {
 }
 
 test an_entry_in_a_hook {
-    assert eval listed(prices: [["a": 1], ["b": 2]]) == [false, true]
+    assert eval entry_listed(prices: [["a": 1], ["b": 2]]) == [false, true]
     assert eval listed_or_null(prices: [["a": 1], ["b": 2]]) == [null, 2]
     assert raises("value.unset_read") { eval listed_price(prices: [["a": 1]]) }
 }
@@ -204,6 +204,13 @@ test any_type_that_is_a_shape {
     let dot = Round(area: 0.75, radius: 0.5)
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
+}
+
+const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
+
+test one_branch_for_each_type {
+    assert radius_of(Round(area: 12.5, radius: 2.0)) == 2.0
+    assert radius_of(7) == 0.0
 }
 
 operator priced<const rate: i64>(lots: i64) -> i64

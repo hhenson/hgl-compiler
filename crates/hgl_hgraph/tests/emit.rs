@@ -39,6 +39,8 @@ mod atomic_arguments;
 mod atomic_constants;
 #[path = "emit/atomic_fields.rs"]
 mod atomic_fields;
+#[path = "emit/checked_calls.rs"]
+mod checked_calls;
 #[path = "emit/composite_entries.rs"]
 mod composite_entries;
 #[path = "emit/core_filters.rs"]
@@ -49,6 +51,8 @@ mod expectations;
 mod fixed_lists;
 #[path = "emit/keyed_fields.rs"]
 mod keyed_fields;
+#[path = "emit/lifted_observations.rs"]
+mod lifted_observations;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
 #[path = "emit/made.rs"]
@@ -65,6 +69,8 @@ mod ref_start;
 mod same_state;
 #[path = "emit/services.rs"]
 mod services;
+#[path = "emit/sources.rs"]
+mod sources;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
@@ -4832,7 +4838,10 @@ fn a_sources_unbounded_while_is_written() {
         unit.contains(concat!(
             "        while (true)\n",
             "        {\n",
-            "            co_yield yielded_type_{every_hgl, 1};\n",
+            "            {\n",
+            "                yielded_type_ yielded_{every_hgl, 1};\n",
+            "                co_yield ::std::move(yielded_);\n",
+            "            }\n",
             "        }\n",
         )),
         "{unit}"

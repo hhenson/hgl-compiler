@@ -466,6 +466,30 @@ fn a_type_held_in_many_places_is_judged_once() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// OPS-2, GEN-13: a comparison of a type 64 structs deep, whose parts are
+/// 128 types, leaves the answer for `S0` that a comparison of it alone has,
+/// whichever is declared first (#1767).
+#[test]
+fn a_deep_comparison_leaves_a_shallow_one_its_answer() {
+    let mut types = String::from("struct S0 {\n    v: i64\n}\n");
+    for level in 1..=64 {
+        let below = level - 1;
+        types.push_str(&format!(
+            "struct S{level} {{\n    a: S{below}\n    b: list<S{below}>\n}}\n"
+        ));
+    }
+    for order in [[64, 0], [0, 64]] {
+        let mut text = types.clone();
+        for level in order {
+            text.push_str(&format!(
+                "const fn same{level}(x: S{level}, y: S{level}) -> bool => (x, 1) == (y, 1)\n"
+            ));
+        }
+        let checked = module(&text);
+        assert_eq!(checked.summary(), NONE, "{order:?}: {}", checked.report);
+    }
+}
+
 /// GEN-5, EXPR-19: `a != b` of two `Grade?` is the call of `ne_`, and
 /// the two candidates that tie on the pair are reported as for the named
 /// call, not passed over for the payloads' comparison. TYPE-14: `a !=

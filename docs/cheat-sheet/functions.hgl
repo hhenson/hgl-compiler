@@ -1,0 +1,11 @@
+module sheet.functions
+
+operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => f(...args)
+
+const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
+
+test a_function_written_in_place {
+    assert one_more(3) == 4
+}

@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 
 use super::fit::{nullable, whole, window_value};
+use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::type_facts::mentions_any;
 
@@ -111,6 +112,66 @@ fn stays_atomic(payload: &Type) -> bool {
         | Type::Named { .. } => true,
         Type::Delta(of) => !mentions_any(of) && whole(of),
         _ => false,
+    }
+}
+
+/// The first struct inside `ty` with a window in a field, at any depth but
+/// inside the argument of a `delta`. TYPE-12: a struct is an ordinary value
+/// type by its fields, "those it has from its parents and those of the
+/// structs its fields name included".
+///
+/// `ty` is taken as the value held first, so a window given as a struct's
+/// argument is its list: `Box<rolling_window<i64, 2>>` is a
+/// `Box<list<i64>>`, and is one.
+pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
+    let held = held_type(program, ty);
+    // The test of a type's parts takes a shared closure, which adds to the
+    // list through this cell.
+    let structs = RefCell::new(Vec::new());
+    let window_in = |ty: &Type| {
+        ty.any_part_within(
+            &|part| {
+                if matches!(
+                    part,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) && !structs.borrow().contains(part)
+                {
+                    structs.borrow_mut().push(part.clone());
+                }
+                matches!(part, Type::RollingWindow { .. })
+            },
+            &|_| false,
+            // A struct's arguments are looked at where its fields have them.
+            &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }),
+        )
+    };
+    window_in(&held);
+    // A struct may hold itself (TYPE-6), so each is looked at once. One that
+    // grows through its own arguments stops at the bounds of an instance's
+    // key (GEN-13).
+    let mut next = 0;
+    loop {
+        let structure = structs.borrow().get(next).cloned()?;
+        next += 1;
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &structure
+        else {
+            continue;
+        };
+        if bounded_instance_key((*module, *declaration), arguments, &[], &[]).is_none() {
+            continue;
+        }
+        let fields = program.field_types(&structure).unwrap_or_default();
+        if fields.iter().any(&window_in) {
+            return Some(structure);
+        }
     }
 }
 

@@ -142,6 +142,10 @@ impl Flow<'_, '_> {
                     if let Some(value) = value {
                         self.expression(value, controlled)?;
                         live |= self.reads_live(value);
+                    } else {
+                        // CTRL-14: a result with no value is a connection
+                        // that is never valid; no ordinary value is.
+                        live |= self.typer.result_type().is_some();
                     }
                     return Err(if live {
                         Return::Connection
@@ -407,7 +411,13 @@ impl Flow<'_, '_> {
         }
         // CTRL-15: the live selector chooses a case's return or assignment.
         let controlled = controlled || self.reads_live(selector);
-        let exhaustive = self.typer.enum_members(&selector.ty) == Some(cases.len());
+        let exhaustive = self.typer.enum_members(&selector.ty) == Some(cases.len())
+            || (selector.ty == Type::Scalar(Scalar::Bool)
+                && [true, false].iter().all(|side| {
+                    cases
+                        .iter()
+                        .any(|case| case.value == Some(LabelValue::Bool(*side)))
+                }));
         let bounds = self.known().range_bounds(selector);
         let bodies = cases
             .iter()
