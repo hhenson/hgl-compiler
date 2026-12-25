@@ -343,6 +343,32 @@ fn delta_less_abstract_atomic_structs_are_refused_while_delta_capable_ones_emit(
     }
 }
 
+/// TYPE-3, TYPE-9, TYPE-16, hgl-compiler#3061: finite all-abstract generic
+/// nesting (18 levels of `Box<...>` around `i64`) has no fixed depth cutoff
+/// in `abstract_atomic_in` and emits cleanly.
+#[test]
+fn deeply_nested_abstract_atomic_generic_emits_without_depth_cutoff() {
+    let mut nested = String::from("i64");
+    for _ in 0..18 {
+        nested = format!("Box<{nested}>");
+    }
+    let source = format!(
+        "module m\n\
+         abstract struct Box<T> {{ value: T }}\n\
+         struct ConcreteBox<T> : Box<T> {{ id: i64 }}\n\
+         fn echo(b: atomic<{nested}>) -> atomic<{nested}> => b\n"
+    );
+    let unit = written(&source);
+    let mut cpp = String::from("::hgraph::Int");
+    for _ in 0..18 {
+        cpp = format!("::hgl::m_hgl::m_::Box_hgl<{cpp}>");
+    }
+    assert!(
+        unit.contains(&format!("::hgraph::TS<{cpp}>")),
+        "expected `::hgraph::TS<{cpp}>` in\n{unit}"
+    );
+}
+
 /// The C++ of `program`, all of whose forms are written.
 fn written(program: &str) -> String {
     let emitted = emit(&[("m.hgl", program)]);

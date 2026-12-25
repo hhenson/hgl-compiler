@@ -119,8 +119,7 @@ fn abstract_atomic_in(
     // `as_struct_recording<S>` need an emitted `hglrt::delta_of<S>`
     // specialization, so delta-less abstract structs (self-holding or
     // `Type`-holding) are declined just as concrete ones are in `bundles`.
-    if depth > 32
-        || !inherited(program, *module, *declaration)
+    if !inherited(program, *module, *declaration)
         || cpp_type(program, ty).is_none()
         || !super::composites::has_delta(program, ty)
     {
