@@ -6,6 +6,7 @@
 #include <hgraph/types/value/binary_codec.h>
 
 #include <absl/strings/cord.h>
+#include <absl/strings/cord_buffer.h>
 
 #include <algorithm>
 #include <atomic>
@@ -33,6 +34,14 @@ namespace {
 /// Up to this size Abseil copies octets into one block of its own, and past about twice of it into several.
 constexpr std::size_t copied_by_abseil = 2048;
 
+/// What part of a block is short: it is copied, and the block it is in is not kept for it, nor given on with it.
+constexpr std::size_t short_share = 8;
+/// The most octets that are copied where a longer value shares its blocks: a short part of a full block of Abseil's.
+constexpr std::size_t short_part = absl::CordBuffer::kDefaultLimit / short_share;
+
+/// Where this thread is in the making of a constant's value.
+constinit thread_local detail::constant_stage making = detail::constant_stage::none;
+
 /// A copy of `octets` in one block.
 absl::Cord block_of(std::string_view octets) {
     if (octets.size() <= copied_by_abseil) {
@@ -44,9 +53,43 @@ absl::Cord block_of(std::string_view octets) {
     return absl::MakeCordFromExternal(block, [memory = std::move(memory)] {});
 }
 
+/// Puts the octets of `more` at the end of `block`, which has room for them.
+void put(absl::CordBuffer& block, const absl::Cord& more) {
+    for (const std::string_view octets : more.Chunks()) {
+        std::memcpy(block.data() + block.length(), octets.data(), octets.size());
+        block.IncreaseLengthBy(octets.size());
+    }
+}
+
+/// Puts a copy of `more`, of no more than a full block, after `value`, in a block of its own and of its size.
+void append_block(absl::Cord& value, const absl::Cord& more) {
+    absl::CordBuffer block = absl::CordBuffer::CreateWithDefaultLimit(more.size());
+    put(block, more);
+    value.Append(std::move(block));
+}
+
+/// The octets of `value` in one block: `value` itself where it is one, and else one copy.
+absl::Cord one_block_of(const absl::Cord& value) {
+    if (value.TryFlat().has_value()) {
+        return value;
+    }
+    if (value.size() <= absl::CordBuffer::kDefaultLimit) {
+        absl::Cord one;
+        append_block(one, value);
+        return one;
+    }
+    auto memory = std::make_unique_for_overwrite<char[]>(value.size());
+    char* at = memory.get();
+    for (const std::string_view block : value.Chunks()) {
+        at = std::copy(block.begin(), block.end(), at);
+    }
+    const std::string_view block{memory.get(), value.size()};
+    return absl::MakeCordFromExternal(block, [memory = std::move(memory)] {});
+}
+
 /// `part`, whose octets are in one block, or a copy where it is at most an eighth of what it would keep.
 absl::Cord kept(absl::Cord part) {
-    if (part.size() > part.EstimatedMemoryUsage() / 8) {
+    if (part.size() > part.EstimatedMemoryUsage() / short_share) {
         return part;
     }
     return block_of(*part.TryFlat());
@@ -117,15 +160,36 @@ bytes::bytes(given, std::string&& octets) {
     const std::string_view block{*text};
     new (held_) absl::Cord(absl::MakeCordFromExternal(block, [text = std::move(text)] {}));
 }
-bytes::bytes(const bytes& other) { new (held_) absl::Cord(access::cord(other)); }
-bytes::bytes(bytes&& other) noexcept { new (held_) absl::Cord(std::move(access::cord(other))); }
+bytes::bytes(const bytes& other) {
+    const absl::Cord& from = access::cord(other);
+    if (detail::constant_kept()) {
+        new (held_) absl::Cord(one_block_of(from));
+        return;
+    }
+    if (other.open_ == 0 || other.open_ > short_part) {
+        new (held_) absl::Cord(from);
+        return;
+    }
+    // Were the short end shared, the next `+=` could not write on in it, and would begin a block for a few octets.
+    const std::size_t whole = from.size() - other.open_;
+    new (held_) absl::Cord(from.Subcord(0, whole));
+    append_block(access::cord(*this), from.Subcord(whole, other.open_));
+}
+bytes::bytes(bytes&& other) noexcept {
+    new (held_) absl::Cord(std::move(access::cord(other)));
+    other.open_ = 0;
+}
 bytes& bytes::operator=(const bytes& other) {
-    access::cord(*this) = access::cord(other);
+    if (this != &other) {
+        *this = bytes{other};
+    }
     return *this;
 }
 bytes& bytes::operator=(bytes&& other) noexcept {
     if (this != &other) {
         access::cord(*this) = std::move(access::cord(other));
+        open_ = 0;
+        other.open_ = 0;
     }
     return *this;
 }
@@ -141,11 +205,64 @@ void bytes::visit(void (*read)(const void* reader, std::string_view block), cons
 
 std::optional<std::string_view> bytes::one_block() const { return access::cord(*this).TryFlat(); }
 
+bool bytes::is_contiguous() const { return making == detail::constant_stage::evaluated || one_block().has_value(); }
+
+bytes bytes::in_one_block() const {
+    bytes one;
+    access::cord(one) = one_block_of(access::cord(*this));
+    return one;
+}
+
+std::size_t bytes::memory() const { return sizeof(bytes) - sizeof(held_) + access::cord(*this).EstimatedMemoryUsage(); }
+
 std::string bytes::text() const { return std::string(access::cord(*this)); }
 
 void bytes::append(const bytes& more) {
-    // A count of its own on the blocks, as `more` may be this value.
-    access::cord(*this).Append(absl::Cord(access::cord(more)));
+    if (more.empty()) {
+        return;
+    }
+    absl::Cord& value = access::cord(*this);
+    if (this == &more || more.size() > short_part) {
+        // As a copy is given on, so that a short end of `more` stays its own.
+        value.Append(std::move(access::cord(bytes{more})));
+        open_ = 0;
+        return;
+    }
+    const absl::Cord& octets = access::cord(more);
+    // The last block with what it holds, where it is this value's alone and has the room, and else a new one. Each new
+    // one has twice the size of the last, up to that of a full block.
+    absl::CordBuffer block = value.GetAppendBuffer(2 * std::max(open_, octets.size()), octets.size());
+    if (block.length() == 0 && !value.empty() && value.size() <= short_part) {
+        // A short value stays one block, which grows.
+        block = absl::CordBuffer::CreateWithDefaultLimit(2 * (value.size() + octets.size()));
+        put(block, value);
+        value.Clear();
+    }
+    put(block, octets);
+    open_ = block.length();
+    value.Append(std::move(block));
+}
+
+bytes bytes::joined(const bytes& more) const {
+    bytes sum;
+    absl::Cord& value = access::cord(sum);
+    const absl::Cord& first = access::cord(*this);
+    const absl::Cord& second = access::cord(more);
+    if (first.size() + second.size() <= short_part) {
+        absl::CordBuffer block = absl::CordBuffer::CreateWithDefaultLimit(first.size() + second.size());
+        put(block, first);
+        put(block, second);
+        value.Append(std::move(block));
+        return sum;
+    }
+    sum = *this;
+    if (second.size() <= short_part) {
+        // Abseil would leave room after it for a tenth of the value.
+        append_block(value, second);
+    } else {
+        value.Append(std::move(access::cord(bytes{more})));
+    }
+    return sum;
 }
 
 bytes bytes::slice(std::size_t begin, std::size_t end) const {
@@ -188,6 +305,10 @@ std::strong_ordering bytes::compared(const bytes& other) const noexcept {
 }
 
 std::ostream& bytes::written(std::ostream& out) const { return out << hgraph::Bytes{text()}; }
+
+detail::constant_scope::constant_scope(constant_stage stage) noexcept : before_{making} { making = stage; }
+detail::constant_scope::~constant_scope() { making = before_; }
+bool detail::constant_kept() noexcept { return making == constant_stage::kept; }
 
 void detail::register_stored_bytes(const hgraph::ValueTypeMetaData* meta) {
     // A reset of hgraph's registry, which only its tests make, forgets what was registered.

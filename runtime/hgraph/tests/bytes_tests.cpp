@@ -18,11 +18,13 @@
 #include <cstddef>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -45,8 +47,8 @@ std::string octets(std::size_t size) {
     return text;
 }
 
-/// `text` in blocks that end at `cuts`, in ascending order, and at its end. Pieces of more than 511 octets, which
-/// Abseil's Cord shares and does not copy into the block before.
+/// `text` in blocks that end at `cuts`, in ascending order, and at its end. Pieces of more than 510 octets, which
+/// `append` shares and does not copy into the block before.
 bytes cut_at(const std::string& text, std::initializer_list<std::size_t> cuts) {
     bytes joined;
     std::size_t from = 0;
@@ -71,10 +73,49 @@ hgraph::Value read_back(const hgraph::ValueTypeMetaData* schema, const std::stri
     return hgraph::bind_binary_converter(schema).read(in);
 }
 
+/// An abstract struct with one field, as the compiler writes one, and a struct that inherits from it.
+struct Note {
+    bytes data;
+    friend bool operator==(const Note&, const Note&) = default;
+};
+class Message {
+  public:
+    struct of_ : hglrt::held_value {
+        [[nodiscard]] virtual const bytes& data() const = 0;
+    };
+    template <class S>
+    struct as_ final : hglrt::held_as<of_, S> {
+        using hglrt::held_as<of_, S>::held_as;
+        [[nodiscard]] const bytes& data() const override { return this->held_.data; }
+        [[nodiscard]] std::shared_ptr<hglrt::held_value> copy_() const override {
+            return std::make_shared<as_>(this->held_);
+        }
+    };
+
+    Message() = default;
+    explicit Message(Note value) : held_{std::make_shared<as_<Note>>(std::move(value))} {}
+    [[nodiscard]] const bytes& data() const { return held_->data(); }
+
+    hglrt::shared_held<of_> held_;
+};
+
 std::size_t octets_read = 0;
 void count_octets(std::string_view block) { octets_read += block.size(); }
 
 } // namespace
+
+template <>
+struct hglrt::fields<Note> {
+    static constexpr auto members = std::tuple{&Note::data};
+};
+template <>
+struct hglrt::parents<Note> {
+    using type = std::tuple<Message>;
+};
+template <>
+struct std::hash<Note> {
+    std::size_t operator()(const Note& note) const { return hglrt::hash_of(note.data); }
+};
 
 TEST_CASE("several threads may be the first to ask for the schema of bytes") {
     // Alone in a process, as with doctest's -tc, this is the first use. hgraph's library makes its registry here, as a
@@ -218,6 +259,180 @@ TEST_CASE("a part shares its blocks, and an end of an eighth or less is copied")
     CHECK(block.slice(79'999, 1'000'000) == bytes{std::string_view{text}.substr(79'999)});
     CHECK(block.slice(1'000'000, 2'000'000).empty());
     CHECK(chain.slice(0, chain.size()) == chain);
+}
+
+TEST_CASE("a value in many blocks is in one block after contiguous (TYPE-24, OPS-16)") {
+    CHECK(bytes{}.is_contiguous());
+    CHECK(hglrt::fn_contiguous(bytes{}).is_contiguous());
+    for (const std::size_t size : {1'200, 4'000, 20'000}) {
+        CAPTURE(size);
+        const std::string text = octets(size);
+        const bytes cut = cut_at(text, {600});
+        CHECK_FALSE(cut.is_contiguous());
+        const bytes one = hglrt::fn_contiguous(cut);
+        CHECK(one.is_contiguous());
+        CHECK(one == cut);
+        CHECK(one.text() == text);
+        // One block already: nothing is copied.
+        CHECK(hglrt::fn_contiguous(one).one_block()->data() == one.one_block()->data());
+    }
+}
+
+TEST_CASE("the sum of two bytes shares the blocks of both (OPS-1)") {
+    const std::string text = octets(20'000);
+    const bytes first{std::string_view{text}.substr(0, 12'000)};
+    const bytes second{std::string_view{text}.substr(12'000)};
+    const bytes sum = first + second;
+    CHECK(sum == bytes{text});
+    const std::vector<std::string_view> blocks = blocks_of(sum);
+    REQUIRE(blocks.size() == 2);
+    CHECK(blocks[0].data() == first.one_block()->data());
+    CHECK(blocks[1].data() == second.one_block()->data());
+    CHECK((first + bytes{}).one_block()->data() == first.one_block()->data());
+    CHECK((bytes{} + first).one_block()->data() == first.one_block()->data());
+    // A short one is copied, with no more room than it needs.
+    const bytes ended = first + bytes{"end"};
+    CHECK(blocks_of(ended).size() == 2);
+    CHECK(ended.memory() < first.memory() + 1'000);
+    CHECK((bytes{"PI"} + bytes{"NG"}).is_contiguous());
+}
+
+TEST_CASE("octets that come a few at a time fill blocks, and cost no more than their own number (TYPE-1, EXPR-3)") {
+    const std::string piece = octets(10);
+    std::string text;
+    bytes value;
+    for (int count = 0; count < 100'000; ++count) {
+        value += bytes{piece};
+        text += piece;
+    }
+    CHECK(value.size() == 1'000'000);
+    CHECK(value == bytes{text});
+    CHECK(blocks_of(value).size() < 300);
+    CHECK(value.memory() < 1'200'000);
+}
+
+TEST_CASE("a value given on after each piece makes no chain of small blocks") {
+    const std::string piece = octets(10);
+    std::string text;
+    bytes value;
+    bytes given;
+    for (int count = 0; count < 100'000; ++count) {
+        value += bytes{piece};
+        text += piece;
+        // As a node does that returns its `state`: what it gave before is held until then.
+        given = value;
+    }
+    CHECK(given == bytes{text});
+    CHECK(blocks_of(value).size() < 2'500);
+    CHECK(value.memory() < 4'000'000);
+}
+
+TEST_CASE("what was taken of a variable before is as it was (TYPE-1)") {
+    // The sizes cross the end of an inline value, of a short one and of a block.
+    for (const std::size_t step : {1, 7, 100, 510, 511, 700, 5'000}) {
+        CAPTURE(step);
+        const std::string text = octets(step * 40);
+        bytes value;
+        std::vector<bytes> taken;
+        for (std::size_t at = 0; at < text.size(); at += step) {
+            taken.push_back(value);
+            value.append(bytes{std::string_view{text}.substr(at, step)});
+        }
+        CHECK(value == bytes{text});
+        bool same = true;
+        for (std::size_t count = 0; count < taken.size(); ++count) {
+            same = same && taken[count].text() == text.substr(0, count * step);
+        }
+        CHECK(same);
+        // A copy that is written to leaves the variable as it is.
+        bytes copy = value;
+        copy.append(bytes{"more"});
+        value.append(bytes{"less"});
+        CHECK(copy == bytes{text + "more"});
+        CHECK(value == bytes{text + "less"});
+    }
+}
+
+TEST_CASE("a variable is put after itself, and after one that is written to") {
+    for (const std::size_t size : {3, 300, 600, 9'000}) {
+        CAPTURE(size);
+        const std::string text = octets(size);
+        bytes value;
+        value.append(bytes{std::string_view{text}.substr(0, 1)});
+        value.append(bytes{std::string_view{text}.substr(1)});
+        value += value;
+        CHECK(value == bytes{text + text});
+        bytes other{"start"};
+        other += value;
+        value += bytes{"!"};
+        other += bytes{"?"};
+        CHECK(value == bytes{text + text + "!"});
+        CHECK(other == bytes{"start" + text + text + "?"});
+        const bytes moved = std::move(value);
+        CHECK(moved == bytes{text + text + "!"});
+    }
+}
+
+TEST_CASE("a short value takes no whole block of memory (hgl-compiler#2824)") {
+    std::vector<bytes> states(100'000);
+    for (bytes& state : states) {
+        state += bytes{"01234"};
+        state += bytes{"56789"};
+    }
+    std::size_t memory = 0;
+    for (const bytes& state : states) {
+        memory += state.memory();
+    }
+    CHECK(memory <= 100'000 * 64);
+    // It grows with what it holds.
+    bytes value;
+    while (value.size() < 500) {
+        value += bytes{"0123456789"};
+        CHECK(value.is_contiguous());
+        CHECK(value.memory() <= 3 * value.size() + 128);
+    }
+}
+
+TEST_CASE("a bytes that a constant is or holds is in one block (TYPE-24, conditions 3 and 5)") {
+    const std::string text = octets(12'000);
+    const bytes half{std::string_view{text}.substr(0, 6'000)};
+    const bytes rest{std::string_view{text}.substr(6'000)};
+    CHECK_FALSE((half + rest).is_contiguous());
+    // Those made on the way too, and what is read of them.
+    CHECK(hglrt::constant_value<bool>([&] { return (half + rest).is_contiguous(); }));
+    const bytes constant = hglrt::constant_value<bytes>([&] { return half + rest; });
+    CHECK(constant.one_block().has_value());
+    CHECK(constant == bytes{text});
+    using parts = std::tuple<hglrt::list<bytes>, std::optional<bytes>, hglrt::dict<bytes, bytes>, hglrt::any>;
+    const parts held = hglrt::constant_value<parts>([&] {
+        const bytes sum = half + rest;
+        return parts{{sum, half}, sum, {{sum, sum}}, hglrt::any{sum}};
+    });
+    CHECK(std::get<0>(held)[0].one_block().has_value());
+    CHECK(std::get<1>(held)->one_block().has_value());
+    CHECK(std::get<2>(held).begin()->first.one_block().has_value());
+    CHECK(std::get<2>(held).begin()->second.one_block().has_value());
+    CHECK(std::get<3>(held).get_if<bytes>()->one_block().has_value());
+    // An abstract struct shares what it holds with its copies, but for the one that is kept.
+    const Message message{Note{half + rest}};
+    CHECK_FALSE(message.data().is_contiguous());
+    CHECK(&Message{message}.data() == &message.data());
+    CHECK(hglrt::constant_value<Message>([&] { return message; }).data().one_block().has_value());
+    CHECK_FALSE(message.data().is_contiguous());
+    CHECK(hglrt::constant_value<Message>([] { return Message{}; }).held_ == nullptr);
+    // One constant that reads another, and one whose expression fails, leave the thread as it was.
+    CHECK(hglrt::constant_value<bool>([&] {
+        const bytes inner = hglrt::constant_value<bytes>([&] { return half + rest; });
+        return inner.is_contiguous() && (half + inner).is_contiguous();
+    }));
+    CHECK_THROWS((void)hglrt::constant_value<bool>([]() -> bool { throw 1; }));
+    CHECK_FALSE((half + rest).is_contiguous());
+    bool elsewhere = true;
+    (void)hglrt::constant_value<bool>([&] {
+        std::jthread{[&] { elsewhere = (half + rest).is_contiguous(); }}.join();
+        return true;
+    });
+    CHECK_FALSE(elsewhere);
 }
 
 TEST_CASE("the last reader of bytes may be on another thread") {

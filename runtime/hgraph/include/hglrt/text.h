@@ -1,6 +1,6 @@
 // Core's native scalar operators of text (`hgl/native/scalar_operators.hgl`,
 // core's scalar contract OPS-1): concatenation and repetition of `str`, and
-// concatenation of `bytes`.
+// concatenation of `bytes`; and `contiguous`, which puts a `bytes` into one block.
 // Their order and equality are the generic candidates' (scalar.h), and the
 // conversions of text and bytes are in conversions.h. Each is named as
 // scalar.h says.
@@ -16,8 +16,12 @@ namespace hglrt {
 str add__str_str(const str& lhs, const str& rhs);
 
 /// `add_(lhs: bytes, rhs: bytes) -> bytes`: the octets of `lhs` and then those
-/// of `rhs`, none checked or changed (OPS-1).
+/// of `rhs`, none checked or changed (OPS-1). It shares their blocks.
 bytes add__bytes_bytes(const bytes& lhs, const bytes& rhs);
+
+/// `contiguous(data: bytes) -> bytes` (OPS-16): the octets of `data` in one block, `data` itself where it is one
+/// already (TYPE-24).
+bytes fn_contiguous(const bytes& data);
 
 /// `mul_(lhs: str, rhs: i64) -> str` (OPS-1): "A `str` and an `i64` give
 /// the text repeated that many times, the empty text for a count of zero; a

@@ -402,7 +402,7 @@ then writes `::hglrt::bytes` for `::hgraph::Bytes`:
 | --- | --- |
 | `::hgraph::Bytes{text}` | `::hglrt::bytes{text}`, which keeps the memory of a long `std::string` given away |
 | `value.data`, to read | `value.each_block(read)`, which gives `read` each block as a `std::string_view`, or `value.text()`, a copy |
-| `value.data += more` | `value.append(more)`, which shares the blocks of `more`, a `bytes` |
+| `value.data += more` | `value.append(more)`, of a `bytes`: a long `more` shares its blocks, and a short one is copied into the last block |
 
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
