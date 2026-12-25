@@ -206,6 +206,8 @@ pub(crate) struct Deferred {
     by_declaration: HashMap<OwnerId, Vec<Obligation>>,
     /// Each declaration's obligations, read once ([`Program::obligations`](crate::Program::obligations)).
     read: HashMap<OwnerId, Arc<Vec<Obligation>>>,
+    /// Total number of deferred obligations recorded across all declarations.
+    total: usize,
 }
 
 impl Deferred {
@@ -218,8 +220,14 @@ impl Deferred {
             .any(|old| old.origin == obligation.origin && old.entry == obligation.entry)
         {
             uses.push(obligation);
+            self.total += 1;
             self.read.remove(&declaration);
         }
+    }
+
+    /// Total number of deferred obligations recorded so far.
+    pub(crate) fn total(&self) -> usize {
+        self.total
     }
 
     /// The uses `declaration` deferred, in the order recorded.
@@ -239,6 +247,12 @@ impl Deferred {
 }
 
 impl crate::Program {
+    /// Total number of deferred instance obligations recorded across all
+    /// declarations (GEN-7).
+    pub(crate) fn deferred_uses_count(&self) -> usize {
+        self.deferred_uses.borrow().total()
+    }
+
     /// Records that the declaration written at `declaration` left `use_`
     /// to each of its instances (GEN-7). A typer that reads a body where
     /// it is declared calls this in place of a check a provisional type

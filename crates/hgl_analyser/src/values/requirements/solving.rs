@@ -1766,6 +1766,8 @@ impl<'a> Typer<'a> {
         if generic
             || asking.temporal
             || !asking.options.is_empty()
+            || self.spent
+            || self.rereads == 0
             || self.modes.trying_member()
             || self.results.reports().is_some()
             || self.solver.is_speculating()
@@ -1813,6 +1815,9 @@ impl<'a> Typer<'a> {
             diagnostics: self.results.diagnostics.len(),
             reported_parts: program.reported_parts.borrow().len(),
             equalities: program.equalities.borrow().len(),
+            deferred_uses: program.deferred_uses_count(),
+            type_queries: self.type_query_locations.len(),
+            ties_limited: self.nullable_ties.limited(),
             private_candidates: private_before,
         }
     }
@@ -1834,6 +1839,8 @@ impl<'a> Typer<'a> {
         let clean = !summary.depended_on_outer
             && unjudged_none
             && !provisional
+            && !self.spent
+            && self.rereads > 0
             && self.solver.cycles() == cycles_before
             && self.solver.past_requiring() == guard.past_requiring
             && self.solver.open_types() == guard.open_types
@@ -1844,6 +1851,9 @@ impl<'a> Typer<'a> {
             && self.results.diagnostics.len() == guard.diagnostics
             && program.reported_parts.borrow().len() == guard.reported_parts
             && program.equalities.borrow().len() == guard.equalities
+            && program.deferred_uses_count() == guard.deferred_uses
+            && self.type_query_locations.len() == guard.type_queries
+            && self.nullable_ties.limited() == guard.ties_limited
             && self.selection.saw_private_candidates() == guard.private_candidates
             && self.nullable_ties.count() == ties_before;
         if !clean {
@@ -1975,6 +1985,9 @@ struct ConcreteCacheGuard {
     diagnostics: usize,
     reported_parts: usize,
     equalities: usize,
+    deferred_uses: usize,
+    type_queries: usize,
+    ties_limited: Option<Location>,
     private_candidates: u32,
 }
 

@@ -658,6 +658,11 @@ impl NullableTies {
             && self.passes.is_empty()
     }
 
+    /// Last construct location where the nullable-tie search hit its budget.
+    pub(in crate::values) fn limited(&self) -> Option<Location> {
+        self.limited
+    }
+
     /// Whether the requirement at `node`, supplied with `operands` and
     /// asked to give `result`, may not be answered for the reading being
     /// judged.

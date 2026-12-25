@@ -7211,3 +7211,129 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         deferred.report,
     );
 }
+
+/// GEN-5, GEN-7, GEN-16h, TST-1: concrete requirement answers kept in
+/// `Program::requirement_answers` must not bleed across differing options
+/// (`strict_null`), test/production candidate scopes, or concrete generic
+/// instances (#2406).
+#[test]
+fn cached_concrete_requirement_respects_options_scope_and_evidence() {
+    // 1. Options (`strict_null`): caching `opt_check(i64) -> i64` with the
+    // default option must not make `opt_check{strict_null: true}(i64) -> i64`
+    // succeed.
+    let options = module(concat!(
+        "operator opt_check<T, const strict_null: bool = false>(value: T) -> i64\n",
+        "impl const fn opt_check<const strict_null: bool = false>(value: i64) -> i64\n",
+        "    requires strict_null == false => value\n",
+        "const fn need_default<T>(x: T) -> i64 requires opt_check(T) -> i64 => opt_check(x)\n",
+        "const fn need_strict<T>(x: T) -> i64\n",
+        "    requires opt_check{strict_null: true}(T) -> i64 => opt_check{strict_null: true}(x)\n",
+        "const fn ok_default() -> i64 => need_default(1)\n",
+        "const fn bad_strict() -> i64 => need_strict(1)\n",
+    ));
+    assert_eq!(
+        options.summary(),
+        ["m.hgl:9:33 constraint/requires.unmet GEN-3"],
+        "{}",
+        options.report,
+    );
+
+    // 2. Scope (TST-1): a test-local candidate visible inside `test` must not
+    // make the same concrete requirement succeed outside tests, nor may the
+    // outer unmet outcome poison the test.
+    let scope = module(concat!(
+        "struct Secret { v: i64 }\n",
+        "operator hidden<T>(value: T) -> str\n",
+        "const fn ask_hidden<T>(x: T) -> str requires hidden(T) -> str => hidden(x)\n",
+        "const fn outside_test() -> str => ask_hidden(Secret(v: 1))\n",
+        "test inside_test {\n",
+        "    impl const fn hidden(value: Secret) -> str => \"ok\"\n",
+        "    assert ask_hidden(Secret(v: 1)) == \"ok\"\n",
+        "}\n",
+    ));
+    assert_eq!(
+        scope.summary(),
+        ["m.hgl:5:35 constraint/requires.unmet GEN-3"],
+        "{}",
+        scope.report,
+    );
+
+    // 3. Instances in force: caching `only_one(Sized<1>) -> i64` must not
+    // answer `only_one(Sized<2>) -> i64`.
+    let instances = module(concat!(
+        "struct Sized<const N: i64> { v: i64 }\n",
+        "operator only_one<T>(value: T) -> i64\n",
+        "impl const fn only_one(value: Sized<1>) -> i64 => value.v\n",
+        "const fn use_one<T>(x: T) -> i64 requires only_one(T) -> i64 => only_one(x)\n",
+        "const fn good_inst() -> i64 => use_one(Sized<1>(v: 1))\n",
+        "const fn bad_inst() -> i64 => use_one(Sized<2>(v: 2))\n",
+    ));
+    assert_eq!(
+        instances.summary(),
+        ["m.hgl:7:31 constraint/requires.unmet GEN-3"],
+        "{}",
+        instances.report,
+    );
+}
+
+/// GEN-13, GEN-16: a requirement outcome that depended on an active recursion
+/// cycle or hit the `REQUIRING` depth budget must never be cached, and a
+/// shallower cached proof must never bypass `REQUIRING` when reused at deeper
+/// recursion depth (#2406).
+#[test]
+fn transient_cycle_and_budget_outcomes_are_not_reused_from_cache() {
+    // 1. Cycle dependence (GEN-16): while `ping(1)` tests `ping<T>`, `pong(i64)`
+    // fails only because `ping(i64)` is already active on the stack. That
+    // transient `Unmet` must not be cached and break the later standalone call
+    // `pong(1)`.
+    let cyclic = module(concat!(
+        "operator ping<T>(x: T) -> i64\n",
+        "operator pong<T>(x: T) -> i64\n",
+        "impl const fn ping<T>(x: T) -> i64 requires pong(T) -> i64 => pong(x)\n",
+        "impl const fn pong(x: i64) -> i64 requires ping(i64) -> i64 => 1\n",
+        "impl const fn ping(x: i64) -> i64 => 2\n",
+        "const fn first() -> i64 => ping(1)\n",
+        "const fn second() -> i64 => pong(1)\n",
+    ));
+    assert_eq!(cyclic.summary(), NONE, "{}", cyclic.report);
+
+    // 2. GEN-13 `REQUIRING` budget in both directions:
+    // - Warming `climb(Seed)` at depth 0 (depth 67 <= 128) must NOT allow
+    //   `climb(Jump<70>)` (71 + 67 = 138 > 128) to bypass `generic.instance_limit`.
+    // - Hitting `generic.instance_limit` first in `climb(Jump<70>)` must NOT
+    //   poison a subsequent `climb(Seed)` at depth 0.
+    let deep_list = format!("{}i64{}", "list<".repeat(65), ">".repeat(65));
+    let common = format!(
+        "operator climb<T>(x: T) -> i64\n\
+         impl const fn climb<T>(x: list<T>) -> i64 requires climb(T) -> i64 => 1\n\
+         impl const fn climb(x: i64) -> i64 => 1\n\
+         struct Seed {{ v: i64 }}\n\
+         impl const fn climb(x: Seed) -> i64 requires climb({deep_list}) -> i64 => 1\n\
+         struct Jump<const N: i64> {{ v: i64 }}\n\
+         impl const fn climb<const N: i64>(x: Jump<N>) -> i64\n\
+             requires N != 0 && climb(Jump<(N - 1)>) -> i64 => 1\n\
+         impl const fn climb(x: Jump<0>) -> i64 requires climb(Seed) -> i64 => 1\n"
+    );
+    let warm_then_over = module(&format!(
+        "{common}\
+         const fn warm() -> i64 => climb(Seed(v: 1))\n\
+         const fn over_budget() -> i64 => climb(Jump<70>(v: 1))\n"
+    ));
+    assert_eq!(
+        warm_then_over.summary(),
+        ["m.hgl:12:34 type/generic.instance_limit GEN-13"],
+        "{}",
+        warm_then_over.report,
+    );
+    let over_then_warm = module(&format!(
+        "{common}\
+         const fn over_budget() -> i64 => climb(Jump<70>(v: 1))\n\
+         const fn warm() -> i64 => climb(Seed(v: 1))\n"
+    ));
+    assert_eq!(
+        over_then_warm.summary(),
+        ["m.hgl:11:34 type/generic.instance_limit GEN-13"],
+        "{}",
+        over_then_warm.report,
+    );
+}
