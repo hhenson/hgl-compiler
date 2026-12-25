@@ -131,7 +131,6 @@ namespace c_
         else
         {
             const ::hgraph::Str key_00_ = word_hgl;
-            static_cast<void>(::hglrt::entry_at(counts_hgl, key_00_));
             ::hglrt::entry_at(counts_hgl, key_00_) = ::hglrt::add__i64_i64(::hglrt::entry_at(counts_hgl, key_00_), 1);
         }
     }
@@ -143,7 +142,6 @@ namespace c_
 {
     [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hgraph::Int> changed_hgl = book_hgl;
     const ::hgraph::Str key_00_ = key_hgl;
-    static_cast<void>(::hglrt::entry_at(changed_hgl, key_00_));
     ::hglrt::entry_at(changed_hgl, key_00_) = ::hglrt::add__i64_i64(::hglrt::entry_at(changed_hgl, key_00_), 1);
     return changed_hgl;
 }
@@ -209,7 +207,6 @@ namespace c_
     for ([[maybe_unused]] const auto& [key_hgl, value_hgl] : items_00_)
     {
         const ::hgraph::Str key_01_ = key_hgl;
-        static_cast<void>(::hglrt::entry(changed_hgl, key_01_));
         ::hglrt::entry(changed_hgl, key_01_) = ::hglrt::mul__i64_i64(value_hgl, 2);
         ::hglrt::entry(changed_hgl, ::hgraph::Str{"extra"}) = 0;
     }
@@ -334,10 +331,10 @@ void bump_hgl([[maybe_unused]] ::hgraph::Int& count_hgl, [[maybe_unused]] ::hgra
 ::hglrt::list<::hgraph::Int> bump_after_growth_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Int> items_hgl = ::hglrt::list<::hgraph::Int>{10};
-    [&] { const ::hgraph::Int index_00_ = 0; const ::hgraph::Int argument_01_ = [&]() -> ::hgraph::Int {
+    [&] { const ::hgraph::Int index_00_ = 0; const ::hgraph::Int argument_02_ = [&]() -> ::hgraph::Int {
     items_hgl = ::hglrt::list<::hgraph::Int>{20, 30};
     return 1;
-}(); return ::hgl::demo_hgl::composites_hgl::m_::bump_hgl(::hglrt::item(items_hgl, index_00_), argument_01_); }();
+}(); auto& argument_01_ = ::hglrt::item(items_hgl, index_00_); return ::hgl::demo_hgl::composites_hgl::m_::bump_hgl(argument_01_, argument_02_); }();
     return items_hgl;
 }
 
@@ -542,7 +539,6 @@ void a_failing_value_adds_no_key_hgl()
     [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hgraph::Int> book_hgl = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}});
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        static_cast<void>(::hglrt::entry(book_hgl, ::hgraph::Str{"b"}));
         ::hglrt::entry(book_hgl, ::hgraph::Str{"b"}) = ::hgl::demo_hgl::composites_hgl::m_::failing_hgl();
     });
     ::hglrt::testing::statement();
@@ -551,7 +547,6 @@ void a_failing_value_adds_no_key_hgl()
     [[maybe_unused]] ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> rows_hgl = ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})};
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        static_cast<void>(::hglrt::entry(::hglrt::item(rows_hgl, 0), ::hgraph::Str{"b"}));
         ::hglrt::entry(::hglrt::item(rows_hgl, 0), ::hgraph::Str{"b"}) = [&]() -> ::hgraph::Int {
     [[maybe_unused]] const ::hgraph::Int none_hgl = 0;
     return ::hgl::demo_hgl::composites_hgl::m_::failing_hgl();
@@ -561,7 +556,7 @@ void a_failing_value_adds_no_key_hgl()
     ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>>(rows_hgl, ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})}));
 }
 
-void a_dictionarys_place_comes_before_its_key_hgl()
+void a_dictionarys_place_comes_after_its_key_hgl()
 {
     ::hglrt::testing::statement();
     [[maybe_unused]] ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> rows_hgl = ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})};
@@ -569,32 +564,58 @@ void a_dictionarys_place_comes_before_its_key_hgl()
     [[maybe_unused]] ::hgraph::Int seen_hgl = 0;
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        static_cast<void>(::hglrt::item(rows_hgl, 5));
         const ::hgraph::Str key_00_ = [&]() -> ::hgraph::Str {
             seen_hgl = 1;
             return ::hgraph::Str{"b"};
         }();
-        static_cast<void>(::hglrt::entry(::hglrt::item(rows_hgl, 5), key_00_));
         ::hglrt::entry(::hglrt::item(rows_hgl, 5), key_00_) = 1;
     });
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(seen_hgl, 0, 0.0, 0.0));
+    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(seen_hgl, 1, 0.0, 0.0));
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Str> names_hgl = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Str>({{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}});
     ::hglrt::testing::statement();
-    ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        static_cast<void>(::hglrt::item(rows_hgl, 5));
+    ::hglrt::testing::raises("value.missing_key", [&] {
         const ::hgraph::Str key_01_ = ::hglrt::entry_at(names_hgl, ::hgraph::Str{"missing"});
-        static_cast<void>(::hglrt::entry(::hglrt::item(rows_hgl, 5), key_01_));
         ::hglrt::entry(::hglrt::item(rows_hgl, 5), key_01_) = 1;
     });
     ::hglrt::testing::statement();
-    static_cast<void>(::hglrt::item(rows_hgl, 0));
     const ::hgraph::Str key_02_ = ::hglrt::entry_at(names_hgl, ::hgraph::Str{"a"});
-    static_cast<void>(::hglrt::entry(::hglrt::item(rows_hgl, 0), key_02_));
     ::hglrt::entry(::hglrt::item(rows_hgl, 0), key_02_) = 2;
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>>(rows_hgl, ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 2}})}));
+    ::hglrt::testing::statement();
+    [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hglrt::list<::hgraph::Int>> shelves_hgl = ::hglrt::dict<::hgraph::Str, ::hglrt::list<::hgraph::Int>>{};
+    ::hglrt::testing::statement();
+    ::hglrt::item(::hglrt::entry_at(shelves_hgl, ::hgraph::Str{"q"}), 0) = [&]() -> ::hgraph::Int {
+    ::hglrt::entry(shelves_hgl, ::hgraph::Str{"q"}) = ::hglrt::list<::hgraph::Int>{1, 2};
+    return 5;
+}();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hglrt::list<::hgraph::Int>>>(shelves_hgl, ::hglrt::dict_of<::hgraph::Str, ::hglrt::list<::hgraph::Int>>({{::hgraph::Str{"q"}, ::hglrt::list<::hgraph::Int>{5, 2}}})));
+}
+
+void an_entry_is_read_after_the_right_operand_hgl()
+{
+    ::hglrt::testing::statement();
+    [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hgraph::Int> book_hgl = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}});
+    ::hglrt::testing::statement();
+    [[maybe_unused]] const ::hgraph::Int zero_hgl = 0;
+    ::hglrt::testing::statement();
+    ::hglrt::testing::raises("numeric.division_by_zero", [&] {
+        ::hglrt::entry_at(book_hgl, ::hgraph::Str{"b"}) = [&] { const ::hgraph::Int argument_01_ = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(10, zero_hgl); const ::hgraph::Int& argument_00_ = ::hglrt::entry_at(book_hgl, ::hgraph::Str{"b"}); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }();
+    });
+    ::hglrt::testing::statement();
+    ::hglrt::testing::raises("value.missing_key", [&] {
+        ::hglrt::entry_at(book_hgl, ::hgraph::Str{"b"}) = [&] { const ::hgraph::Int argument_03_ = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(10, 1); const ::hgraph::Int& argument_02_ = ::hglrt::entry_at(book_hgl, ::hgraph::Str{"b"}); return ::hglrt::add__i64_i64(argument_02_, argument_03_); }();
+    });
+    ::hglrt::testing::statement();
+    ::hglrt::entry_at(book_hgl, ::hgraph::Str{"b"}) = [&] { const ::hgraph::Int argument_05_ = [&]() -> ::hgraph::Int {
+    ::hglrt::entry(book_hgl, ::hgraph::Str{"b"}) = 3;
+    return 4;
+}(); const ::hgraph::Int& argument_04_ = ::hglrt::entry_at(book_hgl, ::hgraph::Str{"b"}); return ::hglrt::add__i64_i64(argument_04_, argument_05_); }();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(book_hgl, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 7}})));
 }
 
 void deltas_are_values_hgl()
@@ -681,13 +702,13 @@ void a_var_place_is_taken_where_the_call_is_made_hgl()
     [[maybe_unused]] ::hgraph::Int seen_hgl = 0;
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        [&] { const ::hgraph::Int index_00_ = 5; static_cast<void>(::hglrt::item(rows_hgl, index_00_)); const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
+        [&] { const ::hgraph::Int index_00_ = 5; const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
     seen_hgl = 1;
     return 0;
-}(); const ::hgraph::Int argument_02_ = 1; return ::hgl::demo_hgl::composites_hgl::m_::bump_hgl(::hglrt::item(::hglrt::item(rows_hgl, index_00_), index_01_), argument_02_); }();
+}(); const ::hgraph::Int argument_03_ = 1; auto& argument_02_ = ::hglrt::item(::hglrt::item(rows_hgl, index_00_), index_01_); return ::hgl::demo_hgl::composites_hgl::m_::bump_hgl(argument_02_, argument_03_); }();
     });
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(seen_hgl, 0, 0.0, 0.0));
+    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(seen_hgl, 1, 0.0, 0.0));
 }
 
 void a_nullable_delta_is_no_nullable_hgl()

@@ -129,7 +129,8 @@ fn a_function_a_native_type_lacks_is_named() {
 
 /// NATIVE-6, NATIVE-7, EXPR-2 (#2868): a module with no adaptor and one
 /// conversion or one `result` builds, as each header brings what it names. A
-/// provider's failure in a property comes before that of a later argument.
+/// provider's failure in a property comes before that of a later argument, and
+/// in a place's key before that of the value (FN-15, EXPR-18).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_module_with_one_native_type_builds_alone() {
@@ -148,9 +149,10 @@ fn a_module_with_one_native_type_builds_alone() {
     }
     let (status, said) = hgl(&root, &["test", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
-    assert!(said.contains("3 passed, 4 failed, 0 not run"), "{said}");
+    assert!(said.contains("3 passed, 7 failed, 0 not run"), "{said}");
     let member = "a provider's value has an enum value that is none of its members";
-    assert_eq!(said.matches(member).count(), 3, "{said}");
+    assert_eq!(said.matches(member).count(), 6, "{said}");
+    assert!(!said.contains("numeric.division_by_zero"), "{said}");
     assert_eq!(
         said.matches("value.index_out_of_range").count(),
         1,

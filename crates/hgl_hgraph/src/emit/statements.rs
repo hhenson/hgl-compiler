@@ -17,7 +17,7 @@
 //!
 //! Contextual reads are written at their expressions (`expressions`).
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::hir::{BinaryOperator, Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
@@ -31,7 +31,7 @@ use super::calls::changes;
 use super::expressions::reads_an_element;
 use super::names;
 use super::reasons;
-use super::types::{by_value, cpp_type};
+use super::types::by_value;
 use super::values::INDENT;
 
 /// What the code of one body is written with.
@@ -63,6 +63,10 @@ pub(super) struct Scope<'b> {
     /// C++ place it is: the value reads the place as its left operand,
     /// and reads it where the statement's held indices name it.
     pub(super) read_as: Option<(Expr, String)>,
+    /// While a compound assignment's value is written, until the call it
+    /// is starts: that call's first argument is what the place holds,
+    /// which it reads after its other arguments (EXPR-18).
+    pub(super) updating: bool,
     /// While an assignment's place is written, whether the part of it
     /// still to be written is the whole place of an assignment that is
     /// no compound one: a dictionary's entry there is added where the
@@ -111,6 +115,7 @@ impl<'b> Scope<'b> {
             read: false,
             statement_call: false,
             read_as: None,
+            updating: false,
             assigning: None,
             hoisted: Vec::new(),
             result: None,
@@ -341,7 +346,12 @@ impl Emitter<'_> {
             }
             // A local str can take the lowered in-place append (TYPE-1).
             // Other compound assignments write the selected symbol's value.
-            Stmt::Assign { local, value, .. } => {
+            Stmt::Assign {
+                local,
+                operator,
+                value,
+                ..
+            } => {
                 if !self.check_any_conversion(&body.locals[*local].ty, value) {
                     return;
                 }
@@ -352,18 +362,20 @@ impl Emitter<'_> {
                         text.push_str(&format!("{indent}{name}.append({value});\n"));
                     }
                 } else {
-                    let value = self.expression(scope, value);
+                    let value = self.assigned_value(scope, *operator, value);
                     text.push_str(&format!("{indent}{name} = {value};\n"));
                 }
             }
-            // The place is the one its indices name before the value is
-            // evaluated (EXPR-2, EXPR-3), and C++ evaluates the value
-            // first: where the value or the place runs statements, or the
-            // place is an element and the value or one of its indices may
-            // fail, each index is held, and the place checked, first. A compound assignment
-            // reads the place it writes, as its value's left operand: it
-            // is read where the held indices name it, so that each index
-            // is evaluated once.
+            // GEN-20a: `x[k] = v` is `setitem_(x, k, v)`, and FN-15: a
+            // `var` starts with what its place holds "once every argument
+            // of the call is evaluated". So the indices come first, in
+            // written order, then the value, and then the place is looked
+            // up, as C++ does of `place = value`: where the value or the
+            // place runs statements, or the place is an element and the
+            // value or one of its indices may fail, each index is held
+            // first. A compound assignment reads the place it writes, as
+            // its value's left operand, where the held indices name it, so
+            // that each index is evaluated once (`assigned_value`).
             Stmt::AssignPlace {
                 place,
                 operator,
@@ -384,16 +396,10 @@ impl Emitter<'_> {
                     self.refuse(*at, &reasons::VALUE_ASSIGNMENT);
                     return;
                 };
-                // Where the indices are held, the place is also checked
-                // there, before the value runs (EXPR-3, EXPR-7): the value
-                // could replace the list it is in.
-                if holds && reads_an_element(place) {
-                    scope.before.push(format!("static_cast<void>({written});"));
-                }
                 let outer = operator
                     .is_some()
                     .then(|| scope.read_as.replace((place.clone(), written.clone())));
-                let value = self.expression(scope, value);
+                let value = self.assigned_value(scope, *operator, value);
                 if let Some(outer) = outer {
                     scope.read_as = outer;
                 }
@@ -561,6 +567,21 @@ impl Emitter<'_> {
                 self.refuse(*at, &reasons::VALUE_STATEMENT)
             }
         }
+    }
+
+    /// The value of an assignment. EXPR-18: that of a compound one is the
+    /// call of its operator, which reads the place, its first argument,
+    /// after the others (`calls::value_call`).
+    fn assigned_value(
+        &mut self,
+        scope: &mut Scope,
+        operator: Option<BinaryOperator>,
+        value: &Expr,
+    ) -> String {
+        scope.updating = operator.is_some();
+        let written = self.expression(scope, value);
+        scope.updating = false;
+        written
     }
 
     /// CTRL-10: C++'s `if` for one that stands as a statement.
@@ -831,12 +852,8 @@ impl Emitter<'_> {
                     let base = self.place_held(scope, base, holds)?;
                     Some(format!("::std::get<{position}>({base})"))
                 }
-                // EXPR-2: the list, then the index. Where the indices are
-                // held before the statement, the list's own place is
-                // checked there before its index is held; where they are
-                // not, and both the list's place and the index may fail,
-                // the element is a reference made by a lambda that takes
-                // them in that order.
+                // The list's own place is looked up with the element, once
+                // every index is held (FN-15, GEN-20a).
                 Type::List { .. } => {
                     if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), index) {
                         return None;
@@ -844,9 +861,6 @@ impl Emitter<'_> {
                     let item = format!("::{}::item", crate::runtime::NAMESPACE);
                     let listed = self.place_held(scope, base, holds)?;
                     let held = holds && !matches!(index.kind, ExprKind::Literal(_));
-                    if held && reads_an_element(base) {
-                        scope.before.push(format!("static_cast<void>({listed});"));
-                    }
                     let written = self.expression(scope, index);
                     if held {
                         let name = names::temporary("index", self.temporary());
@@ -854,14 +868,6 @@ impl Emitter<'_> {
                             .before
                             .push(format!("const ::hgraph::Int {name} = {written};"));
                         return Some(format!("{item}({listed}, {name})"));
-                    }
-                    if !holds && reads_an_element(base) && self.may_fail_here(index) {
-                        let ty = cpp_type(self.program, &place.ty)?;
-                        let list = names::temporary("list", self.temporary());
-                        let at = names::temporary("index", self.temporary());
-                        return Some(format!(
-                            "[&]() -> {ty}& {{ auto& {list} = {listed}; const auto {at} = {written}; return {item}({list}, {at}); }}()"
-                        ));
                     }
                     Some(format!("{item}({listed}, {written})"))
                 }
@@ -884,7 +890,7 @@ impl Emitter<'_> {
     }
 
     /// True where an index of the place `place`, at any depth, may fail.
-    fn indexed_may_fail(&self, place: &Expr) -> bool {
+    pub(super) fn indexed_may_fail(&self, place: &Expr) -> bool {
         match &place.kind {
             ExprKind::Index { base, index } => {
                 self.may_fail_here(index) || self.indexed_may_fail(base)

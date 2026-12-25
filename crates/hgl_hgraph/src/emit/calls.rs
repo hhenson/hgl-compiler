@@ -59,7 +59,7 @@ use hgl_lower::types::{fixed_list_size, inherited, unwidened};
 use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
 use super::equality::Written;
-use super::expressions::{integer_literal, reads_an_element};
+use super::expressions::integer_literal;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
@@ -360,6 +360,8 @@ impl Emitter<'_> {
     ) -> String {
         let at = whole.at;
         let program = self.program;
+        // True for the call that is a compound assignment's value.
+        let updating = std::mem::take(&mut scope.updating);
         // FN-15: a call that assigns places is written with what it
         // assigns where it stands, which only a statement has room for.
         // This also supplies the list place to core's `append` and
@@ -510,20 +512,17 @@ impl Emitter<'_> {
                         index,
                         place,
                         self.may_fail_here(&argument.value),
-                        Held::CopyOut {
-                            steps,
-                            ty,
-                            checked: reads_an_element(&argument.value),
-                        },
+                        Held::CopyOut { steps, ty },
                     ));
                     continue;
                 }
-                // A place held before an argument that runs statements
-                // could be one that argument replaces or grows, a list's
-                // element gone: its indices are held in turn, and the
-                // place is taken where the call is made
+                // FN-15: the place is read "once every argument of the
+                // call is evaluated", one that replaces or grows its list
+                // included. An index that a later argument could change,
+                // or that may itself fail, is held in turn, and the place
+                // is taken where the call is made
                 // (`composites::held_place`).
-                if changing {
+                if changing || self.indexed_may_fail(&argument.value) {
                     let Some((steps, place)) = self.held_place(scope, &argument.value) else {
                         return self
                             .missing_reason(argument.value.at, &reasons::VAR_ARGUMENT_PLACE);
@@ -602,6 +601,14 @@ impl Emitter<'_> {
                 key || self.may_fail_here(&argument.value),
                 held,
             ));
+        }
+        // EXPR-18: a compound assignment evaluates its right operand and
+        // then calls the candidate, "which reads the place".
+        if updating
+            && let Some((.., held)) = written.first_mut()
+            && let Held::Reference(ty) | Held::Value(ty) = held
+        {
+            *held = Held::Last(std::mem::take(ty));
         }
         let mut defaulted: Vec<(usize, String, bool, Held)> = Vec::new();
         for (index, parameter) in signature.parameters.iter().enumerate() {
@@ -711,12 +718,10 @@ impl Emitter<'_> {
         };
         let ordered: Vec<(usize, String, bool, Held)> =
             written.into_iter().chain(defaulted).collect();
-        let has_copy_out = ordered
+        let has_steps = ordered
             .iter()
-            .any(|(_, _, _, held)| matches!(held, Held::CopyOut { .. }));
-        if !changing
-            && !has_copy_out
-            && ordered.iter().filter(|(_, _, fails, _)| *fails).count() <= 1
+            .any(|(_, _, _, held)| matches!(held, Held::CopyOut { .. } | Held::Steps(_)));
+        if !changing && !has_steps && ordered.iter().filter(|(_, _, fails, _)| *fails).count() <= 1
         {
             for (index, value, _, _) in ordered {
                 given[index] = value;
@@ -733,40 +738,43 @@ impl Emitter<'_> {
         //
         // FN-15: a shared place or a `list<bool>` element is copied into a
         // mutable local of its own, passed to the callee, and written back
-        // in parameter order on both normal return and failure.
+        // in parameter order on both normal return and failure. Every place
+        // is looked up after the last argument.
         let mut steps = String::new();
-        let mut deferred_copy_in: Vec<(String, String, String)> = Vec::new();
+        let mut places: Vec<(String, String, String)> = Vec::new();
         let mut writebacks: Vec<(usize, String, String)> = Vec::new();
         for (index, value, _, held) in ordered {
             let declared = match held {
-                Held::CopyOut {
-                    steps: held,
-                    ty,
-                    checked,
-                } => {
+                Held::CopyOut { steps: held, ty } => {
                     steps.push_str(&held);
                     let name = names::temporary("argument", self.temporary());
-                    if changing {
-                        if checked {
-                            steps.push_str(&format!("static_cast<void>({value}); "));
-                        }
-                        deferred_copy_in.push((ty, name.clone(), value.clone()));
-                    } else {
-                        steps.push_str(&format!("{ty} {name} = {value}; "));
-                    }
+                    places.push((ty, name.clone(), value.clone()));
                     writebacks.push((index, value, name.clone()));
                     given[index] = name;
                     continue;
                 }
                 Held::Steps(held) => {
                     // The place's indices, held in turn; the place itself
-                    // at the call.
+                    // after the last argument.
                     steps.push_str(&held);
-                    given[index] = value;
+                    let name = names::temporary("argument", self.temporary());
+                    places.push(("auto&".to_string(), name.clone(), value));
+                    given[index] = name;
+                    continue;
+                }
+                Held::Place => {
+                    let name = names::temporary("argument", self.temporary());
+                    places.push(("auto&".to_string(), name.clone(), value));
+                    given[index] = name;
+                    continue;
+                }
+                Held::Last(ty) => {
+                    let name = names::temporary("argument", self.temporary());
+                    places.push((format!("const {ty}&"), name.clone(), value));
+                    given[index] = name;
                     continue;
                 }
                 Held::Borrow => "const auto&".to_string(),
-                Held::Place => "auto&".to_string(),
                 Held::Reference(ty) if !changing => format!("const {ty}&"),
                 Held::Reference(ty) | Held::Value(ty) => format!("const {ty}"),
             };
@@ -774,7 +782,7 @@ impl Emitter<'_> {
             steps.push_str(&format!("{declared} {name} = {value}; "));
             given[index] = name;
         }
-        for (ty, name, place) in deferred_copy_in {
+        for (ty, name, place) in places {
             steps.push_str(&format!("{ty} {name} = {place}; "));
         }
         let call = format!("{called}({})", joined(given));
@@ -936,23 +944,22 @@ enum Held {
     Borrow,
     /// A place given to a `var` parameter: a reference to it.
     Place,
-    /// A place given to a `var` parameter beside an argument that runs
-    /// statements: the steps that hold its indices, in order, and the
-    /// place taken where the call is made.
+    /// A place given to a `var` parameter whose index may fail, or beside
+    /// an argument that runs statements: the steps that hold its indices,
+    /// in order, and the place taken where the call is made.
     Steps(String),
     /// A place given to a `var` parameter that runs on a mutable local copy
     /// and writes back in parameter order (FN-15): a place whose root local
     /// is given to more than one `var` parameter, or an element of an
     /// unsized `list<bool>` (`std::vector<bool>`, whose element is a bit
     /// proxy rather than a `bool&`).
-    CopyOut {
-        steps: String,
-        ty: String,
-        checked: bool,
-    },
+    CopyOut { steps: String, ty: String },
     /// What a local, a constant or a part of one holds, which outlives
     /// the call: a `const` reference to it.
     Reference(String),
+    /// What the place of a compound assignment holds, read after every
+    /// other argument (EXPR-18): a `const` reference to it.
+    Last(String),
     /// Any other value: a value of its own.
     Value(String),
 }
