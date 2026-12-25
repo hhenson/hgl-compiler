@@ -1619,3 +1619,34 @@ fn a_property_that_may_fail_is_read_in_order() {
     }
     assert!(!body("plain").contains("argument_00_"), "{text}");
 }
+
+/// EXPR-2, FN-15, EXPR-18, NATIVE-6: a property that is a place's key is held
+/// before a later argument or the value, and the entry is looked up after it.
+#[test]
+fn a_property_that_is_a_key_is_held_before_the_value() {
+    let text = unit(
+        "module demo.wires\nenum Side { near, far }\n\
+         native type Wire { side: Side }\n\
+         const fn bump(var n: i64, by: i64) { n += by }\n\
+         const fn given(w: Wire, z: i64) {\n\
+         var d: dict<Side, i64> = []\n bump(d[w.side], 1 // z)\n}\n\
+         const fn assigned(w: Wire, z: i64) {\n\
+         var d: dict<Side, i64> = []\n d[w.side] = 1 // z\n}\n\
+         const fn compound(w: Wire, z: i64) {\n\
+         var d: dict<Side, i64> = []\n d[w.side] += 1 // z\n}\n",
+    );
+    for name in ["given", "assigned", "compound"] {
+        let start = text.find(&format!("\n// {name}("));
+        let start = start.unwrap_or_else(|| panic!("{name} in {text}"));
+        let body = &text[start..start + text[start..].find("\n}\n").expect("the body ends")];
+        let key = body.find("key_00_ = ").expect("the key is held");
+        let read = body.find("::p_::Wire_hgl::side_hgl(w_hgl)");
+        let value = body.find("::hglrt::floordiv__i64_i64");
+        assert!(Some(key) < read && read < value, "{body}");
+        assert!(body.contains("(d_hgl, key_00_)"), "{body}");
+        if name != "assigned" {
+            let lookup = body.rfind("::hglrt::entry_at(d_hgl, key_00_)");
+            assert!(value < lookup, "{body}");
+        }
+    }
+}

@@ -6,6 +6,8 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "hgraph/absent_children.rs"]
+mod absent_children;
 #[path = "hgraph/active_losses.rs"]
 mod active_losses;
 #[path = "hgraph/any_values.rs"]
@@ -83,6 +85,8 @@ mod instance_obligations;
 mod jobs;
 #[path = "hgraph/key_wakes.rs"]
 mod key_wakes;
+#[path = "hgraph/keyed_fields.rs"]
+mod keyed_fields;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
 #[path = "hgraph/lifted_admission.rs"]
@@ -101,6 +105,8 @@ mod loops_counted_when_built;
 mod made_of_connections;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
+#[path = "hgraph/net_dictionary.rs"]
+mod net_dictionary;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
@@ -169,6 +175,8 @@ mod window_children;
 mod window_values;
 #[path = "hgraph/write_after_invalidate.rs"]
 mod write_after_invalidate;
+#[path = "hgraph/written_selection.rs"]
+mod written_selection;
 
 use std::fs;
 use std::path::Path;
@@ -1411,7 +1419,7 @@ fn value_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 20 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4653,7 +4661,7 @@ fn composite_values_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 16 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 17 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
