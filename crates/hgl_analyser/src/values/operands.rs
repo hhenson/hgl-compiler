@@ -16,6 +16,8 @@ use crate::body::terms::{
 use crate::body::{BodyStore, OwnerBody, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 pub(super) use crate::program_tables::{Read, ReadSources};
+use crate::signals::is_signal;
+use crate::types::Type;
 
 impl<'a> Typer<'a> {
     /// Retain the occurrence as the typed operand is made.
@@ -622,6 +624,16 @@ pub(super) fn ungrouped(node: SourceUse) -> SourceUse {
 /// TYPE-14: the null literal.
 pub(super) fn written_null(node: &SourceUse) -> bool {
     node.view().null()
+}
+
+/// What the place of an argument given to a parameter of type `ty` says of
+/// it. TYPE-12: any connection supplies a `signal`, which "is a complete
+/// temporal input constraint with no readable payload". So that place says
+/// nothing, and an operator, a list or an `if` given to it is judged as
+/// where nothing is expected of it. A `null` alone is read against it, as it
+/// is no value of a `signal` (TYPE-14).
+pub(super) fn argument_place<'t>(ty: &'t Type, node: &SourceUse) -> Option<&'t Type> {
+    (!is_signal(ty) || written_null(node)).then_some(ty)
 }
 
 /// CTRL-10: a block with state to replay.

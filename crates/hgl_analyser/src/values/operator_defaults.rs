@@ -12,7 +12,7 @@ use std::rc::Rc;
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::constants::{field_initializer, parameter_default_type};
-use super::fit::{fixed_list_for_parameter, open, whole};
+use super::fit::{fixed_list_for_parameter, whole};
 use super::operands::written_default_at;
 use super::requirements::{
     IndependentSourceBodies, Made, MakingCall, MakingPath, concrete_default_calls,
@@ -888,7 +888,7 @@ pub(crate) fn fit_operator_default(
     if null {
         if matches!(expected, Type::Nullable(_)) {
             value.ty = expected.clone();
-        } else if !open(expected) && *expected != Type::Signal {
+        } else if !matches!(expected, Type::Unknown | Type::Signal) {
             diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -931,7 +931,7 @@ pub(crate) fn fit_required_configuration(
     if matches!(value.kind, ExprKind::Literal(Value::Null)) {
         if matches!(expected, Type::Nullable(_)) {
             value.ty = expected.clone();
-        } else if !open(expected) && *expected != Type::Signal {
+        } else if !matches!(expected, Type::Unknown | Type::Signal) {
             diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,

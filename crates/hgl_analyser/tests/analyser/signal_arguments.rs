@@ -156,6 +156,22 @@ fn a_signal_takes_whatever_connection_an_expression_makes() {
     ]);
 }
 
+/// CTRL-10, EXPR-9: the arms of an `if` given to a signal take their type
+/// from each other in an operator call too, where the argument is read again
+/// for the candidate selected, also with generics written out.
+#[test]
+fn an_operators_signal_says_nothing_of_the_arms_of_an_if() {
+    accepted(&[
+        "operator mark<T>(x: T, tick: signal) -> bool",
+        "impl fn mark(x: i64, tick: signal) -> bool { when valid(x) { return modified(tick) } }",
+        "fn a(x: i64, c: bool) -> bool => look(x, if c { x + 1 } else { null })",
+        "fn b(x: i64, c: bool) -> bool => look(x, if c { x } else { null })",
+        "fn d(x: i64, y: i64, c: bool) -> bool => look(x, if c { [x] } else { [y] })",
+        "fn e(x: i64, c: bool) -> bool => mark<i64>(x, if c { x + 1 } else { null })",
+        "fn g(x: i64, y: i64, c: bool) -> bool => mark<i64>(x, if c { [x] } else { [y] })",
+    ]);
+}
+
 /// EXPR-9, CTRL-13: so a list or an `if` given to a signal is judged by its
 /// own parts, and a constant is no connection (EXPR-5).
 #[test]

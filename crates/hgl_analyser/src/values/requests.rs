@@ -12,6 +12,7 @@ use super::inference::{
     default_fails, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
     widening_input,
 };
+use super::operands::argument_place;
 use super::operands::generic_default;
 use super::reports::ResultOrigins;
 use super::requirements::result_sets;
@@ -1010,7 +1011,7 @@ impl<'a> Typer<'a> {
         let value = if argument.retried {
             self.read_source_with_fit(
                 argument.source(),
-                Some(ty),
+                argument_place(ty, argument.source()),
                 super::expressions::ExpressionFit::InputPattern,
             )
         } else {

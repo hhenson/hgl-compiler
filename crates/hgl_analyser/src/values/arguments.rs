@@ -2,7 +2,7 @@
 //! field of a struct (EXPR-2, TYPE-3, TYPE-5); the arguments of a call
 //! once checked, and one given to an endpoint. Part of the typing pass ([`super`]).
 
-use super::operands::{takes_its_type, ungrouped, written_null};
+use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
@@ -20,7 +20,6 @@ use super::held::{holds_trace, publications, takes_ticks};
 use super::inference::{has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs};
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
-use crate::signals::is_signal;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
 };
@@ -1104,16 +1103,6 @@ fn unread_at(node: &SourceUse) -> Expr {
         category: ValueCategory::Unsettled,
         widened: false,
     }
-}
-
-/// What the place of an argument given to a parameter of type `ty` says of
-/// it. TYPE-12: any connection supplies a `signal`, which "is a complete
-/// temporal input constraint with no readable payload". So that place says
-/// nothing, and an operator, a list or an `if` given to it is judged as
-/// where nothing is expected of it. A `null` alone is read against it, as it
-/// is no value of a `signal` (TYPE-14).
-pub(super) fn argument_place<'t>(ty: &'t Type, node: &SourceUse) -> Option<&'t Type> {
-    (!is_signal(ty) || written_null(node)).then_some(ty)
 }
 
 /// Retain a capture's destination key and its place in that pack.

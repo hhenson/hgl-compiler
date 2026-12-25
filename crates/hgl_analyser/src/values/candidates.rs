@@ -96,6 +96,7 @@ use crate::body::{
     },
 };
 use crate::constant::Fault;
+use crate::signals::is_signal;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Pack, ReflectedPack, Scalar, Signature, Type,
@@ -3183,7 +3184,12 @@ impl<'a> Typer<'a> {
             self.take_back(mark, false);
             return true;
         };
-        let value = self.fit(value, ty, "its place");
+        // TYPE-12: any connection crosses to a `signal`.
+        let value = if is_signal(ty) {
+            self.fit_input(value, ty, "its place")
+        } else {
+            self.fit(value, ty, "its place")
+        };
         let fits = self.take_back(mark, false) && clean;
         fits && (widening || !widens_an_entry(&value)) && preserves(&value)
     }

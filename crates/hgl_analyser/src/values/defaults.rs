@@ -118,7 +118,9 @@ impl<'a> Typer<'a> {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
-                        written.at(),
+                        // EXPR-1: the `null` itself, where a call that
+                        // leaves it out finds the same fault.
+                        written.ungrouped().at(),
                         format!(
                             "`null` is no default of `{}`, whose type is written with no `?`: \
                              write `{}?`",

@@ -19,13 +19,13 @@ use super::operands::Read;
 use crate::body::TokenSite;
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
-use super::arguments::argument_place;
 use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
 use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
+use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
 use super::slots::{Takes, null_is_omission};
@@ -1434,7 +1434,7 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else if let Some(ty) = explicit {
-                    let value = self.read_source(&node, Some(ty));
+                    let value = self.read_source(&node, argument_place(ty, &node));
                     let value = self.fit_input(value, ty, "the explicitly typed pack argument");
                     Given {
                         key,
@@ -1819,7 +1819,7 @@ impl<'a> Typer<'a> {
                 let value = if argument.retried {
                     self.read_source_with_fit(
                         argument.source(),
-                        Some(&ty),
+                        argument_place(&ty, argument.source()),
                         super::expressions::ExpressionFit::InputPattern,
                     )
                 } else {

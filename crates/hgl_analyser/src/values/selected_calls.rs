@@ -11,6 +11,7 @@ use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{fixed_list_for_parameter, placed, whole};
 use super::inference::{fixed, mentions};
 use super::modes::Modes;
+use super::operands::argument_place;
 use super::operators::has_generic_configuration_default;
 use super::requests::from_place;
 use super::requirements::{Required, passes_value_on, requirement_inputs};
@@ -616,7 +617,8 @@ impl<'a> Typer<'a> {
         {
             self.operator_function_argument(given.source(), template, &CallbackInputs::default())
         } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {
-            self.read_source(given.source(), Some(ty))
+            // TYPE-12, EXPR-9: a `signal` says nothing of its argument.
+            self.read_source(given.source(), argument_place(ty, given.source()))
         } else {
             given.value
         };

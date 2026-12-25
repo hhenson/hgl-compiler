@@ -1,6 +1,6 @@
 module demo.signal_inputs
 
-# eval-run: compiler, 11 tests: how a call's argument and an eval's trace reach a `signal` input
+# eval-run: compiler, 12 tests: how a call's argument and an eval's trace reach a `signal` input
 #
 # TYPE-12, UNIT-8 and TST-5: a signal takes any connection, a `null` for one
 # that may be left out is no argument, and an eval gives it a trace of ticks.
@@ -45,6 +45,8 @@ fn serve_null(x: i64) -> bool => serve(tick: null, x: x)
 fn watch_null(x: i64) -> bool => watch(x, null)
 fn opt_null() -> bool => on_opt(null)
 fn lifted(x: i64) -> bool => on_tick(x + 1)
+fn watch_arms(x: i64, y: i64, c: bool) -> bool => watch(x, if c { [x] } else { [y] })
+fn watch_null_arm(x: i64, c: bool) -> bool => watch(x, if c { x + 1 } else { null })
 fn trade(side: bool, bid: i64, ask: i64) -> i64 => count(if side { bid } else { ask })
 
 test ticks {
@@ -96,4 +98,10 @@ test a_branch_with_a_held_value {
 
 test a_branch_with_no_value_yet {
     assert eval trade([true, false, false, _, true], [7, _, 9], [_, _, _, 8]) == [1, _, _, 2, 3]
+}
+
+# An operator's signal says nothing of the arms, so they agree with each other.
+test an_operators_branch {
+    assert eval watch_arms([1, 2], [1, _], [true, _]) == [true, true]
+    assert eval watch_null_arm([1, 2], [true, _]) == [true, true]
 }
