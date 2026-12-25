@@ -23,7 +23,7 @@
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt, Value};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, LocalId, Stmt, Value};
 use hgl_analyser::{DeclarationKind, Detail, Injectable, NamedKind, Program, Type};
 
 use super::Emitter;
@@ -84,6 +84,53 @@ pub(super) fn capability_type(
 /// The endpoints' family.
 pub(super) struct Endpoints;
 
+/// One step of a place in a node's `out`.
+enum PlaceStep<'e> {
+    /// The field at this place in its struct.
+    Field(usize),
+    /// The part at `index` of a value of the type `of`.
+    Index { of: &'e Type, index: &'e Expr },
+}
+
+/// The local that `place` is in, and each step from there to it, the outermost
+/// first; none where it is no place of fields and indices alone.
+fn place_steps(place: &Expr) -> Option<(LocalId, Vec<PlaceStep<'_>>)> {
+    let (base, step) = match &place.kind {
+        ExprKind::Field { base, member } => (base, PlaceStep::Field(*member)),
+        ExprKind::Index { base, index } => (
+            base,
+            PlaceStep::Index {
+                of: &base.ty,
+                index,
+            },
+        ),
+        _ => return Some((place.local_read()?, Vec::new())),
+    };
+    let (root, mut steps) = place_steps(base)?;
+    steps.push(step);
+    Some((root, steps))
+}
+
+/// The position of each field or tuple position on the way from a local to
+/// `place`, a part of it; none where a step is any other.
+pub(super) fn constant_path(place: &Expr) -> Option<Vec<usize>> {
+    let (_, steps) = place_steps(place)?;
+    steps
+        .into_iter()
+        .map(|step| match step {
+            PlaceStep::Field(member) => Some(member),
+            PlaceStep::Index {
+                of: Type::Tuple(_),
+                index,
+            } => match index.kind {
+                ExprKind::Literal(Value::Int(position)) => usize::try_from(position).ok(),
+                _ => None,
+            },
+            PlaceStep::Index { .. } => None,
+        })
+        .collect()
+}
+
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a
     /// bound child (ERR-14, FN-14). A copy still refers to the same endpoint.
@@ -121,23 +168,21 @@ impl Emitter<'_> {
     /// The field, or the position as C++ gives it, at each step from the node's
     /// `out` to `place`; none through a dictionary's entry.
     fn part_path(&mut self, scope: &mut Scope, place: &Expr) -> Option<Vec<String>> {
-        let (base, step) = match &place.kind {
-            ExprKind::Field { base, member } => (base, Ok(*member)),
-            ExprKind::Index { base, index } => (base, Err(index)),
-            _ => {
-                return place
-                    .local_read()
-                    .is_some_and(|local| self.role(local) == Role::Out)
-                    .then(Vec::new);
-            }
-        };
-        let mut path = self.part_path(scope, base)?;
-        path.push(match (step, &base.ty) {
-            (Ok(member), _) => member.to_string(),
-            (Err(index), Type::List { .. } | Type::Tuple(_)) => self.expression(scope, index),
-            _ => return None,
-        });
-        Some(path)
+        let (root, steps) = place_steps(place)?;
+        if self.role(root) != Role::Out {
+            return None;
+        }
+        steps
+            .into_iter()
+            .map(|step| match step {
+                PlaceStep::Field(member) => Some(member.to_string()),
+                PlaceStep::Index {
+                    of: Type::List { .. } | Type::Tuple(_),
+                    index,
+                } => Some(self.expression(scope, index)),
+                PlaceStep::Index { .. } => None,
+            })
+            .collect()
     }
 
     /// Walk an endpoint path. At a binding every variable position or

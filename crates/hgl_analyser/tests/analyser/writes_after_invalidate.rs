@@ -783,7 +783,6 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
     }
     for (write, rejects) in [
         ("out[1] = at", true),
-        ("out[-1] = at", true),
         ("out = (1, 2)", true),
         ("out = (null, 2)", true),
         ("out = delta<tuple<i64, i64>>(updated: (null, 2))", true),

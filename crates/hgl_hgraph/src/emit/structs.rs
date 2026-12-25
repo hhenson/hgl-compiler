@@ -875,7 +875,7 @@ impl Family for Structs {
         }
         let written = emitter.expression(scope, value);
         let ty = child_type(emitter, scope, place);
-        let written = match constant_path(place) {
+        let written = match super::endpoints::constant_path(place) {
             Some(path) => emitter.admitted_part(&view, &path, &written),
             None => emitter.admitted(&view, &written),
         };
@@ -962,25 +962,6 @@ fn child_view(emitter: &mut Emitter, scope: &Scope, value: &Expr) -> Option<(Str
         }
         _ => None,
     }
-}
-
-/// The place of each field or tuple position on the way from a local to
-/// `value`, a part of it, from the outermost in; none where a step is any
-/// other.
-fn constant_path(value: &Expr) -> Option<Vec<usize>> {
-    let (base, at) = match &value.kind {
-        ExprKind::Field { base, member } => (base, *member),
-        ExprKind::Index { base, index } if matches!(base.ty, Type::Tuple(_)) => {
-            let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                return None;
-            };
-            (base, usize::try_from(position).ok()?)
-        }
-        _ => return value.local_read().map(|_| Vec::new()),
-    };
-    let mut path = constant_path(base)?;
-    path.push(at);
-    Some(path)
 }
 
 /// The type of the endpoint `value`, the parent of a child: an input's
