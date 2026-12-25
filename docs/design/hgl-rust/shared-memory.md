@@ -211,7 +211,7 @@ five runs; the figure is the median of the runs; us. The sender always spins; "s
   append falls from 2.0 to 0.32 us and the roll rises to 10 ms. Decision 8.
 - TCP and the socket pay a system call a message here; nobody batched. Disk and tmpfs differ little because nothing is synced.
 
-**Not measured, not tested.** ARM and macOS (mac192 was off limits; loom stands in for weak memory within its bounds:
+**Not measured, not tested.** ARM and macOS (no macOS machine was available; loom stands in for weak memory within its bounds:
 2 or 3 forced switches, fences in place of SeqCst accesses). A quiet host. A disk other than ZFS; any sync; loss of power.
 Huge pages, pages prepared by a helper, small segments. Spin then sleep. More than 4 readers; many queues in one engine.
 A zombie or reused pid in a slot; a full tmpfs; a file cut short by a third party after it was mapped; a hostile `meta`

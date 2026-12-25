@@ -78,9 +78,11 @@ Same shape, 10 scalar nodes a child: a start about 600 times cheaper than hgraph
   zeroed. **Lazy parts**: containers, windows and nested hosts are an empty handle in the image and take memory at their first write; a nested `map` without keys is 16
   B.
 - **Different nodes against children.** Nodes wired by a loop pay a plan entry each: 36-40 B, 10 million in 345-383 MB; in children 12-16 B. The compiler should turn a
-  wiring loop of equal bodies into one template with N blocks: an optimisation, not a rule.
-- **Memory given back.** Blocks lie in 2 MiB chunks of one reservation; the lowest free slot is taken first; a chunk without a live child is returned (`madvise`) after
-  the cycle. 1,000,000 children of 10 nodes: 190 MB; 126 MB after the upper half went; 190 MB after it returned. After a **random** half went: 190 MB, since blocks do
+  wiring loop of equal bodies into one template with N blocks. How the bodies are stored is the implementation's own choice, never a rule.
+- **Memory is reused, not given back** (the owner, 25 December; OPEN.md C3). Blocks lie in chunks that never move. A slot that is free goes on the free list and is taken
+  again by its number, as in hgraph. Memory may grow and does not shrink.
+- **Giving chunks back is not part of version 1.** What the prototype showed, for a later version: 2 MiB chunks of one reservation, the lowest free slot taken first, a chunk
+  without a live child returned (`madvise`) after the cycle. 1,000,000 children of 10 nodes: 190 MB; 126 MB after the upper half went; 190 MB after it returned. After a **random** half went: 190 MB, since blocks do
   not move. They may: nothing holds a child's address, only `(slot, generation)`; moving costs a slot-to-block table (4 B, one load).
 
 ## 3. Scheduling in maps, churn, stop, reduce
@@ -117,7 +119,7 @@ start 16 B of image; on stop the stop of its own children), hooks with real work
 
 **3.4 What a stop must do.** In the cycle, because a reader can see it: run the `stop` hooks, in reverse rank, of the nodes that have one (a list in the template:
 without hooks there is no loop); report the key removed in the result; raise the slot's generation; set its free bit. After the cycle, in a batch from the retire list:
-drop fields that own memory (a list in the template; scalars have none), stop nested children, return empty chunks. Never: unbind an input, remove a subscription, clear
+drop fields that own memory (a list in the template; scalars have none), stop nested children. Never: unbind an input, remove a subscription, clear
 hints or watches singly; a stale one is discarded when met, by its generation. The measured 60-290 ns is mostly the removal from the key index, which belongs to the
 dictionary that lost the key; a `map` that reuses that dictionary's slot numbers has no index of its own.
 
@@ -153,8 +155,9 @@ All from slice 1: they fix layouts that generated code relies on. Version 2's an
 1. **`Slot<T> { stamp: Time, value: T }`**: stamps leave the value; their width is the template's choice. [Not taken.]
 2. **"A bitset by rank for each instance, in Sched"**: the due word in the child's header, a bit a child in its host. [Taken.]
 3. **Timers**: hints per host with buckets, not one heap for the run. [Not taken: one heap, one hint a node.]
-4. **Child header `{started_at, slot, gen}`**: generation and slot are the host's arrays, so that a freed block's pages can be returned. [Taken.]
-5. **Start and stop**: hook and drop lists in the template; drops, nested stops and page return after the cycle. [Taken.]
+4. **Child header `{started_at, slot, gen}`**: generation and slot are the host's arrays. [Taken. The reason given, that a freed block's pages can be
+   returned, is not part of version 1.]
+5. **Start and stop**: hook and drop lists in the template; drops and nested stops after the cycle. [Taken; page return is not part of version 1.]
 6. **Reduce**: level arrays; "a tree of `f` instances" only as blocks in those arrays. [Taken.]
 7. **"Sched keeps the live instances in start order"**: a list entry a child and work at every stop. [Now `start_no`.]
 8. **Links**: a template's links are relative and no step binds a child. [Taken.]
@@ -164,8 +167,8 @@ Limits as tests that count and fail, in the engine's suite from slice 1:
 - **Allocations** (a counting allocator, as in the prototype): a tick 0; a quiet cycle 0; a start into a slab with room 0; a stop 0; S starts and stops at constant
   size: a constant (table growth), never proportional to S.
 - **Bytes**: plan bytes a node `<= 64` for different nodes; block bytes `<= 16 + 16 x` scalar nodes; host bytes a child `<= 96`; a template's plan equal at 1 and at
-  100,000 children; reduce `<= 16` B a key for an 8-byte value; live bytes after adding and removing K keys equal to before, within one chunk; resident memory after a
-  contiguous half goes falls by at least 80% of that half's blocks; at most one hint a node.
+  100,000 children; reduce `<= 16` B a key for an 8-byte value; K keys added and removed, then K added again: the slots of the first round are
+  taken and no chunk is added; at most one hint a node.
 - **Work counters** (test builds): children visited == children due; nodes evaluated == nodes due; words read to find a due child `<= levels + 1`; calls of `f` for one
   reduce change `<= levels`; bytes copied at a start == block size; hooks run == hooks declared; binds at a start == 0; slots visited in rising order.
 - Times: recorded at each release by the same programs against the study's bench (kept outside the repository) and the large-graph benchmark, with the load; reviewed, not asserted.
@@ -174,9 +177,9 @@ Limits as tests that count and fail, in the engine's suite from slice 1:
 | # | Question | Options | Recommended |
 | --- | --- | --- | --- |
 | 1 | Order in which the children of one `map` stop when the run ends | **Withdrawn**: engine-core version 2 reads CRUN-6 as reverse order of start | Cost in section 8 |
-| 2 | Can a program read the exact time of a value's last change however long ago? | a) always: 64-bit stamps everywhere, 4 B and more a node; b) only where the program reads it; the compiler widens those | b, after slice 1 |
-| 3 | When keys leave at random, does a `map` compact its children to return memory? | a) no: memory returns only when a 2 MiB chunk empties; b) between cycles past a threshold, by moving blocks (unseen in HGL) | a in slice 1, layout ready for b |
-| 4 | A wiring loop that makes N equal bodies | a) N node sets, 36-40 B a node; b) one template with N blocks, 12-16 B a node | b, after the `map` slice |
+| 2 | Can a program read the exact time of a value's last change however long ago? | a) always: 64-bit stamps everywhere, 4 B and more a node; b) only where the program reads it; the compiler widens those | b, after slice 1. **Answered:** a, exact however long ago (OPEN.md C1) |
+| 3 | When keys leave at random, does a `map` compact its children to return memory? | a) no: memory returns only when a 2 MiB chunk empties; b) between cycles past a threshold, by moving blocks (unseen in HGL) | a in slice 1, layout ready for b. **Answered:** neither is required; free list and reuse by slot number, and no chunk is returned in version 1 (C3) |
+| 4 | A wiring loop that makes N equal bodies | a) N node sets, 36-40 B a node; b) one template with N blocks, 12-16 B a node | b, after the `map` slice. **Answered:** a for now (C4); the storage is the implementation's own choice, never a rule |
 
 ## 8. engine-core.md version 2 against the prototype
 | Claim of version 2 | Holds? | Measured (`out2-*.txt`) |
