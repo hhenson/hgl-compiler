@@ -165,6 +165,25 @@ fn a_use_with_other_options_than_stated_is_warned_of() {
     }
 }
 
+/// GEN-16i, condition 6: the calls of a body are followed "at any depth
+/// within the bound of GEN-13", so a fault past many others is found.
+#[test]
+fn a_listed_type_is_judged_past_many_calls() {
+    let many = 1_100;
+    let mut lines = vec![TOTAL.to_string()];
+    lines.extend((0..many).map(|index| format!("const fn same{index}<T>(a: T) -> T => a")));
+    lines.push("const fn either<T>(a: T) -> T requires T in {i64, bool} {".to_string());
+    lines.extend((0..many).map(|index| format!("    let v{index} = same{index}(a)")));
+    lines.push("    return total(a, a)".to_string());
+    lines.push("}".to_string());
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let at = format!(
+        "m.hgl:{}:51 warning/requires.excluded GEN-16i",
+        many + 3 // The module header, `total`, and those before `either`.
+    );
+    assert_found(&lines, &[&at]);
+}
+
 /// GEN-16i, condition 2: an operator given as a function gives no option, so
 /// one whose requirement names an option is warned of at its name.
 #[test]
