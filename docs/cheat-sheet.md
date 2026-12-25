@@ -149,6 +149,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
 | `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
+| `map(note, prices)` | Of a function that gives no result: a statement, with a child for each member too | [MAP-10][map] |
 
 ## When something fails
 

@@ -67,6 +67,8 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/no_result_maps.rs"]
+mod no_result_maps;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
 #[path = "emit/part_equality.rs"]

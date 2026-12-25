@@ -109,6 +109,8 @@ mod loops_counted_when_built;
 mod lost_children;
 #[path = "hgraph/made_of_connections.rs"]
 mod made_of_connections;
+#[path = "hgraph/map_no_result.rs"]
+mod map_no_result;
 #[path = "hgraph/member_calls.rs"]
 mod member_calls;
 #[path = "hgraph/native_types.rs"]

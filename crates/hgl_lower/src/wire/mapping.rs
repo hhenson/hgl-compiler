@@ -60,7 +60,7 @@ pub struct MapInput {
     pub ty: Type,
 }
 
-/// A result-bearing map and its one graph per member (MAP-1, MAP-2).
+/// A map and its one graph per member (MAP-1, MAP-2).
 #[derive(Clone, Debug)]
 pub struct KeyedMap {
     /// The map call.
@@ -73,10 +73,12 @@ pub struct KeyedMap {
     pub join: Option<Parent>,
     /// Callback slots, in parameter order (MAP-9).
     pub inputs: Vec<MapInput>,
-    /// The graph applied to each member.
+    /// The graph applied to each member. It gives nothing where its
+    /// function does, and then nor does the map (MAP-10).
     pub child: Graph,
-    /// The resulting list or dictionary.
-    pub gives: Output,
+    /// The resulting list or dictionary. None for a map standing alone,
+    /// one of a function that gives no result.
+    pub gives: Option<Output>,
 }
 
 /// A growing-list ordered fold over a child graph (RED-5).
@@ -262,7 +264,7 @@ impl Builder<'_, '_> {
                 ty: ty.clone(),
             });
         }
-        let (child, captures) = self.callback(map.callback, given, false)?;
+        let (child, captures) = self.callback(map.callback, given, false, map.has_result)?;
         inputs.extend(captures.into_iter().map(|binding| MapInput {
             at: binding.at,
             ty: binding.ty,
@@ -276,10 +278,10 @@ impl Builder<'_, '_> {
             join,
             inputs,
             child,
-            gives: Output::Value {
+            gives: Some(Output::Value {
                 name,
                 ty: value.ty.clone(),
-            },
+            }),
         })));
         Ok(Operand::Temp { name })
     }
@@ -317,7 +319,7 @@ impl Builder<'_, '_> {
             (supply(items), seed)
         };
         let given = vec![(0, Some(accumulator.clone())), (1, Some(member.clone()))];
-        let (child, captures) = self.callback(fold.combiner, given, true)?;
+        let (child, captures) = self.callback(fold.combiner, given, true, true)?;
         let name = self.next();
         self.steps.push(Step::Reduction(Box::new(Reduction {
             at: value.at,
@@ -341,6 +343,7 @@ impl Builder<'_, '_> {
         mut call: Expr,
         mut given: Vec<(usize, Option<Type>)>,
         reduction: bool,
+        has_result: bool,
     ) -> Result<(Graph, Vec<Binding>), Unwritten> {
         let site = self.site;
         let mut captures = Vec::new();
@@ -380,8 +383,9 @@ impl Builder<'_, '_> {
         let (inputs, configured): (Vec<_>, Vec<_>) =
             (0..given.len()).partition(|&i| given[i].1.is_some());
         let mut child = Builder::new(site);
+        let result = has_result.then_some(&call.ty);
         let target = if lifted {
-            child.lift(&call, &given, &[], Some(&call.ty), None)
+            child.lift(&call, &given, &[], result, None)
         } else {
             let positions: Vec<_> = (0..given.len()).collect();
             // MAP-2, TYPE-14: a member or a whole of T given for a `T?`.
@@ -400,14 +404,14 @@ impl Builder<'_, '_> {
                 },
             )
         };
-        let returned = Output::Returned(call.ty.clone());
+        let returned = result.cloned().map(Output::Returned);
         // NATIVE-7, EXPR-2: a refused callback has no producer. Keep its
         // refusal on the child return so the parent still visits its inputs.
         if let Ok(Operand::Temp { name }) = target {
             let Step::Wire(last) = &mut child.steps[name.0 as usize] else {
                 unreachable!("callback ends in a wire")
             };
-            last.gives = Some(returned.clone());
+            last.gives = returned.clone();
         } else {
             let error = target
                 .err()
@@ -415,7 +419,7 @@ impl Builder<'_, '_> {
             child.steps = vec![Step::Wire(super::Wire {
                 at: call.at,
                 what: Wired::Alias { of: Err(error) },
-                gives: Some(returned.clone()),
+                gives: returned.clone(),
                 sequenced: false,
                 declares: None,
                 assignment: None,
@@ -434,7 +438,7 @@ impl Builder<'_, '_> {
                     steps: child.steps,
                     ends: false,
                 }],
-                gives: vec![returned],
+                gives: returned.into_iter().collect(),
             },
             captures,
         ))

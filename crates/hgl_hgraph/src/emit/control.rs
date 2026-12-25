@@ -258,7 +258,12 @@ impl Emitter<'_> {
         let indent = INDENT.repeat(depth);
         match step {
             Step::Wire(_) => unreachable!("a wire is written with its producers"),
-            Step::KeyedMap(_) | Step::Reduction(_) => unreachable!("a mapping supplies a temp"),
+            // MAP-10: a map that stands alone gives no result.
+            Step::KeyedMap(map) => {
+                let call = self.keyed_map(scope, printer, map);
+                text.push_str(&format!("{indent}{call};\n"));
+            }
+            Step::Reduction(_) => unreachable!("a reduction supplies a temp"),
             Step::Each(each) => self.composition_loop(scope, printer, each, depth, text),
             Step::Evaluate(Evaluate { statement, inside }) => {
                 self.with_inside(inside, |emitter| {
