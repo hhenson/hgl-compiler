@@ -14,10 +14,82 @@ use crate::{Argument as GenericArgument, Constant, Program, Type};
 /// test's name (TST-1). `None` for a type that is not whole as the module is
 /// written: one that names a generic parameter, or is not known.
 pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
-    let one = |ty: &Type| canonical(program, ty);
-    Some(match ty {
-        Type::TypeValue => "Type".to_string(),
-        Type::Scalar(scalar) => scalar.as_str().to_string(),
+    let mut out = String::new();
+    write_canonical(program, ty, &mut out)?;
+    Some(out)
+}
+
+/// Writes [`canonical`] text for `ty` into `out`, peeling single-child
+/// wrappers iteratively so deeply nested types (such as `list<list<...>>`)
+/// use O(1) stack frames and O(depth) string work (GEN-13, #2406).
+fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option<()> {
+    enum Suffix {
+        Static(&'static str),
+        Owned(String),
+    }
+
+    let mut suffixes = Vec::new();
+    loop {
+        match ty {
+            Type::List { element, size } => {
+                out.push_str("list<");
+                match size {
+                    Some(size) => {
+                        suffixes.push(Suffix::Owned(format!(", {}>", canonical_constant(size)?)));
+                    }
+                    None => suffixes.push(Suffix::Static(">")),
+                }
+                ty = element;
+            }
+            Type::Set(element) => {
+                out.push_str("set<");
+                suffixes.push(Suffix::Static(">"));
+                ty = element;
+            }
+            Type::Endpoint(target) => {
+                out.push_str("endpoint<");
+                suffixes.push(Suffix::Static(">"));
+                ty = target;
+            }
+            Type::Atomic(payload) => {
+                out.push_str("atomic<");
+                suffixes.push(Suffix::Static(">"));
+                ty = payload;
+            }
+            Type::Delta(shape) => {
+                out.push_str("delta<");
+                suffixes.push(Suffix::Static(">"));
+                ty = shape;
+            }
+            Type::Nullable(inner) => {
+                suffixes.push(Suffix::Static("?"));
+                ty = inner;
+            }
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            } => {
+                out.push_str("rolling_window<");
+                match minimum {
+                    Some(minimum) => suffixes.push(Suffix::Owned(format!(
+                        ", {}, {}>",
+                        canonical_constant(maximum)?,
+                        canonical_constant(minimum)?
+                    ))),
+                    None => suffixes.push(Suffix::Owned(format!(
+                        ", {}>",
+                        canonical_constant(maximum)?
+                    ))),
+                }
+                ty = value;
+            }
+            _ => break,
+        }
+    }
+    match ty {
+        Type::TypeValue => out.push_str("Type"),
+        Type::Scalar(scalar) => out.push_str(scalar.as_str()),
         Type::Named {
             name,
             module,
@@ -30,52 +102,45 @@ pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
                 .declarations
                 .get(*declaration)
                 .and_then(|declared| declared.test_owner);
-            let name = unit.qualified_declaration_name(name, owner);
-            if arguments.is_empty() {
-                name
-            } else {
-                let arguments: Option<Vec<String>> = arguments
-                    .iter()
-                    .map(|argument| canonical_argument(program, argument))
-                    .collect();
-                format!("{name}<{}>", arguments?.join(", "))
+            out.push_str(&unit.qualified_declaration_name(name, owner));
+            if !arguments.is_empty() {
+                out.push('<');
+                for (index, argument) in arguments.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    write_canonical_argument(program, argument, out)?;
+                }
+                out.push('>');
             }
         }
         Type::Tuple(elements) => {
-            let elements: Option<Vec<String>> = elements.iter().map(one).collect();
-            format!("tuple<{}>", elements?.join(", "))
+            out.push_str("tuple<");
+            for (index, element) in elements.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                write_canonical(program, element, out)?;
+            }
+            out.push('>');
         }
-        Type::List { element, size } => match size {
-            Some(size) => format!("list<{}, {}>", one(element)?, canonical_constant(size)?),
-            None => format!("list<{}>", one(element)?),
-        },
-        Type::Set(element) => format!("set<{}>", one(element)?),
-        Type::Dict { key, value } => format!("dict<{}, {}>", one(key)?, one(value)?),
-        Type::RollingWindow {
-            value,
-            maximum,
-            minimum,
-        } => match minimum {
-            Some(minimum) => format!(
-                "rolling_window<{}, {}, {}>",
-                one(value)?,
-                canonical_constant(maximum)?,
-                canonical_constant(minimum)?
-            ),
-            None => format!(
-                "rolling_window<{}, {}>",
-                one(value)?,
-                canonical_constant(maximum)?
-            ),
-        },
-        Type::Endpoint(target) => format!("endpoint<{}>", one(target)?),
-        Type::Signal => "signal".to_string(),
-        Type::Atomic(payload) => format!("atomic<{}>", one(payload)?),
-        Type::Result { value, error } => format!("result<{}, {}>", one(value)?, one(error)?),
-        Type::Error => "error".to_string(),
-        Type::ErrorContext => "error context".to_string(),
-        Type::Delta(shape) => format!("delta<{}>", one(shape)?),
-        Type::Nullable(inner) => format!("{}?", one(inner)?),
+        Type::Dict { key, value } => {
+            out.push_str("dict<");
+            write_canonical(program, key, out)?;
+            out.push_str(", ");
+            write_canonical(program, value, out)?;
+            out.push('>');
+        }
+        Type::Signal => out.push_str("signal"),
+        Type::Result { value, error } => {
+            out.push_str("result<");
+            write_canonical(program, value, out)?;
+            out.push_str(", ");
+            write_canonical(program, error, out)?;
+            out.push('>');
+        }
+        Type::Error => out.push_str("error"),
+        Type::ErrorContext => out.push_str("error context"),
         Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::Trace { .. }
@@ -87,15 +152,45 @@ pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
         | Type::Unknown => {
             return None;
         }
-    })
+        Type::List { .. }
+        | Type::Set(_)
+        | Type::RollingWindow { .. }
+        | Type::Endpoint(_)
+        | Type::Atomic(_)
+        | Type::Delta(_)
+        | Type::Nullable(_) => unreachable!("peeled in the wrapper loop above"),
+    }
+    for suffix in suffixes.into_iter().rev() {
+        match suffix {
+            Suffix::Static(text) => out.push_str(text),
+            Suffix::Owned(text) => out.push_str(&text),
+        }
+    }
+    Some(())
 }
 
 /// A generic argument as [`canonical`] text.
 pub fn canonical_argument(program: &Program, argument: &GenericArgument) -> Option<String> {
+    let mut out = String::new();
+    write_canonical_argument(program, argument, &mut out)?;
+    Some(out)
+}
+
+fn write_canonical_argument(
+    program: &Program,
+    argument: &GenericArgument,
+    out: &mut String,
+) -> Option<()> {
     match argument {
-        GenericArgument::Type(ty) => canonical(program, ty),
-        GenericArgument::Constant(constant) => canonical_constant(constant),
-        GenericArgument::NoResult => Some("<no result>".to_string()),
+        GenericArgument::Type(ty) => write_canonical(program, ty, out),
+        GenericArgument::Constant(constant) => {
+            out.push_str(&canonical_constant(constant)?);
+            Some(())
+        }
+        GenericArgument::NoResult => {
+            out.push_str("<no result>");
+            Some(())
+        }
     }
 }
 

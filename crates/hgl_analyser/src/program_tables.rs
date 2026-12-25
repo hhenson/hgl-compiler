@@ -780,6 +780,48 @@ pub(crate) struct ReadInputs {
     pub(crate) outgrown: bool,
 }
 
+/// Cache key for a concrete, context-independent operator requirement check
+/// (FMT-5, GEN-5, GEN-16): the operator, whether temporal candidates are in
+/// view, the test/application visibility scope, and the canonical operand and
+/// result types.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RequirementCacheKey {
+    pub(crate) operator: (usize, usize),
+    pub(crate) temporal: bool,
+    pub(crate) test_candidates: Option<crate::TestCandidateScope>,
+    pub(crate) operands: Vec<String>,
+    pub(crate) result: Option<String>,
+}
+
+/// Cached concrete requirement outcome together with the recursion bounds
+/// needed to reuse it soundly under enclosing requirement tests (GEN-10,
+/// GEN-13, GEN-16).
+#[derive(Debug, Clone)]
+pub(crate) struct CachedRequirement {
+    /// The proved candidate selection or rejection.
+    pub(crate) answer: CachedRequirementAnswer,
+    /// Maximum structural type depth among sub-requirements tested strictly
+    /// inside this proof (`None` if no sub-requirement was tested).
+    pub(crate) max_inner_depth: Option<usize>,
+    /// Maximum additional `under_test` depth used by this proof for each
+    /// operator `(module, declaration)`, including the cached operator itself.
+    pub(crate) sub_ops: Vec<((usize, usize), usize)>,
+}
+
+/// Cached concrete answer for [`RequirementCacheKey`].
+#[derive(Debug, Clone)]
+pub(crate) enum CachedRequirementAnswer {
+    /// No single most-specific candidate took the concrete types.
+    Unmet,
+    /// One most-specific candidate answered the concrete requirement.
+    Selected {
+        module: usize,
+        declaration: usize,
+        generics: Vec<Argument>,
+        type_packs: Vec<crate::hir::TypePackArgument>,
+    },
+}
+
 impl Program {
     /// Whether a compile-time check in this declaration needs const inputs.
     pub fn needs_const_inputs(&self, declaration: Declaration) -> bool {

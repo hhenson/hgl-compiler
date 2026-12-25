@@ -649,6 +649,15 @@ pub(super) struct RequirementOutcome {
 }
 
 impl NullableTies {
+    /// True when no nullable-tie proof, block list, or outer read is active.
+    pub(in crate::values) fn is_unconstrained(&self) -> bool {
+        self.frame.blocked.is_empty()
+            && matches!(self.frame.asking, Asking::Call)
+            && self.frame.supplied_read.is_none()
+            && self.frame.result_read.is_none()
+            && self.passes.is_empty()
+    }
+
     /// Whether the requirement at `node`, supplied with `operands` and
     /// asked to give `result`, may not be answered for the reading being
     /// judged.

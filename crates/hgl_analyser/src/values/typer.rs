@@ -25,6 +25,8 @@ use super::read_results::{Results, ResultsMark};
 use super::read_state::{
     AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings, WrittenStep,
 };
+#[cfg(debug_assertions)]
+use super::requirement_solver::SolverSnapshot;
 use super::requirement_solver::{Solver, SolverMark};
 use super::selection::{SelectionMark, Selector};
 use super::tables::Tables;
@@ -613,7 +615,7 @@ struct RollbackState {
     anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
     modes: Modes,
     flow: Flow,
-    solver: Solver,
+    solver: SolverSnapshot,
     selection: selection::SelectionSnapshot<PairPhases>,
     results: read_results::ResultsState,
 }
@@ -636,7 +638,7 @@ impl RollbackState {
             }),
             modes: typer.modes.clone(),
             flow: typer.flow.clone(),
-            solver: typer.solver.clone(),
+            solver: typer.solver.snapshot(),
             selection: typer.selection.snapshot(),
             results: typer.results.snapshot(),
         }

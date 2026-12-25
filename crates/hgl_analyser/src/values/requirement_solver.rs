@@ -306,6 +306,200 @@ pub(in crate::values) struct SolverFootprint {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::values) struct AdmissionFrame(NonZeroUsize);
 
+/// O(1) rollback fingerprint for a stack whose entries are pushed, popped,
+/// or truncated in LIFO order. Each pushed entry receives a fresh unique
+/// stamp, so popping and pushing another entry changes the fingerprint even
+/// when the length matches.
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StackTrack {
+    hash: u64,
+    stamps: Vec<u64>,
+}
+
+#[cfg(debug_assertions)]
+impl StackTrack {
+    fn mix(index: usize, stamp: u64) -> u64 {
+        let mut x = stamp ^ ((index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    fn push(&mut self) {
+        let index = self.stamps.len();
+        let stamp = next_stamp();
+        self.stamps.push(stamp);
+        self.hash ^= Self::mix(index, stamp);
+    }
+
+    fn pop(&mut self) {
+        if let Some(stamp) = self.stamps.pop() {
+            let index = self.stamps.len();
+            self.hash ^= Self::mix(index, stamp);
+        }
+    }
+
+    fn truncate(&mut self, len: usize) {
+        while self.stamps.len() > len {
+            self.pop();
+        }
+    }
+
+    fn fingerprint(&self) -> (usize, u64) {
+        (self.stamps.len(), self.hash)
+    }
+}
+
+#[cfg(debug_assertions)]
+fn mix_candidate(index: usize, candidate: Option<(usize, usize)>) -> u64 {
+    let Some((module, declaration)) = candidate else {
+        return 0;
+    };
+    let mut x = ((module as u64).rotate_left(17))
+        ^ ((declaration as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        ^ ((index as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// O(1) snapshot of [`Solver`] state checked on debug rollback, avoiding
+/// deep clones and comparisons of nested types in `under_test` and
+/// `requirements_testing`.
+#[cfg(debug_assertions)]
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::values) struct SolverSnapshot {
+    past_requiring: u32,
+    open_types: u32,
+    provisional: u32,
+    misdeclared: u32,
+    cycles: u32,
+    flips: u32,
+    unjudged: Option<Unjudged>,
+    spec_root: Option<usize>,
+    flip_records: (usize, usize),
+    left_out: (usize, usize),
+    root_stamp: u64,
+    left_out_stamp: u64,
+    under_test: (usize, u64),
+    admission_answered: Option<(usize, u64)>,
+    requirements_testing: (usize, u64, u64),
+    test_root: Option<Location>,
+    answering: bool,
+    speculating: bool,
+    flip_verdict_stamp: u64,
+    flip_run: Option<(usize, u64)>,
+}
+
+/// Tracks the shallowest active frame matched by `repeat` or `known_answer`,
+/// the maximum structural type depth of inner requirements, and per-operator
+/// additional recursion depths within the current requirement proof (FMT-5,
+/// GEN-10, GEN-13, GEN-16).
+#[derive(Clone)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+struct ProofMetrics {
+    under_test_hit: usize,
+    testing_hit: usize,
+    max_inner_depth: Option<usize>,
+    /// Extra `under_test` depth used by this proof per operator.
+    sub_ops: Vec<((usize, usize), usize)>,
+}
+
+impl Default for ProofMetrics {
+    fn default() -> Self {
+        Self {
+            under_test_hit: usize::MAX,
+            testing_hit: usize::MAX,
+            max_inner_depth: None,
+            sub_ops: Vec::new(),
+        }
+    }
+}
+
+impl PartialEq for ProofMetrics {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Saved proof-metrics scope for one requirement check.
+pub(super) struct ProofScope {
+    prev: ProofMetrics,
+    entry_under_test: usize,
+    entry_testing: usize,
+    entry_depth: usize,
+    operator: OperatorRef,
+}
+
+/// Summary of one completed requirement proof for caching.
+pub(super) struct ProofSummary {
+    pub(super) depended_on_outer: bool,
+    pub(super) max_inner_depth: Option<usize>,
+    pub(super) sub_ops: Vec<((usize, usize), usize)>,
+}
+
+/// Structural nesting depth of `ty`, used as a sound lower bound to rule out
+/// equality with shallower sub-requirements (GEN-10, GEN-16). Single-child
+/// wrappers peel iteratively so deeply nested lists use O(1) stack space.
+pub(super) fn type_depth(mut ty: &Type) -> usize {
+    let mut depth = 0usize;
+    loop {
+        match ty {
+            Type::List { element, .. }
+            | Type::Set(element)
+            | Type::Nullable(element)
+            | Type::Endpoint(element)
+            | Type::Atomic(element)
+            | Type::Delta(element)
+            | Type::StripNull(element)
+            | Type::RollingWindow { value: element, .. } => {
+                depth += 1;
+                ty = element;
+            }
+            Type::Dict { key, value } => {
+                return depth + 1 + type_depth(key).max(type_depth(value));
+            }
+            Type::Result { value, error } => {
+                return depth + 1 + type_depth(value).max(type_depth(error));
+            }
+            Type::Tuple(elements) => {
+                return depth + 1 + elements.iter().map(type_depth).max().unwrap_or(0);
+            }
+            Type::Named { arguments, .. } => {
+                return depth
+                    + 1
+                    + arguments
+                        .iter()
+                        .filter_map(|arg| match arg {
+                            Argument::Type(ty) => Some(type_depth(ty)),
+                            Argument::Constant(_) | Argument::NoResult => None,
+                        })
+                        .max()
+                        .unwrap_or(0);
+            }
+            _ => return depth + 1,
+        }
+    }
+}
+
+/// Maximum structural type depth across a requirement's operands and result.
+pub(super) fn requirement_type_depth(operands: &[Type], result: Option<&Type>) -> usize {
+    operands
+        .iter()
+        .chain(result)
+        .map(type_depth)
+        .max()
+        .unwrap_or(0)
+}
+
+fn record_op_depth(ops: &mut Vec<((usize, usize), usize)>, op: (usize, usize), depth: usize) {
+    match ops.iter_mut().find(|(existing, _)| *existing == op) {
+        Some((_, current)) => *current = (*current).max(depth),
+        None => ops.push((op, depth)),
+    }
+}
+
 /// The active requirement tests, their cached answers and the records
 /// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
 #[derive(Default)]
@@ -332,6 +526,25 @@ pub(in crate::values) struct Solver {
     /// What the readings being kept have read of the tests that stood
     /// where each began (`super::readings`, #1039).
     observers: Observers,
+    /// Structural type depth of each entry in `under_test`.
+    under_test_depths: Vec<usize>,
+    /// Structural type depth of each entry in `requirements_testing`.
+    testing_depths: Vec<usize>,
+    /// Active proof metrics for cross-call concrete requirement caching.
+    proof_metrics: ProofMetrics,
+    /// O(1) rollback fingerprints maintained in debug builds.
+    #[cfg(debug_assertions)]
+    under_test_track: StackTrack,
+    #[cfg(debug_assertions)]
+    admission_answered_track: Option<StackTrack>,
+    #[cfg(debug_assertions)]
+    testing_track: StackTrack,
+    #[cfg(debug_assertions)]
+    candidate_hash: u64,
+    #[cfg(debug_assertions)]
+    flip_verdict_stamp: u64,
+    #[cfg(debug_assertions)]
+    flip_run_track: Option<StackTrack>,
     /// Where the whole test of requirements now underway began: the
     /// call or the requirement that began it (GEN-16). `None` while no
     /// test is underway. A test that comes, with a negation on the way,
@@ -385,12 +598,69 @@ impl Solver {
         // Answers and replay verdicts append within those frames.
         if let Some((cache, len)) = self.admission_answered.as_mut().zip(mark.answered_len) {
             cache.truncate(len);
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.admission_answered_track.as_mut() {
+                track.truncate(len);
+            }
         }
         if let Some((verdicts, len)) = self.flip_run.as_mut().zip(mark.replay_len) {
             verdicts.truncate(len);
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.flip_run_track.as_mut() {
+                track.truncate(len);
+            }
         }
         if let Some(test) = self.requirements_testing.last_mut() {
+            #[cfg(debug_assertions)]
+            let prev = test.candidate;
             test.candidate = mark.candidate;
+            #[cfg(debug_assertions)]
+            {
+                let index = self.requirements_testing.len() - 1;
+                self.candidate_hash ^=
+                    mix_candidate(index, prev) ^ mix_candidate(index, mark.candidate);
+            }
+        }
+    }
+
+    /// O(1) snapshot of all non-cache solver fields for debug rollback checks.
+    #[cfg(debug_assertions)]
+    pub(in crate::values) fn snapshot(&self) -> SolverSnapshot {
+        let progress = &self.progress;
+        let testing = self.testing_track.fingerprint();
+        SolverSnapshot {
+            past_requiring: progress.past_requiring,
+            open_types: progress.open_types,
+            provisional: progress.provisional,
+            misdeclared: progress.misdeclared,
+            cycles: progress.cycles,
+            flips: progress.flips,
+            unjudged: progress.unjudged,
+            spec_root: progress
+                .spec_root
+                .as_ref()
+                .map(|root| Rc::as_ptr(root) as usize),
+            flip_records: (
+                Rc::as_ptr(&progress.flip_records) as usize,
+                progress.flip_records.len(),
+            ),
+            left_out: (
+                Rc::as_ptr(&progress.left_out) as usize,
+                progress.left_out.len(),
+            ),
+            root_stamp: progress.stamps.root,
+            left_out_stamp: progress.stamps.left_out,
+            under_test: self.under_test_track.fingerprint(),
+            admission_answered: self
+                .admission_answered_track
+                .as_ref()
+                .map(StackTrack::fingerprint),
+            requirements_testing: (testing.0, testing.1, self.candidate_hash),
+            test_root: self.test_root,
+            answering: self.answering,
+            speculating: self.speculating,
+            flip_verdict_stamp: self.flip_verdict_stamp,
+            flip_run: self.flip_run_track.as_ref().map(StackTrack::fingerprint),
         }
     }
 
@@ -672,7 +942,160 @@ impl Solver {
         if let Some(frame) = frame
             && frame.0.get() == self.requirements_testing.len()
         {
-            self.requirements_testing[frame.0.get() - 1].candidate = Some(candidate);
+            let index = frame.0.get() - 1;
+            #[cfg(debug_assertions)]
+            let prev = self.requirements_testing[index].candidate;
+            self.requirements_testing[index].candidate = Some(candidate);
+            #[cfg(debug_assertions)]
+            {
+                self.candidate_hash ^=
+                    mix_candidate(index, prev) ^ mix_candidate(index, Some(candidate));
+            }
+        }
+    }
+
+    /// Notes a program-level cached requirement hit for any active
+    /// memoised-reading observers and propagates its depth metrics to the
+    /// enclosing requirement proof.
+    pub(super) fn note_cached_hit(
+        &mut self,
+        hit_depth: usize,
+        max_inner_depth: Option<usize>,
+        sub_ops: &[((usize, usize), usize)],
+    ) {
+        for observed in &mut self.observers.stack {
+            observed.found_below = true;
+        }
+        let propagated_depth = max_inner_depth.map_or(hit_depth, |inner| inner.max(hit_depth));
+        self.proof_metrics.max_inner_depth = Some(
+            self.proof_metrics
+                .max_inner_depth
+                .map_or(propagated_depth, |cur| cur.max(propagated_depth)),
+        );
+        for &(op, extra) in sub_ops {
+            record_op_depth(&mut self.proof_metrics.sub_ops, op, extra);
+        }
+    }
+
+    /// Number of recorded flip repeats on the current root.
+    pub(super) fn flip_records_len(&self) -> usize {
+        self.progress.flip_records.len()
+    }
+
+    /// Number of recorded left-out repeats on the current root.
+    pub(super) fn left_out_len(&self) -> usize {
+        self.progress.left_out.len()
+    }
+
+    /// True when a cached concrete proof with `max_inner_depth` and `sub_ops`
+    /// can be reused soundly under the current active requirement stacks:
+    /// every operator stays within [`REQUIRING`] (GEN-13) and no enclosing
+    /// active frame can match any sub-requirement tested inside the proof
+    /// (GEN-10, GEN-16).
+    pub(super) fn can_reuse_cached(
+        &self,
+        key: Option<&Tested>,
+        max_inner_depth: Option<usize>,
+        sub_ops: &[((usize, usize), usize)],
+    ) -> bool {
+        for &((module, declaration), extra) in sub_ops {
+            let op = OperatorRef {
+                module,
+                declaration,
+            };
+            let active = self
+                .under_test
+                .iter()
+                .filter(|(tested, ..)| *tested == op)
+                .count();
+            if active + extra > REQUIRING {
+                return false;
+            }
+        }
+        let Some(max_inner) = max_inner_depth else {
+            return true;
+        };
+        let safe_frame = |op: OperatorRef, depth: usize| {
+            let id = (op.module, op.declaration);
+            depth > max_inner || !sub_ops.iter().any(|(sub, _)| *sub == id)
+        };
+        if !self
+            .under_test
+            .iter()
+            .zip(&self.under_test_depths)
+            .all(|((op, ..), &depth)| safe_frame(*op, depth))
+        {
+            return false;
+        }
+        let skip_last = self
+            .requirements_testing
+            .last()
+            .zip(key)
+            .is_some_and(|(last, key)| last.matches_key(key));
+        let check_len = self
+            .requirements_testing
+            .len()
+            .saturating_sub(usize::from(skip_last));
+        self.requirements_testing[..check_len]
+            .iter()
+            .zip(&self.testing_depths[..check_len])
+            .all(|(frame, &depth)| safe_frame(frame.operator, depth))
+    }
+
+    /// Starts tracking outer-frame hits and inner recursion depths for one
+    /// requirement check.
+    pub(super) fn begin_proof_scope(
+        &mut self,
+        operator: OperatorRef,
+        entry_depth: usize,
+    ) -> ProofScope {
+        let prev = std::mem::take(&mut self.proof_metrics);
+        ProofScope {
+            prev,
+            entry_under_test: self.under_test.len(),
+            entry_testing: self.requirements_testing.len(),
+            entry_depth,
+            operator,
+        }
+    }
+
+    /// Ends the scope started by [`Solver::begin_proof_scope`], propagating
+    /// its hits and depths into the enclosing proof scope.
+    pub(super) fn end_proof_scope(&mut self, scope: ProofScope) -> ProofSummary {
+        let mut inner = std::mem::replace(&mut self.proof_metrics, scope.prev);
+        let op_id = (scope.operator.module, scope.operator.declaration);
+        // Include this requirement's own level for `scope.operator`: children
+        // already counted themselves, so adding 1 yields the exact per-operator
+        // recursion depth of this proof (GEN-13).
+        let own_depth = inner
+            .sub_ops
+            .iter()
+            .find(|(op, _)| *op == op_id)
+            .map_or(0, |&(_, depth)| depth)
+            + 1;
+        record_op_depth(&mut inner.sub_ops, op_id, own_depth);
+
+        let depended_on_outer = inner.under_test_hit < scope.entry_under_test
+            || inner.testing_hit < scope.entry_testing;
+
+        self.proof_metrics.under_test_hit =
+            self.proof_metrics.under_test_hit.min(inner.under_test_hit);
+        self.proof_metrics.testing_hit = self.proof_metrics.testing_hit.min(inner.testing_hit);
+        let propagated_depth = inner
+            .max_inner_depth
+            .map_or(scope.entry_depth, |d| d.max(scope.entry_depth));
+        self.proof_metrics.max_inner_depth = Some(
+            self.proof_metrics
+                .max_inner_depth
+                .map_or(propagated_depth, |cur| cur.max(propagated_depth)),
+        );
+        for &(op, depth) in &inner.sub_ops {
+            record_op_depth(&mut self.proof_metrics.sub_ops, op, depth);
+        }
+        ProofSummary {
+            depended_on_outer,
+            max_inner_depth: inner.max_inner_depth,
+            sub_ops: inner.sub_ops,
         }
     }
 
@@ -756,6 +1179,15 @@ impl Testing {
             self.result.clone(),
             self.asking.clone(),
         )
+    }
+
+    /// True when this step stands for the same requirement as `key`, without
+    /// cloning.
+    pub(super) fn matches_key(&self, (operator, operands, result, asking): &Tested) -> bool {
+        self.operator == *operator
+            && self.operands == *operands
+            && self.result == *result
+            && self.asking == *asking
     }
 }
 
@@ -854,6 +1286,8 @@ pub(super) struct RequirementAdmission {
     tested: bool,
     pushed: bool,
     outer_cache: Option<Vec<(Tested, Answered)>>,
+    #[cfg(debug_assertions)]
+    outer_cache_track: Option<StackTrack>,
     /// The stamp of the answer cache it replaced (`Observers`).
     outer_answers: u64,
 }
@@ -862,6 +1296,10 @@ pub(super) struct RequirementAdmission {
 pub(super) struct ReplayScope {
     speculating: bool,
     answering: bool,
+    #[cfg(debug_assertions)]
+    prev_verdict_stamp: u64,
+    #[cfg(debug_assertions)]
+    prev_flip_run_track: Option<StackTrack>,
 }
 
 /// Shared input for the two replays of the repeats of a whole test.
@@ -875,13 +1313,30 @@ pub(super) struct ReplayPlan {
 impl Solver {
     /// Adds the named requirement a call or another requirement is testing (GEN-16).
     pub(super) fn push_test(&mut self, test: Testing) -> AdmissionFrame {
+        let depth = requirement_type_depth(&test.operands, test.result.as_ref());
+        #[cfg(debug_assertions)]
+        {
+            let index = self.requirements_testing.len();
+            self.testing_track.push();
+            self.candidate_hash ^= mix_candidate(index, test.candidate);
+        }
         self.requirements_testing.push(test);
+        self.testing_depths.push(depth);
         self.admission_frame().expect("just pushed a test")
     }
 
     /// Ends the current named-requirement test.
     pub(super) fn pop_test(&mut self) {
-        self.requirements_testing.pop();
+        if let Some(popped) = self.requirements_testing.pop() {
+            self.testing_depths.pop();
+            #[cfg(debug_assertions)]
+            {
+                let index = self.requirements_testing.len();
+                self.candidate_hash ^= mix_candidate(index, popped.candidate);
+                self.testing_track.pop();
+            }
+            let _ = popped;
+        }
     }
 
     /// Whether there is no named-requirement test in progress.
@@ -963,12 +1418,20 @@ impl Solver {
 
     /// Remembers a requirement whose candidate's own requirements are being read.
     pub(super) fn push_key(&mut self, key: Tested) {
+        let depth = requirement_type_depth(&key.1, key.2.as_ref());
         self.under_test.push(key);
+        self.under_test_depths.push(depth);
+        #[cfg(debug_assertions)]
+        self.under_test_track.push();
     }
 
     /// Ends the current requirement's candidate check.
     pub(super) fn pop_key(&mut self) {
-        self.under_test.pop();
+        if self.under_test.pop().is_some() {
+            self.under_test_depths.pop();
+            #[cfg(debug_assertions)]
+            self.under_test_track.pop();
+        }
     }
 
     /// A named requirement has a fresh answer cache. Only it and a call
@@ -986,6 +1449,10 @@ impl Solver {
         let outer_cache = tested
             .then(|| self.admission_answered.replace(Vec::new()))
             .flatten();
+        #[cfg(debug_assertions)]
+        let outer_cache_track = tested
+            .then(|| self.admission_answered_track.replace(StackTrack::default()))
+            .flatten();
         let outer_answers = self.observers.answers;
         if tested {
             self.observers.answers = next_stamp();
@@ -996,6 +1463,8 @@ impl Solver {
             tested,
             pushed,
             outer_cache,
+            #[cfg(debug_assertions)]
+            outer_cache_track,
             outer_answers,
         }
     }
@@ -1004,6 +1473,10 @@ impl Solver {
     pub(super) fn end_admission(&mut self, admission: RequirementAdmission) {
         if admission.tested {
             self.admission_answered = admission.outer_cache;
+            #[cfg(debug_assertions)]
+            {
+                self.admission_answered_track = admission.outer_cache_track;
+            }
             self.observers.answers = admission.outer_answers;
             self.pop_key();
         }
@@ -1016,6 +1489,10 @@ impl Solver {
     pub(super) fn cache_answer(&mut self, key: Option<Tested>, answer: &Answered) {
         if let (Some(key), Some(cache)) = (key, self.admission_answered.as_mut()) {
             cache.push((key, answer.clone()));
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.admission_answered_track.as_mut() {
+                track.push();
+            }
         }
     }
 
@@ -1042,10 +1519,18 @@ impl Solver {
         let scope = ReplayScope {
             speculating: self.speculating,
             answering: self.answering,
+            #[cfg(debug_assertions)]
+            prev_verdict_stamp: self.flip_verdict_stamp,
+            #[cfg(debug_assertions)]
+            prev_flip_run_track: self.flip_run_track.replace(StackTrack::default()),
         };
         self.speculating = true;
         self.answering = false;
         self.flip_verdict = Some((repeat, forced));
+        #[cfg(debug_assertions)]
+        {
+            self.flip_verdict_stamp = next_stamp();
+        }
         self.flip_run = Some(Vec::new());
         scope
     }
@@ -1056,6 +1541,11 @@ impl Solver {
         self.flip_verdict = None;
         self.speculating = scope.speculating;
         self.answering = scope.answering;
+        #[cfg(debug_assertions)]
+        {
+            self.flip_verdict_stamp = scope.prev_verdict_stamp;
+            self.flip_run_track = scope.prev_flip_run_track;
+        }
         verdicts
     }
 
@@ -1070,6 +1560,7 @@ impl Solver {
             self.note_testing(testing, found);
         }
         let earlier = found?;
+        self.proof_metrics.testing_hit = self.proof_metrics.testing_hit.min(earlier);
         // The steps of the cycle: those tested after the test it comes
         // back to, and the repeat itself. GEN-16 reads a `!` that any
         // of them stands under: from the repeated candidate's `requires`
@@ -1176,7 +1667,8 @@ impl Solver {
         if !self.observers.stack.is_empty() {
             self.note_under_test(key);
         }
-        if self.under_test.contains(key) {
+        if let Some(earlier) = self.under_test.iter().position(|tested| tested == key) {
+            self.proof_metrics.under_test_hit = self.proof_metrics.under_test_hit.min(earlier);
             return Some(Some(Answered::Unmet));
         }
         // GEN-13: types that differ at each step, a list in a list,
@@ -1234,6 +1726,10 @@ impl Solver {
     pub(super) fn record_verdict(&mut self, chain: Option<Vec<Tested>>, verdict: Option<bool>) {
         if let (Some(run), Some(chain)) = (&mut self.flip_run, chain) {
             run.push((chain, verdict));
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.flip_run_track.as_mut() {
+                track.push();
+            }
         }
     }
 }
@@ -1439,5 +1935,70 @@ mod tests {
         ));
         assert_eq!(solver.progress.flip_records.len(), 1);
         assert_eq!(solver.progress.left_out.len(), 1);
+    }
+
+    // GEN-13, GEN-16: the O(1) debug snapshot detects unrestored mutations
+    // across stack frames, candidate attributions, cached answers, and progress,
+    // and returns to equality once rolled back.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn snapshot_detects_unrestored_mutations() {
+        let mut solver = Solver::default();
+        let frame = solver.push_test(testing(0));
+        let admission = solver.begin_admission(Some(&key(1)), None);
+        let before = solver.snapshot();
+
+        // Replacing a frame with a different one changes the fingerprint even
+        // when the stack length is restored.
+        solver.push_key(key(2));
+        assert_ne!(solver.snapshot(), before);
+        solver.pop_key();
+        assert_eq!(solver.snapshot(), before);
+
+        // Candidate attribution and admission cache roll back cleanly.
+        let mark = solver.mark();
+        solver.testing_candidate(Some(frame), (0, 7));
+        solver.cache_answer(Some(key(3)), &Answered::Unmet);
+        assert_ne!(solver.snapshot(), before);
+        solver.restore(&mark);
+        assert_eq!(solver.snapshot(), before);
+
+        solver.end_admission(admission);
+        solver.pop_test();
+    }
+
+    // FMT-5, GEN-13, GEN-16: cached concrete proofs are reused only when active
+    // operator counts stay within `REQUIRING` and no active enclosing frame can
+    // match a shallower sub-requirement tested inside the proof.
+    #[test]
+    fn cached_reuse_respects_depth_and_requiring_bounds() {
+        let mut solver = Solver::default();
+        let list_type = |depth: usize| {
+            let mut ty = Type::Scalar(crate::Scalar::I64);
+            for _ in 0..depth {
+                ty = Type::List {
+                    element: Box::new(ty),
+                    size: None,
+                };
+            }
+            ty
+        };
+        let mut outer = testing(1);
+        outer.operands = vec![list_type(5)];
+        solver.push_test(outer);
+
+        let sub_ops = vec![((0, 0), 5), ((0, 1), 4)];
+        // Every inner requirement had depth <= 4, strictly below the outer
+        // frame's depth (6), so no cycle can reach the outer frame.
+        assert!(solver.can_reuse_cached(None, Some(4), &sub_ops));
+        // An inner requirement reaching depth 6 could match the outer frame.
+        assert!(!solver.can_reuse_cached(None, Some(6), &sub_ops));
+        // GEN-13: deny reuse once active + extra exceeds `REQUIRING`.
+        for _ in 0..(REQUIRING - 5) {
+            solver.push_key(key(0));
+        }
+        assert!(solver.can_reuse_cached(None, None, &sub_ops));
+        solver.push_key(key(0));
+        assert!(!solver.can_reuse_cached(None, None, &sub_ops));
     }
 }
