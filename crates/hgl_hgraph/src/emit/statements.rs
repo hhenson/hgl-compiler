@@ -12,6 +12,7 @@
 //! | `if`, `while`, `for item in items` | `if`, `while`, `for (const T& item : items)` (CTRL-10, CTRL-12); over a set or a dictionary, `composites`' |
 //! | `point.x = value`, `book[key] = value` | `point.x = value;`, `::hglrt::entry(book, key) = value;` (`composites`) |
 //! | `switch selector { case a: ... default: ... }` | the selector held once, and an `if` for each label, compared by value (CTRL-6) |
+//! | A value `if` with a branch that returns | its statements before the statement that uses it, each value held in a `std::optional` (CTRL-10) |
 //! | A call that assigns places, a value dropped | `call(...);`, `static_cast<void>(value);` |
 //!
 //! Contextual reads are written at their expressions (`expressions`).
@@ -22,7 +23,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
 use hgl_lower::copies::Copies;
 use hgl_lower::graphs::{alternative_statements, switch_cases_cover};
-use hgl_lower::optimise::Optimisations;
+use hgl_lower::optimise::{BytesAppend, Optimisations, bytes_append};
 use hgl_lower::statement::statement_at;
 
 use super::Emitter;
@@ -360,6 +361,9 @@ impl Emitter<'_> {
                         let value = self.expression(scope, part);
                         text.push_str(&format!("{indent}{name}.append({value});\n"));
                     }
+                } else if let Some(append) = bytes_append(self.program, statement) {
+                    let written = self.appended(scope, &name, &append);
+                    text.push_str(&format!("{indent}{written};\n"));
                 } else {
                     let value = self.assigned_value(scope, *operator, value);
                     text.push_str(&format!("{indent}{name} = {value};\n"));
@@ -395,6 +399,12 @@ impl Emitter<'_> {
                     self.refuse(*at, &reasons::VALUE_ASSIGNMENT);
                     return;
                 };
+                if let Some(append) = bytes_append(self.program, statement) {
+                    scope.acted |= reads_an_element(place);
+                    let written = self.appended(scope, &written, &append);
+                    text.push_str(&format!("{indent}{written};\n"));
+                    return;
+                }
                 let outer = operator
                     .is_some()
                     .then(|| scope.read_as.replace((place.clone(), written.clone())));
@@ -568,6 +578,20 @@ impl Emitter<'_> {
         }
     }
 
+    /// `place += value` of a `bytes`, which C++ too evaluates from the right
+    /// (EXPR-18).
+    fn appended(&mut self, scope: &mut Scope, place: &str, append: &BytesAppend) -> String {
+        let more = self.expression(scope, append.more);
+        scope.read = true;
+        let Some(at) = append.nullable else {
+            return format!("{place} += {more}");
+        };
+        scope.acted = true;
+        let at = self.source_location(at);
+        let library = crate::runtime::NAMESPACE;
+        format!("::{library}::non_null_place({place}, {at}) += {more}")
+    }
+
     /// The value of an assignment. EXPR-18: that of a compound one is the
     /// call of its operator, which reads the place, its first argument,
     /// after the others (`calls::value_call`).
@@ -633,11 +657,20 @@ impl Emitter<'_> {
         if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition) {
             return None;
         }
+        let condition_of = condition;
         let condition = self.expression(scope, condition);
         if !scope.before.is_empty() {
             // What the condition needs run before it would be
             // run once, and not again for each pass.
-            self.refuse(at, &reasons::LOOP_CONDITION_FAILURE);
+            let returns = hgl_lower::graphs::returning(Some(condition_of));
+            self.refuse(
+                at,
+                if returns {
+                    &reasons::VALUE_BLOCK_RETURN
+                } else {
+                    &reasons::LOOP_CONDITION_FAILURE
+                },
+            );
             return None;
         }
         Some(format!("while ({condition})"))
@@ -728,6 +761,80 @@ impl Emitter<'_> {
         } else {
             // CTRL-5, CTRL-14: the dropped tail is part of the same run.
             self.statements(scope, &alternative_statements(Some(branch)), depth, text);
+        }
+    }
+
+    /// Writes the statements of `value`, a block or an `if` that may return
+    /// from the function, `depth` levels in, each branch that gives a value
+    /// giving it to `held`, an optional of the C++ type `ty` (CTRL-10).
+    pub(super) fn settled(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        (ty, held): (&str, &str),
+        depth: usize,
+        text: &mut String,
+    ) {
+        let indent = INDENT.repeat(depth);
+        match &value.kind {
+            ExprKind::Block { .. } => {
+                text.push_str(&format!("{indent}{{\n"));
+                self.settled_run(scope, value, (ty, held), depth + 1, text);
+                text.push_str(&format!("{indent}}}\n"));
+            }
+            ExprKind::If { .. } => {
+                // CTRL-10: "With no `else` it is as if its `else` were null".
+                let mut last = Some(value);
+                while let Some(Expr {
+                    kind: ExprKind::If { otherwise, .. },
+                    ..
+                }) = last
+                {
+                    last = otherwise.as_deref();
+                }
+                if last.is_none() {
+                    text.push_str(&format!("{indent}{held}.emplace();\n"));
+                }
+                self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
+                    let chosen = SettledIf {
+                        value: WrittenIf(value),
+                        ty,
+                        held,
+                    };
+                    emitter.if_text(scope, chosen, depth, text);
+                });
+            }
+            _ => {
+                let mut whole = String::new();
+                self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, text| {
+                    let value = emitter.expression(scope, value);
+                    text.push_str(&format!("{indent}{held}.emplace({ty}({value}));\n"));
+                });
+                self.push_stamped(scope, value.at, &whole, text);
+            }
+        }
+    }
+
+    /// The run of [`Self::settled`] inside the braces of `value`.
+    fn settled_run(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        held: (&str, &str),
+        depth: usize,
+        text: &mut String,
+    ) {
+        let ExprKind::Block {
+            statements,
+            value: last,
+        } = &value.kind
+        else {
+            return self.settled(scope, value, held, depth, text);
+        };
+        self.statements(scope, statements, depth, text);
+        // A block with no value leaves by a `return` on every path.
+        if let Some(last) = last {
+            self.settled(scope, last, held, depth, text);
         }
     }
 
@@ -917,5 +1024,47 @@ impl<'i> Alternatives<'i> for WrittenIf<'i> {
         text: &mut String,
     ) {
         emitter.branch(scope, arm, depth, text);
+    }
+}
+
+/// An `if` that gives a value, one branch of which may return from the
+/// function (CTRL-10): the value of any other is given to `held`, an
+/// optional of the C++ type `ty` ([`Emitter::settled`]).
+#[derive(Clone, Copy)]
+struct SettledIf<'i> {
+    value: WrittenIf<'i>,
+    ty: &'i str,
+    held: &'i str,
+}
+
+impl<'i> Alternatives<'i> for SettledIf<'i> {
+    type Arm = (&'i Expr, &'i str, &'i str);
+
+    fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
+        self.value.condition(emitter, scope)
+    }
+
+    fn then(self) -> Self::Arm {
+        (self.value.then(), self.ty, self.held)
+    }
+
+    fn otherwise(self) -> Option<Self::Arm> {
+        let otherwise = self.value.otherwise()?;
+        Some((otherwise, self.ty, self.held))
+    }
+
+    fn else_if((arm, ty, held): Self::Arm) -> Option<Self> {
+        let value = WrittenIf::else_if(arm)?;
+        Some(Self { value, ty, held })
+    }
+
+    fn write(
+        (arm, ty, held): Self::Arm,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        depth: usize,
+        text: &mut String,
+    ) {
+        emitter.settled_run(scope, arm, (ty, held), depth, text);
     }
 }

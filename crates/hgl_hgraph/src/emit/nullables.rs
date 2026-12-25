@@ -192,11 +192,11 @@ fn nullable_struct_field(
 /// than `timezone`, `zoned_time` and `any`, an enum, an optional of such a
 /// scalar or of an enum, a struct with a native bundle (`structs::bundled`, at every depth)
 /// whose fields a nullable struct may hold ([`nullable_struct_field`]), or a
-/// nested tuple of such positions. An empty tuple, whose endpoint is
-/// #1173's, is declined, as is a position that is a list, a set or a
-/// dictionary (`hglrt::detail::apply_part` applies no collection delta to a
-/// held value), and an atomic one, whose wrapper C++ erases, so that the
-/// library would derive a struct's delta where TYPE-16 has the whole value.
+/// nested tuple of such positions. An empty tuple is declined, as is one that
+/// is a list, a set or a dictionary (`hglrt::detail::apply_part`
+/// applies no collection delta to a held value), and an atomic one, whose
+/// wrapper C++ erases, so that the library would derive a struct's delta where
+/// TYPE-16 has the whole value.
 fn nullable_tuple_positions(program: &Program, ty: &Type) -> bool {
     nullable_tuple_positions_cached(program, ty, &mut Vec::new(), &mut 0)
 }
@@ -245,9 +245,8 @@ fn nullable_tuple_positions_cached(
 /// `result` or written as a cell of a trace of it, is a delta of `result`
 /// and `result` holds a nullable tuple, itself or at any depth: a tuple
 /// position, a list element, a dictionary value or a struct field
-/// ([`holds_nullable_tuple`]). The delta is the result's own (`delta<T>`,
-/// a `Type::Delta` or the tuple of optional positions TYPE-16 gives), or,
-/// for a nullable result, its payload's. A nullable tuple is held whole at
+/// ([`holds_nullable_tuple`]). The delta is the result's own (`delta<T>`),
+/// or, for a nullable result, its payload's. A nullable tuple is held whole at
 /// one endpoint, which keeps neither a position's validity nor the
 /// positions a cycle changed (TYPE-9, TYPE-16, END-3), so only a whole
 /// value or a null is published to it; a delta that reaches one inside

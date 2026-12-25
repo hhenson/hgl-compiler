@@ -23,7 +23,7 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings,
+    AnonymousFlow, ChildPath, ImmediateBindings, NullableTies, PairPhases, Readings, WrittenStep,
 };
 use super::requirement_solver::{Solver, SolverMark};
 use super::selection::{SelectionMark, Selector};
@@ -73,6 +73,9 @@ pub(super) struct Typer<'a> {
     /// Where the construct being read is written, for the report of a
     /// spent allowance.
     pub(super) construct: Location,
+    /// How many diagnostics there were where that construct began: what
+    /// its own reads reported comes after them.
+    pub(super) construct_reported: usize,
     /// True once the construct's allowance has been spent and reported.
     pub(super) spent: bool,
     /// The active requirement tests and their rollback state.
@@ -147,6 +150,13 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// True when the function acknowledges the warning `code` (ERR-10):
+    /// "At a named function, `@suppress_warning(\"node.no_activation\")`
+    /// acknowledges the dormant-node warning for that declaration."
+    pub(super) fn acknowledges(&self, code: &str) -> bool {
+        crate::resolve::suppresses_warning(self.env.tree().owner(self.env.read_root().owner), code)
+    }
+
     /// A reader that has declared nothing and checked nothing: for what
     /// is asked of the typed program as a whole, the `requires` of each
     /// instance a call makes ([`super::requirements::instances_hold`]).
@@ -185,6 +195,7 @@ impl<'a> Typer<'a> {
             rereads,
             expressing: 0,
             construct: declaration.at,
+            construct_reported: 0,
             spent: false,
             modes: Modes::default(),
             flow: Flow::default(),
@@ -299,6 +310,12 @@ impl<'a> Typer<'a> {
     /// Rebuilds lookup tables for the concrete locals of the current graph.
     pub(super) fn index_instance_locals(&mut self) {
         self.flow.index_locals();
+    }
+
+    /// What a form this pass does not read assigns is not followed, so
+    /// every `var` may have a value after it.
+    pub(super) fn forget(&mut self) {
+        self.flow.assign_all();
     }
 
     /// What a reading may change, as it stands now: see
@@ -454,11 +471,13 @@ impl<'a> Typer<'a> {
             rereads: self.rereads,
             spent: self.spent,
             at: self.construct,
+            reported: self.construct_reported,
         };
         let origin = self.env.tree().origin(site);
         self.rereads = allowance(origin.written_node_count);
         self.spent = false;
         self.construct = Location::new(self.env.file, origin.span);
+        self.construct_reported = self.results.diagnostics.len();
         self.readings.clear();
         Some(outer)
     }
@@ -472,6 +491,7 @@ impl<'a> Typer<'a> {
             self.rereads = outer.rereads;
             self.spent = outer.spent;
             self.construct = outer.at;
+            self.construct_reported = outer.reported;
         }
     }
 
@@ -529,6 +549,8 @@ pub(super) struct Construct {
     spent: bool,
     /// Where it is written.
     at: Location,
+    /// How many diagnostics there were where it began.
+    reported: usize,
 }
 
 /// The rereads a construct written at `node` may make: see [`REREADS`].
@@ -678,6 +700,10 @@ pub(super) enum Fact {
     Success(LocalId),
     /// It is a failure: a result whose `.error` may be read (ERR-3).
     Failure(LocalId),
+    /// It is an S, or of a struct that inherits from it: `shape is Round`
+    /// (EXPR-34). The last one of a binding is the closest: a test proves a
+    /// struct only where that inherits from the one proved before.
+    Struct(LocalId, Type),
     /// Every child of this type with children is valid, one level deep:
     /// `all_valid(parts)`, which "admits every child" (TIME-1).
     AllValid(ChildPath),
@@ -686,7 +712,12 @@ pub(super) enum Fact {
     ChildValid(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
-    /// A guard names a child of this entry before its shape is fitted.
-    /// The instance still checks the child's own admission (TIME-4, GEN-7).
-    DeferredChildGuard { pack: LocalId, key: hir::PackKey },
+    /// A guard names a child of this entry before its shape is fitted, by
+    /// the written `path` from it. The instance still checks the child's own
+    /// admission (TIME-4, GEN-7).
+    DeferredChildGuard {
+        pack: LocalId,
+        key: hir::PackKey,
+        path: Vec<WrittenStep>,
+    },
 }

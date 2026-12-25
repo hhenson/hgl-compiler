@@ -7,7 +7,7 @@ use super::Written;
 use super::forms::tagged_side;
 use crate::body::{
     Term, TokenSite,
-    terms::{Head, Literal, NameKey},
+    terms::{Literal, NameKey},
     walk,
 };
 use hgl_diagnostics::{Category, Location};
@@ -17,29 +17,12 @@ use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, whole};
 use super::lifting::captured_output;
 use super::modes::{CapturePlace, Modes};
+use super::null_tests::proof_binding;
 use super::{BOOL, CapturedOutput, Fact, Typer};
 use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
 use crate::program::Binding;
 use crate::types::{Scalar, Type};
 use crate::{codes, error};
-
-/// The immutable name a tag or null test can prove. An inferred child
-/// binding keeps its identity through an endpoint read (ERR-3, ERR-12, ERR-14).
-pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
-    match &value.kind {
-        ExprKind::BoundChild(local) => Some(*local),
-        ExprKind::CheckedChild {
-            read,
-            result: false,
-            ..
-        } => match &read.kind {
-            ExprKind::BoundChild(local) => Some(*local),
-            _ => None,
-        },
-        ExprKind::PresentChild(read) => proof_binding(read),
-        _ => value.named_local(),
-    }
-}
 
 /// ERR-4: the required message and the optional code of a new error.
 pub(super) fn error_fields() -> [(Type, &'static str); 2] {
@@ -368,21 +351,7 @@ impl<'a> Typer<'a> {
     /// required string message and optional string code, each given by
     /// its name: `message` is a `str`, and `code` a `str?` that is null
     /// when omitted."
-    ///
-    /// The other calls of a type's name, `str(value)`, `bytes(value)`
-    /// and `any(value)`, are conversions, and are for a later part.
     pub(super) fn type_call(&mut self, node: Written<'a>) -> (ExprKind, Type) {
-        let Term::Apply {
-            head: Head::Callable(callee),
-            ..
-        } = node.term()
-        else {
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        if !matches!(node.to(*callee).term(), Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "error")
-        {
-            return self.unread_call(&node.retain());
-        }
         let Some(word) = walk::tokens(node.body(), node.used).next() else {
             return (ExprKind::Unread, Type::Unknown);
         };

@@ -273,9 +273,10 @@ detail::divided<f64, zero> div__f64_i64(f64 lhs, i64 rhs,
 /// `floordiv_<zero>(lhs: i64, rhs: i64)`: the quotient rounded toward
 /// negative infinity (NUM-1), checked (NUM-2: the least `i64` by `-1` is out
 /// of range). It admits `.fail`, the default, and `.error` (NUM-12: its
-/// result holds no infinity or NaN).
+/// result holds no infinity or NaN). `constexpr`: a struct's template works
+/// out a field's size with it (TYPE-10).
 template <ZeroPolicy zero = ZeroPolicy::fail>
-detail::divided<i64, zero> floordiv__i64_i64(i64 lhs, i64 rhs,
+constexpr detail::divided<i64, zero> floordiv__i64_i64(i64 lhs, i64 rhs,
                                              std::source_location where = std::source_location::current()) {
     static_assert(zero == ZeroPolicy::fail || zero == ZeroPolicy::error,
                   "NUM-12: an i64 floor division admits only .fail and .error");
@@ -298,9 +299,9 @@ detail::divided<i64, zero> floordiv__i64_i64(i64 lhs, i64 rhs,
 
 /// `mod_<zero>(lhs: i64, rhs: i64)`: the remainder that has the divisor's
 /// sign when it is not zero (NUM-1). It admits `.fail`, the default, and
-/// `.error` (NUM-12).
+/// `.error` (NUM-12). `constexpr`, as `floordiv__i64_i64` is.
 template <ZeroPolicy zero = ZeroPolicy::fail>
-detail::divided<i64, zero>
+constexpr detail::divided<i64, zero>
 mod__i64_i64(i64 lhs, i64 rhs,
              [[maybe_unused]] std::source_location where = std::source_location::current()) {
     static_assert(zero == ZeroPolicy::fail || zero == ZeroPolicy::error,
@@ -452,11 +453,7 @@ inline std::partial_ordering compare_exactly(f64 lhs, i64 rhs) noexcept {
 
 /// TYPE-1, OPS-2: compare each byte as an unsigned octet.
 inline std::strong_ordering compare_octets(const bytes& lhs, const bytes& rhs) {
-    return std::lexicographical_compare_three_way(
-        lhs.data.begin(), lhs.data.end(), rhs.data.begin(), rhs.data.end(),
-        [](char left, char right) {
-            return static_cast<unsigned char>(left) <=> static_cast<unsigned char>(right);
-        });
+    return lhs <=> rhs;
 }
 } // namespace detail
 

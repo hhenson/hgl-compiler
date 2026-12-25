@@ -23,7 +23,7 @@ use crate::program::{Declaration, Module, Program};
 pub(crate) use crate::resolve::Law;
 use crate::resolve::predicate_term;
 use crate::type_facts::names_parameter;
-use crate::types::{ConstantValue, FunctionType, Signature, Type};
+use crate::types::{ConstantValue, FunctionParameter, FunctionType, Signature, Type};
 use crate::{codes, error};
 
 /// GEN-18: a law in a requirement has a predicate head.
@@ -211,10 +211,16 @@ pub(crate) fn holds(
         | Callee::Unread => return None,
         _ => return Some(false),
     };
-    if template.parameters.is_empty()
-        || template.parameters.iter().any(|parameter| {
-            names_parameter(parameter.ty()) || matches!(parameter.ty(), Type::Unknown)
-        })
+    // The operands alone: a candidate's configuration is no slot of the
+    // function type (FN-18), and a law is stated of the operands' type.
+    let operands: Vec<&Type> = template
+        .ordinary_parameters()
+        .map(FunctionParameter::ty)
+        .collect();
+    if operands.is_empty()
+        || operands
+            .iter()
+            .any(|ty| names_parameter(ty) || matches!(ty, Type::Unknown))
     {
         return None;
     }
@@ -230,10 +236,9 @@ pub(crate) fn holds(
                 continue;
             };
             if !names_parameter(domain)
-                && template
-                    .parameters
+                && operands
                     .iter()
-                    .all(|parameter| same_type(domain, parameter.ty()) == Some(true))
+                    .all(|ty| same_type(domain, ty) == Some(true))
             {
                 return Some(true);
             }

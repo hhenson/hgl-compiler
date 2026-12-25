@@ -375,6 +375,7 @@ dependencies = [
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
+ "hgl_value_rules",
  "petgraph",
  "proc-macro2",
  "rowan",
@@ -462,6 +463,10 @@ dependencies = [
  "tempfile",
  "walkdir",
 ]
+
+[[package]]
+name = "hgl_engine"
+version = "2026.12.14"
 
 [[package]]
 name = "hgl_fetch"
@@ -571,6 +576,10 @@ dependencies = [
  "hgl_driver",
  "hgl_hgraph_driver",
 ]
+
+[[package]]
+name = "hgl_value_rules"
+version = "2026.12.14"
 
 [[package]]
 name = "hybrid-array"

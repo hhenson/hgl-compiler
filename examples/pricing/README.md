@@ -247,6 +247,31 @@ test an_update_to_the_reference_pair_is_recognised {
 }
 ```
 
+The change of a tuple says two things: `updated` has each position's new
+value, null where it has none, and `removed` the positions that lost
+theirs ([TYPE-16][types]). So a feed that withdraws its close is told from
+one that changes only the venue:
+
+```hgl
+/** What an update did to the previous close: its new value, or null where the feed withdrew it. */
+export fn close_update(reference: tuple<f64, str>) -> f64? {
+    when modified(reference) {
+        let change = delta_value(reference)
+        let close = change.updated[0]
+        if close != null { return close }
+        for position in change.removed { if position == 0 { return null } }
+    }
+}
+```
+
+```hgl
+test a_withdrawn_close_is_told_from_one_left_alone {
+    assert eval close_update(reference: [(100.0, "XNYS"),
+                                         delta<tuple<f64, str>>(updated: (null, "XLON")),
+                                         delta<tuple<f64, str>>(removed: [0])]) == [100.0, _, null]
+}
+```
+
 When a feed supplies two marks in chronological order, `[-1]` selects the
 latest mark each time it changes ([EXPR-7][expressions]).
 
@@ -278,10 +303,11 @@ passed   executable  examples.pricing::the_backup_fills_in_for_a_venue_with_no_p
 passed   executable  examples.pricing::the_opening_reference_publishes_once
 passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known_one
 passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
+passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_alone
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 rejection cases: 0 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+executable cases: 11 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

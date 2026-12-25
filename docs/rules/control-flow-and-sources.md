@@ -265,6 +265,7 @@ hgraph: partial
 parser: done
 
 - The first `{` outside parentheses, brackets and configuration opens the body of an `if`, `for`, `switch`, `when` or `while`
+- Where the line goes on after that block, the statement read and the rest of the line are `Error` nodes: the syntax error is the line's one report (ERR-9)
 
 ## CTRL-10
 
@@ -285,8 +286,13 @@ hgraph: partial
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
-- Left: An early return inside a consumed conditional used as a call argument is
-  reported (#985).
+- A block or an `if` read as a value whose arm returns (CTRL-5) is written as
+  statements before the statement that reads it (#1585).
+- Left: one that returns is reported in the condition of a `while`, in an operand
+  that runs only sometimes (EXPR-6), after an operand that acts, reads an
+  endpoint or may fail (EXPR-2), and where it assigns a variable that an operand
+  before it reads. A call, a constructed struct, a set and a dictionary count as
+  ones that may fail.
 
 ## CTRL-11
 
@@ -312,6 +318,9 @@ analyser: partial
 - In the generic body, a condition on the field names selects its branch
   in each instance (CTRL-16), and `getattr_(other, name)` reads the same
   field of another value (GEN-19).
+- In a hook a one-name loop over a struct input or a child of one reads none
+  of its payload, so it needs no guard. Each field the body reads needs its
+  own, and a two-name loop needs `all_valid` of what it runs over (TIME-1).
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 
@@ -320,6 +329,8 @@ hgraph: partial
 - Loops over ordinary lists, sets and dictionaries in value code and hooks.
 - An ordinary struct iterable is held once. Each field pass has its own
   bindings and reads from that held value.
+- A one-name loop in a hook holds the endpoint of a child, and holds
+  nothing of an input.
 
 ## CTRL-13
 

@@ -1634,18 +1634,11 @@ impl Emitter<'_> {
         true
     }
 
-    /// The line, counted from 1, that `at` is on in a file declared by the
-    /// current module, read from the analysed program's `hgl_source` line table.
-    /// Returns `0` when `at.file` has no declaration in `self.module` (#1375).
+    /// The line, counted from 1, that `at` is on in its own file, read from
+    /// the analysed program's `hgl_source` line table. The file may be another
+    /// module's: an instance holds the callback its caller wrote (FN-14).
+    /// Returns `0` for a file that is not among the analysed inputs.
     pub(super) fn line_of(&self, at: Location) -> usize {
-        let declared = &self.program.modules[self.module];
-        if !declared
-            .declarations
-            .iter()
-            .any(|declaration| declaration.at.file == at.file)
-        {
-            return 0;
-        }
         self.program.line_of(at).unwrap_or(0)
     }
 
@@ -2000,6 +1993,28 @@ impl Emitter<'_> {
         } else {
             value.to_string()
         }
+    }
+
+    /// [`Emitter::admitted`], of the part of `out` that the positions `path`
+    /// lead to.
+    pub(super) fn admitted_part(&self, view: &str, path: &[usize], value: &str) -> String {
+        if self.marks_invalidation() {
+            let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+            format!("{INVALIDATED}.admit<{}>({view}, {value})", path.join(", "))
+        } else {
+            value.to_string()
+        }
+    }
+
+    /// `invalidate(out.bid)`, `path` the positions that lead to the part, each
+    /// a C++ expression, and `at` where it is written (END-11).
+    pub(super) fn invalidate_part(&self, path: &[String], at: &str) -> String {
+        let made = if self.marks_invalidation() {
+            format!("{INVALIDATED}.part")
+        } else {
+            format!("::{}::invalidate_part", runtime::NAMESPACE)
+        };
+        format!("{made}({OUT}, {{{}}}, {at})", path.join(", "))
     }
 
     /// The statement that stands before a designation is given to the `ref`
@@ -2619,6 +2634,10 @@ fn marks_invalidation(
                     operation: EndpointOperation::Invalidate,
                     inputs: Some(inputs),
                 } => invalidates |= inputs.iter().copied().any(is_out),
+                ExprKind::ChildEndpoint {
+                    operation: EndpointOperation::Invalidate,
+                    child,
+                } => invalidates |= child.place_root().local_read().is_some_and(is_out),
                 ExprKind::Call {
                     callee, arguments, ..
                 } => writes |= lends_out(program, callee, arguments, &is_out),
@@ -2821,6 +2840,7 @@ impl Family for Nodes {
                     return true;
                 };
                 if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::losses::refuses_lost_field(emitter, &result, value)
                     || super::windows::refuses_whole(emitter, value)
                 {
                     return true;
@@ -2846,6 +2866,7 @@ impl Family for Nodes {
                     return true;
                 };
                 if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
+                    || super::losses::refuses_lost_field(emitter, &result, value)
                     || super::windows::refuses_whole(emitter, value)
                 {
                     return true;
@@ -2854,11 +2875,27 @@ impl Family for Nodes {
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 true
             }
-            // TIME-7: "admitted piecewise mutation" of `out` is the
-            // collections' work.
-            Stmt::AssignPlace { place, at, .. } if matches!(place.place_root().kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Out) =>
+            // TIME-7: "admitted piecewise mutation" of `out`, by an index or
+            // a key.
+            Stmt::AssignPlace {
+                place,
+                at,
+                operator,
+                value,
+            } if matches!(place.place_root().kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Out) =>
             {
-                emitter.unsupported(*at, "an assignment to a part of `out`");
+                if operator.is_some()
+                    || !super::out_places::assignment(
+                        emitter,
+                        scope,
+                        (place, value),
+                        *at,
+                        depth,
+                        text,
+                    )
+                {
+                    emitter.unsupported(*at, "an assignment to a part of `out`");
+                }
                 true
             }
             _ => false,

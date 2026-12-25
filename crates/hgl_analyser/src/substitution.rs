@@ -216,20 +216,15 @@ pub(crate) fn substitute(
         // TYPE-16: "In a generic declaration it stays as written until
         // T is known", and is then what the table gives for that T.
         Type::Delta(inner) => Type::delta(substitute(inner, map, member, pack, single, resolve)),
-        // TST-5: a tuple's trace cell names its T (`Type::trace_cell`),
-        // which the tuple's delta formed again would not. A generic
-        // target's parameter that is a tuple naming a parameter,
-        // `tuple<T, T>`, has its own type as its cell while its
-        // arguments are found, and the tuple's cell once they are; so
+        // TST-5: a generic target's parameter that is a tuple naming a
+        // parameter, `tuple<T, T>`, has its own type as its cell while its
+        // arguments are found, and the tuple's delta once they are; so
         // has an atomic one, whose cell is then the value it holds,
         // which publishes whole (TYPE-9), and a window, whose cell is
         // its delta, a type of its own (TYPE-16). A cell that names none
         // is one already: an `atomic<tuple<A, B>>`'s is the tuple itself.
         Type::Trace { cell, style } => {
             let cell = match &**cell {
-                Type::Delta(of) if matches!(**of, Type::Tuple(_)) => {
-                    Type::trace_cell(substitute(of, map, member, pack, single, resolve))
-                }
                 own if names_parameter(own) => {
                     match substitute(own, map, member, pack, single, resolve) {
                         of @ (Type::Tuple(_) | Type::Atomic(_) | Type::RollingWindow { .. }) => {

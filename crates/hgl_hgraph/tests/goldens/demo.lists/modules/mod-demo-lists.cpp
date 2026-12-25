@@ -407,8 +407,8 @@ struct impl_
     {
         // when, line 92 (TIME-3)
         {
-            [[maybe_unused]] const ::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>> only_first_hgl = ::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_value(value_hgl), ::std::nullopt};
-            [[maybe_unused]] const ::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>> only_second_hgl = ::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)};
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_first_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_value(value_hgl), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
             if (::hglrt::checked_value(first_hgl))
             {
                 ::hglrt::publish(out_, only_first_hgl);
@@ -618,7 +618,7 @@ struct impl_
                 ::hglrt::publish(out_, ::std::tuple<::hgraph::Int, ::hgraph::Int>{::hglrt::checked_value(value_hgl), 0});
                 return;
             }
-            [[maybe_unused]] const ::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>> only_second_hgl = ::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)};
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
             ::hglrt::publish(out_, only_second_hgl);
             return;
         }

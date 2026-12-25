@@ -9,6 +9,7 @@
 //! | A read of it in a hook (TIME-1) | `hglrt::checked_value(x)` |
 //! | `return [1, 2]` for it (TIME-7) | `out.set(...)` |
 //! | `delta_value(x)` (TYPE-16) | `hglrt::fn_delta_value(x)`: the whole collection |
+//! | `pair[0]`, `items[1]` of one in a graph (EXPR-7) | `hglrt::atomic_field<0, S>(wiring_, port)`, `hglrt::atomic_element<S>(wiring_, port, 1)`: a node that publishes the part at each whole publication |
 //! | A trace of it (TST-5) | cells of `hglrt::atomic_trace<::hglrt::list<Int>>` |
 //!
 //! An atomic of a nullable composite, `atomic<Quote?>` or
@@ -17,12 +18,13 @@
 //! property `value`, a `W?`"). It is no `TS<Optional<V>>`, the form of
 //! `Quote?`, whose delta is by parts.
 //!
-//! Each is a part of a list or a dictionary too, published whole there. A
-//! trace of a list or a dictionary that holds an atomic is not written
-//! ([`holds_atomic`], hgl-compiler#1429).
+//! Each is a part of a list or a dictionary too, published whole there, and
+//! a trace of either names that delta beside the value it holds
+//! (`tests::held_and_delta`).
 
 use hgl_analyser::hir::{Expr, Publication};
 use hgl_analyser::{NamedKind, Type};
+use hgl_diagnostics::Location;
 
 use super::Emitter;
 use super::forms::Family;
@@ -73,18 +75,26 @@ fn optional(ty: &Type) -> bool {
     matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
 }
 
-/// True where `ty` is a list or a dictionary whose element or value is an
-/// atomic, or another such at any depth. Its C++ value is the payload's
-/// (`composites`), so a trace of it, which is of the C++ type, would take
-/// the payload's own delta, part by part, for an entry's, which is the whole
-/// payload (TYPE-16: "`atomic<V>`: V"); the endpoint's delta says so
-/// (`dict_delta<K, S, S>`) and a trace's cannot yet (hgl-compiler#1429).
-pub(super) fn holds_atomic(ty: &Type) -> bool {
-    match ty {
-        Type::Dict { value: part, .. } | Type::List { element: part, .. } => {
-            matches!(**part, Type::Atomic(_)) || holds_atomic(part)
-        }
-        _ => false,
+impl Emitter<'_> {
+    /// EXPR-7, TYPE-9: the schema of an element of the list that `parent`, an
+    /// `atomic<list<V>>` or `atomic<list<V, N>>`, holds whole: the form of V.
+    /// `None` for any other type.
+    pub(super) fn held_element(&mut self, parent: &Type, at: Location) -> Option<String> {
+        held(self, parent)?;
+        let Type::Atomic(payload) = parent else {
+            return None;
+        };
+        let Type::List { element, .. } = &**payload else {
+            return None;
+        };
+        self.temporal_schema(element, at)
+    }
+
+    /// True where `ty` is an atomic tuple, whose positions a graph reads of
+    /// its whole value (TYPE-9).
+    pub(super) fn held_tuple(&mut self, ty: &Type) -> bool {
+        matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Tuple(_)))
+            && held(self, ty).is_some()
     }
 }
 
@@ -189,7 +199,7 @@ impl Family for Wholes {
         {
             return None;
         }
-        let declared = scope.body.locals[local].ty.clone();
+        let declared = scope.body.locals[local].ty.omission_removed().clone();
         held(emitter, &declared)?;
         let Type::Atomic(payload) = &declared else {
             return None;

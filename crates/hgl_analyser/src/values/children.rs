@@ -25,17 +25,19 @@ use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::{
     Term,
-    terms::{CoreName, Head, Operand},
-    walk,
+    terms::{CollectionMode, CoreName, Head, IterationKind, Operand},
+    walk::{self, Edge},
 };
 use crate::hir;
 use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
-use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step};
+use super::member_calls::MemberName;
+use super::read_state::{ChildOrigin, ChildPath, LiftedChild, Step, WrittenStep, may_admit};
 use super::references::RefRead;
 use super::{BOOL, Fact, Read, Typer};
+use crate::constant::Fault;
 use crate::declared::agree;
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId, PackEndpointSelection,
@@ -112,7 +114,7 @@ pub(super) fn read_whole_all_valid(ty: &Type) -> bool {
     )
 }
 
-impl Typer<'_> {
+impl<'a> Typer<'a> {
     /// True in a hook that reads a temporal input's payload where it is
     /// admitted: a `when`, and `stop` (TIME-4, TIME-5). `start` reads no
     /// input at all, and a `state`'s or a `cache`'s initializer none
@@ -202,6 +204,22 @@ impl Typer<'_> {
                 if let Some(steps) = &mut origin.steps {
                     steps.push(Step::Field(*member));
                 }
+                Some((origin, at))
+            }
+            // GEN-8c: a member whose name each instance gives is a child of
+            // the struct, and which one it is the instance says.
+            ExprKind::DeferredMember { base, .. }
+                if matches!(
+                    base.ty,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) && !self.reads_atomic(base) =>
+            {
+                let (mut origin, at) = self.steps_of(base)?;
+                origin.parent = origin.steps.take();
+                origin.may_be_absent = false;
                 Some((origin, at))
             }
             // A window or atomic child is no collection (TIME-9, TYPE-9):
@@ -433,6 +451,11 @@ impl Typer<'_> {
         }
     }
 
+    /// True when `local` is a temporal input of the node, or its `out`.
+    fn input_or_out(&self, local: LocalId) -> bool {
+        self.is_temporal_input(local) || Some(local) == self.flow.out()
+    }
+
     /// True where `value` is the read, in a hook, of a window's value:
     /// a temporal input or `out` whose type is a window, or a child of
     /// either named when the program is compiled that is one, each read
@@ -444,7 +467,7 @@ impl Typer<'_> {
         }
         match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                (self.is_temporal_input(*local) || Some(*local) == self.flow.out())
+                self.input_or_out(*local)
                     && matches!(
                         self.flow.locals()[*local].ty.omission_removed(),
                         Type::RollingWindow { .. }
@@ -472,7 +495,7 @@ impl Typer<'_> {
         }
         match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                (self.is_temporal_input(*local) || Some(*local) == self.flow.out())
+                self.input_or_out(*local)
                     && can_be_partial(self.flow.locals()[*local].ty.omission_removed())
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => self
@@ -522,39 +545,112 @@ impl Typer<'_> {
     /// read is then the child, and that read is judged where the child
     /// is (`child_read`): the collection is not read whole.
     pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
-        let Some(parent) = following_projection(node) else {
+        let Some(parent) = self.following_read(node) else {
             return false;
         };
         match parent.projection() {
             Some(CoreName::GetItem) => {
                 matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
             }
+            // The member's name is the last token (LEX-9).
             Some(CoreName::GetAttr) => {
-                let Type::Named {
-                    module,
-                    declaration,
-                    kind: NamedKind::Struct,
-                    ..
-                } = ty
-                else {
-                    return false;
-                };
-                let Some(Detail::Struct(read)) =
-                    self.env.program.modules[*module].details.get(*declaration)
-                else {
-                    return false;
-                };
-                // The member's name is the last token (LEX-9).
                 walk::tokens(parent.body(), parent.used)
                     .last()
                     .is_some_and(|name| {
-                        read.members
-                            .iter()
-                            .any(|member| member.name == name.text.as_ref())
+                        self.struct_member(ty, &MemberName::Field(name.text.to_string()))
                     })
             }
-            _ => false,
+            _ => self
+                .member_call(parent)
+                .is_some_and(|(_, name)| self.struct_member(ty, &name)),
         }
+    }
+
+    /// CTRL-12, CTRL-15: `node`, of type `ty`, is what a `for` with one
+    /// name runs over the fields of, `quote` of `for name in quote`: "the
+    /// names come from the type". None of its payload is read, so nothing
+    /// is admitted there, and each field the body reads is judged where
+    /// the body reads it (TIME-1). A second name binds each field's value.
+    pub(super) fn names_fields(&self, node: Written<'_>, ty: &Type) -> bool {
+        // TYPE-9: an `atomic<S>` has the fields of its S.
+        let ty = match ty {
+            Type::Atomic(payload) => payload,
+            ty => ty,
+        };
+        let of_struct = matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        );
+        of_struct
+            && node
+                .body()
+                .parents
+                .parent(node.used.term)
+                .filter(|(_, edge)| *edge == Edge::Domain)
+                .is_some_and(|(parent, _)| {
+                    matches!(node.to(parent).term(), Term::Iterate {
+                        kind: IterationKind::Each,
+                        collect: CollectionMode::Nothing,
+                        binders,
+                        ..
+                    } if binders.len() == 1)
+                })
+    }
+
+    /// CTRL-17: what a `for` over the fields of `sequence`, written at
+    /// `node`, holds from before its first pass. Where it only names the
+    /// fields of a child it holds the endpoint, as an inferred `let` does
+    /// (ERR-14), so an index in it is evaluated once. `None` where it only
+    /// names those of an input, which leaves nothing to evaluate.
+    pub(super) fn held_sequence(&self, node: Written<'_>, sequence: Expr) -> Option<Expr> {
+        let of_input = self.input_of(&sequence).is_some()
+            || matches!(sequence.kind, ExprKind::Local(local) if self.is_temporal_input(local));
+        if !of_input || !self.reads_children() || !self.names_fields(node, &sequence.ty) {
+            return Some(sequence);
+        }
+        self.child_origin(&sequence)?;
+        Some(Expr {
+            ty: Type::Endpoint(Box::new(sequence.ty.clone())),
+            at: sequence.at,
+            kind: ExprKind::ChildEndpointOf(Box::new(sequence)),
+            category: ValueCategory::Unsettled,
+            widened: false,
+        })
+    }
+
+    /// The value `node` reads a part of: the base of a dot or of brackets,
+    /// or the value of a member read written as a call (GEN-19b).
+    fn read_base(&self, node: Written<'a>) -> Option<Written<'a>> {
+        if node.projection().is_some() {
+            return node.operand(Operand::Base);
+        }
+        self.member_call(node).map(|(value, _)| value)
+    }
+
+    /// The name a place is written from, `book` of `book.orders[0]`, or
+    /// the name it is; none where it is written from anything else.
+    pub(super) fn named_root(&self, node: Written<'_>) -> Option<Written<'a>> {
+        let mut root = self.env.program.operand_use(node.owner, node.used);
+        root = root.ungrouped();
+        while let Some(base) = self.read_base(root) {
+            root = base.ungrouped();
+        }
+        matches!(root.term(), Term::Ref(_)).then_some(root)
+    }
+
+    /// The next field or index read of `node`, through grouping, without
+    /// the parentheses it stands in itself (EXPR-1).
+    pub(super) fn following_read<'b>(&self, node: Written<'b>) -> Option<Written<'b>> {
+        let (parent, _) = node.body().parents.parent(node.used.term)?;
+        let parent = node.to(parent);
+        let base = match parent.projection() {
+            Some(_) => parent.operand(Operand::Base)?.used.term,
+            None => self.member_call(parent)?.0.used.term,
+        };
+        (base == node.used.term).then(|| parent.ungrouped())
     }
 
     /// `value`, written at `node`, as a read in a hook: where it reads a
@@ -570,6 +666,12 @@ impl Typer<'_> {
     pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
+        }
+        if self.names_fields(node, &value.ty) && self.input_of(&value).is_some() {
+            return Expr {
+                ty: held_type(self.env.program, &value.ty),
+                ..value
+            };
         }
         // A child named as an endpoint, `parts[1]` of `valid(parts[1])`,
         // is not read.
@@ -767,15 +869,14 @@ impl Typer<'_> {
     /// `all_valid(rows)`, one level deep, does not give").
     fn admit_child(&mut self, path: ChildPath, node: Written<'_>, at: Location, whole: bool) {
         let written = node.text().to_string();
-        let parent = node.operand(Operand::Base);
-        let all_valid_parent = parent.as_ref().map_or_else(
-            || "`all_valid` of its parent".to_string(),
-            |base| format!("`all_valid({})`", base.text()),
-        );
         if whole {
             if self.flow.present().contains(&Fact::AllValid(path.clone())) {
                 return;
             }
+            let all_valid_parent = all_valid_parent(
+                self.read_base(self.env.program.operand_use(node.owner, node.used))
+                    .as_ref(),
+            );
             self.results.diagnostics.emit(
                 error(
                     Category::Phase,
@@ -817,6 +918,17 @@ impl Typer<'_> {
         {
             return;
         }
+        self.unadmitted_child(node, at);
+        // One report for one child on a path.
+        self.flow.prove([Fact::ChildValid(path)]);
+    }
+
+    /// Reports the read of the child written at `node`, standing at `at`,
+    /// which nothing admits (TIME-1).
+    fn unadmitted_child(&mut self, node: Written<'_>, at: Location) {
+        let written = node.text().to_string();
+        let parent = self.read_base(self.env.program.operand_use(node.owner, node.used));
+        let all_valid_parent = all_valid_parent(parent.as_ref());
         self.results.diagnostics.emit(
             error(
                 Category::Phase,
@@ -843,8 +955,6 @@ impl Typer<'_> {
                 },
             )),
         );
-        // One report for one child on a path.
-        self.flow.prove([Fact::ChildValid(path)]);
     }
 
     /// The child an endpoint operation, or an `endpoint<T>` parameter,
@@ -870,10 +980,14 @@ impl Typer<'_> {
         defer_child: bool,
         borrow_pack_entry: bool,
     ) -> Option<Option<Expr>> {
-        let named = node.ungrouped();
-        let root = named.named_root()?;
+        let named = self
+            .env
+            .program
+            .operand_use(node.owner, node.used)
+            .ungrouped();
+        let root = self.named_root(named)?;
         let local = self.local_use(root)?;
-        let projection = named.projection().is_some();
+        let projection = self.read_base(named).is_some();
         if !self.flow.bound_children().contains_key(&local)
             && !(projection && self.is_temporal_input(local))
         {
@@ -1024,6 +1138,81 @@ impl Typer<'_> {
         )
     }
 
+    /// `invalidate` of `argument`, where that is written as a place in the
+    /// node's own `out`, `out.bid` or `out[1]` (END-11: "`out`, or a place in
+    /// `out` that is an endpoint of its own (END-8) and that the node may
+    /// write"); none where it is not so written. The place is named and not
+    /// read; an index in it is read, as any value is.
+    pub(super) fn invalidated_place(&mut self, argument: &SourceUse) -> Option<(ExprKind, Type)> {
+        let named = argument.view().ungrouped();
+        let root = self.named_root(named)?;
+        let out = self
+            .local_use(root)
+            .filter(|&local| Some(local) == self.flow.out())?;
+        if root.at() == named.at() {
+            return None;
+        }
+        let rejected = Some((ExprKind::Unread, Type::Unknown));
+        let hook = self.modes.hook();
+        if hook == Some(Hook::Stop) {
+            self.out_lifecycle(
+                named.at(),
+                "`out` is written only in a `when`, and this is `stop`".to_string(),
+            );
+            return rejected;
+        }
+        let reported = self.results.diagnostics.len();
+        let naming = Some(root.at());
+        let place = self.with_position(Modes::NAMING, naming, |typer| {
+            typer.expression_use(named, None)
+        });
+        // It is no place, or no hook writes `out` here.
+        if self.results.diagnostics.len() != reported || hook != Some(Hook::When) {
+            return rejected;
+        }
+        // FN-16: a `ref` result designates one endpoint whole, which the node
+        // does not write.
+        if self.designates(out) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::BINDING_IMMUTABLE,
+                    named.at(),
+                    "`out` of a `ref` result designates one endpoint whole, and no part of it \
+                     is invalidated"
+                        .to_string(),
+                    "END-11",
+                )
+                .with_note("`invalidate(out)` leaves the result designating nothing"),
+            );
+            return rejected;
+        }
+        if !self.own_place(&place) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::ENDPOINT_ARGUMENT,
+                    named.at(),
+                    format!(
+                        "`invalidate` takes `out` or an endpoint in it, and `{}` is a part of a \
+                         value that is held whole",
+                        named.text()
+                    ),
+                    "END-11",
+                )
+                .with_note("an `atomic<V>`, a window and a `V?` have no child"),
+            );
+            return rejected;
+        }
+        Some((
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::Invalidate,
+                child: Box::new(place),
+            },
+            Type::Unknown,
+        ))
+    }
+
     /// Reports `child`, given to an endpoint at `at`, where that is in
     /// `start` (TIME-5: `start` "gives none to an endpoint operation":
     /// it runs before any input has a value).
@@ -1062,18 +1251,140 @@ impl Typer<'_> {
             key: Some(key),
         }) = self.deferred_pack_selection(child)
         {
-            return vec![Fact::DeferredChildGuard { pack, key }];
+            let path = self.deferred_child_path(child);
+            return vec![Fact::DeferredChildGuard { pack, key, path }];
         }
         Vec::new()
     }
+
+    /// The written path from the pack entry `child` is projected from.
+    fn deferred_child_path(&self, child: &Expr) -> Vec<WrittenStep> {
+        let mut root = child;
+        while let ExprKind::Index { base, .. } | ExprKind::DeferredMember { base, .. } = &root.kind
+        {
+            root = base;
+        }
+        self.selected_entry(root.at)
+            .map(|entry| self.projected_path(entry.view()).0)
+            .unwrap_or_default()
+    }
+
+    /// The steps written from `node` on, outermost first, and the whole
+    /// projection they end at: `[0].bid` of `items[0]` in `items[0][0].bid`.
+    fn projected_path<'t>(&self, node: Written<'t>) -> (Vec<WrittenStep>, Written<'t>) {
+        let mut steps = Vec::new();
+        let mut last = node;
+        while let Some(next) = self.following_read(last) {
+            // GEN-19b: the call written for a member read names its member.
+            let called = self.member_call(next).map(|(_, name)| match name {
+                MemberName::Field(name) => WrittenStep::Member(name),
+                MemberName::Instance(name) => WrittenStep::InstanceMember(name),
+            });
+            steps.push(match next.projection() {
+                None if let Some(member) = called => member,
+                // The member's name is the last token (LEX-9).
+                Some(CoreName::GetAttr) => WrittenStep::Member(
+                    walk::tokens(next.body(), next.used)
+                        .last()
+                        .map(|name| name.text.to_string())
+                        .unwrap_or_default(),
+                ),
+                _ => match next
+                    .operand(Operand::Key)
+                    .map(|key| self.read_value(key, None))
+                {
+                    // One of another type names no child when the program
+                    // is compiled ([`label`]).
+                    Some(Ok(value))
+                        if value.key().is_none()
+                            || matches!(
+                                value,
+                                ConstantValue::Int(_)
+                                    | ConstantValue::Bool(_)
+                                    | ConstantValue::Str(_)
+                                    | ConstantValue::Float(_)
+                                    | ConstantValue::Member(_)
+                            ) =>
+                    {
+                        WrittenStep::Constant(value)
+                    }
+                    Some(Ok(_) | Err(Fault::NotConstant)) => WrittenStep::Runtime,
+                    _ => WrittenStep::Constant(ConstantValue::Unknown),
+                },
+            });
+            last = next;
+        }
+        (steps, last)
+    }
+
+    /// GEN-7: the read projected from `node`, the entry `key` of `pack`,
+    /// whose shape the instance gives. True where a guard on a child of that
+    /// entry settles it here: the read begins with that child's path, and
+    /// its admission is the instance's, or it is of another child, which no
+    /// shape the guard fits admits, and is reported (TIME-1).
+    pub(super) fn deferred_child_read(
+        &mut self,
+        node: Written<'_>,
+        pack: LocalId,
+        key: Option<&PackKey>,
+    ) -> bool {
+        if !self.reads_children() || self.following_read(node).is_none() {
+            return false;
+        }
+        let guards: Vec<_> = self
+            .flow
+            .present()
+            .iter()
+            .filter_map(|fact| match fact {
+                Fact::DeferredChildGuard {
+                    pack: guarded,
+                    key: entry,
+                    path,
+                } if *guarded == pack && key == Some(entry) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let Some(key) = key.filter(|_| !guards.is_empty()) else {
+            return false;
+        };
+        let (path, read) = self.projected_path(node);
+        // ERR-14: an inferred `let` names the child and does not read it.
+        if self.modes.binding_child() == Some(read.at())
+            || guards.iter().any(|guard| may_admit(guard, &path))
+        {
+            return true;
+        }
+        let all_valid = [
+            Fact::AllValid(ChildPath::pack_entry(pack, key.clone())),
+            all_valid_fact(pack),
+            Fact::DeferredPackGuard {
+                pack,
+                all_valid: true,
+            },
+        ];
+        if all_valid
+            .iter()
+            .any(|fact| self.flow.present().contains(fact))
+        {
+            return false;
+        }
+        self.unadmitted_child(read, read.at());
+        // One report for one child on a path.
+        self.flow.prove([Fact::DeferredChildGuard {
+            pack,
+            key: key.clone(),
+            path,
+        }]);
+        true
+    }
 }
 
-/// The next field or index whose base is `node`, through grouping (EXPR-1).
-pub(super) fn following_projection(node: Written<'_>) -> Option<Written<'_>> {
-    let (parent, _) = node.body().parents.parent(node.used.term)?;
-    let parent = node.to(parent);
-    parent.projection()?;
-    (parent.operand(Operand::Base)?.used.term == node.used.term).then_some(parent)
+/// The guard that admits every child of `parent`, as a report names it.
+fn all_valid_parent(parent: Option<&Written<'_>>) -> String {
+    parent.map_or_else(
+        || "`all_valid` of its parent".to_string(),
+        |base| format!("`all_valid({})`", base.text()),
+    )
 }
 
 /// A read of what an endpoint publishes in the cycle, which a node does not
@@ -1140,7 +1451,7 @@ impl Typer<'_> {
     /// value is.
     pub(super) fn own_tick(&mut self, read: OwnTick, at: Location, argument: &SourceUse) -> bool {
         let named = argument.view().ungrouped();
-        let Some(root) = named.named_root() else {
+        let Some(root) = self.named_root(named) else {
             return false;
         };
         let Some(out) = self
@@ -1223,16 +1534,6 @@ impl Typer<'_> {
 }
 
 impl Written<'_> {
-    /// The name a place is written from, `book` of `book.orders[0]`, or
-    /// the name it is; none where it is written from anything else.
-    pub(super) fn named_root(self) -> Option<Self> {
-        let mut root = self.ungrouped();
-        while root.projection().is_some() {
-            root = root.operand(Operand::Base)?.ungrouped();
-        }
-        matches!(root.term(), Term::Ref(_)).then_some(root)
-    }
-
     /// EXPR-7, GEN-19: a direct projection keeps its own reader.
     fn projection(self) -> Option<CoreName> {
         match self.term() {
@@ -1344,6 +1645,17 @@ impl<'a> Typer<'a> {
             .then_some((pack, base))
     }
 
+    /// The selection of a pack entry read at `at`, as it is written.
+    fn selected_entry(&self, at: Location) -> Option<SourceUse> {
+        // A positional argument wrapper can have the same span as the
+        // selection it holds.
+        let written = self
+            .retained_operand(Read::Selection, at)?
+            .retain()
+            .condition_term();
+        (written.span() == at.span).then_some(written)
+    }
+
     /// The identity of a selected input. A declaration can know a written
     /// key before it knows the shape of that entry (FN-19, GEN-7).
     pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
@@ -1353,15 +1665,7 @@ impl<'a> Typer<'a> {
                 key: Some(key.clone()),
             }),
             ExprKind::DeferredPackRead => {
-                // A positional argument wrapper can have the same span
-                // as the selection it holds.
-                let written = self
-                    .retained_operand(super::Read::Selection, value.at)?
-                    .retain()
-                    .condition_term();
-                if written.span() != value.at.span {
-                    return None;
-                }
+                let written = self.selected_entry(value.at)?;
                 let (pack, _) = self.pack_endpoint_base(&written)?;
                 Some(PackEndpointSelection {
                     pack,
@@ -1403,6 +1707,12 @@ impl<'a> Typer<'a> {
             needs_all_valid,
             Some((key, written.text().to_string())),
         );
+    }
+
+    /// Shared input lifecycle and admission checks. Only a whole
+    /// payload read needs all_valid of a struct, tuple or fixed list.
+    pub(super) fn input_read(&mut self, local: LocalId, at: Location, needs_all_valid: bool) {
+        self.input_payload_read(local, at, needs_all_valid, None);
     }
 
     /// Checks a hook's read of a temporal input, or of an entry of an input pack

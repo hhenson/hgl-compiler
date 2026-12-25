@@ -13,7 +13,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::arguments::endpoint_argument;
 use super::control::ValueUse;
-use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::fit::{accepts_float, as_tuple_delta, is_integer_literal, open, whole};
 use super::held::ordinary_place;
 use super::modes::{Initializer, Modes};
 use super::operands::ungrouped;
@@ -67,12 +67,15 @@ impl<'a> Typer<'a> {
                 _ => statements.push(self.unread(&statement)),
             }
         }
-        // TIME-3: "`modified([])` subscribes to no input: the node's
-        // scheduler or alarm is then what wakes the handler. Where the
-        // node injects neither, or its `start` does not use the one it
-        // injects, nothing wakes it: the node is dormant, and the
-        // selector is warned of (`node.no_activation`, ERR-10) ... A
-        // node that is dormant by design acknowledges the warning."
+        // TIME-3: `modified([])` subscribes to no input: the node's
+        // scheduler or alarm is then what wakes the handler. "Where the
+        // node injects neither, or uses the one it injects neither in
+        // `start` nor in a handler whose header subscribes to an input
+        // and has no `scheduled()` alone or as a top-level conjunct,
+        // nothing wakes the handler of an empty selection: that handler
+        // is dormant, and the selector is warned of
+        // (`node.no_activation`, ERR-10) ... A node that has a dormant
+        // handler by design acknowledges the warning."
         if !self.flow.driven() && !self.acknowledges(codes::NODE_NO_ACTIVATION) {
             for selector in self.flow.take_undriven() {
                 self.results.diagnostics.emit(
@@ -82,17 +85,18 @@ impl<'a> Typer<'a> {
                         selector,
                         format!(
                             "`modified([])` subscribes to no input, and nothing else wakes \
-                             `{}`: the node is dormant",
+                             this handler of `{}`: it is dormant",
                             self.env.declaration.name
                         ),
                         "TIME-3",
                     )
                     .with_note(
-                        "a scheduler or an alarm the node injects and uses in `start` wakes \
-                         it: `start { schedule(scheduler, delay) }`",
+                        "a scheduler or an alarm the node injects wakes it, used in `start`, \
+                         `start { schedule(scheduler, delay) }`, or in a handler that an \
+                         input's tick runs and that does not wait for `scheduled()`",
                     )
                     .with_note(
-                        "a node that is dormant by design says so: \
+                        "a node with a handler that is dormant by design says so: \
                          `@suppress_warning(\"node.no_activation\")` before the function",
                     ),
                 );
@@ -523,7 +527,13 @@ impl<'a> Typer<'a> {
         };
         // Each hook is run from its beginning: nothing has returned.
         self.flow.begin_path();
-        self.with_position(Modes::HOOK, Some(hook), |typer| typer.read_hook(node, hook))
+        let read = |typer: &mut Self, node: &SourceUse| {
+            typer.with_position(Modes::HOOK, Some(hook), |typer| typer.read_hook(node, hook))
+        };
+        self.name_pack_tests(node, |typer, node| {
+            read(typer, node);
+        });
+        read(self, node)
     }
 
     fn read_hook(&mut self, node: &SourceUse, hook: Hook) -> Stmt {
@@ -546,15 +556,21 @@ impl<'a> Typer<'a> {
         // manual admission must be dominated by a successful guard"),
         // so the record is learnt first (`header_requires`), and the
         // condition is then read where it stands.
+        self.flow.set_input_woken(false);
         if hook == Hook::When {
             let record = match &header {
                 Some(header) => self.header_requires(header),
                 None => self.header_of(None),
             };
             self.admit(&record);
+            // TIME-3: "An input's wake checks such a header with no wake
+            // of the scheduler or alarm due, so a use under it can ask
+            // for the first. The header's selectors alone are read."
+            let subscribes = !record.subscribed.is_empty() || !record.subscribed_entries.is_empty();
+            self.flow.set_input_woken(subscribes && !record.scheduled);
         }
         let reported = self.results.diagnostics.len();
-        let condition = header.map(|condition| self.condition(&condition));
+        let condition = header.map(|condition| self.header_condition(&condition));
         // A header that is itself rejected says nothing sure of what it
         // admits: the reads in its body are then not judged (ERR-9).
         let rejected = self.results.diagnostics.len() != reported;
@@ -637,11 +653,17 @@ impl<'a> Typer<'a> {
     fn header_requires(&mut self, header: &SourceUse) -> hir::Header {
         let rereads = self.rereads;
         let mark = self.mark();
-        let probe = self.condition(header);
+        let probe = self.header_condition(header);
         let record = self.header_of(Some(&probe));
         self.take_back(mark, false);
         self.rereads = rereads;
         record
+    }
+
+    /// The condition of a `when`, whose Boolean symbols join the forms of
+    /// the header and select no candidate (TIME-3).
+    fn header_condition(&mut self, header: &SourceUse) -> Expr {
+        self.with_position(Modes::HEADER, true, |typer| typer.condition(header))
     }
 
     /// Holds the temporal inputs among `required`, what a `when`
@@ -838,12 +860,6 @@ impl<'a> Typer<'a> {
         self.input_read(local, at, false);
     }
 
-    /// Shared input lifecycle and admission checks. Only a whole
-    /// payload read needs all_valid of a struct, tuple or fixed list.
-    pub(super) fn input_read(&mut self, local: LocalId, at: Location, needs_all_valid: bool) {
-        self.input_payload_read(local, at, needs_all_valid, None);
-    }
-
     /// A value a node publishes to its result: by a `return` in a
     /// hook, an assignment to `out`, or a source's `yield`.
     ///
@@ -915,6 +931,9 @@ impl<'a> Typer<'a> {
                 return (value, Publication::Whole);
             }
             if given_delta {
+                // TYPE-16d: a held tuple of the type of `updated` is no
+                // tuple of the result, and is taken as its delta.
+                let value = as_tuple_delta(value, &delta);
                 let form = change(result, &value.ty);
                 return (value, form);
             }
@@ -1005,13 +1024,6 @@ impl<'a> Typer<'a> {
         self.admits(whole, &value.ty)
             || (is_integer_literal(value) && accepts_float(whole))
             || self.taken(whole, &value.ty).is_some()
-    }
-
-    /// True when the function acknowledges the warning `code` (ERR-10):
-    /// "At a named function, `@suppress_warning(\"node.no_activation\")`
-    /// acknowledges the dormant-node warning for that declaration."
-    fn acknowledges(&self, code: &str) -> bool {
-        crate::resolve::suppresses_warning(self.env.tree().owner(self.env.read_root().owner), code)
     }
 
     /// What a `return` to a `ref` result of type `result`, or `out =` of

@@ -13,6 +13,7 @@
 #include <hglrt/capabilities.h>
 #include <hglrt/failure.h>
 #include <hglrt/host.h>
+#include <hglrt/record.h>
 #include <hglrt/scalar.h>
 #include <hglrt/temporal.h>
 #include <hglrt/traces.h>
@@ -199,7 +200,7 @@ class Run {
 /// cycle. Its graph is built, started and stopped. A run of a test
 /// whose time limit has passed (TST-17, host.h) is stopped, at once where it
 /// starts after the limit, and ends as it does at its end. A failure of the
-/// run escapes, as hgraph gives it.
+/// run escapes, as hgraph gives it. The host records that it ran (record.h).
 Run run(const Entry& entry, const Bounds& bounds = {}, Mode mode = Mode::simulation);
 
 /// Asks the run under way to stop, as its host may (CRUN-2): the cycle under
@@ -221,6 +222,13 @@ Recording<T, D> recording(const Run& ran) {
 }
 
 namespace detail {
+/// `run`, whose `record` begins once its graph is built and is left for the
+/// caller to end. Where the run fails after that and is recorded, `partial`
+/// is given the stopped run before the failure escapes: its store holds what
+/// its nodes put there as they were stopped.
+Run run_into(RunRecord& record, const Entry& entry, const Bounds& bounds, Mode mode,
+             const std::function<void(const Run&)>& partial = {});
+
 /// Where the values the result of the eval of a `T` under way held are kept,
 /// on the thread the eval runs on; none outside an eval.
 template <class T>
@@ -256,20 +264,36 @@ void hold(datetime at, std::optional<T> value) {
 
 /// `eval(...)` (CEVAL-1) of a target whose result is a T: the run of the
 /// entry `entry` within `bounds`, and the trace it recorded, with the values
-/// the result held where the entry gave them (`hold`).
+/// the result held where the entry gave them (`hold`). The host records what
+/// it published (record.h), and what a run that failed had published where its
+/// store has it.
 template <class T, class D = delta_t<T>>
 Recording<T, D> evaluate(const Entry& entry, const Bounds& bounds = {}, Mode mode = Mode::simulation) {
+    detail::RunRecord record(mode == Mode::simulation);
     Held<T> held;
-    Recording<T, D> out;
-    {
-        const detail::Holding<T> keeping(held);
-        const Run ran = run(entry, bounds, mode);
-        out = recording<T, D>(ran);
+    const auto taken = [&held](const Run& ran) {
+        Recording<T, D> out = recording<T, D>(ran);
+        if (!held.empty()) {
+            out.held = std::move(held);
+        }
+        return out;
+    };
+    try {
+        Recording<T, D> out = [&] {
+            const detail::Holding<T> keeping(held);
+            return taken(detail::run_into(record, entry, bounds, mode, [&](const Run& ran) {
+                if (ran.has(run_output)) {
+                    detail::record_cells(record, taken(ran));
+                }
+            }));
+        }();
+        detail::record_cells(record, out);
+        record.ended();
+        return out;
+    } catch (...) {
+        record.broke(std::current_exception());
+        throw;
     }
-    if (!held.empty()) {
-        out.held = std::move(held);
-    }
-    return out;
 }
 
 } // namespace hglrt::testing

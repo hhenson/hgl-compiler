@@ -213,7 +213,9 @@ impl Builder<'_, '_> {
             let given = held.given.iter().position(|&p| p == position);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
-            let mut from = if let Some(index) = given {
+            let mut from = if !parameter.constant && fixed_for_unsized(&parameter.ty, &value.ty) {
+                Err(Unwritten::new(value.at, &reasons::WIRE_FIXED_LIST))
+            } else if let Some(index) = given {
                 let mut of = Operand::Input { index };
                 // ERR-7: reads without a consuming node belong inside the boundary.
                 if held.raw.contains(&position) && reading.is_none() {
@@ -244,6 +246,9 @@ impl Builder<'_, '_> {
                 Ok(of)
             } else if parameter.constant {
                 Ok(self.ordinary(value))
+            } else if leaves_out(&parameter.ty, value) {
+                let ty = parameter.ty.clone();
+                Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
@@ -291,13 +296,8 @@ impl Builder<'_, '_> {
             }
             // TYPE-10: fixed entries taken as an unsized list, including held captures.
             if parameter.constant
-                && let (
-                    Type::List { size: None, .. },
-                    Type::List {
-                        element,
-                        size: Some(_),
-                    },
-                ) = (unwidened(&parameter.ty), &value.ty)
+                && fixed_for_unsized(&parameter.ty, &value.ty)
+                && let Type::List { element, .. } = &value.ty
             {
                 input.entries = Some((
                     Type::List {
@@ -426,6 +426,13 @@ impl Builder<'_, '_> {
     }
 }
 
+/// True where `value`, written for a temporal parameter of `ty`, is the
+/// argument left out (UNIT-8): a `null` where the type is a `V?` of a V that
+/// is no ordinary value, whose `?` says only that (TYPE-14).
+fn leaves_out(ty: &Type, value: &Expr) -> bool {
+    !std::ptr::eq(ty, ty.omission_removed()) && matches!(value.kind, ExprKind::Literal(Value::Null))
+}
+
 impl Input {
     pub(super) fn new(
         index: usize,
@@ -444,6 +451,17 @@ impl Input {
                 .then(|| (parameter.ty.clone(), parameter.at)),
         }
     }
+}
+
+/// TYPE-10: whether a list of a fixed size is given to an unsized parameter.
+fn fixed_for_unsized(parameter: &Type, given: &Type) -> bool {
+    matches!(
+        (unwidened(parameter), given.omission_removed()),
+        (
+            Type::List { size: None, .. },
+            Type::List { size: Some(_), .. }
+        )
+    )
 }
 
 pub(crate) fn default_operand(parameter: usize, default: DefaultValue) -> Operand {

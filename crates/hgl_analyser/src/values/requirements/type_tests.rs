@@ -1,17 +1,22 @@
 //! `T is S` as a condition (EXPR-34, CTRL-16): which conditions hold a test of
-//! a type, the two types it compares in this reading, and what the condition
-//! comes to. `control` selects the branch by it, and `expressions` gives a test
-//! its value. The relation is the one that a `requires` asks (GEN-3e).
+//! a type, the two types it compares in this reading, what the condition
+//! comes to, and how a test of a value names a generic parameter. `control`
+//! selects the branch by it, and `expressions` gives a test its value. The
+//! relation is the one that a `requires` asks (GEN-3e).
 
 use crate::body::Term;
 use crate::body::operators::{BinaryOperator, UnaryOperator};
+use crate::body::origin::TokenSite;
 use crate::body::terms::{CoreName, Head, Operand, Predicate};
 use crate::constant::Fault;
+use crate::program::{LocalKind, Naming};
+use crate::type_facts::mentions_any;
 use crate::types::{Argument, ConstantValue, Scalar, Type};
-use crate::values::fit::is_or_inherits;
+use crate::values::fit::{is_or_inherits, whole};
+use crate::values::modes::Modes;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
-use hgl_diagnostics::Category;
+use hgl_diagnostics::{Category, Location};
 
 impl Typer<'_> {
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
@@ -51,6 +56,22 @@ impl Typer<'_> {
         matches!(given, Some((_, Argument::Constant(_))))
     }
 
+    /// EXPR-34, condition 7: "S is a type". Reports the right side of a test
+    /// where the call has made it a value.
+    pub(in crate::values) fn reject_given_value(&mut self, side: &SourceUse) -> bool {
+        let value = self.gives_value(side);
+        if value {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_NOT_A_TYPE,
+                side.at(),
+                "this is given a value, and a test takes a type here".to_string(),
+                "EXPR-34",
+            ));
+        }
+        value
+    }
+
     /// EXPR-34: resolves the two types that the test `node` compares in this
     /// reading, for [`Typer::constant_condition`].
     pub(in crate::values) fn resolve_tested_types(&mut self, node: &SourceUse) {
@@ -58,14 +79,7 @@ impl Typer<'_> {
             let Some(side) = node.operand(side) else {
                 continue;
             };
-            if self.gives_value(&side) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_NOT_A_TYPE,
-                    side.at(),
-                    "this is given a value, and a test takes a type here".to_string(),
-                    "EXPR-34",
-                ));
+            if self.reject_given_value(&side) {
                 continue;
             }
             if let Some(ty) = self.written_type_at(side.owner, side.used) {
@@ -164,6 +178,106 @@ impl Typer<'_> {
             let typed = self.typed_value(condition.view(), Some(&expected)).ok()?;
             typed.evaluation_failed().then_some(Folded::Fails)
         })
+    }
+}
+
+impl Naming {
+    fn of(ty: &Type) -> Self {
+        match ty {
+            Type::Nullable(inner) | Type::Atomic(inner) => Self::of(inner),
+            Type::Parameter { .. } | Type::PackMember { .. } => Self::Itself,
+            ty if mentions_any(ty) => Self::Within,
+            _ => Self::Nothing,
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// EXPR-34, conditions 3 and 5: what the declaration says of the test at
+    /// `at`, of a value of the type `held` and the S `of`, the types they have
+    /// in this reading. An instance's types name no parameter: it takes what
+    /// the declaration's own reading has recorded, by a trial in a branch that
+    /// is left to the instances ([`Typer::name_tests`]).
+    pub(in crate::values) fn test_naming(&self, at: Location, held: &Type, of: &Type) -> Naming {
+        let program = self.env.program;
+        if !self.env.instance().is_empty() {
+            // One that the declaration could not type rejects nothing.
+            return program.declared_test(at).unwrap_or(Naming::Within);
+        }
+        let naming = match (Naming::of(held), Naming::of(of)) {
+            (Naming::Itself, _) => Naming::Itself,
+            (Naming::Nothing, Naming::Nothing) => Naming::Nothing,
+            _ => Naming::Within,
+        };
+        if !self.modes.naming_tests() {
+            // The declaration judges it here, and an instance not again.
+            program.declare_test(at, naming.max(Naming::Within));
+        } else if whole(held) && whole(of) {
+            program.declare_test(at, naming);
+        }
+        naming
+    }
+
+    /// EXPR-34, conditions 3 and 5: reads each of `parts`, which is left to the
+    /// instances (GEN-7, GEN-7j), for what the types of the tests `x is S` in
+    /// it name in the declaration. An instance judges what the part does:
+    /// nothing else of this reading is kept.
+    pub(in crate::values) fn name_tests(
+        &mut self,
+        parts: impl IntoIterator<Item = SourceUse>,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
+        if !self.env.instance().is_empty() {
+            return;
+        }
+        for part in parts {
+            let tests_value = |inner: SourceUse| {
+                inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
+            };
+            if !part.operations().any(tests_value) {
+                continue;
+            }
+            let program = self.env.program;
+            let mark = self.mark();
+            let reports = self.results.diagnostics.len();
+            let rejected = program.rejected_instances.borrow().len();
+            let allowance = (self.rereads, self.spent);
+            self.with_position(Modes::NAMING_TESTS, true, |typer| read(typer, &part));
+            self.take_back(mark, false);
+            // The allowance that it spent is not the program's (EXPR-5).
+            (self.rereads, self.spent) = allowance;
+            self.results.drop_diagnostics(reports);
+            program.rejected_instances.borrow_mut().truncate(rejected);
+        }
+    }
+
+    /// [`Typer::name_tests`] of a whole body whose declaration takes a type
+    /// pack: what its ordinary reading has of an entry says no type (FN-19).
+    pub(in crate::values) fn name_pack_tests(
+        &mut self,
+        body: &SourceUse,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
+        let signature = self.env.signature;
+        let packs = (signature.parameters.iter())
+            .any(|parameter| parameter.type_pack(&signature.generics).is_some());
+        self.name_tests(packs.then(|| body.clone()), read);
+    }
+
+    /// [`Typer::name_tests`] of the passes over the keys of a type pack,
+    /// which only an instance has (GEN-17): `body` is read once, with `key`
+    /// as the name it binds.
+    pub(in crate::values) fn name_pass_tests(
+        &mut self,
+        key: &TokenSite,
+        body: Option<SourceUse>,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
+        let at = Location::new(self.env.file, key.span);
+        self.name_tests(body, |typer, body| {
+            typer.declare(&key.text, at, LocalKind::Iteration, Type::Unknown, true);
+            read(typer, body);
+        });
     }
 }
 

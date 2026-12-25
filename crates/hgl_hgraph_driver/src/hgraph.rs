@@ -12,6 +12,7 @@ mod debug_tests;
 mod plan;
 mod prepare;
 mod providers;
+mod record;
 mod results;
 mod sdk;
 mod stamp;
@@ -30,7 +31,7 @@ use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_hgraph::Output;
 use hgl_hgraph::provider::ProviderFiles;
-use hgl_runner::{CaseSelection, Selection};
+use hgl_runner::{CaseKind, CaseSelection, Selection};
 use hgl_source::SourceMap;
 
 use super::case_outcome::CaseOutcome;
@@ -43,6 +44,7 @@ use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use plan::{Action, NativeTest, TestCase};
 use providers::{Files, Providers};
+use record::{RecordFile, TestRecord};
 use results::{Said, read_results};
 
 use sdk::{Description, Toolchain};
@@ -401,6 +403,14 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     if let Some(directory) = arguments.debug_build.as_deref() {
         return debug_tests::run(arguments, directory, selection, paths);
     }
+    let record = match arguments.record.as_deref().map(RecordFile::create) {
+        None => None,
+        Some(Ok(record)) => Some(record),
+        Some(Err(reason)) => {
+            eprintln!("hgl: {reason}");
+            return ExitCode::from(super::EXIT_FAILED);
+        }
+    };
     let interrupt = match Interrupt::watch(None) {
         Ok(interrupt) => interrupt,
         Err(reason) => return commands::build_error(reason),
@@ -414,7 +424,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
                 .as_ref()
                 .map(|()| (&session, &built.description))
                 .map_err(String::as_str);
-            return show_tests(cases, selection, run);
+            return show_tests(cases, selection, run, record);
         }
         Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
         Err(status) => return status,
@@ -461,7 +471,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Err(problems) => return super::print_problems(&sources, &problems),
     };
     if chosen.is_empty() {
-        return super::print_empty_test_selection(selection.source_files.is_some());
+        let shown = super::print_empty_test_selection(selection.source_files.is_some());
+        return write_record(record, &[], shown);
     }
     if !chosen
         .iter()
@@ -474,14 +485,14 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         {
             let _ = write(&output.files, &session.workspace.directory);
         }
-        return print_cases(&chosen, Err("the target gave it no outcome"));
+        return print_cases(&chosen, Err("the target gave it no outcome"), record);
     }
     match session {
         Ok((session, key)) => match session.finish_build(&key, &written, &program, &interrupt) {
-            Ok(description) => print_cases(&chosen, Ok((&session, &description))),
-            Err(reason) => print_cases(&chosen, Err(&reason)),
+            Ok(description) => print_cases(&chosen, Ok((&session, &description)), record),
+            Err(reason) => print_cases(&chosen, Err(&reason), record),
         },
-        Err(reason) => print_cases(&chosen, Err(&reason)),
+        Err(reason) => print_cases(&chosen, Err(&reason), record),
     }
 }
 
@@ -509,18 +520,42 @@ fn show_tests(
     cases: &[TestCase],
     selection: &Selection,
     run: Result<(&BuildSession, &Description), &str>,
+    record: Option<RecordFile>,
 ) -> ExitCode {
     match select_tests(cases, selection) {
         Ok(chosen) if chosen.is_empty() => {
-            super::print_empty_test_selection(selection.source_files.is_some())
+            let shown = super::print_empty_test_selection(selection.source_files.is_some());
+            write_record(record, &[], shown)
         }
-        Ok(chosen) => print_cases(&chosen, run),
+        Ok(chosen) => print_cases(&chosen, run, record),
         Err(problems) => super::print_problems(&SourceMap::new(), &problems),
     }
 }
 
-/// Reports checked or unsupported cases and runs the built ones by host.
-fn print_cases(cases: &[&TestCase], run: Result<(&BuildSession, &Description), &str>) -> ExitCode {
+/// Writes `tests` to the record, where one is kept, and gives the status of
+/// the command, which is otherwise `status`.
+fn write_record(
+    record: Option<RecordFile>,
+    tests: &[(&str, TestRecord)],
+    status: ExitCode,
+) -> ExitCode {
+    match record.map(|record| record.write(tests)) {
+        Some(Err(reason)) => {
+            eprintln!("hgl: {reason}");
+            ExitCode::from(super::EXIT_FAILED)
+        }
+        _ => status,
+    }
+}
+
+/// Reports checked or unsupported cases and runs the built ones by host. The
+/// record, where one is kept, has the executable ones in the same order.
+fn print_cases(
+    cases: &[&TestCase],
+    run: Result<(&BuildSession, &Description), &str>,
+    record: Option<RecordFile>,
+) -> ExitCode {
+    let mut recorded = BTreeMap::new();
     let mut outcomes: Vec<_> = cases
         .iter()
         .map(|case| match &case.action {
@@ -570,7 +605,9 @@ fn print_cases(cases: &[&TestCase], run: Result<(&BuildSession, &Description), &
             &launches,
             libraries.as_ref(),
             session.jobs.as_deref(),
+            record.is_some(),
         );
+        recorded.extend(launched.records);
         for (slot, outcome) in launched.outcomes {
             outcomes[slot] = outcome;
         }
@@ -584,7 +621,17 @@ fn print_cases(cases: &[&TestCase], run: Result<(&BuildSession, &Description), &
         .zip(outcomes)
         .map(|(case, outcome)| (case.identity.as_str(), case.kind, outcome))
         .collect();
-    super::print_outcomes(&outcomes)
+    let shown = super::print_outcomes(&outcomes);
+    let tests: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .filter(|(_, case)| case.kind == CaseKind::Executable)
+        .map(|(slot, case)| {
+            let test = recorded.remove(&slot).unwrap_or_default();
+            (case.identity.as_str(), test)
+        })
+        .collect();
+    write_record(record, &tests, shown)
 }
 
 /// One host run and the cases supplied to it.
@@ -595,8 +642,13 @@ struct Launch<'o> {
     limit: Option<Duration>,
 }
 
+/// What became of the tests of a launch or of several, each by its position
+/// among those asked to run, and the results files written.
+#[derive(Default)]
 struct LaunchBatch {
     outcomes: Vec<(usize, CaseOutcome)>,
+    /// Of the tests whose results were read.
+    records: Vec<(usize, TestRecord)>,
     written: Vec<String>,
 }
 
@@ -604,12 +656,14 @@ struct LaunchBatch {
 /// says or the machine has cores, each with `libraries`, a variable and
 /// its value, in its environment where there is one
 /// (`sdk::library_path`), and gives what became of each test, by its
-/// position among those asked to run.
+/// position among those asked to run. Each records its runs where
+/// `recording`.
 fn launch_all(
     workspace: &Workspace,
     launches: &[Launch],
     libraries: Option<&(&'static str, OsString)>,
     jobs: Option<&str>,
+    recording: bool,
 ) -> LaunchBatch {
     let threads = jobs
         .and_then(|jobs| jobs.parse::<usize>().ok())
@@ -623,28 +677,22 @@ fn launch_all(
         let handles: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
-                    let mut batch = LaunchBatch {
-                        outcomes: Vec::new(),
-                        written: Vec::new(),
-                    };
+                    let mut batch = LaunchBatch::default();
                     loop {
                         let taken = next.fetch_add(1, Ordering::Relaxed);
                         let Some(launch) = launches.get(taken) else {
                             break;
                         };
-                        let (outcomes, result_file) =
-                            launch_one(workspace, launch, taken, libraries);
+                        let launched = launch_one(workspace, launch, taken, libraries, recording);
                         // Only the cases that ran are counted, whether or
                         // not the launch started or ran to its end.
-                        let ran = outcomes
+                        let ran = launched
+                            .outcomes
                             .iter()
                             .filter(|(_, outcome)| !matches!(outcome, CaseOutcome::NotRun(_)))
                             .count();
                         progress::advance_by(Phase::Testing, ran);
-                        batch.outcomes.extend(outcomes);
-                        if let Some(result_file) = result_file {
-                            batch.written.push(result_file);
-                        }
+                        batch.extend(launched);
                     }
                     batch
                 })
@@ -659,33 +707,40 @@ fn launch_all(
             })
             .collect()
     });
-    let mut combined = LaunchBatch {
-        outcomes: Vec::new(),
-        written: Vec::new(),
-    };
+    let mut combined = LaunchBatch::default();
     for part in ran {
-        combined.outcomes.extend(part.outcomes);
-        combined.written.extend(part.written);
+        combined.extend(part);
     }
     combined
 }
 
+impl LaunchBatch {
+    fn extend(&mut self, other: Self) {
+        self.outcomes.extend(other.outcomes);
+        self.records.extend(other.records);
+        self.written.extend(other.written);
+    }
+}
+
 /// Runs one executable, the `position`th of the runs, on its tests, with
 /// `libraries` in its environment where there is one, and reads what
-/// became of each from the results it writes.
+/// became of each, and what its runs published where `recording`, from the
+/// results it writes.
 fn launch_one(
     workspace: &Workspace,
     launch: &Launch,
     position: usize,
     libraries: Option<&(&'static str, OsString)>,
-) -> (Vec<(usize, CaseOutcome)>, Option<String>) {
+    recording: bool,
+) -> LaunchBatch {
     let stem = launch.stem;
-    let all = |reason: String| -> Vec<(usize, CaseOutcome)> {
-        launch
+    let all = |reason: String| LaunchBatch {
+        outcomes: launch
             .tests
             .iter()
             .map(|(slot, _, _)| (*slot, CaseOutcome::NotRun(reason.clone())))
-            .collect()
+            .collect(),
+        ..LaunchBatch::default()
     };
     // A results file for each run, by its position among them.
     let relative = format!("results/{stem}.{position}.txt");
@@ -703,44 +758,53 @@ fn launch_one(
             .map_err(|error| format!("{} could not be made: {error}", results.display())),
     };
     if let Err(reason) = cleared {
-        return (all(reason), None);
+        return all(reason);
     }
-    // `EXECUTABLE RESULTS NAME...`: the runtime library's test host
-    // (`hglrt/testing.h`).
+    // `EXECUTABLE [--record] RESULTS NAME...`: the runtime library's test host
+    // (`hglrt/host.h`).
     let executable = workspace.test_executable(stem);
     let mut command = Command::new(&executable);
     if let Some((variable, value)) = libraries {
         command.env(variable, value);
     }
     command
+        .args(recording.then_some("--record"))
         .arg(&results)
         .args(launch.tests.iter().map(|(_, identity, _)| identity));
     let (finished, timed_out) = match finish(&mut command, launch.limit) {
         Ok(finished) => finished,
         Err(error) => {
-            return (
-                all(format!(
-                    "{} could not be run: {error}",
-                    executable.display()
-                )),
-                None,
-            );
+            return all(format!(
+                "{} could not be run: {error}",
+                executable.display()
+            ));
         }
     };
+    let recorded = read_results(
+        &fs::read_to_string(&results).unwrap_or_default(),
+        launch.tests.len(),
+    );
+    let records = recorded
+        .iter()
+        .zip(&launch.tests)
+        .map(|(recorded, (slot, _, test))| (*slot, TestRecord::of(recorded, test)));
     // TST-17: a test still running at its limit has failed.
     if let (true, Some(limit)) = (timed_out, launch.limit) {
         let said = format!(
             "timed out: it was still running after its limit of {}",
             seconds(limit)
         );
-        return (
-            launch
+        return LaunchBatch {
+            outcomes: launch
                 .tests
                 .iter()
                 .map(|(slot, _, _)| (*slot, CaseOutcome::Failed(said.clone())))
                 .collect(),
-            Some(relative),
-        );
+            records: records
+                .map(|(slot, record)| (slot, record.timed_out()))
+                .collect(),
+            written: vec![relative],
+        };
     }
     let printed = String::from_utf8_lossy(&finished.stderr);
     let last = printed
@@ -749,21 +813,16 @@ fn launch_one(
         .find(|line| !line.trim().is_empty())
         .unwrap_or("it printed no error");
     let stopped = format!("the executable stopped ({}): {last}", finished.status);
-    let recorded = fs::read_to_string(&results).unwrap_or_default();
-    let outcomes = read_results(&recorded, launch.tests.len())
+    let records = records.collect();
+    let outcomes = recorded
         .into_iter()
         .zip(&launch.tests)
         .map(|(recorded, (slot, _, test))| {
             let outcome = match recorded.said {
                 Some(Said::Passed) => CaseOutcome::Passed,
                 Some(Said::Failed { line, message }) => {
-                    match line.and_then(|line| {
-                        test.statements
-                            .iter()
-                            .rev()
-                            .find(|(start, _)| *start <= line)
-                    }) {
-                        Some((_, at)) => CaseOutcome::Failed(format!("{at}: {message}")),
+                    match line.and_then(|line| test.statement(line)) {
+                        Some(at) => CaseOutcome::Failed(format!("{at}: {message}")),
                         None => CaseOutcome::Failed(message),
                     }
                 }
@@ -782,7 +841,11 @@ fn launch_one(
             (*slot, outcome)
         })
         .collect();
-    (outcomes, Some(relative))
+    LaunchBatch {
+        outcomes,
+        records,
+        written: vec![relative],
+    }
 }
 
 /// Runs `command` to its end, and gives what it printed and how it

@@ -14,13 +14,15 @@ use super::{
 use crate::body::Site;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
 use crate::constant::Scope;
-use crate::declared::{names_parameter, same_type, substitute_within};
+use crate::declared::{names_parameter, same_type, substitute_with_members, substitute_within};
+use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
 use crate::values::fit::{is_or_inherits, known_same, parents_above, whole};
 use crate::values::inference::unsaid;
+use crate::values::pack_lengths::keyed_by_name;
 use crate::values::read_flow::StatedOf;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -31,8 +33,10 @@ use std::cell::RefCell;
 /// call gives each, with each quantifier's name as the body's own.
 #[derive(Clone)]
 struct Given<'g> {
+    program: &'g Program,
     parameters: &'g [GenericParameter],
     generics: &'g [Argument],
+    type_packs: &'g [TypePackArgument],
     names: Vec<(Location, Argument)>,
 }
 
@@ -41,6 +45,84 @@ impl Given<'_> {
         let names = self.names.iter().map(|(at, name)| (*at, name));
         let own = self.parameters.iter().map(|generic| generic.at);
         own.zip(self.generics).chain(names).collect()
+    }
+
+    /// The body's own pack that the call gives the callee's pack at `pack`,
+    /// whole and alone: the two then have the same types (GEN-10d).
+    fn pack_given(&self, pack: Location) -> Option<Location> {
+        let slot = self.parameters.iter().position(|slot| slot.at == pack)?;
+        let given = (self.type_packs.iter()).find(|given| given.parameter == slot)?;
+        match given.types.as_slice() {
+            [ty @ Type::Parameter { .. }] => given.element_source(ty).0,
+            _ => None,
+        }
+    }
+
+    /// The same where the two have the same keys too, `0` to the last. A pack
+    /// of named inputs can have names for keys (GEN-17, GEN-32), which a
+    /// tuple of its types does not have.
+    fn positional_pack_given(&self, pack: Location) -> Option<Location> {
+        let source = self.pack_given(pack)?;
+        let slot = self.parameters.iter().position(|slot| slot.at == pack)?;
+        let given = (self.type_packs.iter()).find(|given| given.parameter == slot)?;
+        let positional = (given.keys.iter()).all(|key| matches!(key, PackKey::Position(_)))
+            && !keyed_by_name(self.program, pack)
+            && !keyed_by_name(self.program, source);
+        positional.then_some(source)
+    }
+
+    /// Whether the call gives a type for each generic parameter of the
+    /// callee that `written` names, and each member that it names is one of
+    /// a pack of the body's. One that is not given would stand in the type
+    /// as the body's own, where a declaration calls itself.
+    fn supplies(&self, written: &Type) -> bool {
+        let slot = |at| self.parameters.iter().position(|slot| slot.at == at);
+        !written.any_part(
+            &|part| match part {
+                Type::PackMember { pack, .. } => {
+                    slot(*pack).is_some() && self.positional_pack_given(*pack).is_none()
+                }
+                Type::Parameter { at, .. } => slot(*at).is_some_and(|slot| {
+                    matches!(self.parameters[slot].kind, GenericKind::Pack { .. })
+                        || !matches!(self.generics.get(slot), Some(Argument::Type(_)))
+                }),
+                Type::Function(function) => (function.named_pack.as_ref())
+                    .is_some_and(|reflected| slot(reflected.at).is_some()),
+                _ => false,
+            },
+            &|_| false,
+        )
+    }
+
+    /// `ty`, written in the callee, with what the call gives in place, and
+    /// each member of a pack passed on whole that of the body's pack.
+    fn placed(&self, ty: &Type, own: &[GenericParameter]) -> Type {
+        let map = self.map();
+        let constant_at = |at| match map.iter().find(|(of, _)| *of == at)?.1 {
+            Argument::Constant(constant) => Some(constant.value.clone()),
+            _ => None,
+        };
+        // The key of the two quantifiers is one, by the name the body gives it.
+        let named = |key: &Constant| {
+            map.iter().find_map(|(at, given)| match given {
+                Argument::Constant(given) if matches!(key.value, ConstantValue::Parameter { at: of, .. } if of == *at) => {
+                    Some(given.clone())
+                }
+                _ => None,
+            })
+        };
+        let member = |pack, _: &str, key: &Constant| {
+            let pack = self.positional_pack_given(pack)?;
+            Some(Type::PackMember {
+                pack,
+                name: own.iter().find(|generic| generic.at == pack)?.name.clone(),
+                key: named(key).unwrap_or_else(|| Constant {
+                    text: key.text.clone(),
+                    value: key.value.substituted(&constant_at),
+                }),
+            })
+        };
+        substitute_with_members(ty, &map, &member, 1)
     }
 }
 
@@ -63,7 +145,7 @@ impl Typer<'_> {
     /// call is judged for what the body admits, so not for the `i64` of
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
-    fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+    pub(super) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let own = program.modules.iter().enumerate().find_map(|(at, module)| {
@@ -119,7 +201,7 @@ impl Typer<'_> {
     pub(in crate::values) fn stated_parts(
         &self,
         callee: (usize, usize),
-        generics: &[Argument],
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
         condition: &SourceUse,
     ) -> Vec<Site> {
         let program = self.env.program;
@@ -140,8 +222,10 @@ impl Typer<'_> {
             &mut conjuncts,
         );
         let given = Given {
+            program,
             parameters,
             generics,
+            type_packs,
             names: Vec::new(),
         };
         let mut left = vec![condition.condition_term()];
@@ -174,7 +258,9 @@ impl Typer<'_> {
         let (callee, own) = (&callee.condition_term(), &own.condition_term());
         if callee.quantifier().is_some() || own.quantifier().is_some() {
             return callee.quantifier() == own.quantifier()
-                && self.same_field_test(callee, own, given).unwrap_or(false);
+                && (self.same_field_test(callee, own, given))
+                    .or_else(|| self.same_pack_test(callee, own, given))
+                    .unwrap_or(false);
         }
         if callee.predicate() != own.predicate() {
             return false;
@@ -188,7 +274,11 @@ impl Typer<'_> {
         match callee.predicate() {
             Some(Predicate::Not) => sides(Operand::Sole),
             Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
-            Some(Predicate::Call) => false,
+            // The pass of a quantifier over a pack has no answer to record:
+            // an instance answers it for the types it has (GEN-7e).
+            Some(Predicate::Call) => {
+                !given.names.is_empty() && self.same_requirement(callee, own, given)
+            }
             Some(relation) => {
                 let (Some((left, right)), Some((own_left, own_right))) =
                     (callee.predicate_pair(), own.predicate_pair())
@@ -233,6 +323,86 @@ impl Typer<'_> {
             .names
             .push((at, Argument::Type(Type::Parameter { name, at: own_at })));
         Some(self.same_condition(&callee.iteration_body()?, &own.iteration_body()?, &given))
+    }
+
+    /// GEN-10: two quantifiers over the types, or the keys, of a pack that
+    /// the body passes on whole, whose bodies are one condition of each.
+    fn same_pack_test(
+        &self,
+        callee: &SourceUse,
+        own: &SourceUse,
+        given: &Given<'_>,
+    ) -> Option<bool> {
+        let (view, pack) = pack_view(callee.iteration_domain()?)?;
+        let (own_view, own_pack) = pack_view(own.iteration_domain()?)?;
+        let local = |name: &SourceUse| match self.binding(name)? {
+            Binding::Local { at, .. } => Some(*at),
+            _ => None,
+        };
+        if self.binding(&view).is_some()
+            || self.binding(&own_view).is_some()
+            || view.bare_name() != own_view.bare_name()
+        {
+            return Some(false);
+        }
+        let (pack, by_key) = (local(&pack)?, view.bare_name() == Some("arg_keys"));
+        let source = if by_key {
+            given.positional_pack_given(pack)
+        } else {
+            given.pack_given(pack)
+        };
+        if source? != local(&own_pack)? {
+            return Some(false);
+        }
+        let bound = |node: &SourceUse| {
+            let name = node.quantifier_name()?;
+            let at = Location::new(node.view().at().file, name.span);
+            Some((at, name.text.to_string()))
+        };
+        let ((at, _), (own_at, name)) = (bound(callee)?, bound(own)?);
+        let one = if by_key {
+            Argument::Constant(Constant {
+                text: name.clone(),
+                value: ConstantValue::Parameter { name, at: own_at },
+            })
+        } else {
+            Argument::Type(Type::Parameter { name, at: own_at })
+        };
+        let mut given = given.clone();
+        given.names.push((at, one));
+        Some(self.same_condition(&callee.iteration_body()?, &own.iteration_body()?, &given))
+    }
+
+    /// GEN-16: two requirements of one operator, supplied alike. The callee
+    /// may be of another module, `core` included.
+    fn same_requirement(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        let program = self.env.program;
+        let written = |node: &SourceUse| Some(&program.written_of(node.owner, node.used)?.ty);
+        let read = |call: &SourceUse, type_at: &dyn Fn(&Type) -> Option<Type>| {
+            self.requirement_read(call, &|node| {
+                type_at(written(node)?).map(strip_null_where_resolved)
+            })
+        };
+        let generics = &self.env.signature.generics;
+        let asked = read(callee, &|ty| {
+            given.supplies(ty).then(|| given.placed(ty, generics))
+        });
+        let (Some(asked), Some(stated)) = (asked, read(own, &|ty| Some(ty.clone()))) else {
+            return false;
+        };
+        let (operator, operands, result, asking) = asked;
+        let (stated, own_operands, own_result, own_asking) = stated;
+        let same =
+            |(ty, own): (&Type, &Type)| whole(ty) && whole(own) && same_type(ty, own) == Some(true);
+        operator == stated
+            && asking == own_asking
+            && operands.len() == own_operands.len()
+            && operands.iter().zip(&own_operands).all(same)
+            && match (&result, &own_result) {
+                (Some(result), Some(own)) => same((result, own)),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     /// The type a bare name of a generic parameter, or of a quantifier's
@@ -281,10 +451,10 @@ impl Typer<'_> {
         let program = self.env.program;
         let written = &program.written_of(callee.owner, callee.used)?.ty;
         let own = &program.written_of(own.owner, own.used)?.ty;
-        if !identity::supplied(written, given.parameters, (given.generics, &[])) {
+        if !given.supplies(written) {
             return None;
         }
-        let ty = substitute_within(written, &given.map());
+        let ty = given.placed(written, &self.env.signature.generics);
         Some(whole(&ty) && whole(own) && same_type(&ty, own) == Some(true))
     }
 
@@ -292,6 +462,14 @@ impl Typer<'_> {
     /// the body's where both declare one type for it, or the callee none, so
     /// that no conversion comes between them (EXPR-5).
     fn same_value(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> Option<bool> {
+        // The key that a quantifier over `arg_keys(Ps)` binds in each.
+        if let Some(Binding::Local { at, .. }) = self.binding(callee)
+            && let Some((_, Argument::Constant(key))) =
+                given.names.iter().find(|(name, _)| name == at)
+        {
+            return Some(matches!(self.binding(own), Some(Binding::Local { at, .. })
+                    if key.value.names_one_of(&[*at])));
+        }
         if let Some(at) = self.value_name(callee) {
             let slot = given.parameters.iter().position(|slot| slot.at == at)?;
             let passed = forwarded_parameter(&given.generics[slot])?;
@@ -1001,7 +1179,7 @@ impl Subject<'_> {
 
 /// Whether `ty` is an abstract struct. `None` where it is not known, as of a
 /// type that an instance gives.
-fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
+pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
     if matches!(
         ty,
         Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)

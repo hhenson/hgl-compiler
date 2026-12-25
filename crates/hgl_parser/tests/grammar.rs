@@ -237,6 +237,9 @@ operator add<T>(left: T, right: T) -> T
 operator pass<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires each arg in arg_keys(As) { As[arg] == dict<K, strip_null(Ps[arg])> }
 
+# GEN-16h: a requirement names options in braces before its types.
+const fn near<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a =={abs: 0.1} b
+
 instantiate add<i64>, convert<_, f64>
 
 export native type Handle
@@ -323,7 +326,8 @@ fn body(
     let quote = Quote<f64>(bid: 1.0)
     let either = a<b>(c)
     let change = delta<list<f64>>(added: values)
-    let text = str(x)
+    let text = convert<str>(x)
+    let failure = error(message: "bad")
     let next = fn(v: i64) -> i64 => v + 1
     let found = other::helper(x)[0].time
     let ratio = x /{zero: .error} y

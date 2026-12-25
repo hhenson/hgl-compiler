@@ -43,7 +43,7 @@ touching the front end. The target, `hgraph`, writes C++ against the
 
 Practical programs, each explained and run by the tests: [examples](examples/README.md).
 
-The language's spelling on two pages: the [cheat sheet](docs/cheat-sheet.md).
+The language's spelling, with hgraph's names beside it: the [cheat sheet](docs/cheat-sheet.md).
 
 Design, crate layout and planned order: [docs/architecture.md](docs/architecture.md).
 Each rule and the stage that implements it: [docs/rules.md](docs/rules.md).

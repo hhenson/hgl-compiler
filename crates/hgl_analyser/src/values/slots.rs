@@ -3,7 +3,7 @@
 use crate::body::TokenSite;
 use crate::hir;
 use crate::hir::Expr;
-use crate::types::{Pack, Type};
+use crate::types::{Pack, Parameter, Type};
 use crate::values::SourceUse;
 
 /// What takes the arguments of a call.
@@ -56,6 +56,15 @@ impl Assigned {
     }
 }
 
+/// Whether a call that gives this parameter nothing is rejected.
+///
+/// UNIT-8: "A parameter whose type is written `T?` needs no default to be
+/// omitted." "A `var` parameter is the exception: it is always given,
+/// whatever its type" (FN-15).
+pub(super) fn must_be_given(parameter: &Parameter) -> bool {
+    parameter.var || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_))
+}
+
 /// What an argument may be given to: a parameter of a function, or a
 /// field of a struct.
 pub(super) struct Slot<'a> {
@@ -83,6 +92,44 @@ pub(super) struct Slot<'a> {
     /// True for a parameter of a `const fn`: a trace given to it is the
     /// list of its publications there (TST-16).
     pub(super) listed: bool,
+    /// True where a written `null` is the argument left out
+    /// ([`null_is_omission`]).
+    pub(super) omits_null: bool,
+    /// True for a parameter declared an unsized `list<V>` or `list<V>?`,
+    /// or decided as one before the call's arguments are read: it takes a
+    /// list of any size, and one an argument decided does not (TYPE-10,
+    /// GEN-2b).
+    pub(super) any_size: bool,
+}
+
+/// UNIT-8: "For an optional signal input, writing `null` is equivalent to
+/// omission (TYPE-14), and so it is for any temporal parameter whose type is
+/// a `V?` of a V that is no ordinary value type". Such an argument takes its
+/// place, so that one after it keeps its own, and then gives no value. For
+/// an ordinary `T?` a written `null` is a value.
+pub(super) fn null_is_omission(parameter: &Parameter) -> bool {
+    !parameter.constant
+        && parameter.pack.is_none()
+        && (marks_omission(&parameter.ty) || parameter.ty == Type::Signal && parameter.has_default)
+}
+
+/// True for a `V?` whose `?` marks only that the input may be left out
+/// (TYPE-14).
+pub(super) fn marks_omission(ty: &Type) -> bool {
+    ty.omission_removed() != ty
+}
+
+/// True for an unsized `list<V>` or a `list<V>?` of one (TYPE-10).
+pub(super) fn takes_any_size(ty: &Type) -> bool {
+    matches!(present(ty), Type::List { size: None, .. })
+}
+
+/// The type of a value that is there: the `T` of a `T?`, or `ty` itself.
+pub(super) fn present(ty: &Type) -> &Type {
+    match ty.omission_removed() {
+        Type::Nullable(payload) => payload,
+        _ => ty,
+    }
 }
 
 impl Slot<'_> {

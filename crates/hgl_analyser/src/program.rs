@@ -169,6 +169,10 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    /// What the reading of each body says of the requirements its
+    /// declaration states (GEN-16i).
+    pub(crate) requirement_uses:
+        std::cell::RefCell<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found
@@ -194,11 +198,29 @@ pub struct Program {
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
     pub(crate) reported_parts: std::cell::RefCell<ReportedParts>,
+    /// How the types of each test `x is S` name a generic parameter where it
+    /// is declared, for its instances, which read both types with their own
+    /// arguments (EXPR-34, conditions 3 and 5).
+    pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, Naming>>,
     /// The branches of an `if` on a test of a type that the declaration
     /// itself reads: its condition names no generic parameter and selects
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
     /// The types written there are judged as the rest of the body's are.
     pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
+}
+
+/// How the types of a test `x is S` name a generic parameter where it is
+/// declared (EXPR-34, conditions 3 and 5), in the order of what is left to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Naming {
+    /// Neither names one, and an instance judges the test: the declaration
+    /// has left the branch that holds it to its instances (GEN-7j).
+    Nothing,
+    /// One of them does, or the declaration has judged the test: no instance
+    /// rejects it.
+    Within,
+    /// The value's type is a type parameter: the test proves nothing either.
+    Itself,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as
@@ -303,6 +325,20 @@ impl Program {
 
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
+
+    /// Records how the test at `at` names a generic parameter where it is
+    /// declared ([`Program::declared_tests`]): of two readings, the one that
+    /// says less of the test.
+    pub(crate) fn declare_test(&self, at: Location, naming: Naming) {
+        let mut tests = self.declared_tests.borrow_mut();
+        let declared = tests.entry(at).or_insert(naming);
+        *declared = naming.max(*declared);
+    }
+
+    /// What [`Program::declare_test`] recorded of the test at `at`.
+    pub(crate) fn declared_test(&self, at: Location) -> Option<Naming> {
+        self.declared_tests.borrow().get(&at).copied()
+    }
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub(crate) fn record_reported_part(&self, part: ReportedPart) {
@@ -546,6 +582,9 @@ pub struct Module {
     pub(crate) hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
     /// Binder site for each resolved reference to a local that hides a callable (UNIT-12).
     pub(crate) hidden_callable_sites: HashMap<TermKey, Site>,
+    /// Each `let`, `var`, `state`, `cache` and `inject` that hides a name
+    /// from outside its body, in the order resolution met them (UNIT-12).
+    pub(crate) hidden_declarations: Vec<HiddenDeclaration>,
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
@@ -681,6 +720,10 @@ pub struct Module {
     /// (FN-20): the calls of its conditions that a membership authorises,
     /// whose candidate each instance selects as it places its lines.
     pub(crate) expect_selecting: Vec<Vec<crate::program_tables::Selecting>>,
+    /// [`Module::selecting`] for each callable's defaults (UNIT-8), whose
+    /// calls select where a call that leaves a default out places it
+    /// ([`Program::specialize_parameter_default`]).
+    pub(crate) default_selecting: Vec<Vec<crate::program_tables::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).
@@ -792,6 +835,23 @@ pub struct Import {
     /// The position of that module in [`Program::modules`]; `None` when
     /// no file names it.
     pub module: Option<usize>,
+}
+
+/// A local that takes the name of a module declaration, of a `use` of its
+/// file or of a prelude declaration, as resolution bound it (UNIT-12).
+#[derive(Debug, Clone)]
+pub(crate) struct HiddenDeclaration {
+    /// The function, test or statement the local is bound in.
+    pub(crate) owner: OwnerId,
+    /// The name both have.
+    pub(crate) name: Box<str>,
+    /// Where the local is bound.
+    pub(crate) at: Location,
+    /// Where the other is declared, or the `use` that binds it.
+    pub(crate) hidden: Location,
+    /// True where the other is a function or an operator. A local of a
+    /// function type then has `name.hides_function` as its one warning.
+    pub(crate) callable: bool,
 }
 
 /// The two forms of `use` (UNIT-2).

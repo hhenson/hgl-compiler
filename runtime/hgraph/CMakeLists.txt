@@ -233,6 +233,7 @@ include(GNUInstallDirs)
 
 add_library(hglrt SHARED
     src/application.cpp
+    src/bytes.cpp
     src/capabilities.cpp
     src/channels.cpp
     src/checked.cpp
@@ -249,6 +250,7 @@ add_library(hglrt SHARED
     src/made.cpp
     src/map_entries.cpp
     src/output.cpp
+    src/record.cpp
     src/scalar.cpp
     src/service_channels.cpp
     src/services.cpp
@@ -261,7 +263,7 @@ add_library(hglrt SHARED
     src/windows.cpp
 )
 add_library(hglrt::hglrt ALIAS hglrt)
-# Abseil's Cord (hgl-compiler#2823), used inside the library alone and compiled with its compiler, standard and
+# Abseil's Cord (hgl-compiler#2823), used by src/bytes.cpp alone and compiled with its compiler, standard and
 # sanitizers: a packaged one reports false errors in a sanitized program. sources.txt names the files that a Cord
 # needs, in a build without NDEBUG too, whose mutex looks for deadlocks.
 #
@@ -279,6 +281,14 @@ target_compile_features(hglrt_abseil PUBLIC cxx_std_23)
 set_target_properties(hglrt_abseil PROPERTIES
     POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_sources(hglrt PRIVATE $<TARGET_OBJECTS:hglrt_abseil>)
+target_include_directories(hglrt SYSTEM PRIVATE "${abseil}")
+# What Abseil's headers define inline is hidden as its files are.
+set_source_files_properties(src/bytes.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+# With the address sanitizer, which HGL_CPP_FLAGS may ask for as well as HGLRT_SANITIZE, Abseil hides a Cord's octets
+# before they have a value. An optimising GCC takes that for a read of them.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_property(SOURCE src/bytes.cpp APPEND PROPERTY COMPILE_OPTIONS "-Wno-maybe-uninitialized")
+endif()
 target_link_libraries(hglrt PRIVATE Threads::Threads)
 if(APPLE)
     target_link_libraries(hglrt PRIVATE "-framework CoreFoundation")
@@ -379,6 +389,7 @@ if(BUILD_TESTING)
         tests/any_tests.cpp
         tests/application_tests.cpp
         tests/arrivals_tests.cpp
+        tests/bytes_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
         tests/checked_tests.cpp
@@ -415,6 +426,7 @@ if(BUILD_TESTING)
         tests/publish_crossing_tuple_dicts_tests.cpp
         tests/publish_crossing_tuples_tests.cpp
         tests/publish_tests.cpp
+        tests/record_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp
@@ -461,6 +473,7 @@ if(BUILD_TESTING)
         tests/connector_dict_run_tests.cpp
         tests/connector_calls_run_tests.cpp
         tests/connector_run_tests.cpp
+        tests/replay_writer_tests.cpp
         tests/services_integration_tests.cpp
         tests/timing_run_tests.cpp)
     target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)

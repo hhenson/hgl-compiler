@@ -29,6 +29,7 @@ absl/profiling/internal/exponential_biased.cc
 absl/strings/ascii.cc
 absl/strings/charconv.cc
 absl/strings/cord.cc
+absl/strings/cord_analysis.cc
 absl/strings/escaping.cc
 absl/strings/internal/charconv_bigint.cc
 absl/strings/internal/charconv_parse.cc

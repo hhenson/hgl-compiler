@@ -26,8 +26,7 @@
 //! the `nullables` family's (TYPE-14), and an atomic, whose form, the
 //! `structs` or the `wholes` family's `TS`, publishes whole: its entry's
 //! delta is the whole value (TYPE-16). This family reports unsupported
-//! temporal forms, and a trace of a dictionary that holds an atomic
-//! (hgl-compiler#1429).
+//! temporal forms.
 //! Nested entries (`book["a"]["b"]`) use the `endpoints` family's view of
 //! the complete path for observations (END-8) and checked payload reads.
 //! A key's child as a graph connection (EXPR-7) is the `references`
@@ -52,7 +51,6 @@ use super::statements::Scope;
 use super::structs::bundled;
 use super::types::cpp_type;
 use super::values::INDENT;
-use super::wholes::holds_atomic;
 use crate::runtime;
 
 /// The family of sets and dictionaries.
@@ -172,7 +170,7 @@ fn entry_form(ty: &Type) -> bool {
                 kind: NamedKind::Struct | NamedKind::Enum | NamedKind::Native,
                 ..
             }
-    ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
+    ) || matches!(ty, Type::Tuple(positions) if positions.iter().all(entry_form))
         || super::nullables::entry(ty)
         || matches!(ty, Type::Atomic(_))
 }
@@ -304,11 +302,13 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::DeferredMember { base: inner, .. }
         | ExprKind::Tagged { payload: inner, .. }
         | ExprKind::TagTest { value: inner, .. }
+        | ExprKind::StructTest { value: inner, .. }
         | ExprKind::Payload { result: inner, .. }
         | ExprKind::ErrorPart { base: inner, .. }
         | ExprKind::Raised { result: inner, .. }
         | ExprKind::OrNull { result: inner, .. }
         | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner)
         | ExprKind::Capture(inner)
         | ExprKind::Captured { capture: inner, .. }
@@ -540,11 +540,6 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
 impl Family for Keyed {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         schema(emitter, ty)
-    }
-
-    // TST-5: a trace of a dictionary of atomic structs ([`holds_atomic`]).
-    fn untraced(&self, emitter: &mut Emitter<'_>, ty: &Type) -> bool {
-        holds_atomic(ty) && schema(emitter, ty).is_some()
     }
 
     // FN-3: the ordinary collection publishes once in its keyed form.
@@ -801,7 +796,7 @@ fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
     let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = child.place_root().kind else {
         return false;
     };
-    let declared = &scope.body.locals[local].ty;
+    let declared = scope.body.locals[local].ty.omission_removed();
     emitter.role(local) == Role::Input
         && !matches!(declared, Type::Atomic(_))
         && matches!(

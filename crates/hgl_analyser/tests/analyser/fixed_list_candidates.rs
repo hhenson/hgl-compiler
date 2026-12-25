@@ -712,3 +712,138 @@ fn a_list_of_another_size_is_no_argument() {
         );
     }
 }
+
+/// TYPE-10, GEN-2b: a connection of a fixed-size list fits an input declared
+/// `list<T>` or `list<T>?` of a graph, a node and a lifted value function,
+/// and one the call writes as such a list.
+#[test]
+fn an_unsized_input_takes_a_fixed_list_connection() {
+    let checked = module(
+        "fn first(xs: list<f64>) -> f64 => xs[0]
+fn head<T>(xs: list<T>) -> T => xs[0]
+fn maybe(xs: list<f64>? = null) -> f64 => 1.0
+fn node(xs: list<f64>) -> f64 { when { if valid(xs[0]) { return xs[0] } } }
+const fn value(xs: list<f64>) -> f64 => xs[0]
+const fn value_maybe(xs: list<f64>?) -> i64 => 1
+fn same<T>(a: T, b: T) -> i64 => 1
+fn to_graph(p: list<f64, 2>) -> f64 => first(p)
+fn to_generic(p: list<f64, 2>) -> f64 => head(p)
+fn to_nullable(p: list<f64, 2>) -> f64 => maybe(p)
+fn to_node(p: list<f64, 2>) -> f64 => node(p)
+fn to_value(p: list<f64, 2>) -> f64 => value(p)
+fn to_value_nullable(p: list<f64, 2>) -> i64 => value_maybe(p)
+fn to_written(p: list<f64>, q: list<f64, 2>) -> i64 => same<list<f64>>(p, q)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-2b, condition 3: a parameter an argument decided takes no list of
+/// another size. Another element type, a list inside a list and a result
+/// are no unsized parameter either.
+#[test]
+fn a_fixed_list_connection_fits_no_other_place() {
+    let checked = module(
+        "fn same<T>(a: T, b: T) -> i64 => 1
+const fn value_same<T>(a: T, b: T) -> i64 => 1
+fn deep(xs: list<list<f64>>) -> f64 => xs[0][0]
+fn first(xs: list<f64>) -> f64 => xs[0]
+fn decided(p: list<f64>, q: list<f64, 2>) -> i64 => same(p, q)
+fn decided_lifted(p: list<f64>, q: list<f64, 2>) -> i64 => value_same(p, q)
+fn inner(p: list<list<f64, 2>, 3>) -> f64 => deep(p)
+fn element(p: list<i64, 2>) -> f64 => first(p)
+fn whole(p: list<f64, 2>) -> list<f64> => p",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:61 type/type.mismatch EXPR-5",
+            "m.hgl:7:74 type/type.mismatch EXPR-5",
+            "m.hgl:8:51 type/type.mismatch EXPR-5",
+            "m.hgl:9:45 type/type.mismatch EXPR-5",
+            "m.hgl:10:43 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// TYPE-10, GEN-2b: an input is unsized by the type the call writes for
+/// a `T?` or a type pack, or its place expects.
+#[test]
+fn an_input_decided_unsized_takes_a_fixed_list_connection() {
+    let checked = module(
+        "fn maybe<T>(xs: T? = null) -> i64 => 1
+const fn value_maybe<T>(xs: T? = null) -> i64 => 1
+fn kept<T>(xs: T) -> T => xs
+fn kept_maybe<T>(other: T, xs: T?) -> T => other
+fn to_written(p: list<f64, 2>) -> i64 => maybe<list<f64>>(p)
+fn to_written_lifted(p: list<f64, 2>) -> i64 => value_maybe<list<f64>>(p)
+fn to_expected(p: list<f64, 2>) -> list<f64> => kept(p)
+fn to_expected_maybe(p: list<f64, 2>, q: list<f64>) -> list<f64> => kept_maybe(q, p)
+const fn count_all<...Ts>(xs: ...Ts) -> i64 => 1
+fn wire_all<...Ts>(xs: ...Ts) -> i64 => 1
+fn to_pack(p: list<f64, 2>, q: list<f64, 3>) -> i64 => count_all<list<f64>, list<f64>>(p, q)
+fn to_wired_pack(p: list<f64, 2>) -> i64 => wire_all<list<f64>>(p)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-2b, condition 3: a `T?` an earlier argument decided takes no list of
+/// another size, and one the call writes with a size takes that size alone.
+#[test]
+fn a_nullable_input_decided_otherwise_takes_no_other_size() {
+    let checked = module(
+        "fn pair<T>(a: T, b: T?) -> i64 => 1
+fn maybe<T>(xs: T?) -> i64 => 1
+fn decided(p: list<f64>, q: list<f64, 2>) -> i64 => pair(p, q)
+fn sized(p: list<f64, 2>) -> i64 => maybe<list<f64, 3>>(p)
+fn all<...Ts>(xs: ...Ts) -> i64 => 1
+fn sized_pack(p: list<f64, 2>) -> i64 => all<list<f64, 3>>(p)",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:61 type/type.mismatch EXPR-5",
+            "m.hgl:5:57 type/type.mismatch EXPR-5",
+            "m.hgl:7:60 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// TYPE-10, FN-17: an input of a generic function given as an argument is the
+/// one its function type gives: a `list<f64>` there takes a list of any size,
+/// and a `list<f64, 3>` no other. So is an input a spread reaches, through a
+/// type or a type pack the reference writes (FN-19).
+#[test]
+fn a_given_generic_function_takes_what_its_function_type_does() {
+    let functions = "const fn count<T>(xs: T) -> i64 => 1
+fn lone<T>(xs: T) -> i64 => 1
+fn apply(f: const fn(list<f64>) -> i64, p: list<f64, 2>) -> i64 => f(p)
+fn wired(f: fn(list<f64>) -> i64, p: list<f64, 2>) -> i64 => f(p)
+const fn count_all<...Ts>(xs: ...Ts) -> i64 => 1
+fn spread<...Ps, ...As>(f: const fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
+";
+    let checked = module(&format!(
+        "{functions}fn to_count(p: list<f64, 2>) -> i64 => apply(count, p)
+fn to_lone(p: list<f64, 2>) -> i64 => wired(lone, p)
+fn to_anonymous(p: list<f64, 2>) -> i64 => apply(fn(xs) => 1, p)
+fn to_spread(p: list<f64, 2>) -> i64 => spread(count<list<f64>>, p)
+fn to_spread_pack(p: list<f64, 2>) -> i64 => spread(count_all<list<f64>>, p)",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let sized = module(&format!(
+        "{functions}fn other(f: const fn(list<f64, 3>) -> i64, p: list<f64, 2>) -> i64 => f(p)
+fn to_spread(p: list<f64, 2>) -> i64 => spread(count<list<f64, 3>>, p)"
+    ));
+    assert_eq!(
+        sized.summary(),
+        [
+            "m.hgl:8:73 type/type.mismatch EXPR-5",
+            "m.hgl:9:41 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        sized.report,
+    );
+}

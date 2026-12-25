@@ -1,18 +1,22 @@
 //! GEN-7 and GEN-18: read the laws guaranteed of a declaration's own
 //! formal function parameters, or the metadata of a concrete callback.
 
+use super::call_terms::Place;
 use super::call_terms::{CallbackLawInput, CallbackLawValue};
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::inference::mentions;
 use super::operands::generic_default;
 use super::{Candidate, Typer};
+use crate::body::Site;
 use crate::body::terms::{Operand, Predicate};
 use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
+use crate::program_tables::Given;
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 use crate::values::SourceUse;
+use hgl_diagnostics::Diagnostic;
 
 impl CallbackLawInput {
     /// Answer a law of this receiver's static argument, if the slot matches.
@@ -220,18 +224,178 @@ impl Typer<'_> {
         if let ExprKind::StaticCallable(callback) = &expression.kind
             && let Callee::Parameter { parameter, .. } = callback.as_ref()
         {
-            let tree = self.env.tree();
-            let owner = self.env.declaration.typing_owner();
-            return crate::laws::stated(
-                self.env.module,
-                (owner, tree.owner(owner)),
-                self.env.signature,
-                *parameter,
-                law,
-            );
+            return self.stated_law(law, *parameter);
         }
         crate::laws::value(self.env.program, law, expression)
     }
+
+    /// GEN-18b: the law of an operator call's argument. One that gives on a
+    /// function parameter of the body has what the body states of it, in an
+    /// instance too, whatever function the instance is given.
+    pub(super) fn argument_law(&self, law: Law, given: &Given) -> Option<bool> {
+        match given.function_parameter() {
+            Some(parameter) => self.stated_law(law, parameter),
+            None => self.law_value(law, &given.value),
+        }
+    }
+
+    /// GEN-18: what each law `condition`, the `requires` of `candidate`, asks
+    /// says of the function this call gives, by the site of its predicate.
+    ///
+    /// A law of the body's own parameter that the body does not state neither
+    /// holds nor fails there (GEN-18b, condition 1), in no instance either.
+    /// It has at each site the answer that keeps the condition from holding:
+    /// a condition that turns on it admits no call, and one that another term
+    /// settles, or may yet settle, is left to that term.
+    pub(super) fn candidate_laws(
+        &self,
+        candidate: (usize, usize),
+        signature: &Signature,
+        condition: &SourceUse,
+        given: &[Given],
+        bound: &[Place],
+    ) -> Vec<(Site, Option<bool>)> {
+        let unstated = std::cell::RefCell::new(Vec::new());
+        let mut laws = verdicts(condition, &|node| {
+            self.law_answer(candidate, signature, node, &|typer, parameter, law| {
+                let given = given_for(given, bound, parameter)?;
+                let answer = typer.argument_law(law, given);
+                if answer.is_none() && given.function_parameter().is_some() {
+                    unstated.borrow_mut().push(node.site());
+                }
+                answer
+            })
+        });
+        let unstated = unstated.into_inner();
+        if unstated.is_empty() {
+            return laws;
+        }
+        for (node, holds) in wanted(condition) {
+            if unstated.contains(&node.site()) {
+                for (_, answer) in laws.iter_mut().filter(|(site, _)| *site == node.site()) {
+                    *answer = Some(!holds);
+                }
+            }
+        }
+        laws
+    }
+
+    /// GEN-18b, condition 5: whether this call leaves the generic parameter
+    /// `index` of `callee` to a default that asks a law of the body's own
+    /// function parameter, which the body does not state.
+    pub(super) fn default_unstated<'e>(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        index: usize,
+        argument: &dyn Fn(usize) -> Option<&'e Expr>,
+    ) -> bool {
+        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
+        let Some(default) =
+            generic_default(self.env.program, declaration, &signature.generics[index])
+        else {
+            return false;
+        };
+        let formal = |slot: usize| {
+            argument(slot).is_some_and(|value| {
+                matches!(&value.kind, ExprKind::StaticCallable(callback)
+                    if matches!(callback.as_ref(), Callee::Parameter { .. }))
+            })
+        };
+        crate::laws::default_parameter(signature, default.body(), default.used).is_some_and(formal)
+            && self.law_call(callee, signature, &default, argument) == Some(None)
+    }
+
+    /// The note of [`unstated_note`] for an operator call that gives `given`,
+    /// where the operator, of the public signature `public`, declares such a
+    /// parameter and the call does not give it.
+    fn operator_law_note(
+        &self,
+        (module, declaration): (usize, usize),
+        public: &Signature,
+        given: &[Given],
+    ) -> Option<String> {
+        let program = self.env.program;
+        let unit = &program.modules[module];
+        public
+            .generics
+            .iter()
+            .enumerate()
+            .find_map(|(index, generic)| {
+                if given
+                    .iter()
+                    .any(|given| given.key.generic_parameter(public) == Some(index))
+                {
+                    return None;
+                }
+                let default = generic_default(program, &unit.declarations[declaration], generic)?;
+                let answer = self.law_answer(
+                    (module, declaration),
+                    public,
+                    &default,
+                    &|typer, parameter, law| {
+                        given
+                            .iter()
+                            .find(|given| given.key.public_parameter(public) == Some(parameter))
+                            .filter(|given| given.function_parameter().is_some())
+                            // Only what the body leaves unstated is of interest.
+                            .map_or(Some(true), |given| typer.argument_law(law, given))
+                    },
+                )?;
+                answer
+                    .is_none()
+                    .then(|| unstated_note(&generic.name, &default))
+            })
+    }
+
+    /// `report`, that no candidate takes the operator call that gives `given`,
+    /// with the note of [`Self::operator_law_note`] where there is one.
+    pub(super) fn with_law_note(
+        &self,
+        report: Diagnostic,
+        operator: (usize, usize),
+        public: &Signature,
+        given: &[Given],
+    ) -> Diagnostic {
+        match self.operator_law_note(operator, public, given) {
+            Some(note) => report.with_note(note),
+            None => report,
+        }
+    }
+
+    /// What this declaration's `requires` states of its function `parameter`.
+    fn stated_law(&self, law: Law, parameter: usize) -> Option<bool> {
+        let tree = self.env.tree();
+        let owner = self.env.declaration.typing_owner();
+        crate::laws::stated(
+            self.env.module,
+            (owner, tree.owner(owner)),
+            self.env.signature,
+            parameter,
+            law,
+        )
+    }
+}
+
+/// GEN-18b, condition 5: why a call that leaves the generic parameter `name`
+/// to the law `default` asks rejects, and the ways out.
+pub(super) fn unstated_note(name: &str, default: &SourceUse) -> String {
+    let default = default.text();
+    format!(
+        "`{name}` is left to its default, `{default}`, and this declaration states nothing of \
+         that law of the function it is given: state the law or its absence in its `requires`, \
+         give `{name}` in the call, or take it as a parameter of its own and give it on \
+         (GEN-18b)"
+    )
+}
+
+/// The argument a call gives the parameter `slot` of a candidate, whose
+/// places `bound` has for each of `given`.
+pub(super) fn given_for<'g>(given: &'g [Given], bound: &[Place], slot: usize) -> Option<&'g Given> {
+    let position = bound
+        .iter()
+        .position(|place| place.parameter() == Some(slot))?;
+    given.get(position)
 }
 
 /// Collect this call's answers to the built-in law requirements: for

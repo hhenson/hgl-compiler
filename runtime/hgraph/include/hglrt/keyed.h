@@ -863,6 +863,7 @@ template <class O>
 void publish_entries(const O& out, const endpoint_delta_t<O>& delta, std::source_location where) {
     for (const auto& key : delta.removed) {
         // HGL ignores a removal that names a key the dictionary does not hold.
+        detail::withdraw_leaving_key(out.base(), hgraph::Value{key}.view());
         static_cast<void>(out.erase(key));
     }
     if (delta.updated.empty() && !out.valid()) {
@@ -893,11 +894,63 @@ void publish_entries(const O& out, const typename keyed_form<schema_of<O>>::type
         publisher<typename O::value_schema>::whole(added_entry(out, key), entry, where);
     }
     for (const auto& key : left_out) {
+        detail::withdraw_leaving_key(out.base(), hgraph::Value{key}.view());
         static_cast<void>(out.erase(key));
     }
 }
 
 } // namespace keyed_detail
+
+namespace keyed_detail {
+/// END-4, END-10, TIME-10: clear the entries that a delta is about to remove,
+/// at any depth of dictionaries (`detail::withdraw_leaving`).
+template <class S>
+struct LeavingEntries {
+    template <class D>
+    static void withdraw(const hgraph::TSOutputView&, const D&) {}
+};
+
+template <class K, class V>
+struct LeavingEntries<hgraph::TSD<K, V>> {
+    using Delta = typename endpoint_read<hgraph::TSD<K, V>>::delta_type;
+
+    static void withdraw(const hgraph::TSOutputView& out, const Delta& delta) {
+        for (const auto& key : delta.removed) {
+            if (!delta.updated.contains(key)) {
+                detail::withdraw_leaving_key(out, hgraph::Value{key}.view());
+            }
+        }
+        if constexpr (detail::is_dict<typename keyed_form<V>::type>::value) {
+            const auto entries = out.as_dict();
+            for (const auto& [key, child] : delta.updated) {
+                const hgraph::Value held{key};
+                if (entries.contains(held.view())) {
+                    LeavingEntries<V>::withdraw(entries.at(held.view()), child);
+                }
+            }
+        }
+    }
+};
+
+/// The same of a dictionary that is about to be published whole as `value`.
+template <class T>
+void withdraw_left_out(const hgraph::TSOutputView& out, const T& value) {
+    const auto entries = out.as_dict();
+    for (const auto key : entries.keys()) {
+        if (!value.contains(key_of<typename T::key_type>(key))) {
+            detail::withdraw_leaving(entries.at(key));
+        }
+    }
+}
+} // namespace keyed_detail
+
+/// `out[key]` as the place that an assignment writes, or that holds the one it
+/// writes (TIME-7, GEN-20): the entry, added where the dictionary has not the
+/// key (EXPR-3).
+template <class O>
+auto out_entry(const O& out, const typename O::key_type& key) {
+    return keyed_detail::added_entry(out, key);
+}
 
 /// `return delta`, `out = delta` (TIME-7): a `delta<T>`, "published as that
 /// change", through hgraph's write of a delta, or through each entry's own
@@ -911,6 +964,7 @@ void keyed_publish(const E& out, const endpoint_delta_t<E>& delta,
         keyed_detail::publish_entries(out, delta, where);
         return;
     } else if constexpr (detail::is_dict<typename Form::type>::value) {
+        keyed_detail::LeavingEntries<Schema>::withdraw(out.base(), delta);
         // TIME-7, TYPE-16: ignored removals name no change, but make an
         // unset dictionary valid and empty. hgraph's removal-only delta
         // leaves it unset; its whole empty publication establishes validity.
@@ -960,6 +1014,9 @@ void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& 
         }
     }
     if constexpr (!keyed_detail::published_by_parts<Schema>::value) {
+        if constexpr (detail::is_dict<typename keyed_form<Schema>::type>::value) {
+            keyed_detail::withdraw_left_out(out.base(), value);
+        }
         hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
     }
 }
@@ -1335,6 +1392,7 @@ template <class K>
 class Publisher<set<K>> {
   public:
     set_delta<K> operator()(const Cell<set<K>>& cell) {
+        given_ = true;
         set_delta<K> delta;
         if (cell.index() == 0) {
             delta = std::get<0>(cell);
@@ -1359,8 +1417,12 @@ class Publisher<set<K>> {
         return delta;
     }
 
+    /// Any delta of a set gives it a value, an empty one too (TIME-7).
+    [[nodiscard]] bool valid() const { return given_; }
+
   private:
     set<K> held_{};
+    bool given_ = false;
 };
 
 /// What each cell of a trace of a dictionary publishes (TST-9): a delta as
@@ -1373,6 +1435,7 @@ template <class K, class V>
 class Publisher<dict<K, V>> {
   public:
     dict_delta<K, V> operator()(const Cell<dict<K, V>>& cell) {
+        given_ = true;
         dict_delta<K, V> delta;
         if (cell.index() == 0) {
             delta = std::get<0>(cell);
@@ -1409,9 +1472,12 @@ class Publisher<dict<K, V>> {
         return delta;
     }
 
+    [[nodiscard]] bool valid() const { return given_; }
+
   private:
     /// What each key held publishes from, by key.
     dict<K, Publisher<V>> entries_{};
+    bool given_ = false;
 };
 
 } // namespace hglrt::testing::detail

@@ -1,4 +1,6 @@
-//! Checks FN-17 templates and records the static target of a function argument.
+//! Checks FN-17 templates and records the static target of a function
+//! argument that a name or a reference gives; [`super::callback_targets`]
+//! chooses between those and an anonymous function.
 
 use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
@@ -8,7 +10,6 @@ use super::fit::{
     takes_input_count, whole,
 };
 use super::modes::Modes;
-use super::read_state::{Expected, Read};
 use crate::body::TokenSite;
 use crate::values::SourceUse;
 use hgl_diagnostics::{Category, Location};
@@ -18,18 +19,16 @@ use super::call_terms::{
 };
 use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
-use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
+use super::inference::{ExplicitGenerics, mentions, settle_tuple_inputs, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
-use super::slots::{Slot, Takes};
+use super::requirement_solver::Asking;
+use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{same_type, substitute_within};
-use crate::hir::{
-    AnonymousFunction, AnonymousSpecialization, Callee, Expr, ExprKind, Form, LocalId,
-    TypePackArgument, ValueCategory,
-};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, REQUEST_TIMEOUT, Role};
+use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
+use crate::program::{Declaration, OperatorRef, REQUEST_TIMEOUT, Role};
 use crate::types::{
     Argument, CallArguments, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, Pack, Parameter, Signature, Type,
@@ -37,90 +36,7 @@ use crate::types::{
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
-    /// The function a call gives to a parameter that takes `template`, with
-    /// its type: a lambda, a name or a reference (FN-17). Callers below this
-    /// layer pass `Typer::function_argument_with_inputs`, the door (R1).
-    pub(super) fn function_target(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-        inputs: &CallbackInputs<'_>,
-    ) -> Option<(Callee, FunctionType)> {
-        if node.lambda() {
-            return self.memoised_callback(node, template);
-        }
-        if (node.is_name() || node.reference())
-            && let Some(name) = node.name()
-        {
-            if let Some(local) = self.source_local(node)
-                && let Type::Function(actual) = &self.flow.locals()[local].ty
-            {
-                if node.configuration().next().is_some() {
-                    self.options_of_no_service(node, &name);
-                    return None;
-                }
-                let callee = Callee::Parameter {
-                    parameter: local,
-                    temporal: !actual.value,
-                };
-                return Some((callee, actual.as_ref().clone()));
-            }
-            if self.no_service_reference(node, &name) {
-                return None;
-            }
-            if let Some((module, declarations)) = self.named_declarations(node) {
-                let program = self.env.program;
-                if let Some(declaration) = declarations.iter().copied().find(|&index| {
-                    program.modules[module].declarations[index].kind
-                        == crate::program::DeclarationKind::Operator
-                }) {
-                    return self.generic_operator_target(
-                        node,
-                        &name,
-                        OperatorRef {
-                            module,
-                            declaration,
-                        },
-                        (template, inputs),
-                    );
-                }
-                let preferred = if template.value {
-                    Role::Value
-                } else {
-                    Role::Temporal
-                };
-                let target = |role| {
-                    declarations.iter().copied().find(|&index| {
-                        program.modules[module].declarations[index].kind.role() == Some(role)
-                    })
-                };
-                if let Some(declaration) = target(preferred).or_else(|| {
-                    target(if template.value {
-                        Role::Temporal
-                    } else {
-                        Role::Value
-                    })
-                }) {
-                    return self.declared_target(
-                        node,
-                        &name,
-                        (module, declaration),
-                        (template, inputs),
-                    );
-                }
-            }
-        }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::FUNCTION_ARGUMENT,
-            node.at(),
-            "a function parameter needs a function known where the call is compiled".to_string(),
-            "FN-17",
-        ));
-        None
-    }
-
-    fn declared_target(
+    pub(super) fn declared_target(
         &mut self,
         node: &SourceUse,
         name: &TokenSite,
@@ -298,7 +214,7 @@ impl<'a> Typer<'a> {
     /// `requires` states the call, or each type it lists selects one
     /// candidate, and each instance reads the argument again to select
     /// its own (GEN-7e).
-    fn generic_operator_target(
+    pub(super) fn generic_operator_target(
         &mut self,
         node: &SourceUse,
         name: &TokenSite,
@@ -317,7 +233,7 @@ impl<'a> Typer<'a> {
                 return read;
             }
             self.results.drop_diagnostics(reported);
-            if !self.states_callback(node, operator, template)
+            if !self.states_callback(node, name, operator, (template, inputs))
                 && !self.listed_types_select(node, name, operator, (template, inputs))
             {
                 self.results.drop_diagnostics(reported);
@@ -332,20 +248,41 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-16: whether the body's `requires` states the call that a
-    /// function of the type `template` makes of `operator`.
+    /// function of the type `template` makes of `operator`. One that names
+    /// an option states it too, and is warned of where nothing else in the
+    /// `requires` makes the use known (GEN-16i, condition 2).
     fn states_callback(
         &mut self,
         node: &SourceUse,
+        name: &TokenSite,
         operator: OperatorRef,
-        template: &FunctionType,
+        (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> bool {
         let operands = template
             .ordinary_parameters()
             .map(|input| (node.clone(), input.ty().clone()))
             .collect();
+        // GEN-7b, condition 5: whatever options the requirement names.
+        let types: Vec<&Type> = template
+            .ordinary_parameters()
+            .map(|input| input.ty())
+            .collect();
+        if template.value {
+            let at = Location::new(self.env.file, name.span);
+            let (states, incomplete) =
+                self.states_function((operator, at), &types, template.result.as_ref());
+            if let Some(incomplete) = incomplete
+                && !self.listed_types_select(node, name, operator, (template, inputs))
+            {
+                self.warn_incomplete(at, operator, &incomplete);
+            }
+            if states {
+                return true;
+            }
+        }
         template.value
             && self.callable(
-                operator,
+                (operator, &Asking::default()),
                 (self.env.file, operands),
                 template.result.as_ref(),
                 node,
@@ -674,7 +611,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|parameter| parameter.pack == Some(Pack::Named))
         {
-            let options = super::operators::options_of(public, &candidates);
+            let options = super::call_terms::options_of(public, &candidates);
             for argument in &given {
                 if let Key::Name(unknown) = &argument.key
                     && argument.key.public_parameter(public).is_none()
@@ -788,12 +725,18 @@ impl<'a> Typer<'a> {
                 .map(|argument| known(argument).then(|| argument.clone()))
                 .collect()
         });
+        // FN-17c, condition 2: a result nothing has resolved, and that
+        // admits none, asks for none of a candidate.
+        let place = inputs.requested_result(node, request, result_shapes);
+        let open_result = open_result(template, place);
+        let place = place.filter(|_| !open_result);
         let wanted = Wanted {
             said: said_public.as_deref(),
-            place: inputs.requested_result(node, request, result_shapes),
+            place,
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
+                open_result,
                 values: &requested_values,
                 reflected: reflected.then_some(inputs.excluded),
                 result_shapes,
@@ -833,7 +776,7 @@ impl<'a> Typer<'a> {
     }
 
     /// Use the receiving template's phase for both a trial and its final reading.
-    fn with_callback_role<T>(
+    pub(super) fn with_callback_role<T>(
         &mut self,
         template: &FunctionType,
         read: impl FnOnce(&mut Self, Role) -> T,
@@ -868,8 +811,11 @@ impl<'a> Typer<'a> {
             .parameters
             .iter()
             .filter(|input| !input.configuration);
+        // FN-17c, condition 2: a result that admits none takes a function
+        // that gives none.
         if !takes_input_count(template, ordinary.count())
             || public.result.is_some() != template.result.is_some()
+                && !(public.result.is_none() && template.result_admits_none)
         {
             let signature = function_type(public, template.value);
             self.template_mismatch(node.at(), template, &signature);
@@ -974,17 +920,15 @@ impl<'a> Typer<'a> {
         (template, given): (&FunctionType, Option<&[Given]>),
     ) -> Option<ReferenceArguments> {
         let mut found = bindings.explicit.fixed.clone();
-        infer_reference_template(signature, template, &mut found);
-        for given in given.unwrap_or_default() {
-            if let Some(index) = callback_parameter(signature, &given.key) {
-                infer(
-                    &signature.parameters[index].ty,
-                    given.inference_type(),
-                    &signature.generics,
-                    &mut found,
-                );
-            }
-        }
+        // GEN-3, GEN-10: a later input can settle a pack that an earlier
+        // tuple could not split, so the equations are read to a fixed
+        // point. A split nothing decides stays open.
+        let mut equations = reference_equations(signature, template);
+        equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
+            let index = callback_parameter(signature, &given.key)?;
+            Some((&signature.parameters[index].ty, given.inference_type()))
+        }));
+        infer_equations(&equations, &signature.generics, &mut found);
         // GEN-2 and GEN-8: a generic value parameter nothing says
         // anything of takes the default declared by the callback.
         let defaulted: Vec<_> = found
@@ -1150,258 +1094,6 @@ impl<'a> Typer<'a> {
         ));
     }
 
-    /// FN-4 and FN-17: the temporal template lets a callback compose.
-    /// Determine whether the callback uses a connection or a temporal
-    /// call, even when its committed read will report another error.
-    pub(super) fn anonymous_pair_category(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-    ) -> ValueCategory {
-        let outer_saw_temporal = std::mem::replace(&mut self.selection.probe_saw_temporal, false);
-        let mark = self.mark();
-        self.selection.probing_pair_role += 1;
-        let read = self.anonymous_target(node, template, true);
-        self.selection.probing_pair_role -= 1;
-        let saw_temporal = self.selection.probe_saw_temporal;
-        self.take_back(mark, false);
-        self.selection.probe_saw_temporal = outer_saw_temporal;
-        let Some((Callee::Anonymous(function), _)) = read else {
-            return ValueCategory::Value;
-        };
-        let captured = function
-            .captures
-            .iter()
-            .map(|&local| self.flow.locals()[local].category)
-            .fold(ValueCategory::Value, super::lifting::join_categories);
-        let mut temporal = captured == ValueCategory::Connection || saw_temporal;
-        super::forwarded_packs::walk_nested_calls(&function.body.statements, &mut |value| {
-            if let ExprKind::Call { callee, .. } = &value.kind {
-                temporal |= matches!(callee, Callee::Parameter { temporal: true, .. })
-                    || callee.declaration().is_some_and(|(module, declaration)| {
-                        self.env.program.modules[module].declarations[declaration]
-                            .kind
-                            .role()
-                            == Some(Role::Temporal)
-                    });
-            }
-        });
-        if temporal {
-            ValueCategory::Connection
-        } else {
-            captured
-        }
-    }
-
-    /// The phase of the declaration being read, `None` where a
-    /// stand-in body is read instead (a test's, an application's).
-    fn declaration_phase(&self) -> Option<Phase> {
-        let position = self
-            .env
-            .module
-            .declarations
-            .iter()
-            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))?;
-        self.env.module.phases[position]
-    }
-
-    /// FN-9: "A value function injects none", and FN-17 gives an
-    /// anonymous function its kind from the function type it is given
-    /// to: where a `const fn` is expected its body is value code. A
-    /// value callback written in a graph therefore injects nothing, as
-    /// an anonymous function written in a node injects none: an
-    /// `inject` of its own body rejects. A nested anonymous function's
-    /// body is its own (FN-14), and is not walked here.
-    fn value_callback_injections(&mut self, function: &SourceUse) {
-        use crate::body::{
-            Term,
-            terms::{Head, Primitive},
-        };
-        function.visit(|node| {
-            if node != function && node.lambda() {
-                return false;
-            }
-            // FN-9 checks the statement once, however many names it injects.
-            if matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Capability),
-                    ..
-                }
-            ) {
-                self.results.diagnostics.emit(error(
-                    Category::Phase,
-                    codes::NODE_IN_VALUE_FUNCTION,
-                    node.at(),
-                    "`inject` is a node's, and this anonymous function is given where a `const fn` \
-                     is expected: a value function has no capability"
-                        .to_string(),
-                    "FN-9",
-                ));
-            }
-            true
-        });
-    }
-
-    pub(super) fn anonymous_target(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-        probing_role: bool,
-    ) -> Option<(Callee, FunctionType)> {
-        // FN-9, FN-17: where a `const fn` is expected the anonymous
-        // function is a value function, and a value function injects
-        // none. The phase pass judges the callbacks a node or a value
-        // function holds; one written in composition is judged here.
-        // Composition is where the body being read composes — a
-        // graph's, a temporal callback's, the call an eval takes
-        // (TST-5) — or the declaration read is a graph: reading a
-        // value callback's body is no longer composition, so a
-        // callback nested in another callback must still see the
-        // graph's phase. A node's and a value function's callbacks
-        // the phase pass has already judged.
-        if template.value
-            && (self.modes.graph() || self.declaration_phase() == Some(Phase::Graph))
-            && self.declaration_phase() != Some(Phase::Node)
-            && !matches!(
-                self.env.declaration.kind,
-                DeclarationKind::Function(Role::Value)
-                    | DeclarationKind::Implementation(Role::Value, _)
-                    | DeclarationKind::NativeImplementation(Role::Value)
-                    | DeclarationKind::NativeCandidateImplementation(Role::Value)
-            )
-        {
-            self.value_callback_injections(node);
-        }
-        #[cfg(test)]
-        super::calls::count_anonymous_read();
-        let mut parameters = self.anonymous_parameters(node);
-        if !takes_input_count(template, parameters.len()) {
-            let count = template.parameters.len();
-            let at_least = if template.named_pack.is_some() {
-                "at least "
-            } else {
-                ""
-            };
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TYPE_MISMATCH,
-                node.at(),
-                format!(
-                    "the function type takes {at_least}{count} inputs, and the anonymous function declares {}",
-                    parameters.len()
-                ),
-                "FN-17",
-            ));
-            return None;
-        }
-        for ((_, written), expected) in parameters.iter_mut().zip(&template.parameters) {
-            written.get_or_insert_with(|| expected.ty().clone());
-        }
-        // FN-17: a reflected pack gives no type to an unwritten
-        // anonymous input beyond the template's fixed parameters.
-        if let Some((name, _)) = parameters
-            .iter()
-            .skip(template.parameters.len())
-            .find(|(_, ty)| ty.is_none())
-        {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                Location::new(self.env.file, name.span),
-                format!(
-                    "the function type gives no type to `{}`",
-                    name.text.as_ref()
-                ),
-                "FN-17",
-            ));
-            return None;
-        }
-        let written = matches!(
-            node.term(),
-            crate::body::Term::Lambda {
-                result: Some(_),
-                ..
-            }
-        );
-        let infer_result = !written && template.result_admits_none;
-        // FN-17: reading the body to infer this result can infer
-        // another callback result. Charge the reading before entering it.
-        if infer_result && !self.may_reread() {
-            return None;
-        }
-        let result = written
-            .then(|| self.anonymous_result(node))
-            .flatten()
-            .or_else(|| {
-                if infer_result {
-                    Some(Type::Unknown)
-                } else {
-                    template.result.clone()
-                }
-            });
-        let mut actual = FunctionType {
-            value: template.value,
-            parameters: parameters
-                .iter()
-                .map(|(name, ty)| FunctionParameter::Fixed {
-                    name: Some(name.text.as_ref().to_string()),
-                    ty: ty.clone().unwrap_or(Type::Unknown),
-                })
-                .collect(),
-            named_pack: None,
-            result: result.clone(),
-            result_admits_none: false,
-            reference: false,
-        };
-        // A value callback written in a hook reads captures under that
-        // hook's admission. A temporal callback composes its own graph.
-        let hook = self.modes.hook().filter(|_| template.value);
-        // FN-4: during a role probe the template supplies the types
-        // and lets the body compose. Its own parameters do not make a
-        // call temporal merely because this template is temporal.
-        let definition = self.with_callback_role(template, |typer, _| {
-            typer.with_position(Modes::HOOK, hook, |typer| {
-                typer.anonymous_definition(
-                    node,
-                    parameters,
-                    (result.as_ref(), infer_result),
-                    !template.value && !probing_role,
-                )
-            })
-        });
-        // FN-17 and GEN-2: known inputs can settle the body's result, even
-        // if the enclosing call still needs that type.
-        let (
-            super::anonymous::AnonymousDefinition {
-                mut body,
-                captures,
-                pack_captures,
-                ..
-            },
-            settled,
-        ) = definition?;
-        actual.result = settled;
-        super::record(self.env.program, &mut body, !template.value);
-        let callee = Callee::Anonymous(Box::new(AnonymousFunction {
-            at: node.at(),
-            template: actual.clone(),
-            body,
-            captures,
-            pack_captures,
-            specialization: AnonymousSpecialization {
-                pack_pass_keys: self
-                    .flow
-                    .pack_passes()
-                    .iter()
-                    .map(|(_, key)| key.clone())
-                    .collect(),
-                ..Default::default()
-            },
-        }));
-        Some((callee, actual))
-    }
-
     /// FN-17: call the statically known function through its template.
     pub(super) fn call_function_parameter(
         &mut self,
@@ -1451,6 +1143,8 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: template.value,
+                omits_null: !template.value && marks_omission(input.ty()),
+                any_size: takes_any_size(input.ty()),
             })
             .collect();
         let arguments = self.bind(name, list, &slots, Takes::Parameters);
@@ -1613,11 +1307,15 @@ impl<'a> Typer<'a> {
                 } else {
                     &parameter.name
                 };
+                // TYPE-10, GEN-2b: the function type decides each input's
+                // type before the call's arguments are read.
+                let ty = project(&parameter.ty);
                 Slot {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     name,
-                    ty: project(&parameter.ty),
+                    any_size: takes_any_size(&ty),
+                    ty,
                     required: parameter.var
                         || !parameter.has_default && !matches!(parameter.ty, Type::Nullable(_)),
                     pack: parameter.pack,
@@ -1625,6 +1323,7 @@ impl<'a> Typer<'a> {
                     written_out: bounds.1,
                     type_pack,
                     listed: value,
+                    omits_null: null_is_omission(parameter),
                 }
             })
             .collect();
@@ -1653,8 +1352,10 @@ impl<'a> Typer<'a> {
                             .unwrap_or(*position);
                         pack.types.get(index)
                     });
+                    let ty = packed.unwrap_or(&slot.ty);
                     Slot {
-                        ty: packed.cloned().unwrap_or_else(|| slot.ty.clone()),
+                        any_size: takes_any_size(ty),
+                        ty: ty.clone(),
                         ..*slot
                     }
                 });
@@ -1745,48 +1446,74 @@ struct ReferenceArguments {
     defaulted: Vec<usize>,
 }
 
-/// Learn the bindings that precede dependent argument evidence (GEN-2, FN-17).
-fn infer_reference_template(
-    signature: &Signature,
-    template: &FunctionType,
-    found: &mut [Option<Argument>],
-) {
-    if let (Some(pattern), Some(actual)) = (&signature.result, &template.result) {
-        infer(pattern, actual, &signature.generics, found);
-    }
+/// FN-17c, condition 2: whether `place`, what is asked of the function's
+/// result, is a type parameter nothing has resolved and that admits none.
+fn open_result(template: &FunctionType, place: Option<&Type>) -> bool {
+    template.result_admits_none && matches!(place, Some(Type::Unknown))
+}
+
+/// Each written type of `signature` beside the type the receiving template
+/// gives it: its result, then its inputs in declared order (GEN-2, FN-17).
+fn reference_equations<'t>(
+    signature: &'t Signature,
+    template: &'t FunctionType,
+) -> Vec<(&'t Type, &'t Type)> {
     let ordinary = signature
         .parameters
         .iter()
-        .filter(|input| !input.configuration);
-    for (pattern, actual) in ordinary.zip(template.ordinary_parameters()) {
-        infer(&pattern.ty, actual.ty(), &signature.generics, found);
+        .filter(|input| !input.configuration)
+        .map(|input| &input.ty);
+    signature
+        .result
+        .iter()
+        .zip(&template.result)
+        .chain(ordinary.zip(template.ordinary_parameters().map(FunctionParameter::ty)))
+        .collect()
+}
+
+/// Learn from every equation in order, then again from those that still
+/// name an unknown until none adds a binding (GEN-2, GEN-3).
+fn infer_equations(
+    equations: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    for (pattern, actual) in equations {
+        infer(pattern, actual, generics, found);
     }
+    settle_tuple_inputs(equations, generics, found);
 }
 
 /// Bindings supplied by the receiving function template before pack evidence.
-struct ReferenceShape {
+struct ReferenceShape<'t> {
+    equations: Vec<(&'t Type, &'t Type)>,
     found: Vec<Option<Argument>>,
     unresolved: Vec<Location>,
 }
 
-impl ReferenceShape {
-    fn new(signature: &Signature, template: &FunctionType) -> Self {
+impl<'t> ReferenceShape<'t> {
+    fn new(signature: &'t Signature, template: &'t FunctionType) -> Self {
         Self::with_bindings(signature, template, vec![None; signature.generics.len()])
     }
 
     fn with_bindings(
-        signature: &Signature,
-        template: &FunctionType,
+        signature: &'t Signature,
+        template: &'t FunctionType,
         mut found: Vec<Option<Argument>>,
     ) -> Self {
-        infer_reference_template(signature, template, &mut found);
+        let equations = reference_equations(signature, template);
+        infer_equations(&equations, &signature.generics, &mut found);
         let unresolved = signature
             .generics
             .iter()
             .zip(&found)
             .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
             .collect();
-        Self { found, unresolved }
+        Self {
+            equations,
+            found,
+            unresolved,
+        }
     }
 
     /// Trial substitution preserves whatever is already known. A tuple
@@ -1798,12 +1525,18 @@ impl ReferenceShape {
         signature: &Signature,
         mut arguments: impl Iterator<Item = (&'i Type, &'i Type)> + Clone,
         result_shapes: impl Iterator<Item = &'r Type>,
-    ) -> bool {
+    ) -> bool
+    where
+        't: 'i,
+    {
         let mut result_shapes = result_shapes.peekable();
         let mut found = self.found.clone();
-        for (input, actual) in arguments.clone() {
-            infer(input, actual, &signature.generics, &mut found);
-        }
+        // GEN-3: an argument can settle what the template left open.
+        let equations: Vec<_> = arguments
+            .clone()
+            .chain(self.equations.iter().copied())
+            .collect();
+        infer_equations(&equations, &signature.generics, &mut found);
         let packs = tuple_pack_bindings(
             &signature.generics,
             &mut found,
@@ -1835,11 +1568,15 @@ impl ReferenceShape {
 /// What the complete reading must fit after its arguments are reflected.
 #[derive(Clone, Copy)]
 enum ReflectedTarget<'a, 's> {
-    Declared(Option<&'s ReferenceShape>),
+    Declared(Option<&'s ReferenceShape<'s>>),
     Operator {
         operator: OperatorRef,
         candidates: &'s [Candidate<'a>],
-        written: Option<(&'s TokenSite, &'s ReferenceBindings<'a>, &'s ReferenceShape)>,
+        written: Option<(
+            &'s TokenSite,
+            &'s ReferenceBindings<'a>,
+            &'s ReferenceShape<'s>,
+        )>,
     },
 }
 
@@ -2068,12 +1805,15 @@ fn reflected_arguments<'a>(
                     });
                 return typer.take_back(mark, false) && possible;
             }
+            let place = inputs.requested_result(node, template, &shapes);
+            let open_result = open_result(template, place);
             let wanted = Wanted {
                 said: None,
-                place: inputs.requested_result(node, template, &shapes),
+                place: place.filter(|_| !open_result),
                 among: None,
                 explicit_result: false,
                 callback: Some(CallbackRequest {
+                    open_result,
                     values: &[],
                     reflected: Some(inputs.excluded),
                     result_shapes: &shapes,
@@ -2292,35 +2032,4 @@ fn reference_result_decides(
         && template.result.as_ref().is_some_and(|ty| !whole(ty))
         && signature.result.as_ref().is_some_and(occurs)
         && !signature.parameters.iter().any(|input| occurs(&input.ty))
-}
-
-impl<'a> Typer<'a> {
-    /// FN-17: reads the anonymous function `node` as a value of
-    /// `template`, or reuses a pure reading of it made in the same
-    /// context. A pure reading changed nothing, so the one it stands for
-    /// may be a trial or the committed read alike.
-    pub(super) fn memoised_callback(
-        &mut self,
-        node: &SourceUse,
-        template: &FunctionType,
-    ) -> Option<(Callee, FunctionType)> {
-        let at = node.site();
-        let expected = Expected::Callback(template.clone());
-        if let Some((Read::Callback(read), _)) = self.reading(at, &expected, true) {
-            return read;
-        }
-        let Some(context) = self.reading_context() else {
-            return self.anonymous_target(node, template, false);
-        };
-        let read = self.anonymous_target(node, template, false);
-        let clean = self.results.diagnostics.len() == context.footprint.results.diagnostics;
-        // Only a pure reading of a callback is kept: its callers do not
-        // say whether they take it back.
-        if clean && self.unchanged_since(&context) {
-            self.keep_reading(at, expected, context, Read::Callback(read.clone()), clean);
-        } else {
-            self.drop_reading();
-        }
-        read
-    }
 }

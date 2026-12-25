@@ -329,8 +329,10 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
         Replay::check<true>({seeded, staged});
         Replay::check<false>({seeded, {staged.writes, direct_value, direct_delta}});
     };
-    // Restoring a held empty child directly wakes and records an empty delta.
-    compare({{D{{}, {2}}, D{{{2, {}}}, {}}}, seed, std::nullopt}, seed, D{});
+    // Restoring a held empty child directly publishes a new empty entry: the
+    // removal cleared the one that a saved reference reads (END-10, #2342).
+    const D emptied{{{2, {}}}, {}};
+    compare({{D{{}, {2}}, emptied}, seed, std::nullopt}, seed, emptied);
     // Direct restore drops the old key 10 and names its removal (#2227).
     Replay::both({seeded, {{D{{}, {1}}, update}, changed, replace}});
     // A cycle after an invalidation publishes every entry afresh.

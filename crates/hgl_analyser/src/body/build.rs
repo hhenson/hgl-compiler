@@ -94,6 +94,7 @@ impl Builder {
             file: parsed.file,
             source,
             supplied_configuration: parsed.supplied_configuration,
+            compiler_supplied: parsed.compiler_supplied,
             root: OriginId(0),
             module: None,
             imports: Vec::new(),

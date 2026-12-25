@@ -64,6 +64,7 @@ use crate::hir::{
 use crate::hir::{walk_statement_nodes_at, walk_statements};
 use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
 use crate::pack_slots::{Captures, Slot};
+use crate::signals::is_signal;
 use crate::{
     Argument as GenericArgument, DeclarationKind, Detail, LayoutApplications, Program, Role,
     Signature, Type,
@@ -1058,6 +1059,11 @@ pub struct Wiring {
     pub result: Option<Type>,
 }
 
+/// What the trace of a `signal` input is replayed as. TST-5: "The eval's
+/// entry (TST-8) replays those ticks as publications of a `bool` and
+/// connects the signal to them".
+const TICK: Type = Type::Scalar(crate::types::Scalar::Bool);
+
 /// The endpoint payload for a trace of publications (TST-5, TYPE-16).
 /// Replays and the lifted node receiving those replays use the same type.
 pub fn trace_payload(trace: &Type) -> Option<Type> {
@@ -1148,24 +1154,25 @@ fn wiring(
         .map_or(&signature.parameters, |taken| &taken.signature().parameters);
     let inputs = runtime_arguments(arguments)
         .filter_map(|(position, argument)| {
+            let replayed = |ty: Type| (position, if is_signal(&ty) { TICK } else { ty });
             let parameter = parameters.get(argument.parameter?)?;
             // Only an argument that is a trace is replayed.
             let payload = trace_payload(&argument.value.ty)?;
             if let Some(ty) = captures.ty(argument) {
-                return Some((position, ty.clone()));
+                return Some(replayed(ty.clone()));
             }
             // TYPE-16: a window's delta is "V: the value that arrived",
             // so a trace of one is a trace of V: the window is the
             // parameter's.
-            let windowed = matches!(parameter.ty, Type::RollingWindow { .. });
-            Some((
-                position,
-                if known || windowed {
-                    parameter.ty.clone()
-                } else {
-                    payload
-                },
-            ))
+            // TYPE-14: a `?` that says the input may be left out is no part of
+            // what a trace gives it.
+            let declared = parameter.ty.omission_removed();
+            let windowed = matches!(declared, Type::RollingWindow { .. });
+            Some(replayed(if known || windowed {
+                declared.clone()
+            } else {
+                payload
+            }))
         })
         .collect();
     // The call's own type is the result as this call has it.

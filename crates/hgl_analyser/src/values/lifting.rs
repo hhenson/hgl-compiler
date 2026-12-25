@@ -10,7 +10,7 @@ use super::SourceUse;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::fit::{nullable, open, whole};
-use super::forms::{index_result, indexed_payload, iterates, received_type};
+use super::forms::{atomic_payload, index_result, indexed_payload, iterates, received_type};
 use super::held::held_type;
 use super::{CapturedOutput, Typer};
 use crate::hir::{
@@ -760,7 +760,7 @@ fn category_with_functions(
         // function's call is (FN-6, ERR-3): what it gives is what it
         // is given.
         ExprKind::Tagged { payload, .. } => category(payload),
-        ExprKind::TagTest { value, .. } => category(value),
+        ExprKind::TagTest { value, .. } | ExprKind::StructTest { value, .. } => category(value),
         ExprKind::Payload { result, .. } => category(result),
         ExprKind::ErrorPart { base, .. } => category(base),
         // ERR-15, ERR-12: a result's form and a `T?` read are what the
@@ -768,6 +768,7 @@ fn category_with_functions(
         ExprKind::Raised { result: inner, .. }
         | ExprKind::OrNull { result: inner, .. }
         | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner) => category(inner),
         // ERR-7: a capture is a temporal boundary, and what is read
         // of it a connection.
@@ -1545,7 +1546,7 @@ fn settled_type(
         // The base may have acquired an element type after a conditional
         // inside a list or tuple settled. Keep the existing projection.
         ExprKind::Index { base, index } => {
-            let ty = indexed_payload(&base.ty);
+            let ty = atomic_payload(indexed_payload(&base.ty));
             if matches!(ty, Type::Tuple(_))
                 && whole(&index.ty)
                 && let Some(typer) = typer
@@ -1571,6 +1572,8 @@ fn settled_type(
         ExprKind::Field { base, member } => match &base.ty {
             Type::Atomic(of) => Type::atomic(program.field_types(of)?.get(*member)?.clone()),
             Type::Delta(of) => program.delta_properties(of)?.into_iter().nth(*member)?.1,
+            // TYPE-24: `is_contiguous`.
+            Type::Scalar(Scalar::Bytes) => Type::Scalar(Scalar::Bool),
             ty => {
                 let field = program.field_types(ty)?.get(*member)?.clone();
                 let held = held_type(program, &field);

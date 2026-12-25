@@ -81,7 +81,7 @@ pub(super) fn one_type(
 /// an unresolved normalizing or open form can later become, and a relation
 /// is told false of a caller's type only where no instance makes it true.
 /// `is_pack` says whether the parameter declared at a place is a type pack.
-pub(super) fn types_may_meet(
+pub(crate) fn types_may_meet(
     left: &Type,
     right: &Type,
     is_pack: &dyn Fn(Location) -> bool,
@@ -121,8 +121,12 @@ pub(super) fn types_may_meet(
                 ..
             }
             | Type::Delta(_)
-            | Type::RollingWindow { .. }
-            | Type::Tuple(_) => true,
+            | Type::RollingWindow { .. } => true,
+            // TYPE-16: `delta<tuple<>>` is `tuple<>`, which a tuple of
+            // nothing but packs may come to (GEN-10).
+            Type::Tuple(elements) => elements
+                .iter()
+                .all(|element| matches!(element, Type::Parameter { .. } | Type::Expansion { .. })),
             Type::Atomic(inner) => match inner.as_ref() {
                 // TYPE-16: `delta<atomic<W?>>` is a type of its own when W
                 // is composite, and normalizes via TYPE-9 when W is not.

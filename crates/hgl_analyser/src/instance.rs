@@ -73,6 +73,9 @@ struct InstanceArguments<'a> {
     /// The calls of what is placed that each instance selects for itself
     /// (GEN-7): the body's, or its `expect` lines' (FN-20).
     selections: &'a [crate::values::Selecting],
+    /// Whether nothing else reports what `selections` reject: the calls of a
+    /// default are in no body (GEN-7e).
+    unwalked: bool,
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
 }
@@ -238,7 +241,11 @@ impl Program {
             constants: &[],
             test_candidates: None,
             requirements: &requirements,
-            selections: selecting(self, operator),
+            selections: self.modules[operator.0]
+                .default_selecting
+                .get(operator.1)
+                .map_or(&[], Vec::as_slice),
+            unwalked: true,
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -342,6 +349,7 @@ impl Program {
             test_candidates: inputs.test_candidates,
             requirements,
             selections: selecting(self, (module, declaration)),
+            unwalked: false,
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -555,6 +563,7 @@ impl Program {
             instance.test_candidates,
             instance.selections,
             body,
+            instance.unwalked.then_some(instance.diagnostics),
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
@@ -641,6 +650,10 @@ impl Program {
         // even though the literal's own type is always `Type`.
         if let ExprKind::Literal(Value::Type(ty)) = &mut expression.kind {
             **ty = instance.project(ty);
+        }
+        // EXPR-34: "S ... may name a generic parameter".
+        if let ExprKind::StructTest { of, .. } = &mut expression.kind {
+            *of = instance.project(of);
         }
         // ERR-14 and ERR-15: the generic child can look nonnullable
         // before placement. A nullable child compares its own payload
@@ -1028,9 +1041,69 @@ impl Program {
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Tuple)
             }
+            // UNIT-13: one held by its name is read from its declaration,
+            // and a field of one from what declares it. The read is of the
+            // declared type, so a `T` is no reading of a `T?` (TYPE-14).
+            ConstantValue::Named { .. } | ConstantValue::Field(..) => {
+                let read = self.declared_constant(value, at)?;
+                (read.ty == *ty).then_some(read.kind)
+            }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
         }
+    }
+
+    /// The expression, at `at`, that reads a constant held by its name
+    /// (UNIT-13) or a field of one: `settings`, `outer.inner`. `None` for
+    /// any other, and for one that is no compile-time constant (LEX-12).
+    fn declared_constant(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
+        let (kind, ty) = match value {
+            ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out: false,
+            } => {
+                let Detail::Constant(ty) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let (module, declaration) = (*module, *declaration);
+                (
+                    ExprKind::Constant {
+                        module,
+                        declaration,
+                    },
+                    ty.clone(),
+                )
+            }
+            ConstantValue::Field(of, name) => {
+                let base = self.declared_constant(of, at)?;
+                let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = &base.ty
+                else {
+                    return None;
+                };
+                let Detail::Struct(read) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let member = read.members.iter().position(|field| field.name == *name)?;
+                let ty = self.field_types(&base.ty)?.get(member)?.clone();
+                let base = Box::new(base);
+                (ExprKind::Field { base, member }, ty)
+            }
+            _ => return None,
+        };
+        Some(Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        })
     }
 }
 
