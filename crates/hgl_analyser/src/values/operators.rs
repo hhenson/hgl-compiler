@@ -82,6 +82,72 @@ enum OperatorRead<'a> {
     Replay(ReplayedCall<'a>),
 }
 
+/// A named call of an operator, as each phase of its reading takes it
+/// ([`Typer::call_operator_with`]).
+#[derive(Clone, Copy)]
+struct OperatorCall<'c, 'a> {
+    /// The operator's name as the call writes it.
+    name: &'c TokenSite,
+    /// The call's argument list.
+    list: &'c SourceUse,
+    operator: OperatorRef,
+    /// The operator's public signature.
+    public: &'a Signature,
+    /// The type the call's place expects.
+    expected: Option<&'c Type>,
+    /// What the call writes for the operator's generic parameters.
+    generics: Option<&'c CallArguments>,
+    /// FN-19: true while a computed spread awaits its keys.
+    before_spread: bool,
+    /// GEN-7: the readings an instance settles the call with.
+    replay: Option<ReplayedCall<'c>>,
+}
+
+/// What a named call asks of an operator before its arguments are read.
+struct PublicRequest<'c, 'a> {
+    /// The call, its place as the public signature takes it.
+    call: OperatorCall<'c, 'a>,
+    /// The operator's value candidates.
+    candidates: Vec<Candidate<'a>>,
+    /// How many diagnostics there were before the call's own.
+    reported: usize,
+    /// The parameter a pack is declared for, for a callback (FN-8).
+    dependent: Option<usize>,
+    /// The operator as [`Typer::read_operator_arguments`] takes it.
+    signature: (OperatorRef, &'a Signature, Option<&'a DependentPack>, bool),
+    /// One for each of the operator's parameters ([`lambda_kinds`]).
+    lambda_kinds: Vec<LambdaKind>,
+    /// The type pack the call writes.
+    pack: Option<hir::TypePackArgument>,
+    /// The arguments as written, each with the reading it already has.
+    written: Vec<(Key, SourceUse, Option<Expr>)>,
+    /// True where a named argument gives a generic parameter (GEN-8).
+    named_generics: bool,
+    /// The generic arguments the call writes.
+    explicit: Vec<Option<Argument>>,
+    /// What the call writes, for the operator's own requirement (GEN-3).
+    said_public: Vec<Option<Argument>>,
+    /// The same with what the call's place says (GEN-2).
+    found: Vec<Option<Argument>>,
+}
+
+/// What a call asks of the operator's candidates once its arguments are
+/// read: [`Requested`], with its defaults and packs taken.
+struct OperatorOutput {
+    requested: Option<Type>,
+    among: Option<Vec<Type>>,
+    origins: super::reports::ResultOrigins,
+    /// Arguments for the operator's defaults a candidate takes.
+    generics: Vec<Argument>,
+    /// The generic arguments the call writes, for a requirement to agree
+    /// with (GEN-8).
+    written_generics: Option<Vec<Option<Argument>>>,
+    type_packs: Vec<hir::TypePackArgument>,
+    /// The trial that completes a default a contextual callback leaves
+    /// unresolved (FN-17, GEN-8).
+    pending_default: Option<ReflectedCall>,
+}
+
 impl<'a> Typer<'a> {
     /// A GEN-6 declaration witness needs every public binding, including
     /// generic defaults, to decide whether the public condition holds.
@@ -185,46 +251,152 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
         reading: OperatorRead<'_>,
     ) -> (ExprKind, Type) {
-        let before_spread = matches!(reading, OperatorRead::BeforeSpread);
-        let replay = match reading {
-            OperatorRead::Replay(call) => Some(call),
-            _ => None,
-        };
-        let program = self.env.program;
-        let Some(Detail::Callable(public)) = program.modules[operator.module]
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
             return self.unread_call(list);
         };
+        let call = OperatorCall {
+            name,
+            list,
+            operator,
+            public,
+            expected,
+            generics,
+            before_spread: matches!(reading, OperatorRead::BeforeSpread),
+            replay: match reading {
+                OperatorRead::Replay(call) => Some(call),
+                _ => None,
+            },
+        };
+        let Some(mut request) = self.operator_request(call) else {
+            return self.unread_call(list);
+        };
+        let call = request.call;
+        let mut given = self.read_operator_operands(&mut request);
+        // FN-19: the operator supplies context for written arguments. Its
+        // candidate is selected once the spread supplies the remaining slots.
+        if call.before_spread {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
+        self.constants_given(&given, public);
+        if self.results.diagnostics.len() == request.reported {
+            self.missing_configuration(
+                public,
+                &given,
+                name.text.as_ref(),
+                Location::new(self.env.file, name.span),
+            );
+        }
+        // An argument given to no parameter, or rejected itself, has
+        // been reported, and one whose type is not known says nothing
+        // of the candidates: the call is then not judged (ERR-9).
+        let faulty = self.results.diagnostics.len() != request.reported;
+        // A function in a pack declared for a callback is read once the
+        // callback's parameters are matched (FN-8, FN-17), below.
+        let unknown = given.iter().any(|given| {
+            !given.by_place
+                && !given.by_function
+                && open(given.ty())
+                && !self.forwarded_function(given)
+        });
+        if self.modes.graph()
+            && call.replay.is_none()
+            && !faulty
+            && given.iter().any(|given| {
+                !given.by_function
+                    && !self.forwarded_function(given)
+                    && if given.by_place {
+                        self.contextual_operator_argument_pending(&given.value, false)
+                    } else {
+                        !whole(given.ty())
+                    }
+            })
+        {
+            return self.defer_operator_call(call, given);
+        }
+        if faulty || unknown {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
+        if !self.written_operator_inputs_fit(public, &request.explicit, &given) {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
+        // MAP-2, FN-17: core's private `at_position` is selected by the
+        // compiler, not among its candidates.
+        if let Some(selected) = self.select_position(operator, &request.explicit, &mut given) {
+            return selected;
+        }
+        let dictionary_fallback =
+            match self.dictionary_get_fallback(operator, public, &request.candidates, &given) {
+                Ok(DictionaryFallback::WrittenNull(index)) => {
+                    given.remove(index);
+                    false
+                }
+                Ok(DictionaryFallback::Value) => true,
+                Ok(DictionaryFallback::Omitted) => false,
+                Err(report) => {
+                    self.results.diagnostics.emit(*report);
+                    return (self.unselected(given, Form::Named), Type::Unknown);
+                }
+            };
+        // Core's OPS-6: "`convert<list<B>>(values)` is admitted too,
+        // where `values` is a `list<A>` and the struct `A` inherits from
+        // the abstract struct `B`; it yields the same elements." Core
+        // declares no candidate for it.
+        if let Some(ty) =
+            self.parent_list(operator, public, &request.explicit, &given, call.expected)
+        {
+            // The value as `called` has an argument: read again where
+            // its first reading was taken back, so that the locals it
+            // declares are this reading's.
+            let value = given.swap_remove(0);
+            let converted = value.value.ty.clone();
+            let value = self.argument_value(value, &converted, "the value converted");
+            return (ExprKind::ParentList(Box::new(value)), ty);
+        }
+        self.resolve_operator_call(request, given, dictionary_fallback)
+    }
+
+    /// The public request of a named call: the generic arguments it
+    /// writes, its arguments as they are written, and what its place says.
+    /// None where the call is not read further.
+    fn operator_request<'c>(
+        &mut self,
+        mut call: OperatorCall<'c, 'a>,
+    ) -> Option<PublicRequest<'c, 'a>> {
+        let program = self.env.program;
+        let OperatorCall {
+            name,
+            list,
+            operator,
+            public,
+            ..
+        } = call;
         // GEN-8: the generic arguments the call writes are the
         // operator's: with `operator convert<T, V>(value: V) -> T`,
         // "`convert<f64>(count)` supplies T". With them in place the
         // operator's result is the output requested, when nothing of it
         // is left to resolve: `convert<f64>(count)` asks for an `f64`.
         // They can also fix types of the operator's public parameters.
-        let Some(ExplicitGenerics {
-            fixed: written,
-            faulty,
-            pack,
-            sources,
-        }) = self.explicit_generics(name, public, list, generics)
-        else {
-            return self.unread_call(list);
-        };
-        if faulty {
-            return self.unread_call(list);
-        }
         // GEN-8: "A generic value parameter the call does not give takes
         // its default, when it has one. An operator's takes part in the
         // output requested, in GEN-2's order: what the call writes, then
         // what its place expects, then its arguments, and the default
         // where none of them says."
-        // What the call writes, before its place says anything.
-        let mut explicit = written;
+        // `explicit` is what the call writes, before its place says anything.
+        let ExplicitGenerics {
+            fixed: mut explicit,
+            faulty,
+            pack,
+            sources,
+        } = self.explicit_generics(name, public, list, call.generics)?;
+        if faulty {
+            return None;
+        }
         let candidates = self.value_candidates(operator);
         if unreadable(public, &candidates) {
-            return self.unread_call(list);
+            return None;
         }
 
         // EXPR-2: "Named arguments use the selected public callable's
@@ -249,7 +421,6 @@ impl<'a> Typer<'a> {
                     !CallbackEvidence::from_callables(program, [(candidate, &[][..], &[][..])])
                         .is_empty()
                 });
-        let signature = (operator, public, dependent_pack, candidate_evidence);
         let lambda_kinds = lambda_kinds(public, &candidates);
         let mut written = self.operator_arguments(
             name,
@@ -260,12 +431,55 @@ impl<'a> Typer<'a> {
             ),
             &options,
             pack.as_ref(),
-            before_spread,
+            call.before_spread,
         );
-        // FN-17, ERR-9: the type reader already diagnosed a declined
-        // specialization. Neither the public template nor a candidate
-        // can determine that callback's type.
-        if written.iter().any(|(_, node, ready)| {
+        if self.declined_specialization(&written) {
+            return None;
+        }
+        let named_generics = self.results.diagnostics.len() == reported
+            && self.operator_generic_arguments(
+                public,
+                written.iter().map(|(key, node, _)| (key, node)),
+                &mut explicit,
+            );
+        written.extend(self.values_after_name(public, &sources, &explicit));
+        if call.replay.is_some() && named_generics {
+            self.place_replayed_generics(&mut explicit);
+        }
+        self.report_bindings(
+            Location::new(self.env.file, name.span),
+            &explicit,
+            pack.as_ref(),
+        );
+        if self.modes.reporting_default_slots() {
+            call.expected = call
+                .expected
+                .and_then(|ty| self.default_operator_place(operator, public, &explicit, ty));
+        }
+        let said_public = self.said_generics(call, &explicit, pack.as_ref())?;
+        let mut found = said_public.clone();
+        from_place(public, call.expected, &mut found);
+        Some(PublicRequest {
+            call,
+            candidates,
+            reported,
+            dependent,
+            signature: (operator, public, dependent_pack, candidate_evidence),
+            lambda_kinds,
+            pack,
+            written,
+            named_generics,
+            explicit,
+            said_public,
+            found,
+        })
+    }
+
+    /// FN-17, ERR-9: whether an argument is a specialization the type
+    /// reader already diagnosed and declined. Neither the public template
+    /// nor a candidate can determine that callback's type.
+    fn declined_specialization(&self, written: &[(Key, SourceUse, Option<Expr>)]) -> bool {
+        written.iter().any(|(_, node, ready)| {
             let argument = node.ungrouped();
             ready.is_none()
                 && argument.reference()
@@ -275,136 +489,145 @@ impl<'a> Typer<'a> {
                     self.env.written_of(argument.owner, argument.used),
                     Some(Type::Unknown)
                 )
-        }) {
-            return self.unread_call(list);
+        })
+    }
+
+    /// GEN-7: the generic arguments a replayed call names, with those of
+    /// the instance that replays it in place.
+    fn place_replayed_generics(&self, explicit: &mut [Option<Argument>]) {
+        let map: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        for argument in explicit.iter_mut().flatten() {
+            *argument = crate::instance::placed(argument, &map);
         }
-        let named_generics = self.results.diagnostics.len() == reported
-            && self.operator_generic_arguments(
-                public,
-                written.iter().map(|(key, node, _)| (key, node)),
-                &mut explicit,
-            );
-        written.extend(self.values_after_name(public, &sources, &explicit));
-        if replay.is_some() && named_generics {
-            let map: Vec<_> = self
-                .env
-                .instance()
-                .iter()
-                .map(|(at, argument)| (*at, argument))
-                .collect();
-            for argument in explicit.iter_mut().flatten() {
-                *argument = crate::instance::placed(argument, &map);
-            }
-        }
-        self.report_bindings(
-            Location::new(self.env.file, name.span),
-            &explicit,
-            pack.as_ref(),
-        );
-        let expected = if self.modes.reporting_default_slots() {
-            expected.and_then(|ty| self.default_operator_place(operator, public, &explicit, ty))
-        } else {
-            expected
-        };
-        let mut found = explicit.clone();
-        // GEN-8b: the types written for a pack no value pack takes say
-        // what the result asks for, ahead of the place. A pack's types are
-        // held as a tuple until `tuple_pack_bindings` moves them.
-        if let Some(pack) = pack.as_ref().filter(|pack| {
+    }
+
+    /// GEN-8b: the types written for a pack no value pack takes say
+    /// what the result asks for, ahead of the place. A pack's types are
+    /// held as a tuple until `tuple_pack_bindings` moves them. None where
+    /// they do not hold to the pack's bounds.
+    fn said_generics(
+        &mut self,
+        call: OperatorCall<'_, 'a>,
+        explicit: &[Option<Argument>],
+        pack: Option<&hir::TypePackArgument>,
+    ) -> Option<Vec<Option<Argument>>> {
+        let public = call.public;
+        let mut said = explicit.to_vec();
+        if let Some(pack) = pack.filter(|pack| {
             !public
                 .parameters
                 .iter()
                 .any(|parameter| parameter.type_pack(&public.generics) == Some(pack.parameter))
         }) {
             // GEN-10c: no value pack is there to hold them to its bounds.
-            let at = Location::new(self.env.file, name.span);
+            let at = Location::new(self.env.file, call.name.span);
             if !self.check_tuple_pack(at, &public.generics[pack.parameter], pack) {
-                return self.unread_call(list);
+                return None;
             }
-            found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+            said[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
         }
-        // What the call writes, for the operator's own requirement (GEN-3).
-        let said_public = found.clone();
-        from_place(public, expected, &mut found);
-        // The operator's generics that an integer literal alone decides.
+        Some(said)
+    }
+
+    /// What is known of the operator's generics for its function types
+    /// before the arguments are read in source order, and the generics an
+    /// integer literal alone decides. None where no parameter is a function.
+    fn callback_context(
+        &mut self,
+        request: &PublicRequest<'_, 'a>,
+    ) -> (Option<Vec<Option<Argument>>>, Vec<Location>) {
+        let public = request.call.public;
         let mut literal_only = Vec::new();
-        let mut context = None;
-        if public
+        if !public
             .parameters
             .iter()
             .any(|parameter| matches!(parameter.ty, Type::Function(_)))
         {
-            let mut inferred = found.clone();
-            let unknown: Vec<_> = public
-                .generics
-                .iter()
-                .zip(&inferred)
-                .filter_map(|(generic, given)| given.is_none().then_some(generic.at))
-                .collect();
-            if !unknown.is_empty()
-                && written.iter().any(|(key, _, _)| {
-                    public_function(public, key).is_some_and(|ty| mentions(ty, &unknown))
-                })
-            {
-                // GEN-2, FN-17: a function's signature may say what a
-                // generic stands for, while an argument later in the call
-                // can complete the template needed by a bare callback or
-                // lambda. The speculative read is taken back before
-                // arguments are read in source order.
-                let mark = self.mark();
-                let probe = self.read_operator_arguments(
-                    signature,
-                    written.iter().cloned(),
-                    OperatorContext {
-                        generics: Some(&inferred),
-                        lambda_kinds: &lambda_kinds,
-                        ..Default::default()
-                    },
-                    pack.as_ref(),
-                    replay,
-                    &[],
-                );
-                self.take_back(mark, false);
-                // GEN-2, EXPR-5: an integer literal takes the type its
-                // candidate's place gives it, so it decides a generic of
-                // the operator only where no other argument does, and then
-                // for this first reading alone (#823).
-                let mut supplied = public_inputs(public, &probe);
-                let mut by_literal = inferred.clone();
-                self.infer_operator_inputs(public, &mut by_literal, &supplied);
-                for argument in &probe {
-                    if is_integer_literal(&argument.value)
-                        && let Some(index) = argument.key.public_parameter(public)
-                    {
-                        supplied[index] = None;
-                    }
-                }
-                self.infer_operator_inputs(public, &mut inferred, &supplied);
-                for (index, literal) in by_literal.into_iter().enumerate() {
-                    if inferred[index].is_none() && literal.is_some() {
-                        inferred[index] = literal;
-                        literal_only.push(public.generics[index].at);
-                    }
+            return (None, literal_only);
+        }
+        let mut inferred = request.found.clone();
+        let unknown: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&inferred)
+            .filter_map(|(generic, given)| given.is_none().then_some(generic.at))
+            .collect();
+        if !unknown.is_empty()
+            && request.written.iter().any(|(key, _, _)| {
+                public_function(public, key).is_some_and(|ty| mentions(ty, &unknown))
+            })
+        {
+            // GEN-2, FN-17: a function's signature may say what a
+            // generic stands for, while an argument later in the call
+            // can complete the template needed by a bare callback or
+            // lambda. The speculative read is taken back before
+            // arguments are read in source order.
+            let mark = self.mark();
+            let probe = self.read_operator_arguments(
+                request.signature,
+                request.written.iter().cloned(),
+                OperatorContext {
+                    generics: Some(&inferred),
+                    lambda_kinds: &request.lambda_kinds,
+                    ..Default::default()
+                },
+                request.pack.as_ref(),
+                request.call.replay,
+                &[],
+            );
+            self.take_back(mark, false);
+            // GEN-2, EXPR-5: an integer literal takes the type its
+            // candidate's place gives it, so it decides a generic of
+            // the operator only where no other argument does, and then
+            // for this first reading alone (#823).
+            let mut supplied = public_inputs(public, &probe);
+            let mut by_literal = inferred.clone();
+            self.infer_operator_inputs(public, &mut by_literal, &supplied);
+            for argument in &probe {
+                if is_integer_literal(&argument.value)
+                    && let Some(index) = argument.key.public_parameter(public)
+                {
+                    supplied[index] = None;
                 }
             }
-            context = Some(inferred);
+            self.infer_operator_inputs(public, &mut inferred, &supplied);
+            for (index, literal) in by_literal.into_iter().enumerate() {
+                if inferred[index].is_none() && literal.is_some() {
+                    inferred[index] = literal;
+                    literal_only.push(public.generics[index].at);
+                }
+            }
         }
+        (Some(inferred), literal_only)
+    }
+
+    /// Reads the arguments of a named call in source order, against what
+    /// the operator's public signature says of them.
+    fn read_operator_operands(&mut self, request: &mut PublicRequest<'_, 'a>) -> Vec<Given> {
+        let public = request.call.public;
+        let (context, literal_only) = self.callback_context(request);
+        let written = std::mem::take(&mut request.written);
         let operands: Vec<_> = written
             .iter()
             .map(|(key, node, ready)| (key, node.view(), ready.as_ref()))
             .collect();
-        let brace_schemas = self.operator_brace_schemas(public, &found, &operands);
+        let brace_schemas = self.operator_brace_schemas(public, &request.found, &operands);
         let mut given = self.read_operator_arguments(
-            signature,
+            request.signature,
             written,
             OperatorContext {
                 generics: context.as_deref(),
                 brace_schemas: &brace_schemas,
-                lambda_kinds: &lambda_kinds,
+                lambda_kinds: &request.lambda_kinds,
             },
-            pack.as_ref(),
-            replay,
-            &candidates,
+            request.pack.as_ref(),
+            request.call.replay,
+            &request.candidates,
         );
         // Each candidate reads such a callback again, with what its own
         // parameters make of the literal (GEN-6, FN-17).
@@ -420,19 +643,29 @@ impl<'a> Typer<'a> {
                 argument.value.ty = Type::Unknown;
             }
         }
-        if let Some(pack) = &pack {
+        if let Some(pack) = &request.pack {
             self.note_written_pack(public, pack, &mut given);
         }
-        // EXPR-9: a known public collection selects which reading of the
-        // literal the candidate can take. Keep the ordinary contextual
-        // operand: the candidate's fixed input sizes still apply (TYPE-10).
+        self.type_written_sequences(public, &request.explicit, &mut given);
+        given
+    }
+
+    /// EXPR-9: a known public collection selects which reading of the
+    /// literal the candidate can take. Keep the ordinary contextual
+    /// operand: the candidate's fixed input sizes still apply (TYPE-10).
+    fn type_written_sequences(
+        &mut self,
+        public: &Signature,
+        explicit: &[Option<Argument>],
+        given: &mut [Given],
+    ) {
         let public_bindings: Vec<_> = public
             .generics
             .iter()
-            .zip(&explicit)
+            .zip(explicit)
             .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
             .collect();
-        for argument in &mut given {
+        for argument in given {
             self.type_written_literal(public, &public_bindings, argument);
             if !argument.by_place
                 || argument.explicit.is_some()
@@ -464,108 +697,117 @@ impl<'a> Typer<'a> {
                     Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
             }
         }
-        // FN-19: the operator supplies context for written arguments. Its
-        // candidate is selected once the spread supplies the remaining slots.
-        if before_spread {
+    }
+
+    /// GEN-7: the arguments can settle only after an earlier
+    /// operator in this graph has selected its instance candidate.
+    /// EXPR-2: settlement finds the call again through its list.
+    fn defer_operator_call(
+        &mut self,
+        call: OperatorCall<'_, 'a>,
+        given: Vec<Given>,
+    ) -> (ExprKind, Type) {
+        let list = call.list;
+        let at = list.list_at();
+        self.retain_site(Read::Operator, at, list.list_site().unwrap_or(list.site()));
+        let deferred = hir::DeferredOperator {
+            identity: call.operator,
+            list: at,
+            expected: call.expected.cloned(),
+            generics: call.generics.cloned(),
+            contextual: given
+                .iter()
+                .map(|given| given.by_place || given.by_function)
+                .collect(),
+            captured: self.modes.callable().is_some(),
+        };
+        let mut kind = self.unselected(given, Form::Named);
+        if let ExprKind::Call { callee, .. } = &mut kind {
+            *callee = Callee::DeferredOperator(Box::new(deferred));
+        }
+        (kind, Type::Unknown)
+    }
+
+    /// Resolves a call whose arguments are known: by what the enclosing
+    /// declaration requires, or else by the candidate it selects.
+    fn resolve_operator_call(
+        &mut self,
+        mut request: PublicRequest<'_, 'a>,
+        mut given: Vec<Given>,
+        dictionary_fallback: bool,
+    ) -> (ExprKind, Type) {
+        let OperatorCall {
+            name,
+            operator,
+            public,
+            expected,
+            replay,
+            ..
+        } = request.call;
+        let Some(output) =
+            self.operator_output_requested(&mut request, &mut given, dictionary_fallback)
+        else {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        };
+        // A function no matched parameter has read says nothing of the
+        // candidates: the call is not judged (ERR-9).
+        if given.iter().any(|given| self.forwarded_function(given)) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        self.constants_given(&given, public);
-        if self.results.diagnostics.len() == reported {
-            self.missing_configuration(
-                public,
-                &given,
-                name.text.as_ref(),
-                Location::new(self.env.file, name.span),
-            );
+        // GEN-7: "A generic body is checked under its stated
+        // requirements": what the enclosing declaration requires of its
+        // generic parameters is callable in its body. The requirement
+        // is of the call as it asks: one that gives another output than
+        // the call requests, its defaults included, is not this call.
+        // Named public generics are already in `written_generics` (GEN-8).
+        // One written is an option too, and so none of this: each instance
+        // selects with it (GEN-7b, condition 5).
+        if let Some(result) = self.required(
+            operator,
+            &given.iter().collect::<Vec<_>>(),
+            (
+                output.requested.as_ref(),
+                replay.map_or(expected, |call| call.source_expected),
+            ),
+            output.written_generics.as_deref(),
+        ) {
+            // OPS-2: the call holds; its reflected callbacks are part
+            // checked.
+            self.check_reflected_public_callbacks(public, &given, None);
+            let at = Location::new(self.env.file, name.span);
+            self.report_per_instance(at);
+            let called =
+                self.call_required(operator, result, given, output.generics, (Form::Named, at));
+            return with_operator_packs(called, output.type_packs);
         }
-        // An argument given to no parameter, or rejected itself, has
-        // been reported, and one whose type is not known says nothing
-        // of the candidates: the call is then not judged (ERR-9).
-        let faulty = self.results.diagnostics.len() != reported;
-        // A function in a pack declared for a callback is read once the
-        // callback's parameters are matched (FN-8, FN-17), below.
-        let unknown = given.iter().any(|given| {
-            !given.by_place
-                && !given.by_function
-                && open(given.ty())
-                && !self.forwarded_function(given)
-        });
-        if self.modes.graph()
-            && replay.is_none()
-            && !faulty
-            && given.iter().any(|given| {
-                !given.by_function
-                    && !self.forwarded_function(given)
-                    && if given.by_place {
-                        self.contextual_operator_argument_pending(&given.value, false)
-                    } else {
-                        !whole(given.ty())
-                    }
-            })
-        {
-            // GEN-7: the arguments can settle only after an earlier
-            // operator in this graph has selected its instance candidate.
-            // EXPR-2: settlement finds the call again through its list.
-            let at = list.list_at();
-            self.retain_site(Read::Operator, at, list.list_site().unwrap_or(list.site()));
-            let deferred = hir::DeferredOperator {
-                identity: operator,
-                list: at,
-                expected: expected.cloned(),
-                generics: generics.cloned(),
-                contextual: given
-                    .iter()
-                    .map(|given| given.by_place || given.by_function)
-                    .collect(),
-                captured: self.modes.callable().is_some(),
-            };
-            let mut kind = self.unselected(given, Form::Named);
-            if let ExprKind::Call { callee, .. } = &mut kind {
-                *callee = Callee::DeferredOperator(Box::new(deferred));
-            }
-            return (kind, Type::Unknown);
-        }
-        if faulty || unknown {
-            return (self.unselected(given, Form::Named), Type::Unknown);
-        }
-        if !self.written_operator_inputs_fit(public, &explicit, &given) {
-            return (self.unselected(given, Form::Named), Type::Unknown);
-        }
-        // MAP-2, FN-17: core's private `at_position` is selected by the
-        // compiler, not among its candidates.
-        if let Some(selected) = self.select_position(operator, &explicit, &mut given) {
-            return selected;
-        }
-        let dictionary_fallback =
-            match self.dictionary_get_fallback(operator, public, &candidates, &given) {
-                Ok(DictionaryFallback::WrittenNull(index)) => {
-                    given.remove(index);
-                    false
-                }
-                Ok(DictionaryFallback::Value) => true,
-                Ok(DictionaryFallback::Omitted) => false,
-                Err(report) => {
-                    self.results.diagnostics.emit(*report);
-                    return (self.unselected(given, Form::Named), Type::Unknown);
-                }
-            };
-        // Core's OPS-6: "`convert<list<B>>(values)` is admitted too,
-        // where `values` is a `list<A>` and the struct `A` inherits from
-        // the abstract struct `B`; it yields the same elements." Core
-        // declares no candidate for it.
-        if let Some(ty) = self.parent_list(operator, public, &explicit, &given, expected) {
-            // The value as `called` has an argument: read again where
-            // its first reading was taken back, so that the locals it
-            // declares are this reading's.
-            let value = given.swap_remove(0);
-            let converted = value.value.ty.clone();
-            let value = self.argument_value(value, &converted, "the value converted");
-            return (ExprKind::ParentList(Box::new(value)), ty);
-        }
+        self.select_operator_candidate(request, given, output)
+    }
+
+    /// The output the call requests, with what its arguments say of it, in
+    /// the order the operator declares its parameters (GEN-12), and its
+    /// defaults: see `Typer::output_requested`. None where the call is
+    /// rejected here.
+    fn operator_output_requested(
+        &mut self,
+        request: &mut PublicRequest<'_, 'a>,
+        given: &mut [Given],
+        dictionary_fallback: bool,
+    ) -> Option<OperatorOutput> {
+        let OperatorCall {
+            name,
+            list,
+            operator,
+            public,
+            generics,
+            ..
+        } = request.call;
+        let found = std::mem::take(&mut request.found);
         // The generic arguments the call writes, for a requirement to
         // agree with (GEN-8).
         // An instance's settled result is one of them (GEN-7).
-        let said = generics.is_some() || named_generics || explicit.iter().any(Option::is_some);
+        let said = generics.is_some()
+            || request.named_generics
+            || request.explicit.iter().any(Option::is_some);
         let written_generics = said.then(|| found.clone());
         // A candidate can supply the type of a contextual callback. Keep
         // the original request if a reflected pack or a public default
@@ -591,9 +833,6 @@ impl<'a> Typer<'a> {
             callback.call = trial_call.clone();
         }
 
-        // Then its arguments, in the order the operator declares its
-        // parameters (GEN-12), and its defaults: see
-        // `Typer::output_requested`.
         let Requested {
             place: mut requested,
             among,
@@ -602,7 +841,7 @@ impl<'a> Typer<'a> {
             call_generics,
             type_packs: mut operator_type_packs,
             unfit,
-        } = self.argument_output_requested(operator, public, found, &given, said);
+        } = self.argument_output_requested(operator, public, found, given, said);
         // IDX-4: the fallback form gives the payload type a caller
         // writes. ERR-6: a plain read still requests the whole result of
         // that payload.
@@ -614,21 +853,22 @@ impl<'a> Typer<'a> {
         // `operator choose<T, const fallback: T = 2>` is no `str`. One
         // that is not of the type as it is declared is reported there.
         let pending_default = match unfit {
-            Some(Unfit::Unresolved { .. }) if trial_call.is_some() => trial_call.as_ref(),
+            Some(Unfit::Unresolved { .. }) if trial_call.is_some() => trial_call,
             Some(unfit) => {
                 self.results
                     .diagnostics
                     .emit(unfit.diagnostic(public, Location::new(self.env.file, name.span)));
-                return (self.unselected(given, Form::Named), Type::Unknown);
+                return None;
             }
             None => None,
         };
+        let unit = &self.env.program.modules[operator.module];
         if !dependent_callback && pending_default.is_none() && reflects(unit, public) {
             match self.reflected_operator_call(
-                (operator, public, dependent),
+                (operator, public, request.dependent),
                 (name, list),
                 &operator_generics,
-                &mut given,
+                given,
             ) {
                 Ok(reflected) => {
                     if let Some(projected) = reflected.projected {
@@ -637,66 +877,72 @@ impl<'a> Typer<'a> {
                     operator_type_packs = reflected.packs;
                 }
                 Err(fitting) => {
-                    // OPS-2: a callback whose own pack holds keeps its
-                    // part check beside a sibling's pack fault.
-                    self.check_reflected_public_callbacks(public, &given, Some(&fitting));
-                    if self.modes.defer_parts() {
-                        // FN-17, CTRL-12: this reading keeps no callback
-                        // its own pack rejected, for a kept lambda's
-                        // replay (#1786).
-                        for (index, argument) in given.iter_mut().enumerate() {
-                            if !fitting.contains(&index)
-                                && reflected_callback(public, argument)
-                                && matches!(argument.value.kind, ExprKind::StaticCallable(_))
-                            {
-                                argument.value.kind = ExprKind::Unread;
-                            }
-                        }
-                    }
-                    return (self.unselected(given, Form::Named), Type::Unknown);
+                    self.reject_reflected_callbacks(public, given, &fitting);
+                    return None;
                 }
             }
         }
-        // A function no matched parameter has read says nothing of the
-        // candidates: the call is not judged (ERR-9).
-        if given.iter().any(|given| self.forwarded_function(given)) {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+        Some(OperatorOutput {
+            requested,
+            among,
+            origins,
+            // Public constraints and pack checks above use the original
+            // inference. Only configuration defaults use the fitted argument
+            // types completed by `called` (UNIT-8, GEN-6).
+            generics: call_generics,
+            written_generics,
+            type_packs: operator_type_packs,
+            pending_default,
+        })
+    }
+
+    /// OPS-2: a callback whose own pack holds, one of `fitting`, keeps its
+    /// part check beside a sibling's pack fault.
+    fn reject_reflected_callbacks(
+        &mut self,
+        public: &Signature,
+        given: &mut [Given],
+        fitting: &[usize],
+    ) {
+        self.check_reflected_public_callbacks(public, given, Some(fitting));
+        if self.modes.defer_parts() {
+            // FN-17, CTRL-12: this reading keeps no callback
+            // its own pack rejected, for a kept lambda's
+            // replay (#1786).
+            for (index, argument) in given.iter_mut().enumerate() {
+                if !fitting.contains(&index)
+                    && reflected_callback(public, argument)
+                    && matches!(argument.value.kind, ExprKind::StaticCallable(_))
+                {
+                    argument.value.kind = ExprKind::Unread;
+                }
+            }
         }
-        // Public constraints and pack checks above use the original
-        // inference. Only configuration defaults use the fitted argument
-        // types completed by `called` (UNIT-8, GEN-6).
-        let operator_generics = call_generics;
-        // GEN-7: "A generic body is checked under its stated
-        // requirements": what the enclosing declaration requires of its
-        // generic parameters is callable in its body. The requirement
-        // is of the call as it asks: one that gives another output than
-        // the call requests, its defaults included, is not this call.
-        // Named public generics are already in `written_generics` (GEN-8).
-        // One written is an option too, and so none of this: each instance
-        // selects with it (GEN-7b, condition 5).
-        if let Some(result) = self.required(
+    }
+
+    /// Selects the call's candidate (GEN-5, GEN-6), and calls it.
+    fn select_operator_candidate(
+        &mut self,
+        request: PublicRequest<'_, 'a>,
+        given: Vec<Given>,
+        output: OperatorOutput,
+    ) -> (ExprKind, Type) {
+        let PublicRequest {
+            call,
+            candidates,
+            explicit,
+            said_public,
+            ..
+        } = request;
+        let OperatorCall {
+            name,
+            list,
             operator,
-            &given.iter().collect::<Vec<_>>(),
-            (
-                requested.as_ref(),
-                replay.map_or(expected, |call| call.source_expected),
-            ),
-            written_generics.as_deref(),
-        ) {
-            // OPS-2: the call holds; its reflected callbacks are part
-            // checked.
-            self.check_reflected_public_callbacks(public, &given, None);
-            let at = Location::new(self.env.file, name.span);
-            self.report_per_instance(at);
-            let called = self.call_required(
-                operator,
-                result,
-                given,
-                operator_generics,
-                (Form::Named, at),
-            );
-            return with_operator_packs(called, operator_type_packs);
-        }
+            public,
+            expected,
+            ..
+        } = call;
+        let requested = output.requested.as_ref();
         // True where the output requested is the type the call writes
         // for the operator's result that is a type parameter and nothing
         // more: the `i64?` of `get<i64?>(global_state, key)` for core's
@@ -709,10 +955,8 @@ impl<'a> Typer<'a> {
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
-            place: requested
-                .as_ref()
-                .or(expected.filter(|expected| !open(expected))),
-            among,
+            place: requested.or(expected.filter(|expected| !open(expected))),
+            among: output.among,
             explicit_result: result_written,
             said: Some(&said_public),
             callback: None,
@@ -720,12 +964,9 @@ impl<'a> Typer<'a> {
         // GEN-8: a directly supplied result takes precedence over the
         // success type a membership alone would identify (FN-17).
         let destination = self.results.reports().and_then(|_| {
-            origins.written(
-                public,
-                &explicit,
-                requested.as_ref(),
-                wanted.among.as_deref(),
-            )
+            output
+                .origins
+                .written(public, &explicit, requested, wanted.among.as_deref())
         });
         let report = Wanted {
             said: None,
@@ -744,11 +985,16 @@ impl<'a> Typer<'a> {
                     &candidates,
                     &given,
                     &wanted,
-                    pending_default,
+                    output.pending_default.as_ref(),
                     frame,
                 )
             });
-        let cycled = self.solver.cycles() > cycles_before;
+        // GEN-16: a cycle found under this call's test is its rejection,
+        // already reported at the call (`requires.cycle`): the call is
+        // not judged further, and no candidate is said to be missing.
+        if self.solver.cycles() > cycles_before {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this
@@ -757,20 +1003,12 @@ impl<'a> Typer<'a> {
         // under its stated requirements": where that is for a generic
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
-        let named = Location::new(self.env.file, name.span);
-        // GEN-16: a cycle found under this call's test is its rejection,
-        // already reported at the call (`requires.cycle`): the call is
-        // not judged further, and no candidate is said to be missing.
-        if cycled {
-            return (self.unselected(given, Form::Named), Type::Unknown);
-        }
-        let written = list.at();
         let provisional = (selected.len() == 1).then(|| &mut selected[0]);
         match self.select_per_instance(
             operator,
             &given,
-            (&wanted, requested.as_ref(), &operator_generics),
-            (Form::Named, written, named),
+            (&wanted, requested, &output.generics),
+            (Form::Named, list.at(), at),
             (untold, provisional),
         ) {
             Settled::Deferred(ty) => {
@@ -778,38 +1016,20 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, Form::Named), ty);
             }
             Settled::Rejected(report) => {
-                // GEN-16: a cycle an earlier pass of the call reported
-                // is not reported again.
-                if report.code.as_str() != crate::codes::REQUIRES_CYCLE
-                    || !cycle_reported(self.results.diagnostics, report.primary)
-                {
-                    self.results.diagnostics.emit(report);
-                }
+                self.report_rejected_selection(report);
                 return (self.unselected(given, Form::Named), Type::Unknown);
             }
             Settled::Elsewhere if untold => {
                 // GEN-13: a requirement tested past [`REQUIRING`] is why.
-                if self
-                    .report_past_requiring(past_requiring, Location::new(self.env.file, name.span))
+                if !self.report_past_requiring(past_requiring, at)
+                    && !self.report_formal_law(
+                        call,
+                        &candidates,
+                        &given,
+                        (&wanted, &report),
+                        (&selected, excluded),
+                    )
                 {
-                    return (self.unselected(given, Form::Named), Type::Unknown);
-                }
-                // GEN-18: a formal function's unknown law is not a
-                // guarantee, even in a body with no type parameters.
-                let formal_law = given.iter().any(|argument| matches!(&argument.value.kind,
-                    ExprKind::StaticCallable(callback) if matches!(callback.as_ref(), Callee::Parameter { .. })))
-                    && candidates.iter().any(|(module, declaration, _)| {
-                        crate::laws::writes_predicate(program, &program.modules[*module].declarations[*declaration])
-                    });
-                if formal_law {
-                    self.report_decision(at, operator, &report, &given, &selected, excluded);
-                    self.results.diagnostics.emit(self.no_one_candidate(
-                        (name.text.as_ref(), Location::new(self.env.file, name.span)),
-                        public,
-                        (&given, &wanted),
-                        (!candidates.is_empty(), &selected),
-                    ));
-                } else {
                     self.report_unjudged(unjudged, at);
                 }
                 return (self.unselected(given, Form::Named), Type::Unknown);
@@ -826,70 +1046,69 @@ impl<'a> Typer<'a> {
         if self.rereads == 0 && given.iter().any(|given| given.by_place) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        let at = Location::new(self.env.file, name.span);
-        let nullable_place = match wanted.place {
+        let nullable_place = self.nullable_payload(&wanted, at);
+        let Some(chosen) = self.one_candidate(
+            call,
+            &candidates,
+            &given,
+            (&wanted, &report, nullable_place.is_some()),
+            (selected, function_errors, excluded),
+        ) else {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        };
+        self.call_chosen_operator(
+            call,
+            explicit,
+            (chosen, nullable_place),
+            given,
+            (output.generics, output.type_packs),
+        )
+    }
+
+    /// GEN-16: reports a rejected selection, but for a cycle an earlier
+    /// pass of the call reported.
+    fn report_rejected_selection(&mut self, report: Diagnostic) {
+        if report.code.as_str() != crate::codes::REQUIRES_CYCLE
+            || !cycle_reported(self.results.diagnostics, report.primary)
+        {
+            self.results.diagnostics.emit(report);
+        }
+    }
+
+    /// The payload of the nullable place a call at `at` is given to, where
+    /// the call does not write that type for its result (GEN-8).
+    fn nullable_payload<'w>(&self, wanted: &Wanted<'w>, at: Location) -> Option<&'w Type> {
+        match wanted.place {
             Some(Type::Nullable(payload))
                 if !wanted.explicit_result && self.modes.designating() != Some(at) =>
             {
                 Some(payload.as_ref())
             }
             _ => None,
-        };
-        // GEN-8: retain a real selection before any diagnostic-only retry.
-        if selected.len() == 1 {
-            self.report_decision(at, operator, &report, &given, &selected, excluded);
         }
-        if selected.is_empty() && function_errors.is_empty() && nullable_place.is_some() {
-            // A nonfallible bare candidate may have no place-based
-            // binding even for admission. Try the payload only to
-            // diagnose an otherwise valid call.
-            selected.extend(self.nullable_result_candidate(operator, &candidates, &given, &wanted));
-        }
-        if selected.len() != 1 {
-            // GEN-5: "the requested output before inputs". Where what
-            // the place expects is not known, it may be what tells tied
-            // candidates apart: the `make()` of `[make()]` given to a
-            // `list<i64>`. The tie is then not reported, and the call
-            // has no type.
-            if selected.len() > 1 && expected.is_some_and(open) {
-                return (self.unselected(given, Form::Named), Type::Unknown);
-            }
-            if selected.is_empty() && !function_errors.is_empty() {
-                self.report_failure(function_errors);
-                return (self.unselected(given, Form::Named), Type::Unknown);
-            }
-            self.report_decision(at, operator, &report, &given, &selected, excluded);
-            let diagnostic = self.no_one_candidate(
-                (name.text.as_ref(), at),
-                public,
-                (&given, &wanted),
-                (!candidates.is_empty(), &selected),
-            );
-            let diagnostic = if selected.is_empty() {
-                let operator = (operator.module, operator.declaration);
-                self.with_law_note(diagnostic, operator, public, &given)
-            } else {
-                diagnostic
-            };
-            self.results.diagnostics.emit(diagnostic);
-            return (self.unselected(given, Form::Named), Type::Unknown);
-        }
-        let Some(chosen) = selected.pop() else {
-            return (self.unselected(given, Form::Named), Type::Unknown);
-        };
-        if let Some(diagnostic) = self.selection_fault(&chosen, at) {
-            self.results.diagnostics.emit(diagnostic);
-            return (self.unselected(given, Form::Named), Type::Unknown);
-        }
+    }
+
+    /// Calls the selected candidate. `nullable_place` is the payload of the
+    /// place that expects a nullable result of the call.
+    fn call_chosen_operator(
+        &mut self,
+        call: OperatorCall<'_, 'a>,
+        explicit: Vec<Option<Argument>>,
+        (chosen, nullable_place): (Chosen<'a>, Option<&Type>),
+        given: Vec<Given>,
+        (operator_generics, type_packs): (Vec<Argument>, Vec<hir::TypePackArgument>),
+    ) -> (ExprKind, Type) {
+        let public = call.public;
+        let at = Location::new(self.env.file, call.name.span);
         let unresolved = nullable_place
             .filter(|_| chosen.nullable_result_fallback)
             .map(|payload| {
                 self.unresolved_operator_result(
-                    (name.text.as_ref(), at),
+                    (call.name.text.as_ref(), at),
                     public,
                     &given,
                     explicit,
-                    result_parameter,
+                    bare_result_parameter(public),
                     payload,
                 )
             });
@@ -898,14 +1117,117 @@ impl<'a> Typer<'a> {
         // packs and the selection have said whether the call holds.
         self.check_reflected_public_callbacks(public, &given, None);
         let called = self.called_with_result_diagnostic(
-            operator,
+            call.operator,
             chosen,
             given,
             operator_generics,
             (Form::Named, at),
             unresolved,
         );
-        with_operator_packs(called, operator_type_packs)
+        with_operator_packs(called, type_packs)
+    }
+
+    /// GEN-18: a formal function's unknown law is not a guarantee, even in
+    /// a body with no type parameters. Reports the call that no candidate
+    /// admits for one, and returns whether it did.
+    fn report_formal_law(
+        &mut self,
+        call: OperatorCall<'_, 'a>,
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+        (wanted, report): (&Wanted, &Wanted),
+        (selected, excluded): (&[Chosen<'a>], usize),
+    ) -> bool {
+        let program = self.env.program;
+        let formal_law = given.iter().any(|argument| {
+            matches!(&argument.value.kind, ExprKind::StaticCallable(callback)
+                if matches!(callback.as_ref(), Callee::Parameter { .. }))
+        }) && candidates.iter().any(|(module, declaration, _)| {
+            crate::laws::writes_predicate(
+                program,
+                &program.modules[*module].declarations[*declaration],
+            )
+        });
+        if formal_law {
+            let at = Location::new(self.env.file, call.name.span);
+            self.report_decision(at, call.operator, report, given, selected, excluded);
+            self.results.diagnostics.emit(self.no_one_candidate(
+                (call.name.text.as_ref(), at),
+                call.public,
+                (given, wanted),
+                (!candidates.is_empty(), selected),
+            ));
+        }
+        formal_law
+    }
+
+    /// The one candidate of those `selected` that the call takes. None
+    /// where there is not one, or it cannot be called, which is reported.
+    fn one_candidate(
+        &mut self,
+        call: OperatorCall<'_, 'a>,
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+        (wanted, report, nullable_place): (&Wanted, &Wanted, bool),
+        (mut selected, function_errors, excluded): (
+            Vec<Chosen<'a>>,
+            super::candidates::Failure,
+            usize,
+        ),
+    ) -> Option<Chosen<'a>> {
+        let OperatorCall {
+            name,
+            operator,
+            public,
+            expected,
+            ..
+        } = call;
+        let at = Location::new(self.env.file, name.span);
+        // GEN-8: retain a real selection before any diagnostic-only retry.
+        if selected.len() == 1 {
+            self.report_decision(at, operator, report, given, &selected, excluded);
+        }
+        if selected.is_empty() && function_errors.is_empty() && nullable_place {
+            // A nonfallible bare candidate may have no place-based
+            // binding even for admission. Try the payload only to
+            // diagnose an otherwise valid call.
+            selected.extend(self.nullable_result_candidate(operator, candidates, given, wanted));
+        }
+        if selected.len() != 1 {
+            // GEN-5: "the requested output before inputs". Where what
+            // the place expects is not known, it may be what tells tied
+            // candidates apart: the `make()` of `[make()]` given to a
+            // `list<i64>`. The tie is then not reported, and the call
+            // has no type.
+            if selected.len() > 1 && expected.is_some_and(open) {
+                return None;
+            }
+            if selected.is_empty() && !function_errors.is_empty() {
+                self.report_failure(function_errors);
+                return None;
+            }
+            self.report_decision(at, operator, report, given, &selected, excluded);
+            let diagnostic = self.no_one_candidate(
+                (name.text.as_ref(), at),
+                public,
+                (given, wanted),
+                (!candidates.is_empty(), &selected),
+            );
+            let diagnostic = if selected.is_empty() {
+                let operator = (operator.module, operator.declaration);
+                self.with_law_note(diagnostic, operator, public, given)
+            } else {
+                diagnostic
+            };
+            self.results.diagnostics.emit(diagnostic);
+            return None;
+        }
+        let chosen = selected.pop()?;
+        if let Some(diagnostic) = self.selection_fault(&chosen, at) {
+            self.results.diagnostics.emit(diagnostic);
+            return None;
+        }
+        Some(chosen)
     }
 
     /// Check the operator's public reflected keys and conditions
