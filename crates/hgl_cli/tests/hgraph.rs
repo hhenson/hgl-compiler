@@ -137,6 +137,8 @@ mod progress;
 mod providers;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
+#[path = "hgraph/records.rs"]
+mod records;
 #[path = "hgraph/recursive_nullable.rs"]
 mod recursive_nullable;
 #[path = "hgraph/ref_start.rs"]

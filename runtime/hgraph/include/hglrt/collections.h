@@ -412,7 +412,7 @@ struct held_as : Interface {
         if constexpr (detail::can_text<S>::value) {
             return ::hglrt::text_of(held_);
         } else {
-            return "a value";
+            return detail::without_text("a value");
         }
     }
 };
@@ -637,9 +637,9 @@ struct value_form<T> {
             return value.held_->text_();
         }
         if constexpr (detail::has_hgl_name<T>::value) {
-            return "a value of " + name();
+            return detail::without_text("a value of " + name());
         } else {
-            return "a value";
+            return detail::without_text("a value");
         }
     }
 
@@ -656,7 +656,7 @@ struct value_form<T> {
             if constexpr (detail::can_text<V>::value) {
                 return hglrt::text_of(item);
             } else {
-                return "a value";
+                return detail::without_text("a value");
             }
         };
         std::string parts;
@@ -686,7 +686,7 @@ struct value_form<T> {
         if constexpr (detail::has_hgl_name<T>::value) {
             return name() + "(" + parts + ")";
         } else {
-            return "a value";
+            return detail::without_text("a value");
         }
     }
 };

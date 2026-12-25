@@ -1,0 +1,13 @@
+# The tests that are right to publish otherwise on another target than on
+# hgraph (docs/architecture/runner.md, "The record of a run"), read by
+# `hgl_build_tool compare-records --accepted`. Each is one entry:
+#
+#     [[difference]]
+#     test = "conformance.runtime::name"
+#     kind = "failure-order"    # no rule orders the two failures (ERR-17)
+#     # kind = "hgraph-wrong"   # hgraph is wrong by a rule
+#     reason = "why, naming the rule"
+#     issue = "repository#number"
+#
+# One that no longer differs fails the comparison until it is taken off, so
+# the list only gets shorter.
