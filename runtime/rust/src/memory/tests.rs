@@ -959,12 +959,12 @@ fn members_start_in_any_slot() {
         assert_eq!(members.start(slot, 20, id, 3), Ok(true));
         assert_eq!(members.read(slot), (5, &*id.to_string(), true));
         let mut frame = members.slab.one(slot).0;
-        assert_eq!((frame.started(), &*frame.due()), (20, &[0, 0][..]));
+        assert_eq!((frame.read().started(), &*frame.due()), (20, &[0, 0][..]));
     }
     // It did not move, nor change.
     assert_eq!(members.read(70), (6, "100", true));
     let mut frame = members.slab.one(70).0;
-    assert_eq!((frame.started(), &*frame.due()), (10, &[0, 9][..]));
+    assert_eq!((frame.read().started(), &*frame.due()), (10, &[0, 9][..]));
 
     assert_eq!(
         [1, 71, 5000].map(|slot| members.slab.holds(slot)),

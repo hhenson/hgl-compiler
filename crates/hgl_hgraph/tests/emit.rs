@@ -41,6 +41,8 @@ mod atomic_constants;
 mod atomic_fields;
 #[path = "emit/callback_lines.rs"]
 mod callback_lines;
+#[path = "emit/captured_names.rs"]
+mod captured_names;
 #[path = "emit/checked_calls.rs"]
 mod checked_calls;
 #[path = "emit/collection_operations.rs"]
@@ -65,6 +67,8 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/negative_indices.rs"]
+mod negative_indices;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
 #[path = "emit/part_equality.rs"]
@@ -73,6 +77,8 @@ mod part_equality;
 mod private_natives;
 #[path = "emit/providers.rs"]
 mod providers;
+#[path = "emit/recursive_construction.rs"]
+mod recursive_construction;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
 #[path = "emit/returning_values.rs"]

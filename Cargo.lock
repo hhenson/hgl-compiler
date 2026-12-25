@@ -390,6 +390,7 @@ version = "2026.12.14"
 dependencies = [
  "clap",
  "hgl_engine",
+ "hgl_test_host",
  "regex",
  "serde",
  "serde_json",
@@ -531,6 +532,7 @@ dependencies = [
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
+ "hgl_value_rules",
  "petgraph",
 ]
 
@@ -566,6 +568,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_rust"
+version = "2026.12.14"
+dependencies = [
+ "hgl_analyser",
+ "hgl_diagnostics",
+ "hgl_lower",
+ "toml",
+]
+
+[[package]]
+name = "hgl_rust_driver"
+version = "2026.12.14"
+dependencies = [
+ "dirs",
+ "hgl_analyser",
+ "hgl_diagnostics",
+ "hgl_driver",
+ "hgl_lower",
+ "hgl_parser",
+ "hgl_runner",
+ "hgl_rust",
+ "hgl_source",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "hgl_source"
 version = "2026.12.14"
 
@@ -576,6 +606,14 @@ dependencies = [
  "clap",
  "hgl_driver",
  "hgl_hgraph_driver",
+ "hgl_rust_driver",
+]
+
+[[package]]
+name = "hgl_test_host"
+version = "2026.12.14"
+dependencies = [
+ "hgl_engine",
 ]
 
 [[package]]

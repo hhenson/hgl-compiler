@@ -30,7 +30,7 @@ use super::Emitter;
 use super::equality::Written;
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, Kind, OUT, Role};
 use super::reasons;
 use super::statements::Scope;
@@ -312,13 +312,17 @@ impl Emitter<'_> {
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
         let mut unique = false;
-        for ((_, input), (local, admit)) in order
+        // UNIT-12: `eval` names and labels its parameters as the body it
+        // holds reads them, two that share a name apart (FN-14, #3053).
+        let mut lifted_scope = Scope::cold(program, body);
+        for (id, ((_, input), (local, admit))) in order
             .into_iter()
             .zip(body.locals.iter().zip(&lifted.admits))
+            .enumerate()
         {
             let at = local.at;
-            let name = identifier(&local.name);
-            let label = names::string(&local.name);
+            let name = lifted_scope.local(id);
+            let label = lifted_scope.scalar_label(id);
             let watched = watches_failure(&input.reads);
             let argument = match admit {
                 Some(admit) => {
@@ -420,7 +424,7 @@ impl Emitter<'_> {
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
                     unique |= super::nodes::opaque_float_configuration(program, ty);
-                    labels.push(Some(local.name.clone()));
+                    labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
                         program,
                         ty,
@@ -443,10 +447,9 @@ impl Emitter<'_> {
             }
             None => None,
         };
-        let mut context = Context::new(Kind::Lifted, roles.len(), names::LocalNames::default());
+        let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
-        let mut lifted_scope = Scope::cold(program, body);
         let mut statements = checks;
         statements.push_str(&admission);
         statements.push_str(&bindings);
@@ -545,44 +548,50 @@ impl Emitter<'_> {
         let mut given = Vec::new();
         let mut references = Vec::new();
         let mut designations = Vec::new();
-        for (index, input) in capture.inputs.iter().enumerate() {
+        // UNIT-12: an anonymous function may capture two configurations of
+        // one name (FN-14, #3053), each a scalar of the child under its own.
+        let labels =
+            names::distinct_labels(capture.inputs.iter().map(|input| match &input.source {
+                wire::CaptureSource::Configuration(name) => Some(name.as_str()),
+                wire::CaptureSource::Constant | wire::CaptureSource::Connection => None,
+            }));
+        for ((index, input), label) in capture.inputs.iter().enumerate().zip(&labels) {
             let name = names::temporary("input", self.temporary());
             let ty = &input.ty;
             // The argument, how the child reads it, and the separate
             // designation of an input on both routes, where it has one.
-            let (argument, written, designation) =
-                if let wire::CaptureSource::Configuration(label) = &input.source {
-                    let cpp = self.written_type(ty, input.at)?;
-                    let label = names::string(label);
-                    let held = super::configuration::held(program, ty, &cpp);
-                    parameters.push(format!(
-                        "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
-                    ));
-                    let configured = printer.supply(self, scope, &input.from);
-                    let argument = super::configuration::given(
-                        program,
-                        ty,
-                        &cpp,
-                        &format!("static_cast<{cpp}>({configured})"),
-                    );
-                    (
-                        argument,
-                        super::configuration::read(program, ty, &name),
-                        None,
-                    )
-                } else {
-                    let port = self.capture_port(
-                        scope,
-                        printer,
-                        &routes,
-                        index,
-                        input,
-                        &name,
-                        &mut parameters,
-                        &mut references,
-                    )?;
-                    (port.argument, port.written, port.designation)
-                };
+            let (argument, written, designation) = if let Some(label) = label {
+                let cpp = self.written_type(ty, input.at)?;
+                let label = names::string(label);
+                let held = super::configuration::held(program, ty, &cpp);
+                parameters.push(format!(
+                    "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
+                ));
+                let configured = printer.supply(self, scope, &input.from);
+                let argument = super::configuration::given(
+                    program,
+                    ty,
+                    &cpp,
+                    &format!("static_cast<{cpp}>({configured})"),
+                );
+                (
+                    argument,
+                    super::configuration::read(program, ty, &name),
+                    None,
+                )
+            } else {
+                let port = self.capture_port(
+                    scope,
+                    printer,
+                    &routes,
+                    index,
+                    input,
+                    &name,
+                    &mut parameters,
+                    &mut references,
+                )?;
+                (port.argument, port.written, port.designation)
+            };
             let snapshot = sequenced && !printer.holds(&input.from);
             let argument = if snapshot {
                 Printer::hold(self, scope, "argument", "auto", argument)

@@ -59,8 +59,8 @@ use instances::{
     unmet_reported,
 };
 pub(in crate::values) use instances::{
-    IndependentSourceBodies, Made, MakingPath, contains_location, cycle, cycle_flip,
-    cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
+    IndependentSourceBodies, Made, MakingPath, check_bind_instances, contains_location, cycle,
+    cycle_flip, cycle_reported, emit_instance_report, independent_source_bodies, instances_hold,
     made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
     rejected_instance, report_instance_result_uses, unmet_within,
 };
@@ -2213,8 +2213,13 @@ impl<'a> Typer<'a> {
             ty.any_part(
                 &|part| {
                     let mut members = members.borrow_mut();
-                    if let Type::PackMember { pack, key, .. } = part
-                        && guaranteed_member(program, *pack, key)
+                    if let Type::PackMember {
+                        pack,
+                        key,
+                        by_position,
+                        ..
+                    } = part
+                        && guaranteed_member(program, *pack, key, *by_position)
                         && !members.contains(part)
                     {
                         members.push(part.clone());
@@ -3400,12 +3405,17 @@ pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categorie
     }
     let (at, subject) = match ty {
         Type::Parameter { at, .. } => (*at, CategorySubject::Parameter(*at)),
-        Type::PackMember { pack, key, .. } => (
+        Type::PackMember {
+            pack,
+            key,
+            by_position,
+            ..
+        } => (
             *pack,
             CategorySubject::Member {
                 pack: *pack,
                 key,
-                guaranteed: guaranteed_member(program, *pack, key),
+                guaranteed: guaranteed_member(program, *pack, key, *by_position),
             },
         ),
         _ => return None,
@@ -3449,15 +3459,23 @@ enum CategorySubject<'a> {
     },
 }
 
-/// GEN-7 and GEN-10: only an existing member inherits universal facts.
-/// A known nonnegative key must be below the pack's effective minimum.
-fn guaranteed_member(program: &Program, pack: Location, key: &Constant) -> bool {
+/// GEN-7, GEN-10 and GEN-17a: only an existing member inherits universal facts.
+/// A non-negative key must be below the pack's effective minimum; a negative
+/// key counts from the end within that minimum when selected by position from
+/// a tuple expansion (`by_position`) or from a pack declared by position.
+fn guaranteed_member(program: &Program, pack: Location, key: &Constant, by_position: bool) -> bool {
     let ConstantValue::Int(position) = key.value else {
         return false;
     };
-    u64::try_from(position).ok().is_some_and(|position| {
-        pack_lengths(program, pack).is_some_and(|(minimum, _)| position < minimum)
-    })
+    let Some((minimum, _)) = pack_lengths(program, pack) else {
+        return false;
+    };
+    if position >= 0 {
+        u64::try_from(position).is_ok_and(|position| position < minimum)
+    } else {
+        (by_position || !super::pack_lengths::keyed_by_name(program, pack))
+            && position.unsigned_abs() <= minimum
+    }
 }
 
 /// Facts implied by a true clause: the subject is in one of a set of
@@ -4797,9 +4815,18 @@ fn holds_with_packs(
                             }
                         }
                         remaining = true;
+                        let same = match &member_ty {
+                            Some(member) => typed_alike(member, ty, of),
+                            // GEN-7c: a member that names a parameter of the
+                            // caller, `list<U>`, is no `i64` in any instance.
+                            None => of_caller(&member).and_then(|member| {
+                                let is_pack = |at| of.program.is_type_pack(at);
+                                (!identity::types_may_meet(ty, &member, &is_pack)).then_some(false)
+                            }),
+                        };
                         // One not told, a generic parameter of the caller,
                         // leaves the members after it to settle the set.
-                        match member_ty.and_then(|member| typed_alike(&member, ty, of)) {
+                        match same {
                             Some(true) => return Some(true),
                             Some(false) => {}
                             None => found = None,

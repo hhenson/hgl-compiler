@@ -816,9 +816,12 @@ impl Module {
     /// Where the path of an application is written, in the line that
     /// heads its file (UNIT-14). `None` for a module.
     pub fn application_at(&self) -> Option<Location> {
-        if !self.application {
-            return None;
-        }
+        self.path_at().filter(|_| self.application)
+    }
+
+    /// Where the module's or application's path is written, in the line that
+    /// heads its first file (UNIT-1, UNIT-14).
+    pub fn path_at(&self) -> Option<Location> {
         Some(self.files.first()?.path_at)
     }
 }

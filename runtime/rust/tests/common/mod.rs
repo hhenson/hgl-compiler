@@ -15,7 +15,10 @@ use hgl_engine::{
 pub mod keyed;
 #[macro_use]
 pub mod members;
+pub mod refs;
+pub mod refs_model;
 pub mod said;
+pub mod selects;
 pub mod timed;
 
 /// When every run starts. A source gives its first value 1 us later.

@@ -8,7 +8,7 @@ use hgl_source::SourceMap;
 use serde::{Deserialize, Serialize};
 
 /// The case outcome and the details the CLI prints under its row.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum CaseOutcome {
     /// The selected case passed.
     Passed,

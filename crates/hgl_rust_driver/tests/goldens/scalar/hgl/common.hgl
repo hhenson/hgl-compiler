@@ -1,0 +1,23 @@
+/** What the two programs share: generated input, and an end of run that records one value. */
+module bench.common
+
+/** 1, 2, ... n, one a cycle. */
+export fn ticks(const n: i64) -> i64 {
+    state at: i64 = 0
+    while at < n {
+        at += 1
+        yield 1us: at
+    }
+}
+
+/** The checksum so far with one more value: order counts, and it never overflows. */
+export const fn mixed(sum: i64, value: i64) -> i64 => (sum * 31 + value) % 1000000007
+
+/** One value at cycle `n`: the checksum of all of `value`. */
+export fn check(value: i64, tick: i64, const n: i64) -> i64 {
+    state sum: i64 = 7
+    when valid(tick) {
+        if valid(value) && modified(value) { sum = mixed(sum, value) }
+        if tick == n { return sum }
+    }
+}

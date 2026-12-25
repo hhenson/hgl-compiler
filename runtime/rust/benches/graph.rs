@@ -15,11 +15,15 @@
 //! pushed and fired, with the evaluation of its node and its part of a cycle,
 //! where all are due at one time, ten at a time, and each at its own.
 //!
-//! Last the graphs of a `map`, with three nodes a member, or the sizes of
+//! Then the graphs of a `map`, with three nodes a member, or the sizes of
 //! `--keys N`. It gives the nanoseconds of a cycle in which one key changes, of
 //! each key where all change, of one key that leaves while another comes, and of
 //! each key in the first cycle: once with the `map`, and once without it, for
 //! what the source, the check and a tick take in both.
+//!
+//! Last the members that select from a dictionary around them, `d[k]`, with the
+//! nanoseconds of a cycle: with the `map` and without it, and the difference for
+//! each member that has something to do. `--keys N` is the most members and keys.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +32,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use common::keyed::{Changes, CheckDict, Load, every_key, mapped, moving, one_key};
+use common::selects::{Turn, chosen, churn};
 use common::{Alone, Every, START, Ticking, Ticks};
 use hgl_engine::{
     Cx, Driver, FOREVER, Fault, In, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring, stored,
@@ -243,6 +248,113 @@ fn maps(keys: Option<i64>, rounds: i64) {
     );
 }
 
+/// What the members of [`selects`] do, and how many of each there are.
+struct Selecting {
+    name: &'static str,
+    members: i64,
+    who: Turn,
+    keys: i64,
+    d: Turn,
+    /// How many members have something to do in a cycle.
+    busy: i64,
+}
+
+/// The nanoseconds of a cycle after the first ones.
+fn selecting(of: &Selecting, map: bool, cycles: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    let tick = wiring.node::<Ticking>(common::every(1, i64::MAX), ());
+    let who = churn(&mut wiring, of.members, of.keys, of.who);
+    let d = churn(&mut wiring, of.keys, i64::MAX, of.d);
+    // Without the `map` both sources tick all the same.
+    let made = if map { chosen(&mut wiring, who, d) } else { d };
+    let sum = wiring.node::<CheckDict>(-1, (made, tick));
+    wiring.result(sum);
+    if !map {
+        let kept = wiring.node::<CheckDict>(-1, (who, tick));
+        wiring.node::<Sink>((), (kept,));
+    }
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts");
+    let mut walk = |cycles| {
+        let begin = Instant::now();
+        for _ in 0..cycles {
+            let Next::Cycle(now) = run.next(Driver::Simulation) else {
+                unreachable!("the sources go on");
+            };
+            run.cycle(now).expect("no node fails");
+        }
+        begin.elapsed().as_nanos() as f64 / cycles as f64
+    };
+    walk(2 + cycles / 4);
+    let time = walk(cycles);
+    run.end().expect("it stops");
+    time
+}
+
+/// Prints the rows of the selections.
+fn selects(keys: Option<i64>, rounds: i64) {
+    let most = |size: i64| keys.map_or(size, |keys| size.min(keys));
+    let (many, some) = (most(100_000), most(10_000));
+    let row = |name, (members, who), (keys, d), busy| {
+        let of = Selecting {
+            name,
+            members,
+            who,
+            keys,
+            d,
+            busy,
+        };
+        let cycles = (3_000_000 / of.busy).clamp(200, 30_000);
+        let [without, with] = [false, true].map(|map| {
+            let times = (0..rounds).map(|_| selecting(&of, map, cycles));
+            times.fold(f64::INFINITY, f64::min)
+        });
+        println!(
+            "{}\t{members}\t{keys}\t{without:.0}\t{with:.0}\t{:.1}",
+            of.name,
+            (with - without) / of.busy as f64
+        );
+    };
+    println!("\nselects\tmembers\tkeys\twithout\twith\ta member");
+    let quiet = Turn::Quiet;
+    row("one key, 1 reader", (1, quiet), (1, Turn::First), 1);
+    let few = (some / 10).max(1);
+    let readers = some / few;
+    row(
+        "one key, 10 readers",
+        (some, quiet),
+        (few, Turn::Each),
+        readers,
+    );
+    let few = most(100);
+    let readers = many / few;
+    row(
+        "one key, 1000 readers",
+        (many, quiet),
+        (few, Turn::Each),
+        readers,
+    );
+    row(
+        "one key of many, 1 reader",
+        (many, quiet),
+        (many, Turn::Each),
+        1,
+    );
+    row(
+        "another key than the one",
+        (1, quiet),
+        (many, Turn::Last),
+        1,
+    );
+    row("every key", (some, quiet), (few, Turn::All), some);
+    row(
+        "one takes another key",
+        (many, Turn::Each),
+        (many, quiet),
+        1,
+    );
+    row("one goes, one comes", (many, Turn::Moves), (many, quiet), 1);
+}
+
 fn main() {
     let mut rounds = 7;
     let mut timers = 100_000;
@@ -286,4 +398,5 @@ fn main() {
         println!("{name}\t{:.1}", times.fold(f64::INFINITY, f64::min));
     }
     maps(keys, rounds);
+    selects(keys, rounds);
 }

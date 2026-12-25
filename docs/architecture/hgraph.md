@@ -927,7 +927,7 @@ Abseil of its own shares nothing with the library's.
 | `boundary.h` | `compile_shaped_child<G>`, a child graph compiled by hgraph for the shape of each connection it is given, with those connections: a structural one crosses position by position, and a result with no source is a connection that never ticks; `whole_input`, an input a map gives whole, whose parts its child can read where separate connections make it | EXPR-2, EXPR-7, EXPR-9, EXPR-15, MAP-2, TIME-9 |
 | `capture.h` | `capture<G>`, hgraph's `compiled::try_except_` of the graph the compiler writes for a captured call, compiled with `compile_shaped_child<G>` (boundary.h) and canonical errors, including when the child returns a dictionary key set; `captured_value`, `captured_error`; a `result` registered with hgraph as an atomic | ERR-2, ERR-4, ERR-7, ERR-8 |
 | `checked.h` | Reads checked when they run: `unset_read`, `checked_value`, `checked_result`, `item` (a reference into a list that outlives the read, the element itself of one that ends with its statement) | TIME-1, ERR-14, EXPR-3 |
-| `scalar.h` | Core's natives of numbers and the ordered types: checked `i64` arithmetic, `f64` and mixed arithmetic, every division of numbers under each zero policy, exact numeric equality with tolerances, order and `compare_`, the Boolean forms; core's `ZeroPolicy` and `CmpResult` | NUM-1 to NUM-12, OPS-2, OPS-3, OPS-5 |
+| `scalar.h` | Core's natives of numbers and the ordered types: checked `i64` arithmetic, `f64` and mixed arithmetic, `sqrt` of `f64` (`sqrt_f64`), every division of numbers under each zero policy, exact numeric equality with tolerances, order and `compare_`, the Boolean forms; core's `ZeroPolicy` and `CmpResult` | NUM-1 to NUM-12, NUM-14, OPS-2, OPS-3, OPS-5 |
 | `temporal.h` | Core's natives of durations and instants: a duration's arithmetic, rounded and checked; a `datetime`, `civil_datetime`, `date` or `zoned_datetime` moved by a duration, and the duration between two; `date + time`; zoned equality; a zone's literals, checked against the provider's catalogue and a `zoned_datetime`'s offset against its zone, or found from it where none is written | OPS-1, OPS-2, OPS-10, NUM-12, LEX-12, ERR-10 |
 | `text.h` | Core's natives of `str`, concatenation and repetition, and of `bytes`, concatenation and `contiguous` | OPS-1, OPS-16 |
 | `value_text.h` | HGL value text for failures, application publications and traces. `value_form<T>` supplies text for additional types. | TYPE-5, TYPE-7, TYPE-16, CRUN-8, TST-5 |
@@ -1037,7 +1037,7 @@ hashes a value it holds as configuration, a source's items, through
 An executable of a module's tests calls `hglrt::testing::main` from its
 own `main`: `EXECUTABLE RESULTS TEST...` runs the tests named, in order, and
 writes RESULTS (`start N`, `passed N`, `failed N LINE TEXT`, `unloaded N
-TEXT`), which the build driver reads (`crates/hgl_hgraph_driver/src/hgraph/results.rs`).
+TEXT`), which the build driver reads (`crates/hgl_driver/src/results.rs`).
 `LINE` is the line of the
 last statement the test marked with `statement()`. A test held to a time
 limit (TST-17) is named `NAME@MICROSECONDS`: it runs on a thread of its

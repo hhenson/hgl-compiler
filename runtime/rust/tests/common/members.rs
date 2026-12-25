@@ -55,7 +55,7 @@ macro_rules! node {
             fn run(
                 &mut self,
                 (): &(),
-                ($($input,)*): ($(In<'_, $in>,)*),
+                ($($input,)*): <Self::In as ::hgl_engine::Inputs>::Views<'_>,
                 $out: &mut Out<'_, $result>,
                 $cx: &mut Cx<'_>,
             ) -> Result<(), Fault> {
@@ -81,12 +81,12 @@ pub enum Act {
 use Act::{Clear, Remove, Set};
 
 /// What a source does, and when, in microseconds after the start.
-type Script<A> = Vec<(Time, A)>;
+pub type Script<A> = Vec<(Time, A)>;
 
 thread_local! {
     // A `const` of a node owns no memory, so it names its script.
     static ACTS: RefCell<Vec<Script<Vec<Act>>>> = const { RefCell::new(Vec::new()) };
-    static VALUES: RefCell<Vec<Script<i64>>> = const { RefCell::new(Vec::new()) };
+    static VALUES: RefCell<Vec<Script<Option<i64>>>> = const { RefCell::new(Vec::new()) };
     static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -166,7 +166,10 @@ source!(Play, ACTS, Dict<i64>, |out, acts| {
         }
     }
 });
-source!(Values, VALUES, i64, |out, value| out.write(*value));
+source!(Values, VALUES, i64, |out, value| match value {
+    Some(value) => out.write(*value),
+    None => out.invalidate(),
+});
 
 /// Wires a source that plays `script`.
 pub fn dict(wiring: &mut Wiring, script: Script<Vec<Act>>) -> Wire<Dict<i64>> {
@@ -179,6 +182,15 @@ pub fn dict(wiring: &mut Wiring, script: Script<Vec<Act>>) -> Wire<Dict<i64>> {
 
 /// The same, with values and no keys.
 pub fn value(wiring: &mut Wiring, script: Script<i64>) -> Wire<i64> {
+    let script = script.into_iter();
+    maybe(
+        wiring,
+        script.map(|(time, value)| (time, Some(value))).collect(),
+    )
+}
+
+/// The same, where `None` takes the value away.
+pub fn maybe(wiring: &mut Wiring, script: Script<Option<i64>>) -> Wire<i64> {
     let number = VALUES.with_borrow_mut(|scripts| {
         scripts.push(script);
         scripts.len() as i64 - 1
@@ -465,7 +477,7 @@ const DIGITS: i64 = 4;
 
 /// The digits of a number, as the entries of a row: the last one is key 0, and
 /// 0 is no key.
-fn digits(number: i64) -> impl Iterator<Item = (i64, i64)> {
+pub fn digits(number: i64) -> impl Iterator<Item = (i64, i64)> {
     (0..DIGITS).map(move |key| (key, number / 10_i64.pow(key as u32) % 10))
 }
 
@@ -989,14 +1001,14 @@ node! {
 // --- Random runs against a model ---
 
 /// Random numbers, the same for the same seed.
-struct Random(u64);
+pub struct Random(u64);
 
 impl Random {
-    fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Random(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed + 1))
     }
 
-    fn below(&mut self, limit: u64) -> i64 {
+    pub fn below(&mut self, limit: u64) -> i64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
