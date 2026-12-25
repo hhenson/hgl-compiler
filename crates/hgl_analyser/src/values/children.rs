@@ -1080,8 +1080,8 @@ impl Typer<'_> {
         {
             root = base;
         }
-        self.retained_operand(Read::Selection, root.at)
-            .map(|entry| self.projected_path(entry.ungrouped()).0)
+        self.selected_entry(root.at)
+            .map(|entry| self.projected_path(entry.view()).0)
             .unwrap_or_default()
     }
 
@@ -1473,6 +1473,17 @@ impl<'a> Typer<'a> {
             .then_some((pack, base))
     }
 
+    /// The selection of a pack entry read at `at`, as it is written.
+    fn selected_entry(&self, at: Location) -> Option<SourceUse> {
+        // A positional argument wrapper can have the same span as the
+        // selection it holds.
+        let written = self
+            .retained_operand(Read::Selection, at)?
+            .retain()
+            .condition_term();
+        (written.span() == at.span).then_some(written)
+    }
+
     /// The identity of a selected input. A declaration can know a written
     /// key before it knows the shape of that entry (FN-19, GEN-7).
     pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
@@ -1482,15 +1493,7 @@ impl<'a> Typer<'a> {
                 key: Some(key.clone()),
             }),
             ExprKind::DeferredPackRead => {
-                // A positional argument wrapper can have the same span
-                // as the selection it holds.
-                let written = self
-                    .retained_operand(super::Read::Selection, value.at)?
-                    .retain()
-                    .condition_term();
-                if written.span() != value.at.span {
-                    return None;
-                }
+                let written = self.selected_entry(value.at)?;
                 let (pack, _) = self.pack_endpoint_base(&written)?;
                 Some(PackEndpointSelection {
                     pack,
