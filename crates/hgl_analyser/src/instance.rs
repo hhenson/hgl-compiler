@@ -983,9 +983,59 @@ impl Program {
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Tuple)
             }
+            // UNIT-13: one held by its name is read from its declaration,
+            // and a field of one from what declares it.
+            ConstantValue::Named { .. } | ConstantValue::Field(..) => {
+                let read = self.declared_constant(value, at)?;
+                (read.ty == *of).then_some(read.kind)
+            }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
         }
+    }
+
+    /// The expression, at `at`, that reads a constant held by its name
+    /// (UNIT-13) or a field of one: `settings`, `outer.inner`. `None` for
+    /// any other, and for one that is no compile-time constant (LEX-12).
+    fn declared_constant(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
+        let (kind, ty) = match value {
+            ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out: false,
+            } => {
+                let Detail::Constant(ty) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let (module, declaration) = (*module, *declaration);
+                (
+                    ExprKind::Constant {
+                        module,
+                        declaration,
+                    },
+                    ty.clone(),
+                )
+            }
+            ConstantValue::Field(of, name) => {
+                let base = self.declared_constant(of, at)?;
+                let member = crate::call_inputs::fields_of(self, &base.ty)?
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, (field, _))| field.name == *name);
+                let (member, (_, ty)) = member?;
+                let base = Box::new(base);
+                (ExprKind::Field { base, member }, ty)
+            }
+            _ => return None,
+        };
+        Some(Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        })
     }
 }
 

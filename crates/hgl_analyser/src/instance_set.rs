@@ -33,7 +33,7 @@ use crate::hir::{
 };
 use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
-use crate::types::{Argument, Constant, Detail, GenericKind, Signature, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 
 /// How long, written out, an instance's generic arguments may grow: `S +
 /// S` in `doubled<const S: str>` doubles a string at each instance. One
@@ -388,8 +388,8 @@ impl TypeKey {
 
 /// A constant in an instance's key: its value however it is written
 /// (GEN-13: "each value one constant"), as [`crate::ConstantValue::key`]
-/// gives it. A constant whose value is not known is its written-out
-/// structure.
+/// gives it, or the declaration it is read from ([`declared_text`]). Any
+/// other whose value is not known is its written-out structure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConstKey {
     /// The value of a known constant.
@@ -399,11 +399,44 @@ pub enum ConstKey {
 }
 
 impl ConstKey {
-    fn of(constant: &Constant) -> ConstKey {
-        match constant.value.key() {
+    fn of(program: &Program, constant: &Constant) -> ConstKey {
+        match declared_text(program, &constant.value) {
             Some(text) => ConstKey::Whole(text),
             None => ConstKey::Open(format!("{:?}", constant.value)),
         }
+    }
+}
+
+/// The text of a constant in an instance's key. One held by its name, a
+/// struct or what a call computes (UNIT-13), or a field of one, is the
+/// declaration it is read from: "The constant has that one value wherever
+/// it is read", so one instance reads one value. Two names of equal values
+/// are two instances, which nothing a program does tells apart (GEN-2).
+fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
+    let all = |values: &[ConstantValue]| {
+        values
+            .iter()
+            .map(|value| declared_text(program, value))
+            .collect::<Option<Vec<String>>>()
+            .map(|texts| texts.join(", "))
+    };
+    match value {
+        // LEX-12: one with its offset left out is no compile-time constant.
+        ConstantValue::Named {
+            module,
+            declaration,
+            offset_left_out: false,
+        } => {
+            let owner = &program.modules[*module];
+            let declared = &owner.declarations[*declaration];
+            // Two tests may each declare the name (TST-1).
+            Some(owner.qualified_declaration_name(&declared.name, declared.test_owner))
+        }
+        ConstantValue::Field(of, name) => Some(format!("{}.{name}", declared_text(program, of)?)),
+        // An element is such a constant too. The brackets are `key`'s.
+        ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
+        ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
+        value => value.key(),
     }
 }
 
@@ -426,7 +459,7 @@ impl GenericArg {
     fn of(program: &Program, argument: &Argument) -> GenericArg {
         match argument {
             Argument::Type(ty) => GenericArg::Type(TypeKey::of(program, ty)),
-            Argument::Constant(constant) => GenericArg::Value(ConstKey::of(constant)),
+            Argument::Constant(constant) => GenericArg::Value(ConstKey::of(program, constant)),
             Argument::NoResult => GenericArg::NoResult,
         }
     }

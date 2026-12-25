@@ -163,12 +163,9 @@ fn template_arguments(
                 })
             }
             GenericArgument::NoResult => None,
-            GenericArgument::Constant(constant) => constant_argument(
-                program,
-                &constant.value,
-                matches!(generic.kind, GenericKind::Value(Type::Unknown)),
-                queries,
-            ),
+            GenericArgument::Constant(constant) => {
+                constant_argument(program, &constant.value, &generic.kind, queries)
+            }
         })
         .collect();
     let mut written = written?;
@@ -502,13 +499,16 @@ fn walk_types(ty: &Type, visit: &mut dyn FnMut(&Type)) {
 /// argument: an integer, a `bool`, an enum's member, an `f64` (C++ tells
 /// `-0.0` from `0.0` as a template argument, as TYPE-3 does an argument
 /// by its value, UNIT-13), a compiled `Type` identity (TYPE-18), or a
-/// generic value parameter of the struct being declared. `None` for any other.
+/// generic value parameter of the struct being declared or an `i64` worked
+/// out from one. `kind` is of the parameter that takes it. `None` for any
+/// other.
 fn constant_argument(
     program: &Program,
     value: &ConstantValue,
-    deduced: bool,
+    kind: &GenericKind,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
+    let deduced = matches!(kind, GenericKind::Value(Type::Unknown));
     match value {
         ConstantValue::Int(number) => {
             let literal = integer_literal(*number);
@@ -534,7 +534,89 @@ fn constant_argument(
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
             Some(names::template_parameter(name))
         }
+        // `Box<N + 1>`, worked out where the template is applied (TYPE-10).
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) if queries.is_some() => {
+            let integer = *kind == GenericKind::Value(Type::Scalar(hgl_analyser::Scalar::I64))
+                || deduced && is_integer(program, value);
+            integer
+                .then(|| integer_expression(program, value))?
+                .map(|written| format!("static_cast<::hgraph::Int>({written})"))
+        }
         _ => None,
+    }
+}
+
+/// An `i64` a struct's template works out from its own generic value
+/// parameters, a field's size or an argument (TYPE-10, GEN-13): `N + 1`, as a
+/// C++ constant expression. The analyser has worked it out for each
+/// application the target writes, so none overflows or divides by zero there.
+/// `value` is known to be an `i64`. `None` for a form not written yet.
+pub(in crate::emit) fn integer_expression(
+    program: &Program,
+    value: &ConstantValue,
+) -> Option<String> {
+    use hgl_analyser::hir::{BinaryOperator, UnaryOperator};
+    let part = |value: &ConstantValue| integer_expression(program, value);
+    match value {
+        ConstantValue::Int(number) => Some(integer_literal(*number)),
+        ConstantValue::Parameter { name, .. } => Some(names::template_parameter(name)),
+        ConstantValue::Unary(UnaryOperator::Negate, operand) => {
+            Some(format!("(-{})", part(operand)?))
+        }
+        ConstantValue::Binary(operator, left, right) => {
+            // An `i64` sum, difference, product or remainder is of two `i64`,
+            // and a quotient may be of two durations (NUM-1), which no C++
+            // value here is.
+            if *operator == BinaryOperator::FloorDivide
+                && !is_integer(program, left)
+                && !is_integer(program, right)
+            {
+                return None;
+            }
+            let (left, right) = (part(left)?, part(right)?);
+            let ns = runtime::NAMESPACE;
+            Some(match operator {
+                BinaryOperator::Add => format!("({left} + {right})"),
+                BinaryOperator::Subtract => format!("({left} - {right})"),
+                BinaryOperator::Multiply => format!("({left} * {right})"),
+                // NUM-1: each rounds down, as the library's does.
+                BinaryOperator::FloorDivide => {
+                    format!("::{ns}::floordiv__i64_i64({left}, {right})")
+                }
+                BinaryOperator::Modulo => format!("::{ns}::mod__i64_i64({left}, {right})"),
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// True where `value` says itself that it is an `i64`: a literal, a
+/// parameter declared `i64`, or arithmetic whose every operand is one. `D *
+/// 2` may be a duration, and `F + 1` an `f64`.
+fn is_integer(program: &Program, value: &ConstantValue) -> bool {
+    use hgl_analyser::hir::{BinaryOperator, UnaryOperator};
+    match value {
+        ConstantValue::Int(_) => true,
+        ConstantValue::Parameter { at, .. } => program.modules.iter().any(|module| {
+            module.details.iter().any(|detail| {
+                matches!(detail, Detail::Struct(read)
+                    if read.generics.iter().any(|generic| generic.at == *at
+                        && generic.kind
+                            == GenericKind::Value(Type::Scalar(hgl_analyser::Scalar::I64))))
+            })
+        }),
+        ConstantValue::Unary(UnaryOperator::Negate, operand) => is_integer(program, operand),
+        ConstantValue::Binary(
+            BinaryOperator::Add
+            | BinaryOperator::Subtract
+            | BinaryOperator::Multiply
+            | BinaryOperator::FloorDivide
+            | BinaryOperator::Modulo,
+            left,
+            right,
+        ) => is_integer(program, left) && is_integer(program, right),
+        _ => false,
     }
 }
 

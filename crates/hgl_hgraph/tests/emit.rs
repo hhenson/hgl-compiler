@@ -6061,6 +6061,89 @@ test applied_bundle_schemas {
     ));
 }
 
+/// TYPE-10, GEN-10 (#2459): a size worked out from a struct's own generic
+/// value parameter is a constant expression of its C++ template. One whose
+/// operands may be no `i64` is still reported.
+#[test]
+fn a_size_worked_out_from_a_struct_parameter_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.struct-sizes.hgl",
+            concat!(
+                "module demo.struct_sizes\n",
+                "struct Box<const N: i64> { v: list<i64, N> }\n",
+                "struct Sizes<const N: i64, const M: i64> {\n",
+                "    a: list<i64, N + 1>\n",
+                "    b: list<i64, (N - 7) % M>\n",
+                "    c: Box<N // M>\n",
+                "}\n",
+                "test t {\n    let s: Sizes<8, 2>? = null\n    assert s == null\n}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-demo-struct_sizes.h")
+        .expect("generated file")
+        .text;
+    for written in [
+        "::std::array<::hgraph::Int, (N_p_ + 1)>",
+        "::std::array<::hgraph::Int, ::hglrt::mod__i64_i64((N_p_ - 7), M_p_)>",
+        "Box_hgl<static_cast<::hgraph::Int>(::hglrt::floordiv__i64_i64(N_p_, M_p_))>",
+    ] {
+        assert!(types.contains(written), "{types}");
+    }
+
+    let refused = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Window<const D: duration> { x: i64 }\n",
+            "struct Twice<const D: duration> { w: Window<D * 2> }\n",
+            "test t { assert Twice<1s>(w: Window<2s>(x: 1)).w.x == 1 }\n",
+        ),
+    )]);
+    assert_eq!(
+        refused.reported.first().map(String::as_str),
+        Some("m.hgl:3:35 the hgraph target does not write the type `Window<D * 2>` yet")
+    );
+}
+
+/// GEN-2, UNIT-13 (#2476): an instance whose value parameter is a constant
+/// held by its name reads that constant, one instance for each name.
+#[test]
+fn an_instance_of_a_named_constant_is_written() {
+    let emitted = emit_with(
+        &[(
+            "demo.named.hgl",
+            concat!(
+                "module demo.named\n",
+                "struct Settings { width: i64 }\n",
+                "const settings: Settings = Settings(width: 3)\n",
+                "const same: Settings = Settings(width: 3)\n",
+                "const fn width<const s: Settings>() -> i64 => s.width\n",
+                "test t { assert width<settings>() + width<settings>() == width<same>() * 2 }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    for name in ["of_demo_named__settings", "of_demo_named__same"] {
+        let name = name.trim_start_matches("of_");
+        assert!(written.contains(name), "{written}");
+    }
+}
+
 /// GEN-10, TYPE-3: a struct with a type pack is a C++ class template over a
 /// parameter pack, which a tuple field expands, and its concrete application
 /// names the pack's types in order (#1689), after the arguments of every other

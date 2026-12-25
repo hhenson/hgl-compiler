@@ -125,6 +125,9 @@ TEST_CASE("a failure carries where it was raised") {
 TEST_CASE("i64 floor division and modulo (NUM-1, NUM-12)") {
     // "`-7 // 3`; `-7 % 3`": `-3`; `2`.
     CHECK(hglrt::floordiv__i64_i64(-7, 3) == -3);
+    // TYPE-10: a struct's template works out a size with them.
+    static_assert(hglrt::floordiv__i64_i64(-7, 3) == -3);
+    static_assert(hglrt::mod__i64_i64(-7, 3) == 2);
     CHECK(hglrt::mod__i64_i64(-7, 3) == 2);
     CHECK(hglrt::floordiv__i64_i64(7, -2) == -4);
     CHECK(hglrt::mod__i64_i64(7, -2) == -1);

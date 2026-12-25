@@ -368,6 +368,9 @@ hgraph: partial
   list uses hgraph's native `TSL<S, 0>` and an empty `std::array`. Its bundle
   field keeps the zero extent. A comprehension or map whose fixed result has
   no position is wired as a constant.
+- A size worked out from a struct's own generic value parameter, `list<i64, N + 1>`
+  or the argument of `Box<N + 1>`, by `+`, `-`, `*`, `//`, `%` and negation, is a C++
+  constant expression of the struct's template (#2459).
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
 - Left: A zero-size fixed list in a form the target does not write yet follows
