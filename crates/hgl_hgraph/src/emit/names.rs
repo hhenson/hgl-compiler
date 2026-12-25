@@ -75,15 +75,10 @@ impl LocalNames {
     /// Scans `locals` once to mark bindings whose source spelling appears
     /// more than once in the body.
     pub(crate) fn of(locals: &[Local]) -> Self {
-        let mut counts: HashMap<&str, usize> = HashMap::with_capacity(locals.len());
-        for declared in locals {
-            *counts.entry(declared.name.as_str()).or_insert(0) += 1;
+        let duplicated = repeated(locals.iter().map(|declared| Some(declared.name.as_str())));
+        Self {
+            duplicated: duplicated.into(),
         }
-        let duplicated: Rc<[bool]> = locals
-            .iter()
-            .map(|declared| counts[declared.name.as_str()] > 1)
-            .collect();
-        Self { duplicated }
     }
 
     /// The names of `locals`, whose first `parameters` are the parameters
@@ -138,13 +133,51 @@ impl LocalNames {
     /// with the same source spelling, include the binding identity so two
     /// captured configurations cannot collide in the child's scalar bundle.
     pub(crate) fn scalar_label(&self, locals: &[Local], id: LocalId) -> String {
-        let written = &locals[id].name;
-        if self.duplicated.get(id).copied().unwrap_or(false) {
-            string(&format!("{written}#l{id}"))
-        } else {
-            string(written)
-        }
+        string(&self.label(locals, id))
     }
+
+    /// The text of [`LocalNames::scalar_label`], not yet a C++ literal.
+    pub(crate) fn label(&self, locals: &[Local], id: LocalId) -> String {
+        let duplicated = self.duplicated.get(id).copied().unwrap_or(false);
+        label(&locals[id].name, id, duplicated)
+    }
+}
+
+/// The label of the field at `position` that is written `name`, which
+/// says its position where another field is written so too (UNIT-12). No
+/// HGL name holds a `#`.
+fn label(name: &str, position: usize, duplicated: bool) -> String {
+    if duplicated {
+        format!("{name}#l{position}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// For each of `names`, whether another of them is the same. `None` is a
+/// position with no name.
+fn repeated<'a>(names: impl Iterator<Item = Option<&'a str>> + Clone) -> Vec<bool> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for name in names.clone().flatten() {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    names
+        .map(|name| name.is_some_and(|name| counts[name] > 1))
+        .collect()
+}
+
+/// The label of each of `names`, the fields of one bundle by position, no
+/// two the same, as [`LocalNames::label`] gives those of a body's locals.
+/// `None` is a position that is no field, and has none.
+pub(crate) fn distinct_labels<'a>(
+    names: impl Iterator<Item = Option<&'a str>> + Clone,
+) -> Vec<Option<String>> {
+    let duplicated = repeated(names.clone());
+    names
+        .zip(duplicated)
+        .enumerate()
+        .map(|(position, (name, duplicated))| Some(label(name?, position, duplicated)))
+        .collect()
 }
 
 /// The C++ namespace module `path` is written in, qualified from the
