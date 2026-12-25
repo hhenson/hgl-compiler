@@ -69,3 +69,62 @@ fn an_instance_selects_by_the_laws_its_body_states() {
         ["red(const fn(T, T) -> T, T) <i64>"]
     );
 }
+
+/// GEN-8, GEN-18b condition 5: an unstated law gives no value to a
+/// parameter that the `requires` equates with it, and takes none back from
+/// it. The call rejects for both, with the ways out of the law, whether its
+/// place is known, waits or a spread is still computed (#3051).
+#[test]
+fn an_unstated_law_equated_with_an_unresolved_parameter_leaves_both() {
+    let plain = "op: const fn(i64, i64) -> i64, a: i64";
+    let pack = "<T, ...Ts>(op: const fn(T, T) -> T, a: T, xs: ...{Ts})";
+    let spread = "f(op, a, ...{for key in arg_keys(Ts): xs[key]})";
+    for condition in ["law == k", "k == law"] {
+        let declared = format!(
+            "const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+             const fn f<T, const k: bool, const law: bool = associative(op), ...Ts>(op: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> T requires {condition} => a\n"
+        );
+        for (head, result, call) in [
+            (format!("({plain})"), "i64", "f(op, a)"),
+            (format!("({plain})"), "i64", "tell(f(op, a), 1)"),
+            (pack.to_string(), "T", spread),
+        ] {
+            let source = format!("{declared}const fn outer{head} -> {result} => {call}\n");
+            let checked = module(&source);
+            let codes: Vec<_> = checked
+                .findings
+                .iter()
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(
+                codes,
+                ["type/generic.unresolved"],
+                "{source}: {}",
+                checked.report
+            );
+            for part in [
+                "leaves `k`, `law` unresolved",
+                "`law` is left to its default, `associative(op)`",
+            ] {
+                assert!(
+                    checked.report.contains(part),
+                    "{source}: {}",
+                    checked.report
+                );
+            }
+            // What gives either of the two a value settles both.
+            for (written, requires) in [
+                ("f{k: true}(", ""),
+                ("f{law: false}(", ""),
+                ("f(", " requires associative(op)"),
+                ("f(", " requires !associative(op)"),
+            ] {
+                let call = call.replacen("f(", written, 1);
+                let source =
+                    format!("{declared}const fn outer{head} -> {result}{requires} => {call}\n");
+                let checked = module(&source);
+                assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+            }
+        }
+    }
+}
