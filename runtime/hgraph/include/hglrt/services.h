@@ -1264,9 +1264,9 @@ void publish(hgraph::Wiring& wiring, std::string_view name, const hgraph::Port<S
     detail::Instance& instance = detail::found(name, detail::Kind::publish, typeid(S));
     const detail::Shared<detail::PublishBook> shared{instance.published};
     const auto client = [&] {
-        if constexpr (KeyTicks<S>::any) {
+        if constexpr (detail::KeyTicks<S>::any) {
             return detail::add<detail::PublishKeyed<S>>(wiring, shared, argument, argument,
-                                                        KeyTicks<S>::of(wiring, argument));
+                                                        detail::KeyTicks<S>::of(wiring, argument));
         } else {
             return detail::add<detail::Publish<S>>(wiring, shared, argument, argument);
         }
