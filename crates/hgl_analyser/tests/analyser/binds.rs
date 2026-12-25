@@ -236,6 +236,37 @@ run strategy()
     ]);
 }
 
+/// SVC-3b items 7 and 8, GEN-7r: what an interface asks of an operator is
+/// not asked of the adaptor's parameters where it is declared, and is asked
+/// of the arguments a `bind` writes, whether or not anything calls it.
+#[test]
+fn a_bind_meets_what_a_served_interface_asks_of_an_operator() {
+    marked(&[
+        (
+            "m.hgl",
+            r#"module m
+export feed first<T>() -> T
+export feed sums<T>() -> T requires add_(T, T) -> T
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+export adaptor both<T> serves first<T>, sums<T> {
+    first = quiet(1)
+    sums = quiet(1)
+}
+"#,
+        ),
+        (
+            "live.hgl",
+            r#"application live
+use m as m
+fn strategy() -> i64 => m::first<i64>()
+bind m::both<i64>
+bind m::both<bool> #! constraint/requires.unmet GEN-3
+run strategy()
+"#,
+        ),
+    ]);
+}
+
 /// SVC-11 items 2 and 9 and TST-1: a test binds for its own runs, an
 /// adaptor it declares among them.
 #[test]

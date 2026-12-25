@@ -195,6 +195,16 @@ T require_non_null(std::optional<T> held,
     return *std::move(held);
 }
 
+/// What the place `held` of a nullable holds, to be written where it is, as
+/// `data += piece` does (EXPR-3): a null raises `value.null` (ERR-12).
+template <class T>
+T& non_null_place(std::optional<T>& held, std::source_location where = std::source_location::current()) {
+    if (!held) {
+        fail(codes::null_read, "a null value was read", where);
+    }
+    return *held;
+}
+
 /// Read a nullable value where a null returns a failure from a fallible
 /// value function (ERR-5 and ERR-12).
 template <class T>

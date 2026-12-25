@@ -198,6 +198,9 @@ fn analyse_store(
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
+    // GEN-16i: asked of the typed program, where each body has said which
+    // requirements state its uses.
+    values::warn_unmatched(&program, diagnostics);
     diagnostics.publish_warnings();
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);

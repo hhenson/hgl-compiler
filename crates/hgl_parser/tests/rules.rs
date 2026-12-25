@@ -2606,6 +2606,63 @@ fn a_constraint_call_has_one_form_with_an_optional_result() {
 }
 
 #[test]
+fn a_constraint_call_names_its_options_in_braces() {
+    // GEN-16h: written as in a call's braces, before the types. An option
+    // is given a constant or a type.
+    assert_eq!(
+        declarations("fn f() requires add_{invalid: .identity, abs: f64,}(T, T) -> T {}"),
+        "FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] RequiresClause[\"requires\" \
+         ConstraintCall[\"add_\" OperatorConfig[\"{\" ConfigArg[\"invalid\" \":\" \
+         ImpliedMember[\".\" \"identity\"]] \",\" ConfigArg[\"abs\" \":\" ScalarType[\"f64\"]] \",\" \"}\"] \
+         \"(\" NamedType[\"T\"] \",\" NamedType[\"T\"] \")\" ReturnType[\"->\" NamedType[\"T\"]]]] \
+         Block[\"{\" \"}\"]]"
+    );
+    // A qualified name, a parameter and an expression as the constant.
+    let tree = declarations("fn f() requires !m::paced{mode: M, steps: N + 1}(T) {}");
+    assert!(
+        tree.contains(
+            "ConstraintCall[QualifiedName[\"m\" \"::\" \"paced\"] OperatorConfig[\"{\" \
+             ConfigArg[\"mode\" \":\" NamedType[\"M\"]]"
+        ),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("BinaryExpr[NameExpr[\"N\"] \"+\" Literal[\"1\"]]"),
+        "{tree}"
+    );
+}
+
+#[test]
+fn a_brace_after_a_requires_opens_options_only_before_a_call() {
+    // The grammar's note: a `{` opens `constraint_options` only where a
+    // `(` directly follows its `}`. Any other opens the body.
+    for body in [
+        "{ return 1 }",
+        "{\n    let x = {a: 1}\n    return g{b: 2}(x)\n}",
+    ] {
+        let tree = declarations(&format!("fn f() requires stable {body}\n"));
+        assert!(
+            tree.contains("RequiresClause[\"requires\" ConstraintValue[\"stable\"]] Block["),
+            "{tree}"
+        );
+    }
+    let tree = declarations("struct S requires stable { a: i64 }\nfn g(x: i64) {}\n");
+    assert!(tree.contains("ConstraintValue[\"stable\"]"), "{tree}");
+    // Options are named, there is at least one, and none is a set.
+    for source in [
+        "fn f() requires add_{}(T, T) {}",
+        "fn f() requires add_{f64}(T, T) {}",
+        "fn f() requires add_{abs: {f64}}(T, T) {}",
+        "fn f() requires add_{abs: }(T, T) {}",
+    ] {
+        assert!(
+            !rejected(Entry::Declarations, source).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn a_constraint_relation_has_an_operand_on_each_side() {
     // The grammar: `constraint_relation = constraint_operand,
     // ( "==" | "in" | "is" ), constraint_operand ;`. A missing operand is

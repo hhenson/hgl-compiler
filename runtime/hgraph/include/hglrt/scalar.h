@@ -453,11 +453,7 @@ inline std::partial_ordering compare_exactly(f64 lhs, i64 rhs) noexcept {
 
 /// TYPE-1, OPS-2: compare each byte as an unsigned octet.
 inline std::strong_ordering compare_octets(const bytes& lhs, const bytes& rhs) {
-    return std::lexicographical_compare_three_way(
-        lhs.data.begin(), lhs.data.end(), rhs.data.begin(), rhs.data.end(),
-        [](char left, char right) {
-            return static_cast<unsigned char>(left) <=> static_cast<unsigned char>(right);
-        });
+    return lhs <=> rhs;
 }
 } // namespace detail
 

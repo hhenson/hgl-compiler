@@ -150,6 +150,13 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// True when the function acknowledges the warning `code` (ERR-10):
+    /// "At a named function, `@suppress_warning(\"node.no_activation\")`
+    /// acknowledges the dormant-node warning for that declaration."
+    pub(super) fn acknowledges(&self, code: &str) -> bool {
+        crate::resolve::suppresses_warning(self.env.tree().owner(self.env.read_root().owner), code)
+    }
+
     /// A reader that has declared nothing and checked nothing: for what
     /// is asked of the typed program as a whole, the `requires` of each
     /// instance a call makes ([`super::requirements::instances_hold`]).

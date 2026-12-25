@@ -1702,7 +1702,7 @@ fn abstract_class(
          {INDENT}{name}(S_ value_) : held_{{::std::make_shared<as_<S_>>(::std::move(value_))}}\n{INDENT}{{\n{INDENT}}}\n\n\
          {read}\
          {INDENT}friend bool operator==(const {name}& lhs_, const {name}& rhs_) {{ return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }}\n\n\
-         {INDENT}::std::shared_ptr<const of_> held_;\n}};\n"
+         {INDENT}::{ns}::shared_held<of_> held_;\n}};\n"
     )
 }
 

@@ -104,6 +104,32 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.eval_placement",
         &[(6, "phase/run.position"), (12, "phase/run.position")],
     ),
+    // GEN-16i: warnings, which the text says beside each.
+    (
+        "examples.generic_operator_option",
+        &[(6, "warning/requires.incomplete")],
+    ),
+    (
+        "examples.requirement_callable",
+        &[(29, "warning/requires.unused")],
+    ),
+    ("examples.field_types", &[(29, "warning/requires.unused")]),
+    (
+        "examples.field_types_view",
+        &[(22, "warning/requires.unused")],
+    ),
+    (
+        "examples.requirement_repeat",
+        &[(19, "warning/requires.unused")],
+    ),
+    (
+        "examples.requirement_matches_body",
+        &[
+            (8, "warning/requires.unused"),
+            (11, "warning/requires.incomplete"),
+            (16, "warning/requires.excluded"),
+        ],
+    ),
 ];
 
 /// Examples that import another example of their own document: the
@@ -286,6 +312,46 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/types-and-values.md",
         "examples.ordinary_structs",
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.field_loops",
+        "CTRL-7, CTRL-12, ERR-14: a loop over a struct input's fields in a node (#373, #2485)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.held_endpoints",
+        "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.proof_paths",
+        "ERR-3, ERR-7: a test of a result proved on each path (hgl_spec#573)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_requires_in_pass",
+        "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_nullable_fits",
+        "GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_nullable_output",
+        "GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.nullable_rows",
+        "ERR-14, TIME-9: `all_valid` of a nullable struct input (hgl_spec#610)",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.shape_held",
+        "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
     ),
 ];
 
