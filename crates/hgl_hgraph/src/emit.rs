@@ -207,6 +207,7 @@ pub(crate) fn module(
         diagnostics,
         piece: Piece::default(),
         expanding: Vec::new(),
+        selected: None,
         temporaries: 0,
         anonymous_number: 0,
         instanced: Vec::new(),
@@ -296,6 +297,9 @@ struct Emitter<'a> {
     /// function's module, the function's position there and the
     /// parameter's: one that comes back while it is written is reported.
     expanding: Vec<(usize, usize, usize)>,
+    /// The position of the instance a lifted helper calls, until its call
+    /// is written (`lifting`): the caller's arguments selected it (GEN-2).
+    selected: Option<usize>,
     /// How many names of its own the piece being written has made for
     /// what it holds while a statement runs: each is told apart by its
     /// number (`names::temporary`).

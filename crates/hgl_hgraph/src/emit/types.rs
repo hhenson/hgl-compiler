@@ -61,6 +61,18 @@ pub(super) fn cpp_type_in(
     ty: &Type,
     within: Option<Declaring>,
 ) -> Option<String> {
+    cpp_type_in_with(program, ty, within, &mut composites::Keeps::default())
+}
+
+/// [`cpp_type_in`], sharing [`composites::Keeps`] across recursive type
+/// checks and delta probes so each generic struct application is checked
+/// once and cycles through delta probes terminate.
+pub(super) fn cpp_type_in_with(
+    program: &Program,
+    ty: &Type,
+    within: Option<Declaring>,
+    keeps: &mut composites::Keeps,
+) -> Option<String> {
     Some(match ty {
         Type::TypeValue => "::hglrt::type_value".to_string(),
         Type::Scalar(scalar) => scalar_type(*scalar)?.to_string(),
@@ -72,7 +84,7 @@ pub(super) fn cpp_type_in(
         } => match program.modules[*module].declarations[*declaration].kind {
             DeclarationKind::Enum => enum_name(program, *module, *declaration),
             DeclarationKind::Struct => {
-                composites::struct_type(program, (*module, *declaration), arguments, within)?
+                composites::struct_type(program, (*module, *declaration), arguments, within, keeps)?
             }
             // CAP-1: a capability is the runtime library's (`endpoints`).
             // NATIVE-6: a type of any other module is its provider's.
@@ -86,9 +98,11 @@ pub(super) fn cpp_type_in(
         },
         // TYPE-16: "`delta<f64>` is `f64`": a scalar publishes whole, and
         // its delta is itself.
-        Type::Delta(inner) if matches!(**inner, Type::Scalar(_)) => cpp_type(program, inner)?,
+        Type::Delta(inner) if matches!(**inner, Type::Scalar(_)) => {
+            cpp_type_in_with(program, inner, None, keeps)?
+        }
         Type::Nullable(inner) => {
-            let payload = cpp_type_in(program, inner, within)?;
+            let payload = cpp_type_in_with(program, inner, within, keeps)?;
             // TYPE-6: the payload of a nullable that holds itself is
             // written indirectly, so that the struct's definition
             // names it without needing it complete.
@@ -105,7 +119,7 @@ pub(super) fn cpp_type_in(
             let positions: Option<Vec<String>> = positions
                 .iter()
                 .map(|position| {
-                    let written = cpp_type_in(program, position, within)?;
+                    let written = cpp_type_in_with(program, position, within, keeps)?;
                     Some(
                         if within.is_some() && composites::names_pack(program, position) {
                             format!("{written}...")
@@ -122,26 +136,26 @@ pub(super) fn cpp_type_in(
         Type::RollingWindow { value, .. } => format!(
             "::{}::list<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, value, within)?
+            cpp_type_in_with(program, value, within, keeps)?
         ),
         Type::List { element, size } => {
             match fixed_list_size(size.as_ref()).map(|size| &size.value) {
                 None => format!(
                     "::{}::list<{}>",
                     runtime::NAMESPACE,
-                    cpp_type_in(program, element, within)?
+                    cpp_type_in_with(program, element, within, keeps)?
                 ),
                 // TYPE-4: a fixed list holds exactly its size.
                 Some(ConstantValue::Int(count)) if *count >= 0 => {
                     format!(
                         "::std::array<{}, {count}>",
-                        cpp_type_in(program, element, within)?
+                        cpp_type_in_with(program, element, within, keeps)?
                     )
                 }
                 // The size of a generic struct's own (GEN-13).
                 Some(ConstantValue::Parameter { name, .. }) if within.is_some() => format!(
                     "::std::array<{}, {}>",
-                    cpp_type_in(program, element, within)?,
+                    cpp_type_in_with(program, element, within, keeps)?,
                     names::template_parameter(name)
                 ),
                 _ => return None,
@@ -155,15 +169,15 @@ pub(super) fn cpp_type_in(
         Type::Result { value, error } if **error == Type::Error => format!(
             "::{}::result<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, value, within)?
+            cpp_type_in_with(program, value, within, keeps)?
         ),
         Type::Result { value, error } => format!(
             "::std::expected<{}, {}>",
-            cpp_type_in(program, value, within)?,
-            cpp_type_in(program, error, within)?
+            cpp_type_in_with(program, value, within, keeps)?,
+            cpp_type_in_with(program, error, within, keeps)?
         ),
         Type::Set(_) | Type::Dict { .. } | Type::Delta(_) | Type::Atomic(_) => {
-            composites::composite_type(program, ty, within)?
+            composites::composite_type(program, ty, within, keeps)?
         }
         Type::Parameter { name, .. } => {
             let parameter = names::template_parameter(name);

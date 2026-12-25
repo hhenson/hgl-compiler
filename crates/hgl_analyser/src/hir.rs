@@ -1013,7 +1013,8 @@ pub enum ExprKind {
     /// instance that supplies the pack's keys (GEN-7, GEN-17). Each
     /// instance rereads the body and unrolls one pass per key.
     DeferredPackKeyLoop,
-    /// A membership test or branch awaiting its instance's pack keys (CTRL-16).
+    /// A membership test, a test of a type, or a branch on one, awaiting its
+    /// instance's pack keys or types (CTRL-16, EXPR-34).
     DeferredPackCondition,
     /// An immutable graph binding read where a null test proved its
     /// presence, before the instance has determined its ordinary type (ERR-12).

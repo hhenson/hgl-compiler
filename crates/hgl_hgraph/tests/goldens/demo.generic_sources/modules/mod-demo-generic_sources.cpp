@@ -19,8 +19,14 @@ struct impl_
     // The body (SOURCE-1), given its configuration by value.
     static body_type_ body_([[maybe_unused]] ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl first_hgl, [[maybe_unused]] ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl second_hgl)
     {
-        co_yield yielded_type_{::hgraph::TimeDelta{1000000}, first_hgl};
-        co_yield yielded_type_{::hgraph::TimeDelta{2000000}, second_hgl};
+        {
+            yielded_type_ yielded_{::hgraph::TimeDelta{1000000}, first_hgl};
+            co_yield ::std::move(yielded_);
+        }
+        {
+            yielded_type_ yielded_{::hgraph::TimeDelta{2000000}, second_hgl};
+            co_yield ::std::move(yielded_);
+        }
         co_return;
     }
 
@@ -112,8 +118,14 @@ struct impl_
     // The body (SOURCE-1), given its configuration by value.
     static body_type_ body_([[maybe_unused]] ::hgraph::Int whole_hgl, [[maybe_unused]] ::hgraph::Int change_hgl)
     {
-        co_yield yielded_type_{::hgraph::TimeDelta{1000000}, whole_hgl};
-        co_yield yielded_type_{::hgraph::TimeDelta{2000000}, change_hgl};
+        {
+            yielded_type_ yielded_{::hgraph::TimeDelta{1000000}, whole_hgl};
+            co_yield ::std::move(yielded_);
+        }
+        {
+            yielded_type_ yielded_{::hgraph::TimeDelta{2000000}, change_hgl};
+            co_yield ::std::move(yielded_);
+        }
         co_return;
     }
 

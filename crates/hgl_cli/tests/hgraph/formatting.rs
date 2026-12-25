@@ -711,7 +711,7 @@ fn core_differences(file: &str) -> Vec<String> {
         .collect()
 }
 
-/// DBG-1 to DBG-6, DBG-8 and DBG-9: the value, graph and trigger candidates
+/// DBG-1 to DBG-9: the value, graph and trigger candidates
 /// write the lines Core records for its cases, byte for byte, outside the
 /// host's records.
 #[test]

@@ -248,7 +248,8 @@ struct trait_base<name_tag, T>
           std::same_as<T, zoned_datetime> || std::same_as<T, timezone> ||
           std::same_as<T, zoned_time> || std::same_as<T, tenor> ||
           std::same_as<T, type_value> || std::same_as<T, error> || std::same_as<T, any> ||
-          named_enum<T> || requires { type_named<T>::name; } || requires { T::hgl_name; }> {};
+          named_enum<T> || requires { type_named<T>::name; } || requires { value_form<T>::name(); } ||
+          requires { T::hgl_name; }> {};
 
 template <class Tag, class T>
 constexpr std::span<const trait_node* const> trait_children_for() {

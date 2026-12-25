@@ -29,7 +29,7 @@
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Publication};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::types::fields_of;
+use hgl_lower::types::{fields_of, inherited};
 
 use super::Emitter;
 use super::activity::enumeration;
@@ -125,6 +125,15 @@ fn nullable_struct_fields_cached(
     expansions: &mut usize,
     limit: Option<usize>,
 ) -> bool {
+    if let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+        && inherited(program, *module, *declaration)
+    {
+        return false;
+    }
     if let Some((_, supported)) = checked.iter().find(|(known, _)| known == ty) {
         return *supported;
     }

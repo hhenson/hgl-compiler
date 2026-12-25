@@ -2097,36 +2097,129 @@ pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &T
     let native = super::configuration::native(program, ty);
     match ty {
         Type::Scalar(hgl_analyser::Scalar::F64) => false,
-        Type::Named { .. } if super::configuration::bundle(program, ty) => false,
+        // TYPE-3, NUM-2: an abstract struct field is held as an opaque scalar
+        // whose `==` treats `-0.0` and `0.0` as equal.
+        Type::Named { .. } if super::configuration::bundle(program, ty) => {
+            holds_abstract(program, ty)
+        }
         Type::Atomic(payload) if native => inner(payload),
         Type::Tuple(positions) if native => positions.iter().any(inner),
         Type::List { element, .. } if native => inner(element),
         Type::Nullable(payload) if super::configuration::native(program, payload) => inner(payload),
-        _ => holds_f64(program, ty, 0),
+        _ => holds_f64(program, ty),
+    }
+}
+
+/// True where `ty` is an abstract struct or holds one at any depth.
+/// Visits each applied named type once, avoiding exponential traversal on
+/// diamond struct graphs and cycles (TYPE-3, TYPE-6).
+fn holds_abstract(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    let mut seen = Vec::new();
+    let mut expansions = 0;
+    holds_abstract_in(program, ty, &mut seen, &mut expansions)
+}
+
+/// Recursive worker for [`holds_abstract`], recording each expanded applied
+/// named type in `seen` and counting distinct named-type expansions in
+/// `expansions`.
+fn holds_abstract_in(
+    program: &hgl_analyser::Program,
+    ty: &Type,
+    seen: &mut Vec<Type>,
+    expansions: &mut usize,
+) -> bool {
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => {
+            if seen.iter().any(|prior| prior == ty) {
+                return false;
+            }
+            seen.push(ty.clone());
+            *expansions += 1;
+            if hgl_lower::types::inherited(program, *module, *declaration) {
+                return true;
+            }
+            hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
+                fields
+                    .iter()
+                    .any(|(_, field)| holds_abstract_in(program, field, seen, expansions))
+            })
+        }
+        Type::Tuple(positions) => positions
+            .iter()
+            .any(|part| holds_abstract_in(program, part, seen, expansions)),
+        Type::List { element, .. }
+        | Type::Set(element)
+        | Type::Nullable(element)
+        | Type::Delta(element)
+        | Type::Atomic(element)
+        | Type::RollingWindow { value: element, .. } => {
+            holds_abstract_in(program, element, seen, expansions)
+        }
+        Type::Dict { key, value } => {
+            holds_abstract_in(program, key, seen, expansions)
+                || holds_abstract_in(program, value, seen, expansions)
+        }
+        Type::Result { value, error } => {
+            holds_abstract_in(program, value, seen, expansions)
+                || holds_abstract_in(program, error, seen, expansions)
+        }
+        _ => false,
     }
 }
 
 /// True where a value of `ty` holds an `f64`: is one, or holds one in a
 /// tuple, a list, a set, a dictionary, an optional, a result, a delta, or
-/// a field of a struct, at any depth up to the analyser's bound of a
-/// type's depth.
-fn holds_f64(program: &hgl_analyser::Program, ty: &Type, depth: usize) -> bool {
-    if depth > 32 {
-        return true;
-    }
-    let inner = |ty: &Type| holds_f64(program, ty, depth + 1);
+/// a field of a struct, visiting each applied named type once (NUM-2, TYPE-6).
+fn holds_f64(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    let mut seen = Vec::new();
+    holds_f64_in(program, ty, &mut seen)
+}
+
+/// Recursive worker for [`holds_f64`], recording each expanded applied named
+/// type in `seen`.
+fn holds_f64_in(program: &hgl_analyser::Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
     match ty {
         // TYPE-8: an `any` value may hold an `f64`, whose zero sign hgraph
         // cannot compare through `configured<hglrt::any>`.
         Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any) => true,
-        Type::Tuple(positions) => positions.iter().any(inner),
-        Type::List { element, .. } => inner(element),
-        Type::Set(element) => inner(element),
-        Type::Dict { key, value } => inner(key) || inner(value),
-        Type::Nullable(payload) | Type::Delta(payload) | Type::Atomic(payload) => inner(payload),
-        Type::Result { value, error } => inner(value) || inner(error),
-        Type::Named { .. } => hgl_lower::types::fields_of(program, ty)
-            .is_some_and(|fields| fields.iter().any(|(_, field)| inner(field))),
+        Type::Tuple(positions) => positions
+            .iter()
+            .any(|part| holds_f64_in(program, part, seen)),
+        Type::List { element, .. }
+        | Type::Set(element)
+        | Type::Nullable(element)
+        | Type::Delta(element)
+        | Type::Atomic(element)
+        | Type::RollingWindow { value: element, .. } => holds_f64_in(program, element, seen),
+        Type::Dict { key, value } => {
+            holds_f64_in(program, key, seen) || holds_f64_in(program, value, seen)
+        }
+        Type::Result { value, error } => {
+            holds_f64_in(program, value, seen) || holds_f64_in(program, error, seen)
+        }
+        // TYPE-3, NUM-2: an abstract struct may hold a descendant with `f64`.
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => {
+            if seen.iter().any(|prior| prior == ty) {
+                return false;
+            }
+            seen.push(ty.clone());
+            if hgl_lower::types::inherited(program, *module, *declaration) {
+                return true;
+            }
+            hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
+                fields
+                    .iter()
+                    .any(|(_, field)| holds_f64_in(program, field, seen))
+            })
+        }
         _ => false,
     }
 }
@@ -2798,5 +2891,105 @@ impl Family for Nodes {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_analyser::{NamedKind, ParsedFile, Type, analyse};
+    use hgl_diagnostics::{Diagnostics, render};
+    use hgl_lexer::lex;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    use super::{holds_abstract, holds_abstract_in};
+
+    fn analyse_source(source: &str) -> hgl_analyser::Program {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", source).expect("add m.hgl");
+        let mut diagnostics = Diagnostics::new();
+        let tokens = lex(&sources, file, &mut diagnostics);
+        let parsed = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        let program = analyse(
+            &[ParsedFile::new(file, &parsed).with_source(sources.file(file).clone())],
+            &mut diagnostics,
+        );
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        program
+    }
+
+    fn named_struct(program: &hgl_analyser::Program, name: &str) -> Type {
+        let (module_id, module) = program
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, module)| module.path == "m")
+            .expect("module m");
+        let declaration = module
+            .declarations
+            .iter()
+            .position(|decl| decl.name == name)
+            .expect(name);
+        Type::Named {
+            module: module_id,
+            declaration,
+            name: name.to_string(),
+            arguments: Vec::new(),
+            kind: NamedKind::Struct,
+        }
+    }
+
+    /// TYPE-3, NUM-2: `holds_abstract` visits each applied named type at most
+    /// once on a diamond DAG (`S10` with 6 `list<Sprev>` fields per level over
+    /// `S0`, 11 distinct types rather than 6^10 visits) (#2778).
+    #[test]
+    fn holds_abstract_visits_each_applied_type_once() {
+        let mut source = String::from("module m\nstruct S0 {\n    v: i64\n}\n");
+        for level in 1..=10 {
+            let prev = level - 1;
+            source.push_str(&format!(
+                "struct S{level} {{\n    a: list<S{prev}>\n    b: list<S{prev}>\n    c: list<S{prev}>\n    d: list<S{prev}>\n    e: list<S{prev}>\n    f: list<S{prev}>\n}}\n"
+            ));
+        }
+        let program = analyse_source(&source);
+        let s10 = named_struct(&program, "S10");
+        let mut expansions = 0;
+        let found = holds_abstract_in(&program, &s10, &mut Vec::new(), &mut expansions);
+        assert!(!found, "S10 holds no abstract struct");
+        assert_eq!(expansions, 11);
+    }
+
+    /// TYPE-3, NUM-2: `holds_abstract` has no artificial 32-level depth cutoff
+    /// on deep non-cyclic chains (#2778).
+    #[test]
+    fn holds_abstract_walks_past_depth_32_without_false_positive() {
+        let mut plain = String::from("module m\nstruct C0 {\n    v: i64\n}\n");
+        for level in 1..=36 {
+            let prev = level - 1;
+            plain.push_str(&format!("struct C{level} {{\n    next: C{prev}\n}}\n"));
+        }
+        let program = analyse_source(&plain);
+        assert!(!holds_abstract(&program, &named_struct(&program, "C36")));
+
+        let mut with_abstract = String::from(
+            "module m\nabstract struct Base {\n    v: i64\n}\nstruct Leaf : Base {\n    k: i64\n}\nstruct C0 {\n    b: Base\n}\n",
+        );
+        for level in 1..=36 {
+            let prev = level - 1;
+            with_abstract.push_str(&format!("struct C{level} {{\n    next: C{prev}\n}}\n"));
+        }
+        let program = analyse_source(&with_abstract);
+        assert!(holds_abstract(&program, &named_struct(&program, "C36")));
     }
 }

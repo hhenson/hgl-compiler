@@ -400,9 +400,10 @@ impl Typer<'_> {
 
     /// `value`, where it is the read of a whole endpoint that holds a
     /// window and is given to a place of that same type, which is told
-    /// what the endpoint publishes: `return books`. A place that holds a
-    /// window takes no list for it (TIME-7, TYPE-11), so any other value
-    /// is held to the place as it is read.
+    /// what the endpoint publishes: `return books`. Only a publication to
+    /// the result asks (TIME-7). A place that holds a window takes no list
+    /// for it (TYPE-11), so any other value, and one given to a local or a
+    /// field, is held to the place as it is read.
     pub(super) fn relayed(&self, value: Expr, expected: &Type) -> Expr {
         let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
         if !self.reads_children() || window(expected) || !expected.any_part(&window, &|_| false) {

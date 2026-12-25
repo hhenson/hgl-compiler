@@ -35,11 +35,11 @@ use super::expressions::integer_literal;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
-use super::types::{Declaring, cpp_type_in, enum_member, enum_name};
+use super::types::{Declaring, cpp_type_in_with, enum_member, enum_name};
 use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
-pub(super) use self::layouts::{indirect_payload, names_pack, struct_type};
+pub(super) use self::layouts::{Keeps, indirect_payload, names_pack, struct_type};
 use self::layouts::{inherits, struct_delta_type};
 
 mod collections;
@@ -53,6 +53,7 @@ pub(super) fn composite_type(
     program: &Program,
     ty: &Type,
     within: Option<Declaring>,
+    keeps: &mut Keeps,
 ) -> Option<String> {
     Some(match ty {
         // TYPE-14: "A set's element and a dictionary's key are never
@@ -60,18 +61,18 @@ pub(super) fn composite_type(
         Type::Set(element) => format!(
             "::{}::set<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, element, within)?
+            cpp_type_in_with(program, element, within, keeps)?
         ),
         Type::Dict { key, value } => format!(
             "::{}::dict<{}, {}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, key, within)?,
-            cpp_type_in(program, value, within)?
+            cpp_type_in_with(program, key, within, keeps)?,
+            cpp_type_in_with(program, value, within, keeps)?
         ),
-        Type::Delta(of) => delta_type(program, of, within)?,
+        Type::Delta(of) => delta_type(program, of, within, keeps)?,
         // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V":
         // as a value, a struct's field of it holds the V.
-        Type::Atomic(payload) => cpp_type_in(program, payload, within)?,
+        Type::Atomic(payload) => cpp_type_in_with(program, payload, within, keeps)?,
         _ => return None,
     })
 }
@@ -81,33 +82,39 @@ pub(super) fn composite_type(
 /// struct's the struct's delta.
 /// "In a generic declaration it stays as written until T is known": in a
 /// generic struct, `hglrt::delta_t` of the parameter.
-fn delta_type(program: &Program, of: &Type, within: Option<Declaring>) -> Option<String> {
+fn delta_type(
+    program: &Program,
+    of: &Type,
+    within: Option<Declaring>,
+    keeps: &mut Keeps,
+) -> Option<String> {
     Some(match of {
         Type::Set(element) => format!(
             "::{}::set_delta<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, element, within)?
+            cpp_type_in_with(program, element, within, keeps)?
         ),
         Type::Dict { key, value } => format!(
             "::{}::dict_delta<{}, {}{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, key, within)?,
-            cpp_type_in(program, value, within)?,
-            member_delta(program, value, within)?
+            cpp_type_in_with(program, key, within, keeps)?,
+            cpp_type_in_with(program, value, within, keeps)?,
+            member_delta(program, value, within, keeps)?
         ),
         Type::List { element, .. } => format!(
             "::{}::list_delta<{}{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, of, within)?,
-            member_delta(program, element, within)?
+            cpp_type_in_with(program, of, within, keeps)?,
+            member_delta(program, element, within, keeps)?
         ),
         // The tuple, and each position's delta. One that names a struct's
         // type pack may be of `tuple<>` (GEN-10).
         Type::Tuple(positions) if !positions.is_empty() => {
-            let mut parts = vec![cpp_type_in(program, of, within)?];
+            let mut parts = vec![cpp_type_in_with(program, of, within, keeps)?];
             let mut packed = false;
             for position in positions {
-                let delta = cpp_type_in(program, &Type::delta(position.clone()), within)?;
+                let delta =
+                    cpp_type_in_with(program, &Type::delta(position.clone()), within, keeps)?;
                 let pack = within.is_some() && names_pack(program, position);
                 packed |= pack;
                 parts.push(if pack { format!("{delta}...") } else { delta });
@@ -129,8 +136,8 @@ fn delta_type(program: &Program, of: &Type, within: Option<Declaring>) -> Option
         Type::Nullable(payload) => format!(
             "::{}::nullable_delta<{}, {}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, payload, within)?,
-            cpp_type_in(program, &Type::delta((**payload).clone()), within)?
+            cpp_type_in_with(program, payload, within, keeps)?,
+            cpp_type_in_with(program, &Type::delta((**payload).clone()), within, keeps)?
         ),
         // TYPE-16: "`atomic<W?>`, W an ordinary value type: a type of its
         // own, an optional, with the property `value`, a `W?`".
@@ -138,7 +145,7 @@ fn delta_type(program: &Program, of: &Type, within: Option<Declaring>) -> Option
             let Type::Nullable(payload) = &**inner else {
                 unreachable!()
             };
-            let written = cpp_type_in(program, payload, within)?;
+            let written = cpp_type_in_with(program, payload, within, keeps)?;
             format!(
                 "::{}::nullable_delta<{written}, {written}>",
                 runtime::NAMESPACE
@@ -148,7 +155,7 @@ fn delta_type(program: &Program, of: &Type, within: Option<Declaring>) -> Option
         // instantiates for a T whose value is no nullable
         // (`template_keeps`), whose delta is that value whole.
         Type::Atomic(inner) if within.is_some() && matches!(&**inner, Type::Parameter { .. }) => {
-            cpp_type_in(program, inner, within)?
+            cpp_type_in_with(program, inner, within, keeps)?
         }
         Type::Named {
             module,
@@ -156,7 +163,7 @@ fn delta_type(program: &Program, of: &Type, within: Option<Declaring>) -> Option
             arguments,
             kind: NamedKind::Struct,
             ..
-        } => struct_delta_type(program, (*module, *declaration), arguments, within)?,
+        } => struct_delta_type(program, (*module, *declaration), arguments, within, keeps)?,
         Type::Parameter { name, .. } if within.is_some() => format!(
             "::{}::delta_t<{}>",
             runtime::NAMESPACE,
@@ -164,7 +171,7 @@ fn delta_type(program: &Program, of: &Type, within: Option<Declaring>) -> Option
         ),
         // A delta that is no type of its own is the type it is.
         other if Type::delta(other.clone()) != Type::Delta(Box::new(other.clone())) => {
-            cpp_type_in(program, &Type::delta(other.clone()), within)?
+            cpp_type_in_with(program, &Type::delta(other.clone()), within, keeps)?
         }
         _ => return None,
     })
@@ -193,11 +200,16 @@ fn collection_of(ty: &Type) -> &Type {
 /// that of a `Tree<T>` that holds itself (TYPE-6) among them, takes the
 /// default too: an application that gives it an atomic is declined
 /// (`template_keeps`).
-fn member_delta(program: &Program, member: &Type, within: Option<Declaring>) -> Option<String> {
+fn member_delta(
+    program: &Program,
+    member: &Type,
+    within: Option<Declaring>,
+    keeps: &mut Keeps,
+) -> Option<String> {
     if !changes_whole(member) {
         return Some(String::new());
     }
-    match cpp_type_in(program, &Type::delta(member.clone()), within) {
+    match cpp_type_in_with(program, &Type::delta(member.clone()), within, keeps) {
         Some(delta) => Some(format!(", {delta}")),
         None => within.is_some().then(String::new),
     }
