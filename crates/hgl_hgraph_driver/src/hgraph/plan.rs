@@ -62,6 +62,23 @@ pub(super) struct NativeTest {
     pub(super) statements: Vec<(usize, String)>,
 }
 
+impl NativeTest {
+    /// The place in the source of the statement that starts at or before
+    /// `line` of the generated file, `FILE:LINE:COLUMN` (`place`).
+    pub(super) fn statement(&self, line: usize) -> Option<&str> {
+        self.statements
+            .iter()
+            .rev()
+            .find(|(start, _)| *start <= line)
+            .map(|(_, at)| at.as_str())
+    }
+
+    /// The line of that place.
+    pub(super) fn source_line(&self, line: usize) -> Option<usize> {
+        self.statement(line)?.rsplit(':').nth(1)?.parse().ok()
+    }
+}
+
 impl Program {
     pub(super) fn new(output: &Output, report: Option<&Report>, sources: &SourceMap) -> Self {
         Self {

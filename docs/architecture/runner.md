@@ -149,3 +149,91 @@ For TST-13 the analyser builds the untyped bodies once, including omitted
 items. Each item check restores its import or declaration and the associated
 documentation examples, then runs all semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
+
+## The record of a run
+
+`hgl test --target hgraph --record FILE` writes what each run of a test
+published, so that two targets can be compared cell by cell. The help does
+not show it: it is for the compiler's own checks. The outcomes, what is
+printed and the exit status are those without it. `FILE` is made, or
+emptied, before anything is read, and written once the outcomes are known: a
+command that ends before then leaves it empty, which is no record. A record
+that cannot be written makes the status 1.
+
+The first line is `target NAME`, the word `--target` takes. Each executable
+case follows, in the order `hgl test` prints them. Each line ends with a line
+feed:
+
+| Line | Meaning |
+| --- | --- |
+| `test NAME` | The case, by its full name (TST-15). Its runs follow, in the order they began, then its outcome |
+| `eval LINE` | A run (CRUN-1) begins, made by the statement of the test that starts at `LINE` of its source |
+| `cell TIME TEXT` | The result published (TST-5). `TIME` is whole microseconds after the run's start |
+| `ended` | The run stopped normally |
+| `broke CODE` | The run failed, with its execution code, or `-` where it has none |
+| `passed` | The test ran to its end |
+| `failed LINE` | It failed, in the statement that starts at `LINE`; 0 where that is not known |
+| `stopped` | Its process stopped while it ran |
+| `not run` | The target did not run it |
+
+- **Runs.** Every `eval` in simulation, one inside `assert raises` too. An
+  eval with no result has no cell. A run in real time is left out: its times
+  differ from run to run. A run whose graph is not built, for its bounds or
+  a failure of its wiring, is an `eval` and a `broke`. Where one run is made
+  as another's graph is built, its lines come whole before the other's.
+- **A run that broke** keeps the cells it published before that, the ones of
+  the cycle that failed among them where the target still has them. The hgraph
+  target has: hgraph stops a failed graph's nodes, core's `record` puts its
+  entries in the store as it stops, and the host reads the store after that.
+- **A run cut short**, as its process stopped or its test reached its time
+  limit (TST-17), has no `ended` or `broke`.
+- **A failure's message** is in no line: it names a target's nodes.
+
+`TEXT` is what a failed trace comparison prints of a publication:
+
+- The delta. Where the type's delta is another type than its own and the test
+  reads the result whole, `, holding ` and the value held follow, if every
+  part of it is valid.
+- A value is written as the language writes it. An `f64` has the shortest
+  digits that read back as it; `-0.0` and `0.0` differ; every NaN is `nan`.
+  From 1e16 and below 1e-4 it has an exponent: `1e16`, `5e-324`.
+- The members of a set and the entries of a dictionary are in the order of the
+  bytes of their text, at any depth, so 10 comes before 9. The positions a list's
+  or a tuple's delta names are in the order of their numbers, and the fields of
+  a struct in the order of its declaration.
+- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`.
+- A result whose type, or a part of it, has no text gives one cell, `?`, where
+  it first published.
+
+The test host writes the lines of the runs into its results file, between
+`start N` and the outcome, with the test's number after the first word and the
+line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
+driver writes the names and the lines of the source
+(`crates/hgl_hgraph_driver/src/hgraph/record.rs`). A target that writes a test
+host of its own may do otherwise: the file is what is compared.
+
+`hgl_build_tool compare-records LEFT RIGHT [--accepted FILE]` compares two:
+
+```text
+demo.recorded::a_lost_key: line 43, at 1us
+    left:  cell 1 delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"])
+    right: cell 1 delta<dict<str, i64>>(updated: ["c": 4], removed: ["b"])
+tests: 6 compared, 1 different, 0 only on the left, 0 only on the right, 0 accepted, 0 pending
+```
+
+It prints the first difference of each test, then the counts. A test that ran
+on one side alone differs too, unless the other side's target lists it as not
+written yet (`unsupported_cases.toml`): it is then `pending`. One that ran on
+neither is not compared. The status is 0 where nothing differs, 1 where
+something does, and 2 where a file cannot be read or is no record.
+
+`--accepted` names a list of the differences that are right, each with its
+test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
+`hgraph-wrong`: hgraph is wrong by a rule), a reason and an issue:
+`crates/hgl_hgraph/ci/accepted_differences.toml`, which is empty. An entry for
+a test that does not differ fails the comparison, where either record has a
+test of the same module.
+
+`hgl_build_tool check-core ... --record DIR` keeps the record of each of core's
+suites, `DIR/MODULE.txt`. No CI step does: a second run of the packs would
+double the longest step.

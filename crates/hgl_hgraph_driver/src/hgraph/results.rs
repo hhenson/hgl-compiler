@@ -3,7 +3,9 @@
 //!
 //! Each line is `start N`, `passed N`, `failed N LINE TEXT` or
 //! `unloaded N TEXT`, where `N` is the test's position among those the
-//! executable was asked to run. The results are a file, and not what the
+//! executable was asked to run; and, where the runs are recorded, one of a
+//! run's, `eval N LINE`, `cell N TIME TEXT`, `ended N` or `broke N CODE`. The
+//! results are a file, and not what the
 //! executable prints, so that nothing a program or hgraph prints can be
 //! taken for an outcome.
 
@@ -15,6 +17,8 @@ pub(super) struct Recorded {
     /// What the last line that names it with an outcome says, if one
     /// does.
     pub(super) said: Option<Said>,
+    /// The lines of its runs, each without the test's number.
+    pub(super) runs: Vec<String>,
 }
 
 /// An outcome a results file gives a test.
@@ -41,7 +45,9 @@ pub(super) enum Said {
 /// the lines that name a test with an outcome the last one counts.
 pub(super) fn read_results(recorded: &str, count: usize) -> Vec<Recorded> {
     let mut read = vec![Recorded::default(); count];
-    for line in recorded.lines() {
+    for line in recorded.split_inclusive('\n') {
+        let whole = line.ends_with('\n');
+        let line = line.trim_end_matches('\n');
         let mut parts = line.splitn(3, ' ');
         let (Some(what), Some(number)) = (parts.next(), parts.next()) else {
             continue;
@@ -52,6 +58,16 @@ pub(super) fn read_results(recorded: &str, count: usize) -> Vec<Recorded> {
         let rest = parts.next().unwrap_or("");
         match what {
             "start" => read[number].started = true,
+            // A line the process stopped in the middle of says nothing.
+            "eval" | "cell" | "ended" | "broke" => {
+                if whole {
+                    read[number].runs.push(if rest.is_empty() {
+                        what.to_string()
+                    } else {
+                        format!("{what} {rest}")
+                    });
+                }
+            }
             "passed" => read[number].said = Some(Said::Passed),
             "failed" => {
                 let (line, text) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -102,13 +118,15 @@ mod tests {
     /// plan is passed over.
     #[test]
     fn a_results_file_reads_back() {
-        let recorded = "start 0\npassed 0\nstart 1\nfailed 1 12 a\\nb\nstart 2\nunloaded 9 x\n";
+        let recorded = "start 0\neval 0 4\ncell 0 0 7 \nended 0\npassed 0\n\
+                        start 1\nfailed 1 12 a\\nb\nstart 2\nunloaded 9 x\n";
         assert_eq!(
             read_results(recorded, 3),
             [
                 Recorded {
                     started: true,
                     said: Some(Said::Passed),
+                    runs: vec!["eval 4".into(), "cell 0 7 ".into(), "ended".into()],
                 },
                 Recorded {
                     started: true,
@@ -116,10 +134,12 @@ mod tests {
                         line: Some(12),
                         message: "a\nb".to_string(),
                     }),
+                    runs: Vec::new(),
                 },
                 Recorded {
                     started: true,
                     said: None,
+                    runs: Vec::new(),
                 },
             ]
         );
