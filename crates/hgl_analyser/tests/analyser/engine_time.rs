@@ -103,3 +103,32 @@ const fn local(clock: Clock) -> str => _format("{", clock)"#,
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "name/name.unknown");
 }
+
+/// FMT-9: `engine_time` and `wall_time` are reserved in a format string, so
+/// neither "is ... a name a call gives an argument under". The key is
+/// reported where a value call and a graph call write it, and core's own
+/// forwarding is not. Any other name, `clock` among them, is an argument.
+#[test]
+fn a_format_call_gives_no_argument_under_a_clock_name() {
+    let checked = module(
+        r#"const fn value_engine(x: i64) -> str => format("{x}", x: x, engine_time: x)
+const fn value_wall(x: i64) -> str => format("{wall_time}", wall_time: x)
+fn graph_engine(x: i64) -> str => format("{engine_time}", engine_time: x)
+fn graph_wall(x: i64) -> str => format("{wall_time}", wall_time: x)
+const fn named(x: i64) -> str => format("{clock}", clock: x)
+fn graph_named(x: i64) -> str => format("{clock} {engine_time}", clock: x)
+const fn place(x: i64) -> str => format("{x} {wall_time}", x: x)"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:61 type/format.unused FMT-9",
+            "m.hgl:3:61 type/format.unused FMT-9",
+            "m.hgl:4:59 type/format.unused FMT-9",
+            "m.hgl:5:55 type/format.unused FMT-9",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "engine_time");
+}

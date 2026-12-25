@@ -124,6 +124,7 @@ impl Lower<'_> {
             K::ConstraintBinary
             | K::ConstraintNot
             | K::ConstraintRelation
+            | K::IsExpr
             | K::ConstraintCall
             | K::ConstraintEach
             | K::ConstraintAny
@@ -455,8 +456,8 @@ impl Lower<'_> {
 
     /// The callee of a construction written as a name token or a
     /// qualified name, with no expression node of its own: a reference
-    /// made at the construction. A type keyword (`delta`, `error`,
-    /// `str`) is a builtin reference (LEX-10).
+    /// made at the construction. A type keyword (`delta`, `error`) is a
+    /// builtin reference (LEX-10).
     fn written_callee(&mut self, node: &SyntaxNode, kids: &mut Kids) -> Use {
         let site = self.origin(node);
         if let Some(qualified) = kids.kind(SyntaxKind::QualifiedName) {

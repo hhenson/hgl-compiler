@@ -75,6 +75,26 @@ fn written_parameters(body: &OwnerBody) -> impl Iterator<Item = &crate::body::te
         .chain(&body.declaration.parameters)
 }
 
+/// Each parameter of `signature` with the binder that writes it in
+/// `file`, matched by where the name stands: a binder the parser
+/// recovered without a name is in the source and in no signature
+/// (ERR-9), so the two lists are not in step.
+fn parameters_as_written<'a>(
+    signature: &'a crate::Signature,
+    body: &'a OwnerBody,
+    file: FileId,
+) -> impl Iterator<Item = (&'a crate::Parameter, &'a crate::body::terms::Binder)> {
+    let mut written = written_parameters(body);
+    signature.parameters.iter().filter_map(move |parameter| {
+        let binder = written.find(|binder| {
+            binder
+                .parameter_name()
+                .is_some_and(|name| Location::new(file, name.span) == parameter.at)
+        })?;
+        Some((parameter, binder))
+    })
+}
+
 /// The first `ref` written directly in the node of origin `at` (FN-16).
 fn ref_mark(body: &OwnerBody, at: OriginId) -> Option<&TokenSite> {
     body.origin(at)
@@ -245,7 +265,7 @@ fn signal_marks(
     };
     let window = |ty: &Type| matches!(ty.omission_removed(), Type::RollingWindow { .. });
     let mut marks = Vec::new();
-    for (parameter, written) in signature.parameters.iter().zip(written_parameters(body)) {
+    for (parameter, written) in parameters_as_written(signature, body, file) {
         if !parameter.reference || parameter.configuration {
             continue;
         }
@@ -361,7 +381,7 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
                 continue;
             };
             let body = store.owner(owner);
-            for (parameter, written) in signature.parameters.iter().zip(written_parameters(body)) {
+            for (parameter, written) in parameters_as_written(signature, body, file) {
                 if !parameter.var || parameter.configuration {
                     continue;
                 }

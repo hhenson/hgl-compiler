@@ -40,6 +40,9 @@ pub(crate) struct FileHeader {
     /// Where a supplied `inject run_config` starts
     /// (`ParsedFile::supplied_configuration`).
     pub(crate) supplied_configuration: Option<u32>,
+    /// The compiler gives this file with every program, as it does Core's
+    /// (`ParsedFile::compiler_supplied`).
+    pub(crate) compiler_supplied: bool,
     /// The origin of the file's root, a `SourceFile` or a `Fragment`.
     pub(crate) root: OriginId,
     /// The `module` or `application` line, when one is written.

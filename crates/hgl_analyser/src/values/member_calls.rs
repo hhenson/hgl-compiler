@@ -17,7 +17,7 @@ pub(super) enum MemberName {
     /// The member's name.
     Field(String),
     /// GEN-8c: a generic value parameter gives it, in each instance.
-    Instance,
+    Instance(ConstantValue),
 }
 
 impl<'a> Typer<'a> {
@@ -65,7 +65,7 @@ impl<'a> Typer<'a> {
         match self.read_value(name, Some(&Type::Scalar(Scalar::Str))) {
             Ok(ConstantValue::Str(field)) => Some(MemberName::Field(field)),
             Ok(value) if value.names_one_of(&self.env.generic_locations()) => {
-                Some(MemberName::Instance)
+                Some(MemberName::Instance(value))
             }
             _ => None,
         }
@@ -126,7 +126,7 @@ impl<'a> Typer<'a> {
         };
         match name {
             MemberName::Field(name) => read.members.iter().any(|member| member.name == *name),
-            MemberName::Instance => true,
+            MemberName::Instance(_) => true,
         }
     }
 }

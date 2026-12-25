@@ -5,6 +5,7 @@
 #include <hgraph/types/subgraph_wiring.h>
 #include <hgraph/types/time_series/ts_delta.h>
 
+#include <utility>
 #include <vector>
 
 namespace hglrt::key_sets_detail {
@@ -13,32 +14,84 @@ hgraph::WiringPortRef dictionary_keys(const hgraph::WiringPortRef& dictionary) {
     return hgraph::subgraph_wiring_detail::tsd_key_set_ref(dictionary);
 }
 
+bool owned_dictionary(const hgraph::WiringPortRef& dictionary) {
+    // The port's logical schema alone can hide a REF, so check the producer.
+    const auto* node = dictionary.peered_node_or_null();
+    if (!node || !dictionary.peered_path_or_empty().empty()) {
+        return false;
+    }
+    const auto* type = node->builder.type().schema();
+    return type && type->output_schema == dictionary.schema && dictionary.schema->kind == hgraph::TSTypeKind::TSD &&
+           node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty();
+}
+
 } // namespace hglrt::key_sets_detail
 
 namespace hglrt {
 namespace {
 
-// MAP-5, MAP-7: the map indexes children by slot. Only its lifecycle
-// reader cares about membership alone. Other readers still get the
-// TIME-10 sample of the selected set, even for identical membership.
-struct ExplicitMapKeys {
+// A set of its own that holds the members of `keys` and publishes a change of
+// membership alone, also where `keys` comes to be another set.
+template <hgraph::fixed_string Name>
+struct MembershipAlone {
     using Keys = hgraph::TSS<hgraph::ScalarVar<"K">>;
-    static constexpr auto name = "hgl.map_keys";
+    static constexpr const char* name = Name.value;
 
     static void eval(hgraph::In<"keys", Keys, hgraph::InputValidity::Unchecked> keys,
                      hgraph::Out<Keys> out) {
-        if (!out.valid() || !keys.valid() || keys.base().delta_is_sampled_rebind()) {
-            hgraph::reconcile_current_state(out.base(), keys.base(), {
-                .scope = hgraph::TSCurrentReconcileScope::Full,
-            });
-        } else {
-            // Between switches use the bound set's sparse change cursors.
-            hgraph::reconcile_current_state(out.base(), keys.base().bound_output().data_view(), {
-                .scope = hgraph::TSCurrentReconcileScope::Incremental,
-            });
+        const hgraph::TSSInputView& now_held = keys;
+        const hgraph::TSSOutputView& held = out;
+        if (!now_held.valid()) {
+            if (held.valid()) {
+                static_cast<void>(out.base().begin_mutation(held.evaluation_time()).invalidate());
+            }
+            return;
+        }
+        const bool first = !held.valid();
+        auto mutation = held.begin_mutation(held.evaluation_time());
+        if (first || now_held.base().delta_is_sampled_rebind()) {
+            std::vector<hgraph::Value> gone;
+            for (const auto& key : held.values()) {
+                if (!now_held.contains(key)) {
+                    gone.emplace_back(key);
+                }
+            }
+            for (const auto& key : gone) {
+                static_cast<void>(mutation.remove(key.view()));
+            }
+            for (const auto& key : now_held.values()) {
+                if (!mutation.contains(key)) {
+                    static_cast<void>(mutation.add(key));
+                }
+            }
+            if (first) {
+                mutation.touch();
+            }
+            return;
+        }
+        // Between switches the set's own changes, which name a key without a
+        // value too (MAP-10).
+        for (const auto& key : now_held.removed()) {
+            if (!now_held.contains(key) && mutation.contains(key)) {
+                static_cast<void>(mutation.remove(key));
+            }
+        }
+        for (const auto& key : now_held.added()) {
+            if (now_held.contains(key) && !mutation.contains(key)) {
+                static_cast<void>(mutation.add(key));
+            }
         }
     }
 };
+
+// MAP-5, MAP-7: the map indexes children by slot. Only its lifecycle
+// reader cares about membership alone. Other readers still get the
+// TIME-10 sample of the selected set, even for identical membership.
+using ExplicitMapKeys = MembershipAlone<"hgl.map_keys">;
+
+// SET-1, TIME-7, TIME-10: `keys` of a dictionary that is given for another is
+// one set, which changes by its members alone (hgl-compiler#2060).
+using PublishedKeys = MembershipAlone<"hgl.dictionary_keys">;
 
 // MAP-2, MAP-7, TIME-10: a map can silently repoint an unchanged key
 // when its dictionary switches. Give each split a stable dictionary whose
@@ -72,6 +125,20 @@ struct MapSplit {
             // END-2, END-5: ordinary writes tick only the changed entries.
             keyed_detail::forward_map_entry(out.base(), source.base());
         }
+    }
+};
+
+// The same where the values hold dictionaries: a key of one can come and go with
+// no tick, which reaches the copy in that cycle (SET-1, MAP-10, hgl-compiler#2507).
+struct MapRowsSplit {
+    using Dictionary = MapSplit::Dictionary;
+    static constexpr auto name = "hgl.map_split";
+
+    static void eval(hgraph::In<"source", Dictionary, hgraph::InputValidity::Unchecked> source,
+                     hgraph::In<"keys", hgraph::TSS<hgraph::ScalarVar<"K">>, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::In<"rows", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<Dictionary> out) {
+        MapSplit::eval(std::move(source), std::move(keys), std::move(out));
     }
 };
 
@@ -230,24 +297,35 @@ struct JoinSplitKeys {
 } // namespace
 
 hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
-    // A direct, owned dictionary already has stable entries. The port's
-    // logical schema alone can hide a REF, so check the producer itself.
-    const auto* node = dictionary.peered_node_or_null();
-    if (node && dictionary.peered_path_or_empty().empty()) {
-        const auto* type = node->builder.type().schema();
-        if (type && type->output_schema == dictionary.schema && dictionary.schema->kind == hgraph::TSTypeKind::TSD
-            && node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty()) {
-            return dictionary;
-        }
+    // A direct, owned dictionary already has stable entries.
+    if (key_sets_detail::owned_dictionary(dictionary)) {
+        return dictionary;
     }
     return hgraph::wire<MapSplit>(wiring, hgraph::Port<void>{wiring, dictionary},
                                   hgraph::Port<void>{wiring, key_sets_detail::dictionary_keys(dictionary)}).erased();
+}
+
+hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary,
+                                const hgraph::WiringPortRef& row_keys) {
+    return hgraph::wire<MapRowsSplit>(wiring, hgraph::Port<void>{wiring, dictionary},
+                                      hgraph::Port<void>{wiring, key_sets_detail::dictionary_keys(dictionary)},
+                                      hgraph::Port<void>{wiring, row_keys})
+        .erased();
 }
 
 hgraph::WiringPortRef map_split_references(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
     return hgraph::wire<MapSplitReferences>(wiring, hgraph::Port<void>{wiring, dictionary},
                                             hgraph::Port<void>{wiring, key_sets_detail::dictionary_keys(dictionary)})
         .erased();
+}
+
+hgraph::WiringPortRef key_sets_detail::published_keys(hgraph::Wiring& wiring,
+                                                      const hgraph::WiringPortRef& dictionary) {
+    const auto keys = dictionary_keys(dictionary);
+    if (owned_dictionary(dictionary)) {
+        return keys;
+    }
+    return hgraph::wire<PublishedKeys>(wiring, hgraph::Port<void>{wiring, keys}).erased();
 }
 
 hgraph::WiringPortRef explicit_map_keys(hgraph::Wiring& wiring, const hgraph::WiringPortRef& keys) {

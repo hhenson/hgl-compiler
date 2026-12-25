@@ -53,7 +53,8 @@ fn a_general_candidate_admits_a_use_a_narrower_one_may_take() {
 /// GEN-7b, GEN-7e, GEN-16: a candidate that takes all the body admits meets
 /// a callee's operator requirement, though the `requires` of a narrower one
 /// asks an operator of an open type. The instance answers it with its own
-/// candidate (#2771). Under a `!` it is not met.
+/// candidate (#2771). Under a `!` the call that makes the instance is
+/// rejected (GEN-7r).
 #[test]
 fn a_general_candidate_meets_a_requirement_a_narrower_one_may_take() {
     let checked = module(concat!(
@@ -69,10 +70,11 @@ fn a_general_candidate_meets_a_requirement_a_narrower_one_may_take() {
         // Line 11: `kind` takes every type.
         "const fn lacks<T>(v: T) -> i64 requires !(kind(T) -> i64) => 1\n",
         "const fn negated<U>(v: list<U>) -> i64 => lacks(v)\n",
+        "const fn asked() -> i64 => negated([1])\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:12:43 constraint/requires.unmet GEN-7"],
+        ["m.hgl:13:28 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );

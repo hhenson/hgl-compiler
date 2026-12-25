@@ -247,6 +247,16 @@ fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
          const fn u() -> i64 => q(1)\n",
         NO_CANDIDATE,
     );
+    // One that turns on an option too leaves the literal an `i64` (GEN-5j).
+    refused(
+        "struct Row {\n    a: f64\n}\n\
+         operator q<T, const fast: bool = true>(x: T) -> i64\n    \
+         requires !(fast && (T == i64 || any F in field_types(Row) { F == str }))\n\
+         impl const fn q<T, const fast: bool = true>(x: T) -> i64 => 1\n\
+         impl const fn q<const fast: bool = true>(x: f64) -> i64 => 2\n\
+         const fn u() -> i64 => q(1)\n",
+        NO_CANDIDATE,
+    );
     let beside = |requires: &str| {
         format!(
             "operator marked<X>(x: X) -> bool\n\
@@ -841,4 +851,59 @@ fn a_candidate_that_cannot_be_judged_is_reported_where_it_could_be_taken() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-3, GEN-18b: a call that gives a function without the law the
+/// operator's `requires` asks has no candidate, for a function, an
+/// operator and a lambda; a body that states the law may make the call,
+/// and one that does not rejects where it is declared (#1399).
+#[test]
+fn an_operators_law_refuses_a_function_without_it() {
+    let checked = module(concat!(
+        "operator mirrored<T>(f: const fn(T, T) -> T, a: T) -> T requires commutative(f)\n",
+        "impl const fn mirrored<T>(f: const fn(T, T) -> T, a: T) -> T => f(a, a)\n",
+        "operator either<T>(f: const fn(T, T) -> T, a: T) -> T\n",
+        "    requires commutative(f) || T == i64\n",
+        "impl const fn either<T>(f: const fn(T, T) -> T, a: T) -> T => f(a, a)\n",
+        "const fn add(a: i64, b: i64) -> i64 => a + b\n",
+        "operator plus<T>(a: T, b: T) -> T properties<i64> { associative }\n",
+        "impl const fn plus(a: i64, b: i64) -> i64 => a + b\n",
+        "operator both<T>(a: T, b: T) -> T properties<i64> { associative, commutative }\n",
+        "impl const fn both(a: i64, b: i64) -> i64 => a + b\n",
+        "const fn stated<T>(f: const fn(T, T) -> T, a: T) -> T\n",
+        "    requires commutative(f) => mirrored(f, a)\n",
+        "const HELD: i64 = mirrored(both, 2) + stated(both, 2) + either(add, 2)\n",
+        "const A: i64 = mirrored(add, 2)\n",
+        "const B: i64 = mirrored(plus, 2)\n",
+        "const C: i64 = mirrored(fn(x, y) => x + y, 2)\n",
+        "const fn unstated<T>(f: const fn(T, T) -> T, a: T) -> T => mirrored(f, a)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:16 operator/operator.no_candidate GEN-5",
+            "m.hgl:16:16 operator/operator.no_candidate GEN-5",
+            "m.hgl:17:16 operator/operator.no_candidate GEN-5",
+            "m.hgl:18:60 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6: a candidate whose fixed length the operator's `requires` over
+/// that length refuses lies outside it (#689).
+#[test]
+fn a_candidate_of_a_length_the_operator_refuses_is_outside_its_requires() {
+    let written = |length: i64| {
+        module(&format!(
+            "operator pk<const N: i64>(x: list<i64, N>) -> i64 requires N + 1 == 3\n\
+             impl const fn pk(x: list<i64, {length}>) -> i64 => {length}\n"
+        ))
+    };
+    assert_eq!(
+        written(3).summary(),
+        ["m.hgl:3:15 operator/impl.requires GEN-6"]
+    );
+    assert!(written(2).findings.is_empty(), "{}", written(2).report);
 }

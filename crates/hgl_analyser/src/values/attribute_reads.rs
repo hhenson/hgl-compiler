@@ -12,7 +12,7 @@ use super::member_calls::MemberName;
 use super::members::has_members;
 use crate::declared::{agree, same_type};
 use crate::hir::{Expr, ExprKind};
-use crate::types::{Argument, CallArguments, Signature, Type};
+use crate::types::{Argument, CallArguments, ConstantValue, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
@@ -54,9 +54,10 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-            // GEN-7: each instance reads the body again, where the member
-            // is the field of its own struct and the name is its value.
-            if generic || matches!(read, MemberName::Instance) {
+            // GEN-7: each instance reads the body again, where the name is
+            // its value. The read of a generic struct's field is left to the
+            // instances by `member_of`.
+            if matches!(read, MemberName::Instance(_)) {
                 self.results.defer_field_loop();
             }
             let Some([owner, field_type]) = self.written_types(call, callee, public, generics)
@@ -69,7 +70,7 @@ impl<'a> Typer<'a> {
             let MemberName::Field(field) = read else {
                 return Some(self.awaited_member(base, name, at));
             };
-            let (kind, ty) = self.member_of(base, &field, at);
+            let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
             // GEN-8: V is the type of the field. The read stays as the dot
             // gives it, for its own checks in a hook (TIME-1, FN-16).
             if let Some(written) = field_type
@@ -94,7 +95,8 @@ impl<'a> Typer<'a> {
         // GEN-8: each instance holds the second to its pass's field.
         let written = self.written_types(call, callee, public, generics);
         if !written.is_some_and(|[owner, _]| {
-            self.owner_as_written(&base, owner.as_ref(), &MemberName::Instance, at)
+            let field = MemberName::Instance(ConstantValue::Unknown);
+            self.owner_as_written(&base, owner.as_ref(), &field, at)
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
@@ -210,9 +212,9 @@ impl<'a> Typer<'a> {
 
     /// GEN-3, GEN-7: a generic parameter its requirement states is a
     /// struct, of either kind, or one of listed structs that each have the
-    /// member. `getattr_(p, "x")` of one is read in each instance; `p.x`
-    /// is not yet (#1452). A parameter with no such requirement keeps the
-    /// operator's candidates its requirement may state.
+    /// member. `getattr_(p, "x")` and `p.x` of one are read in each
+    /// instance. A parameter with no such requirement keeps the operator's
+    /// candidates its requirement may state.
     fn generic_struct(&self, ty: &Type, name: &MemberName) -> bool {
         if !matches!(ty, Type::Parameter { .. } | Type::PackMember { .. }) {
             return false;

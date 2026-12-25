@@ -5,9 +5,9 @@
 
 use hgl_diagnostics::Location;
 
-use crate::declared::{names_one_of, substitute_within};
+use crate::declared::{names_one_of, splits_pack, substitute_within};
 use crate::program_tables::QueryKey;
-use crate::{Argument, ConstantValue, Detail, GenericKind, NamedKind, Program, Type};
+use crate::{Argument, ConstantValue, Detail, GenericKind, NamedKind, Program, StructType, Type};
 
 /// The key of the query at `at` under `arguments`; `None` where an argument has
 /// no identity yet.
@@ -92,6 +92,27 @@ impl Program {
         self.resolve_query_types(substitute_within(ty, arguments), &|at, args| {
             self.checked_layout_identity(at, args)
         })
+    }
+
+    /// `ty`, written in the struct `read` as a member's type or a parent,
+    /// with the struct's generic `arguments` in place, a type pack's among
+    /// them (GEN-10), as [`Program::checked_layout_type`] has a type's.
+    /// `None` where the arguments cannot be put in place.
+    pub fn checked_struct_type(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+        ty: &Type,
+    ) -> Option<Type> {
+        let placed = self.placed_in(read, arguments, ty)?;
+        Some(self.resolve_query_types(placed, &|at, args| self.checked_layout_identity(at, args)))
+    }
+
+    /// True where a type pack passed on among `arguments` can give an
+    /// argument to a parameter of `read` that is no pack, so that which
+    /// argument that parameter takes is not known (GEN-10).
+    pub fn splits_pack(&self, read: &StructType, arguments: &[Argument]) -> bool {
+        splits_pack(read, arguments, &|at| self.is_type_pack(at))
     }
 
     /// The already-checked Type tag in a struct layout. Open applications

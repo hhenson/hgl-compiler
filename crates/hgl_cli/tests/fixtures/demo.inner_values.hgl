@@ -41,8 +41,8 @@ fn looped(d: dict<str, rolling_window<i64, 3, 1>>) -> i64 { when { var v = d
     return total * 100 + v["a"][0] * 10 + sum(v["a"]) } }
 fn second(d: tuple<i64, rolling_window<i64, 3, 1>>) -> i64 { when all_valid(d) { var v = d
     return sum(v[1]) } }
-fn field(d: Held) -> i64 { when all_valid(d) { var v = d
-    return sum(v.w) } }
+fn field(d: Held) -> i64 { when all_valid(d) { var v = d.w
+    return sum(v) } }
 
 fn f_entry(v: i64) -> Order => entry(orders(v))
 fn f_used(v: i64) -> i64 => used(orders(v))

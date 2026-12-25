@@ -30,6 +30,7 @@ catalogue! {
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     WHOLE_WINDOW = "a window given whole in a `{}` (give what changed instead, with `delta_value`)", Some("TIME-7"), Some(2417);
     NULLABLE_TUPLE_DELTA = "a delta published to `{}`", Some("TYPE-16"), None;
+    NULLABLE_FIELD_LOSS = "a delta that removes a field, inside `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
@@ -59,6 +60,7 @@ catalogue! {
     ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
     ERROR_PART = "this part of an error", None, None;
+    STRUCT_TEST = "a test of the struct that a value holds", Some("EXPR-34"), None;
     TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
     TRACE_VALUE = "a trace", None, None;
     VALUE_BLOCK_STATEMENTS = "a block or an `if` with statements, as a value", Some("EXPR-5"), None;
@@ -188,6 +190,7 @@ mod tests {
             include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
+            include_str!("losses.rs"),
             include_str!("expressions.rs"),
             include_str!("statements.rs"),
             include_str!("calls.rs"),

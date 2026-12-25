@@ -1281,7 +1281,7 @@ fn public_witness_requires_holds(
     let outcome = typer.requires_told_with_options(
         (operator.module, operator.declaration),
         (arguments, packs),
-        &[],
+        (&[], &[]),
         &[],
     );
     let kept = typer.take_back(mark, false);

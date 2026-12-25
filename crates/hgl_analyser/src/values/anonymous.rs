@@ -13,10 +13,11 @@ use super::Typer;
 use super::fit::whole;
 use super::lifting::ImmediateValues;
 use super::read_state::{Anonymous, AnonymousFlow, ChildLift, ImmediateCall, LiftedChild};
-use super::slots::{Slot, Takes};
+use super::slots::{Slot, Takes, takes_any_size};
 use crate::hir::{
-    AnonymousFunction, AnonymousSpecialization, Argument, Body, Callee, Expr, ExprKind, Form,
-    LocalId, Node, PackKey, ValueCategory, walk_statement_nodes, walk_statements_mut,
+    AnonymousFunction, AnonymousSpecialization, Argument, BinaryOperator, Body, Callee,
+    EndpointOperation, Expr, ExprKind, Form, Hook, LocalId, Node, PackKey, Value, ValueCategory,
+    walk_statement_nodes, walk_statements_mut,
 };
 use crate::program::LocalKind;
 use crate::types::{FunctionParameter, FunctionType, Type};
@@ -146,7 +147,8 @@ impl Typer<'_> {
     /// `specialization` is `Some(temporal)` for a static argument read in
     /// the phase FN-17 gives it, and `direct_call` the site and arguments
     /// of a direct call (FN-7). Either is given its closed definition; a
-    /// direct call's only where it is value code ([`Self::closes_direct`]).
+    /// direct call's only where it is value code ([`Self::closes_direct`])
+    /// or a connection reaches it ([`Self::composes_direct`]).
     fn checked_anonymous(
         &mut self,
         function: &SourceUse,
@@ -155,7 +157,10 @@ impl Typer<'_> {
         specialization: Option<bool>,
         direct_call: Option<(Location, &[Argument])>,
     ) -> CheckedAnonymous {
-        let closes = specialization.is_some() || (direct_call.is_some() && self.closes_direct());
+        let composed = direct_call.is_some_and(|(_, arguments)| self.composes_direct(arguments));
+        let temporal = specialization == Some(true) || composed;
+        let closes =
+            specialization.is_some() || composed || (direct_call.is_some() && self.closes_direct());
         // CTRL-5: a return belongs to this function alone.
         let keyed = self.check_capability_captures(function);
         let record_keys = !keyed.is_empty() && self.results.capture_key_reads().is_none();
@@ -222,7 +227,7 @@ impl Typer<'_> {
                     ty.unwrap_or(Type::Unknown),
                     true,
                 );
-                if specialization == Some(true) {
+                if temporal {
                     typer.flow.settle_category(local, ValueCategory::Connection);
                 }
             }
@@ -285,7 +290,11 @@ impl Typer<'_> {
                     let body = ImmediateCall {
                         first_local,
                         locals: typer.flow.locals().to_vec(),
-                        statements: statements.take()?,
+                        statements: if composed {
+                            statements.clone()?
+                        } else {
+                            statements.take()?
+                        },
                         nested_calls: std::mem::take(
                             &mut typer.anonymous_flow.as_mut()?.immediate_calls,
                         ),
@@ -315,7 +324,11 @@ impl Typer<'_> {
                         body,
                         (first_local, count),
                         &lifted,
-                        specialization != Some(true),
+                        Around {
+                            value: !temporal,
+                            out: typer.flow.out(),
+                            stopping: typer.modes.hook() == Some(Hook::Stop),
+                        },
                         &|pack, key| typer.packed_input_type(pack, Some(key)).cloned(),
                     )
                 })
@@ -350,10 +363,22 @@ impl Typer<'_> {
         !self.modes.graph() && !self.modes.type_query()
     }
 
+    /// Whether a direct call given `arguments` is one of a graph's own that
+    /// a connection reaches: "A direct call in composition gives the
+    /// anonymous function kind `fn`" (FN-7). One given ordinary values alone
+    /// is still read as value code (#2448).
+    fn composes_direct(&self, arguments: &[Argument]) -> bool {
+        self.in_composition()
+            && !self.modes.type_query()
+            && arguments
+                .iter()
+                .any(|argument| self.category(&argument.value) == ValueCategory::Connection)
+    }
+
     /// The direct call `(fn(x) => x + 1)(7)` supplies the parameter
     /// and result context for types the function leaves unwritten
-    /// (FN-7). Its result is still an ordinary value, with no type
-    /// representing the function itself.
+    /// (FN-7). Its result is an ordinary value, or a connection where a
+    /// graph gives it one, with no type representing the function itself.
     pub(super) fn call_anonymous(
         &mut self,
         function: &SourceUse,
@@ -380,6 +405,7 @@ impl Typer<'_> {
                 written_out: None,
                 type_pack: None,
                 listed: false,
+                any_size: ty.as_ref().is_some_and(takes_any_size),
             })
             .collect();
         let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);
@@ -397,8 +423,9 @@ impl Typer<'_> {
         let result = written
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);
+        let composed = self.composes_direct(&arguments);
         let mut template = FunctionType {
-            value: true,
+            value: !composed,
             parameters: parameters
                 .iter()
                 .map(|(name, ty)| FunctionParameter::Fixed {
@@ -428,10 +455,11 @@ impl Typer<'_> {
         // captures, as it calls a static function argument (FN-17). A
         // later instance must still check a body that waits for pack
         // inputs, even though the direct anonymous call then has no
-        // representation (CTRL-16), as a graph's direct call has none.
+        // representation (CTRL-16), as a graph's direct call given
+        // ordinary values alone has none (#2448).
         let callee = if needs_pack_inputs {
             Callee::DeferredPackCall
-        } else if live_result {
+        } else if live_result && definition.is_none() {
             Callee::UnreadWithConnection
         } else if let Some(definition) = definition {
             let AnonymousDefinition {
@@ -461,7 +489,7 @@ impl Typer<'_> {
                     value,
                 });
             }
-            super::record(self.env.program, &mut body, false);
+            super::record(self.env.program, &mut body, composed);
             Callee::Anonymous(Box::new(AnonymousFunction {
                 at: function.at(),
                 template,
@@ -502,6 +530,17 @@ fn typed(result: Option<&Type>, body: &Body) -> bool {
     result.is_none_or(whole) && body.locals.iter().all(|local| whole(&local.ty))
 }
 
+/// What an anonymous function is written in, as closing it reads it.
+#[derive(Clone, Copy)]
+struct Around {
+    /// It is a value function, and not a graph.
+    value: bool,
+    /// The enclosing node's `out`.
+    out: Option<LocalId>,
+    /// It stands in `stop`.
+    stopping: bool,
+}
+
 /// Put the anonymous function's inputs and captures first in its own
 /// local table. Every outer reference then has an explicit input.
 /// `packed_type` gives the endpoint's type of an entry of an enclosing pack
@@ -510,7 +549,11 @@ fn close(
     mut body: Body,
     (first, parameters): (LocalId, usize),
     lifted: &[LiftedChild],
-    value: bool,
+    Around {
+        value,
+        out,
+        stopping,
+    }: Around,
     packed_type: &dyn Fn(LocalId, &PackKey) -> Option<Type>,
 ) -> AnonymousDefinition {
     let mut captures = Vec::new();
@@ -551,6 +594,12 @@ fn close(
                 ..
             } => {
                 locals.iter().copied().for_each(&mut captured);
+                // FN-14, TIME-9: an operation on a captured input asks its
+                // endpoint, and a read it guards waits for the answer.
+                if value {
+                    let inputs = locals.iter().filter(|&&local| Some(local) != out);
+                    endpoints.extend(inputs.filter(|&&local| local < first));
+                }
             }
             // ERR-14: a child bound in the helper, or a read checked where
             // it is made, of a child or of a whole value, needs the endpoint
@@ -597,14 +646,7 @@ fn close(
         }
     });
     if !endpoints.is_empty() {
-        walk_statements_mut(&mut body.statements, &mut |expression| {
-            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
-                && endpoints.contains(&local)
-                && !matches!(expression.ty, Type::Endpoint(_))
-            {
-                expression.kind = ExprKind::BoundChild(local);
-            }
-        });
+        read_as_endpoints(&mut body, &endpoints, stopping);
     }
     let ordinary_locals = body.locals.len();
     let ordinary_captures = captures.len();
@@ -635,6 +677,97 @@ fn close(
         pack_captures,
         lifted: lifted.to_vec(),
     }
+}
+
+/// Reads each captured input of `endpoints` in `body` as an endpoint: an
+/// operation on one asks it, and a read of its value waits until it is reached
+/// (FN-14, TIME-9, ERR-14). `stopping` says the function stands in `stop`.
+fn read_as_endpoints(body: &mut Body, endpoints: &HashSet<LocalId>, stopping: bool) {
+    let locals = &body.locals;
+    walk_statements_mut(&mut body.statements, &mut |expression| {
+        if let ExprKind::Endpoint {
+            operation,
+            inputs: Some(inputs),
+        } = &expression.kind
+            && !inputs.is_empty()
+            && inputs.iter().all(|input| endpoints.contains(input))
+        {
+            *expression = if stopping && *operation == EndpointOperation::IsActive {
+                // TIME-5: "Every input is passive in `stop`".
+                Expr {
+                    kind: ExprKind::Literal(Value::Bool(false)),
+                    ..expression.clone()
+                }
+            } else {
+                captured_operation(locals, *operation, inputs, expression)
+            };
+        }
+        match expression.kind {
+            ExprKind::Local(local)
+                if endpoints.contains(&local) && !matches!(expression.ty, Type::Endpoint(_)) =>
+            {
+                expression.kind = ExprKind::BoundChild(local);
+            }
+            // ERR-12: the endpoint is read as it is declared, and then
+            // as the payload a test has proved there.
+            ExprKind::Narrowed(local)
+                if endpoints.contains(&local) && !matches!(expression.ty, Type::Endpoint(_)) =>
+            {
+                let read = bound(locals, local, expression);
+                expression.kind = ExprKind::PresentChild(Box::new(read));
+            }
+            _ => {}
+        }
+    });
+}
+
+/// The captured input `local`, bound in `locals`, read as an endpoint where
+/// `whole` stands (FN-14, ERR-14).
+fn bound(locals: &[crate::hir::Local], local: LocalId, whole: &Expr) -> Expr {
+    let ty = match &locals[local].ty {
+        Type::Endpoint(payload) => payload.as_ref().clone(),
+        ty => ty.clone(),
+    };
+    Expr {
+        kind: ExprKind::BoundChild(local),
+        ty,
+        ..whole.clone()
+    }
+}
+
+/// `operation` on `inputs`, some of them captured, as `whole` has it, asked of
+/// each endpoint in turn (FN-14, TIME-9). TIME-3: `modified(a, b)` is true
+/// where one of them is modified, and any other test where each one holds.
+fn captured_operation(
+    locals: &[crate::hir::Local],
+    operation: EndpointOperation,
+    inputs: &[LocalId],
+    whole: &Expr,
+) -> Expr {
+    let asked = |local: LocalId| Expr {
+        kind: ExprKind::ChildEndpoint {
+            operation,
+            child: Box::new(bound(locals, local, whole)),
+        },
+        ..whole.clone()
+    };
+    let joined = match operation {
+        EndpointOperation::Modified => BinaryOperator::Or,
+        _ => BinaryOperator::And,
+    };
+    inputs
+        .iter()
+        .map(|&local| asked(local))
+        .reduce(|left, right| Expr {
+            kind: ExprKind::Binary {
+                operator: joined,
+                left: Box::new(left),
+                right: Box::new(right),
+                test_candidates: Default::default(),
+            },
+            ..whole.clone()
+        })
+        .expect("an operation on a captured input names it")
 }
 
 /// Give each captured entry its own local inside the closed function, including

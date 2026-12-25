@@ -249,6 +249,7 @@ struct Point_hgl
 {
     ::std::optional<::hgraph::Float> x_hgl;
     ::std::optional<::hgraph::Float> y_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Point_hgl&, const struct Point_hgl&) = default;
 };
@@ -274,6 +275,7 @@ struct Line_hgl
     ::std::optional<::hgl::demo_hgl::composites_hgl::m_::d_::Point_hgl> end_hgl;
     ::std::optional<::hgraph::Int> class_hgl;
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Line_hgl&, const struct Line_hgl&) = default;
 };
@@ -295,6 +297,7 @@ struct Tag_hgl
 {
     ::std::optional<::hgraph::Str> name_hgl;
     ::std::optional<::hgraph::Int> rank_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Tag_hgl&, const struct Tag_hgl&) = default;
 };
@@ -322,6 +325,7 @@ struct Book_hgl
     ::std::optional<::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>> prices_hgl;
     ::std::optional<::hglrt::nullable_delta<::hgl::demo_hgl::composites_hgl::m_::Side_hgl, ::hgl::demo_hgl::composites_hgl::m_::Side_hgl>> side_hgl;
     ::std::optional<::hglrt::list_delta<::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>>> points_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Book_hgl&, const struct Book_hgl&) = default;
 };
@@ -345,6 +349,7 @@ struct Box_hgl
 {
     ::std::optional<::hglrt::delta_t<T_p_>> value_hgl;
     ::std::optional<::hgraph::Int> count_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Box_hgl&, const struct Box_hgl&) = default;
 };
@@ -361,6 +366,8 @@ namespace d_
 // delta<Empty> (TYPE-16)
 struct Empty_hgl
 {
+    ::hglrt::set<::hgraph::Str> removed_;
+
     friend bool operator==(const struct Empty_hgl&, const struct Empty_hgl&) = default;
 };
 }  // namespace d_
@@ -381,6 +388,7 @@ template <::hgl::demo_hgl::composites_hgl::m_::Side_hgl side_p_>
 struct Sided_hgl
 {
     ::std::optional<::hgraph::Int> count_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Sided_hgl&, const struct Sided_hgl&) = default;
 };
@@ -400,6 +408,7 @@ namespace d_
 struct Outcome_hgl
 {
     ::std::optional<::std::expected<::hgraph::Int, ::hgraph::Str>> kept_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Outcome_hgl&, const struct Outcome_hgl&) = default;
 };
@@ -421,6 +430,7 @@ struct Flags_hgl
 {
     ::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Bool>>> on_hgl;
     ::std::optional<::hgraph::Bool> first_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Flags_hgl&, const struct Flags_hgl&) = default;
 };
@@ -453,9 +463,9 @@ class Base_hgl
 
     [[nodiscard]] const ::hgraph::Int& id_hgl() const { return held_->id_hgl(); }
     [[nodiscard]] ::hgraph::Int& id_hgl_place_() { return ::hglrt::owned(held_).id_hgl_place_(); }
-    friend bool operator==(const Base_hgl& lhs_, const Base_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
+    friend bool operator==(const Base_hgl& lhs_, const Base_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -464,6 +474,7 @@ namespace d_
 struct Base_hgl
 {
     ::std::optional<::hgraph::Int> id_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Base_hgl&, const struct Base_hgl&) = default;
 };
@@ -505,9 +516,9 @@ class Shape_hgl
     [[nodiscard]] const ::hgraph::Str& name_hgl() const { return held_->name_hgl(); }
     [[nodiscard]] ::hgraph::Str& name_hgl_place_() { return ::hglrt::owned(held_).name_hgl_place_(); }
     operator ::hgl::demo_hgl::composites_hgl::m_::Base_hgl() const { return held_->as_0_(); }
-    friend bool operator==(const Shape_hgl& lhs_, const Shape_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
+    friend bool operator==(const Shape_hgl& lhs_, const Shape_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -517,6 +528,7 @@ struct Shape_hgl
 {
     ::std::optional<::hgraph::Int> id_hgl;
     ::std::optional<::hgraph::Str> name_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Shape_hgl&, const struct Shape_hgl&) = default;
 };
@@ -540,6 +552,7 @@ struct Round_hgl
     ::std::optional<::hgraph::Int> id_hgl;
     ::std::optional<::hgraph::Str> name_hgl;
     ::std::optional<::hgraph::Float> radius_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Round_hgl&, const struct Round_hgl&) = default;
 };
@@ -565,6 +578,7 @@ struct Tagged_hgl
     ::std::optional<::hgraph::Int> id_hgl;
     ::std::optional<::hgraph::Str> name_hgl;
     ::std::optional<::hglrt::delta_t<T_p_>> tag_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Tagged_hgl&, const struct Tagged_hgl&) = default;
 };
@@ -597,9 +611,9 @@ class Noted_hgl
 
     [[nodiscard]] const ::std::optional<::hgraph::Str>& note_hgl() const { return held_->note_hgl(); }
     [[nodiscard]] ::std::optional<::hgraph::Str>& note_hgl_place_() { return ::hglrt::owned(held_).note_hgl_place_(); }
-    friend bool operator==(const Noted_hgl& lhs_, const Noted_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
+    friend bool operator==(const Noted_hgl& lhs_, const Noted_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -608,6 +622,7 @@ namespace d_
 struct Noted_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Noted_hgl&, const struct Noted_hgl&) = default;
 };
@@ -627,6 +642,7 @@ namespace d_
 struct Memo_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hgraph::Str, ::hgraph::Str>> note_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Memo_hgl&, const struct Memo_hgl&) = default;
 };
@@ -660,9 +676,9 @@ class Holder_hgl
 
     [[nodiscard]] const T_p_& value_hgl() const { return held_->value_hgl(); }
     [[nodiscard]] T_p_& value_hgl_place_() { return ::hglrt::owned(held_).value_hgl_place_(); }
-    friend bool operator==(const Holder_hgl& lhs_, const Holder_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
+    friend bool operator==(const Holder_hgl& lhs_, const Holder_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -672,6 +688,7 @@ template <class T_p_>
 struct Holder_hgl
 {
     ::std::optional<::hglrt::delta_t<T_p_>> value_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Holder_hgl&, const struct Holder_hgl&) = default;
 };
@@ -708,9 +725,9 @@ class Sized_hgl
     [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value_hgl() const { return held_->value_hgl(); }
     [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_hgl_place_() { return ::hglrt::owned(held_).value_hgl_place_(); }
     operator ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>>() const { return held_->as_0_(); }
-    friend bool operator==(const Sized_hgl& lhs_, const Sized_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
+    friend bool operator==(const Sized_hgl& lhs_, const Sized_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -720,6 +737,7 @@ template <::hgraph::Int n_p_>
 struct Sized_hgl
 {
     ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, n_p_>>> value_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Sized_hgl&, const struct Sized_hgl&) = default;
 };
@@ -739,6 +757,7 @@ namespace d_
 struct Pair_hgl
 {
     ::std::optional<::hglrt::list_delta<::std::array<::hgraph::Int, 2>>> value_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Pair_hgl&, const struct Pair_hgl&) = default;
 };
@@ -758,6 +777,7 @@ namespace d_
 struct std_hgl
 {
     ::std::optional<::hgraph::Int> x_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct std_hgl&, const struct std_hgl&) = default;
 };
@@ -783,6 +803,7 @@ struct Stocked_hgl
     ::std::optional<::hglrt::nullable_delta<::hglrt::set<::hgraph::Str>, ::hglrt::set_delta<::hgraph::Str>>> tags_hgl;
     ::std::optional<::hglrt::nullable_delta<::hglrt::dict<::hgraph::Str, ::hgraph::Int>, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>>> book_hgl;
     ::std::optional<::hglrt::list<::hgraph::Int>> kept_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Stocked_hgl&, const struct Stocked_hgl&) = default;
 };
@@ -804,6 +825,7 @@ template <class T_p_>
 struct Shelf_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hglrt::held_t<T_p_>>, ::hglrt::list_delta<::hglrt::list<::hglrt::held_t<T_p_>>, ::hglrt::delta_t<T_p_>>>> items_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Shelf_hgl&, const struct Shelf_hgl&) = default;
 };
@@ -837,9 +859,9 @@ class Slot_hgl
 
     [[nodiscard]] const ::std::optional<T_p_>& held_hgl() const { return held_->held_hgl(); }
     [[nodiscard]] ::std::optional<T_p_>& held_hgl_place_() { return ::hglrt::owned(held_).held_hgl_place_(); }
-    friend bool operator==(const Slot_hgl& lhs_, const Slot_hgl& rhs_) { return lhs_.held_->equal_(*rhs_.held_); }
+    friend bool operator==(const Slot_hgl& lhs_, const Slot_hgl& rhs_) { return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }
 
-    ::std::shared_ptr<const of_> held_;
+    ::hglrt::shared_held<of_> held_;
 };
 
 namespace d_
@@ -849,6 +871,7 @@ template <class T_p_>
 struct Slot_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hglrt::held_t<T_p_>, ::hglrt::delta_t<T_p_>>> held_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Slot_hgl&, const struct Slot_hgl&) = default;
 };
@@ -868,6 +891,7 @@ namespace d_
 struct Filled_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hglrt::list<::hgraph::Int>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>> held_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Filled_hgl&, const struct Filled_hgl&) = default;
 };
@@ -887,6 +911,7 @@ namespace d_
 struct Reading_hgl
 {
     ::std::optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>> level_hgl;
+    ::hglrt::set<::hgraph::Str> removed_;
 
     friend bool operator==(const struct Reading_hgl&, const struct Reading_hgl&) = default;
 };
@@ -1248,6 +1273,7 @@ template <>
 struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
 {
     using types = ::std::tuple<::hgraph::Int>;
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Base_hgl::id_hgl};
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
@@ -1265,9 +1291,24 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Base";
+    static constexpr ::std::array<::std::string_view, 1> fields{"id"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Base>";
+    static constexpr ::std::array<::std::string_view, 1> fields{"id"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
 {
     using types = ::std::tuple<::hgraph::Int, ::hgraph::Str>;
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Shape_hgl::id_hgl, &::hgl::demo_hgl::composites_hgl::m_::Shape_hgl::name_hgl};
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
@@ -1283,6 +1324,20 @@ template <>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Shape";
+    static constexpr ::std::array<::std::string_view, 2> fields{"id", "name"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Shape>";
+    static constexpr ::std::array<::std::string_view, 2> fields{"id", "name"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
@@ -1372,6 +1427,7 @@ template <>
 struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
 {
     using types = ::std::tuple<::std::optional<::hgraph::Str>>;
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Noted_hgl::note_hgl};
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
@@ -1387,6 +1443,20 @@ template <>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Noted";
+    static constexpr ::std::array<::std::string_view, 1> fields{"note"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Noted>";
+    static constexpr ::std::array<::std::string_view, 1> fields{"note"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
@@ -1433,6 +1503,7 @@ template <class T_p_>
 struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
 {
     using types = ::std::tuple<T_p_>;
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>::value_hgl};
 };
 template <class T_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
@@ -1449,10 +1520,27 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
+template <class T_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
+{
+    using type_arguments = ::std::tuple<T_p_>;
+    static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Holder"); }
+    static constexpr ::std::array<::std::string_view, 1> fields{"value"};
+    static constexpr bool delta = false;
+};
+template <class T_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
+{
+    using type_arguments = ::std::tuple<T_p_>;
+    static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Holder") + ">"; }
+    static constexpr ::std::array<::std::string_view, 1> fields{"value"};
+    static constexpr bool delta = true;
+};
 template <::hgraph::Int n_p_>
 struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
 {
     using types = ::std::tuple<::std::array<::hgraph::Int, n_p_>>;
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>::value_hgl};
 };
 template <::hgraph::Int n_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
@@ -1468,6 +1556,20 @@ template <::hgraph::Int n_p_>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <::hgraph::Int n_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
+{
+    static ::std::string name() { return ::hglrt::applied_struct_name<::hglrt::value_arg<n_p_>>("demo.composites::Sized"); }
+    static constexpr ::std::array<::std::string_view, 1> fields{"value"};
+    static constexpr bool delta = false;
+};
+template <::hgraph::Int n_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
+{
+    static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<::hglrt::value_arg<n_p_>>("demo.composites::Sized") + ">"; }
+    static constexpr ::std::array<::std::string_view, 1> fields{"value"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
@@ -1618,6 +1720,7 @@ template <class T_p_>
 struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
 {
     using types = ::std::tuple<::std::optional<T_p_>>;
+    static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>::held_hgl};
 };
 template <class T_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>
@@ -1633,6 +1736,22 @@ template <class T_p_>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <class T_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
+{
+    using type_arguments = ::std::tuple<T_p_>;
+    static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Slot"); }
+    static constexpr ::std::array<::std::string_view, 1> fields{"held"};
+    static constexpr bool delta = false;
+};
+template <class T_p_>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>
+{
+    using type_arguments = ::std::tuple<T_p_>;
+    static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Slot") + ">"; }
+    static constexpr ::std::array<::std::string_view, 1> fields{"held"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>

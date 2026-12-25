@@ -92,7 +92,7 @@ impl Program {
         callee: &Callee,
         arguments: &[Argument],
     ) -> Result<Vec<ConstInput>, ConstInputFault> {
-        let known = self.read_const_inputs(callee, arguments, false);
+        let known = self.read_const_inputs(callee, Some(arguments), false);
         if let Some(limit) = known.limit {
             return Err(limit);
         }
@@ -114,15 +114,35 @@ impl Program {
     /// Analysis can check the known inputs even when another input remains
     /// unread. Lowering requires the complete set through `call_const_inputs`.
     pub(crate) fn known_const_inputs(&self, callee: &Callee, arguments: &[Argument]) -> ReadInputs {
-        self.read_const_inputs(callee, arguments, true)
+        self.read_const_inputs(callee, Some(arguments), true)
+    }
+
+    /// The callee `expression` calls, or gives as an argument, and the known
+    /// const inputs of the instance that makes. A function given has its
+    /// configuration's defaults, which no function type supplies (FN-17,
+    /// FN-18); its other inputs are the calls' to give.
+    pub(crate) fn made_const_inputs<'e>(
+        &self,
+        expression: &'e Expr,
+    ) -> Option<(&'e Callee, ReadInputs)> {
+        match &expression.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => Some((callee, self.known_const_inputs(callee, arguments))),
+            ExprKind::StaticCallable(callee) => {
+                Some((callee, self.read_const_inputs(callee, None, true)))
+            }
+            _ => None,
+        }
     }
 
     fn read_const_inputs(
         &self,
         callee: &Callee,
-        arguments: &[Argument],
+        given: Option<&[Argument]>,
         check_store: bool,
     ) -> ReadInputs {
+        let arguments = given.unwrap_or_default();
         use ConstInputFault::{ReaderLimit, TextLimit, Unread};
 
         let Some((module, declaration)) = callee.declaration() else {
@@ -151,7 +171,13 @@ impl Program {
         let mut ordered: Vec<_> = demand
             .iter()
             .filter_map(|(&slot, &demand)| {
-                if demand == Demand::StoreKey && !check_store {
+                if demand == Demand::StoreKey && !check_store
+                    || given.is_none()
+                        && !signature
+                            .parameters
+                            .get(slot)
+                            .is_some_and(|parameter| parameter.configuration)
+                {
                     return None;
                 }
                 // CAP-6/TIME-12: conditional discovery can supersede StoreKey
@@ -223,7 +249,14 @@ impl Program {
                         return Err(Unread);
                     }
                     reader.read_input(&given.value, INPUT_DEPTH, &[])?
-                } else if let Some(default) = self.inherited_configuration_default(callee, slot) {
+                } else if let Some(default) = self.inherited_default(
+                    callee,
+                    slot,
+                    &crate::types::Parameter {
+                        ty: self.checked_layout_type(&parameter.ty, &generics),
+                        ..parameter.clone()
+                    },
+                ) {
                     if let Callee::Candidate {
                         operator,
                         operator_generics,

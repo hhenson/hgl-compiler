@@ -185,6 +185,8 @@ template <class T, std::size_t N>
 struct is_trait_compound<std::array<T, N>> : std::true_type {};
 template <class L, class D>
 struct is_trait_compound<list_delta<L, D>> : std::true_type {};
+template <class T, class... D>
+struct is_trait_compound<tuple_delta<T, D...>> : std::true_type {};
 template <class K>
 struct is_trait_compound<set<K>> : std::true_type {};
 template <class K, class V>
@@ -246,7 +248,8 @@ struct trait_base<name_tag, T>
           std::same_as<T, zoned_datetime> || std::same_as<T, timezone> ||
           std::same_as<T, zoned_time> || std::same_as<T, tenor> ||
           std::same_as<T, type_value> || std::same_as<T, error> || std::same_as<T, any> ||
-          named_enum<T> || requires { type_named<T>::name; } || requires { T::hgl_name; }> {};
+          named_enum<T> || requires { type_named<T>::name; } || requires { value_form<T>::name(); } ||
+          requires { T::hgl_name; }> {};
 
 template <class Tag, class T>
 constexpr std::span<const trait_node* const> trait_children_for() {
@@ -331,6 +334,17 @@ struct trait_children_spec<Tag, list_delta<L, D>> {
             return trait_edge_holder<Tag, L, D>::value;
         } else {
             return trait_edge_holder<Tag, D>::value;
+        }
+    }
+};
+
+template <class Tag, class T, class... D>
+struct trait_children_spec<Tag, tuple_delta<T, D...>> {
+    static constexpr std::span<const trait_node* const> value() {
+        if constexpr (std::same_as<Tag, f64_tag> || std::same_as<Tag, name_tag>) {
+            return trait_edge_holder<Tag, T, D...>::value;
+        } else {
+            return trait_edge_holder<Tag, D...>::value;
         }
     }
 };
@@ -711,6 +725,8 @@ bool value_holds_f64(const T& value) {
         return value.has_value() && value_holds_f64(*value);
     } else if constexpr (is_nullable_delta<T>::value) {
         return value.value.has_value() && value_holds_f64(*value.value);
+    } else if constexpr (is_tuple_delta<T>::value) {
+        return value_holds_f64(value.updated);
     } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
         // Bind by value type so `list<bool>` proxies bind cleanly.
         for (const typename T::value_type& element : value) {
@@ -771,6 +787,8 @@ bool has_unstable_any(const T& value) {
         return value.has_value() && has_unstable_any(*value);
     } else if constexpr (is_nullable_delta<T>::value) {
         return value.value.has_value() && has_unstable_any(*value.value);
+    } else if constexpr (is_tuple_delta<T>::value) {
+        return has_unstable_any(value.updated);
     } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
         for (const typename T::value_type& element : value) {
             if (has_unstable_any(element)) {
