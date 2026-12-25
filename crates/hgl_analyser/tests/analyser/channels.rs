@@ -527,6 +527,23 @@ channel neither<...Ts>(send: tuple<...tuple<Ts, atomic<Pair>>>?) -> Whole<...Ts>
     );
 }
 
+/// SVC-41, GEN-10d: one choice of lengths meets all that a channel's two
+/// types are held to. A type that each half would admit by a length of its
+/// own is not enough.
+#[test]
+fn one_choice_of_lengths_meets_all_a_channel_is_held_to() {
+    channels(
+        r#"struct Whole<...Us> { all: tuple<...Us> }
+struct Box<T> { value: T }
+channel split<...As, ...Bs>(send: Box<...tuple<As, rolling_window<i64, 2>>, ...Bs>) -> tuple<...tuple<Bs, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel split_atomic<...As, ...Bs>(send: Box<...tuple<As, atomic<Pair>>, ...Bs>?) -> tuple<...tuple<Bs, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel split_sent<...As, ...Bs>(send: tuple<Box<...tuple<As, rolling_window<i64, 2>>, ...Bs>, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel neither_held<...As, ...Bs>(send: Whole<...tuple<As, rolling_window<i64, 2>>, ...Bs>) -> tuple<...tuple<Bs, rolling_window<i64, 2>>>
+channel one_held<...As, ...Bs>(send: Box<...tuple<As, rolling_window<i64, 2>>, ...Bs>) -> tuple<...tuple<As, rolling_window<i64, 2>>>
+"#,
+    );
+}
+
 /// SVC-41, TYPE-9: "`atomic<S>` normalizes to S", so an `atomic` in the
 /// pattern of an expansion counts only where its payload cannot be such.
 #[test]
@@ -538,8 +555,13 @@ channel listed<...Ts{1:*}>(send: tuple<...atomic<Ts>>?)
 channel held<...Ts{1}>(send: Whole<...tuple<i64, atomic<Ts>>>?)
 channel absent<...Ts{1}>(send: Whole<...atomic<Ts?>>?)
 channel lists<...Ts{1}>(send: Whole<...atomic<list<Ts>>>?) #! local:type/channel.type SVC-41
+channel nested<...Ts{1}>(send: Whole<...atomic<delta<atomic<Ts>>>>?)
+channel nested_twice<...Ts{1}>(send: Whole<...atomic<delta<atomic<delta<atomic<Ts>>>>>>?)
+channel nested_list<...Ts{1}>(send: Whole<...atomic<delta<atomic<list<Ts>>>>>?) #! local:type/channel.type SVC-41
 adaptor scalar serves one<i64> { }
 adaptor composite serves one<Pair> { } #! local:type/channel.type SVC-41
+adaptor nested_scalar serves nested<i64> { }
+adaptor nested_composite serves nested<Pair> { } #! local:type/channel.type SVC-41
 adaptor scalars serves listed<i64, str> { }
 adaptor mixed serves listed<i64, Pair> { } #! local:type/channel.type SVC-41
 "#,

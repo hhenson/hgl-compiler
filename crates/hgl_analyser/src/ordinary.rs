@@ -3,10 +3,10 @@
 //! a `delta` aside, and a struct by its fields.
 //!
 //! ```text
-//! checked types --[is_ordinary]--> channels: a `T?` that is a value, or one
-//!                                  that marks what may be left out (TYPE-14)
-//! checked types --[written_with]-> channels: a `rolling_window` or `signal`
-//!                                  guaranteed outside any `delta` (SVC-41)
+//! checked types --[never]--> channels: a `T?` that is a value, or one that
+//!                            marks what may be left out (TYPE-14), and a
+//!                            `rolling_window` or `signal` guaranteed outside
+//!                            any `delta` (SVC-41)
 //! ```
 //!
 //! A type may name type packs whose lengths are not known. It is none
@@ -43,29 +43,13 @@ const STACK_GROWTH: usize = 4 * 1024 * 1024;
 /// A struct's declaration: its module and its place there.
 type Id = (usize, usize);
 
-/// True where `ty` is an ordinary value type (TYPE-12) for some lengths of
-/// its type packs, where only a generic argument says, and where there is
-/// too much to look at (GEN-13). The packs have lengths with which the types
-/// `beside` it are types too.
-pub(crate) fn is_ordinary(program: &Program, ty: &Type, beside: &[&Type]) -> bool {
-    !never(program, ty, beside, Ask::Ordinary)
-}
-
-/// True where `ty` is written with a part satisfying `test` outside any
-/// `delta` (TYPE-12, SVC-41), for every length its type packs may have
-/// (GEN-10, GEN-30) with the types `beside` it.
-pub(crate) fn written_with(
-    program: &Program,
-    ty: &Type,
-    beside: &[&Type],
-    test: &dyn Fn(&Type) -> bool,
-) -> bool {
-    never(program, ty, beside, Ask::Without(test))
-}
-
-/// True where the packs have lengths that make `ty` and the types `beside`
-/// it types, and `ty` is what is asked with none of them.
-fn never(program: &Program, ty: &Type, beside: &[&Type], ask: Ask<'_>) -> bool {
+/// True where no lengths of the type packs make each type what is asked of
+/// it: one choice of lengths has to meet all of `asked` (SVC-41, GEN-10d).
+/// The lengths are those with which the types `beside` them are types too.
+///
+/// False where only a generic argument says, and where there is too much to
+/// look at (GEN-13).
+pub(crate) fn never(program: &Program, asked: &[(&Type, Ask<'_>)], beside: &[&Type]) -> bool {
     let mut walk = Walk {
         program,
         fields: Fields::new(program),
@@ -73,30 +57,32 @@ fn never(program: &Program, ty: &Type, beside: &[&Type], ask: Ask<'_>) -> bool {
         expanding: Vec::new(),
         strict: true,
     };
-    let asked = walk.goal(ty, ask);
-    if asked.is_met() {
+    let mut asks = asked.iter();
+    if asks.all(|&(ty, ask)| walk.goal(ty, ask).is_met()) {
         return false;
     }
-    // Where no lengths are left by what the fields of a struct apply, the
-    // type is judged by what it writes itself.
-    [true, false].into_iter().any(|strict| {
-        walk.strict = strict;
-        let types = beside.iter().map(|ty| walk.goal(ty, Ask::Fit)).collect();
-        let types = Goal::all(types);
-        let fits = walk.goal(ty, Ask::Fit);
-        let asked = walk.goal(ty, ask);
-        walk.met(&[&fits, &types]) == Ok(true) && walk.met(&[&asked, &types]) == Ok(false)
-    })
+    // Where no lengths are left by the types beside, or by what the fields
+    // of a struct apply, the types are judged by what they write themselves.
+    [(true, beside), (false, &[])]
+        .into_iter()
+        .any(|(strict, beside)| {
+            walk.strict = strict;
+            let types = asked.iter().map(|(ty, _)| ty).chain(beside);
+            let fit = Goal::all(types.map(|ty| walk.goal(ty, Ask::Fit)).collect());
+            let asked = asked.iter().map(|&(ty, ask)| walk.goal(ty, ask));
+            let asked = Goal::all(asked.collect());
+            walk.met(&[&fit]) == Ok(true) && walk.met(&[&fit, &asked]) == Ok(false)
+        })
 }
 
 /// What is asked of a type for some lengths of its packs.
 #[derive(Clone, Copy)]
-enum Ask<'a> {
+pub(crate) enum Ask<'a> {
     /// That it is a type: that each application in it fits.
     Fit,
-    /// That it is an ordinary value type too.
+    /// That it is an ordinary value type (TYPE-12).
     Ordinary,
-    /// That no part of it outside a `delta` satisfies this either.
+    /// That no part of it outside a `delta` satisfies this.
     Without(&'a dyn Fn(&Type) -> bool),
 }
 
@@ -631,8 +617,16 @@ fn search(
 fn may_be_own_atomic(payload: &Type) -> bool {
     match payload {
         Type::Parameter { .. } | Type::PackMember { .. } => true,
-        Type::Nullable(inner) | Type::StripNull(inner) | Type::Delta(inner) => {
-            may_be_own_atomic(inner)
+        // With a scalar inside, each of these is that scalar or a type that
+        // publishes whole, however they nest: `delta<atomic<i64>>` is `i64`
+        // (TYPE-9, TYPE-16).
+        Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+            if may_be_own_atomic(inner) =>
+        {
+            true
         }
         other => !matches!(Type::atomic(other.clone()), Type::Atomic(_)),
     }

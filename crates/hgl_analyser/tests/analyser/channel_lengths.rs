@@ -456,12 +456,14 @@ fn a_channel_is_judged_as_by_trying_every_length() {
                 lone: None,
                 structs: all.len(),
             };
-            let ty = Writer {
+            let mut writer = Writer {
                 random: &mut random,
                 all: &all,
-            }
-            .ty(scope, 3);
-            if !matches!(ty, Ty::Tuple(_) | Ty::Apply(..)) {
+            };
+            let sent = writer.ty(scope, 3);
+            let received = (writer.random.below(2) == 0).then(|| writer.ty(scope, 3));
+            let is_list = |ty: &Ty| matches!(ty, Ty::Tuple(_) | Ty::Apply(..));
+            if !is_list(&sent) || !received.iter().all(is_list) {
                 continue;
             }
             let mut lengths = vec![Vec::new()];
@@ -473,7 +475,7 @@ fn a_channel_is_judged_as_by_trying_every_length() {
                     })
                     .collect();
             }
-            let judged: Vec<(bool, bool)> = lengths
+            let judged: Vec<bool> = lengths
                 .into_iter()
                 .filter_map(|lengths| {
                     let packs = lengths.into_iter().map(|length| vec![true; length]);
@@ -481,7 +483,11 @@ fn a_channel_is_judged_as_by_trying_every_length() {
                         packs: packs.collect(),
                         ..Names::default()
                     };
-                    ty.judged(&all, &names, true)
+                    let (ordinary, mut window) = sent.judged(&all, &names, true)?;
+                    if let Some(received) = &received {
+                        window |= received.judged(&all, &names, true)?.1;
+                    }
+                    Some(ordinary && !window)
                 })
                 .collect();
             // A type that no lengths make one is reported as that, or not
@@ -489,18 +495,18 @@ fn a_channel_is_judged_as_by_trying_every_length() {
             if judged.is_empty() {
                 continue;
             }
-            let rejects = judged.iter().all(|(ordinary, _)| !ordinary)
-                || judged.iter().all(|&(_, window)| window);
+            let rejects = !judged.contains(&true);
             let packs = bounds.iter().enumerate();
             let packs: Vec<String> = packs
                 .map(|(pack, (least, most))| format!("...P{pack}{{{least}:{most}}}"))
                 .collect();
             writeln!(
                 text,
-                "channel c{}<{}>(send: {}?)",
+                "channel c{}<{}>(send: {}?){}",
                 expected.len(),
                 packs.join(", "),
-                ty.text()
+                sent.text(),
+                received.map_or(String::new(), |ty| format!(" -> {}", ty.text()))
             )
             .expect("a string takes text");
             expected.push(rejects);
