@@ -21,14 +21,32 @@ namespace hglrt {
 
 // ---- What woke a node (TIME-3, TIME-9) --------------------------------------
 
+namespace detail {
+
+/// Whether `input` published in the cycle (END-2). A struct, a tuple or a list
+/// with no valid part has no value (END-7) and publishes nothing, as when a
+/// list in it is given another size, where hgraph reports a write that reached
+/// it. Any other form is asked by hgraph's own `modified`.
+template <class E>
+bool published(const E& input) {
+    if constexpr (requires { endpoint_read<schema_of<E>>::valid(input); }) {
+        return fn_modified(input);
+    } else {
+        return input.modified();
+    }
+}
+
+} // namespace detail
+
 /// TIME-3, TIME-11, END-4: an active input wakes the node on a
 /// publication or a transition to invalid. The caller checks activity
 /// separately since passive inputs can also report either event. hgraph's
 /// `invalidated` sees a scalar cleared in place alone, by the producer and
-/// not as the input saw it; `LossWatch` sees every loss of the input.
+/// not as the input saw it; `LossWatch` sees every loss of the input, and a
+/// struct's, a tuple's or a list's is seen by it alone.
 template <class E>
 bool ticked(const E& input) {
-    return input.modified() || input.invalidated();
+    return detail::published(input) || input.invalidated();
 }
 
 /// Whether an input that is not valid lost its value in the present cycle,
@@ -97,7 +115,7 @@ class [[nodiscard]] LossWatch {
 /// the producer's, so it is not asked.
 template <class E>
 bool ticked(const E& input, const LossWatch<E>& watch) {
-    return input.modified() || watch.lost();
+    return detail::published(input) || watch.lost();
 }
 
 // ---- What a source's body reaches (SOURCE-1, TIME-8) ------------------------

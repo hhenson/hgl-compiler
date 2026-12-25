@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 84 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089)
+# eval-run: compiler, 113 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2899)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -478,3 +478,128 @@ test cleared_at_move { assert eval moved_3([false, true, _], [_], [7, -1, 9], [0
 test cleared_at_move_from_a_value {
     assert raises("price.closed") { let trace = eval moved_3([false, true, _], [5], [7, -1, 9], [1, 0]) }
 }
+
+# END-7, TIME-3 (#2899): a struct, a tuple or a list of them with no valid part
+# has no value, also where a write reached it. Giving a list in it another size,
+# or moving from it to another with none, is no publication and no loss.
+struct Nested { side: Sides }
+
+fn has_value<T>(quote: T) -> bool { when valid([]) { return valid(quote) } }
+fn tuple_has_value(quote: tuple<list<i64>, list<i64>>) -> bool { when valid([]) { return valid(quote) } }
+fn rows_have_value(quote: list<Sides, 2>) -> bool { when valid([]) { return valid(quote) } }
+fn when_permitted<T>(quote: T, permit: i64) -> bool
+    expect permit == 1 raises "list.closed"
+{
+    when modified(quote) && valid([]) { return true }
+}
+fn or_alarm<T>(quote: T) -> i64 {
+    inject alarm
+    start { schedule(alarm, 2us) }
+    when scheduled() { return -3 }
+    when valid([]) {
+        if valid(quote) { return 1 }
+        return 0
+    }
+}
+fn choose_any<T>(other: bool, ref a: T, ref b: T) -> ref T {
+    when modified(other) {
+        if other { return b }
+        return a
+    }
+}
+
+# Each gives and takes the one value it holds, resizes its list or clears it.
+fn sides_at(step: i64) -> Sides {
+    inject out
+    when {
+        if step == 0 { out = delta<Sides>(bid: delta<list<i64>>(updated: [0: 1])) }
+        if step == 1 { out = delta<Sides>(bid: delta<list<i64>>(removed: {0,})) }
+        if step == 2 { out = delta<Sides>(bid: delta<list<i64>>(size_modified: 3)) }
+        if step == 3 { invalidate(out) }
+        if step == 4 { out = delta<Sides>(bid: delta<list<i64>>(size_modified: 0)) }
+    }
+}
+fn nested_at(step: i64) -> Nested {
+    inject out
+    when {
+        if step == 0 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(updated: [0: 1]))) }
+        if step == 1 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))) }
+        if step == 2 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))) }
+        if step == 3 { invalidate(out) }
+    }
+}
+fn rows_at(step: i64) -> list<Sides> {
+    inject out
+    when {
+        if step == 0 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(updated: [0: 1]))]) }
+        if step == 1 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))]) }
+        if step == 2 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))]) }
+        if step == 3 { invalidate(out) }
+        if step == 5 { out = delta<list<Sides>>(size_modified: 1) }
+    }
+}
+fn list_at(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 0 { out = [1] }
+        if step == 1 { out = delta<list<i64>>(removed: {0,}) }
+        if step == 2 { out = delta<list<i64>>(size_modified: 3) }
+        if step == 3 { invalidate(out) }
+        if step == 4 { out = [] }
+    }
+}
+fn sides_life(step: i64) -> bool => has_value(sides_at(step))
+fn nested_life(step: i64) -> bool => has_value(nested_at(step))
+fn rows_life(step: i64) -> bool => has_value(rows_at(step))
+fn list_life(step: i64) -> bool => has_value(list_at(step))
+fn sides_move(other: bool, a: i64, b: i64) -> bool => has_value(choose_any(other, sides_at(a), sides_at(b)))
+fn rows_move(other: bool, a: i64, b: i64) -> bool => has_value(choose_any(other, rows_at(a), rows_at(b)))
+fn rows_pay(other: bool, a: i64, b: i64, permit: i64) -> bool =>
+    when_permitted(choose_any(other, rows_at(a), rows_at(b)), permit)
+fn sides_pay(quote: Sides, permit: i64) -> bool => when_permitted(quote, permit)
+fn sides_due(step: i64) -> i64 => or_alarm(sides_at(step))
+fn rows_due(other: bool, a: i64, b: i64) -> i64 => or_alarm(choose_any(other, rows_at(a), rows_at(b)))
+
+test struct_not_checked {
+    assert eval sides_pay(
+        quote: [_, delta<Sides>(bid: delta<list<i64>>(size_modified: 3)), Sides(bid: [7], ask: [])],
+        permit: [0, _, 1],
+    ) == [_, _, true]
+}
+test struct_resized { assert eval sides_life([_, 2, 2, 0]) == [_, _, _, true] }
+test struct_lost_then_resized { assert eval sides_life([0, 1, 2, 0]) == [true, false, _, true] }
+test struct_lost_then_cleared { assert eval sides_life([0, 1, 3, 0, 3, 2, 3]) == [true, false, _, true, false, _, _] }
+test struct_empty_list_then_resized { assert eval sides_life([0, 4, 2, 2]) == [true, true, false, _] }
+test struct_empty_list_then_cleared { assert eval sides_life([0, 4, 3, 3]) == [true, true, false, _] }
+test nested_resized { assert eval nested_life([_, 2, 0, 1, 2, 3]) == [_, _, true, false, _, _] }
+test rows_resized { assert eval rows_life([_, 2, 0, 1, 2, 5, 3]) == [_, _, true, false, _, _, _] }
+test rows_cut { assert eval rows_life([0, 5, 5]) == [true, false, _] }
+test list_resized_then_cleared { assert eval list_life([_, 2, 3, 0, 3]) == [_, _, _, true, false] }
+test list_empty_then_resized { assert eval list_life([4, 2, 3]) == [true, false, _] }
+test tuple_resized {
+    assert eval tuple_has_value(quote: [_, (delta<list<i64>>(size_modified: 2), null), (delta<list<i64>>(updated: [0: 1]), null)]) == [_, _, true]
+}
+test fixed_rows_resized {
+    let vacant = delta<list<Sides, 2>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))])
+    assert eval rows_have_value(quote: [_, vacant]) == [_, _]
+}
+test struct_moves { assert eval sides_move([false, _, true, false], [0, 1], [2]) == [true, false, _, _] }
+test struct_moves_from_a_value { assert eval sides_move([false, true], [0], [2]) == [true, false] }
+test rows_move_between_vacant { assert eval rows_move([false, _, true, false], [0, 1], [2]) == [true, false, _, _] }
+test rows_move_to_unset { assert eval rows_move([false, _, true, _], [0, 1], [_, _, _, 0]) == [true, false, _, true] }
+test rows_move_from_never_held { assert eval rows_move([false, true, false], [2], [_]) == [_, _, _] }
+test rows_move_from_a_value { assert eval rows_move([false, true], [0], [2]) == [true, false] }
+test rows_resized_while_leaving { assert eval rows_move([false, _, true], [0, 1, 2], [_]) == [true, false, _] }
+test rows_lost_while_leaving { assert eval rows_move([false, _, true], [0, _, 1], [_]) == [true, _, false] }
+test rows_move_not_checked { assert eval rows_pay([false, _, true, _], [0, 1], [_, _, _, 0], [1, 1, 0, 1]) == [true, _, _, true] }
+test rows_move_checked {
+    assert raises("list.closed") { let trace = eval rows_pay([false, true], [0], [_], [1, 0]) }
+}
+# TIME-11: what is no wake leaves the cycle to the alarm.
+test struct_resize_leaves_the_alarm { assert eval sides_due([0, 1, 2]) == [1, 0, -3] }
+test struct_loss_before_the_alarm { assert eval sides_due([0, _, 1]) == [1, _, 0] }
+test rows_move_leaves_the_alarm { assert eval rows_due([false, _, true], [0, 1], [2]) == [1, 0, -3] }
+test rows_loss_before_the_alarm { assert eval rows_due([false, _, true], [0], [2]) == [1, _, 0] }
+# ERR-8: the same where the node missed the cycle before.
+test struct_vacant { assert eval watch_struct([2,0], [_, delta<Sides>(bid: delta<list<i64>>(size_modified: 2)), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [-2, -1, _] }
+test struct_departed { assert eval watch_struct([2,0], [delta<Sides>(bid: delta<list<i64>>(updated: {1: 7})), delta<Sides>(bid: delta<list<i64>>(removed: {1,})), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [6, -1, _] }
