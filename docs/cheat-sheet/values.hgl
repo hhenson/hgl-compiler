@@ -192,6 +192,13 @@ test any_type_that_is_a_shape {
     assert wider(dot, circle).radius == 2.0
 }
 
+const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
+
+test one_branch_for_each_type {
+    assert radius_of(Round(area: 12.5, radius: 2.0)) == 2.0
+    assert radius_of(7) == 0.0
+}
+
 operator priced<const rate: i64>(lots: i64) -> i64
 impl const fn priced<const rate: i64>(lots: i64) -> i64 => lots * rate
 

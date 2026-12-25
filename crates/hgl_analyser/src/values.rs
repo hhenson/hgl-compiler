@@ -52,7 +52,7 @@ use env::{BodyKind, Env, InstanceInputs};
 use read_results::ResolvedWritten;
 use read_state::Anonymous;
 use selection::Candidate;
-pub(crate) use tables::pack_key_branches;
+pub(crate) use tables::selected_branches;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::Selecting;
@@ -901,7 +901,6 @@ fn in_instance<R>(
 ) -> R {
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
-    let store = &program.body_tree;
     let reading = Signature {
         generics: match &owner.details[declaration] {
             Detail::Callable(declared) => candidates::in_instance(declared, map).generics,
@@ -913,7 +912,7 @@ fn in_instance<R>(
     let branches: Vec<_> = if inputs.type_packs.is_empty() {
         Vec::new()
     } else {
-        pack_key_branches(store, declared.typing_owner())
+        selected_branches(program, declared.typing_owner())
     };
     let projected = tables::project_instance(
         program,
