@@ -77,6 +77,18 @@ fn in_mapped_list(poke: i64, xs: dict<i64, list<f64>>) -> bool => is_live(hold(p
 fn deep(poke: i64, xs: dict<str, dict<str, dict<str, f64>>>) -> bool => is_live(hold(poke, xs["x"]["y"]["z"]))
 fn saved_book(poke: i64, books: dict<str, dict<str, f64>>) -> bool => book_live(holds(poke, books["x"]))
 fn mapped_whole(xs: list<f64>) -> list<f64> => map(twice, xs)
+fn kept(x: f64) -> f64 {
+    when x > 5.0 { return x }
+}
+fn clip(x: f64) -> f64 {
+    inject out
+    when {
+        if x < 0.0 { invalidate(out) } else { out = x }
+    }
+}
+fn row_of(book: dict<str, f64>) -> dict<str, f64> => map(kept, book)
+fn row_keys(books: list<dict<str, f64>>) -> set<str> => keys(map(row_of, books)[0])
+fn clipped(xs: list<f64>) -> list<f64> => map(clip, xs)
 fn in_a_map(poke: i64, books: dict<i64, dict<str, f64>>) -> dict<i64, bool> => map(child, poke, books)
 
 test an_entry {
@@ -123,6 +135,12 @@ test the_change_is_the_same {
     assert eval echo(books: [["x": ["a": 1.0, "b": 2.0], "y": []], ["x": ["b": 2.0]], []]) == [["x": ["a": 1.0, "b": 2.0], "y": []], ["x": ["b": 2.0]], []]
     assert eval mapped_whole(xs: [[1.0, 2.0], [1.0], [], [3.0]]) == [[2.0, 4.0], [2.0], [], [6.0]]
 }
+test positions_without_a_value {
+    assert eval row_keys(books: [[["a": 1.0]], [["a": 1.0, "b": 2.0]], [["b": 9.0]]]) == [{"a",}, {"a", "b"}, {"b",}]
+    assert eval clipped(xs: [[10.0], [-1.0, -2.0], [-1.0, 5.0], [3.0, 5.0]]) == [[10.0], _, delta<list<f64>>(updated: [1: 5.0]), [3.0, 5.0]]
+    assert eval clipped(xs: [[-1.0, 2.0, 3.0], [-1.0, -2.0], [4.0, -2.0]]) == [delta<list<f64>>(updated: [1: 2.0, 2: 3.0], size_modified: 3), _, delta<list<f64>>(updated: [0: 4.0])]
+    assert eval clipped(xs: [[1.0, 2.0], [-1.0, -2.0], [], [1.0]]) == [[1.0, 2.0], _, [], [1.0]]
+}
 test within_a_map {
     assert eval in_a_map(poke: [1], books: [[1: ["a": 1.0, "b": 2.0]], [1: ["b": 2.0]]]) == [[1: true], [1: false]]
 }
@@ -145,7 +163,7 @@ fn a_saved_entry_is_lost_in_the_removal_cycle() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 13 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 14 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }

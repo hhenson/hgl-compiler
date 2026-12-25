@@ -569,7 +569,8 @@ void revived(const hgraph::TSOutputView& part);
 
 /// `withdraw_leaving` of what `target` holds, at any depth, and `source`, whose
 /// delta it is given next, no longer has. hgraph's `forward_delta` drops it.
-void withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+/// `within_moved`: `source` is part of one that follows another connection now.
+void withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool within_moved = false);
 
 /// Clears what `part` still holds of a position or an entry that was dropped
 /// and is given again in one evaluation (TIME-7: it is a new one). hgraph's

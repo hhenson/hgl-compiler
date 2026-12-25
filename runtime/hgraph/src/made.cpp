@@ -83,19 +83,22 @@ void publish_positions(const hgraph::TSOutputView& target, const hgraph::TSInput
     if (children.valid() || size == 0) {
         keyed_detail::forward_map_entry(target, children);
     } else {
-        // TYPE-16: a list keeps its positions where every one lost its value.
-        if (size < target.data_view().indexed_child_count()) {
-            withdraw_tail(target, size);
+        // TYPE-16, SET-1: a list has its positions where none holds a value, as
+        // each lost its own or has only the keys of a dictionary in it.
+        withdraw_tail(target, size);
+        if (size > target.data_view().indexed_child_count()) {
             target.as_list().resize(size);
         }
-        const auto held = target.data_view().indexed_child_count();
-        for (std::size_t at = 0; at < held; ++at) {
+        for (std::size_t at = 0; at < size; ++at) {
             keyed_detail::forward_map_entry(target.indexed_child_at(at), children.indexed_child_at(at));
         }
     }
-    const auto held = std::min(size, target.data_view().indexed_child_count());
-    for (std::size_t at = 0; at < held; ++at) {
-        follow_keys(target.indexed_child_at(at), children.indexed_child_at(at));
+    if (keyed_detail::holds_dictionary(*children.schema()->element_ts())) {
+        const auto held = std::min(size, target.data_view().indexed_child_count());
+        for (std::size_t at = 0; at < held; ++at) {
+            // Not `follow_keys`: a position without a value can have keys.
+            keyed_detail::forward_silent_keys(target.indexed_child_at(at), children.indexed_child_at(at));
+        }
     }
 }
 

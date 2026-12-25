@@ -251,14 +251,15 @@ void detail::revived(const hgraph::TSOutputView& part) {
     }
 }
 
-void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool within_moved) {
     const auto* schema = target.schema();
     if (!can_drop(*schema)) {
         return;
     }
     // CTRL-2: the delta of a source that follows another connection now does
-    // not name all that the one before held.
-    const bool moved = source.delta_is_sampled_rebind();
+    // not name all that the one before held. hgraph says it of the root of what
+    // moved, so what is within is told.
+    const bool moved = within_moved || source.delta_is_sampled_rebind();
     if (schema->kind == hgraph::TSTypeKind::TSD) {
         const auto held = target.as_dict();
         const auto input = source.as_dict();
@@ -277,8 +278,8 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
         }
         if (can_drop(*schema->element_ts())) {
             for (const auto& [key, child] : input.items()) {
-                if ((moved || child.modified()) && held.contains(key)) {
-                    withdraw_lost(held.at(key), child);
+                if ((moved || child.modified() || child.delta_is_sampled_rebind()) && held.contains(key)) {
+                    withdraw_lost(held.at(key), child, moved);
                 }
             }
         }
@@ -292,7 +293,7 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
     for (std::size_t index = 0; index < both; ++index) {
         const auto child = source.indexed_child_at(index);
         if (moved || child.modified() || child.delta_is_sampled_rebind()) {
-            withdraw_lost(target.indexed_child_at(index), child);
+            withdraw_lost(target.indexed_child_at(index), child, moved);
         }
     }
 }
