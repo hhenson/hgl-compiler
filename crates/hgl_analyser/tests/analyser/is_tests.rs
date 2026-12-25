@@ -90,6 +90,17 @@ fn the_types_of_a_branch_are_judged_where_it_is_selected() {
     );
 }
 
+/// GEN-7j, condition 2: so they are however the instance is reached: by an
+/// operation that a `requires` states (GEN-16), a default (UNIT-8, TYPE-5) or an
+/// `instantiate` request (GEN-8) (#3057).
+#[test]
+fn the_types_of_a_branch_are_judged_however_the_instance_is_reached() {
+    as_annotated(
+        "is_tests.reached.hgl",
+        include_str!("fixtures/is_tests.reached.hgl"),
+    );
+}
+
 /// UNIT-13, CTRL-16: a constant depends on what the selected branch reads, and
 /// on nothing in the other (#3057).
 #[test]
