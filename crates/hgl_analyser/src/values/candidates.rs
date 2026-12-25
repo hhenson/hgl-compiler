@@ -2752,137 +2752,50 @@ impl<'a> Typer<'a> {
             || condition
                 .operations()
                 .any(|node| super::requirements::over_fields(&node));
-        // GEN-3: "`requires` may use type/category membership,
-        // equalities ...". What a generic parameter of the candidate
-        // stands for at this call, and what a type written in the
-        // condition means with those in place.
-        let own: Vec<Location> = signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
-        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
-        let type_of = |name: &str| -> Option<Type> {
-            let index = signature
-                .generics
-                .iter()
-                .position(|generic| generic.name == name)?;
-            match generics.get(index)? {
-                Argument::Type(ty) => Some(ty.clone()),
-                Argument::Constant(_) | Argument::NoResult => None,
-            }
-        };
-        let program = self.env.program;
-        let written = |node: &SourceUse| -> Option<Type> {
-            let read = program.written_of(node.owner, node.used)?;
-            let ty = placed(substitute_within(&read.ty, &map), &own);
-            whole(&ty).then_some(ty)
-        };
-        // GEN-16: "a named operator requirement tests callability with
-        // the supplied types." Each one the condition states is tested
-        // where the reading of the condition comes to it, so a side the
-        // Boolean connectives never reach, or an option's relation that
-        // settles the condition first, tests nothing (GEN-15, GEN-6).
-        let program = self.env.program;
-        // GEN-10, GEN-16: a type pack that a requirement spells, as in
-        // `tuple<A, Ts>`, is supplied as the types this trial gives it.
-        let packs =
-            (!type_packs.is_empty()).then(|| PackTypes::new(&signature.generics, type_packs));
-        let supplied = |node: &SourceUse| -> Option<Type> {
-            let Some(packs) = &packs else {
-                return written(node);
-            };
-            let read = program.written_of(node.owner, node.used)?;
-            let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
-            whole(&ty).then_some(ty)
-        };
         // GEN-7b: what the body states of its own parameters, `N != 0`,
         // holds of a candidate that asks the same of them (#778).
         let stated = self.stated_parts((module, declaration), (generics, type_packs), &condition);
-        let before = self.before_condition();
-        let typer = RefCell::new(self);
-        let callable = |node: &SourceUse| -> Option<bool> {
-            if let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site()) {
-                return *answer;
-            }
-            let mut typer = typer.borrow_mut();
-            let file = node.at().file;
-            let (operator, operands, result, asking) = super::requirements::read_requirement(
-                &typer,
-                (module, declaration),
-                node,
-                &supplied,
-                &map,
-            )?;
-            typer.callable((operator, &asking), (file, operands), result.as_ref(), node)
-        };
-        // The value an option has at this call: what the call gives
-        // it, or its default, the candidate's and then, for one of the
-        // operator's own parameters, the operator's. `None` when it is
-        // no constant this pass reads. Each is a value of the option's
-        // type (EXPR-5): what `instance` resolved for a generic value
-        // parameter, and what is given or defaulted for a parameter.
-        let option_type = |name: &str| -> Option<Type> {
-            if let Some(generic) = signature.generics.iter().position(|generic| {
-                matches!(generic.kind, GenericKind::Value(_)) && generic.name == name
-            }) {
-                return match &signature.generics[generic].kind {
-                    GenericKind::Value(ty) => Some(ty.clone()),
-                    _ => None,
-                };
-            }
-            signature
+        let program = self.env.program;
+        // GEN-6: the value an option parameter has at this call: what the
+        // call gives it, or its default, the candidate's and then, for one
+        // of the operator's own parameters, the operator's. `None` when it
+        // is no constant this pass reads. Generic value parameters are
+        // supplied through `generics` in `requires_told_with_options`.
+        let option_names = condition_option_names(program, &condition, &signature.parameters);
+        let mut options: Vec<super::requirements::CandidateOption> = Vec::new();
+        for name in &option_names {
+            let Some(index) = signature
                 .parameters
                 .iter()
-                .find(|parameter| parameter.name == name)
-                .map(|parameter| parameter.ty.clone())
-        };
-        let value_of = |name: &str| -> Option<ConstantValue> {
-            // An option that selects: a generic value parameter.
-            let generic = signature.generics.iter().position(|generic| {
-                matches!(generic.kind, GenericKind::Value(_)) && generic.name == name
-            });
-            if let Some(generic) = generic {
-                return match generics.get(generic) {
-                    Some(Argument::Constant(constant)) => Some(constant.value.clone()),
-                    _ => None,
-                };
-            }
-            let index = signature
-                .parameters
-                .iter()
-                .position(|parameter| parameter.name == name)?;
+                .position(|parameter| parameter.name == *name)
+            else {
+                continue;
+            };
             let ty = &signature.parameters[index].ty;
             let argument = bound
                 .iter()
                 .position(|&place| place == Place::Parameter(index));
-            if let Some(position) = argument {
-                return typer
-                    .borrow()
-                    .option_constant(&given[position], Some(ty))?
-                    .ok();
+            let value = if let Some(position) = argument {
+                self.option_constant(&given[position], Some(ty))
+                    .and_then(Result::ok)
+            } else {
+                // A default and the file it is written in: the candidate's,
+                // or else the operator's.
+                let default =
+                    default_at(program, candidate, &signature.parameters[index]).or_else(|| {
+                        declared[index]
+                            .and_then(|parameter| default_at(program, operator, parameter))
+                    });
+                match default {
+                    Some(default) => self.read_value(default.view(), Some(ty)).ok(),
+                    // Written `T?` and left out: it is null.
+                    None => Some(ConstantValue::Null),
+                }
+            };
+            if let Some(value) = value {
+                options.push((name.clone(), ty.clone(), value));
             }
-            // A default and the file it is written in: the candidate's,
-            // or else the operator's.
-            let default = default_at(program, candidate, &signature.parameters[index])
-                .map(|default| (candidate.at.file, default))
-                .or_else(|| {
-                    declared[index]
-                        .and_then(|parameter| default_at(program, operator, parameter))
-                        .map(|default| (operator.at.file, default))
-                });
-            match default {
-                Some((_, default)) => typer.borrow().read_value(default.view(), Some(ty)).ok(),
-                // Written `T?` and left out: it is null.
-                None => Some(ConstantValue::Null),
-            }
-        };
-        // What a constant the condition compares an option with comes
-        // to, read where the candidate is written.
-        let constant = |node: &SourceUse, name: &str| -> Option<ConstantValue> {
-            let ty = option_type(name)?;
-            typer.borrow().read_value(node.view(), Some(&ty)).ok()
-        };
+        }
         // GEN-3: a condition not told is no admission either way. What the
         // call leaves open, an option given at run time or a type of the
         // caller's, is for the caller to settle. Where it leaves nothing
@@ -2890,109 +2803,65 @@ impl<'a> Typer<'a> {
         // not taken to hold: the call says so where that candidate could be
         // the one it takes ([`selection::rank`]). A requirement the
         // condition names can be what is not judged.
-        let earlier = typer.borrow_mut().solver.replace_unjudged(None);
-        let misdeclared = typer.borrow().solver.misdeclared();
-        let verdict = |held: Option<bool>, unvalued: Option<Unvalued>| {
-            // ERR-9: the operator the condition names is reported where
-            // it is declared.
-            let reported = typer.borrow().solver.misdeclared() > misdeclared;
-            let below = typer.borrow_mut().solver.replace_unjudged(earlier);
-            match held {
-                Some(true) => Admits::Yes,
-                Some(false) if option_guard || quantified => Admits::Guarded,
-                Some(false) => Admits::No,
-                None => {
-                    // One rejected where it is written is not reported again
-                    // at a call (ERR-9).
-                    if super::requirements::rejected_where_written(
-                        typer.borrow().results.diagnostics,
-                        &condition,
-                    ) {
-                        return Admits::Unknown(below);
-                    }
-                    let constant = unvalued == Some(Unvalued::Constant);
-                    let known = || {
-                        // A pack's own argument says nothing of it: the
-                        // types it takes are in `type_packs`.
-                        let one = signature.generics.iter().zip(generics);
-                        one.filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-                            .all(|(_, given)| {
-                                super::requirements::all_known(std::slice::from_ref(given))
-                            })
-                            && type_packs.iter().all(|pack| {
-                                pack.types
-                                    .iter()
-                                    .all(|ty| whole(ty) && !names_parameter(ty))
-                            })
-                            && condition_option_names(program, &condition, &signature.parameters)
+        let earlier = self.solver.replace_unjudged(None);
+        let misdeclared = self.solver.misdeclared();
+        // GEN-3, GEN-3e, GEN-7b, GEN-7c: judge every candidate `requires`
+        // through `requires_holds` (via `requires_told_with_options`), so
+        // substituted compound types mentioning the caller's own generic
+        // parameters keep their symbolic identity during recursive
+        // self-calls while unsupplied parameters stay unknown.
+        let (held, unvalued) = self
+            .requires_told_with_options(
+                (module, declaration),
+                (generics, type_packs),
+                (&laws, &stated),
+                &options,
+            )
+            .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
+        // ERR-9: the operator the condition names is reported where
+        // it is declared.
+        let reported = self.solver.misdeclared() > misdeclared;
+        let below = self.solver.replace_unjudged(earlier);
+        match held {
+            Some(true) => Admits::Yes,
+            Some(false) if option_guard || quantified => Admits::Guarded,
+            Some(false) => Admits::No,
+            None => {
+                // One rejected where it is written is not reported again
+                // at a call (ERR-9).
+                if super::requirements::rejected_where_written(self.results.diagnostics, &condition)
+                {
+                    return Admits::Unknown(below);
+                }
+                let constant = unvalued == Some(Unvalued::Constant);
+                let known = || {
+                    // A pack's own argument says nothing of it: the
+                    // types it takes are in `type_packs`.
+                    let one = signature.generics.iter().zip(generics);
+                    one.filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+                        .all(|(_, given)| {
+                            super::requirements::all_known(std::slice::from_ref(given))
+                        })
+                        && type_packs.iter().all(|pack| {
+                            pack.types
                                 .iter()
-                                .all(|name| {
-                                    value_of(name).is_some_and(|value| {
-                                        super::requirements::resolved_default_constant(&value)
-                                    })
-                                })
-                    };
-                    let own =
-                        (constant || below.is_none() && !reported && known()).then_some(Unjudged {
-                            candidate: (module, declaration),
-                            constant,
-                        });
-                    Admits::Unknown(own.or(below))
-                }
+                                .all(|ty| whole(ty) && !names_parameter(ty))
+                        })
+                        && option_names.iter().all(|name| {
+                            options.iter().any(|(option, _, value)| {
+                                option == name
+                                    && super::requirements::resolved_default_constant(value)
+                            })
+                        })
+                };
+                let own =
+                    (constant || below.is_none() && !reported && known()).then_some(Unjudged {
+                        candidate: (module, declaration),
+                        constant,
+                    });
+                Admits::Unknown(own.or(below))
             }
-        };
-        if quantified {
-            // GEN-6: the options the condition names keep the values
-            // this call gives them, a default included.
-            let mut options: Vec<super::requirements::CandidateOption> = Vec::new();
-            for name in condition_option_names(program, &condition, &signature.parameters) {
-                if let (Some(ty), Some(value)) = (option_type(&name), value_of(&name)) {
-                    options.push((name, ty, value));
-                }
-            }
-            let (held, unvalued) = typer
-                .borrow_mut()
-                .requires_told_with_options(
-                    (module, declaration),
-                    (generics, type_packs),
-                    (&laws, &stated),
-                    &options,
-                )
-                .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
-            return verdict(held, unvalued);
         }
-        let unvalued = std::cell::Cell::new(None);
-        let condition_of: Condition = Condition {
-            program,
-            stated: &stated,
-            value_of: &value_of,
-            constant: &constant,
-            equal: &|left, right, keys| {
-                super::constants::equal_operands(
-                    (left, right),
-                    &signature.generics,
-                    &[map.as_slice(), keys].concat(),
-                    (program, &typer.borrow().constants),
-                )
-            },
-            type_of: &type_of,
-            declared: &|name| {
-                let ty = program.specialize_type(&option_type(name)?, &map);
-                (whole(&ty) && !names_parameter(&ty)).then_some(ty)
-            },
-            annotation: &supplied,
-            callable: &callable,
-            caller_type: &|node| {
-                node.name()
-                    .and_then(|name| type_of(name.text.as_ref()))
-                    .or_else(|| written(node))
-            },
-            unvalued: &unvalued,
-            open_alternatives: false,
-        };
-        let held = holds(&condition, &condition_of);
-        typer.borrow_mut().condition_read(before, held);
-        verdict(held, unvalued.get())
     }
 
     /// The GEN-18 answers and the option values a candidate's `condition`
