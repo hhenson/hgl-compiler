@@ -35,7 +35,7 @@
 use std::collections::BTreeMap;
 
 use hgl_analyser::hir::{Bind, Body, ExprKind};
-use hgl_analyser::{InterfaceKind, Program, Type};
+use hgl_analyser::{DeclarationKind, InterfaceKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
@@ -554,6 +554,10 @@ impl<'a> Emitter<'a> {
             let opened = format!("const ::{}::run_pools pools_;", crate::runtime::NAMESPACE);
             run.options.insert(0, (bind.at, opened));
         }
+        let native = matches!(
+            program.modules[module].declarations[declaration].kind,
+            DeclarationKind::NativeAdaptor | DeclarationKind::NativeAdaptorImplementation
+        );
         let mut scope = Scope::cold(program, written_in);
         let mut held: Vec<Option<String>> = vec![None; signature.parameters.len()];
         for (_, argument) in runtime_arguments(arguments) {
@@ -564,7 +568,7 @@ impl<'a> Emitter<'a> {
             let written = self.expression(&mut scope, &argument.value);
             held[index] = Some(self.held_option(
                 &mut scope,
-                &signature.parameters[index],
+                (&signature.parameters[index], native),
                 written,
                 bind.at,
                 &mut run.options,
@@ -581,7 +585,7 @@ impl<'a> Emitter<'a> {
             };
             held[index] = Some(self.held_option(
                 &mut scope,
-                parameter,
+                (parameter, native),
                 written,
                 bind.at,
                 &mut run.options,
@@ -590,18 +594,20 @@ impl<'a> Emitter<'a> {
         held.into_iter().collect()
     }
 
-    /// Holds the option `parameter`, written as `written`, in `options`.
+    /// Holds the option `parameter` of an adaptor, `native` or not, written as
+    /// `written`, in `options`.
     fn held_option(
         &mut self,
         scope: &mut Scope,
-        parameter: &hgl_analyser::Parameter,
+        (parameter, native): (&hgl_analyser::Parameter, bool),
         written: String,
         at: Location,
         options: &mut Vec<(Location, String)>,
     ) -> Option<String> {
-        // An adaptor is given a pool where its option has none, the run's own.
+        // A native adaptor is given a pool where its option has none, the run's
+        // own. One of HGL has the option as it is written, a null too.
         let (ty, written) = match &parameter.ty {
-            Type::Nullable(pool) if pool_option(self.program, pool) => (
+            Type::Nullable(pool) if native && pool_option(self.program, pool) => (
                 self.written_type(pool, parameter.at)?,
                 format!("::{}::given_pool({written})", crate::runtime::NAMESPACE),
             ),

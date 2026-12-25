@@ -27,7 +27,8 @@ adaptor far serves held {
     held = wire{path: "b"}()
 }
 feed used() -> atomic<tuple<i64, i64>>
-adaptor both serves used {
+# Nothing reads its option, which a run gives it all the same.
+adaptor both{unread: BufferPool? = null} serves used {
     let now = in_use(held{path: "a"}(), held{path: "b"}())
     rests(now)
     used = now
@@ -50,7 +51,7 @@ const fn values(trace: list<tuple<datetime, tuple<i64, i64>>>) -> list<tuple<i64
 
 # One `bind`, two runs: each has its own `FEEDS`, which its two links share.
 integration_test each_run_has_its_own_pool {
-    bind both
+    bind both{unread: OTHER}
     bind near at "a"
     bind far at "b"
     bind rest
@@ -65,7 +66,7 @@ integration_test each_run_has_its_own_pool {
 
 # A `bind` that names no pool gives the run's own, with a null or with nothing.
 integration_test a_link_with_no_pool_has_the_runs_own {
-    bind both
+    bind both{unread: null}
     bind near at "a"
     bind far at "b"
     bind rest

@@ -277,11 +277,12 @@ bool bytes::fill_buffer(const bytes& more) {
     char* const end = copied_to(buffer.data(), value.Subcord(value.size() - open_, open_));
     (void)copied_to(end, octets.Subcord(0, taken));
     bytes full = std::move(buffer).close(open_ + taken);
+    // Made before the value changes: where the system has no memory for it, the value and `open_` stay as they were.
+    absl::CordBuffer block = absl::CordBuffer::CreateWithCustomLimit(full_block, full_block);
+    put(block, octets.Subcord(taken, octets.size() - taken));
     value.RemoveSuffix(open_);
     value.Append(std::move(access::cord(full)));
-    open_ = octets.size() - taken;
-    absl::CordBuffer block = absl::CordBuffer::CreateWithCustomLimit(full_block, full_block);
-    put(block, octets.Subcord(taken, open_));
+    open_ = block.length();
     value.Append(std::move(block));
     return true;
 }

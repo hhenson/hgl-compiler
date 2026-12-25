@@ -237,7 +237,13 @@ fn query_type_with_bindings_inner(
             let Some(operand) = query.operand(crate::body::terms::Operand::Sole) else {
                 return QueryType::Unresolved;
             };
-            let mut ty = typer.in_type_query(|typer| typer.read_source(&operand, None).ty);
+            let mut ty = typer.in_type_query(|typer| {
+                let value = typer.read_source(&operand, None);
+                // TIME-13, as in [`Typer::type_query_operand`].
+                let locals = typer.flow.locals();
+                program.keep_cold_pools(query.at(), (query.owner, query.used), &value, locals);
+                value.ty
+            });
             if !map.is_empty() {
                 // A nested constructor can keep ordinary value expressions such as
                 // N*2+1 in its nominal arguments. The enclosing Type describes the
@@ -1531,6 +1537,12 @@ impl<'a> Typer<'a> {
                 .results
                 .set_nested_query_selects(enclosing_selection || (querying && selects));
             typer.results.discard_selections(&mark.results);
+            // TIME-13 is asked of every use of a pool, a cold one too.
+            if let Some(value) = &operand {
+                let locals = typer.flow.locals();
+                let program = typer.env.program;
+                program.keep_cold_pools(at, (query.owner, query.used), value, locals);
+            }
             // TYPE-18 evaluates nothing of the operand. Its local
             // effects and deferred calls do not belong to the body.
             typer.restore_read(&mut mark, false);

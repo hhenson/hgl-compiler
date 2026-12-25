@@ -10,23 +10,33 @@
 //! program, where a call has the function it selected and a place its type:
 //!
 //! * what a constant, an option's default or a `bind` gives a place of the
-//!   type `BufferPool` ([`Check::given`]), and that the pool it makes has
+//!   type `BufferPool` ([`Check::root`]), and that the pool it makes has
 //!   admitted settings (core's CAP-9, item 5);
 //! * that a pool is used by a constant's name in the hooks of a node alone,
 //!   and there, as an injected one is, for a property, for a `let`, or for a
 //!   parameter of its type ([`Check::node`]).
+//!
+//! What the typing pass reads and drops is asked the same: the operand of a
+//! `type(...)`, which it keeps for this pass ([`Check::cold`]), and the
+//! constants of a type and of a `requires`, read here from the body tree
+//! ([`Check::settled`]). A branch that a generic declaration leaves to its
+//! instances is asked of each of those.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
+use crate::body::terms::{Head, Primitive, ReadMode, Term, TypeConstructor, Use};
+use crate::body::{OwnerId, Slot, walk};
 use crate::hir::{
     Argument, Bind, Body, Callee, Expr, ExprKind, Local, Node, Stmt, Value, walk_block_nodes_if,
 };
+use crate::instance_set::Instance;
 use crate::known_constants::{INPUT_DEPTH, Reader};
-use crate::program::{DeclarationKind, LocalKind, Program, Role};
+use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program, Role};
+use crate::program_tables::Cold;
 use crate::services::signature_of;
-use crate::types::Type;
+use crate::types::{Detail, Type};
 use crate::{MAKE_BUFFER_POOL, codes, error};
 
 /// Reports each use of a buffer pool that TIME-13 does not admit. Nothing is
@@ -44,12 +54,23 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
             .filter(|found| found.code == Code::Catalogued(codes::CAPABILITY_AS_VALUE))
             .map(|found| found.primary)
             .collect(),
+        locals: HashSet::new(),
         diagnostics,
     };
-    for unit in &program.modules {
+    let mut places = HashMap::new();
+    for (module, unit) in program.modules.iter().enumerate() {
         for (index, declaration) in unit.declarations.iter().enumerate() {
             if let Some(Some(value)) = unit.constants.get(index) {
-                check.root(&value.value, &value.locals, Given::Constant);
+                // One of another type, `any` among them, holds no pool.
+                let pool = matches!(
+                    unit.details.get(index),
+                    Some(Detail::Constant(ty)) if *ty == check.pool
+                );
+                if pool {
+                    check.root(&value.value, &value.locals, Given::Constant);
+                } else {
+                    check.values(&value.value, &value.locals, Place::Elsewhere);
+                }
             }
             let adaptor = matches!(
                 declaration.kind,
@@ -57,18 +78,21 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
                     | DeclarationKind::NativeAdaptor
                     | DeclarationKind::NativeAdaptorImplementation
             );
-            for default in unit.defaults.get(index).into_iter().flatten().flatten() {
-                if adaptor {
+            let defaults = unit.defaults.get(index).into_iter().flatten();
+            for (parameter, default) in defaults.enumerate() {
+                let Some(default) = default else {
+                    continue;
+                };
+                if adaptor && check.option((module, index), Some(parameter)) {
                     check.root(&default.value, &default.locals, Given::Default);
                 } else {
                     check.values(&default.value, &default.locals, Place::Elsewhere);
                 }
             }
-            let place = match declaration.kind.role() {
-                Some(Role::Value) => Place::ValueFunction,
-                _ if crate::phases::is_source(program, declaration) => Place::Source,
-                _ => Place::Elsewhere,
-            };
+            let place = place_of(program, declaration);
+            if let Some(owner) = declaration.owner {
+                places.insert(owner, place);
+            }
             if let Some(Some(body)) = unit.bodies.get(index) {
                 check.body(body, place);
             }
@@ -88,6 +112,22 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
             // kept, and a pool among them is what the call was given.
             check.block(&direct.statements, None, &[], Place::ValueFunction);
         }
+    }
+    for instance in program.instances().instances() {
+        check.instance(instance, &places);
+    }
+    for operand in program.take_cold_pools() {
+        check.cold(&operand, &places);
+    }
+    check.settled();
+}
+
+/// Where the body of `declaration` stands, outside its hooks.
+fn place_of(program: &Program, declaration: &Declaration) -> Place {
+    match declaration.kind.role() {
+        Some(Role::Value) => Place::ValueFunction,
+        _ if crate::phases::is_source(program, declaration) => Place::Source,
+        _ => Place::Elsewhere,
     }
 }
 
@@ -125,6 +165,8 @@ struct Check<'a> {
     /// Where the typing pass has said that a capability is retained (ERR-9:
     /// one report for one fault).
     reported: HashSet<Location>,
+    /// Where each local that is a pool is declared, of the bodies checked.
+    locals: HashSet<Location>,
     diagnostics: &'a mut Diagnostics,
 }
 
@@ -137,8 +179,109 @@ impl Check<'_> {
         self.block(&[], Some(value), locals, place);
     }
 
+    /// Checks the body of a concrete instance, which holds the branches its
+    /// declaration leaves to its arguments (GEN-7). One made with a pool for
+    /// a type that its declaration does not write so is left out: the call
+    /// that gives it one is what is reported (ERR-9).
+    fn instance(&mut self, instance: &Instance, places: &HashMap<OwnerId, Place>) {
+        let (module, declaration) = instance.key().declaration;
+        let Some(declared) = signature_of(self.program, (module, declaration)) else {
+            return;
+        };
+        let given = |ty: &Type| ty.any_part(&|part| *part == self.pool, &|_| false);
+        let made = instance.signature();
+        let mut pairs = made.parameters.iter().zip(&declared.parameters);
+        if pairs.any(|(made, declared)| made.ty != declared.ty && given(&made.ty))
+            || (made.result != declared.result && made.result.as_ref().is_some_and(given))
+        {
+            return;
+        }
+        let place = self.program.modules[module].declarations[declaration]
+            .owner
+            .and_then(|owner| places.get(&owner));
+        let place = place.copied().unwrap_or(Place::Elsewhere);
+        self.body(instance.body(), place);
+        if let Some(lines) = instance.expectations() {
+            self.body(&lines.as_body(), place);
+        }
+    }
+
+    /// Checks the operand of a `type(...)`, where the query stands: in a
+    /// hook, in an anonymous function, or in what its owner is.
+    fn cold(&mut self, operand: &Cold, places: &HashMap<OwnerId, Place>) {
+        let (owner, query) = operand.query;
+        let body = self.program.body_tree.owner(owner);
+        let around = places.get(&owner).copied().unwrap_or(Place::Elsewhere);
+        let place = body
+            .parents
+            .ancestors(query.term)
+            .find_map(|above| match body.term(above.term) {
+                Term::Lambda { .. } => Some(Place::ValueFunction),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Hook(_)),
+                    ..
+                } if around != Place::Source => Some(Place::Hook),
+                _ => None,
+            })
+            .unwrap_or(around);
+        self.values(&operand.value, &operand.locals, place);
+    }
+
+    /// Reports each pool named in what is settled before a run: a list's or
+    /// a window's size (TYPE-10, TYPE-11), and a `requires` (GEN-3). No hook
+    /// holds one, wherever it is written.
+    fn settled(&mut self) {
+        let store = &self.program.body_tree;
+        for (owner, body) in (0..).map(OwnerId).zip(&store.owners) {
+            let mut settled: Vec<Use> = body
+                .roots
+                .iter()
+                .filter(|(slot, _)| *slot == Slot::Requires)
+                .map(|(_, root)| *root)
+                .collect();
+            for reached in walk::reached(body, walk::roots(body)) {
+                if let Term::Apply {
+                    head:
+                        Head::Primitive(Primitive::Type(
+                            TypeConstructor::List | TypeConstructor::RollingWindow,
+                        )),
+                    inputs,
+                } = body.term(reached.term)
+                {
+                    let sizes = inputs.iter().filter(|input| input.mode != ReadMode::Type);
+                    settled.extend(sizes.map(|input| input.value));
+                }
+            }
+            for used in settled
+                .into_iter()
+                .flat_map(|root| walk::references(body, root))
+            {
+                let local = match self.program.binding_of(owner, used) {
+                    Some(Binding::Local { at, .. }) => self.locals.contains(at),
+                    _ => false,
+                };
+                if !local && !self.program.names_pool(owner, used, &self.pool) {
+                    continue;
+                }
+                let file = store.files[body.key.file as usize].file;
+                let at = Location::new(file, body.origin(used.at).span);
+                self.report(
+                    at,
+                    format!(
+                        "`{}` is of a buffer pool, which has nothing to read before its run",
+                        walk::text(body, used)
+                    ),
+                    "a size in a type and a `requires` are settled as the program is checked",
+                );
+            }
+        }
+    }
+
     /// Checks `statements` and `tail`, whose locals are `locals`.
     fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>, locals: &[Local], place: Place) {
+        let pools = locals.iter().filter(|local| self.is_pool(&local.ty));
+        let pools: Vec<_> = pools.map(|local| local.at).collect();
+        self.locals.extend(pools);
         // The expressions met in a place that takes a pool, by their address
         // in the tree: a parent is walked before its children.
         let mut taken = HashSet::new();
@@ -176,10 +319,11 @@ impl Check<'_> {
                 local,
                 value: Some(value),
             }) => {
-                if locals
-                    .get(*local)
-                    .is_some_and(|local| local.kind == LocalKind::Let)
-                {
+                // One of the type `any` would keep the pool as any value.
+                if locals.get(*local).is_some_and(|local| {
+                    local.kind == LocalKind::Let
+                        && (local.ty == self.pool || local.ty == Type::Unknown)
+                }) {
                     taken.insert(std::ptr::from_ref(value));
                 }
                 return true;
@@ -197,14 +341,7 @@ impl Check<'_> {
                 callee, arguments, ..
             } => {
                 if self.makes_pool(callee) {
-                    self.report(
-                        value.at,
-                        format!(
-                            "`{MAKE_BUFFER_POOL}` makes a buffer pool, and is called only as what \
-                             a constant or an adaptor's option is given"
-                        ),
-                        "an option is given one by its default or in a `bind`",
-                    );
+                    self.made(value.at);
                     return false;
                 }
                 // "gives it to a parameter of its type"
@@ -215,8 +352,10 @@ impl Check<'_> {
                 }
                 self.anonymous(callee);
             }
+            // Given as a function, it is called by what takes it (FN-17).
+            ExprKind::StaticCallable(callee) if self.makes_pool(callee) => self.made(value.at),
             ExprKind::StaticCallable(callee) => self.anonymous(callee),
-            _ if value.ty != self.pool => {}
+            _ if !self.is_pool(&value.ty) => {}
             ExprKind::Constant {
                 module,
                 declaration,
@@ -252,6 +391,34 @@ impl Check<'_> {
             };
             self.body(&function.body, place);
         }
+    }
+
+    /// Reports core's `make_buffer_pool` at `at`, where it gives no constant
+    /// and no option.
+    fn made(&mut self, at: Location) {
+        self.report(
+            at,
+            format!(
+                "`{MAKE_BUFFER_POOL}` makes a buffer pool, and is called only as what a constant \
+                 or an adaptor's option of the type `{}` is given",
+                self.pool
+            ),
+            "an option is given one by its default or in a `bind`",
+        );
+    }
+
+    /// True for `BufferPool`, and for the `BufferPool?` of an option.
+    fn is_pool(&self, ty: &Type) -> bool {
+        ty.is_or_admits(&self.pool)
+    }
+
+    /// True where the parameter `index` of the adaptor `adaptor` is written
+    /// with the type `BufferPool` or `BufferPool?`.
+    fn option(&self, adaptor: (usize, usize), index: Option<usize>) -> bool {
+        signature_of(self.program, adaptor)
+            .zip(index)
+            .and_then(|(signature, index)| signature.parameters.get(index))
+            .is_some_and(|option| self.is_pool(&option.ty))
     }
 
     /// Reports the pool `name`, read at `at`, unless `place` uses it so.
@@ -298,17 +465,8 @@ impl Check<'_> {
         let ExprKind::Call { arguments, .. } = &bind.call.kind else {
             return self.values(&bind.call, locals, Place::Elsewhere);
         };
-        let signature = signature_of(self.program, bind.adaptor);
         for argument in arguments {
-            let option = argument
-                .parameter
-                .zip(signature)
-                .and_then(|(index, signature)| signature.parameters.get(index));
-            let pool = option.is_some_and(|option| match &option.ty {
-                Type::Nullable(inner) => **inner == self.pool,
-                ty => *ty == self.pool,
-            });
-            if pool {
+            if self.option(bind.adaptor, argument.parameter) {
                 self.root(&argument.value, locals, Given::Bind);
             } else {
                 self.values(&argument.value, locals, Place::Elsewhere);
@@ -414,10 +572,9 @@ impl Check<'_> {
 
     /// True where `callee` is core's `make_buffer_pool`.
     fn makes_pool(&self, callee: &Callee) -> bool {
-        callee.declaration().is_some_and(|(module, declaration)| {
-            Some(module) == self.program.core()
-                && self.program.modules[module].declarations[declaration].name == MAKE_BUFFER_POOL
-        })
+        callee
+            .declaration()
+            .is_some_and(|callee| self.program.makes_buffer_pool(callee))
     }
 
     /// True where the parameter of `callee` that takes `argument` is written

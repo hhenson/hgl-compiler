@@ -281,3 +281,197 @@ fn held(beat: i64) -> str {
             .collect::<Vec<_>>(),
     );
 }
+
+/// TIME-13, condition 2: a place of another type holds no pool, `any` and
+/// `any?` among them, whether a constant, an option or a `let`.
+#[test]
+fn a_place_of_any_type_takes_no_pool() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+channel wire() -> bytes
+feed pieces() -> bytes
+const FEEDS: BufferPool = make_buffer_pool()
+const MADE: any = make_buffer_pool() #! injectable/capability.as_value TIME-13
+const NAMED: any = FEEDS #! injectable/capability.as_value TIME-13
+const MAYBE: any? = FEEDS #! injectable/capability.as_value TIME-13
+native adaptor link{made: any = make_buffer_pool()} serves wire #! injectable/capability.as_value TIME-13
+native adaptor named{pool: any? = FEEDS} serves wire #! injectable/capability.as_value TIME-13
+adaptor reader{pool: any = FEEDS} serves pieces { pieces = wire() } #! injectable/capability.as_value TIME-13
+native adaptor whole{one: BufferPool? = FEEDS, two: BufferPool = make_buffer_pool()} serves wire
+fn leaked(x: i64) -> any {
+    when {
+        let held: any = FEEDS #! injectable/capability.as_value TIME-13
+        return held
+    }
+}
+fn kept_(x: i64) -> i64 {
+    state store: any = 0
+    when {
+        let held: any? = FEEDS #! injectable/capability.as_value TIME-13
+        let either = if x > 1 { FEEDS } else { null } #! injectable/capability.as_value TIME-13
+        return x
+    }
+}
+test a_bind {
+    bind named{pool: FEEDS} #! injectable/capability.as_value TIME-13
+    assert true
+}
+"#,
+    )]);
+}
+
+/// FN-17, TIME-13: `make_buffer_pool` given as a function would be called by
+/// what takes it, for no constant and no option.
+#[test]
+fn make_buffer_pool_is_given_to_no_function() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn used_by<T>(make: const fn() -> T, read: const fn(T) -> i64) -> i64 => read(make())
+const fn used(pool: BufferPool) -> i64 => pool.used_bytes
+const fn listed<T>(make: const fn() -> T) -> list<T> => [make()]
+const USED: i64 = used_by(make_buffer_pool, used) #! injectable/capability.as_value TIME-13
+fn node(x: i64) -> i64 {
+    when {
+        let made = listed(make_buffer_pool) #! injectable/capability.as_value TIME-13
+        return used_by(make_buffer_pool, used) #! injectable/capability.as_value TIME-13
+    }
+}
+"#,
+    )]);
+}
+
+/// SVC-10, TIME-13: the body of an adaptor of HGL reads its option for
+/// nothing, one of the type `BufferPool?` neither, whatever it asks of it.
+#[test]
+fn an_adaptors_body_reads_no_optional_pool() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+feed pieces() -> bytes
+channel wire() -> bytes
+adaptor direct{pool: BufferPool? = null} serves pieces {
+    let copy = pool #! injectable/capability.as_value TIME-13
+    let many = [pool] #! injectable/capability.as_value TIME-13
+    let pair = (pool, 1) #! injectable/capability.as_value TIME-13
+    if pool == null { } #! injectable/capability.as_value TIME-13
+    pieces = wire()
+}
+adaptor quiet{pool: BufferPool? = null} serves pieces { pieces = wire() }
+const FEEDS: BufferPool = make_buffer_pool()
+test binds {
+    bind quiet{pool: null} at "a"
+    bind quiet{pool: FEEDS} at "b"
+    assert true
+}
+"#,
+    )]);
+}
+
+/// TYPE-18, TIME-13: the operand of a `type(...)` is held to what is around
+/// it, though nothing evaluates it.
+#[test]
+fn a_type_query_uses_a_pool_as_what_is_around_it_does() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const FEEDS: BufferPool = make_buffer_pool()
+const MADE: Type = type(make_buffer_pool()) #! injectable/capability.as_value TIME-13
+const READ: Type = type(FEEDS.used_bytes) #! injectable/capability.as_value TIME-13
+const fn named() -> Type => type(FEEDS.used_bytes) #! injectable/capability.as_value TIME-13
+const fn given(pool: BufferPool) -> Type => type(pool.used_bytes)
+const fn used(pool: BufferPool) -> i64 => pool.used_bytes
+const fn boxed<T>(value: T) -> list<T> => [value]
+const fn run_it(f: const fn(i64) -> Type) -> Type => f(1)
+fn node(x: i64) -> i64 {
+    inject buffer_pool
+    when {
+        let one = type(FEEDS.used_bytes)
+        let two = type(used(FEEDS) + buffer_pool.used_bytes)
+        let three = type(type(FEEDS.used_bytes))
+        let four = type({
+            let held = FEEDS
+            held.used_bytes
+        })
+        let listed = type([FEEDS]) #! injectable/capability.as_value TIME-13
+        let made = type(make_buffer_pool()) #! injectable/capability.as_value TIME-13
+        let whole = type(FEEDS) #! injectable/capability.as_value TIME-13
+        let held = type(boxed(FEEDS)) #! injectable/capability.as_value TIME-13
+        let within = run_it(fn(n) => type(FEEDS.used_bytes)) #! injectable/capability.as_value TIME-13
+        return x
+    }
+}
+fn graph(x: i64) -> i64 {
+    let one = type(FEEDS.used_bytes) #! injectable/capability.as_value TIME-13
+    return x
+}
+fn source() -> i64 {
+    cache one: Type = type(FEEDS.used_bytes) #! injectable/capability.as_value TIME-13
+    { yield 1us: 1 }
+}
+"#,
+    )]);
+}
+
+/// TYPE-10, TYPE-11, GEN-3: a size in a type and a `requires` are settled as
+/// the program is checked, when no run has a pool, also in a hook.
+#[test]
+fn a_size_and_a_requirement_read_no_pool() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const FEEDS: BufferPool = make_buffer_pool()
+const SIZE: i64 = 3
+struct Fixed { xs: list<i64, SIZE> }
+struct Bad {
+    xs: list<i64, FEEDS.used_bytes> #! injectable/capability.as_value TIME-13
+    inner: tuple<i64, list<list<i64, (1 + FEEDS.kept_bytes)>, 3>> #! injectable/capability.as_value TIME-13
+}
+const fn through(n: i64) -> i64 => n
+fn sized(xs: list<i64, FEEDS.used_bytes>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
+fn called(xs: list<i64, through(FEEDS.used_bytes)>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
+fn made(xs: list<i64, make_buffer_pool().used_bytes>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
+fn windowed(xs: rolling_window<i64, FEEDS.used_bytes>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
+fn node(x: i64) -> i64 {
+    inject buffer_pool
+    when {
+        let held = FEEDS
+        var one: list<i64, FEEDS.used_bytes> = [] #! injectable/capability.as_value TIME-13; type/type.mismatch EXPR-5
+        var two: list<i64, held.used_bytes> = [] #! injectable/capability.as_value TIME-13; type/type.mismatch EXPR-5
+        var three: list<i64, buffer_pool.used_bytes> = [] #! injectable/capability.as_value TIME-13; type/type.mismatch EXPR-5
+        return x
+    }
+}
+const fn same<T>(x: T) -> T requires type(FEEDS.used_bytes) == T => x #! injectable/capability.as_value TIME-13
+"#,
+    )]);
+}
+
+/// GEN-7: a branch that only an instance reads is held to the same, and is
+/// reported once for all of them.
+#[test]
+fn a_branch_left_to_the_instances_is_asked_too() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const FEEDS: BufferPool = make_buffer_pool()
+const fn used(pool: BufferPool) -> i64 => pool.used_bytes
+const fn named<T>(x: T) -> i64 => if T is i64 { FEEDS.used_bytes } else { 2 } #! injectable/capability.as_value TIME-13
+const ONE: i64 = named(1)
+const TWO: i64 = named("a")
+const fn given<T>(x: T, pool: BufferPool) -> i64 => if T is i64 { used(pool) } else { pool.kept_bytes }
+fn node<T>(x: T) -> i64 {
+    when {
+        if T is i64 {
+            let held: any = FEEDS #! injectable/capability.as_value TIME-13
+            let listed = type([FEEDS]) #! injectable/capability.as_value TIME-13
+            return given(1, FEEDS) + given("a", FEEDS)
+        }
+        return 2
+    }
+}
+fn both(x: i64, y: str) -> i64 => node(x) + node(y)
+"#,
+    )]);
+}

@@ -15,7 +15,7 @@ use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
-use crate::{BUFFER_POOL, RUN_CONFIG};
+use crate::{BUFFER_POOL, MAKE_BUFFER_POOL, RUN_CONFIG};
 
 /// FMT-3, CTRL-16: unrolling can give a single pattern term several
 /// calls with different selected arguments. HIR keeps their locations.
@@ -173,6 +173,9 @@ pub struct Program {
     /// declaration states (GEN-16i).
     pub(crate) requirement_uses:
         std::cell::RefCell<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
+    /// The operands of `type(...)` that name a buffer pool, by where each
+    /// is written: `pools` asks TIME-13 of them, and takes them.
+    pub(crate) cold_pool_reads: std::cell::RefCell<HashMap<Location, crate::program_tables::Cold>>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found
@@ -480,6 +483,12 @@ impl Program {
     /// where core is not supplied or declares none.
     pub fn buffer_pool_type(&self) -> Option<Type> {
         self.capability_type(BUFFER_POOL)
+    }
+
+    /// True where `declaration` is core's `make_buffer_pool` (TIME-13).
+    pub(crate) fn makes_buffer_pool(&self, (module, declaration): (usize, usize)) -> bool {
+        Some(module) == self.core()
+            && self.modules[module].declarations[declaration].name == MAKE_BUFFER_POOL
     }
 
     /// The module with this path, written with dots: `pricing.curves`.

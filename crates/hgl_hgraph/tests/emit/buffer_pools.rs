@@ -169,6 +169,43 @@ fn at_a() -> i64 => heard{{path: \"a\"}}()
     has(&unit, "static const ::hglrt::BufferPool", 0);
 }
 
+/// TIME-13, condition 2: an adaptor of HGL has its option as it is written.
+/// A null stays one there, where a native adaptor is given the run's own.
+#[test]
+fn an_adaptor_of_hgl_keeps_the_null_of_its_option() {
+    let source = format!(
+        "{LINK}
+adaptor direct{{pool: BufferPool? = null, n: i64 = 1}} serves heard {{ heard = n }}
+adaptor whole{{pool: BufferPool, n: i64 = 1}} serves heard {{ heard = n }}
+integration_test one_run {{
+    bind direct at \"a\"
+    bind direct{{pool: null}} at \"b\"
+    bind direct{{pool: FEEDS}} at \"c\"
+    bind whole{{pool: FEEDS}} at \"d\"
+    bind reader at \"e\"
+    bind link{{host: \"a\", pool: null}} at \"e\"
+    let first = run{{length: 1ms}} all()
+}}
+fn all() -> i64 => heard{{path: \"a\"}}() + heard{{path: \"b\"}}() + heard{{path: \"c\"}}() + heard{{path: \"d\"}}() + heard{{path: \"e\"}}()
+"
+    );
+    let unit = unit(&source);
+    // The one of the native adaptor.
+    has(&unit, "::hglrt::given_pool(", 1);
+    has(&unit, "const ::hglrt::run_pools pools_;", 1);
+    has(
+        &unit,
+        "const ::std::optional<::hglrt::BufferPool> option_",
+        3,
+    );
+    // `compose` and its body.
+    has(
+        &unit,
+        "[[maybe_unused]] const ::std::optional<::hglrt::BufferPool>& pool_hgl",
+        2,
+    );
+}
+
 /// A run whose `bind`s give no pool is written as it was.
 #[test]
 fn a_run_with_no_pool_opens_none() {
