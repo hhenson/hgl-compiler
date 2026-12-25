@@ -1046,7 +1046,16 @@ impl<'a> Printer<'a> {
                     Err(error) => emitter.unwritten_wire(error),
                 };
                 let schema = emitter.temporal_schema(ty, at)?;
-                Some(format!("({port}).as<{schema}>()"))
+                // TYPE-3, TYPE-9: an `atomic<Child>` connection given where
+                // `atomic<Parent>` is expected converts each whole publication.
+                if matches!(ty.omission_removed(), Type::Atomic(_)) {
+                    Some(format!(
+                        "::{}::atomic_parent<{schema}>({WIRING}, {port})",
+                        runtime::NAMESPACE
+                    ))
+                } else {
+                    Some(format!("({port}).as<{schema}>()"))
+                }
             }
             Wired::Child { parent, of, by, .. } => {
                 Some(self.child(emitter, scope, wire, parent, of, by))

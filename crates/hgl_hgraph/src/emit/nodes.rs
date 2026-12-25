@@ -2075,12 +2075,43 @@ pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &T
     let native = super::configuration::native(program, ty);
     match ty {
         Type::Scalar(hgl_analyser::Scalar::F64) => false,
-        Type::Named { .. } if super::configuration::bundle(program, ty) => false,
+        // TYPE-3, NUM-2: an abstract struct field is held as an opaque scalar
+        // whose `==` treats `-0.0` and `0.0` as equal.
+        Type::Named { .. } if super::configuration::bundle(program, ty) => {
+            holds_abstract(program, ty, 0)
+        }
         Type::Atomic(payload) if native => inner(payload),
         Type::Tuple(positions) if native => positions.iter().any(inner),
         Type::List { element, .. } if native => inner(element),
         Type::Nullable(payload) if super::configuration::native(program, payload) => inner(payload),
         _ => holds_f64(program, ty, 0),
+    }
+}
+
+/// True where `ty` is an abstract struct or holds one at any depth.
+fn holds_abstract(program: &hgl_analyser::Program, ty: &Type, depth: usize) -> bool {
+    if depth > 32 {
+        return true;
+    }
+    let inner = |ty: &Type| holds_abstract(program, ty, depth + 1);
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } if hgl_lower::types::inherited(program, *module, *declaration) => true,
+        Type::Named { .. } => hgl_lower::types::fields_of(program, ty)
+            .is_some_and(|fields| fields.iter().any(|(_, field)| inner(field))),
+        Type::Tuple(positions) => positions.iter().any(inner),
+        Type::List { element, .. }
+        | Type::Set(element)
+        | Type::Nullable(element)
+        | Type::Delta(element)
+        | Type::Atomic(element)
+        | Type::RollingWindow { value: element, .. } => inner(element),
+        Type::Dict { key, value } => inner(key) || inner(value),
+        Type::Result { value, error } => inner(value) || inner(error),
+        _ => false,
     }
 }
 
@@ -2103,6 +2134,12 @@ fn holds_f64(program: &hgl_analyser::Program, ty: &Type, depth: usize) -> bool {
         Type::Dict { key, value } => inner(key) || inner(value),
         Type::Nullable(payload) | Type::Delta(payload) | Type::Atomic(payload) => inner(payload),
         Type::Result { value, error } => inner(value) || inner(error),
+        // TYPE-3, NUM-2: an abstract struct may hold a descendant with `f64`.
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } if hgl_lower::types::inherited(program, *module, *declaration) => true,
         Type::Named { .. } => hgl_lower::types::fields_of(program, ty)
             .is_some_and(|fields| fields.iter().any(|(_, field)| inner(field))),
         _ => false,
