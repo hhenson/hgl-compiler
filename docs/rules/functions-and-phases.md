@@ -51,6 +51,7 @@ hgraph: partial
   or returned from a graph.
 - A nonempty tuple with supported member forms publishes all its positions together
   at graph start (TIME-7).
+- A value of an ordinary type `T?`, a null among them, publishes once at graph start (#449).
 - An ordinary struct wired into an `atomic` of it publishes once on its one endpoint
   (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
   wired; two that wire it rank by what their atomics hold. Atomic lists, sets,

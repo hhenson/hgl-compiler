@@ -12,9 +12,10 @@ mod lifting;
 mod mapping;
 pub mod readers;
 mod reads;
+mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
-pub use children::{Follow, Parts, Replacement, SavedParents, Selector};
+pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
@@ -599,6 +600,9 @@ impl<'a, 'p> Builder<'a, 'p> {
         {
             return result;
         }
+        if let Some(lifted) = self.lift_written(expr) {
+            return lifted;
+        }
         match &expr.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) if (site.is_connection)(*local) => {
                 // ERR-12: a refined local still holds its declared connection.
@@ -621,8 +625,11 @@ impl<'a, 'p> Builder<'a, 'p> {
                 entry,
                 ..
             } => Ok(self.comprehension(expr, names, sequence, entry)),
-            ExprKind::Sequence(entries) => self
-                .list(expr, entries)
+            ExprKind::Construct { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Sequence(_)
+            | ExprKind::Pairs(_) => self
+                .made(expr)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
             ExprKind::Capture(call) => self.capture(expr, call),
             ExprKind::Receive { form, call, .. } => self.receive(expr, *form, call),
@@ -675,7 +682,6 @@ impl<'a, 'p> Builder<'a, 'p> {
                     } => return Ok(self.block(expr, statements, tail)),
                     ExprKind::Block { .. } => &reasons::WIRE_BLOCK,
                     ExprKind::Call { .. } => &reasons::WIRE_NATIVE,
-                    ExprKind::Construct { .. } | ExprKind::Tuple(_) => &reasons::WIRE_SEQUENCE,
                     ExprKind::Widen(_) => &reasons::WIRE_WIDEN,
                     _ => &reasons::WIRE_CONNECTION,
                 };

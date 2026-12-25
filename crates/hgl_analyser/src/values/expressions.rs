@@ -4,6 +4,7 @@
 //! pass ([`super`]); [`Typer::expression`] hands every other form to the
 //! module that reads it.
 
+use super::candidates::Given;
 use super::deltas::listed;
 use super::modes::Modes;
 use super::read_state::{self, Expected};
@@ -314,11 +315,16 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
                 ..
-            } => self.sequence(node, expected, fit),
+            } => {
+                let reported = self.results.diagnostics.len();
+                let literal = self.sequence(node, expected, fit);
+                self.written_identity(node, expected, literal, reported)
+            }
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
                 ..
             } if !node.view().keyed() => {
+                let reported = self.results.diagnostics.len();
                 let context =
                     not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
                 let (kind, ty) = self.sequence(node, context, fit);
@@ -331,9 +337,13 @@ impl<'a> Typer<'a> {
                     }
                     other => other,
                 };
-                (kind, ty)
+                self.written_identity(node, expected, (kind, ty), reported)
             }
-            _ if node.view().keyed() => self.keyed_literal(node, not_null(expected), fit),
+            _ if node.view().keyed() => {
+                let reported = self.results.diagnostics.len();
+                let literal = self.keyed_literal(node, not_null(expected), fit);
+                self.written_identity(node, expected, literal, reported)
+            }
             Term::Iterate {
                 collect: CollectionMode::List,
                 ..
@@ -1160,6 +1170,83 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// EXPR-33: a set with an entry that is a connection, and a dictionary
+    /// with a key that is one, are calls of core's `make_set_` and
+    /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
+    /// which hold for it. Where core's own candidate is selected it stays
+    /// the literal, which is lifted (FN-6). Where one a program adds is
+    /// (GEN-4a), it is that candidate's call. `reported` is the count of
+    /// reports before `literal` was read.
+    #[inline(never)]
+    fn written_identity(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        literal: (ExprKind, Type),
+        reported: usize,
+    ) -> (ExprKind, Type) {
+        let name = match &literal {
+            (ExprKind::Sequence(entries), Type::Set(_))
+                if entries.iter().any(|entry| self.composes(entry)) =>
+            {
+                "make_set_"
+            }
+            (ExprKind::Pairs(entries), Type::Dict { .. })
+                if entries.iter().any(|(key, _)| self.composes(key)) =>
+            {
+                "make_dict_"
+            }
+            _ => return literal,
+        };
+        let program = self.env.program;
+        let Some(operator) = self.selection.identity(program, name) else {
+            return literal;
+        };
+        if self.results.diagnostics.len() != reported
+            || self
+                .value_candidates(operator)
+                .iter()
+                .all(|&(module, ..)| module == operator.module)
+        {
+            return literal;
+        }
+        let values: Vec<Expr> = match &literal.0 {
+            ExprKind::Sequence(entries) => entries.clone(),
+            ExprKind::Pairs(entries) => entries
+                .iter()
+                .map(|(key, value)| Expr {
+                    kind: ExprKind::Tuple(vec![key.clone(), value.clone()]),
+                    ty: Type::Tuple(vec![key.ty.clone(), value.ty.clone()]),
+                    at: key.at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                })
+                .collect(),
+            _ => return literal,
+        };
+        let given = node
+            .entries()
+            .into_iter()
+            .zip(values)
+            .enumerate()
+            .map(|(position, (entry, value))| Given::read(position, entry, value))
+            .collect();
+        let place = expected.filter(|place| !open(place));
+        let (kind, ty) = self.call_of_literal(name, operator, given, node.at(), &literal.1, place);
+        // GEN-7: a type of a generic declaration's own is known in an
+        // instance, which selects its candidate again.
+        let own = self.env.generic_locations();
+        if let ExprKind::Call { callee, .. } = &kind
+            && !super::inference::mentions(&literal.1, &own)
+            && callee
+                .declaration()
+                .is_some_and(|(module, _)| module == operator.module)
+        {
+            return literal;
+        }
+        (kind, ty)
+    }
+
     fn keyed_literal(
         &mut self,
         node: &SourceUse,
@@ -1216,6 +1303,18 @@ impl<'a> Typer<'a> {
             }
         }
         self.take_back(mark, false);
+        // EXPR-9: a key or a value that is a connection of `signal` rejects
+        // where no other type is expected of it, as an entry of brackets does.
+        let misplaced = expected.is_some_and(|expected| !open(expected));
+        if !misplaced && known.iter().flatten().any(is_signal) {
+            let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
+            let parts: Vec<Expr> = parts
+                .iter()
+                .map(|part| self.expression(part, Some(&Type::Unknown)))
+                .collect();
+            self.signal_entries(&parts, "an entry of a dictionary", "EXPR-9");
+            return (ExprKind::Unread, Type::Unknown);
+        }
         let [key, value] = std::array::from_fn(|side| {
             sequence_element(&known[side].iter().collect::<Vec<_>>(), has_null[side])
         });

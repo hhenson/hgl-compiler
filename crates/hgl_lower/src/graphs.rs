@@ -5,7 +5,9 @@
 //! loop body as a child graph with these (CTRL-2, CTRL-7, CTRL-11,
 //! CTRL-14, CTRL-15).
 
-use crate::calls::{LeftOut, applied_field_default, field_default, left_out, may_fail};
+use crate::calls::{
+    LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
+};
 use crate::instances::Instances;
 use hgl_analyser::hir::{
     Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, Node, Stmt, ValueCategory,
@@ -853,6 +855,8 @@ fn computed_in(
             | ExprKind::Literal(_)
             | ExprKind::Sequence(_)
             | ExprKind::Pairs(_) => true,
+            // NATIVE-6: so is a property, which its provider's function gives.
+            ExprKind::Field { base, .. } => reads_native(base),
             _ => false,
         };
         if computed && may_fail(value) {

@@ -205,11 +205,14 @@ fn bundle_field(
         // they are alone (`lifting`). Core's `response` holds one (CSVC-7).
         Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
-        // or nothing, as hgraph's `Optional` of it (`std::optional<S>`).
+        // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
+        // an optional error or result (ERR-15) the atomic it is.
         Type::Nullable(inner)
             if matches!(
                 **inner,
                 Type::Scalar(_)
+                    | Type::Error
+                    | Type::Result { .. }
                     | Type::Named {
                         kind: NamedKind::Struct,
                         ..
@@ -1025,7 +1028,7 @@ impl Emitter<'_> {
                 };
                 let child = format!("::{ns}::field_port<{index}>({port})");
                 if save_parent {
-                    printer.saved.save(port, index);
+                    printer.saved.save(port, super::graphs::Slot::Field(index));
                 }
                 child
             }

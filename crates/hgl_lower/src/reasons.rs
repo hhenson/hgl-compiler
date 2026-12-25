@@ -243,6 +243,15 @@ pub const WIRE_SEQUENCE: Reason = Reason {
     issue: None,
 };
 
+/// TYPE-5: a field left out, whose default the struct's type arguments give
+/// no form.
+pub const WIRE_FIELD_DEFAULT: Reason = Reason {
+    name: "WIRE_FIELD_DEFAULT",
+    text: "a default of a generic struct's field",
+    rule: Some("TYPE-5"),
+    issue: Some(728),
+};
+
 /// MAP-9: a keyed map with a const key parameter.
 pub const MAP_CONST_KEY: Reason = Reason {
     name: "MAP_CONST_KEY",
@@ -363,14 +372,6 @@ pub const COMPOSED_SOURCE_SIZE: Reason = Reason {
     issue: None,
 };
 
-/// EXPR-17: a value made of connections.
-pub const UNSIZED_COMPOSED_LIST: Reason = Reason {
-    name: "UNSIZED_COMPOSED_LIST",
-    text: "a value made of connections",
-    rule: Some("EXPR-17"),
-    issue: Some(1327),
-};
-
 /// CEVAL-1: an eval whose target lowering cannot read as a call of a function.
 pub const EVAL_TARGET: Reason = Reason {
     name: "EVAL_TARGET",
@@ -452,6 +453,7 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_PLACE,
     &WIRE_CHILD,
     &WIRE_SEQUENCE,
+    &WIRE_FIELD_DEFAULT,
     &MAP_CONST_KEY,
     &MAP_FUNCTION,
     &MAP_KEYS,
@@ -463,7 +465,6 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_BLOCK,
     &COMPOSED_LIST_SIZE,
     &COMPOSED_SOURCE_SIZE,
-    &UNSIZED_COMPOSED_LIST,
     &WIRE_NATIVE,
     &WIRE_CALL,
     &WIRE_CAPTURE,

@@ -32,6 +32,20 @@ test a_struct_and_an_atomic {
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
 }
 
+fn quoted(bid: i64) -> Quote => Quote(bid: bid, ask: 3)
+fn both(bid: i64, ask: i64) -> tuple<i64, i64> => (bid, ask)
+fn by_name(bid: i64) -> dict<str, i64> => {"bid": bid}
+fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
+fn under(name: str, bid: i64) -> dict<str, i64> => {name: bid}
+
+test of_connections {
+    assert eval quoted(bid: [1, 2]) == [Quote(bid: 1, ask: 3), delta<Quote>(bid: 2)]
+    assert eval both(bid: [1], ask: [2]) == [(1, 2)]
+    assert eval by_name(bid: [1]) == [["bid": 1]]
+    assert eval members(bid: [1, _], ask: [_, 2]) == [_, [1, 2]]
+    assert eval under(name: ["a"], bid: [_, 1]) == [_, ["a": 1]]
+}
+
 const fn count(prices: dict<str, i64>) -> i64 {
     var number = 0
     for name, price in prices { number += 1 }
@@ -114,4 +128,17 @@ fn resting(book: dict<Level, i64>) -> i64 {
 test keys_with_parts {
     assert eval bought(book: [[Side.buy: 1, Side.sell: 2]]) == [1]
     assert eval resting(book: [[Level(side: Side.buy, price: 10): 7]]) == [7]
+}
+
+abstract struct Shape { area: f64 }
+struct Round : Shape { radius: f64 }
+
+const fn area_of(shape: Shape) -> f64 => shape.area
+const fn wider<T>(a: T, b: T) -> T requires T is Shape =>
+    if area_of(a) < area_of(b) { b } else { a }
+
+test any_type_that_is_a_shape {
+    let dot = Round(area: 0.75, radius: 0.5)
+    let circle = Round(area: 12.5, radius: 2.0)
+    assert wider(dot, circle).radius == 2.0
 }

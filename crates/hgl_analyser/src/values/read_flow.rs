@@ -106,6 +106,19 @@ pub(super) struct Flow {
     /// constant as another or as one written, each with that one, which
     /// is what it stands for in a type (GEN-7, D1). No chain comes back.
     equated: Vec<(Location, Argument)>,
+    /// The structs its `requires` says a type is, or inherits from (GEN-3e,
+    /// GEN-7d).
+    stated_structs: Vec<(StatedOf, Type)>,
+}
+
+/// A type of a body that its `requires` can state a struct for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum StatedOf {
+    /// A type parameter, `T`, or the member of a pack at a key, `Ps[k]`.
+    Type(Type),
+    /// The type of each field of the struct parameter declared here, in a
+    /// loop over them.
+    Fields(Location),
 }
 
 /// Where the loops being read stand: [`Flow::leave_loop`] cuts back to it.
@@ -237,6 +250,12 @@ impl Flow {
     /// The generic value parameters that stand for another (GEN-7, D1).
     pub(super) fn equated(&self) -> &[(Location, Argument)] {
         &self.equated
+    }
+
+    /// The structs that a type of the body is known to be, or to inherit
+    /// from (GEN-7d).
+    pub(super) fn stated_structs(&self) -> &[(StatedOf, Type)] {
+        &self.stated_structs
     }
 }
 
@@ -462,6 +481,11 @@ impl Flow {
     ) {
         self.bound = bound;
         self.equated = equated;
+    }
+
+    /// Sets which structs the `requires` says its types are (GEN-7d).
+    pub(super) fn state_structs(&mut self, stated: Vec<(StatedOf, Type)>) {
+        self.stated_structs = stated;
     }
 
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
