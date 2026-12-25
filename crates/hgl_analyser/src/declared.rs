@@ -317,11 +317,6 @@ struct Parent {
     id: Id,
     /// The generic arguments it is given.
     arguments: Vec<Argument>,
-    /// True when one of those arguments passes on a type pack of the
-    /// struct that names the parent. How many arguments it stands for,
-    /// and so which parameter each of the others is given to, is then
-    /// not worked out.
-    forwards_pack: bool,
     /// Where it is written, after the `:`.
     at: Location,
 }
@@ -473,6 +468,35 @@ struct MemberBinding<'a> {
     pack: Option<PackBinding>,
 }
 
+/// True where a type pack passed on among `arguments`, `...Us` or
+/// `...list<Us>`, can give an argument to a parameter of `read` that is no
+/// pack: how many it stands for, and so which argument that parameter
+/// takes, is not known. One that falls wholly inside the pack of `read` is
+/// part of what that pack takes (GEN-10, GEN-30). `is_pack` says whether
+/// the parameter declared at a place is a type pack.
+pub(crate) fn splits_pack(
+    read: &StructType,
+    arguments: &[Argument],
+    is_pack: &dyn Fn(Location) -> bool,
+) -> bool {
+    let pack = read
+        .generics
+        .iter()
+        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+    arguments.iter().enumerate().any(|(position, argument)| {
+        let outside = pack.is_none_or(|pack| {
+            let after = read.generics.len() - pack - 1;
+            position < pack || position + after >= arguments.len()
+        });
+        outside
+            && match argument {
+                Argument::Type(Type::Expansion { .. }) => true,
+                Argument::Type(Type::Parameter { at, .. }) => is_pack(*at),
+                _ => false,
+            }
+    })
+}
+
 /// What a struct's type pack takes.
 struct PackBinding {
     /// Where the pack parameter is declared.
@@ -601,10 +625,31 @@ impl Program {
         Some(self.specialize_member(&binding, &read.members.get(index)?.ty))
     }
 
-    /// `ty`, a member's type, with `binding`'s arguments in place.
+    /// `ty`, a member's type or a parent, with `binding`'s arguments in
+    /// place.
     fn specialize_member(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+        self.resolve_instance_type(self.placed(binding, ty))
+    }
+
+    /// `ty`, written in the struct `read` as a member's type or a parent,
+    /// with the struct's generic `arguments` in place and its queries
+    /// (TYPE-18) as they are. `None` as [`Program::specialized_member`], and
+    /// where a type pack among the arguments is not placed ([`splits_pack`]).
+    pub(crate) fn placed_in(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+        ty: &Type,
+    ) -> Option<Type> {
+        let binding = MemberBinding::of(read, arguments)?;
+        (!splits_pack(read, arguments, &|at| self.is_type_pack(at)))
+            .then(|| self.placed(&binding, ty))
+    }
+
+    /// `ty` with `binding`'s arguments in place, its queries as they are.
+    fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
         let Some(pack) = &binding.pack else {
-            return self.specialize_type(ty, &binding.map);
+            return substitute_within(ty, &binding.map);
         };
         if !pack.settled {
             // The pack's arity is not known: a member that names it has
@@ -620,7 +665,7 @@ impl Program {
             return if names_pack {
                 Type::Unknown
             } else {
-                self.specialize_type(ty, &binding.map)
+                substitute_within(ty, &binding.map)
             };
         }
         // `Ts[key]` (GEN-17): the member at the key the struct's
@@ -644,13 +689,13 @@ impl Program {
         } else {
             pack.heaviest
         };
-        self.resolve_instance_type(substitute_with_packs(
+        substitute_with_packs(
             ty,
             &binding.map,
             &indexed,
             &|parameter| (parameter == pack.at).then(|| self.passed_on(&pack.types)),
             bound,
-        ))
+        )
     }
 
     /// GEN-30 (proposed): the types a struct's pack takes, where a pack of
@@ -837,17 +882,9 @@ impl Structs<'_> {
                                     Some((first.at, "first listed here")),
                                 ));
                             } else {
-                                let forwards_pack = arguments.iter().any(|argument| {
-                                    matches!(argument, Argument::Type(Type::Parameter { at, .. })
-                                    if read.generics.iter().any(|generic| {
-                                        generic.at == *at
-                                            && matches!(generic.kind, GenericKind::Pack { .. })
-                                    }))
-                                });
                                 parents.push(Parent {
                                     id: parent,
                                     arguments: arguments.clone(),
-                                    forwards_pack,
                                     at,
                                 });
                             }
@@ -1012,14 +1049,7 @@ impl Structs<'_> {
             // wrong count, which has been reported, leaves the rest as
             // they are.
             for field in &fields.all {
-                // With a pack passed on among the arguments, which one
-                // a parameter is given is not known: a field's type
-                // that names a parameter is not known either.
-                let ty = if parent.forwards_pack && names_parameter(&field.ty) {
-                    Type::Unknown
-                } else {
-                    self.in_place(&field.ty, parent.id, &parent.arguments)
-                };
+                let ty = self.in_place(&field.ty, parent.id, &parent.arguments);
                 let field = Introduced {
                     ty,
                     via,
@@ -1092,25 +1122,22 @@ impl Structs<'_> {
     /// A field's type `ty`, of the generic struct `id`, with `arguments`
     /// in place of that struct's parameters.
     ///
-    /// A pack takes a sequence of the arguments (GEN-2), which this pass
-    /// does not put in place: a type that names the pack is not known.
-    /// A wrong count of arguments has been reported, and leaves the
-    /// parameters past it as they are.
+    /// The parameters take the arguments as those of any application of
+    /// the struct do ([`MemberBinding::of`]). Where they cannot be bound,
+    /// as with too few beside a type pack, which has been reported, or
+    /// with a pack passed on past the struct's own ([`splits_pack`]),
+    /// a type that names a parameter is not known.
     fn in_place(&self, ty: &Type, id: Id, arguments: &[Argument]) -> Type {
         let Some(read) = self.struct_type(id) else {
             return ty.clone();
         };
-        let map = read.single_arguments(arguments);
-        let packs: Vec<Location> = read
-            .generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|generic| generic.at)
-            .collect();
-        if names_one_of(ty, &packs) {
-            return Type::Unknown;
+        let binding = MemberBinding::of(read, arguments)
+            .filter(|_| !splits_pack(read, arguments, &|at| self.packs.contains_key(&at)));
+        match binding {
+            Some(binding) => self.program.specialize_member(&binding, ty),
+            None if names_parameter(ty) => Type::Unknown,
+            None => ty.clone(),
         }
-        self.program.specialize_type(ty, &map)
     }
 
     /// Every field the struct `id` has, its parents' first. A field

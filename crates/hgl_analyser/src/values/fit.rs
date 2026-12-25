@@ -679,19 +679,23 @@ impl<'a> Typer<'a> {
                 continue;
             }
             applications.push(arguments.clone());
-            // Each generic parameter that is no pack, with the argument
-            // it is given.
-            let map: Vec<(Location, &Argument)> = read.single_arguments(arguments);
             // The struct's own parameters: one a parent still names
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
             for parent in &read.parents {
-                let parent = self.env.program.specialize_type(parent, &map);
-                // Where the struct passes a type pack on to its parent,
-                // the pack is not put in place here: the parent may be
+                let program = self.env.program;
+                // Where the struct's arguments cannot be put in place, as
+                // with a type pack not settled yet, the parent may be
                 // the application expected, and nothing is reported of
                 // it (ERR-9). A parameter of the function being read
                 // is a type like any other, and is compared.
+                let parent = program
+                    .placed_in(read, arguments, parent)
+                    .filter(|placed| *placed != Type::Unknown)
+                    .map_or_else(
+                        || parent.clone(),
+                        |placed| program.resolve_instance_type(placed),
+                    );
                 let may_be = names_one_of(&parent, &own) && same_declaration(expected, &parent);
                 if may_be || agree(expected, &parent) {
                     return true;

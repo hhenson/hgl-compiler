@@ -6167,7 +6167,7 @@ test concrete {
             format!("m.hgl:5:8 {kind}"),
             format!("m.hgl:8:8 {kind}"),
             format!("m.hgl:13:17 {kind}"),
-            "m.hgl:13:31 the hgraph target does not write the type `_` yet".to_string(),
+            "m.hgl:14:8 the hgraph target does not write the type `Open<i64>` yet".to_string(),
             format!("m.hgl:15:8 {kind}"),
             format!("m.hgl:17:8 {kind}"),
         ]
