@@ -447,7 +447,7 @@ impl Emitter<'_> {
             }
             None => None,
         };
-        let mut context = Context::new(Kind::Lifted, roles.len(), names::LocalNames::default());
+        let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
         let mut statements = checks;

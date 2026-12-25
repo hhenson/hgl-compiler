@@ -2,7 +2,7 @@
 //! the other captures, under the name it has there. Two of one name stay
 //! apart in the node or the child graph written for the call (#3053).
 
-use super::{Emitted, emit};
+use super::{Emitted, emit, emit_with};
 
 /// Writes `text`, which the target must take whole.
 fn written(text: &str) -> Emitted {
@@ -55,6 +55,47 @@ fn a_lifted_function_names_each_input_of_one_name_apart() {
     for name in ["> y_hgl_l0_,", "> y_hgl_l1_,"] {
         assert!(lists[0].contains(name), "{}", lists[0]);
     }
+}
+
+/// FN-6, FN-12, FN-14: a window is read from its input's view, which the
+/// body names as `eval` declares it.
+#[test]
+fn a_lifted_function_reads_a_window_by_the_name_its_input_has() {
+    let emitted = emit_with(
+        &[(
+            "probe.names.hgl",
+            "module probe.names\n\n\
+             fn collect(reading: i64) -> rolling_window<i64, 3, 2> { when { return reading } }\n\
+             fn direct(step: const fn(list<i64>) -> i64, value: rolling_window<i64, 3, 2>) -> i64 =>\n\
+             \x20   step(value)\n\
+             fn outer(step: const fn(list<i64>) -> i64, value: rolling_window<i64, 3, 2>) -> i64 =>\n\
+             \x20   direct(fn(y) => step(y) + 1, value)\n\
+             fn nested(y: i64, reading: i64) -> i64 =>\n\
+             \x20   outer(fn(x) => y + x[0], collect(reading))\n",
+        )],
+        &|_| true,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let lists = parameters(&emitted, "lifted_", "static void eval(");
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_labels(&lists[0], &["y#l0", "y#l1"]);
+    let body = emitted
+        .output
+        .files
+        .iter()
+        .find_map(|file| {
+            let (_, after) = file.text.split_once("struct lifted_")?;
+            let (_, body) = after.split_once("static void eval(")?;
+            Some(body.split_once(" compose(")?.0)
+        })
+        .expect("the lifted node");
+    let (declared, read) = body.split_once('\n').expect("the parameters' line");
+    for name in ["y_hgl_l0_", "y_hgl_l1_"] {
+        assert!(declared.contains(name), "{declared}");
+        assert!(read.contains(name), "{read}");
+    }
+    // Neither is read by the name they share.
+    assert!(!read.replace("y_hgl_l", "").contains("y_hgl"), "{read}");
 }
 
 /// ERR-7, FN-14: the same inside a `capture`, with a configuration of the
