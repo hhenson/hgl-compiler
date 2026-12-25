@@ -58,9 +58,11 @@ class generator : public std::ranges::view_interface<generator<T>> {
         /// owns the frame, destroys it.
         std::suspend_always final_suspend() const noexcept { return {}; }
 
-        /// `co_yield` of an rvalue: the body suspends with the value where it
-        /// is, a temporary of the `co_yield` expression, which lives until
-        /// the body is resumed.
+        /// `co_yield` of an rvalue: stores its address and suspends with the
+        /// value where it is. For a temporary of the `co_yield` expression,
+        /// that temporary lives until the body is resumed; for a moved local
+        /// of the coroutine frame (`co_yield std::move(local)`), the frame
+        /// local remains alive through suspension.
         std::suspend_always yield_value(T&& value) noexcept {
             yielded_ = std::addressof(value);
             return {};
