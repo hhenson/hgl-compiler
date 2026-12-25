@@ -1873,7 +1873,13 @@ impl<'a> Typer<'a> {
             || (of == Type::Scalar(Scalar::Bool) && bool_sides(&seen) == (true, true));
         let cases_return = !ends.is_empty() && ends.iter().all(|(_, returned)| *returned);
         if self.modes.graph() {
-            let waits = open(&selector.ty) && default.is_none() && cases_return;
+            let waits = self.switch_waits_for_instance(
+                &selector.ty,
+                &of,
+                members,
+                &cases,
+                default.is_none() && !exhaustive && cases_return,
+            );
             self.flow.record_returning_tail(at, waits.then(|| vec![at]));
         }
         if exhaustive && !ends.is_empty() {
@@ -1919,6 +1925,42 @@ impl<'a> Typer<'a> {
             default,
             at,
         }
+    }
+
+    /// CTRL-6, GEN-7: whether a non-exhaustive returning `switch` in a
+    /// graph can still be proved complete when an instance settles it.
+    /// Only a generic declaration body can be specialized; `any` never
+    /// settles to a `bool` or enum, nor can `i64`/`str` labels cover one.
+    fn switch_waits_for_instance(
+        &self,
+        selector: &Type,
+        of: &Type,
+        members: Option<usize>,
+        cases: &[hir::Case],
+        returning_without_default: bool,
+    ) -> bool {
+        if !returning_without_default
+            || self.env.signature.generics.is_empty()
+            || !self.env.instance().is_empty()
+        {
+            return false;
+        }
+        let coverable_labels = cases.iter().all(|case| {
+            !matches!(
+                case.value,
+                Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
+            ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
+        });
+        if !coverable_labels {
+            return false;
+        }
+        let has_unresolved_label = cases.iter().any(|case| case.value.is_none());
+        let deferred_selector = matches!(selector, Type::Unknown | Type::Parameter { .. });
+        let deferred_bool =
+            *of == Type::Scalar(Scalar::Bool) && has_unresolved_label && cases.len() >= 2;
+        let deferred_enum =
+            members.is_some_and(|count| has_unresolved_label && cases.len() >= count);
+        deferred_selector || deferred_bool || deferred_enum
     }
 
     /// The proof of a graph's continuation goes through its tail only.
@@ -2059,6 +2101,22 @@ pub(crate) fn check_instance_switch_labels(
     });
 }
 
+/// CTRL-6 in an instance: populate each `switch` case label whose value
+/// was unresolved in the generic pass and became concrete after placement
+/// (GEN-13), so instance return-coverage checks and lowering both see it.
+pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Body) {
+    hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
+        let hir::NodeMut::Statement(Stmt::Switch { cases, .. }) = node else {
+            return;
+        };
+        for case in cases {
+            if case.value.is_none() {
+                case.value = placed_label_value(program, &case.label);
+            }
+        }
+    });
+}
+
 /// The value of a label expression the instance's placement gave its
 /// value (GEN-13): the constant the placed expression comes to, read
 /// as the constant reader reads one (GEN-8): a literal, an enum
@@ -2066,7 +2124,7 @@ pub(crate) fn check_instance_switch_labels(
 /// expression of those, which the reader's combiners fold. `None` for
 /// one the instance still does not resolve, which stays unjudged
 /// (CTRL-6, "compared by resolved value").
-fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
+pub(super) fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
     placed_label_constant(program, label, 0)
         .and_then(|constant| children::label(program, &constant, &label.ty))
 }
@@ -2143,6 +2201,20 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
                 &operand(1)?,
             ))
         }
+        ExprKind::Unary { operator, operand } => Some(crate::constant::negated_or_not(
+            *operator,
+            &placed_label_constant(program, operand, links)?,
+        )),
+        ExprKind::Binary {
+            operator,
+            left,
+            right,
+            ..
+        } => Some(crate::constant::combined(
+            *operator,
+            &placed_label_constant(program, left, links)?,
+            &placed_label_constant(program, right, links)?,
+        )),
         ExprKind::Call {
             callee: Callee::Candidate { .. },
             arguments,

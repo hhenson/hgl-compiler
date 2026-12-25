@@ -251,10 +251,12 @@ impl<'a> Typer<'a> {
     /// CTRL-10: a null among them "makes it `T?`", and takes no part in
     /// what T is; nulls alone have no type (TYPE-14).
     ///
-    /// FN-7: a body that gives a value on one path gives one on every
-    /// path: a `return` with none and an end it can reach reject. An end
-    /// that is null (`null_end`) is a value where the result is a `T?`, as
-    /// where that is written.
+    /// FN-7, FN-17c: a body that gives a value on one path gives one on
+    /// every path: an end it can reach rejects, and in value code a
+    /// `return` with none rejects too; in a graph a bare `return` is
+    /// accepted and publishes nothing while selected (CTRL-14). An end
+    /// that is null (`null_end`) is a value where the result is a `T?`,
+    /// as where that is written.
     fn given_result(
         &mut self,
         body: &mut [Stmt],

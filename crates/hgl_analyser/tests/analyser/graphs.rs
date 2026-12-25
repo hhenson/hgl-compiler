@@ -697,6 +697,81 @@ fn a_switch_on_both_values_of_a_bool_is_complete() {
     );
 }
 
+/// CTRL-6, GEN-7: a `switch` on a `bool` or enum whose labels name a
+/// generic value parameter is judged after placement in each instance,
+/// while a `switch` with too few cases rejects at its declaration.
+#[test]
+fn a_generic_switch_with_value_parameter_labels_is_judged_after_placement() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "fn pick<const Key: bool>(const b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case Key: return x\n        case !Key: return -x\n    }\n",
+        "}\n",
+        "fn use_pick_true(x: i64) -> i64 => pick<true>(false, x)\n",
+        "fn use_pick_false(x: i64) -> i64 => pick<false>(false, x)\n",
+        "fn pick_live<const Key: bool>(b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case Key: return x\n        case !Key: return -x\n    }\n",
+        "}\n",
+        "fn use_live_true(b: bool, x: i64) -> i64 => pick_live<true>(b, x)\n",
+        "fn use_live_false(b: bool, x: i64) -> i64 => pick_live<false>(b, x)\n",
+        "fn pair_keys<const A: bool, const B: bool>(const b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case A: return x\n        case B: return -x\n    }\n",
+        "}\n",
+        "fn ok_pair(x: i64) -> i64 => pair_keys<true, false>(false, x)\n",
+        "fn bad_pair(x: i64) -> i64 => pair_keys<true, true>(false, x)\n",
+        "fn single_key<const Key: bool>(const b: bool, x: i64) -> i64 {\n",
+        "    switch b { case Key: return x }\n",
+        "}\n",
+        "fn pick_side<const A: Side, const B: Side>(const s: Side, x: i64) -> i64 {\n",
+        "    switch s {\n        case A: return x\n        case B: return -x\n    }\n",
+        "}\n",
+        "fn ok_side(x: i64) -> i64 => pick_side<Side.buy, Side.sell>(Side.buy, x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:22:14 type/switch.duplicate_label CTRL-6",
+            "m.hgl:27:4 type/return.missing FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-7, CTRL-14: a non-generic graph, or a `switch` on `any` or with
+/// non-coverable labels, has no instance that can prove coverage and
+/// reports `return.missing` at its declaration.
+#[test]
+fn a_non_generic_or_any_switch_does_not_defer_missing_return() {
+    let checked = module(concat!(
+        "fn partial(ready: bool, const k: any) -> i64 {\n",
+        "    if ready { return 1 }\n",
+        "    switch k { case 1: return 2 }\n",
+        "}\n",
+        "fn partial_gen<T>(x: T, ready: bool, const k: any) -> i64 {\n",
+        "    if ready { return 1 }\n",
+        "    switch k { case 1: return 2 }\n",
+        "}\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn partial_int<T>(const input: T) -> i64 {\n",
+        "    let k = if predicate(input) { 1 }\n",
+        "    switch k { case 1: return 2 }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:4 type/return.missing FN-7",
+            "m.hgl:6:4 type/return.missing FN-7",
+            "m.hgl:13:4 type/return.missing FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 and CTRL-14: a graph whose condition an instance settles needs
 /// a value on its continuation where it is declared, called or not.
 #[test]

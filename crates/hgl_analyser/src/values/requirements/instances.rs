@@ -340,6 +340,7 @@ pub(in crate::values) fn instances_hold(
             || test_body(callee, test_candidates)
             || generics.contains(&Argument::NoResult)
             || generic_value_labels.contains(&callee)
+            || has_graph_return_check(program, callee)
     };
     // The instances the calls that give every argument make, each once
     // with every call it is made from: two calls of `wrap<1>` are one
@@ -447,7 +448,8 @@ pub(in crate::values) fn instances_hold(
                 && (recheck_tests
                     || !selecting.is_empty()
                     || !made.answers.is_empty()
-                    || program.has_contextual_pack(made.callee));
+                    || program.has_contextual_pack(made.callee)
+                    || has_graph_return_check(program, made.callee));
             // GEN-7: a required call is of its selected candidate's
             // result in the instance, which its requirement may not say.
             let recheck_results = selecting.iter().any(|call| call.result.is_some())
@@ -2059,6 +2061,15 @@ fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
     crate::instance_set::walk_body_calls(body, &mut |expression| {
         made_at(program, expression, made)
     });
+}
+
+/// True where a generic graph deferred a tail `switch` return-coverage
+/// check to its instances (FN-7, CTRL-6).
+fn has_graph_return_check(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    program.modules[module]
+        .graph_return_checks
+        .get(declaration)
+        .is_some_and(Option::is_some)
 }
 
 /// True where a `switch` of the generic `body` has a label that names a
