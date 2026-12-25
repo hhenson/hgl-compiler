@@ -599,7 +599,9 @@ hgraph: partial
 analyser: partial
 
 - `invalidate` takes only the node's own `out`; a direct value or reference input is `endpoint.argument`.
-- Left: reject definite writes after invalidation (TIME-7).
+- A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
+  A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
+- Left: `invalidate` of a part of `out` (#2024).
 
 hgraph: partial
 
@@ -608,11 +610,13 @@ hgraph: partial
 - Withdrawing a window discards its history (END-3, END-9, #2035).
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
-- Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
-  then invalidating an unset output wakes no subscriber (TIME-7, #1812).
+- `invalidate(out)` clears at once what the output holds and what the evaluation has staged, and
+  marks the evaluation. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
-- Left: fail writes after invalidation at run time (TIME-7). Unsupported output shapes follow TYPE-9.
+- A write that gives the result a value after an invalidation in one evaluation fails with
+  `value.write_after_invalidate`, read with what the result then holds (TIME-7).
+- Left: a write and then an invalidation wake a reader of some results that were not valid (#2026). Unsupported output shapes follow TYPE-9.
 
 ## END-5
 
@@ -1360,9 +1364,9 @@ hgraph: partial
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
-  cancels or a clear or invalidation restores the same membership (#1812).
-- Direct invalidation and restoration of a dictionary with the same keys
-  leaves a key-set subscriber silent (hgraph#2198).
+  cancels or a clear restores the same membership (#1812).
+- An invalidation is not restored in its evaluation (TIME-7). A dictionary
+  published again in a later cycle is a fresh publication, its keys among it.
 - Boolean-keyed dictionary cases cover both membership changes and silent value-only updates on the SDK.
 - A captured key set, direct or through an HGL graph, publishes the same changes and is silent on a value-only update (ERR-7, #897).
 
@@ -1607,11 +1611,11 @@ hgraph: planned
 
 ## COLL-7
 
-analyser: planned
+analyser: done
 
 - Evaluates `make_set_` and `make_dict_` in value code and lifts them for connection entries or keys (#1597).
 
-hgraph: planned
+hgraph: done
 
 - Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
 
@@ -1877,6 +1881,7 @@ hgraph: partial
 - The runtime library's part: one adaptor for each instance, its input entry and its offers.
 - `hgl prepare` writes the provider's header, and `emit/channels.rs` what serves an instance with it. A value of a struct or an enum is made anew where it crosses.
 - An offer is a delta of the result type, made the program's before it is queued. A closed channel makes nothing of one.
+- Item 9: an offer may come with a token (`connector.h`), let go with no lock held once the cycle that took the arrival has ended for every instance, as the call returns where the offer is no arrival, and by the run's stop at the latest. Those let go together go in the order of their offers, which core does not say (#2831).
 - Left: a generic native adaptor, and a call of a channel whose result has a delta of its own: a run that has one is reported at the `bind` (#2483).
 
 ## CSVC-10
@@ -1892,7 +1897,7 @@ hgraph: done
 hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
-- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f).
+- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
 - `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: a call of a native adaptor with another delta (#2483), and a field that a struct's delta removes (#2024).

@@ -522,6 +522,42 @@ struct publisher<S> {
     }
 };
 
+/// The delta of a struct or a tuple gives one that is not valid a value where
+/// it gives a field or a position one, or where the type has none (TIME-7):
+/// `delta<Quote>()` sets no child, and changes no validity.
+template <class S>
+    requires detail::bundle<S>
+struct gives_value<S> {
+    template <class E, class V>
+    static bool of(const E& endpoint, const V& value) {
+        constexpr std::size_t count = detail::field_count<S>;
+        if constexpr (count != 0 && std::is_same_v<V, typename endpoint_read<S>::delta_type>) {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                const auto given = [&]<std::size_t At>(const auto& part, std::integral_constant<std::size_t, At>) {
+                    using Part = gives_value<typename detail::field_of<At, S>::schema>;
+                    if (!part.has_value()) {
+                        return false;
+                    }
+                    if constexpr (std::is_same_v<E, not_held>) {
+                        return Part::of(endpoint, *part);
+                    } else {
+                        return Part::of(child<At>(endpoint), *part);
+                    }
+                };
+                if constexpr (detail::is_tuple<V>::value) {
+                    return (given(std::get<I>(value), std::integral_constant<std::size_t, I>{}) || ...);
+                } else {
+                    return (given(value.*std::get<I>(detail::members_of<V>),
+                                  std::integral_constant<std::size_t, I>{}) ||
+                            ...);
+                }
+            }(std::make_index_sequence<count>{});
+        } else {
+            return true;
+        }
+    }
+};
+
 // ---- A nullable struct or tuple, `Quote?`, `tuple<i64, i64>?` (TYPE-14, TYPE-15)
 //
 // A nullable of a struct or of a tuple is held whole at one endpoint,
@@ -548,9 +584,14 @@ void apply_tuple_delta(T& value, const delta_t<T>& delta);
 template <class T>
 concept nullable_whole = native_struct<T> || is_tuple<T>::value;
 
+template <class F, class P>
+bool sets_part(const P& property);
+
 /// Applies `property` (a field's `delta<F>`, TYPE-16) to `field` of a
 /// nullable struct: scalars, enums and atomics assign directly; optionals
 /// reset on null or apply to their payload; nested structs apply recursively.
+/// A payload's delta that sets no part of it leaves a null null (TIME-7), as
+/// it does at an endpoint (`publisher`).
 template <class F, class P>
 void apply_part(F& field, const P& property) {
     if constexpr (std::is_same_v<F, P>) {
@@ -565,6 +606,9 @@ void apply_part(F& field, const P& property) {
         } else if constexpr (std::is_same_v<Payload, Delta>) {
             field = *property.value;
         } else {
+            if (!sets_part<Payload>(*property.value)) {
+                return;
+            }
             if (!field.has_value()) {
                 field.emplace();
             }
@@ -692,6 +736,34 @@ delta_extent extent_of(const P& property) {
         static_assert(std::is_same_v<F, P>, "hglrt: no extent of this delta");
     }
 }
+
+/// Whether `property`, a delta of a value of `F`, sets a part of it, at any
+/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct with no field is
+/// set by its delta, as an empty collection is.
+template <class F, class P>
+bool sets_part(const P& property) {
+    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
+        return !property.value.has_value() || sets_part<typename F::value_type>(*property.value);
+    } else if constexpr (native_struct<F> && std::is_same_v<P, delta_t<F>>) {
+        constexpr auto count = std::tuple_size_v<std::remove_cvref_t<decltype(members_of<F>)>>;
+        return count == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return ([&] {
+                using Field = std::remove_cvref_t<decltype(std::declval<F&>().*std::get<I>(members_of<F>))>;
+                const auto& field = property.*std::get<I>(delta_members_of<F>);
+                return field.has_value() && sets_part<Field>(*field);
+            }() || ...);
+        }(std::make_index_sequence<count>{});
+    } else if constexpr (is_tuple<F>::value && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return ([&] {
+                const auto& position = std::get<I>(property);
+                return position.has_value() && sets_part<std::tuple_element_t<I, F>>(*position);
+            }() || ...);
+        }(std::make_index_sequence<std::tuple_size_v<F>>{});
+    } else {
+        return true;
+    }
+}
 } // namespace detail
 
 template <class T>
@@ -759,6 +831,11 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
             whole(out, std::optional<T>{std::move(made)}, where);
             return;
         }
+        // TIME-7: one that sets no field publishes nothing, as of a struct
+        // that is not nullable.
+        if (!detail::sets_part<T>(*delta.value)) {
+            return;
+        }
         // The struct the output holds, or none where it is null or has not
         // published, takes the delta's fields.
         T held{};
@@ -769,6 +846,24 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
         }
         detail::apply_whole_delta(held, *delta.value);
         whole(out, std::optional<T>{std::move(held)}, where);
+    }
+};
+
+/// The delta of a nullable struct or tuple that sets no part of it publishes
+/// nothing (`publisher`), and so gives it no value (TIME-7). One that holds no
+/// delta publishes a null, which is a value (TYPE-16g).
+template <class T>
+    requires detail::nullable_whole<T>
+struct gives_value<hgraph::TS<hgraph::Optional<T>>> {
+    template <class E, class V>
+    static bool of(const E& endpoint, const V& value) {
+        if constexpr (std::is_same_v<V, delta_t<std::optional<T>>>) {
+            return !value.value.has_value() || of(endpoint, *value.value);
+        } else if constexpr (std::is_same_v<V, delta_t<T>>) {
+            return detail::sets_part<T>(value);
+        } else {
+            return true;
+        }
     }
 };
 

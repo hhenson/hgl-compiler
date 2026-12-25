@@ -1,7 +1,8 @@
 module demo.window_withdrawal
 
 # END-4, END-5, TYPE-11: an explicit withdrawal discards window payload and
-# delta. A later arrival begins a new history. The last action wins.
+# delta. An arrival of a later cycle begins a new history. An arrival after a
+# withdrawal in one evaluation fails (TIME-7).
 fn owned_window(action: i64) -> rolling_window<i64, 3, 2> {
     inject out
     when {
@@ -11,9 +12,11 @@ fn owned_window(action: i64) -> rolling_window<i64, 3, 2> {
             invalidate(out)
         }
         if action == -3 {
-            invalidate(out)
-            out = 80
-            return 81
+            for sample in [80, 81] {
+                if sample == 81 { out = sample }
+                invalidate(out)
+            }
+            return 82
         }
         if action >= 0 { return action }
     }
@@ -42,9 +45,15 @@ test withdrawal_forgets_held_samples_and_restarts_the_minimum {
                               action: [1, 2, -1, -1, 3, 4]) == [1, 2, 0, 0, 1, 2]
 }
 
-test last_window_action_decides_the_only_arrival {
-    assert eval held_window(action: [1, 2, -2, 3, 4, -3, 5]) ==
-        [_, [1, 2], _, _, [3, 4], _, [81, 5]]
+test a_withdrawal_drops_the_arrival_before_it {
+    assert eval held_window(action: [1, 2, -2, 3, 4, -1, 5, 6]) ==
+        [_, [1, 2], _, _, [3, 4], _, _, [5, 6]]
+}
+
+test an_arrival_after_a_withdrawal_fails {
+    assert raises("value.write_after_invalidate") {
+        let got = eval held_window(action: [1, 2, -3])
+    }
 }
 
 fn timed_owned(action: i64) -> rolling_window<i64, 3us, 0us> {
@@ -94,10 +103,10 @@ fn window_arrival(action: i64) -> i64 => arrival(owned_window(action))
 # END-4, END-9: recovery has its own delta and no removal from the old
 # window. A later arrival at the full window drops the real oldest sample.
 test a_new_window_has_no_departure_from_the_old_history {
-    assert eval window_arrival(action: [1, 2, 3, -3, 5, 6, 7]) == [1, 2, 3, 81, 5, 6, 7]
-    assert eval window_departure(action: [1, 2, 3, -3, 5, 6, 7]) ==
-        ["value.unset_read", "value.unset_read", "value.unset_read", "value.unset_read",
-         "value.unset_read", "value.unset_read", "81"]
+    assert eval window_arrival(action: [1, 2, 3, -1, 5, 6, 7, 8]) == [1, 2, 3, _, 5, 6, 7, 8]
+    assert eval window_departure(action: [1, 2, 3, -1, 5, 6, 7, 8]) ==
+        ["value.unset_read", "value.unset_read", "value.unset_read", _,
+         "value.unset_read", "value.unset_read", "value.unset_read", "5"]
 }
 
 fn on_window_wake(w: rolling_window<i64, 3, 2>) -> bool {
@@ -109,4 +118,4 @@ fn active_window(action: i64) -> bool => on_window_wake(owned_window(action))
 test only_a_real_withdrawal_notifies_an_active_subscriber {
     assert eval active_window(action: [-2, -1, 1, -1, -1, 2]) == [false, _, true, false, _, true]
 }
-# eval-run: compiler, 5 tests: baseline 2026-12-06
+# eval-run: compiler, 6 tests: baseline 2026-12-24

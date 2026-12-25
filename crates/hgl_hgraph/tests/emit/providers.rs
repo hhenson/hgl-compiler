@@ -659,6 +659,57 @@ fn a_parameter_holds_types_at_any_depth() {
     }
 }
 
+/// CSVC-6, CSVC-23: the id of a client and of a request are the library's own
+/// types on both sides, wherever a scalar is, in the parameter and in the
+/// result. Their header is of format 3, and nothing converts them (#2832).
+#[test]
+fn a_channel_carries_a_requests_key() {
+    let key = "::std::tuple<::hglrt::requestor_id, ::hglrt::request_id>";
+    let source = "module m\n\
+         struct Asked {\n    key: tuple<requestor_id, request_id>\n    to: i64\n}\n\
+         struct Told {\n    client: requestor_id\n    last: request_id?\n}\n\
+         channel ask(send: atomic<list<Asked>>) -> Told\n\
+         channel end(send: tuple<requestor_id, request_id>) -> requestor_id\n\
+         native adaptor asker serves ask\n\
+         native adaptor ender serves end\n";
+    let (found, reported) = provided(&[("m.hgl", source)]);
+    assert_eq!(reported, [""; 0]);
+    let text = &found[0].text;
+    for part in [
+        "#include <hglrt/service_ids.h>\n".to_string(),
+        "#include <tuple>\n".to_string(),
+        format!("struct Asked_hgl\n{{\n    {key} key_hgl;\n    ::hgraph::Int to_hgl;\n}};\n"),
+        "        ::std::optional<::hglrt::requestor_id> client_hgl{};\n        \
+         ::std::optional<::hglrt::nullable_delta<::hglrt::request_id>> last_hgl{};\n"
+            .to_string(),
+        format!("    virtual void on_input(const {key}& value) = 0;\n"),
+        "    using connector = ::hglrt::connector<::hglrt::requestor_id>;\n".to_string(),
+    ] {
+        assert!(text.contains(&part), "{part}{text}");
+    }
+    assert_eq!(marked(text.as_bytes()), Some(3));
+
+    // Neither is the key of a dictionary or of a set there.
+    let source = "module m\n\
+         channel a(send: dict<requestor_id, i64>)\n\
+         channel b(send: set<request_id>)\n\
+         native adaptor on_a serves a\n\
+         native adaptor on_b serves b\n";
+    let (found, reported) = provided(&[("m.hgl", source)]);
+    assert!(found.is_empty(), "{found:?}");
+    let said: Vec<_> = reported
+        .iter()
+        .map(|report| report.split_once("native adaptor ").expect(report).1)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "`on_a` (a value of `dict<requestor_id, i64>`, whose key is `requestor_id`) yet",
+            "`on_b` (a value of `set<request_id>`, whose key is `request_id`) yet",
+        ]
+    );
+}
+
 /// A module's struct is declared once, with its delta where one adaptor offers
 /// it, though another is only given it whole. Without that one the header is
 /// of format 1.
@@ -1461,4 +1512,110 @@ fn a_program_names_the_providers_type() {
             "{check}"
         );
     }
+}
+
+/// The unit that `source`, of module `demo.wires`, gives.
+fn unit(source: &str) -> String {
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    let mut files = output.files.into_iter();
+    let unit = files.find(|file| file.path == "modules/mod-demo-wires.cpp");
+    unit.expect("the module's unit is written").text
+}
+
+/// NATIVE-6, NATIVE-7 (#2868): what the library's functions convert has their
+/// header in its unit, also where the call stands in the result or in an
+/// argument alone. What crosses as it is needs none.
+#[test]
+fn a_conversion_has_the_librarys_header() {
+    let library = "#include <hglrt/channel_calls.h>\n";
+    let read = unit(
+        "module demo.wires\nstruct Address { port: i64 }\n\
+         native type Wire { peers: list<Address> }\n\
+         const fn port(w: Wire) -> i64 => w.peers[0].port\n",
+    );
+    assert!(read.contains("return ::hglrt::channels::within("), "{read}");
+    assert!(read.contains(library), "{read}");
+    let sent = unit(
+        "module demo.wires\nstruct Address { port: i64 }\n\
+         native const fn count(of: list<Address>) -> i64\n\
+         struct Many { all: list<Address> }\n\
+         native const fn total(of: Many) -> i64\n\
+         const fn both(of: Many) -> i64 => total(of)\n",
+    );
+    assert!(sent.contains("::hglrt::channels::within("), "{sent}");
+    assert!(sent.contains(library), "{sent}");
+    let plain = unit(
+        "module demo.wires\nstruct Address { port: i64 }\n\
+         native type Wire { peer: Address }\n\
+         const fn port(w: Wire) -> i64 => w.peer.port\n",
+    );
+    assert!(!plain.contains("::hglrt::channels::"), "{plain}");
+    assert!(!plain.contains(library), "{plain}");
+}
+
+/// NATIVE-6, NATIVE-7 (#2868): a header with no adaptor includes what defines
+/// a `result`, for a property and for a struct that a function gives or takes.
+/// An adaptor's header has it of the connector, and keeps its bytes.
+#[test]
+fn a_header_that_names_a_result_has_its_definition() {
+    let failure = "#include <hglrt/failure.h>\n";
+    for declared in [
+        "native type Wire { outcome: result<i64, error> }\n",
+        "native type Wire { outcomes: tuple<i64, result<i64, error>> }\n",
+        "struct Reply { outcome: result<i64, error> }\n\
+         native const fn reply(n: i64) -> Reply\n",
+        "struct Reply { outcome: result<i64, error> }\n\
+         native const fn number(of: Reply) -> i64\n",
+    ] {
+        let source = format!("module demo.wires\n{declared}");
+        let (found, reported) = provided(&[("wires.hgl", &source)]);
+        assert_eq!(reported, [""; 0]);
+        let text = &found[0].text;
+        assert!(text.contains("::hglrt::result<::hgraph::Int>"), "{text}");
+        assert_eq!(text.matches(failure).count(), 1, "{text}");
+        assert!(text.contains(", format 3:"), "{text}");
+    }
+    let (found, reported) = provided(&[(
+        "wires.hgl",
+        "module demo.wires\n\
+         channel heard() -> result<i64, error>\n\
+         native adaptor socket serves heard\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let text = &found[0].text;
+    assert!(text.contains("::hglrt::result<::hgraph::Int>"), "{text}");
+    assert!(!text.contains(failure), "{text}");
+}
+
+/// EXPR-2, NATIVE-6 (#2868): a property is read by its provider's function,
+/// which may fail, so it is held before a later argument that may fail too,
+/// also inside another expression. A struct's field cannot fail.
+#[test]
+fn a_property_that_may_fail_is_read_in_order() {
+    let text = unit(
+        "module demo.wires\nenum Side { near, far }\n\
+         struct Peer { side: Side }\n\
+         native type Wire { side: Side\n peer: Peer }\n\
+         const fn pick(side: Side, n: i64) -> i64 => n\n\
+         const fn first(pair: tuple<Side, i64>, n: i64) -> i64 => n\n\
+         const fn alone(w: Wire, xs: list<i64>, i: i64) -> i64 => pick(w.side, xs[i])\n\
+         const fn inside(w: Wire, xs: list<i64>, i: i64) -> i64 => first((w.side, 1), xs[i])\n\
+         const fn field(w: Wire, xs: list<i64>, i: i64) -> i64 => pick(w.peer.side, xs[i])\n\
+         const fn plain(p: Peer, xs: list<i64>, i: i64) -> i64 => pick(p.side, xs[i])\n",
+    );
+    let body = |name: &str| {
+        let start = text.find(&format!("\n// {name}("));
+        let start = start.unwrap_or_else(|| panic!("{name} in {text}"));
+        &text[start..start + text[start..].find("\n}\n").expect("the body ends")]
+    };
+    for (name, property) in [("alone", "side"), ("inside", "side"), ("field", "peer")] {
+        let body = body(name);
+        let read = body.find(&format!("::p_::Wire_hgl::{property}_hgl(w_hgl)"));
+        let item = body.find("::hglrt::item(");
+        assert!(read.is_some() && read < item, "{body}");
+        assert!(body.contains(" argument_00_ = "), "{body}");
+        assert!(body.contains("(argument_00_, argument_01_)"), "{body}");
+    }
+    assert!(!body("plain").contains("argument_00_"), "{text}");
 }

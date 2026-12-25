@@ -70,6 +70,46 @@ fn a_signal_is_no_entry_of_a_tuple_or_a_list() {
     );
 }
 
+/// EXPR-9: a key and a value of a dictionary in braces reject as the
+/// bracket form's do, and where the place expects another type a signal is a
+/// value of another type (#1584).
+#[test]
+fn a_signal_is_no_entry_of_a_dictionary() {
+    assert_eq!(
+        findings(concat!(
+            "fn a(tick: signal, bid: f64) -> f64 {\n    let held = {tick: 1}\n    return bid\n}\n",
+            "fn b(tick: signal, bid: f64) -> f64 {\n    let held = {\"a\": tick, \"b\": bid}\n    return bid\n}\n",
+            "fn c(tick: signal, bid: f64) -> f64 {\n    let held: dict<str, i64> = {\"a\": tick}\n    return bid\n}\n",
+        )),
+        [
+            "2:17 type/signal.position EXPR-9",
+            "6:22 type/signal.position EXPR-9",
+            "10:38 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
+/// EXPR-33: the literal's own checks hold for one that is a call of core's
+/// `make_set_` or `make_dict_`, and none is said to have no candidate.
+#[test]
+fn a_literal_with_a_connection_keeps_its_checks() {
+    assert_eq!(
+        findings(concat!(
+            "fn a(bid: i64) -> set<i64> => {bid, 1, 1}\n",
+            "fn b(name: str, bid: f64) -> dict<str, f64> => [name: bid, \"a\": 1.0, \"a\": 2.0]\n",
+            "fn c(bid: i64) -> set<str> => {bid}\n",
+            "fn d(key: i64, bid: f64) -> dict<str, f64> => [key: bid]\n",
+            "impl const fn make_set_(members: ...i64) -> set<i64> => [7]\n",
+        )),
+        [
+            "1:40 type/set.duplicate_member EXPR-9",
+            "2:70 type/dict.duplicate_key EXPR-9",
+            "3:32 type/type.mismatch EXPR-5",
+            "4:48 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
 /// TYPE-5: "Where the field's type is a type parameter, `value: T`, or
 /// the nullable of one, `value: T?`, and that connection is what decides
 /// the parameter, the connection would be that field's type, and rejects

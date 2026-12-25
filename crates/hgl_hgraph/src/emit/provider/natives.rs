@@ -22,7 +22,7 @@ use super::super::names::identifier;
 use super::super::types::cpp_type;
 use super::super::values::parameter_type;
 use super::adaptors::{Types, declared_type, of};
-use super::{FIRST_FORMAT, NATIVE_TYPES, Prototype, Shared, Written, headers};
+use super::{FIRST_FORMAT, Prototype, Shared, THIRD_FORMAT, Written, headers};
 
 /// Whether a call of a native value function of `signature` goes through a
 /// function of the generated code's: a struct is converted, and a native
@@ -63,7 +63,7 @@ pub(super) fn function(
         else {
             return Err(of(ty));
         };
-        format = NATIVE_TYPES;
+        format = THIRD_FORMAT;
         match kind {
             NamedKind::Struct => types.whole(ty),
             NamedKind::Native if *owner != module => {
@@ -95,6 +95,7 @@ pub(super) fn function(
         .collect::<Result<Vec<_>, String>>()?;
     let name = identifier(&program.modules[module].declarations[position].name);
     let prototype = format!("{result} {name}({});", parameters.join(", "));
+    let needed = headers_of(&mut types);
     let mut declared = types.declared;
     declared.push(format!("{prototype}\n"));
     Ok(Written {
@@ -104,7 +105,7 @@ pub(super) fn function(
             prototype,
         }],
         declared,
-        needed: types.needed,
+        needed,
         format,
         deltas: BTreeSet::new(),
     })
@@ -153,6 +154,7 @@ pub(super) fn native_type(
         .iter()
         .map(|function| format!("    {}\n", function.prototype))
         .collect();
+    let needed = headers_of(&mut types);
     let mut declared = types.declared;
     declared.push(format!(
         "struct {name}\n{{\n    \
@@ -166,10 +168,19 @@ pub(super) fn native_type(
     Ok(Written {
         defined,
         declared,
-        needed: types.needed,
-        format: NATIVE_TYPES,
+        needed,
+        format: THIRD_FORMAT,
         deltas: BTreeSet::new(),
     })
+}
+
+/// The headers that `types` needs where the module has no adaptor, whose
+/// `hglrt/connector.h` would define a `result`.
+fn headers_of(types: &mut Types) -> BTreeSet<&'static str> {
+    if types.results {
+        types.needed.insert("hglrt/failure.h");
+    }
+    std::mem::take(&mut types.needed)
 }
 
 /// Refuses each form of parameter whose C++ is not settled yet.

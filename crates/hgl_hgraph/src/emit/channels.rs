@@ -49,7 +49,7 @@ use super::statements::Scope;
 use super::types::{enum_member, enum_name};
 
 /// The library's namespace for channels.
-pub(super) const LIBRARY: &str = "::hglrt::channels";
+const LIBRARY: &str = "::hglrt::channels";
 
 /// What crosses a part that both sides have one C++ type for.
 const AS_IT_IS: &str = "::std::identity{}";
@@ -381,12 +381,14 @@ impl Emitter<'_> {
                 }
                 _ => None,
             };
+        // A property or a function may call it in its own expression alone.
+        self.piece.channels |= members.is_some();
         Some(members.map(|made| convert(depth, &format!("{LIBRARY}::within({value}, {made})"))))
     }
 
     /// What the other side has for `value_00_`, one of the enum `of`: the
     /// member of the same name.
-    fn crossed_enum(&self, module: usize, of: (usize, usize), way: Way) -> Option<String> {
+    fn crossed_enum(&mut self, module: usize, of: (usize, usize), way: Way) -> Option<String> {
         let program = self.program;
         let Detail::Enum(read) = &program.modules[of.0].details[of.1] else {
             return None;
@@ -410,6 +412,7 @@ impl Emitter<'_> {
                 format!("{{{}}}", pair.join(", "))
             })
             .collect();
+        self.piece.channels = true;
         Some(format!(
             "{LIBRARY}::member<{}>({}, {{{}}})",
             sides.join(", "),

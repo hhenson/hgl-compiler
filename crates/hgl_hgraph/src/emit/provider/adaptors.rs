@@ -16,8 +16,12 @@
 //! call converts at the boundary. Each is named in full: a field may have
 //! the name of its own type, which C++ then no longer finds by it.
 //!
+//! `requestor_id` and `request_id`, the parts of a request's key (CSVC-6), are
+//! the library's own types on both sides, so nothing converts them.
+//!
 //! The types [`first_sent`] and [`first_received`] admit are of format 1. A
-//! class that names any other makes its header one of format 2.
+//! class that names an id makes its header one of format 3, and one that names
+//! any other type one of format 2.
 
 use std::collections::BTreeSet;
 
@@ -25,12 +29,16 @@ use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Signature, Type, a
 use hgl_lower::types::{fixed_list_size, inherited};
 
 use super::super::composites::indirect_payload;
+use super::super::keyed::id;
 use super::super::names::{identifier, provider_namespace};
 use super::super::types::cpp_type;
-use super::{FIRST_FORMAT, Prototype, STRUCTURED, Written, headers};
+use super::{FIRST_FORMAT, Prototype, STRUCTURED, THIRD_FORMAT, Written, headers};
 
 /// The library's header of sets, dictionaries and deltas.
 const COLLECTIONS: &str = "hglrt/collections.h";
+
+/// The library's header of the ids of a client and of a request (CSVC-23).
+const SERVICE_IDS: &str = "hglrt/service_ids.h";
 
 /// The class of native adaptor `position` of `module`, whose options are
 /// those of `signature`, or why it is not written yet. `deltas` has each
@@ -92,8 +100,14 @@ pub(super) fn adaptor(
             prototype,
         }],
         declared,
+        format: if types.needed.contains(SERVICE_IDS) {
+            THIRD_FORMAT
+        } else if first {
+            FIRST_FORMAT
+        } else {
+            STRUCTURED
+        },
         needed: types.needed,
-        format: if first { FIRST_FORMAT } else { STRUCTURED },
         deltas: types.changed,
     })
 }
@@ -184,10 +198,10 @@ fn in_field(whose: &str, name: &str, ty: &Type, why: String) -> String {
 /// type for one that is (`hglrt::delta_t`). It does not for an atomic of a
 /// collection, which C++ holds as the collection, and it takes a plain struct
 /// of the header's own for one, though that has a delta.
-fn published_whole(ty: &Type) -> bool {
+fn published_whole(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Atomic(value) => {
-            published_whole(value)
+            published_whole(program, value)
                 || matches!(
                     &**value,
                     Type::Named {
@@ -196,7 +210,7 @@ fn published_whole(ty: &Type) -> bool {
                     }
                 )
         }
-        other => single(other) || matches!(other, Type::Result { .. }),
+        other => single(other) || id(program, other) || matches!(other, Type::Result { .. }),
     }
 }
 
@@ -213,6 +227,9 @@ pub(super) struct Types<'a> {
     /// The declaration of each struct and enum named, each once and after
     /// those it names itself.
     pub(super) declared: Vec<String>,
+    /// Whether a `result` is named. `hglrt/connector.h` has its definition for
+    /// an adaptor, whose includes stay as its format has them.
+    pub(super) results: bool,
     /// The structs among them. One is named by each field of its type, and is
     /// read once.
     complete: BTreeSet<(usize, usize)>,
@@ -235,6 +252,7 @@ impl<'a> Types<'a> {
             deltas,
             needed,
             declared: Vec::new(),
+            results: false,
             complete: BTreeSet::new(),
             changed: BTreeSet::new(),
         }
@@ -266,6 +284,11 @@ impl<'a> Types<'a> {
                 kind: NamedKind::Struct,
                 ..
             } => self.structure(ty)?,
+            // CSVC-6, CSVC-23: the library's own type, which nothing converts.
+            Type::Named { .. } if id(self.program, ty) => {
+                self.needed.insert(SERVICE_IDS);
+                cpp_type(self.program, ty).ok_or_else(|| of(ty))?
+            }
             Type::Atomic(value) => self.whole(value)?,
             Type::Nullable(inner) => {
                 let inner = self.whole(inner)?;
@@ -273,6 +296,7 @@ impl<'a> Types<'a> {
                 format!("::std::optional<{inner}>")
             }
             Type::Result { value, error } if **error == Type::Error => {
+                self.results = true;
                 format!("::hglrt::result<{}>", self.whole(value)?)
             }
             Type::List { element, size } => {
@@ -365,7 +389,7 @@ impl<'a> Types<'a> {
     /// library takes for the member's C++ type.
     fn library(&mut self, name: &str, of: &str, member: &Type, delta: &str) -> String {
         self.needed.insert(COLLECTIONS);
-        if published_whole(member) {
+        if published_whole(self.program, member) {
             format!("::hglrt::{name}<{of}>")
         } else {
             format!("::hglrt::{name}<{of}, {delta}>")

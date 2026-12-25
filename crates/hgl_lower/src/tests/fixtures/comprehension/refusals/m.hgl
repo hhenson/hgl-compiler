@@ -1,6 +1,6 @@
 module m
 
-# EXPR-17, EXPR-9: the list has no fixed extent (#1327).
+# EXPR-17: the list has as many entries as the loop makes.
 fn entries(const xs: list<i64>, x: i64) -> list<i64> =>
     [for item in xs: item + x]
 

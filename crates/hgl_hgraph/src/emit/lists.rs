@@ -314,7 +314,7 @@ impl Emitter<'_> {
         let begin = std::mem::take(&mut scope.before).join("\n");
         // TIME-7: a constant publishes the empty fixed list, which has no
         // child to tick it. The loop header still evaluates the sequence.
-        let (before_entry, pushed) = if count == 0 {
+        let (before_entry, pushed) = if count == Some(0) {
             scope.before = saved;
             (String::new(), String::new())
         } else {
@@ -337,8 +337,15 @@ impl Emitter<'_> {
         };
         scope.conditional -= 1;
         scope.acted = true;
-        let check = check_extent(&children, count);
-        let port = if count == 0 {
+        // EXPR-17: the count of a `list<T>` is whatever the loop makes.
+        let reserve = count.map_or_else(String::new, |count| {
+            format!("{children}.reserve({count});\n")
+        });
+        let check = count.map_or_else(String::new, |count| check_extent(&children, count));
+        let port = if count.is_none() {
+            self.growing_list_port(ty, &children)
+                .unwrap_or_else(|| "0".into())
+        } else if count == Some(0) {
             let Some(written) = super::types::cpp_type(self.program, ty) else {
                 return self.missing_reason(each.at, reasons::with(&reasons::VALUE_TYPE, &[ty]));
             };
@@ -350,7 +357,7 @@ impl Emitter<'_> {
             structural_list_port(&schema, &children)
         };
         format!(
-            "[&]() -> ::hgraph::Port<{schema}> {{\n{begin}\n::std::vector<::hgraph::WiringPortRef> {children};\n{children}.reserve({count});\n{header}\n{before_entry}\n{pushed}\n}}\n{check}return {port};\n}}()"
+            "[&]() -> ::hgraph::Port<{schema}> {{\n{begin}\n::std::vector<::hgraph::WiringPortRef> {children};\n{reserve}{header}\n{before_entry}\n{pushed}\n}}\n{check}return {port};\n}}()"
         )
     }
 
@@ -368,6 +375,7 @@ impl Emitter<'_> {
         };
         scope.acted = true;
         let count = entries.len();
+        let growing = !fixed_list(ty);
         // TIME-7: an empty literal needs an initial publication too.
         if count == 0 {
             let Some(list) = super::types::cpp_type(self.program, ty) else {
@@ -389,12 +397,36 @@ impl Emitter<'_> {
                 .before
                 .push(format!("{children}.push_back(({port}).erased());"));
         }
+        if growing {
+            return self
+                .growing_list_port(ty, &children)
+                .unwrap_or_else(|| "0".into());
+        }
         structural_list_port(&schema, &children)
+    }
+
+    /// EXPR-9, EXPR-17: the connection of the unsized list `ty` whose
+    /// elements are `children`, a C++ vector of ports.
+    fn growing_list_port(&mut self, ty: &Type, children: &str) -> Option<String> {
+        let Shape::Growing(element) = shape(ty)? else {
+            return None;
+        };
+        let child = self.temporal_schema_of(element)?;
+        Some(format!(
+            "::{}::made_list<{child}>({WIRING}, ::std::move({children}))",
+            runtime::NAMESPACE
+        ))
     }
 
     /// TYPE-9: the target must support the parent's element form.
     pub(super) fn list_parent(&mut self, ty: &Type) -> bool {
         shape(ty).is_some() && supported(self, ty)
+    }
+
+    /// EXPR-15: the target makes a connection of `ty` again with one part
+    /// replaced: a struct's, a tuple's or a fixed list's.
+    pub(super) fn rebound_parent(&mut self, ty: &Type) -> bool {
+        self.structural_parent(ty) || (fixed_list(ty) && self.list_parent(ty))
     }
 
     /// EXPR-7, TIME-10: emit the node following an offset from the moving

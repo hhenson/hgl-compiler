@@ -533,6 +533,26 @@ impl DefaultValue<'_> {
         Self::Specialized(Box::new(default))
     }
 
+    /// TYPE-5, TYPE-4: this default as a field of type `ty` takes it: an empty
+    /// collection, which its declaration may leave untyped, has the field's.
+    pub fn of_field(self, ty: &Type) -> Self {
+        let empty = match &self.checked().value.kind {
+            ExprKind::Sequence(entries) => entries.is_empty(),
+            ExprKind::Pairs(entries) => entries.is_empty(),
+            _ => false,
+        };
+        if !empty {
+            return self;
+        }
+        let mut default = self.checked().clone();
+        let mut held = ty;
+        while let Type::Nullable(inner) | Type::Atomic(inner) = held {
+            held = inner;
+        }
+        default.value.ty = held.clone();
+        Self::Specialized(Box::new(default))
+    }
+
     fn checked(&self) -> &DefaultExpr {
         match self {
             Self::Declared(default) => default,
@@ -650,9 +670,10 @@ pub fn applied_field_default<'p>(
 
 /// True where evaluating `value` may fail or do anything at all: any
 /// expression but a literal, a local, an enum's member, a field of one of
-/// those, a tuple made of those, and an empty set or dictionary or one whose
-/// keys cannot hold an `any` (TYPE-1: runtime `key.unstable` validation makes
-/// non-empty sets and dictionaries with possible `any` keys fallible).
+/// those that is no native type's property (NATIVE-6), a tuple made of those,
+/// and an empty set or dictionary or one whose keys cannot hold an `any`
+/// (TYPE-1: runtime `key.unstable` validation makes non-empty sets and
+/// dictionaries with possible `any` keys fallible).
 pub fn may_fail(value: &Expr) -> bool {
     match &value.kind {
         // LEX-12: a literal that names a zone is checked by the run's
@@ -676,10 +697,25 @@ pub fn may_fail(value: &Expr) -> bool {
                     .iter()
                     .any(|(key, value)| may_fail(key) || may_fail(value))
         }
+        // NATIVE-6: a native type's property is what its provider's function
+        // gives, which may fail.
+        ExprKind::Field { base, .. } if reads_native(base) => true,
         // A field of a struct or a property of a delta is read as it is.
         ExprKind::Widen(inner) | ExprKind::Field { base: inner, .. } => may_fail(inner),
         _ => true,
     }
+}
+
+/// True where a field of `base` is a property of a native type (NATIVE-6), and
+/// no field of a struct.
+pub fn reads_native(base: &Expr) -> bool {
+    matches!(
+        base.ty,
+        Type::Named {
+            kind: crate::NamedKind::Native,
+            ..
+        }
+    )
 }
 
 /// True where a set element or dictionary key of type `ty` may hold an `any`

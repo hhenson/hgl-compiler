@@ -568,6 +568,23 @@ impl Program {
         )
     }
 
+    /// The parents of the struct `read`, with the struct's generic
+    /// `arguments` in place, a type pack's among them (GEN-3e, TYPE-3).
+    /// `None` where [`Self::specialized_members`] has none.
+    pub(crate) fn specialized_parents(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+    ) -> Option<Vec<Type>> {
+        let binding = MemberBinding::of(read, arguments)?;
+        let parents = read.parents.iter();
+        Some(
+            parents
+                .map(|parent| self.specialize_member(&binding, parent))
+                .collect(),
+        )
+    }
+
     /// The type of member `index` of the struct `read`, with the struct's
     /// generic `arguments` in place, and no other member specialized. A
     /// type pack takes the arguments its neighbours leave, in order

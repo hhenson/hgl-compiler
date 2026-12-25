@@ -1,0 +1,11 @@
+# A conversion that stands in a property's result alone.
+module demo.peers
+
+struct Address { port: i64 }
+native type Wire { peers: list<Address> }
+native const fn wire() -> Wire
+
+test a_part_of_a_property {
+    let w = wire()
+    assert w.peers[0].port == 7
+}
