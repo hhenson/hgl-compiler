@@ -14,11 +14,14 @@
 //! A declared body leaves some calls to its instances. Where the operator is
 //! known, such a call is taken to be of any graph that implements it. One
 //! that is not read at all is taken to call a service.
+//!
+//! A function given to such a graph is asked for by no other call, so what it
+//! calls is lost with the graph's body, and is reported with it.
 
 use std::collections::BTreeSet;
 
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
-use hgl_analyser::monomorphise::names_instance;
+use hgl_analyser::monomorphise::Missing;
 use hgl_analyser::{Phase, Program};
 use hgl_diagnostics::Location;
 
@@ -49,39 +52,58 @@ pub enum WhyUnmade {
     Followed,
 }
 
-impl Bodies<'_> {
-    /// What the call at `at` of `callee`, for which [`Bodies::called`] has
-    /// no body, leaves unknown. `None` where it is no graph, or one that
-    /// calls no service. The functions among `arguments` are the caller's
-    /// to read.
-    pub(super) fn unmade(
-        self,
-        callee: &Callee,
-        arguments: &[Argument],
-        at: Location,
-    ) -> Option<Unmade> {
-        let declaration = callee.declaration()?;
-        if !may_call_a_service(self.program, declaration) {
-            return None;
+impl From<Missing> for WhyUnmade {
+    fn from(missing: Missing) -> Self {
+        match missing {
+            Missing::Argument => WhyUnmade::Argument,
+            Missing::Limit(_) => WhyUnmade::Limits,
+            Missing::Followed => WhyUnmade::Followed,
         }
-        let limit = self.made.callable_limit(self.program, callee, arguments);
-        let why = if limit.is_some() {
-            WhyUnmade::Limits
-        } else if names_instance(self.program, callee, arguments) {
-            WhyUnmade::Followed
-        } else {
-            WhyUnmade::Argument
-        };
-        Some(Unmade {
-            at,
-            declaration,
-            why,
-        })
     }
 }
 
-/// True where the declared body of `declaration`, or of a graph it composes
-/// at any depth, may call an interface.
+/// A call of a function, or a function given where the call of it is not
+/// written.
+#[derive(Clone, Copy)]
+pub(super) enum Use<'e> {
+    /// A call with these arguments.
+    Call(&'e [Argument]),
+    /// Given to another call.
+    Given,
+}
+
+impl Bodies<'_> {
+    /// The call or the `bind` at `at` of `callee`, for which
+    /// [`Bodies::called`] has no body, where that is because it has no
+    /// instance. `None` where it is written once, has no body of HGL, or is
+    /// one the pass was never asked for: the child of a native `map` or
+    /// `reduce` that the pass does not read, and what that calls.
+    pub(super) fn unmade(self, callee: &Callee, used: Use<'_>, at: Location) -> Option<Unmade> {
+        let declaration = callee.declaration()?;
+        let unit = &self.program.modules[declaration.0];
+        unit.bodies.get(declaration.1)?.as_ref()?;
+        if !self.made.instanced_call(self.program, callee) {
+            return None;
+        }
+        let missing = match used {
+            Use::Call(arguments) => self.made.missing(self.program, callee, arguments),
+            Use::Given => self.made.missing_given(self.program, callee),
+        }?;
+        Some(Unmade {
+            at,
+            declaration,
+            why: missing.into(),
+        })
+    }
+
+    /// True where the declared body of `declaration`, or of a graph it
+    /// composes at any depth, may call an interface.
+    pub(super) fn may_call_a_service(self, declaration: Id) -> bool {
+        may_call_a_service(self.program, declaration)
+    }
+}
+
+/// [`Bodies::may_call_a_service`].
 fn may_call_a_service(program: &Program, declaration: Id) -> bool {
     let mut search = Search {
         program,
@@ -162,6 +184,11 @@ impl Search<'_> {
         match &value.kind {
             ExprKind::Call { callee, .. } => self.callee(callee),
             ExprKind::StaticCallable(callee) => self.callee(callee),
+            // A symbol whose operand's type its instance gives.
+            ExprKind::DeferredBinary { identity, .. }
+            | ExprKind::DeferredNegation { identity, .. } => {
+                self.operator((identity.module, identity.declaration));
+            }
             ExprKind::Unread
             | ExprKind::DeferredPackRead
             | ExprKind::DeferredPackKeyLoop

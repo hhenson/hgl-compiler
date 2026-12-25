@@ -30,7 +30,7 @@ use hgl_analyser::{
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table, key};
-use super::unmade::{Unmade, WhyUnmade};
+use super::unmade::{Unmade, Use as Used, WhyUnmade};
 use super::{
     AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
 };
@@ -345,8 +345,9 @@ impl Step<'_, '_, '_> {
             return None;
         };
         let bodies = self.shared.bodies;
-        let unmade = bodies.unmade(callee, arguments, binding.at)?;
-        Some(self.unmade(unmade))
+        let unmade = bodies.unmade(callee, Used::Call(arguments), binding.at)?;
+        let calls = bodies.may_call_a_service(unmade.declaration);
+        calls.then(|| self.unmade(unmade))
     }
 
     /// "Two generic ones are two adaptors serving one instance" (SVC-3b

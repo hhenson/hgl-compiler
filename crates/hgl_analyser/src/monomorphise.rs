@@ -118,6 +118,8 @@ pub struct Monomorphised {
     limits: CallableLimits,
     /// The exact instances that exceeded the target's growth limit.
     growing: HashSet<InstanceKey>,
+    /// The instances asked for past what is followed (GEN-13).
+    unfollowed: HashSet<InstanceKey>,
     /// Each request written outside every instance, a root, with the
     /// instance it makes (GEN-7: the call that makes the instance).
     roots: Vec<(Location, usize)>,
@@ -246,6 +248,7 @@ pub fn monomorphise_with(
             .entry((root, next.module, next.declaration))
             .or_insert(0);
         if *count >= crate::INSTANCES {
+            set.unfollowed.insert(key);
             continue;
         }
         *count += 1;
@@ -261,6 +264,7 @@ pub fn monomorphise_with(
                 test_candidates: next.test_candidates,
             },
         ) else {
+            set.unfollowed.insert(key);
             continue;
         };
         let instance = program.instance(id);
@@ -896,6 +900,30 @@ impl Monomorphised {
         self.by_key.get(&key).copied()
     }
 
+    /// Why the call of `callee` with `arguments` has no instance. `None`
+    /// where the pass was never asked for it, as in a function that is given
+    /// to a call it does not follow into.
+    pub fn missing(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Option<Missing> {
+        if let Some(limit) = self.callable_limit(program, callee, arguments) {
+            return Some(Missing::Limit(limit));
+        }
+        let Some(key) = call_key(program, callee, arguments) else {
+            return Some(Missing::Argument);
+        };
+        self.unfollowed.contains(&key).then_some(Missing::Followed)
+    }
+
+    /// [`Monomorphised::missing`] of `callee` given as a function, where the
+    /// call that would ask for its instance is not known.
+    pub fn missing_given(&self, program: &Program, callee: &Callee) -> Option<Missing> {
+        (!crate::instance_set::whole_generics(program, callee)).then_some(Missing::Argument)
+    }
+
     /// The reason this missing instance exceeded the target's limits.
     pub fn callable_limit(
         &self,
@@ -916,12 +944,16 @@ impl Monomorphised {
     }
 }
 
-/// True where a call of `callee` with `arguments` says which instance it
-/// asks for. False where a part of that is not known, such as a generic
-/// value argument that is a constant the compiler does not work out
-/// (UNIT-13): the pass then makes none for it.
-pub fn names_instance(program: &Program, callee: &Callee, arguments: &[Argument]) -> bool {
-    call_key(program, callee, arguments).is_some()
+/// Why the pass made no instance for a call that asks for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// What the call asks for is not known, as where a generic value
+    /// argument is a constant the compiler does not work out (UNIT-13).
+    Argument,
+    /// The target's limits declined it (FN-17).
+    Limit(CallableLimit),
+    /// It is past the instances that are followed (GEN-13).
+    Followed,
 }
 
 fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {

@@ -30,7 +30,7 @@ use hgl_diagnostics::Location;
 use crate::calls::{keyed_map_call, ordered_list_reduction};
 use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
 
-use super::unmade::Unmade;
+use super::unmade::{Unmade, Use};
 
 /// A declaration: its module and its place there.
 pub type Id = (usize, usize);
@@ -664,6 +664,9 @@ struct Walk<'a, 't> {
     /// The outermost child, of the statement being walked, that may
     /// return: what follows the statement is composed in it.
     returning: Option<usize>,
+    /// Of a function given to a graph that has no instance, the call of that
+    /// graph.
+    given_to: Option<Unmade>,
 }
 
 impl<'a, 't> Walk<'a, 't> {
@@ -675,6 +678,7 @@ impl<'a, 't> Walk<'a, 't> {
             child: None,
             counted: false,
             returning: None,
+            given_to: None,
         }
     }
 
@@ -885,7 +889,7 @@ impl<'a, 't> Walk<'a, 't> {
     /// Reads the call `value` itself, its arguments read before it.
     fn call(&mut self, value: &Expr, callee: &Callee, arguments: &[Argument]) {
         let program = self.bodies.program;
-        if self.composes(callee, arguments, value.at) {
+        if self.composes(callee, Use::Call(arguments), value.at) {
             return;
         }
         // No body of HGL makes the calls of a native `map` or `reduce`:
@@ -907,19 +911,29 @@ impl<'a, 't> Walk<'a, 't> {
                 }
                 _ => ChildKind::Map,
             };
+            let unmade = self
+                .bodies
+                .unmade(callee, Use::Call(arguments), value.at)
+                .or(self.given_to);
+            let around = std::mem::replace(&mut self.given_to, unmade);
             for argument in arguments {
                 if let ExprKind::StaticCallable(given) = &argument.value.kind {
                     self.in_child(kind, argument.value.at, |walk| {
-                        walk.composes(given, &[], argument.value.at);
+                        walk.composes(given, Use::Given, argument.value.at);
                     });
                 }
             }
+            self.given_to = around;
         }
     }
 
-    /// Records what a call of `callee` at `at` composes: a client, a
+    /// Records what `callee`, called or given at `at`, composes: a client, a
     /// channel call, or a graph. False where that is nothing.
-    fn composes(&mut self, callee: &Callee, arguments: &[Argument], at: Location) -> bool {
+    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> bool {
+        let arguments = match used {
+            Use::Call(arguments) => arguments,
+            Use::Given => &[],
+        };
         if let Callee::Anonymous(function) = callee {
             // Its `return` is its own, and leaves nothing of what follows.
             let around = self.returning.take();
@@ -931,8 +945,10 @@ impl<'a, 't> Walk<'a, 't> {
             return true;
         }
         let Some(body) = self.bodies.called(callee, arguments) else {
-            if let Some(unmade) = self.bodies.unmade(callee, arguments, at)
+            let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
+            if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
                 && !self.sites.unmade.contains(&unmade)
+                && self.bodies.may_call_a_service(declaration)
             {
                 self.sites.unmade.push(unmade);
             }
