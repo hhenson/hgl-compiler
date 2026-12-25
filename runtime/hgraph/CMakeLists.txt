@@ -468,6 +468,20 @@ if(BUILD_TESTING)
     add_test(NAME hglrt_integration_tests COMMAND hglrt_integration_tests)
     set_tests_properties(hglrt_integration_tests PROPERTIES LABELS integration)
 
+    # What `write` has flushed as it returns (OUT-2), a process for each stream,
+    # as each gives its own a file (tests/output_flush.cpp). The program uses
+    # POSIX descriptors.
+    if(UNIX)
+        add_executable(output_flush tests/output_flush.cpp)
+        target_link_libraries(output_flush PRIVATE hglrt)
+        target_compile_options(output_flush PRIVATE ${HGLRT_WARNINGS})
+        foreach(stream out err)
+            add_test(NAME output_flush_${stream} COMMAND output_flush ${stream}
+                WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+            set_tests_properties(output_flush_${stream} PROPERTIES LABELS integration)
+        endforeach()
+    endif()
+
     # hgraph alone, with no libhglrt: the read of a window in which HGL's
     # text leads hgraph's, which windows.h guards. It fails once hgraph reads
     # as HGL does (tests/hgraph_window_read.cpp).

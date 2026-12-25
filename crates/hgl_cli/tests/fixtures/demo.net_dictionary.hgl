@@ -1,0 +1,53 @@
+module demo.net_dictionary
+
+# TIME-7: "`inject out` exposes that same result for reads". A fresh key is
+# written, `out` is read whole, and the key is removed in the same evaluation:
+# the read sees the key, and the dictionary has not changed (SET-1). At step 9
+# the node publishes what its last read found.
+fn passing(key: str, step: i64) -> dict<str, i64> {
+    inject out
+    cache found: i64 = 0
+    when {
+        if step == 0 { return ["a": 1] }
+        if step == 9 { return delta<dict<str, i64>>(updated: ["found": found]) }
+        out = delta<dict<str, i64>>(updated: [key: step])
+        found = get(out, key, -1)
+        return delta<dict<str, i64>>(removed: [key])
+    }
+}
+
+# Count the wakes of a reader of the dictionary, and of its keys.
+fn book_wakes(book: dict<str, i64>) -> i64 {
+    state count: i64 = 0
+    when modified(book) {
+        count += 1
+        return count
+    }
+}
+fn key_wakes(members: set<str>) -> i64 {
+    state count: i64 = 0
+    when modified(members) {
+        count += 1
+        return count
+    }
+}
+fn read_book(key: str, step: i64) -> i64 => book_wakes(passing(key, step))
+fn read_keys(key: str, step: i64) -> i64 => key_wakes(keys(passing(key, step)))
+
+test the_read_between_sees_the_key {
+    assert eval passing(key: ["b", "b", "b"], step: [0, 5, 9])
+        == [["a": 1], _, ["a": 1, "found": 5]]
+}
+test a_reader_of_the_dictionary_stays_asleep {
+    assert eval read_book(key: ["b", "b", "c", "b"], step: [0, 5, 6, 9]) == [1, _, _, 2]
+}
+test a_reader_of_its_keys_stays_asleep {
+    assert eval read_keys(key: ["b", "b", "c", "b"], step: [0, 5, 6, 9]) == [1, _, _, 2]
+}
+
+# Control: a key the dictionary held before the evaluation does leave it.
+test a_held_key_leaves {
+    assert eval passing(key: ["a", "a"], step: [0, 5]) == [["a": 1], {:}]
+    assert eval read_book(key: ["a", "a"], step: [0, 5]) == [1, 2]
+}
+# eval-run: compiler, 4 tests: Hgraph's unstaged keyed writes around a whole read of `out` (#1505)

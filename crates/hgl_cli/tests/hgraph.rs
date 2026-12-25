@@ -103,6 +103,8 @@ mod loops_counted_when_built;
 mod made_of_connections;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
+#[path = "hgraph/net_dictionary.rs"]
+mod net_dictionary;
 #[path = "hgraph/nullable_default.rs"]
 mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
