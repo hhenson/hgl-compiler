@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{check, check_broken};
+use common::{Checked, check, check_broken};
 
 /// What a check reports of a program it accepts.
 const NONE: [&str; 0] = [];
@@ -1411,6 +1411,132 @@ fn a_negated_operator_requirement_is_not_met_beside_a_values_type() {
     assert_eq!(
         rejected.summary(),
         ["m.hgl:3:62 constraint/requires.unmet GEN-7"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// The code of each finding.
+fn codes(checked: &Checked) -> Vec<&str> {
+    let findings = checked.findings.iter();
+    findings.map(|finding| finding.code.as_str()).collect()
+}
+
+#[test]
+fn a_key_that_only_some_lengths_of_a_pack_given_on_reach_is_not_told() {
+    // GEN-10, GEN-17c: `...Us` stands for as many types as the caller gives,
+    // so beside `...Ps`, which waits for the caller too, a position in it is
+    // not told false (#2786).
+    let source = |asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<R, ...Ts, ...Ps>(rest: tuple<...Ts>, f: const fn(...{{Ps}}) -> R) -> i64 \
+             requires associative(f) && {asked} => 1\n\
+             const fn relay<R, ...Us, ...Ps>(rest: tuple<...Us>, f: const fn(...{{Ps}}) -> R) -> i64 \
+             requires associative(f){stated} => need(rest, f)\n"
+        )
+    };
+    for (asked, stated) in [
+        ("1 in arg_keys(Ts)", " && 1 in arg_keys(Us)"),
+        ("1 in arg_keys(Ts)", ""),
+        ("!(0 in arg_keys(Ts))", " && !(0 in arg_keys(Us))"),
+        ("!(\"a\" in arg_keys(Ts))", ""),
+    ] {
+        let accepted = check(&[("m.hgl", &source(asked, stated))]);
+        assert!(!accepted.rejected, "{asked}: {}", accepted.report);
+    }
+    // What no length of the pack makes true is false for every caller.
+    for (asked, stated) in [
+        ("\"a\" in arg_keys(Ts)", ""),
+        ("-1 in arg_keys(Ts)", ""),
+        ("1 in arg_keys(Ts)", " && !(1 in arg_keys(Us))"),
+    ] {
+        let rejected = check(&[("m.hgl", &source(asked, stated))]);
+        assert_eq!(
+            codes(&rejected),
+            ["constraint/requires.unmet"],
+            "{asked}{stated}: {}",
+            rejected.report
+        );
+    }
+    // The program of #2786, with the call that gives both packs.
+    let issue = "module m\n\
+        const fn need<R, ...Ts, ...Ps, ...As>(rest: tuple<...Ts>, f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R \
+        requires associative(f) && 1 in arg_keys(Ts) => f(...args)\n\
+        const fn relay<R, ...Us, ...Ps, ...As>(rest: tuple<...Us>, f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R \
+        requires associative(f) && 1 in arg_keys(Us) => need(rest, f, ...args)\n\
+        const fn used() -> i64 => relay((1, 2), add_<i64>, 2, 3)\n";
+    let accepted = check(&[("m.hgl", issue)]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+}
+
+#[test]
+fn a_key_of_a_tuple_capture_is_judged_by_the_lengths_the_body_admits() {
+    // GEN-7c, GEN-10, GEN-17c: a capture that holds the caller's pack has a
+    // position where every length the body admits reaches it (#2786).
+    let source = |pack: &str, tuple: &str, asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires {asked} => 1\n\
+             const fn relay<{pack}>(rest: tuple<{tuple}>) -> i64 {stated} => need(rest)\n"
+        )
+    };
+    let has = "requires 1 in arg_keys(Us)";
+    let has_not = "requires !(1 in arg_keys(Us))";
+    for (pack, tuple, asked, stated) in [
+        ("...Us", "...Us", "1 in arg_keys(Ts)", has),
+        ("...Us", "...Us", "0 in arg_keys(Ts)", has),
+        ("...Us", "i64, ...Us", "2 in arg_keys(Ts)", has),
+        ("...Us", "...Us", "!(1 in arg_keys(Ts))", has_not),
+        ("...Us", "...Us, i64", "!(2 in arg_keys(Ts))", has_not),
+        ("...Us", "i64, ...Us", "0 in arg_keys(Ts)", ""),
+        ("...Us", "...Us, i64", "0 in arg_keys(Ts)", ""),
+        ("...Us{1:*}", "...Us", "0 in arg_keys(Ts)", ""),
+        ("...Us{1:2}", "...Us", "!(2 in arg_keys(Ts))", ""),
+        ("...Us", "...Us", "!(\"a\" in arg_keys(Ts))", ""),
+    ] {
+        let accepted = check(&[("m.hgl", &source(pack, tuple, asked, stated))]);
+        assert!(
+            !accepted.rejected,
+            "{pack} {tuple} {asked} {stated}: {}",
+            accepted.report
+        );
+    }
+    for (pack, tuple, asked, stated) in [
+        // Only some of the lengths have the key.
+        ("...Us", "...Us", "1 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "0 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "!(1 in arg_keys(Ts))", ""),
+        ("...Us", "...Us, i64", "1 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "2 in arg_keys(Ts)", has),
+        ("...Us{1:2}", "...Us", "1 in arg_keys(Ts)", ""),
+        // None has it.
+        ("...Us{1:2}", "...Us", "2 in arg_keys(Ts)", ""),
+        ("...Us", "...Us", "1 in arg_keys(Ts)", has_not),
+        ("...Us", "...Us", "\"a\" in arg_keys(Ts)", ""),
+    ] {
+        let rejected = check(&[("m.hgl", &source(pack, tuple, asked, stated))]);
+        assert_eq!(
+            codes(&rejected),
+            ["constraint/requires.unmet"],
+            "{pack} {tuple} {asked} {stated}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_position_a_named_pack_has_not_bounds_no_length() {
+    // GEN-17a, GEN-17c: entries under names have no position, and a tuple of
+    // the pack's types has one for each of them (#2786).
+    let source = "module m\n\
+        const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires !(1 in arg_keys(Ts)) => 1\n\
+        const fn relay<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64 \
+        requires !(1 in arg_keys(Us)) => need(rest)\n";
+    let rejected = check(&[("m.hgl", source)]);
+    assert_eq!(
+        codes(&rejected),
+        ["constraint/requires.unmet"],
         "{}",
         rejected.report
     );

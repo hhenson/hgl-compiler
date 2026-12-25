@@ -347,6 +347,7 @@ impl<'a> Typer<'a> {
             }
             held
         };
+        let length = |pack: Location| typer.borrow().stated_length(pack);
         let unvalued = std::cell::Cell::new(None);
         let held = requires_holds(
             program,
@@ -364,6 +365,7 @@ impl<'a> Typer<'a> {
                 quantified: &quantified,
                 unvalued: &unvalued,
                 type_packs,
+                length: &length,
                 member_fault,
             },
         );

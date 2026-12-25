@@ -9,7 +9,7 @@
 use super::{
     Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
     forwarded_parameter, guaranteed_member, identity, pack_view, required,
-    strip_null_where_resolved,
+    strip_null_where_resolved, type_pack_bounds,
 };
 use crate::body::Site;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
@@ -17,7 +17,7 @@ use crate::constant::Scope;
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{
-    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Pack, Type,
 };
 use crate::values::fit::{is_or_inherits, known_same, parents_above, whole};
 use crate::values::inference::unsaid;
@@ -111,6 +111,66 @@ impl Typer<'_> {
             constants: &self.constants,
         };
         declared_requirement(&scope, own, &arguments) != Some(false)
+    }
+
+    /// The fewest and most types that `pack`, a type pack of the body's own
+    /// declaration, takes: by its bounds (GEN-10), and by each position that
+    /// the `requires` states it has or has not, `1 in arg_keys(Us)` (GEN-7c,
+    /// GEN-17c).
+    pub(super) fn stated_length(&self, pack: Location) -> (u64, Option<u64>) {
+        let program = self.env.program;
+        let (mut fewest, mut most) = type_pack_bounds(program, pack).unwrap_or((0, None));
+        let Some(own) = self.env.declaration.written_condition(program) else {
+            return (fewest, most);
+        };
+        // An entry under a name has no position, so a pack that may have one
+        // can be longer than its positions.
+        let named = self.env.signature.parameters.iter().any(|parameter| {
+            parameter.pack == Some(Pack::Named)
+                && matches!(parameter.ty, Type::Parameter { at, .. } if at == pack)
+                || parameter.ty.any_part(
+                    &|part| {
+                        matches!(part, Type::Function(function)
+                            if function.named_pack.as_ref().is_some_and(|named| named.at == pack))
+                    },
+                    &|_| false,
+                )
+        });
+        let position = |node: &SourceUse| -> Option<u64> {
+            if node.predicate() != Some(Predicate::Membership) {
+                return None;
+            }
+            let (key, domain) = node.predicate_pair()?;
+            let (view, name) = pack_view(domain)?;
+            let of_pack = matches!(self.binding(&name)?,
+                Binding::Local { at, .. } if *at == pack);
+            if !of_pack || view.bare_name() != Some("arg_keys") {
+                return None;
+            }
+            match self.source_constant(&key.ungrouped(), None).ok()? {
+                ConstantValue::Int(position) => u64::try_from(position).ok(),
+                _ => None,
+            }
+        };
+        let mut conjuncts = Vec::new();
+        conjoined_terms(
+            &own,
+            &|node| node.predicate() != Some(Predicate::And),
+            &mut conjuncts,
+        );
+        for stated in &conjuncts {
+            if stated.predicate() == Some(Predicate::Not) {
+                let absent = stated.operand(Operand::Sole);
+                if let Some(at) = absent.and_then(|node| position(&node.condition_term()))
+                    && !named
+                {
+                    most = Some(most.map_or(at, |most| most.min(at)));
+                }
+            } else if let Some(at) = position(stated) {
+                fewest = fewest.max(at.saturating_add(1));
+            }
+        }
+        (fewest, most)
     }
 
     /// The parts of `condition`, the `requires` of `callee`, that the body's
