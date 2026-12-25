@@ -1,0 +1,101 @@
+module demo.pools
+
+# The pools of two native adaptors, and of their run (TIME-13, core's CAP-9). `pools.cpp` keeps each pool that
+# an adaptor is given, so `pools_given` says how many there were: one and the same is counted once.
+# eval-run: compiler, 0 tests: the pools that hgraph's generated code gives a native adaptor in each run (#2825)
+
+const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()
+const OTHER: BufferPool = FEEDS
+
+native const fn forgotten() -> bool
+native const fn pools_given() -> i64
+
+# Each link offers one full buffer of its pool in `start`.
+channel wire() -> bytes
+native adaptor link{pool: BufferPool? = null} serves wire
+native adaptor small{pool: BufferPool = make_buffer_pool{buffer_size: 1_024}()} serves wire
+# The first arrival ends the run. The `length` of a run is a guard, reached only where something is lost.
+channel rests(used: atomic<tuple<i64, i64>>)
+native adaptor rest serves rests
+
+# An adaptor calls a channel at one place, so each link's buffer has an adaptor of its own.
+feed held() -> bytes
+adaptor near serves held {
+    held = wire{path: "a"}()
+}
+adaptor far serves held {
+    held = wire{path: "b"}()
+}
+feed used() -> atomic<tuple<i64, i64>>
+adaptor both serves used {
+    let now = in_use(held{path: "a"}(), held{path: "b"}())
+    rests(now)
+    used = now
+}
+
+const fn used_of(pool: BufferPool) -> i64 => pool.used_bytes
+
+# The octets in use of `FEEDS` and of the run's own pool, while the two buffers are held.
+fn in_use(a: bytes, b: bytes) -> atomic<tuple<i64, i64>> {
+    inject buffer_pool
+    when {
+        let feeds = OTHER
+        return (used_of(feeds), buffer_pool.used_bytes)
+    }
+}
+
+fn watched() -> atomic<tuple<i64, i64>> => used()
+const fn values(trace: list<tuple<datetime, tuple<i64, i64>>>) -> list<tuple<i64, i64>> =>
+    [for cell in trace: cell[1]]
+
+# One `bind`, two runs: each has its own `FEEDS`, which its two links share.
+integration_test each_run_has_its_own_pool {
+    bind both
+    bind near at "a"
+    bind far at "b"
+    bind rest
+    bind link{pool: FEEDS} at "a"
+    bind link{pool: OTHER} at "b"
+    let cleared = forgotten()
+    assert values(run{length: 30s} watched()) == [(131_072, 0)]
+    assert pools_given() == 1
+    assert values(run{length: 30s} watched()) == [(131_072, 0)]
+    assert pools_given() == 2
+}
+
+# A `bind` that names no pool gives the run's own, with a null or with nothing.
+integration_test a_link_with_no_pool_has_the_runs_own {
+    bind both
+    bind near at "a"
+    bind far at "b"
+    bind rest
+    bind link at "a"
+    bind link{pool: null} at "b"
+    let cleared = forgotten()
+    assert values(run{length: 30s} watched()) == [(0, 16_384)]
+    assert pools_given() == 1
+}
+
+# `make_buffer_pool` gives a new pool at each call, whatever it is given, also in a default.
+integration_test two_calls_give_two_pools {
+    bind both
+    bind near at "a"
+    bind far at "b"
+    bind rest
+    bind link{pool: make_buffer_pool()} at "a"
+    bind link{pool: make_buffer_pool()} at "b"
+    let cleared = forgotten()
+    assert values(run{length: 30s} watched()) == [(0, 0)]
+    assert pools_given() == 2
+}
+integration_test two_defaults_give_two_pools {
+    bind both
+    bind near at "a"
+    bind far at "b"
+    bind rest
+    bind small at "a"
+    bind small at "b"
+    let cleared = forgotten()
+    assert values(run{length: 30s} watched()) == [(0, 0)]
+    assert pools_given() == 2
+}

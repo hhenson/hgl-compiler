@@ -152,7 +152,7 @@ What the pass decides beyond finding a name:
 | `alias::name` | UNIT-2 | The alias is one of its file; the name a public declaration of that module |
 | `name<...>(...)` that reads two ways | GEN-14 | A generic type, function or operator selects the application. Other ordinary bindings select comparisons. Later passes see only the chosen subtree. |
 | A generic type before a comparison's `<` | GEN-14 | Rejected: an application its arguments do not complete |
-| `inject` | TIME-8 | Names one of the six capabilities. Any other name is rejected |
+| `inject` | TIME-8 | Names one of the capabilities. Any other name is rejected |
 
 What a name *is* does not matter to this pass: a type, a function and a
 local are found alike. Whether what was found fits where it is used is
@@ -700,6 +700,13 @@ retained:
 | `(clock, value)`, `[clock]`, `["at": clock]`, `Kept(value: clock)`, `held = clock` of a `state` or `cache`, `out = clock`, `return clock` | Retained: `capability.as_value` |
 | `boxed(clock)` where the parameter is written as a generic parameter or `any` | `capability.as_value`: such a parameter takes any type, and no capability |
 | `Clock` written anywhere but as the whole type of a parameter of a `const fn` or a native value function | `capability.as_value` |
+
+A buffer pool is a capability too, with uses of its own (TIME-13). The
+`read` stage admits `BufferPool` as the type of a constant and of an
+adaptor's option, and `BufferPool?` as that of an option. `pools` asks the
+rest of the typed program: what gives such a place its pool, and that a node's
+hooks alone read a pool by a constant's name. It reports nothing where the
+typing pass has said that a pool is retained.
 
 A parameter of a capability's type in a value function is held to the
 same rule as the injected local it was given. Where a program's own

@@ -221,7 +221,9 @@ impl Emitter<'_> {
         self.piece.natives.insert(module);
         if !std::mem::replace(&mut run.adaptors, true) {
             let declared = format!("{LIBRARY}::Adaptors adaptors_;");
-            run.options.insert(0, (bind.at, declared));
+            // The run's pools outlive what holds one.
+            run.options
+                .insert(usize::from(run.pools), (bind.at, declared));
         }
         // SVC-20, SVC-44: the bounds, and then the adaptor's own options.
         let mut bounds = vec![
@@ -240,7 +242,7 @@ impl Emitter<'_> {
             run.options.push((bind.at, lines.join("\n")));
             settings.insert(name, format!(", .{name} = {held}"));
         }
-        let options = self.bind_options(bind, None, written_in, &mut run.options)?;
+        let options = self.bind_options(bind, None, written_in, run)?;
 
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];

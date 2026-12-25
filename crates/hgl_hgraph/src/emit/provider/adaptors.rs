@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `native adaptor wire{host: str} serves lines` | `struct wire_hgl`, abstract, with `start`, `stop` and the one function the author defines, `make` |
 //! | Its options | `wire_hgl::options`, a field for each in declared order |
+//! | An option of the type `BufferPool` or `BufferPool?` (TIME-13) | `::hglrt::BufferPool`: the pool given, or the run's own |
 //! | The channel's result type R | `wire_hgl::connector`, `hglrt::connector<D>` with D the C++ type of `delta<R>`; `hglrt::link` where it has none |
 //! | The channel's parameter of type S or `atomic<S>` | `on_input(const S&)` |
 //! | A struct or an enum one of them names | A plain struct, or an `enum class`, of the header's own |
@@ -20,7 +21,8 @@
 //! the library's own types on both sides, so nothing converts them.
 //!
 //! The types [`first_sent`] and [`first_received`] admit are of format 1. A
-//! class that names an id makes its header one of format 3, and one that names
+//! class with a pool for an option makes its header one of format 5. Another
+//! that names an id makes its header one of format 3, and one that names
 //! any other type one of format 2.
 
 use std::collections::BTreeSet;
@@ -29,13 +31,17 @@ use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Signature, Type, a
 use hgl_lower::types::{fixed_list_size, inherited};
 
 use super::super::composites::indirect_payload;
+use super::super::endpoints::pool;
 use super::super::keyed::id;
 use super::super::names::{identifier, provider_namespace};
 use super::super::types::cpp_type;
-use super::{FIRST_FORMAT, Prototype, STRUCTURED, THIRD_FORMAT, Written, headers};
+use super::{BUFFER_POOLS, FIRST_FORMAT, Prototype, STRUCTURED, THIRD_FORMAT, Written, headers};
 
 /// The library's header of sets, dictionaries and deltas.
 const COLLECTIONS: &str = "hglrt/collections.h";
+
+/// The library's header of a buffer pool (TIME-13).
+const BUFFER_POOL: &str = "hglrt/buffer_pool.h";
 
 /// The library's header of the ids of a client and of a request (CSVC-23).
 const SERVICE_IDS: &str = "hglrt/service_ids.h";
@@ -100,7 +106,9 @@ pub(super) fn adaptor(
             prototype,
         }],
         declared,
-        format: if types.needed.contains(SERVICE_IDS) {
+        format: if types.needed.contains(BUFFER_POOL) {
+            BUFFER_POOLS
+        } else if types.needed.contains(SERVICE_IDS) {
             THIRD_FORMAT
         } else if first {
             FIRST_FORMAT
@@ -259,12 +267,18 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The type of an option: a scalar or a nullable of one.
+    /// The type of an option: a scalar, a nullable of one, or a buffer pool.
+    /// One of the type `BufferPool?` is a pool too: the generated code gives
+    /// the run's own for a null (TIME-13).
     fn option(&mut self, ty: &Type) -> Option<String> {
         let scalar = match ty {
             Type::Nullable(inner) => inner,
             other => other,
         };
+        if pool(self.program, scalar) {
+            self.needed.insert(BUFFER_POOL);
+            return cpp_type(self.program, scalar);
+        }
         matches!(scalar, Type::Scalar(_)).then(|| self.known(ty))?
     }
 

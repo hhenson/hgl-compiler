@@ -24,6 +24,7 @@ hgraph: partial
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
 - `data += piece` of a `bytes` writes to the place where it is. A short piece is copied into its last block, which starts small and grows; a long one shares its blocks; a value taken before is unchanged (EXPR-3, #2824).
 - The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). So it is of a constant expression that value code or a hook gives to a `const` parameter (FN-1). Tests: `bytes_in_blocks`, `demo.octets`.
+- The full blocks of `+=` are buffers of the run's own pool, and a value shorter than a buffer has memory of its own; a constant's come from no pool (TIME-13, core's CAP-9, #2825).
 - Pending the pins: TYPE-24 itself, core's `+` of two `bytes` (OPS-1) and `contiguous` (OPS-16). The runtime library has `add__bytes_bytes` and `fn_contiguous`; until core declares them a program has no `+` or `+=` of `bytes` (#2824).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal

@@ -129,6 +129,8 @@ mod own_validity;
 mod parent_order;
 #[path = "hgraph/part_equality.rs"]
 mod part_equality;
+#[path = "hgraph/pools.rs"]
+mod pools;
 #[path = "hgraph/progress.rs"]
 mod progress;
 #[path = "hgraph/providers.rs"]

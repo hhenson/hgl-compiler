@@ -632,7 +632,7 @@ impl Emitter<'_> {
                     if kind == Some(Injectable::Out) {
                         continue;
                     }
-                    if kind.and_then(capability).is_none() {
+                    if kind != Some(Injectable::BufferPool) && kind.and_then(capability).is_none() {
                         self.unsupported(*at, &format!("an injected `{name}`"));
                         return;
                     }
@@ -1504,6 +1504,16 @@ impl Emitter<'_> {
             if !uses(statements, local)
                 && !(hook == Hook::When && kind.and_then(Timer::of).is_some())
             {
+                continue;
+            }
+            // TIME-13: "`buffer_pool` is the run's own buffer pool", which the
+            // library has and no view of hgraph's gives.
+            if kind == Some(Injectable::BufferPool) {
+                let library = runtime::NAMESPACE;
+                written.push_str(&format!(
+                    "{INDENT}{INDENT}const ::{library}::BufferPool {} = ::{library}::run_pools::own();\n",
+                    local_names.local(&body.locals, local)
+                ));
                 continue;
             }
             let Some((view, made)) = kind.and_then(capability) else {

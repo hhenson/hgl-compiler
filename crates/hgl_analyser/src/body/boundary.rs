@@ -194,6 +194,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Channels, native adaptors and `bind` (#1996).
     "channels.rs",
     "channel_sites.rs",
+    // Buffer pools (#2825).
+    "pools.rs",
     "values/channels.rs",
     "values/receiving.rs",
     "values/binds.rs",
@@ -391,6 +393,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Services (#1996).
     ("channels.rs", 0),
     ("channel_sites.rs", 0),
+    ("pools.rs", 0),
     ("values/channels.rs", 0),
     ("values/receiving.rs", 0),
     ("values/binds.rs", 0),

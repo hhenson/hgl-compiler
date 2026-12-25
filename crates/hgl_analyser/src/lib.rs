@@ -113,6 +113,7 @@ pub mod pack_slots;
 mod pack_types;
 mod phases;
 mod pipeline;
+mod pools;
 mod program;
 mod program_tables;
 mod read;
@@ -1008,9 +1009,9 @@ pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
 pub(crate) const FIELD_TYPES: &str = "field_types";
 
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
-/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and
-/// `run_config`; `inject` names no other."
-pub const INJECTABLES: [&str; 7] = [
+/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
+/// `run_config`, and `buffer_pool`; `inject` names no other."
+pub const INJECTABLES: [&str; 8] = [
     "out",
     "logger",
     "clock",
@@ -1018,7 +1019,15 @@ pub const INJECTABLES: [&str; 7] = [
     "alarm",
     "global_state",
     RUN_CONFIG,
+    BUFFER_POOL,
 ];
+
+/// The capability that is a run's own buffer pool (TIME-13).
+pub const BUFFER_POOL: &str = "buffer_pool";
+
+/// Core's function that makes a buffer pool, the one that gives a
+/// `BufferPool` (TIME-13).
+pub const MAKE_BUFFER_POOL: &str = "make_buffer_pool";
 
 /// The capability that is a run's configuration (RUN-6): an
 /// application's and an integration test's, and no function's, and the

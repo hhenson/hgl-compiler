@@ -40,3 +40,11 @@ test assignments {
 # `log` is to come with a standard library, which is not written.
 # expect-error(name, "name.unknown")
 const fn decades(value: f64) -> f64 => log{base: 10}(value)
+
+# The type and the function are to come with core.
+# expect-error(name, "name.unknown")
+const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()
+fn held(beat: i64) -> i64 {
+    inject buffer_pool
+    when { return buffer_pool.used_bytes }
+}

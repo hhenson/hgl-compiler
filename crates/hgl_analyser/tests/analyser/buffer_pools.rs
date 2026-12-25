@@ -1,0 +1,262 @@
+//! The buffer pool (TIME-13): `inject buffer_pool`, a constant and an
+//! adaptor's option of the type `BufferPool`, and what rejects.
+//!
+//! The pinned core has no `BufferPool` yet (hgl_core#825). These tests read
+//! core with its two declarations put in.
+//!
+//! A source with `#!` comments says what is reported of each line, and
+//! nothing else is (`common::marked`).
+
+use crate::common;
+
+/// What hgl_core#825 adds to core's `capabilities.hgl`.
+const POOLS: &str = "
+export native type BufferPool {
+    used_bytes: i64
+    kept_bytes: i64
+}
+export native const fn make_buffer_pool{
+    buffer_size: i64 = 8_192,
+    low_water_mark: i64 = 2_097_152,
+    high_water_mark: i64 = 4_194_304
+}() -> BufferPool
+";
+
+/// [`common::marked`] of `files`, with core's buffer pool.
+#[track_caller]
+fn marked(files: &[(&str, &str)]) -> common::Checked {
+    let core = hgl_analyser::CORE_FILES.map(|(name, text)| {
+        // Nothing is added once core has it.
+        let last = name.ends_with("capabilities.hgl") && !text.contains("make_buffer_pool");
+        (name, format!("{text}{}", if last { POOLS } else { "" }))
+    });
+    let core = core.iter().map(|(name, text)| (*name, text.as_str()));
+    let files: Vec<_> = files.iter().copied().chain(core).collect();
+    common::marked(&files)
+}
+
+/// TIME-13's illustration: a pool given to two native adaptors, and read in
+/// a hook beside the run's own.
+#[test]
+fn a_pool_is_a_constant_an_option_and_an_injected_capability() {
+    let pools = r#"module examples.pools
+
+export feed pieces() -> bytes
+channel wire() -> bytes
+
+export adaptor reader serves pieces { pieces = wire() }
+export native adaptor link{host: str, pool: BufferPool? = null} serves wire
+
+export const FEEDS: BufferPool =
+    make_buffer_pool{buffer_size: 65_536, high_water_mark: 67_108_864}()
+const OTHER: BufferPool = FEEDS
+
+const fn above(pool: BufferPool, limit: i64) -> bool =>
+    pool.used_bytes > limit
+
+/** Whether much of either pool is in use, asked at each piece. */
+fn busy(piece: bytes) -> bool {
+    inject buffer_pool
+    when {
+        let feeds = FEEDS
+        let kept = feeds.kept_bytes + OTHER.kept_bytes + buffer_pool.kept_bytes
+        return above(FEEDS, 60_000_000) || above(buffer_pool, 4_000_000) || kept < 0
+    }
+}
+
+export fn watch() {
+    debug_print("a {}", busy(pieces{path: "a"}()))
+    debug_print("b {}", busy(pieces{path: "b"}()))
+}
+"#;
+    let live = r#"application examples.pools.live
+
+use examples.pools::{FEEDS, link, reader, watch}
+
+bind reader at "a"
+bind reader at "b"
+bind link{host: "a.example", pool: FEEDS} at "a"
+bind link{host: "b.example", pool: FEEDS} at "b"
+
+run watch()
+"#;
+    marked(&[("pools.hgl", pools), ("live.hgl", live)]);
+}
+
+/// TIME-13's rejections.
+#[test]
+fn any_other_use_of_a_pool_rejects() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+feed pieces() -> bytes
+channel wire() -> bytes
+const FEEDS: BufferPool = make_buffer_pool()
+const USED: i64 = FEEDS.used_bytes #! injectable/capability.as_value TIME-13
+const fn used() -> i64 => FEEDS.used_bytes #! injectable/capability.as_value TIME-13
+adaptor direct{pool: BufferPool} serves pieces {
+    let n = pool.used_bytes #! injectable/capability.as_value TIME-13
+    pieces = wire()
+}
+fn made(x: i64) -> i64 {
+    when {
+        let pool = make_buffer_pool() #! injectable/capability.as_value TIME-13
+        return pool.used_bytes
+    }
+}
+fn kept_(x: i64) -> i64 {
+    state kept: BufferPool = FEEDS #! injectable/capability.as_value TIME-13; injectable/capability.as_value TIME-13
+    when { return x }
+}
+fn sized(const pool: BufferPool) -> i64 { #! injectable/capability.as_value TIME-13
+    when { return 1 }
+}
+fn same(x: i64) -> bool {
+    when { return FEEDS == FEEDS } #! injectable/capability.as_value TIME-13; injectable/capability.as_value TIME-13
+}
+"#,
+    )]);
+}
+
+/// TIME-13, condition 2: what a place of the type is given, and where the
+/// type and the call stand.
+#[test]
+fn a_pool_is_given_by_a_call_a_name_or_null() {
+    marked(&[
+        (
+            "m.hgl",
+            r#"module m
+export channel wire() -> bytes
+export const FEEDS: BufferPool = make_buffer_pool()
+export const NAMED: BufferPool = (FEEDS)
+const CHOSEN: BufferPool = if true { FEEDS } else { NAMED } #! injectable/capability.as_value TIME-13
+const EITHER: BufferPool? = null #! injectable/capability.as_value TIME-13
+const MANY: list<BufferPool> = [FEEDS] #! injectable/capability.as_value TIME-13; injectable/capability.as_value TIME-13
+const SIZED: BufferPool = make_buffer_pool{buffer_size: FEEDS.used_bytes}() #! injectable/capability.as_value TIME-13
+const KEPT: i64 = make_buffer_pool().kept_bytes #! injectable/capability.as_value TIME-13
+export native adaptor link{pool: BufferPool} serves wire
+export native adaptor own{pool: BufferPool = make_buffer_pool{buffer_size: 4096}()} serves wire
+export native adaptor named{pool: BufferPool? = FEEDS} serves wire
+export native adaptor chosen{pool: BufferPool = if true { FEEDS } else { NAMED }} serves wire #! injectable/capability.as_value TIME-13
+export native adaptor many{pools: list<BufferPool>, n: i64 = FEEDS.used_bytes} serves wire #! injectable/capability.as_value TIME-13; injectable/capability.as_value TIME-13
+feed other(pool: BufferPool) -> bytes #! injectable/capability.as_value TIME-13; local:type/interface.form SVC-2
+struct Held { pool: BufferPool } #! injectable/capability.as_value TIME-13
+const fn given() -> BufferPool => FEEDS #! injectable/capability.as_value TIME-13; injectable/capability.as_value TIME-13
+const fn maybe(pool: BufferPool?) -> i64 => 1 #! injectable/capability.as_value TIME-13
+const fn fallen(pool: BufferPool = FEEDS) -> i64 => pool.used_bytes #! injectable/capability.as_value TIME-13
+export fn go(const n: i64 = 1) { debug_print("{}", n) }
+
+test pools_of_a_test {
+    bind link{pool: FEEDS} at "a"
+    bind link{pool: make_buffer_pool()} at "b"
+    bind named{pool: null} at "c"
+    bind own at "d"
+    bind link{pool: if true { FEEDS } else { NAMED }} at "e" #! injectable/capability.as_value TIME-13
+    let n = FEEDS.used_bytes #! injectable/capability.as_value TIME-13
+    let kept = FEEDS #! injectable/capability.as_value TIME-13
+    assert true
+}
+"#,
+        ),
+        (
+            "app.hgl",
+            r#"application app
+use m::{FEEDS, go, link, named}
+bind link{pool: make_buffer_pool{buffer_size: 1_024}()} at "a"
+bind named{pool: null}
+inject global_state
+put(global_state, "n", FEEDS.used_bytes) #! injectable/capability.as_value TIME-13
+run go(FEEDS.used_bytes) #! injectable/capability.as_value TIME-13
+"#,
+        ),
+    ]);
+}
+
+/// TIME-13, condition 4: a node uses a pool in its hooks, for a property, for
+/// a `let` and for a parameter of its type; a value function uses one it is
+/// given.
+#[test]
+fn a_pool_is_used_in_the_hooks_of_a_node() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const FEEDS: BufferPool = make_buffer_pool()
+const fn used(pool: BufferPool) -> i64 {
+    let held = pool
+    return held.used_bytes + held.kept_bytes
+}
+const fn boxed<T>(value: T) -> list<T> => [value]
+const fn run_it(f: const fn(i64) -> i64) -> i64 => f(1)
+fn node(x: i64) -> i64 {
+    inject buffer_pool, logger
+    cache at_start: i64 = 0
+    start { at_start = used(FEEDS) + buffer_pool.used_bytes }
+    when x > FEEDS.used_bytes {
+        let either = if x > 1 { FEEDS } else { buffer_pool }
+        return used(either) + used(FEEDS)
+    }
+    stop { log_info(logger, "{used(buffer_pool)}") }
+}
+fn initial(x: i64) -> i64 {
+    state n: i64 = FEEDS.used_bytes #! injectable/capability.as_value TIME-13
+    when { return x + n }
+}
+fn retained(x: i64) -> i64 {
+    inject buffer_pool
+    when {
+        var again = FEEDS #! injectable/capability.as_value TIME-13
+        let two = (FEEDS, 1) #! injectable/capability.as_value TIME-13
+        let three = [buffer_pool] #! injectable/capability.as_value TIME-8
+        let four = boxed(FEEDS) #! injectable/capability.as_value TIME-13
+        FEEDS #! injectable/capability.as_value TIME-13; warning/statement.no_effect ERR-10
+        return run_it(fn(n) => FEEDS.used_bytes) #! injectable/capability.as_value TIME-13
+    }
+}
+fn assigned(x: i64) -> i64 {
+    inject buffer_pool
+    when {
+        buffer_pool.used_bytes = 1 #! name/binding.immutable NATIVE-6
+        FEEDS.used_bytes = 1 #! name/binding.immutable EXPR-3
+        return x
+    }
+}
+fn captured(x: i64) -> i64 {
+    inject buffer_pool
+    when { return run_it(fn(n) => buffer_pool.used_bytes) } #! name/name.captured FN-14
+}
+fn graph(x: i64) -> i64 => x + FEEDS.used_bytes #! injectable/capability.as_value TIME-13
+fn source() -> i64 {
+    inject buffer_pool
+    cache n: i64 = 0
+    start { n = FEEDS.used_bytes } #! injectable/capability.as_value TIME-13
+    { yield 1us: n + buffer_pool.used_bytes } #! injectable/capability.as_value TIME-13
+}
+"#,
+    )]);
+}
+
+/// Core's CAP-9, item 5: a pool that no run could make is a constant that
+/// fails (UNIT-13, UNIT-8, ERR-9).
+#[test]
+fn a_pool_with_settings_that_none_has_fails_as_a_constant_does() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+channel wire() -> bytes
+const SIZE: i64 = 1_024
+const SMALL: BufferPool = make_buffer_pool{buffer_size: 0}() #! type/constant.failure UNIT-13
+const LOW: BufferPool = make_buffer_pool{low_water_mark: -1}() #! type/constant.failure UNIT-13
+const HIGH: BufferPool = make_buffer_pool{high_water_mark: -SIZE}() #! type/constant.failure UNIT-13
+const CROSSED: BufferPool = make_buffer_pool{low_water_mark: SIZE, high_water_mark: SIZE - 1}() #! type/constant.failure UNIT-13
+const UNDER_THE_DEFAULT: BufferPool = make_buffer_pool{high_water_mark: SIZE}() #! type/constant.failure UNIT-13
+const NONE_KEPT: BufferPool = make_buffer_pool{low_water_mark: 0, high_water_mark: 0}()
+const LEVEL: BufferPool = make_buffer_pool{low_water_mark: SIZE * 4, high_water_mark: SIZE * 4}()
+native adaptor link{pool: BufferPool = make_buffer_pool{buffer_size: -1}()} serves wire #! type/constant.failure UNIT-8
+native adaptor plain{pool: BufferPool} serves wire
+test a_bind {
+    bind plain{pool: make_buffer_pool{buffer_size: 0}()} #! type/constant.failure ERR-9
+    assert true
+}
+"#,
+    )]);
+}

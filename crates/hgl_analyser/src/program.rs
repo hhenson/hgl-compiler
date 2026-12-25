@@ -9,13 +9,13 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
-use crate::RUN_CONFIG;
 use crate::body::{OwnerId, Site, TermKey, Use, walk};
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
+use crate::{BUFFER_POOL, RUN_CONFIG};
 
 /// FMT-3, CTRL-16: unrolling can give a single pattern term several
 /// calls with different selected arguments. HIR keeps their locations.
@@ -474,6 +474,12 @@ impl Program {
             && CAPABILITY_TYPES
                 .iter()
                 .any(|(_, name)| *name == declaration.name)
+    }
+
+    /// The type of a buffer pool, core's `BufferPool` (TIME-13). `None`
+    /// where core is not supplied or declares none.
+    pub fn buffer_pool_type(&self) -> Option<Type> {
+        self.capability_type(BUFFER_POOL)
     }
 
     /// The module with this path, written with dots: `pricing.curves`.
@@ -1107,14 +1113,15 @@ impl DeclarationKind {
 
 /// Each capability that has a type, with the type's name (TIME-8):
 /// "`Logger`, `Clock`, `Scheduler`, `Alarm`, `GlobalState`,
-/// `RunConfig`". `out` is the node's result, and has none.
-pub const CAPABILITY_TYPES: [(&str, &str); 6] = [
+/// `RunConfig`, `BufferPool`". `out` is the node's result, and has none.
+pub const CAPABILITY_TYPES: [(&str, &str); 7] = [
     ("logger", "Logger"),
     ("clock", "Clock"),
     ("scheduler", "Scheduler"),
     ("alarm", "Alarm"),
     ("global_state", "GlobalState"),
     (RUN_CONFIG, "RunConfig"),
+    (BUFFER_POOL, "BufferPool"),
 ];
 
 /// Where an operator is declared.
@@ -1360,8 +1367,8 @@ pub enum Binding {
 }
 
 /// What an `inject` binds (TIME-8): "The injectables are `out`,
-/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and
-/// `run_config`; `inject` names no other." The analyser reads the name
+/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
+/// `run_config`, and `buffer_pool`; `inject` names no other." The analyser reads the name
 /// once, where it binds it ([`Injectable::of`]); a stage after it reads
 /// this kind, and not the name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1380,6 +1387,8 @@ pub enum Injectable {
     GlobalState,
     /// `run_config` (RUN-6).
     RunConfig,
+    /// `buffer_pool`, the run's own (TIME-13).
+    BufferPool,
     /// A name `inject` may not name. It is reported where it is bound
     /// (TIME-8) and bound all the same, so that its uses find it.
     Unknown,
@@ -1396,6 +1405,7 @@ impl Injectable {
             "alarm" => Injectable::Alarm,
             "global_state" => Injectable::GlobalState,
             RUN_CONFIG => Injectable::RunConfig,
+            BUFFER_POOL => Injectable::BufferPool,
             _ => Injectable::Unknown,
         }
     }

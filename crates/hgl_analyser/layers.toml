@@ -270,6 +270,7 @@ results_writers = 1
 # 15 Whole-program checks
 "cycles" = 15
 "channel_sites" = 15
+"pools" = 15
 "service_instances" = 15
 "store_keys" = 15
 # 16 Output
