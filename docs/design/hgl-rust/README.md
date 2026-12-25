@@ -33,12 +33,18 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
     node's rank. It is a graph of its own, and its ranks are not seen outside. The order between the members of a `map` is
     the implementation's and is not promised; a runner may evaluate them in parallel.
 18. The aim of the design is a plan that can be carried out without further decisions from the owner.
+19. A failure ends the part that `capture` holds: it stops and its state is gone. A new part starts when an input ticks
+    again, unless `restart: false` (hgl_spec#645).
+20. A node whose result nothing uses is wired out, as in hgraph; `null_sink` keeps one (hgl_spec#643).
+21. `mesh` will come. It is not in version 1, and the design keeps room for it.
+22. Where hgraph and a rule differ, the owner validates each case, since the rule may be the bad one.
 
 ## The design
 
 - [DESIGN.md](DESIGN.md): the whole in one voice, for those who build it
 - [PLAN.md](PLAN.md): the slices in order, each with its tests and budgets
-- [OPEN.md](OPEN.md): the owner's five answers, the architect's eighteen rulings, and what is taken as recommended
+- [OPEN.md](OPEN.md): the owner's answers, the architect's eighteen rulings, what is taken as proposed, the two points that
+  are open, and the list of differences from hgraph
 
 Where a study and DESIGN.md differ, DESIGN.md holds.
 
