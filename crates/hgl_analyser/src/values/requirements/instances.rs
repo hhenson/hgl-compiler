@@ -196,7 +196,7 @@ pub(in crate::values) fn instances_hold(
             let scope = crate::TestCandidateScope::of(program, module, test_only);
             for (at, ty) in unselected_types(program, module.declarations[position].typing_owner())
             {
-                applied_in(ty, at, scope, &mut made);
+                applied_in(program, ty, at, scope, &mut made);
             }
             if !declared.is_empty()
                 && values::operator_defaults::selects_configuration(program, module, position)
@@ -294,7 +294,7 @@ pub(in crate::values) fn instances_hold(
         // Its helpers have separate owners and check their own types.
         for test in &module.tests {
             for (at, ty) in unselected_types(program, test.owner) {
-                applied_in(ty, at, scope, &mut given);
+                applied_in(program, ty, at, scope, &mut given);
             }
         }
         if let Some(run) = &module.run_body {
@@ -2032,6 +2032,7 @@ pub(super) fn instance_limit(from: &[Location], message: String, diagnostics: &m
 /// The struct applications `ty`, written at `at`, makes, at any depth,
 /// each that gives generic arguments.
 fn applied_in(
+    program: &Program,
     ty: &Type,
     at: Location,
     test_candidates: Option<crate::TestCandidateScope>,
@@ -2040,7 +2041,7 @@ fn applied_in(
     let mut found = Vec::new();
     struct_applications(ty, &mut found);
     for (callee, generics) in found {
-        if !generics.is_empty() {
+        if applies_arguments(program, callee, &generics) {
             made.push(Made {
                 callee,
                 generics,
@@ -2468,6 +2469,20 @@ pub(super) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>
     });
 }
 
+/// Whether an application of the struct `callee` to `arguments` makes an
+/// instance to judge. GEN-10c: a struct whose only parameter is a pack that
+/// admits none is applied to nothing where it is named bare, `Duo`.
+fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Argument]) -> bool {
+    !arguments.is_empty()
+        || matches!(
+            program.modules[callee.0].details.get(callee.1),
+            Some(Detail::Struct(read)) if !read.generics.is_empty()
+                && read.generics.iter().all(
+                    |generic| matches!(generic.kind, GenericKind::Pack { minimum: 0, .. })
+                )
+        )
+}
+
 /// The instance a call, function reference, or struct construction makes.
 fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
     if let Some((callee, constants)) = program.made_const_inputs(expression) {
@@ -2479,7 +2494,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
             declaration,
             ..
         } if let Type::Named { arguments, .. } = &expression.ty
-            && !arguments.is_empty() =>
+            && applies_arguments(program, (*module, *declaration), arguments) =>
         {
             made.push(Made {
                 callee: (*module, *declaration),

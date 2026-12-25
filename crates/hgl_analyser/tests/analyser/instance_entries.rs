@@ -315,6 +315,110 @@ const F: bool = relay((1, 2, 3))
     );
 }
 
+/// GEN-10c, GEN-7 I10: a pack that holds nothing gives no arguments, which
+/// is a number like another: in a body, in a signature, through a field, and
+/// where a struct whose only parameter is a pack is named bare (#3113).
+#[test]
+fn a_struct_given_an_empty_pack_is_counted() {
+    assert_eq!(
+        findings(
+            "\
+struct Pair<A, B> { both: tuple<A, B> }
+struct Duo<...Us> { both: Pair<...Us>? = null }
+struct Any<...Us> { held: tuple<...Us>? = null }
+struct Plain { duo: Any? = null }
+struct Cells<...Us> { cells: tuple<...Us>
+    both: Pair<...Us>? = null }
+const fn local<...Ts>(xs: tuple<...Ts>) -> bool {
+    let p: Pair<...Ts>? = null
+    return true
+}
+const fn given<...Ts>(xs: tuple<...Ts>) -> Pair<...Ts>? => null
+const fn deep<...Ts>(xs: tuple<...Ts>) -> bool {
+    let p: Duo<...Ts>? = null
+    return true
+}
+const fn empty<...Ts>(xs: tuple<...Ts>) -> bool {
+    let p: Any<...Ts>? = null
+    return true
+}
+const GOOD: bool = local((1, 2)) && deep((1, 2)) && empty(()) && Any().held == null
+const fn good(x: Any, y: Plain) -> bool => given((1, 2)) == null
+const A: bool = local(())
+const B: bool = given(()) == null
+const C: bool = deep(())
+const fn d(x: Duo) -> i64 => 1
+const fn e() -> bool => Cells(cells: ()).both == null
+const fn g() -> Duo => Duo()
+const fn f(x: list<Duo>) -> i64 => 1
+"
+        ),
+        [
+            "22:17 type/generic.argument_count",
+            "23:17 type/generic.argument_count",
+            "24:17 type/generic.argument_count",
+            "25:15 type/generic.argument_count",
+            "26:25 type/generic.argument_count",
+            "27:17 type/generic.argument_count",
+            "27:24 type/generic.argument_count",
+            "28:15 type/generic.argument_count",
+        ]
+    );
+}
+
+/// GEN-17, GEN-7 I11, TYPE-12: a pack's member whose key is a generic value
+/// parameter is the member the instance's key names (#3113).
+#[test]
+fn a_signal_a_generic_key_names_rejects_at_the_call() {
+    assert_eq!(
+        findings(
+            "\
+fn on(t: signal) -> bool { when modified(t) { return true } }
+fn pick<const K: i64, ...Ts>{y: list<Ts[K]>? = null}(xs: ...Ts) -> i64 => 1
+fn result_<const K: i64, ...Ts>(xs: ...Ts) -> Ts[K] { when valid(xs[0]) { return } }
+fn named<const K: str, ...Fs>{y: list<Fs[K]>? = null}(xs: ...{Fs}) -> i64 => 1
+fn whole<const K: i64, ...Ts>{y: Ts[K]? = null}(xs: ...Ts) -> i64 => 1
+fn relay<const K: i64, ...Ts>(xs: ...Ts) -> i64 => pick<K>(...xs)
+fn good(tick: signal) -> i64 => pick<1>(tick, 1) + whole<0>(tick, 1) + relay<1>(tick, 1)
+fn fine(tick: signal) -> i64 => named<\"b\">(a: tick, b: 1)
+fn also(tick: signal) -> bool => on(result_<1>(tick, 1))
+fn a(tick: signal) -> i64 => pick<0>(tick, 1)
+fn b(tick: signal) -> bool => on(result_<0>(tick, 1))
+fn c(tick: signal) -> i64 => named<\"a\">(a: tick, b: 1)
+fn d(tick: signal) -> i64 => relay<0>(tick, 1)
+"
+        ),
+        [
+            "10:30 type/signal.position",
+            "11:34 type/signal.position",
+            "12:30 type/signal.position",
+            "13:30 type/signal.position",
+        ]
+    );
+}
+
+/// ERR-9: an application already refused, for how many arguments it gives
+/// or for one that is no type, is not judged by its fields (#3113).
+#[test]
+fn a_refused_application_is_not_judged_by_its_fields() {
+    assert_eq!(
+        findings(
+            "\
+struct Pair<A, B> { both: tuple<A, B> }
+struct Many<...Us{2:*}> { both: Pair<...Us> }
+struct Duo<...Us> { both: Pair<...Us> }
+const fn a(x: Many<i64>) -> i64 => 1
+const fn b(x: Duo<1, 2>) -> i64 => 1
+"
+        ),
+        [
+            "4:15 type/generic.argument_count",
+            "5:19 type/generic.argument_kind",
+            "5:22 type/generic.argument_kind",
+        ]
+    );
+}
+
 /// GEN-7 I9: a member read of a parameter `requires S in struct` is read
 /// in each instance, as `getattr_(p, "x")` is (#1452).
 #[test]

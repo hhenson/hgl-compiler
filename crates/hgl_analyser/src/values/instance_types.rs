@@ -80,15 +80,19 @@ pub(crate) fn instance_types(
     let signature = match program.modules[callee.0].details.get(callee.1) {
         Some(Detail::Callable(signature)) => signature,
         Some(Detail::Struct(_)) => {
+            // ERR-9: an application that gives another number of arguments
+            // has been refused where it is written.
             let mut seen = Vec::new();
-            if let Some(fault) = field_fault(program, callee, given, (&[], 0), &mut seen) {
+            if miscounted(program, callee, given).is_none()
+                && let Some(fault) = field_fault(program, callee, given, (&[], 0), &mut seen)
+            {
                 fault.report(fault.field, None, diagnostics);
             }
             return;
         }
         _ => return,
     };
-    let signals = SignalInputs::new(signature, given, packs_given);
+    let signals = SignalInputs::new(program, signature, given, packs_given);
     for written in written_types(program, callee, signature) {
         // TYPE-12: a `signal` "is not a result, nested shape, field,
         // const value, local's annotation"; in a body, I11.
@@ -212,6 +216,10 @@ fn written_types<'p>(
 
 /// The type parameters and packs an instance gives a `signal`.
 struct SignalInputs<'g> {
+    program: &'g Program,
+    /// What the instance gives each generic parameter: the key a value
+    /// parameter names a pack's member by.
+    map: Vec<(Location, &'g Argument)>,
     /// Where each parameter bound to one is declared, and each pack that
     /// holds one.
     declared: Vec<Location>,
@@ -220,21 +228,35 @@ struct SignalInputs<'g> {
 }
 
 impl<'g> SignalInputs<'g> {
-    fn new(signature: &Signature, given: &[Argument], packs_given: &'g [TypePackArgument]) -> Self {
+    fn new(
+        program: &'g Program,
+        signature: &Signature,
+        given: &'g [Argument],
+        packs_given: &'g [TypePackArgument],
+    ) -> Self {
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(given)
+            .collect();
         let packs: Vec<_> = packs_given
             .iter()
             .filter(|pack| pack.types.iter().any(is_signal))
             .filter_map(|pack| Some((signature.generics.get(pack.parameter)?.at, pack)))
             .collect();
-        let declared = signature
-            .generics
+        let declared = map
             .iter()
-            .zip(given)
             .filter(|(_, argument)| matches!(argument, Argument::Type(ty) if is_signal(ty)))
-            .map(|(generic, _)| generic.at)
+            .map(|(at, _)| *at)
             .chain(packs.iter().map(|(at, _)| *at))
             .collect();
-        Self { declared, packs }
+        Self {
+            program,
+            map,
+            declared,
+            packs,
+        }
     }
 
     /// Whether `ty` puts a `signal` where none may stand. `input` is true
@@ -251,12 +273,13 @@ impl<'g> SignalInputs<'g> {
                         .packs
                         .iter()
                         .find(|(at, _)| at == pack)
-                        .is_some_and(|(_, pack)| match &key.value {
-                            value @ (ConstantValue::Str(_) | ConstantValue::Int(_)) => {
-                                pack.member(value).is_some_and(is_signal)
-                            }
-                            // Which member it is, is not known here.
-                            _ => false,
+                        .is_some_and(|(_, pack)| {
+                            // GEN-17: a key a value parameter gives is known
+                            // here. One a loop binds is not: the body's
+                            // reading judges each pass.
+                            let key = self.program.specialize_constant(&key.value, &self.map);
+                            matches!(key, ConstantValue::Str(_) | ConstantValue::Int(_))
+                                && pack.member(&key).is_some_and(is_signal)
                         })
             }
             // The `?` marks an input that may be left out (TYPE-14), and
@@ -352,9 +375,9 @@ fn application_fault(
         kind: NamedKind::Struct,
         ..
     } = ty
-        && !arguments.is_empty()
     {
-        if let Some((declared, problem)) = miscounted(program, ty) {
+        let callee = (*module, *declaration);
+        if let Some((declared, problem)) = miscounted(program, callee, arguments) {
             return Some(Miscount {
                 path: path.iter().map(|(name, _)| name.clone()).collect(),
                 field: path.last().map_or(declared, |(_, at)| *at),
@@ -363,7 +386,6 @@ fn application_fault(
                 problem,
             });
         }
-        let callee = (*module, *declaration);
         if let Some(fault) = field_fault(program, callee, arguments, (path, depth), seen) {
             return Some(fault);
         }
@@ -375,7 +397,9 @@ fn application_fault(
 
 /// [`application_fault`] of the parents and the fields of the struct
 /// `callee`, applied to `arguments`. An application whose arguments are
-/// not all known is followed in the instance that gives them.
+/// not all known is followed in the instance that gives them, and one that
+/// gives a pack what is no type has been refused where it is written
+/// (ERR-9).
 fn field_fault(
     program: &Program,
     callee: (usize, usize),
@@ -413,9 +437,12 @@ fn field_fault(
     {
         return None;
     }
+    let given = struct_packs(read, arguments);
+    if read.generics.is_empty() || given.len() != packs_of(&read.generics).len() {
+        return None;
+    }
     seen.push((callee, arguments.to_vec()));
     let map = read.single_arguments(arguments);
-    let given = struct_packs(read, arguments);
     let packs = PackTypes::new(&read.generics, &given);
     let mut follow = |ty: &Type, path: &[(String, Location)]| {
         // What names no parameter of the struct is told where it is written.
@@ -499,18 +526,13 @@ fn spreads(argument: &Argument, packs: &[Location]) -> bool {
     }
 }
 
-/// Where the struct `application` names is declared and what is wrong
-/// with how many arguments it gives, if it is wrong (GEN-2, GEN-10).
-fn miscounted(program: &Program, application: &Type) -> Option<(Location, String)> {
-    let Type::Named {
-        module,
-        declaration,
-        arguments,
-        ..
-    } = application
-    else {
-        return None;
-    };
+/// Where the struct `callee` is declared and what is wrong with how many
+/// `arguments` an application gives it, if it is wrong (GEN-2, GEN-10).
+fn miscounted(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+) -> Option<(Location, String)> {
     // A sequence a caller has still to supply is counted in its instance.
     if arguments.iter().any(|argument| {
         matches!(
@@ -520,7 +542,7 @@ fn miscounted(program: &Program, application: &Type) -> Option<(Location, String
     }) {
         return None;
     }
-    let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
+    let Detail::Struct(read) = program.modules[module].details.get(declaration)? else {
         return None;
     };
     let given = arguments.len() as u64;
@@ -547,7 +569,7 @@ fn miscounted(program: &Program, application: &Type) -> Option<(Location, String
         Some(most) => format!("from {fewest} to {most} arguments"),
         None => format!("at least {}", count(fewest)),
     };
-    let declared = &program.modules[*module].declarations[*declaration];
+    let declared = &program.modules[module].declarations[declaration];
     let verb = if given == 1 { "is" } else { "are" };
     Some((
         declared.at,
