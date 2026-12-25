@@ -10,10 +10,8 @@
 //! Keys and entries change apart (MAP-10): a key that comes or goes without a
 //! value is no tick of the dictionary, but a `map` over it must hear of it.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, DefaultHasher};
-
 use crate::memory::{Link, Slab, Stamped, Stored};
+use crate::numbers::ByNumber;
 use crate::views::{In, NEVER, News, Out, Time};
 
 /// The slot holds a key of the dictionary.
@@ -52,16 +50,28 @@ pub(crate) enum Fate {
     Retire,
 }
 
+/// A slot whose generation is this one is not used again: the next number would
+/// be one that it had.
+pub(crate) fn last_generation() -> u32 {
+    #[cfg(test)]
+    return crate::trial::last_generation();
+    #[cfg(not(test))]
+    u32::MAX
+}
+
 /// The keys of a dictionary, each in a slot that it keeps while it is there.
 ///
 /// The marks are of one evaluation of the writer, and that of the next one
 /// clears them ([`begin`](Self::begin)). So a cycle costs what it touches.
 pub(crate) struct Keys {
     /// The slot of each key. It is only looked up, never walked.
-    index: HashMap<i64, u32, BuildHasherDefault<DefaultHasher>>,
+    index: ByNumber<i64, u32>,
     /// The key of each slot, and its marks. Apart they take 9 bytes, together 16.
     keys: Vec<i64>,
     marks: Vec<u8>,
+    /// How many entries a slot had that left. With the slot it names one of
+    /// them, so that a saved designation never meets a later one (END-10).
+    generations: Vec<u32>,
     touched: Vec<u32>,
     free: Vec<u32>,
     /// The time of the evaluation that the marks are of.
@@ -80,9 +90,10 @@ impl Keys {
     /// No key. It allocates nothing.
     fn new() -> Self {
         Keys {
-            index: HashMap::default(),
+            index: ByNumber::default(),
             keys: Vec::new(),
             marks: Vec::new(),
+            generations: Vec::new(),
             touched: Vec::new(),
             free: Vec::new(),
             open: NEVER,
@@ -106,13 +117,24 @@ impl Keys {
         (self.ticks, self.keyed) = (0, 0);
         while let Some(at) = self.touched.pop() {
             let (key, marks) = (&self.keys[at as usize], &mut self.marks[at as usize]);
+            let left = *marks & (HELD | WAS_HELD) == WAS_HELD;
             // `WAS_HELD` is beside `HELD`, and `WAS_VALID` beside `VALID`.
             let now = *marks & (HELD | VALID);
             *marks = now | now << 1;
             if now & HELD != 0 {
                 continue;
             }
-            let fate = fate(at);
+            let mut fate = fate(at);
+            // One that left and was set again in one evaluation has never left
+            // (END-5), so it is only now that its entry is over.
+            if left {
+                let generation = &mut self.generations[at as usize];
+                if *generation < last_generation() {
+                    *generation += 1;
+                } else if fate == Fate::Free {
+                    fate = Fate::Retire;
+                }
+            }
             // Its key may have another slot by now: see `renew`.
             if fate != Fate::Keep && self.index.get(key) == Some(&at) {
                 self.index.remove(key);
@@ -153,6 +175,7 @@ impl Keys {
             }
             self.keys.push(key);
             self.marks.push(0);
+            self.generations.push(0);
             u32::try_from(self.keys.len() - 1).expect("a dictionary has fewer than 2^32 keys")
         })
     }
@@ -209,6 +232,28 @@ impl Keys {
         self.marks[at as usize] & HELD != 0
     }
 
+    /// The generation of the entry in a slot that holds a key.
+    pub(crate) fn generation(&self, at: u32) -> u32 {
+        self.generations[at as usize]
+    }
+
+    /// Whether a slot still holds the entry of that generation.
+    pub(crate) fn holds(&self, at: u32, generation: u32) -> bool {
+        self.held(at) && self.generation(at) == generation
+    }
+
+    /// The slots that the evaluation at `now` touched: none if there was none.
+    pub(crate) fn touched(&self, now: Time) -> &[u32] {
+        if self.open == now { &self.touched } else { &[] }
+    }
+
+    /// Whether the evaluation at `now` did to a slot what one who selects its key
+    /// hears of: the key came or went, or its entry was published or lost.
+    pub(crate) fn is_news(&self, at: u32, now: Time) -> bool {
+        let marks = self.marks[at as usize];
+        self.open == now && (ticks(marks) || keyed(marks))
+    }
+
     /// How many slots there are, held or not.
     pub(crate) fn slots(&self) -> u32 {
         self.keys.len() as u32
@@ -241,10 +286,8 @@ impl Keys {
     pub(crate) fn looked_at(&self, now: Time, all: bool) -> impl Iterator<Item = u32> {
         let (slots, touched) = if all {
             (0..self.slots(), &[][..])
-        } else if self.open == now {
-            (0..0, &self.touched[..])
         } else {
-            (0..0, &[][..])
+            (0..0, self.touched(now))
         };
         // A slot that is free still names the key that it had.
         let slots = slots.filter(|at| self.held(*at));
@@ -302,6 +345,12 @@ impl<V: Stored> Dict<V> {
             Entries::Own(entries) => &entries[slot as usize],
             Entries::Members(slab, result) => slab.read(slot).output(*result),
         }
+    }
+
+    /// The entry of that slot and generation, if it is still there.
+    pub(crate) fn named(&self, slot: u32, generation: u32) -> Option<&Stamped<V>> {
+        let holds = self.keys.holds(slot, generation);
+        holds.then(|| self.entry(slot))
     }
 
     /// The keys, and the entries that a node writes.
@@ -526,6 +575,47 @@ mod tests {
         assert_eq!((updated, view.removed().count()), (vec![1], 0));
         let entry = view.get(1).expect("the key is there");
         assert_eq!((entry.modified(), entry.last_modified()), (true, Some(2)));
+    }
+
+    /// END-10, END-5: the generation of a slot goes up when its key has left, and
+    /// not when an evaluation removes the key and sets it again.
+    #[test]
+    fn an_entry_that_left_is_never_met_again() {
+        let mut place = Stamped::never(Dict::default());
+        let place = &mut place;
+        at(place, 1, &|out| out.set(1, 10));
+        let saved = |place: &Stamped<Dict<i64>>| place.inside().named(0, 0).is_some();
+        assert!(saved(place));
+        at(place, 2, &|out| {
+            out.remove(1);
+            out.set(1, 11);
+        });
+        at(place, 3, &|out| out.set(1, 12));
+        assert!(saved(place));
+        at(place, 4, &|out| out.remove(1));
+        assert!(!saved(place));
+        // Another key has the slot, and then the same one.
+        at(place, 5, &|out| out.set(2, 20));
+        assert!(!saved(place));
+        at(place, 6, &|out| out.remove(2));
+        at(place, 7, &|out| out.set(1, 13));
+        assert!(!saved(place));
+        let keys = &place.inside().keys;
+        assert_eq!((keys.slots(), keys.generation(0)), (1, 2));
+    }
+
+    /// A slot that had all its generations goes to no other key.
+    #[test]
+    fn a_slot_at_its_last_generation_is_not_used_again() {
+        crate::trial::allow_generations(1);
+        let mut place = Stamped::never(Dict::default());
+        for time in 0..4 {
+            at(&mut place, 2 * time + 1, &|out| out.set(1, 10));
+            at(&mut place, 2 * time + 2, &|out| out.remove(1));
+        }
+        crate::trial::allow_generations(u32::MAX);
+        // Two entries each.
+        assert_eq!(place.inside().keys.slots(), 2);
     }
 
     /// A key that comes back may get another slot. The one that it had is free

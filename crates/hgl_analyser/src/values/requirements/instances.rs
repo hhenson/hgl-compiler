@@ -39,6 +39,51 @@ pub(super) type ConstArguments = crate::program_tables::ReadInputs;
 /// called from (`generic.instance_limit`).
 use crate::INSTANCES;
 
+/// Collects top-level instance roots from `module`'s statements, tests, run
+/// body, and constants.
+fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
+    for body in module.statement_bodies() {
+        made_in(program, body, given);
+    }
+    // A struct a type written in a test's statements applies, a
+    // local's `Outer<i64>?` among them, as one written in a
+    // declaration is, with the test's candidates in view (TST-1). A
+    // declaration written in the test is the declaration walk's: its
+    // `Outer<T>?` is told for each instance.
+    let scope = crate::TestCandidateScope::of(program, module, true);
+    // Its helpers have separate owners and check their own types.
+    for test in &module.tests {
+        for (at, ty) in unselected_types(program, test.owner) {
+            applied_in(ty, at, scope, given);
+        }
+    }
+    if let Some(run) = &module.run_body {
+        made_by(program, &run.call, given);
+    }
+    for constant in module.constants.iter().flatten() {
+        made_by(program, &constant.value, given);
+    }
+}
+
+/// Checks `GEN-7` body obligations for the adaptor instantiations in `calls`,
+/// such as applied generic bindings whose instances lowering did not make
+/// (SVC-35, GEN-7).
+pub(in crate::values) fn check_bind_instances(
+    program: &Program,
+    calls: &[&Expr],
+    diagnostics: &mut Diagnostics,
+) {
+    let mut given = Vec::new();
+    for call in calls {
+        made_by(program, call, &mut given);
+    }
+    if given.is_empty() {
+        return;
+    }
+    let source = independent_source_bodies(program);
+    instances_hold(program, given, &source, None, 0, diagnostics);
+}
+
 /// Tells the `requires` of each instance a call makes.
 ///
 /// GEN-3: "A call of a function whose `requires` does not hold with the
@@ -53,15 +98,17 @@ use crate::INSTANCES;
 /// this compiler does not work out is reported too.
 ///
 /// The first `read` of `diagnostics` are what reading the declarations
-/// reported.
+/// reported. When `store_keys` is `None`, only the roots supplied in
+/// `given` are walked (SVC-35, GEN-7).
 pub(in crate::values) fn instances_hold(
     program: &Program,
     mut given: Vec<Made>,
     source: &IndependentSourceBodies,
-    store_keys: &mut crate::store_keys::KeyUses,
+    mut store_keys: Option<&mut crate::store_keys::KeyUses>,
     read: usize,
     diagnostics: &mut Diagnostics,
 ) {
+    let whole_program = store_keys.is_some();
     let declared_reports = diagnostics.len();
     // The generic parameters of `(module, declaration)`, by where each
     // is declared.
@@ -247,30 +294,14 @@ pub(in crate::values) fn instances_hold(
                             .or_default()
                             .insert(source_call_key(program, &call));
                     }
-                    given.push(call);
+                    if whole_program {
+                        given.push(call);
+                    }
                 }
             }
         }
-        for body in module.statement_bodies() {
-            made_in(program, body, &mut given);
-        }
-        // A struct a type written in a test's statements applies, a
-        // local's `Outer<i64>?` among them, as one written in a
-        // declaration is, with the test's candidates in view (TST-1). A
-        // declaration written in the test is the declaration walk's: its
-        // `Outer<T>?` is told for each instance.
-        let scope = crate::TestCandidateScope::of(program, module, true);
-        // Its helpers have separate owners and check their own types.
-        for test in &module.tests {
-            for (at, ty) in unselected_types(program, test.owner) {
-                applied_in(ty, at, scope, &mut given);
-            }
-        }
-        if let Some(run) = &module.run_body {
-            made_by(program, &run.call, &mut given);
-        }
-        for constant in module.constants.iter().flatten() {
-            made_by(program, &constant.value, &mut given);
+        if whole_program {
+            collect_module_roots(program, module, &mut given);
         }
     }
     // The declarations whose calls reach a `requires` with what they
@@ -722,7 +753,15 @@ pub(in crate::values) fn instances_hold(
             let checked = instance.filter(|_| !body_reports.has_errors());
             let declared_uses = instance.is_none() || read_for_keys;
             let paths = || chain.paths(program, &root_calls);
-            store_keys.in_instance(program, made.callee, (checked, declared_uses), &map, &paths);
+            if let Some(store_keys) = store_keys.as_deref_mut() {
+                store_keys.in_instance(
+                    program,
+                    made.callee,
+                    (checked, declared_uses),
+                    &map,
+                    &paths,
+                );
+            }
             if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
                 continue;
             }

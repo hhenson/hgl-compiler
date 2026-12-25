@@ -24,6 +24,9 @@
 //! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
 //!   graphs of a run and those of a `map` start, walk and end alike (`graph`),
 //!   and `outer` is what the inner ones see of those around.
+//! - [`Ref`] is a result that names an endpoint, and [`Wiring::follow`] what
+//!   leads its readers there (`refs`). A member of a `map` that follows a key of
+//!   a dictionary around it wakes for that key alone (`wants`).
 //! - [`Wiring::replay`] is the one node that the engine brings for a program: a
 //!   source that publishes the values of a list, each at its time (`replay`).
 //!
@@ -60,10 +63,12 @@ mod instance;
     reason = "the one module that sees bytes of a block as values"
 )]
 pub mod memory;
+mod numbers;
 mod outer;
 mod piece;
 mod places;
 mod plan;
+mod refs;
 #[cfg(doctest)]
 mod refused;
 mod replay;
@@ -74,6 +79,7 @@ mod stored;
 mod trial;
 mod views;
 mod wakes;
+mod wants;
 mod wiring;
 
 pub use dict::Dict;
@@ -83,6 +89,7 @@ pub use instance::Instance;
 pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
+pub use refs::{Keyed, Named, Ref};
 pub use run::Run;
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use views::{In, NEVER, Out, Time};

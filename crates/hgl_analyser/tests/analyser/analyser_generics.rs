@@ -12,6 +12,7 @@ mod function_specificity;
 mod generic_arguments;
 mod generic_instances;
 mod generic_results;
+mod generic_switches;
 mod generics;
 mod instance_literals;
 mod instances;

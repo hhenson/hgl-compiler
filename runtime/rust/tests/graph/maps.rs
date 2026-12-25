@@ -4,9 +4,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use hgl_engine::{
-    Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Plan, Run, Wire, Wiring, stored,
-};
+use hgl_engine::{Cx, Dict, Fault, Join, NodeDesc, Out, Piece, Plan, Run, Wire, Wiring, stored};
 
 use crate::common::keyed::{Load, checked, every_key, mapped, one_key};
 use crate::common::members::Act::{Clear, Remove, Set};

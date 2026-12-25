@@ -41,6 +41,8 @@ mod atomic_constants;
 mod atomic_fields;
 #[path = "emit/callback_lines.rs"]
 mod callback_lines;
+#[path = "emit/captured_names.rs"]
+mod captured_names;
 #[path = "emit/checked_calls.rs"]
 mod checked_calls;
 #[path = "emit/collection_operations.rs"]

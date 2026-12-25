@@ -135,3 +135,73 @@ fn captured_function_parameters_run_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// FN-14, UNIT-12: an anonymous function that calls another takes on what
+/// the other captures. Here each has a name the function has already.
+const SAME_NAMES: &str = r#"module probe.captured_names
+
+fn node(x: i64) -> i64 { when { return 10 // x } }
+
+# FN-6: a value function, lifted by a direct call and inside a `capture`.
+fn direct(step: const fn(i64) -> i64, value: i64) -> i64 => step(value)
+fn lifted(step: const fn(i64) -> i64, value: i64) -> i64? => capture(step, value).value
+
+fn direct_outer(step: const fn(i64) -> i64, value: i64) -> i64 => direct(fn(y) => step(y) + 1, value)
+fn direct_nested(y: i64, value: i64) -> i64 => direct_outer(fn(x) => y // x, value)
+fn lifted_outer(step: const fn(i64) -> i64, value: i64) -> i64? => lifted(fn(y) => step(y) + 1, value)
+fn lifted_nested(y: i64, value: i64) -> i64? => lifted_outer(fn(x) => y // x, value)
+
+test direct_lift { assert eval direct_nested([20, _, 30], [5, 2, _]) == [5, 11, 16] }
+test captured_lift { assert eval lifted_nested([20, _, _, 30], [5, 0, 2, _]) == [5, _, 11, 16] }
+
+# A connection and a configuration of one name.
+fn mixed_outer(step: const fn(i64) -> i64, value: i64, const k: i64) -> i64? =>
+    lifted(fn(x) => step(x) + k, value)
+fn mixed(k: i64, value: i64) -> i64? => mixed_outer(fn(x) => k // x, value, 100)
+
+test connection_and_configuration { assert eval mixed([20, _, _], [5, 0, 2]) == [104, _, 110] }
+
+# An opaque configuration, whose node hgraph does not intern (NUM-2).
+fn scaled(step: const fn(f64) -> f64, value: f64) -> f64 => step(value)
+fn scaled_outer(step: const fn(f64) -> f64, value: f64, const k: list<f64>) -> f64 =>
+    scaled(fn(x) => step(x) + k[0], value)
+fn scaled_nested(value: f64, const k: list<f64>) -> f64 =>
+    scaled_outer(fn(x) => x * k[0], value, [0.5])
+
+test opaque_configurations { assert eval scaled_nested([1.0, 2.0], [3.0]) == [3.5, 6.5] }
+
+# Three deep: each function has a `y`.
+fn deep_outer(step: const fn(i64) -> i64, y: i64, value: i64) -> i64? =>
+    lifted_outer(fn(x) => step(x) * y, value)
+fn deep(y: i64, by: i64, value: i64) -> i64? => deep_outer(fn(x) => y // x, by, value)
+
+test three_deep { assert eval deep([20, _, _], [3, _, 5], [5, 0, 2]) == [13, _, 51] }
+
+# ERR-7: the configurations of a captured temporal function.
+fn guarded(step: fn(i64) -> i64, value: i64) -> i64? => capture(step, value).value
+fn outer(step: fn(i64) -> i64, value: i64, const k: i64) -> i64? =>
+    guarded(fn(y) => step(y) + k, value)
+fn nested(const k: i64, value: i64) -> i64? => outer(fn(x) => node(x) + k * 10, value, k + 1)
+fn beside(k: i64, value: i64) -> i64? => outer(fn(x) => node(x) + k * 10, value, 7)
+
+test configurations { assert eval nested(3, [5, 0, 2]) == [36, _, 39] }
+test configuration_beside_connection { assert eval beside([3, _, _], [5, 0, 2]) == [39, _, 42] }
+"#;
+
+/// UNIT-12, ERR-7: each keeps its own value, whatever name it shares.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn captures_of_one_name_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("captured-names");
+    let file = write(&root, "probe.captured_names.hgl", SAME_NAMES);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

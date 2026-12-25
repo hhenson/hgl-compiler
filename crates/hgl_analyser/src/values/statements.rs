@@ -24,6 +24,7 @@ use crate::hir::{
     walk_statement_nodes, walk_statement_nodes_mut,
 };
 use crate::program::{DeclarationKind, Injectable, LocalKind};
+use crate::program_tables::Entry;
 use crate::types::Type;
 use crate::{codes, error};
 
@@ -224,18 +225,21 @@ impl<'a> Typer<'a> {
         // too, in a branch selected at runtime (CTRL-14) or not
         // (hgl_spec#61: "a path that ends with no value is
         // `return.missing`"). A tail that waits for a switch's selector
-        // is judged in the instance (`Typer::graph`).
+        // is judged in the instance: a graph's by its own check
+        // (`Typer::graph`), any other as the instance reads its body
+        // again (GEN-7, I3).
         if let Some(result) = result
             && required(result)
             && !self.flow.returned()
             && !self.flow.unsure()
-            && (self.env.anonymous.is_some()
-                || !self.modes.graph()
-                || self.returning_statement(statements.last()).is_none())
         {
-            self.results
-                .diagnostics
-                .emit(missing_return(at, name, result));
+            if self.returning_statement(statements.last()).is_none() {
+                self.results
+                    .diagnostics
+                    .emit(missing_return(at, name, result));
+            } else if self.env.anonymous.is_some() || !self.modes.graph() {
+                self.defer_use(body, Entry::ResultUse, body.at());
+            }
         }
         let result = match result {
             Some(result) if self.env.anonymous.is_some() && !whole(result) => {

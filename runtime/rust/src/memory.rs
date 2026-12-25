@@ -85,14 +85,16 @@ pub unsafe trait Stored: 'static + Send + Sync {
     }
 }
 
-// SAFETY: a plain value, with nothing that changes through `&`.
-unsafe impl Stored for i64 {}
-// SAFETY: as `i64`.
-unsafe impl Stored for f64 {}
-// SAFETY: as `i64`.
-unsafe impl Stored for bool {}
-// SAFETY: it holds nothing.
-unsafe impl Stored for () {}
+/// `Stored`, for types that are numbers or marks alone.
+macro_rules! plain {
+    ($($name:ty),*) => {$(
+        // SAFETY: a plain value, with nothing that changes through `&`.
+        unsafe impl Stored for $name {}
+    )*};
+}
+plain!(i64, f64, bool, (), Wakes, crate::wants::Want);
+// SAFETY: plain too. It holds no `T`.
+unsafe impl<T: 'static> Stored for crate::refs::Ref<T> {}
 // SAFETY: a time and a `Stored` value.
 unsafe impl<T: Stored> Stored for Stamped<T> {}
 // SAFETY: collections and a slab, which change only through `&mut`.
@@ -103,8 +105,6 @@ unsafe impl<V: Stored> Stored for Dict<V> {
 }
 // SAFETY: as `Dict`.
 unsafe impl Stored for State {}
-// SAFETY: two times and a mark.
-unsafe impl Stored for Wakes {}
 // SAFETY: times and `Stored` values in a `Box`, which has a `drop`.
 unsafe impl<T: Stored> Stored for crate::replay::Cells<T> {}
 // SAFETY: a number and a `Wakes`.
@@ -409,12 +409,12 @@ impl Frame {
 
     /// The exclusive view of all of it.
     pub(crate) fn write(&mut self) -> FrameMut<'_> {
-        FrameMut::new(self.block.bytes, &self.layout)
+        FrameMut::new(self.block.bytes, &self.layout, None)
     }
 
     /// A shared view of the whole frame, between evaluations.
     pub(crate) fn read(&self) -> Lower<'_> {
-        Lower::whole(self.block.bytes, &self.layout)
+        Lower::whole(self.block.bytes, &self.layout, None)
     }
 
     /// Its due words.
@@ -447,11 +447,11 @@ pub(crate) struct FrameMut<'c> {
 
 impl<'c> FrameMut<'c> {
     /// The frame at `bytes`, which the caller holds as exclusive for `'c`.
-    fn new(bytes: Bytes, layout: &'c Layout) -> Self {
+    fn new(bytes: Bytes, layout: &'c Layout, up: Option<&'c Up<'c>>) -> Self {
         FrameMut {
             bytes,
             layout,
-            up: None,
+            up,
             of: PhantomData,
         }
     }
@@ -466,16 +466,7 @@ impl<'c> FrameMut<'c> {
 
     /// The same view, for a shorter time.
     pub(crate) fn again(&mut self) -> FrameMut<'_> {
-        FrameMut {
-            up: self.up,
-            ..FrameMut::new(self.bytes, self.layout)
-        }
-    }
-
-    /// When its instance started.
-    pub(crate) fn started(&self) -> Time {
-        // SAFETY: every frame begins with it, and this view is of a frame.
-        unsafe { self.bytes.at(0).cast::<Time>().read() }
+        FrameMut::new(self.bytes, self.layout, self.up)
     }
 
     /// Its due words.
@@ -486,10 +477,7 @@ impl<'c> FrameMut<'c> {
 
     /// A shared view of the whole frame, between evaluations.
     pub(crate) fn read(&self) -> Lower<'_> {
-        Lower {
-            up: self.up,
-            ..Lower::whole(self.bytes, self.layout)
-        }
+        Lower::whole(self.bytes, self.layout, self.up)
     }
 
     /// Splits the frame at a node: all that lies below it, shared, and its own
@@ -498,8 +486,7 @@ impl<'c> FrameMut<'c> {
         assert!(node.layout == self.layout.id, "{OTHER_LAYOUT}");
         let lower = Lower {
             end: u64::from(node.at),
-            up: self.up,
-            ..Lower::whole(self.bytes, self.layout)
+            ..Lower::whole(self.bytes, self.layout, self.up)
         };
         // SAFETY: a made `T` lies there, as in `Lower::output`. This uses up the
         // frame's exclusive view, and the `Lower` gives nothing from there on.
@@ -522,14 +509,20 @@ pub(crate) struct Lower<'c> {
 
 impl<'c> Lower<'c> {
     /// All of the frame at `bytes`, which the caller holds for `'c`.
-    fn whole(bytes: Bytes, layout: &Layout) -> Self {
+    fn whole(bytes: Bytes, layout: &Layout, up: Option<&'c Up<'c>>) -> Self {
         Lower {
             bytes,
             layout: layout.id,
             end: layout.size,
-            up: None,
+            up,
             of: PhantomData,
         }
+    }
+
+    /// When the instance of the frame started.
+    pub(crate) fn started(&self) -> Time {
+        // SAFETY: every frame begins with it, and this view is of a frame.
+        unsafe { self.bytes.at(0).cast::<Time>().read() }
     }
 
     /// The output that `link` names in this frame, whatever its level. Panics if
