@@ -53,6 +53,10 @@ pub fn ready(fd: &impl AsFd, writing: bool, wait: Duration) -> io::Result<bool> 
 
 /// A protocol endpoint on the caller's thread. Errors terminate the connection.
 pub trait Endpoint {
+    /// End the exchange once the final outgoing block has drained.
+    fn finished(&self) -> bool {
+        false
+    }
     /// Consume this chunk, saving partial records across calls.
     fn receive(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Fill the next block. Zero means there is no work until the next event.
@@ -95,9 +99,14 @@ impl Driver {
         })
     }
 
+    /// Whether any produced bytes still await a socket write.
+    pub fn pending(&self) -> bool {
+        self.start != self.end
+    }
+
     /// Wait for input or a stalled write. Use zero when other work is due.
     pub fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        ready(&self.stream, self.start != self.end, timeout)
+        ready(&self.stream, self.pending(), timeout)
     }
 
     /// Service both directions without waiting. Stop after four blocks each
@@ -106,6 +115,9 @@ impl Driver {
         let mut read = true;
         let mut write = true;
         for _ in 0..4 {
+            if endpoint.finished() && !self.pending() {
+                break;
+            }
             if read {
                 if Instant::now() >= until {
                     return Ok(true);
@@ -114,6 +126,9 @@ impl Driver {
                     Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                     Ok(n) => {
                         endpoint.receive(&self.input[..n])?;
+                        if endpoint.finished() {
+                            break;
+                        }
                         write = true;
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => read = false,
