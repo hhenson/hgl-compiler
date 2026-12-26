@@ -53,7 +53,7 @@ fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, 
 }
 
 /// What is written for `files`, and each report: its line and what it is of.
-fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
+pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
     lowered(files, |lowered| {
         let mut diagnostics = Diagnostics::new();
         let output = transpile(lowered, &mut diagnostics);
@@ -74,13 +74,13 @@ fn said_at(lowered: &Lowered, report: &hgl_diagnostics::Diagnostic) -> String {
 }
 
 /// The only file written for the module text `source`, and the reports.
-fn module(source: &str) -> (String, Vec<String>) {
+pub(crate) fn module(source: &str) -> (String, Vec<String>) {
     let (output, said) = written(&[("m.hgl", source)]);
     let text = output.files.first().map(|file| file.text.clone());
     (text.unwrap_or_default(), said)
 }
 
-fn golden(path: &str) -> String {
+pub(crate) fn golden(path: &str) -> String {
     let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_rust_driver/tests/goldens");
     let text = fs::read_to_string(goldens.join("scalar").join(path)).unwrap();
     text.replace("\r\n", "\n")
@@ -480,7 +480,7 @@ fn expects(value: i64, const n: i64) -> i64
     return value
 }
 fn constant(const n: i64) -> i64 => n
-fn adds(value: i64) -> i64 => value + 1
+fn above(value: i64) -> bool => value > 1
 fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
 fn generic<T>(value: T) -> T => value
 struct Point { x: i64 }
@@ -502,7 +502,7 @@ fn instance(value: i64) -> i64 => generic(value)
         [
             "3: an `expect` line",
             "7: an ordinary value as a connection",
-            "8: the lifted call of `add_`",
+            "8: the lifted call of `gt_`",
             "9: an `if` over a connection",
             "10: the generic function `generic`",
             "11: the struct `Point`",

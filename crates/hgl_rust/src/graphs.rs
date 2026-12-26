@@ -5,6 +5,10 @@
 //! GraphBody, RunPlan --[Writer]--> Piece: Rust, what it reaches, what is left out
 //! ```
 //!
+//! A lifted call of a native candidate of core is a node of its own (FN-6). Its
+//! type stands in the function of the graph, before the first step: one for each
+//! such call in the source, however often a loop wires it.
+//!
 //! It prints the steps that lowering gives, in their order, and decides
 //! nothing. It reads no expression and no callee of the typed tree: a value is
 //! a [`Simple`] or it is declined. The first form that is not written is kept
@@ -17,7 +21,9 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::Cell;
-use hgl_analyser::{LocalKind, Scalar, Signature, Type};
+use hgl_analyser::{
+    Argument, ConstantValue, DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type,
+};
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
@@ -30,6 +36,8 @@ use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
 use crate::names::{self, ProgramNames};
+use crate::natives::{self, Node};
+use crate::program::place;
 use crate::{TARGET, codes};
 
 /// The last time that an `eval` can name, from its start at 1 us: the end of the year
@@ -46,6 +54,10 @@ pub(crate) struct Piece {
     pub(crate) reach: Reach,
     /// What its text names of the engine without a path.
     pub(crate) engine: BTreeSet<&'static str>,
+    /// Whether its text names the crate `hgl_value_rules`.
+    pub(crate) rules: bool,
+    /// Whether it calls the crate's `failed`, which names that crate too.
+    pub(crate) fails: bool,
 }
 
 impl Piece {
@@ -89,6 +101,9 @@ pub(crate) struct Writer<'a> {
     vars: Vec<bool>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
+    /// The types of the nodes of lifted calls so far, and how many there are.
+    nodes: String,
+    node_count: usize,
     piece: Piece,
 }
 
@@ -101,6 +116,8 @@ impl<'a> Writer<'a> {
             locals: Vec::new(),
             vars: Vec::new(),
             inputs: Vec::new(),
+            nodes: String::new(),
+            node_count: 0,
             piece: Piece::default(),
         }
     }
@@ -145,9 +162,10 @@ impl<'a> Writer<'a> {
         };
         let body = self.statements(&graph.graph.body, 1, true);
         self.piece.text = format!(
-            "{}fn {}({parameters}){result} {{\n{body}}}\n",
+            "{}fn {}({parameters}){result} {{\n{}{body}}}\n",
             if declared.exported { "pub " } else { "" },
             self.names.functions[self.module][declaration],
+            self.nodes,
         );
         self.piece
     }
@@ -443,16 +461,24 @@ impl<'a> Writer<'a> {
         format!("{path}::{function}({})", arguments.join(", "))
     }
 
-    /// A value function over connections: a node of its own (FN-6). Nothing
-    /// writes that node yet (slices R2.3 and 2b), so the call is declined.
-    /// Its text is what the golden has.
+    /// A value function over connections: a node of its own (FN-6). That of a
+    /// native candidate of core is written. Nothing writes that of a function yet
+    /// (slice 2b), so the call is declined. Its text is what the golden has.
     fn lifted(&mut self, lifted: &Lifted, at: Location) -> String {
         let call = &lifted.call;
         let Some((module, declaration)) = call.callee.declaration() else {
             self.decline(at, "an anonymous function over connections");
             return String::new();
         };
-        let name = &self.lowered.program.modules[module].declarations[declaration].name;
+        let program = self.lowered.program;
+        let declared = &program.modules[module].declarations[declaration];
+        let name = &declared.name;
+        if let DeclarationKind::NativeCandidate(Role::Value, _) = declared.kind
+            && program.core() == Some(module)
+            && let Detail::Callable(signature) = &program.modules[module].details[declaration]
+        {
+            return self.native(name, signature, lifted, at);
+        }
         self.decline(at, format!("the lifted call of `{name}`"));
         let (mut consts, mut inputs) = (Vec::new(), String::new());
         for from in call
@@ -474,6 +500,97 @@ impl<'a> Writer<'a> {
         };
         let node = names::type_name(name);
         format!("wiring.node::<{node}>({consts}, ({inputs}))")
+    }
+
+    /// A lifted call of core's native candidate `name`, which `signature`
+    /// declares: a node whose inputs are the connections, and whose `const` is the
+    /// other operand, where it has one (FN-6). The body that lowering gives with it
+    /// is of the typed tree, and is not read.
+    fn native(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        lifted: &Lifted,
+        at: Location,
+    ) -> String {
+        let call = &lifted.call;
+        let types = signature.parameters.iter().map(|parameter| &parameter.ty);
+        let Some(native) = natives::find(name, types) else {
+            self.decline(at, format!("the lifted call of `{name}`"));
+            return String::new();
+        };
+        // NUM-3, NUM-12: an argument of the candidate, and no parameter. One that is
+        // another member, or is not known here, never runs with the entry's.
+        let zero = signature.generics.iter().position(|it| it.name == "zero");
+        let zero = zero.map(|index| match call.callee.generics().get(index) {
+            Some(Argument::Constant(constant)) => match &constant.value {
+                ConstantValue::Member(member) => Some(&*member.name),
+                _ => None,
+            },
+            _ => None,
+        });
+        if zero != native.zero.map(Some) {
+            let zero = match zero.flatten() {
+                Some(policy) => format!("`zero: .{policy}`"),
+                None => "a `zero` that is not known".to_string(),
+            };
+            self.decline(at, format!("the lifted call of `{name}` with {zero}"));
+            return String::new();
+        }
+        let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
+        if reads || !call.publishes.is_empty() {
+            self.decline(
+                at,
+                format!("the lifted call of `{name}`, which reads what its connections hold"),
+            );
+        }
+        let mut node = Node::default();
+        for (parameter, input) in signature.parameters.iter().zip(&call.inputs) {
+            let from = match &input.from {
+                Ok(from) => self.operand(from, at),
+                Err(unwritten) => {
+                    self.refuse(unwritten);
+                    continue;
+                }
+            };
+            let ty = self.scalar(&parameter.ty, at);
+            // The entries of `admits` are in the order of the arguments written.
+            let admits = input.written.and_then(|written| lifted.admits.get(written));
+            match admits {
+                Some(Some(admits)) => {
+                    // FN-11. None of these has a parameter that can be left out, or
+                    // that is made of parts.
+                    if admits.fallback.is_some()
+                        || admits.holds_back
+                        || admits.input != parameter.ty
+                    {
+                        self.decline(at, format!("this input of the lifted call of `{name}`"));
+                    }
+                    node.inputs.push(natives::Given {
+                        name: &parameter.name,
+                        ty,
+                        from,
+                    });
+                }
+                // One operand at least is a connection, and no entry has a third.
+                Some(None) if node.constant.is_none() => {
+                    node.constant = Some(natives::Given {
+                        name: &parameter.name,
+                        ty,
+                        from,
+                    });
+                }
+                _ => self.decline(at, format!("this configuration of `{name}`")),
+            }
+        }
+        let ty = format!("{}{}", names::type_name(name), self.node_count);
+        self.node_count += 1;
+        self.piece.engine.extend(natives::ENGINE);
+        self.piece.rules |= native.uses_rules();
+        self.piece.fails |= native.fails();
+        let place = place(self.lowered, self.module, at);
+        self.nodes.push_str(&node.text(native, &ty, &place));
+        node.wired(&ty)
     }
 
     /// A connection by its name, or an ordinary value. `at` is the step's.

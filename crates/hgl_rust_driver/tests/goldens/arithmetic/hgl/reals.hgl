@@ -1,0 +1,21 @@
+/** One function for each native of core that gives an `f64`: `counts.rs` calls them. */
+module bench.reals
+
+export fn add_rr(x: f64, y: f64) -> f64 => x + y
+export fn add_ir(x: i64, y: f64) -> f64 => x + y
+export fn sub_rr(x: f64, y: f64) -> f64 => x - y
+export fn sub_ir(x: i64, y: f64) -> f64 => x - y
+export fn sub_ri(x: f64, y: i64) -> f64 => x - y
+export fn mul_rr(x: f64, y: f64) -> f64 => x * y
+export fn mul_ir(x: i64, y: f64) -> f64 => x * y
+export fn neg_r(x: f64) -> f64 => -x
+export fn div_ii(x: i64, y: i64) -> f64 => x / y
+export fn div_rr(x: f64, y: f64) -> f64 => x / y
+export fn div_ir(x: i64, y: f64) -> f64 => x / y
+export fn div_ri(x: f64, y: i64) -> f64 => x / y
+export fn floordiv_rr(x: f64, y: f64) -> f64 => x // y
+export fn floordiv_ir(x: i64, y: f64) -> f64 => x // y
+export fn floordiv_ri(x: f64, y: i64) -> f64 => x // y
+export fn mod_rr(x: f64, y: f64) -> f64 => x % y
+export fn mod_ir(x: i64, y: f64) -> f64 => x % y
+export fn mod_ri(x: f64, y: i64) -> f64 => x % y
