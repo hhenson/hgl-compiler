@@ -3299,7 +3299,9 @@ impl<'a> Typer<'a> {
             // GEN-7a D1, FN-17d: only a generic function or operator
             // needs the template to select its target. Check other
             // arguments now, including one that is no function.
-            None if defer_callback && self.awaits_callback_template(node, &slot.ty) => {
+            None if defer_callback
+                && self.awaits_callback_template(node, &slot.ty, places.patterns[index]) =>
+            {
                 given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
             }
             None if placeless => {
@@ -3427,6 +3429,19 @@ impl<'a> Typer<'a> {
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) -> Option<(HashSet<Location>, Vec<usize>)> {
+        // GEN-2d: infer_value binds a parameter at a value position,
+        // including inside lists and tuples. An expression such as N * 2
+        // only reads N, so it cannot postpone the default.
+        fn binds(value: &ConstantValue, at: Location) -> bool {
+            match value {
+                ConstantValue::Parameter { at: named, .. } => *named == at,
+                ConstantValue::Tuple(items) | ConstantValue::List(items) => {
+                    items.iter().any(|item| binds(item, at))
+                }
+                _ => false,
+            }
+        }
+
         let mut late = HashSet::new();
         let mut defaults = vec![None; generics.len()];
         for (index, generic) in generics.iter().enumerate() {
@@ -3438,7 +3453,7 @@ impl<'a> Typer<'a> {
                 !whole(actual)
                     && pattern.any_part_within(
                         &|part| matches!(part, Type::Parameter {at: named, ..} if *named == at),
-                        &|constant| constant.value.names_one_of(&[at]),
+                        &|constant| binds(&constant.value, at),
                         &|part| !matches!(part, Type::PackMember { .. }),
                     )
             }) {
@@ -3523,7 +3538,7 @@ impl<'a> Typer<'a> {
     /// FN-17b, FN-17d.5: the template can supply missing generic
     /// arguments, including those after a written operator prefix.
     /// Check the fixed parts of its signature now (GEN-7a D1).
-    fn awaits_callback_template(&mut self, node: &SourceUse, place: &Type) -> bool {
+    fn awaits_callback_template(&mut self, node: &SourceUse, place: &Type, pattern: &Type) -> bool {
         let Type::Function(template) = place else {
             return false;
         };
@@ -3618,7 +3633,10 @@ impl<'a> Typer<'a> {
         let Type::Function(actual) = projected else {
             return true;
         };
-        if conflict || !super::fit::possible_template(template, &actual) {
+        if conflict
+            || !super::fit::possible_template(template, &actual)
+            || !repeated_inputs_agree(pattern, template, &actual)
+        {
             self.template_mismatch(node.at(), template, &actual);
         } else if unsupplied {
             self.unresolved_reference(&node, &name);
@@ -4256,6 +4274,42 @@ fn field_needs_argument_place(node: &SourceUse) -> bool {
         tail = ungrouped(value);
     }
     written_null(&tail) || tail.implied() || tail.empty_collection()
+}
+
+/// FN-17b/d: placing a template replaces an open P with Unknown at
+/// each occurrence. Its fixed inputs must still admit the same type.
+/// Compare only aligned positions, before a pack or a possible lift.
+fn repeated_inputs_agree(pattern: &Type, template: &FunctionType, actual: &FunctionType) -> bool {
+    let Type::Function(original) = pattern else {
+        return true;
+    };
+    if template.value != actual.value {
+        return true;
+    }
+    let mut seen: Vec<(Location, &Type)> = Vec::new();
+    for ((written, placed), supplied) in original
+        .ordinary_parameters()
+        .zip(template.ordinary_parameters())
+        .zip(actual.ordinary_parameters())
+    {
+        if supplied
+            .declared()
+            .is_some_and(|parameter| parameter.pack.is_some())
+        {
+            break;
+        }
+        if let Type::Parameter { at, .. } = written.ty()
+            && matches!(placed.ty(), Type::Unknown)
+        {
+            if seen.iter().any(|(other, ty)| {
+                other == at && super::fit::known_same(ty, supplied.ty()) == Some(false)
+            }) {
+                return false;
+            }
+            seen.push((*at, supplied.ty()));
+        }
+    }
+    true
 }
 
 /// Each written type of `signature` beside the type the receiving template

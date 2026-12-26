@@ -1002,6 +1002,39 @@ fn late_graph_uncalled_callback_constraints() {
     );
 }
 
+/// GEN-2d, TYPE-10, FN-17b: the open tuple member cannot supply N
+/// through the separate size expression. Its default fixes the size.
+#[test]
+fn late_graph_uncalled_callback_fixed_size() {
+    let gid = "const fn gid<const N: i64 = 1, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    for (size, expected) in [(2, &NONE[..]), (3, &mismatch)] {
+        let ap = format!(
+            "const fn ap<P>(f: const fn(tuple<P, list<i64, {size}>>) -> i64, x: P) -> i64 => 1"
+        );
+        check_uncalled(gid, &ap, "1", "return ap(gid, chosen)", expected);
+    }
+}
+
+/// GEN-2, FN-17b/d: every fixed input at P must agree while the
+/// instance still has to supply P. A different parameter may differ.
+#[test]
+fn late_graph_uncalled_callback_repeated_input() {
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    let ap = "const fn ap<P>(f: const fn(P, P, P) -> i64, x: P) -> i64 => 1";
+    for (second, expected) in [("i64", &NONE[..]), ("str", &mismatch)] {
+        let gid = format!("const fn gid<U>(a: i64, b: {second}, c: U) -> i64 => 1\n");
+        check_uncalled(&gid, ap, "1", "return ap(gid, chosen)", expected);
+    }
+    check_uncalled(
+        "const fn gid<U>(a: i64, b: str, c: U) -> i64 => 1\n",
+        "const fn ap<P, Q>(f: const fn(P, Q, P) -> i64, x: P, y: Q) -> i64 => 1",
+        "1",
+        "let other = if predicate(input) { \"s\" }\nreturn ap(gid, chosen, other)",
+        &NONE,
+    );
+}
+
 /// GEN-2d.2–5: replay resolves both orders of the same dependent defaults.
 #[test]
 fn late_graph_callback_replay_defaults() {
@@ -1276,11 +1309,13 @@ fn late_graph_dictionary_tuple_context() {
     for entries in [
         "1: exemplar, 2: (chosen, null)",
         "1: (chosen, null), 2: exemplar",
+        "1: (chosen, keep(null)), 2: exemplar",
+        "1: exemplar, 2: (chosen, keep(null))",
         "1: (chosen, maybe), 2: exemplar, 3: (chosen, null)",
         "1: (chosen, null), 2: exemplar, 3: (chosen, maybe)",
     ] {
         let checked = late_graph(
-            "",
+            "const fn keep<T>(x: T?) -> T? => x",
             "i64",
             &format!(
                 "let exemplar: tuple<i64, i64?> = (1, null)\n\
@@ -1333,6 +1368,11 @@ fn late_graph_dictionary_call_context() {
             numeric,
         ),
         (
+            "const fn keep<T>(x: T) -> T => x",
+            "1: (chosen, keep(chosen)), 2: (1, 0)",
+            "dict<i64, tuple<f64, f64>>",
+        ),
+        (
             "",
             "1: (chosen, {1: 0, 2: null}), 2: (1, {1: 0, 2: null})",
             "dict<i64, tuple<f64, dict<i64, i64?>>>",
@@ -1346,6 +1386,24 @@ fn late_graph_dictionary_call_context() {
         );
         assert_dictionary(&settled_graph(&checked), entries, result);
     }
+}
+
+/// EXPR-5, EXPR-9, TYPE-14: the inner dictionary supplies its own
+/// nullable place while the input that decides the payload is pending.
+#[test]
+fn late_graph_dictionary_pending_null() {
+    let entries = "1: (chosen, x), 2: (1, x), 3: (chosen, {1: chosen, 2: null})";
+    let checked = super::late_graph_body(
+        "",
+        "1.5",
+        "i64",
+        &format!("let x = {{1: 1.5, 2: null}}\nlet d = {{{entries}}}\nreturn 0"),
+    );
+    assert_dictionary(
+        &settled_graph(&checked),
+        entries,
+        "dict<i64, tuple<f64, dict<i64, f64?>>>",
+    );
 }
 
 /// GEN-8, GEN-12, FN-17: a capture between written arguments does
