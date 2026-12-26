@@ -81,8 +81,10 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
+| `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
+| `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
@@ -246,10 +248,10 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | Write | Get | Rule |
 | --- | --- | --- |
 | `test whole { assert 7 // 2 == 3 }` | A test: value code, and the `eval` of a graph | [TST-3][tst] |
-| `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell a cycle, 1us apart; `_` is no tick | [TST-6][tst] |
-| `eval doubled(value: [0s: 7, 2s: 9])` | The same by time from the start | [TST-5][tst] |
+| `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
+| `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | The trace, to compare or give to a `const fn` | [TST-3][tst] |
-| `assert raises("numeric.division_by_zero") { let bad = 1 // 0 }` | The block fails with this code | [TST-10][tst] |
+| `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |

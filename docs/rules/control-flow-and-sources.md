@@ -441,11 +441,24 @@ analyser: partial
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
-  bindings (TYPE-18). A switch label can read the constant field name.
+  bindings (TYPE-18). The body reader uses the current field name and the
+  instance's pack keys in negated and compound membership guards (GEN-7j,
+  GEN-17c, #3458). A constant guard that depends on a generic pack waits for
+  its keys even where the field layout is already known. In a reread
+  over a generic struct, the type pack supplies the keys. A guard with a
+  runtime operand checks both arms. A switch label can read the constant
+  field name.
 - In a generic body, an `if` whose condition reads only the names of field
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested
   passes reads both fields only in the pass where they match (GEN-7).
+  A constant guard over a generic pack can wait for its keys without
+  reading the loop's field name (GEN-7j, GEN-17c, #3458).
+- A pending field name is a symbolic string key, including inside a
+  concrete outer field pass. Pack membership guards validate their key
+  before selection. A selected arm reports its own source name and pack
+  member faults. A nested field-name guard selects its arm before reporting
+  those faults. A runtime guard checks both arms (#3458).
 - An `if` in any body on a constant condition that holds a test of a type,
   `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
   selects (#2779). Where the condition names a generic parameter each
@@ -459,6 +472,8 @@ analyser: partial
   keys and deltas of both branches, whatever the passes select, and the
   `signal`s, the spread packs and the `requires` of its types' fields are not
   judged (#3166).
+- Left: the separate instance walk can still check a nested type-test arm
+  that an enclosing guard skips (#3356).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).

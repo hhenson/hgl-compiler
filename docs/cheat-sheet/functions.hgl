@@ -6,6 +6,10 @@ impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As f
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
+const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
+const fn reverse(lots: i64) -> i64 => transform(neg_, lots)
+
 test a_function_written_in_place {
+    assert reverse(3) == -3
     assert one_more(3) == 4
 }

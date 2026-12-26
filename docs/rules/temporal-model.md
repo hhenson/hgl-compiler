@@ -40,6 +40,10 @@ hgraph: partial
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
 
+hgl-rust: partial
+
+- A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
+
 ## TIME-2
 
 analyser: partial
@@ -256,6 +260,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
   Emitted publications and pass-through remain open.
 
@@ -335,8 +340,10 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
 - The window ring reports validity and readiness by count or span.
-  Emitted endpoint queries remain open.
+  A hand-wired count input distinguishes `valid` at the first arrival from
+  `all_valid` at the minimum. Emitted endpoint queries remain open.
 
 ## TIME-10
 

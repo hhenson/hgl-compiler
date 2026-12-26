@@ -30,12 +30,10 @@
 use std::collections::BTreeMap;
 
 use hgl_analyser::hir::{Bind, Body, ReceivingForm, ServiceMember};
-use hgl_analyser::{
-    CHANNEL_RESET, Detail, InterfaceKind, NamedKind, Signature, Type, interface_signature,
-};
+use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChannelInput, Received, ServiceInstance, ServicePlan, Sites,
+    AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, ServicePlan, ServiceTypes, Sites,
 };
 use hgl_lower::wire::Call;
 
@@ -63,29 +61,9 @@ pub(super) enum Way {
     Out,
 }
 
-/// The two types of a channel: what a call of it gives, and what it sends.
-struct Ends {
-    result: Option<Type>,
-    sent: Option<Type>,
-}
-
-impl Ends {
-    /// Those of a channel whose signature is `signature`.
-    fn of(signature: &Signature) -> Self {
-        Ends {
-            result: signature.result.clone(),
-            sent: signature
-                .parameters
-                .iter()
-                .find(|parameter| !parameter.configuration)
-                .map(|parameter| parameter.ty.clone()),
-        }
-    }
-}
-
 impl Emitter<'_> {
     /// The template arguments `R, S` of a channel.
-    fn channel_types(&mut self, ends: &Ends, at: Location) -> Option<String> {
+    fn channel_types(&mut self, ends: &ServiceTypes, at: Location) -> Option<String> {
         self.piece.channels = true;
         let mut schema = |ty: &Option<Type>| match ty {
             Some(ty) => self.temporal_schema(ty, at),
@@ -94,46 +72,30 @@ impl Emitter<'_> {
         Some(format!(
             "{}, {}",
             schema(&ends.result)?,
-            schema(&ends.sent)?
+            schema(&ends.value)?
         ))
     }
 
     /// What `call`, of a channel, is called as (SVC-13), as
     /// [`Emitter::service_call`] gives it for a service.
     pub(super) fn channel_call(&mut self, at: Location, call: &Call) -> Option<String> {
-        let callee = &call.callee;
-        let signature = interface_signature(
-            self.program,
-            callee.declaration()?,
-            callee.generics(),
-            callee.type_packs(),
-        )?;
-        let types = self.channel_types(&Ends::of(&signature), at)?;
-        let given = |wanted: usize| call.inputs.iter().any(|input| input.parameter == wanted);
-        let mut declared = signature.parameters.iter();
-        let reset = declared.position(|it| it.configuration && it.name == CHANNEL_RESET);
-        let wake = signature.parameters.len() + ChannelInput::ALL.len() - 1;
-        let written = self.sites.and_then(|sites| {
-            let mut calls = sites.channels.iter();
-            Some((sites, calls.position(|call| call.at == at)?))
-        });
-        let Some((sites, place)) = written else {
-            self.refuse(at, &reasons::UNWIRED_CALL);
-            return None;
+        let wiring = ChannelWiring::of(self.program, self.sites, at, call)?;
+        let types = self.channel_types(&wiring.types, at)?;
+        let site = match wiring.site {
+            ChannelSite::Missing => {
+                self.refuse(at, &reasons::UNWIRED_CALL);
+                return None;
+            }
+            ChannelSite::Single => String::new(),
+            ChannelSite::Alternative(position) => position.to_string(),
         };
-        let site = site(sites, place);
-        let site = site.map(|site| site.to_string()).unwrap_or_default();
-        if !given(wake) {
-            // SVC-25: it sends beside the child that the call stands in.
+        if wiring.beside {
             return Some(format!("{LIBRARY}::Beside<{types}>{{{site}}}"));
         }
-        let mut declared = signature.parameters.iter();
-        let sent = declared.position(|it| !it.configuration);
         let form = form(call.received);
         Some(format!(
             "{LIBRARY}::Call<{form}, {types}, {}, {}>{{{site}}}",
-            sent.is_some_and(given),
-            reset.is_some_and(given)
+            wiring.sends, wiring.reset
         ))
     }
 
@@ -246,14 +208,14 @@ impl Emitter<'_> {
 
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
-        let ends = Ends::of(&signature_of(program, instance)?);
+        let ends = services.types(program, served.instance)?;
         let types = self.channel_types(&ends, bind.at)?;
         let mut made = Converters::new(module, bind.at);
         let received = match &ends.result {
             Some(ty) => self.changed(&mut made, ty, 0)?,
             None => None,
         };
-        let sent = match &ends.sent {
+        let sent = match &ends.value {
             Some(ty) => self.crossed(&mut made, ty, 0, Way::Out)?,
             None => None,
         };
@@ -622,8 +584,7 @@ fn convert(depth: usize, made: &str) -> String {
 /// The place of the channel call `call` of `sites` among the calls of its
 /// channel, where the graph has several (SVC-13 item 2).
 pub(super) fn site(sites: &Sites, call: usize) -> Option<usize> {
-    let alternatives = sites.alternatives(call);
-    alternatives.iter().position(|&other| other == call)
+    sites.alternative(call)
 }
 
 /// The library's name of the form a call receives in (SVC-16).
@@ -634,15 +595,4 @@ fn form(received: Option<ReceivingForm>) -> String {
         Some(ReceivingForm::Conflate) => "conflate",
     };
     format!("{LIBRARY}::Form::{word}")
-}
-
-/// The signature of the interface that `instance` is of.
-fn signature_of(program: &hgl_analyser::Program, instance: &ServiceInstance) -> Option<Signature> {
-    debug_assert_eq!(instance.kind, InterfaceKind::Channel);
-    interface_signature(
-        program,
-        instance.interface,
-        &instance.generics,
-        &instance.type_packs,
-    )
 }

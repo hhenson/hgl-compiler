@@ -938,7 +938,11 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
     ) {
         self.record_rejected(report.primary, callee, generics, type_packs);
-        self.results.diagnostics.emit(report);
+        if report.code == Code::Catalogued(codes::REQUIRES_UNMET) {
+            self.report_branch_admission(report);
+        } else {
+            self.results.diagnostics.emit(report);
+        }
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -956,7 +960,7 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        let Some((_, condition)) = required(self.env.program, callee) else {
+        let Some((parameters, condition)) = required(self.env.program, callee) else {
             return false;
         };
         let mut conjuncts = Vec::new();
@@ -968,16 +972,23 @@ impl<'a> Typer<'a> {
         }) {
             return false;
         }
+        let raw_generics = generics;
         let generics: Vec<_> = generics
             .iter()
             .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let cycles_before = self.solver.cycles();
-        let Some((condition, Some(false), _)) =
-            self.requires_told_with_packs(callee, &generics, type_packs, None)
-        else {
-            return false;
-        };
+        let direct_false = matches!(
+            self.requires_told_with_packs(callee, &generics, type_packs, None),
+            Some((_, Some(false), _))
+        );
+        if !direct_false {
+            let declared = &self.env.program.modules[callee.0].declarations[callee.1];
+            let mut trial = raw_generics.to_vec();
+            if !self.bind_value_conjuncts(declared, parameters, type_packs, &mut trial, true) {
+                return false;
+            }
+        }
         // GEN-16: a cycle found under the test is its rejection,
         // already reported where the test began.
         if self.solver.cycles() > cycles_before {
@@ -991,6 +1002,63 @@ impl<'a> Typer<'a> {
             self.reject(report, callee, &generics, type_packs);
         }
         true
+    }
+
+    /// Evaluates whether `declaration`'s `requires` holds (`Some(true)`), is
+    /// refuted (`Some(false)`), or remains open (`None`) under a trial
+    /// generic binding `found` and `packs` without mutating solver state
+    /// (GEN-3c, GEN-10b).
+    fn condition_holds_for_binding(
+        &self,
+        target: (usize, usize),
+        condition: &SourceUse,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        found: &[Option<Argument>],
+    ) -> Option<bool> {
+        let program = self.env.program;
+        let arguments: Vec<Argument> = generics
+            .iter()
+            .zip(found)
+            .map(|(parameter, bound)| {
+                bound.clone().unwrap_or_else(|| match parameter.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .map(solving::resolved_argument)
+            .collect();
+        // Leave named calls to admission. A trial only discards a
+        // witness that the known arguments already rule out.
+        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
+            self.source_constant(node, ty).ok()
+        };
+        let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
+            equal_operands((left, right), generics, given, (program, &self.constants))
+        };
+        let caller_pack = |pack: Location| self.stated_pack(pack);
+        let unvalued = Cell::new(None);
+        requires_holds(
+            program,
+            target,
+            &arguments,
+            condition,
+            &Told {
+                stated: &[],
+                value_types: &[],
+                used_value_type: None,
+                options: &[],
+                constant: &constant,
+                equal: &equal,
+                callable: &|_| None,
+                quantified: &|_, _, _| None,
+                unvalued: &unvalued,
+                open_alternatives: false,
+                type_packs: packs,
+                caller_pack: &caller_pack,
+                member_fault: None,
+            },
+        )
     }
 
     /// Each member of `combination`, by the generic parameter it is of:
@@ -1074,7 +1142,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         self.take_back(mark, false);
-        self.results.diagnostics.emit(original);
+        self.report_branch_admission(original);
         ordinary
     }
 
@@ -1133,8 +1201,13 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(SourceUse::site),
         );
+        stated.extend(
+            self.conjuncts_of_field_names(callee, (generics, type_packs))
+                .iter()
+                .map(SourceUse::site),
+        );
         if !memberships.is_empty() && combinations.is_empty() {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1151,7 +1224,7 @@ impl<'a> Typer<'a> {
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
         if combinations.len() > remaining {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1204,7 +1277,7 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.results.diagnostics.emit(untold_with_reason(
+                self.report_branch_admission(untold_with_reason(
                     program,
                     callee,
                     at,
@@ -1322,11 +1395,11 @@ impl<'a> Typer<'a> {
                      asked of the function it gives (GEN-18)"
                 ));
             }
-            self.results.diagnostics.emit(report);
+            self.report_branch_admission(report);
             return !reflected;
         }
         if !combinations.is_empty() && remaining == crate::INSTANCES {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1353,6 +1426,7 @@ impl<'a> Typer<'a> {
         let left: Vec<crate::body::Site> = self
             .conjuncts_of_operators(callee, (generics, packs))
             .iter()
+            .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
             .map(SourceUse::site)
             .collect();
         trials.iter().all(|types| {
@@ -4022,6 +4096,18 @@ pub(super) fn declared_requirement(
             member_fault: None,
         },
     )
+}
+
+/// Locates `(module_index, declaration_index)` for `target` in `program`.
+fn declaration_index(program: &Program, target: &Declaration) -> Option<(usize, usize)> {
+    program.modules.iter().enumerate().find_map(|(m, unit)| {
+        unit.declarations
+            .iter()
+            .position(|d: &Declaration| {
+                std::ptr::eq(d, target) || (d.at == target.at && d.name == target.name)
+            })
+            .map(|d| (m, d))
+    })
 }
 
 /// Whether `condition`, the `requires` of `declaration` of `module`,

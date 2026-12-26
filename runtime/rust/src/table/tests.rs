@@ -11,6 +11,22 @@ use crate::common::members::Random;
 type Model<K> = BTreeMap<K, bool>;
 type Delta<K> = BTreeMap<K, Change>;
 
+/// Engine-core A7. Frame storage is aligned like u128 (memory::BLOCK_ALIGN).
+/// Only the heap buckets may need stronger alignment.
+#[test]
+fn collection_headers_fit_frame_alignment() {
+    for alignment in [
+        align_of::<Table<i64>>(),
+        align_of::<dict::Dict<i64, f64>>(),
+        align_of::<set::Set<i64>>(),
+    ] {
+        assert!(
+            alignment <= align_of::<u128>(),
+            "collection alignment {alignment}"
+        );
+    }
+}
+
 /// S1 and S6. Check both directions, including lookups through a split.
 fn agrees<K: Default + Eq + Hash + Ord>(table: &Table<K>, model: &Model<K>) -> bool {
     table.members().count() == model.len()
@@ -354,7 +370,7 @@ fn last_generation_never_wraps() {
     let old = t.enter(1).unwrap();
     t.written(old).unwrap();
     t.finish();
-    t.words[old].state |= !MARKS;
+    t.slots[old].word.state |= !MARKS;
     let saved = t.id(old);
     t.begin(2);
     t.leave(old);
@@ -437,7 +453,7 @@ fn drain_during_a_split() {
         t.enter(Collision(key)).unwrap();
     }
     t.finish();
-    assert_eq!(t.words.len(), 33);
+    assert_eq!(t.slots.len(), 33);
     for key in 0..=32 {
         assert!(t.find(&Collision(key)).is_some());
     }
@@ -480,20 +496,20 @@ fn the_laws_detect_planted_faults() {
 
     t.begin(2);
     t.leave(at);
-    let stale = t.words[at];
+    let stale = t.slots[at].word;
     t.enter(1).unwrap();
     t.written(at).unwrap();
     let model = Model::from([(1, true)]);
     assert!(agrees(&t, &model));
-    let restored = std::mem::replace(&mut t.words[at], stale);
+    let restored = std::mem::replace(&mut t.slots[at].word, stale);
     assert!(!agrees(&t, &model)); // S1, old marks after restore
-    t.words[at] = restored;
+    t.slots[at].word = restored;
     t.leave(at);
     t.finish();
     t.begin(3);
     t.enter(2).unwrap();
     assert_eq!(t.resolve(saved), None);
-    t.words[at].state -= GENERATION;
+    t.slots[at].word.state -= GENERATION;
     assert_eq!(t.resolve(saved), Some(at)); // END-10, generation not raised
 
     let mut split = Table::<Collision>::empty();

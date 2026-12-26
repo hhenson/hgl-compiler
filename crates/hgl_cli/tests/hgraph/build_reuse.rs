@@ -73,6 +73,9 @@ impl NinjaTrace {
         publish_executable(
             &bin.join("ninja"),
             r#"#!/bin/sh
+if [ "$1" = -n ] && [ "$2" = -C ] && [ "$3" = "$HGL_TEST_BUILD_WORKSPACE" ]; then
+    printf '%s\n' dry-run >>"$HGL_TEST_BUILD_TRACE"
+fi
 if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_BUILD_WORKSPACE" ] && [ "$3" = -t ] && [ "$4" = compdb ]; then
     printf '%s\n' compdb >>"$HGL_TEST_BUILD_TRACE"
 fi

@@ -179,17 +179,39 @@ impl Typer<'_> {
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) {
+        self.bind_value_conjuncts(declaration, generics, packs, found, true);
+    }
+
+    /// GEN-3c.3: return whether a nonempty view offered only refuted
+    /// bindings. This distinguishes an unmet requirement from a missing
+    /// input without leaving a failed trial in the call.
+    pub(super) fn bind_value_conjuncts(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+        witnesses: bool,
+    ) -> bool {
         let Some(condition) = declaration.written_condition(self.env.program) else {
-            return;
+            return false;
         };
         let mut conjuncts = Vec::new();
         quantifiers::positive(&condition, &mut conjuncts);
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+        let target =
+            std::cell::LazyCell::new(|| super::declaration_index(self.env.program, declaration));
+        let has_plain = conjuncts.iter().any(|part| part.relation());
+        let compound = condition.condition_term().predicate() == Some(Predicate::And);
         let parameter = |operand: &SourceUse| self.value_parameter_slot(generics, operand);
         loop {
             let mut changed = false;
+            let mut exhausted = false;
             for conjunct in &conjuncts {
                 let body = conjunct.iteration_body();
+                if !witnesses && body.is_some() {
+                    continue;
+                }
                 let relation = body.as_ref().unwrap_or(conjunct).condition_term();
                 if relation.predicate() != Some(Predicate::Equal) {
                     continue;
@@ -213,8 +235,8 @@ impl Typer<'_> {
                     .collect();
                 let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
                 let expected = substitute_within(ty, &map);
-                // GEN-10b.1, GEN-15a: use the first witness that can
-                // supply a value. An empty view cannot offer a binding.
+                // GEN-10b.1, GEN-15a: each key offers a value in view order.
+                // The rest of the condition can still rule that value out.
                 let evaluate = |keys: &[(Location, &Argument)]| {
                     self.instance_value_with_keys(
                         constant.view(),
@@ -224,39 +246,70 @@ impl Typer<'_> {
                     )
                     .ok()
                     .filter(|value| crate::constant::worked_out(value) && !value.names_one_of(&own))
+                    .map(|value| {
+                        Argument::Constant(Constant {
+                            text: constant.text().trim().to_string(),
+                            value,
+                        })
+                    })
                 };
                 let value = if let Some(domain) = conjunct.iteration_domain() {
                     let Some(name) = conjunct.quantifier_name() else {
                         continue;
                     };
                     let at = Location::new(declaration.at.file, name.span);
-                    quantifiers::view_elements(
+                    let Some(elements) = quantifiers::view_elements(
                         self.env.program,
                         domain,
                         &name.text,
                         generics,
                         packs,
                         found,
-                    )
-                    .and_then(|elements| {
-                        elements
-                            .iter()
-                            .find_map(|element| evaluate(&[(at, element)]))
-                    })
+                    ) else {
+                        continue;
+                    };
+                    let mut all_refuted = !elements.is_empty();
+                    let chosen = elements.iter().find_map(|element| {
+                        let Some(offer) = evaluate(&[(at, element)]) else {
+                            all_refuted = false;
+                            return None;
+                        };
+                        if compound && let Some(callee) = *target {
+                            let mut trial = found.to_vec();
+                            trial[index] = Some(offer.clone());
+                            // A plain equality may depend on this key. Close
+                            // those alone so the trial never tries itself.
+                            if has_plain {
+                                self.bind_value_conjuncts(
+                                    declaration,
+                                    generics,
+                                    packs,
+                                    &mut trial,
+                                    false,
+                                );
+                            }
+                            if self.condition_holds_for_binding(
+                                callee, &condition, generics, packs, &trial,
+                            ) == Some(false)
+                            {
+                                return None;
+                            }
+                        }
+                        Some(offer)
+                    });
+                    exhausted |= chosen.is_none() && all_refuted;
+                    chosen
                 } else {
                     evaluate(&[])
                 };
                 let Some(value) = value else {
                     continue;
                 };
-                found[index] = Some(Argument::Constant(Constant {
-                    text: constant.text().trim().to_string(),
-                    value,
-                }));
+                found[index] = Some(value);
                 changed = true;
             }
             if !changed {
-                break;
+                return exhausted;
             }
         }
     }

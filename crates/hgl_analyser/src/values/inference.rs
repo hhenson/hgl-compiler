@@ -3,7 +3,13 @@
 //! of the rest (GEN-2, GEN-8, GEN-12, GEN-13). Part of the typing pass
 //! ([`super`]).
 
-use super::unification::{bare_parameter, expanded_pack, infer, tuple_pack_cardinality, type_pack};
+use super::unification::{
+    bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
+};
+pub(super) use super::unification::{
+    has_tuple_equation, infer_equations, revisit_tuple_inputs, settle_tuple_inputs,
+    tuple_pack_bindings, tuple_pack_fits,
+};
 use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Predicate, Term};
 use crate::values::{SourceUse, operands::ungrouped};
@@ -36,8 +42,8 @@ use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
 use crate::signals::is_signal;
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Pack,
-    Parameter, Scalar, Signature, Type,
+    Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
+    GenericKind, GenericParameter, Pack, Parameter, Scalar, Signature, Type,
 };
 use crate::{Program, codes, error};
 
@@ -70,7 +76,7 @@ impl<'a> Typer<'a> {
     /// When `allow_reuse` is true and a clean anonymous callback's inferred
     /// signature already matches the resolved template, keep its typed HIR
     /// so the final argument pass does not reread the callback body.
-    fn infer_function_argument(
+    pub(super) fn infer_function_argument(
         &mut self,
         node: &SourceUse,
         pattern: &Type,
@@ -1060,6 +1066,26 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Read written generic arguments once, before any dependent readings.
+    pub(super) fn reference_bindings(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        signature: &Signature,
+    ) -> Option<ReferenceBindings<'a>> {
+        let written = self.call_arguments_at(node.owner, node.used);
+        // FN-17, ERR-9: a rejected specialization has no arguments
+        // to bind. Do not retry it as a bare function reference.
+        if !node.bare_function() && written.is_none() {
+            return None;
+        }
+        let explicit = self.explicit_generics(name, signature, node, written)?;
+        (!explicit.faulty).then_some(ReferenceBindings {
+            specified: written,
+            explicit,
+        })
+    }
+
     /// Separate explicitly written generic arguments from the types of
     /// a positional pack (GEN-8, GEN-14, and the owner's ruling on #336).
     /// Named packs get their types from the named arguments they capture.
@@ -1724,6 +1750,15 @@ impl<'a> Typer<'a> {
         self.signal_fields(std::mem::take(&mut learned.signal_fields));
         self.infer_written_values(places, &given.assigned, &learned.late, &mut learned.found);
         self.read_late_callbacks(places, &mut given, &mut learned.found);
+        // GEN-2b.3, FN-17: a callback can decide a list size too.
+        // Record it before the result place and defaults supply types.
+        for (index, found) in learned.found.iter().enumerate() {
+            if !learned.placed[index]
+                && matches!(found, Some(Argument::Type(ty)) if takes_any_size(ty))
+            {
+                learned.by_argument[index] = true;
+            }
+        }
         self.infer_from_result(name, places, &mut learned.found);
         let omitted = self.settle_defaults(places, &given, &learned.late, &mut learned.found);
         // A resolved callback determines its reflected types before
@@ -1819,6 +1854,7 @@ impl<'a> Typer<'a> {
             arguments: placed.arguments.into_iter().flatten().collect(),
             checked: placed.checked,
             found: learned.found,
+            by_argument: learned.by_argument,
             unknown,
             omitted,
             contextual: placed.contextual,
@@ -2480,7 +2516,7 @@ impl<'a> Typer<'a> {
         let mut packs = CallPacks::default();
         if let Some(callable) = places.callable {
             let unresolved = Argument::Type(Type::Unknown);
-            let map = known_arguments(generics, found, &unresolved);
+            let map = known_arguments(generics, found, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, given.dependent_pack),
@@ -2757,6 +2793,12 @@ impl<'a> Typer<'a> {
         // the call again (#729).
         let settled =
             places.settled || (places.awaited).is_some_and(|result| !mentions(result, &unfound));
+        let generic_body = self.modes.graph() && !self.env.signature.generics.is_empty();
+        let callback_types = if generic_body && !learned.late.is_empty() {
+            late_callback_types(places, given, &unfound, &awaited, &learned.late)
+        } else {
+            Vec::new()
+        };
         let placing = Placing {
             places,
             settled,
@@ -2765,11 +2807,12 @@ impl<'a> Typer<'a> {
             own,
             type_packs,
             pack_types: PackTypes::new(generics, type_packs),
-            map: known_arguments(generics, &learned.found, &unresolved),
+            map: known_arguments(generics, &learned.found, Some(&unresolved)),
             unfound,
             awaited,
             open_packs,
-            generic_body: self.modes.graph() && !self.env.signature.generics.is_empty(),
+            generic_body,
+            callback_types,
             takes,
         };
         let mut placed = PlacedArguments {
@@ -2887,6 +2930,7 @@ impl<'a> Typer<'a> {
             || self.depends_on_pack(placing, position, pattern, traced))
         .then(|| self.argument_facts());
         let place = ArgumentPlace {
+            defer_callback: depends_on_instance && matches!(slot.ty, Type::Function(_)),
             position,
             index,
             slot,
@@ -3127,6 +3171,11 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
+        // FN-17d: the instance can supply an input even when the
+        // callback itself must then supply the result (GEN-2).
+        if matches!(slot.ty, Type::Function(_)) && mentions(pattern, &placing.callback_types) {
+            return true;
+        }
         let program = self.env.program;
         // FN-8, GEN-10: a tuple can be pending as a whole or have
         // unfinished members. Values are collected after this pass.
@@ -3163,7 +3212,10 @@ impl<'a> Typer<'a> {
                                     && placing.instance_supplies(position, pattern)
                         }
                     };
-                needs_place && missing.peek().is_some() && missing.all(|at| late.contains(at))
+                // FN-17d, EXPR-9: the place of an ordinary argument can
+                // come from a callback result as well as a direct input.
+                needs_place && missing.peek().is_some()
+                    && missing.all(|at| late.contains(at) || placing.callback_types.contains(at))
             }
             // TYPE-7, TYPE-14, GEN-10b: a leaf can take its place
             // from a pack or a witness in it. An empty collection
@@ -3216,6 +3268,7 @@ impl<'a> Typer<'a> {
         contextual: &mut Vec<hir::ContextualArgument>,
     ) -> hir::Argument {
         let ArgumentPlace {
+            defer_callback,
             position,
             index,
             ref slot,
@@ -3242,6 +3295,14 @@ impl<'a> Typer<'a> {
             None if places.defer_endpoint_child && matches!(slot.ty, Type::Endpoint(_)) => {
                 let value = self.read_at_place(places, node, &slot.ty);
                 given(self.fit_argument(value, slot, traced, takes))
+            }
+            // GEN-7a D1, FN-17d: only a generic function or operator
+            // needs the template to select its target. Check other
+            // arguments now, including one that is no function.
+            None if defer_callback
+                && self.awaits_callback_template(node, &slot.ty, places.patterns[index]) =>
+            {
+                given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
             }
             None if placeless => {
                 let value = self.read_source(node, None);
@@ -3289,6 +3350,298 @@ impl<'a> Typer<'a> {
             None if provisional => given(self.read_in_part(node, slot, takes)),
             None => self.argument(Some(index), node, Some((slot, traced)), takes),
         }
+    }
+
+    /// Neither the reference nor its receiving template supplies every generic.
+    pub(super) fn unresolved_reference(&mut self, node: &SourceUse, name: &TokenSite) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                node.at(),
+                format!(
+                    "the function type does not determine every generic argument of `{}`",
+                    name.text.as_ref()
+                ),
+                "FN-17",
+            )
+            .with_note("supply the template's missing generic arguments explicitly"),
+        );
+    }
+
+    /// FN-17a: both the declaration check and the final reading
+    /// select the same operator or function before binding a prefix.
+    pub(super) fn named_callback(&self, node: &SourceUse, value: bool) -> Option<(usize, usize)> {
+        let (module, declarations) = self.named_declarations(node)?;
+        let kind = |index: usize| self.env.program.modules[module].declarations[index].kind;
+        let find = |role| {
+            declarations
+                .iter()
+                .copied()
+                .find(|&index| kind(index).role() == Some(role))
+        };
+        let index = declarations
+            .iter()
+            .copied()
+            .find(|&index| kind(index) == DeclarationKind::Operator)
+            .or_else(|| {
+                if value {
+                    find(Role::Value).or_else(|| find(Role::Temporal))
+                } else {
+                    find(Role::Temporal).or_else(|| find(Role::Value))
+                }
+            })?;
+        Some((module, index))
+    }
+
+    /// GEN-10c: check both the written pack and the widths captured
+    /// from tuples, even when no value pack consumes them. A written
+    /// binding wins for the final comparison of the two signatures (GEN-8).
+    pub(super) fn reference_packs(
+        &mut self,
+        at: Location,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+        written: Option<&hir::TypePackArgument>,
+    ) -> Option<Vec<hir::TypePackArgument>> {
+        let captured = tuple_pack_bindings(generics, found, &self.env.signature.generics);
+        let mut packs: Vec<hir::TypePackArgument> = Vec::new();
+        for pack in written.cloned().into_iter().chain(captured) {
+            if !self.check_tuple_pack(at, &generics[pack.parameter], &pack) {
+                return None;
+            }
+            if !packs.iter().any(|p| p.parameter == pack.parameter) {
+                packs.push(pack);
+            }
+        }
+        Some(packs)
+    }
+
+    /// GEN-2d, FN-17d: apply defaults together after inference. A
+    /// list size may still come from a late argument. A member lookup
+    /// consumes its key without supplying a binding for it.
+    pub(super) fn callback_defaults(
+        &mut self,
+        at: Location,
+        declared: &Declaration,
+        generics: &[GenericParameter],
+        equations: &[(&Type, &Type)],
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+    ) -> Option<(HashSet<Location>, Vec<usize>)> {
+        // GEN-2d: infer_value binds a parameter at a value position,
+        // including inside lists and tuples. An expression such as N * 2
+        // only reads N, so it cannot postpone the default.
+        fn binds(value: &ConstantValue, at: Location) -> bool {
+            match value {
+                ConstantValue::Parameter { at: named, .. } => *named == at,
+                ConstantValue::Tuple(items) | ConstantValue::List(items) => {
+                    items.iter().any(|item| binds(item, at))
+                }
+                _ => false,
+            }
+        }
+
+        let mut late = HashSet::new();
+        let mut defaults = vec![None; generics.len()];
+        for (index, generic) in generics.iter().enumerate() {
+            if found[index].is_some() {
+                continue;
+            }
+            let at = generic.at;
+            if equations.iter().any(|(pattern, actual)| {
+                !whole(actual)
+                    && pattern.any_part_within(
+                        &|part| matches!(part, Type::Parameter {at: named, ..} if *named == at),
+                        &|constant| binds(&constant.value, at),
+                        &|part| !matches!(part, Type::PackMember { .. }),
+                    )
+            }) {
+                late.insert(at);
+            } else {
+                defaults[index] = self.default_constant(declared, generic);
+            }
+        }
+        // Resolve dependencies in either declaration order, then check
+        // the defaults actually taken at their resolved types (GEN-8c).
+        let defaulted = self
+            .settle_omitted(declared, generics, packs, (&defaults, &late), found)
+            .defaults();
+        if !defaulted.is_empty() {
+            let reported = self.results.diagnostics.len();
+            self.generic_defaults(at, declared, generics, &defaulted, found);
+            if self.results.diagnostics.len() != reported {
+                return None;
+            }
+        }
+        // A default that reads a late argument also waits for it. A
+        // cycle with no such source supplies no value (GEN-2d.3).
+        loop {
+            let before = late.len();
+            for (generic, default) in generics.iter().zip(&defaults) {
+                if let Some(default) = default
+                    && late.iter().any(|at| default.value.names_one_of(&[*at]))
+                {
+                    late.insert(generic.at);
+                }
+            }
+            if late.len() == before {
+                return Some((late, defaulted));
+            }
+        }
+    }
+
+    /// FN-8, GEN-10d: a captured tuple fixes both the number and
+    /// the individual types of its pack's arguments. Expand only
+    /// the template used for comparison, keeping the declaration
+    /// intact for reflection and replay.
+    fn callback_inputs(
+        &mut self,
+        at: Location,
+        actual: &mut FunctionType,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+    ) -> bool {
+        // Take the original inputs so each can contribute zero or
+        // more positions to the same function type.
+        for mut input in std::mem::take(&mut actual.parameters) {
+            if let FunctionParameter::Declared(parameter) = &mut input
+                && parameter.pack.is_some()
+            {
+                parameter.pack_bounds = pack_bounds(parameter, generics, None);
+                if let Some(index) = parameter.type_pack(generics)
+                    && let Some(pack) = packs
+                        .iter()
+                        .find(|pack| pack.parameter == index && pack.forwarded_from.is_none())
+                {
+                    let count = pack.types.len() as u64;
+                    let (min, max) = parameter.pack_bounds;
+                    if count < min || max.is_some_and(|max| count > max) {
+                        self.check_pack_count_at(at, &parameter.name, parameter.pack_bounds, count);
+                        return false;
+                    }
+                    let declared = generics[index].at;
+                    actual.parameters.extend(pack.types.iter().map(|ty| {
+                        FunctionParameter::Fixed {
+                            name: None,
+                            ty: crate::declared::expand_pattern(&parameter.ty, declared, ty),
+                        }
+                    }));
+                    continue;
+                }
+            }
+            actual.parameters.push(input);
+        }
+        true
+    }
+
+    /// FN-17b, FN-17d.5: the template can supply missing generic
+    /// arguments, including those after a written operator prefix.
+    /// Check the fixed parts of its signature now (GEN-7a D1).
+    fn awaits_callback_template(&mut self, node: &SourceUse, place: &Type, pattern: &Type) -> bool {
+        let Type::Function(template) = place else {
+            return false;
+        };
+        let node = node.ungrouped();
+        if !node.is_name() && !node.reference() {
+            return false;
+        }
+        let Some((module, declaration)) = self.named_callback(&node, template.value) else {
+            return false;
+        };
+        let unit = &self.env.program.modules[module];
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            return false;
+        };
+        let kind = unit.declarations[declaration].kind;
+        let written = self
+            .env
+            .call_of(node.owner, node.used)
+            .map_or(0, |call| call.arguments.len());
+        if kind != DeclarationKind::Operator && signature.generics.len() <= written {
+            return false;
+        }
+        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+            self.callback_configuration(node.at(), parameter);
+            return true;
+        }
+        let Some(name) = node.name() else {
+            return false;
+        };
+        let Some(bindings) = self.reference_bindings(&node, &name, signature) else {
+            return true;
+        };
+        // FN-17d: one set of bindings must satisfy every fixed input
+        // and result. Only the open parts wait for the graph instance.
+        let equations = reference_equations(signature, template);
+        let mut found = bindings.explicit.fixed;
+        let generics = &signature.generics;
+        let conflict = !infer_callback_parts(&equations, generics, &mut found);
+        let Some(packs) = self.reference_packs(
+            node.at(),
+            generics,
+            &mut found,
+            bindings.explicit.pack.as_ref(),
+        ) else {
+            return true;
+        };
+        let Some((late, _)) = self.callback_defaults(
+            node.at(),
+            &unit.declarations[declaration],
+            generics,
+            &equations,
+            &packs,
+            &mut found,
+        ) else {
+            return true;
+        };
+        let open: Vec<_> = generics
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| {
+                matches!(g.kind, GenericKind::Pack { .. })
+                    && !packs.iter().any(|p| p.parameter == *i)
+            })
+            .map(|(_, g)| g.at)
+            .collect();
+        let map = known_arguments(generics, &found, None);
+        // GEN-1b, GEN-8: substitute the function as a whole so a
+        // written result also settles whether it may be absent.
+        let value = kind
+            .role()
+            .map_or(template.value, |role| role == Role::Value);
+        let mut actual = super::fit::function_type(signature, value);
+        let unsupplied = generics.iter().enumerate().any(|(index, generic)| {
+            found[index].is_none()
+                && !late.contains(&generic.at)
+                && !packs.iter().any(|p| p.parameter == index)
+                && (matches!(generic.kind, GenericKind::Value(_))
+                    || !actual.types().any(|ty| mentions(ty, &[generic.at])))
+        });
+        if !self.callback_inputs(node.at(), &mut actual, generics, &packs) {
+            return true;
+        }
+        let types = PackTypes::new(generics, &packs);
+        let (projected, faults) =
+            types.project_template(&Type::Function(Box::new(actual)), &map, &open);
+        if !faults.is_empty() {
+            for fault in faults {
+                self.pack_member_fault(node.at(), &fault);
+            }
+            return true;
+        }
+        let Type::Function(actual) = projected else {
+            return true;
+        };
+        if conflict
+            || !super::fit::possible_template(template, &actual)
+            || !repeated_inputs_agree(pattern, template, &actual)
+        {
+            self.template_mismatch(node.at(), template, &actual);
+        } else if unsupplied {
+            self.unresolved_reference(&node, &name);
+        }
+        true
     }
 
     /// FN-17, GEN-8: a function given bare takes its input types from the
@@ -3923,6 +4276,69 @@ fn field_needs_argument_place(node: &SourceUse) -> bool {
     written_null(&tail) || tail.implied() || tail.empty_collection()
 }
 
+/// FN-17b/d: placing a template replaces an open P with Unknown at
+/// each occurrence. Its fixed inputs must still admit the same type.
+/// Compare only aligned positions, before a pack or a possible lift.
+fn repeated_inputs_agree(pattern: &Type, template: &FunctionType, actual: &FunctionType) -> bool {
+    let Type::Function(original) = pattern else {
+        return true;
+    };
+    if template.value != actual.value {
+        return true;
+    }
+    let mut seen: Vec<(Location, &Type)> = Vec::new();
+    for ((written, placed), supplied) in original
+        .ordinary_parameters()
+        .zip(template.ordinary_parameters())
+        .zip(actual.ordinary_parameters())
+    {
+        if supplied
+            .declared()
+            .is_some_and(|parameter| parameter.pack.is_some())
+        {
+            break;
+        }
+        if let Type::Parameter { at, .. } = written.ty()
+            && matches!(placed.ty(), Type::Unknown)
+        {
+            if seen.iter().any(|(other, ty)| {
+                other == at && super::fit::known_same(ty, supplied.ty()) == Some(false)
+            }) {
+                return false;
+            }
+            seen.push((*at, supplied.ty()));
+        }
+    }
+    true
+}
+
+/// Each written type of `signature` beside the type the receiving template
+/// gives it: its result, then its inputs in declared order (GEN-2, FN-17).
+pub(super) fn reference_equations<'t>(
+    signature: &'t Signature,
+    template: &'t FunctionType,
+) -> Vec<(&'t Type, &'t Type)> {
+    let ordinary = signature
+        .parameters
+        .iter()
+        .filter(|input| !input.configuration)
+        .map(|input| &input.ty);
+    signature
+        .result
+        .iter()
+        .zip(&template.result)
+        .chain(ordinary.zip(template.ordinary_parameters().map(FunctionParameter::ty)))
+        .collect()
+}
+
+/// The source and raw arguments shared across trials of a reference.
+pub(super) struct ReferenceBindings<'a> {
+    /// The arguments at the written reference, when present.
+    pub(super) specified: Option<&'a CallArguments>,
+    /// Each argument at the generic parameter it supplies.
+    pub(super) explicit: ExplicitGenerics<'a>,
+}
+
 /// Explicit arguments to ordinary generics and to the positional type
 /// pack, which has no single type (GEN-8, GEN-10).
 pub(super) struct ExplicitGenerics<'a> {
@@ -4059,6 +4475,8 @@ pub(super) struct Inferred {
     pub(super) arguments: Vec<hir::Argument>,
     /// What is known of each generic parameter.
     pub(super) found: Vec<Option<Argument>>,
+    /// Which bindings came from arguments and can still change in a graph instance (GEN-2b).
+    pub(super) by_argument: Vec<bool>,
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type.
     pub(super) unknown: bool,
@@ -4191,6 +4609,44 @@ fn awaited(places: &Places, given: &GivenArguments, unfound: &[Location]) -> Vec
         .collect()
 }
 
+/// FN-17d, GEN-2: a callback waiting for an ordinary graph input
+/// can itself supply the input to another callback. Follow only
+/// supplied callbacks and only as far as still undecided results.
+fn late_callback_types(
+    places: &Places,
+    given: &GivenArguments,
+    unfound: &[Location],
+    awaited: &[Location],
+    late: &HashSet<Location>,
+) -> Vec<Location> {
+    let mut inputs: Vec<_> = awaited
+        .iter()
+        .copied()
+        .filter(|at| late.contains(at))
+        .collect();
+    // Each newly reached type joins the end of the queue just once.
+    let mut next = 0;
+    while next < inputs.len() && inputs.len() < unfound.len() {
+        let at = inputs[next];
+        next += 1;
+        for slot in given.assigned.iter().filter_map(|entry| entry.slot) {
+            if let Type::Function(template) = places.patterns[slot]
+                && let Some(result) = &template.result
+                && template
+                    .ordinary_parameters()
+                    .any(|p| mentions(p.ty(), &[at]))
+            {
+                for &parameter in unfound {
+                    if !inputs.contains(&parameter) && mentions(result, &[parameter]) {
+                        inputs.push(parameter);
+                    }
+                }
+            }
+        }
+    }
+    inputs
+}
+
 /// The type packs of a call while its arguments are read.
 #[derive(Default)]
 struct CallPacks {
@@ -4223,6 +4679,8 @@ struct Placing<'r, 's> {
     unfound: Vec<Location>,
     /// Those of `unfound` that an argument can still supply ([`awaited`]).
     awaited: Vec<Location>,
+    /// Types the instance can supply directly or through other callbacks.
+    callback_types: Vec<Location>,
     /// The packs the call leaves open (GEN-2b).
     open_packs: Vec<Location>,
     /// True in a generic graph, which has instances that read again (GEN-7).
@@ -4303,6 +4761,8 @@ impl Placing<'_, '_> {
 
 /// The place one argument takes.
 struct ArgumentPlace<'r> {
+    /// FN-17: the template awaits an input from the graph instance.
+    defer_callback: bool,
     /// The argument, by its position in the call.
     position: usize,
     /// The place, among those of the call.
@@ -4338,18 +4798,18 @@ fn unfound(generics: &[GenericParameter], found: &[Option<Argument>]) -> Vec<Loc
         .collect()
 }
 
-/// What each generic parameter that is no pack stands for: `unresolved`
-/// for one nothing is `found` for.
-fn known_arguments<'r>(
+/// GEN-2: substitute known scalar arguments. An undecided parameter
+/// keeps its name for further inference unless given a placeholder.
+pub(super) fn known_arguments<'r>(
     generics: &[GenericParameter],
     found: &'r [Option<Argument>],
-    unresolved: &'r Argument,
+    unresolved: Option<&'r Argument>,
 ) -> Vec<(Location, &'r Argument)> {
     generics
         .iter()
         .zip(found)
         .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(unresolved)))
+        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref().or(unresolved)?)))
         .collect()
 }
 
@@ -4622,117 +5082,6 @@ pub(super) fn may_widen(found: &Option<Argument>) -> bool {
         Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
         _ => false,
     }
-}
-
-/// GEN-3 and GEN-10: retain tuple-pack equations in these input
-/// containers, including a named type's generic arguments, such as the
-/// `tuple<...Us, ...Vs>` of `Boxed<tuple<...Us, ...Vs>>`. This discovers
-/// evidence; infer still performs every binding.
-pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bool {
-    match ty {
-        // GEN-31 (proposed): a struct's arguments that expand a pack are
-        // an equation as a tuple's elements are.
-        Type::Named { arguments, .. } => arguments.iter().any(|argument| {
-            matches!(argument, Argument::Type(ty)
-                if expanded_pack(ty, generics).is_some() || has_tuple_equation(ty, generics))
-        }),
-        Type::Tuple(elements) => elements.iter().any(|element| {
-            expanded_pack(element, generics).is_some() || has_tuple_equation(element, generics)
-        }),
-        Type::List { element, .. } | Type::Nullable(element) | Type::Set(element) => {
-            has_tuple_equation(element, generics)
-        }
-        Type::Dict { key, value } | Type::Result { value, error: key } => {
-            has_tuple_equation(key, generics) || has_tuple_equation(value, generics)
-        }
-        _ => false,
-    }
-}
-
-/// GEN-3, GEN-10: revisit tuple equations until no new generic is bound.
-/// Once the widths are known the split can still decide a scalar.
-/// Each pass adds a binding or terminates; it never guesses a partition.
-pub(super) fn settle_tuple_inputs(
-    inputs: &[(&Type, &Type)],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) {
-    revisit_tuple_inputs(inputs, generics, found, infer);
-}
-
-/// GEN-2b, GEN-10: replay can require complete bindings where
-/// the initial reading also records provisional pack widths.
-pub(super) fn revisit_tuple_inputs(
-    inputs: &[(&Type, &Type)],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-    learn: impl Fn(&Type, &Type, &[GenericParameter], &mut [Option<Argument>]),
-) {
-    loop {
-        let before = found.iter().filter(|argument| argument.is_some()).count();
-        for (pattern, actual) in inputs {
-            if generics
-                .iter()
-                .zip(found.iter())
-                .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
-            {
-                learn(pattern, actual, generics, found);
-            }
-        }
-        if before == found.iter().filter(|argument| argument.is_some()).count() {
-            break;
-        }
-    }
-}
-
-/// GEN-7 and GEN-10: a tuple capture satisfies the callee's cardinality
-/// for all lengths admitted by the declaration that forwards it.
-pub(super) fn tuple_pack_fits(
-    pack: &hir::TypePackArgument,
-    generic: &GenericParameter,
-    enclosing: &[GenericParameter],
-    program: &Program,
-) -> bool {
-    let GenericKind::Pack { minimum, maximum } = generic.kind else {
-        return true;
-    };
-    let (lower, upper) = tuple_pack_cardinality(pack, enclosing, program);
-    lower >= minimum && maximum.is_none_or(|maximum| upper.is_some_and(|upper| upper <= maximum))
-}
-
-/// Move tuple-captured sequences into the same pack table used by value
-/// packs and reflection. Generic argument slots retain the existing unknown
-/// marker: a pack is never substituted as a single tuple-valued type.
-pub(super) fn tuple_pack_bindings(
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-    enclosing: &[GenericParameter],
-) -> Vec<hir::TypePackArgument> {
-    let mut packs = Vec::new();
-    for (index, generic) in generics.iter().enumerate() {
-        if matches!(generic.kind, GenericKind::Pack { .. })
-            && let Some(Argument::Type(Type::Tuple(types))) = &mut found[index]
-        {
-            let mut sources = Vec::new();
-            for ty in types.iter() {
-                if let Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } = ty
-                    && enclosing.iter().any(|generic| {
-                        generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
-                    })
-                    && !sources.contains(at)
-                {
-                    sources.push(*at);
-                }
-            }
-            let types = std::mem::take(types);
-            let mut captured = hir::TypePackArgument::positional(index, types);
-            captured.forwarded_from = sources.first().copied();
-            captured.tuple_sources = sources;
-            packs.push(captured);
-            found[index] = Some(Argument::Type(Type::Unknown));
-        }
-    }
-    packs
 }
 
 /// The number of entries written out, as a list's size (TYPE-10).

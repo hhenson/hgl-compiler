@@ -99,9 +99,8 @@ pub(crate) struct Scope<'s> {
     pub(crate) program: &'s Program,
     /// The file the constant is written in.
     pub(crate) file: FileId,
-    /// The type of the generic value parameter declared at a place, one
-    /// of the declaration the constant is written in. `None` where it is
-    /// not known.
+    /// The type of a generic value parameter or a pending field name
+    /// declared at a place. `None` where the scope has no such constant.
     pub(crate) parameter: &'s dyn Fn(Location) -> Option<Type>,
     /// The arguments already given to the generic parameters of this declaration.
     pub(crate) arguments: &'s [(Location, &'s Argument)],
@@ -1141,8 +1140,8 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
             });
             Ok(Typed::of(value, (scope.parameter)(*at)))
         }
-        // CTRL-16: only an iteration binding given a value by this
-        // constant scope can be a struct field name.
+        // CTRL-16: the scope supplies a concrete field name or its
+        // symbolic type while the layout is still pending.
         Binding::Local {
             at,
             kind: LocalKind::Iteration,
@@ -1157,6 +1156,14 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                     _ => None,
                 },
                 _ => None,
+            })
+            .or_else(|| {
+                let ty = (scope.parameter)(*at)?;
+                let pending = ConstantValue::Parameter {
+                    name: name.text.to_string(),
+                    at: *at,
+                };
+                Some(Typed::of(pending, Some(ty)))
             })
             .ok_or(Fault::NotConstant),
         Binding::Local { .. } => Err(Fault::NotConstant),

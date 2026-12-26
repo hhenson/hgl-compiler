@@ -260,8 +260,9 @@ fn contextual_fields<T>(const value: T) -> f64 {
 }
 
 # TYPE-7 and EXPR-9: settled field types give these leaves their context.
+# CTRL-13, TYPE-14: only the first field can be absent. The set key cannot.
 struct ContextPair<U> {
-    first: U
+    first: U?
     second: U
     seen: list<U>
     tags: set<U>

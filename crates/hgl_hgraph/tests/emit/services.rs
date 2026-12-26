@@ -409,6 +409,46 @@ test t {{
     }
 }
 
+/// SVC-14 to SVC-16, SVC-47: an absent end has no schema. Only the
+/// call given a reset has a reset input.
+#[test]
+fn a_channel_call_has_only_the_ends_and_inputs_it_uses() {
+    let text = written(&format!(
+        "{CHANNELS}channel sink(send: i64)
+channel inbound() -> i64
+feed open() -> bool
+adaptor source serves sink, inbound, open {{
+    inbound = 1
+    open = true
+}}
+adaptor calls serves market::heard {{
+    sink(inbound())
+    market::heard = market::wire{{reset: open()}}(1)
+}}
+test t {{
+    bind calls
+    bind source
+    bind echo
+    assert eval read() == []
+}}
+"
+    ));
+    let int = "::hgraph::TS<::hgraph::Int>";
+    let call = "::hglrt::channels::Call<::hglrt::channels::Form::plain";
+    in_order(
+        &text,
+        &[
+            &format!(
+                "{call}, {int}, void, false, false>{{}}(wiring_, inbound_called_hgl, inbound_wake_hgl)"
+            ),
+            &format!("{call}, void, {int}, true, false>{{}}(wiring_, "),
+            "sink_called_hgl, sink_wake_hgl)",
+            &format!("{call}, {int}, {int}, true, true>{{}}(wiring_, "),
+            "wire_called_hgl, wire_wake_hgl)",
+        ],
+    );
+}
+
 /// SVC-25, SVC-40, CSVC-39: what is made outside the child of a call is sent
 /// beside it, before it, and the child names the channel it holds. An
 /// instance that nothing calls is opened as such.
@@ -449,10 +489,9 @@ fn plain() -> i64 => market::ticks()
             "{wire_called_hgl});",
         ],
     );
-    in_order(
-        &text,
-        &[&format!("::hglrt::channels::Beside<{types}>{{}}(wiring_, ")],
-    );
+    let send = format!("::hglrt::channels::Beside<{types}>{{}}(wiring_, ");
+    assert_eq!(text.matches(&send).count(), 1);
+    in_order(&text, &[&send, "wire_called_hgl);", "wire_wake_hgl"]);
     in_order(
         &text,
         &["\"market::wire\", true);", "\"market::wire\", false);"],
@@ -525,7 +564,7 @@ test t {{
             "::hglrt::channels::Form::plain}, {",
             "::hglrt::channels::Form::conflate}};",
             " = sites_",
-            ".member(wiring_, {",
+            ".member(wiring_, {wire_status_hgl_l4_, wire_status_hgl_l7_});",
             &format!("::hglrt::channels::Beside<{types}>{{0}}(wiring_, "),
             &format!("::hglrt::channels::Beside<{types}>{{1}}(wiring_, "),
         ],

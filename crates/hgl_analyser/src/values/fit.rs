@@ -220,12 +220,15 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .find(|ty| !self.admits(expected, ty))
         {
-            self.conforms(&outside, expected, value.at, what);
+            if let Some(report) = self.conformance_fault(&outside, expected, value.at, what) {
+                self.report_branch_admission(report);
+            }
             return value;
         }
         // TYPE-9: an ordinary value is held to the V of each atomic in the
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
+        let written_place = expected;
         let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
@@ -289,7 +292,9 @@ impl<'a> Typer<'a> {
         }
         let mut value = as_tuple_delta(value, expected);
         mark_widened(&mut value, expected);
-        self.conforms(&value.ty, expected, value.at, what);
+        if let Some(report) = self.conformance_fault(&value.ty, expected, value.at, what) {
+            self.report_conversion_failure(report, [&value.ty, written_place]);
+        }
         value
     }
 
@@ -440,8 +445,57 @@ impl<'a> Typer<'a> {
     /// Reports a value of type `ty` in a place that expects `expected`
     /// when it is no value of that type.
     pub(super) fn conforms(&mut self, ty: &Type, expected: &Type, at: Location, what: &str) {
-        if self.admits(expected, ty) {
+        let Some(report) = self.conformance_fault(ty, expected, at, what) else {
             return;
+        };
+        self.report_conversion_failure(report, [ty, expected]);
+    }
+
+    /// GEN-7d: preserve conformance checks that depend on a type bound,
+    /// including finite alternatives and stated struct bounds.
+    fn report_conversion_failure<'t>(
+        &mut self,
+        report: Diagnostic,
+        types: impl IntoIterator<Item = &'t Type>,
+    ) {
+        if let Some(memberships) = self.modes.branch_memberships()
+            && {
+                let condition = self.env.declaration.written_condition(self.env.program);
+                let own = self.env.generic_locations();
+                let has_bound = |part: &Type| {
+                    let stated_struct = self.flow.stated_structs().iter().any(
+                    |(of, _)| matches!(of, StatedOf::Type(of) if same_type(of, part) == Some(true)),
+                );
+                    let finite = match part {
+                        Type::Parameter { at, .. } if own.contains(at) => {
+                            condition.as_ref().is_some_and(|condition| {
+                                self.type_bound(condition, *at, &own).is_some()
+                            })
+                        }
+                        _ => false,
+                    };
+                    stated_struct || finite
+                };
+                types
+                    .into_iter()
+                    .any(|ty| names_one_of(ty, memberships) || ty.any_part(&has_bound, &|_| false))
+            }
+        {
+            self.report_branch_admission(report);
+        } else {
+            self.results.diagnostics.emit(report);
+        }
+    }
+
+    fn conformance_fault(
+        &self,
+        ty: &Type,
+        expected: &Type,
+        at: Location,
+        what: &str,
+    ) -> Option<Diagnostic> {
+        if self.admits(expected, ty) {
+            return None;
         }
         let shown_actual = display_sized_type(ty);
         let shown_expected = display_sized_type(expected);
@@ -452,7 +506,7 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        self.results.diagnostics.emit(diagnostic);
+        Some(diagnostic)
     }
 
     /// True when an argument of type `later` widens a generic parameter
@@ -1624,29 +1678,117 @@ fn lifted_input(ty: &Type) -> Option<Type> {
 /// value function given where `fn(...)` is expected is lifted there
 /// (FN-17a), and takes each input as lifting passes it.
 pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
+    template_agrees(expected, actual, false)
+}
+
+/// FN-17a/b, GEN-7a D1: reject a fixed disagreement even before the
+/// template supplies the callback's generic arguments. A projected
+/// member or expansion still needs its pack.
+pub(super) fn possible_template(expected: &FunctionType, actual: &FunctionType) -> bool {
+    template_agrees(expected, actual, true)
+}
+
+fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: bool) -> bool {
+    let fits = |left: &Type, right: &Type| {
+        if possible {
+            same_type(left, right) != Some(false)
+        } else {
+            agree(left, right)
+        }
+    };
+    let fits_input = |input: &FunctionParameter, parameter: &FunctionParameter| {
+        fits(input.ty(), parameter.ty())
+            || !expected.value
+                && actual.value
+                && lifted_input(input.ty()).is_some_and(|read| fits(&read, parameter.ty()))
+    };
+    // FN-17b, GEN-10c: the two signatures must admit a common
+    // input count, including mandatory entries in either suffix.
+    let fixed = || {
+        actual
+            .ordinary_parameters()
+            .take_while(|p| !possible || p.declared().is_none_or(|p| p.pack.is_none()))
+    };
+    let count = fixed().count();
+    let arity = if possible && count < actual.ordinary_parameters().count() {
+        let (mut min, mut max) = (count as u64, count as u64);
+        let mut suffix = actual.ordinary_parameters().skip(count).peekable();
+        let mut slots = expected.ordinary_parameters().skip(count);
+        while let Some(input) = suffix.next() {
+            let (lower, upper) = input
+                .declared()
+                .filter(|p| p.pack.is_some())
+                .map_or((1, Some(1)), |p| p.pack_bounds);
+            // FN-17b: compare each mandatory slot at a fixed position.
+            // The last pack must also cover any remaining fixed inputs.
+            let required = if suffix.peek().is_none() {
+                expected.parameters.len()
+            } else {
+                lower as usize
+            };
+            if min == max
+                && slots
+                    .by_ref()
+                    .take(required)
+                    .any(|slot| !fits_input(slot, input))
+            {
+                return false;
+            }
+            min = min.saturating_add(lower);
+            max = max.saturating_add(upper.unwrap_or(u64::MAX));
+        }
+        let prefix = expected.parameters.len() as u64;
+        let (lower, upper) = expected
+            .named_pack
+            .as_ref()
+            .map_or((0, Some(0)), |p| p.bounds);
+        min <= prefix.saturating_add(upper.unwrap_or(u64::MAX))
+            && prefix.saturating_add(lower) <= max
+    } else {
+        takes_input_count(expected, count)
+    };
     (!expected.value || actual.value)
-        && takes_input_count(expected, actual.ordinary_parameters().count())
+        && arity
         && (actual.named_pack.is_none() || expected.named_pack.is_some())
         && expected
             .ordinary_parameters()
-            .zip(actual.ordinary_parameters())
+            .zip(fixed())
             .all(|(input, parameter)| {
                 parameter.declared().is_none_or(plain_parameter)
                     && input
                         .name()
                         .is_none_or(|name| Some(name) == parameter.name())
-                    && (agree(input.ty(), parameter.ty())
-                        || !expected.value
-                            && actual.value
-                            && lifted_input(input.ty())
-                                .is_some_and(|read| agree(&read, parameter.ty())))
+                    && fits_input(input, parameter)
             })
         && match (&expected.result, &actual.result) {
-            (Some(expected), Some(actual)) => agree(expected, actual),
+            (Some(expected), Some(actual)) => fits(expected, actual),
             (None, None) => true,
             (Some(_), None) => expected.result_admits_none,
-            _ => false,
+            (None, Some(_)) => possible && actual.result_admits_none,
         }
+}
+
+/// A candidate can take its operator's configuration default (GEN-6).
+pub(super) fn missing_callback_configuration<'a>(
+    signature: &'a Signature,
+    public: Option<&Signature>,
+) -> Option<&'a Parameter> {
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .find(|(index, parameter)| {
+            parameter.configuration
+                && !parameter.has_default
+                && !public.is_some_and(|public| {
+                    public
+                        .parameters
+                        .iter()
+                        .zip(public.candidate_parameters(signature))
+                        .any(|(input, slot)| slot == Some(*index) && input.has_default)
+                })
+        })
+        .map(|(_, parameter)| parameter)
 }
 
 /// True for a parameter a template's input can stand for: no `var`, `const`
@@ -1703,6 +1845,20 @@ pub(super) fn operator_callback_type(
 }
 
 impl<'a> Typer<'a> {
+    /// FN-18: a function type supplies no configuration.
+    pub(super) fn callback_configuration(&mut self, at: Location, parameter: &Parameter) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!(
+                "the configuration parameter `{}` has no default",
+                parameter.name
+            ),
+            "FN-18",
+        ));
+    }
+
     /// Reports a function that does not fit the template it is given to
     /// (FN-17).
     pub(super) fn template_mismatch(
@@ -1711,7 +1867,7 @@ impl<'a> Typer<'a> {
         expected: &FunctionType,
         actual: &FunctionType,
     ) {
-        self.results.diagnostics.emit(error(
+        let report = error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -1721,6 +1877,7 @@ impl<'a> Typer<'a> {
                 Type::Function(Box::new(expected.clone())),
             ),
             "FN-17",
-        ));
+        );
+        self.report_conversion_failure(report, expected.types().chain(actual.types()));
     }
 }

@@ -18,16 +18,18 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::marker::PhantomData;
 use std::slice;
 
-use crate::memory::{Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
+use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
 use crate::store::Store;
 
+mod branch;
 mod lifted;
 mod map;
 mod reduce;
 mod refs;
 
+pub use branch::{BranchScalar, Cases};
 use map::Outer;
 pub use map::Splits;
 pub use reduce::{ReduceStep, Reduction};
@@ -218,6 +220,8 @@ impl Edges<'_> {
 pub(crate) struct Kinds {
     all: Vec<Box<dyn Kind>>,
     by_type: HashMap<TypeId, u32, BuildHasherDefault<TypeHasher>>,
+    /// In a branch or its map members. Filled as their records are made.
+    nested: Option<branch::NestedHosts>,
 }
 
 /// Hashes a [`TypeId`], which is a hash itself, by taking a part of it. Every
@@ -246,7 +250,7 @@ impl Hasher for TypeHasher {
 impl Kinds {
     /// The nodes of kind `K`, and its number.
     fn of<K: Kind + Default>(&mut self) -> (u32, &mut K) {
-        let Kinds { all, by_type } = self;
+        let Kinds { all, by_type, .. } = self;
         let kind = *by_type.entry(TypeId::of::<K>()).or_insert_with(|| {
             all.push(Box::new(K::default()));
             u32::try_from(all.len() - 1).expect("a program has fewer than 2^32 types")
@@ -281,6 +285,8 @@ impl Kinds {
 
     /// Finds a placed node's output or resolution links. A type mismatch panics.
     fn links<L: 'static>(&self, node: &Wired) -> L {
+        #[cfg(test)]
+        LINKS.update(|links| links + 1);
         let mut found: Option<L> = None;
         self.all[node.kind as usize].link(node.of_kind, &mut found);
         found.expect("a wire has the type of its node's output")
@@ -298,6 +304,12 @@ impl Kinds {
         };
         self.all[kind as usize].record(of_kind, &mut from, readers, to);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Links bound by this test, including the results of child graphs.
+    pub(crate) static LINKS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The nodes that hear of an output, by `seq`. Those that hear of the same lie
@@ -345,6 +357,51 @@ pub(crate) struct Hooks {
     pub(crate) starts: bool,
     /// Also where it has no `stop`, and may tell of wakes that were dropped.
     pub(crate) stops: bool,
+}
+
+/// What a host inherits from the used nodes of its child graphs.
+#[derive(Default)]
+struct Uses {
+    sink: bool,
+    stops: bool,
+    clocked: bool,
+}
+
+/// Maps and switches have a single output and no start hook. Their
+/// records differ, but placement and output linking are the same.
+struct HostPlace<V, S> {
+    stops: bool,
+    at: Option<Off<Node<V, S>>>,
+}
+
+impl<V: Stored, S: Stored> HostPlace<V, S> {
+    fn new(stops: bool) -> Self {
+        Self { stops, at: None }
+    }
+
+    fn reserve<R: Called>(
+        &mut self,
+        readers: usize,
+        layout: &mut Layout,
+        room: &mut Room,
+    ) -> Hooks {
+        self.at = Some(layout.place());
+        room.add::<R>(readers);
+        Hooks {
+            starts: false,
+            stops: self.stops,
+        }
+    }
+
+    fn link(&self, into: &mut dyn Any) {
+        if let Some(into) = into.downcast_mut::<Option<Link<V>>>() {
+            *into = self.at.map(Off::link);
+        }
+    }
+
+    fn at(&self) -> Off<Node<V, S>> {
+        self.at.expect("every node was placed")
+    }
 }
 
 /// The nodes of one type, for code that does not know the type.
@@ -552,6 +609,35 @@ impl Wiring {
         }
         if P::CLOCKED {
             self.clocked.push(wire.node.index);
+        }
+        wire
+    }
+
+    /// Collect storage exchanges for the hosts that survive pruning (FN-3).
+    fn plan_with_hosts(self) -> (Plan, Box<[crate::branch::Nested]>) {
+        let hosts = self.kinds.nested.clone();
+        let plan = self.plan();
+        let nested = hosts
+            .map(|h| h.take().into_boxed_slice())
+            .unwrap_or_default();
+        (plan, nested)
+    }
+
+    /// Install the inputs in record order. A sink in any child keeps the
+    /// whole host, even if nothing reads its output (FN-3).
+    fn host<T>(&mut self, kind: u32, index: u32, edges: Vec<Edge>, uses: Uses) -> Wire<T> {
+        let wire = self.add(kind, index, [0; 2], |to| {
+            edges.into_iter().for_each(|edge| to.add_edge(edge));
+        });
+        let node = wire.node.index;
+        if uses.sink {
+            self.sinks.push(node);
+        }
+        if uses.stops {
+            self.stops.push(node);
+        }
+        if uses.clocked {
+            self.clocked.push(node);
         }
         wire
     }

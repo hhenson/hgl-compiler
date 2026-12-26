@@ -67,6 +67,13 @@ pub(super) const COMPILE_COMMANDS: &str = "compile_commands.json";
 /// Build and dependency logs Ninja maintains next to the manifest.
 pub(super) const NINJA_FILES: [&str; 2] = [".ninja_log", ".ninja_deps"];
 
+/// Ninja's workspace lock and temporary log compaction files.
+const NINJA_TRANSIENT_FILES: [&str; 3] = [
+    ".ninja_lock",
+    ".ninja_log.recompact",
+    ".ninja_deps.recompact",
+];
+
 const PREPARING: u8 = 0;
 const WAITING: u8 = 1;
 const INTERRUPTED: u8 = 2;
@@ -633,14 +640,15 @@ impl Workspace {
         // These transient files are written by Ninja and the compiler.
         // Check their paths before Ninja runs (#3550).
         self.inputs.validate()?;
-        for name in NINJA_FILES {
+        for name in NINJA_FILES.into_iter().chain(NINJA_TRANSIENT_FILES) {
             self.inputs
-                .check(&self.directory.join(name), "Ninja state")?;
+                .check_native_output(&self.directory.join(name), "Ninja state")?;
         }
         for artifact in objects(artifacts) {
             // Every object rule writes its dependency list to $out.d.
             let depfile = self.directory.join(format!("{artifact}.d"));
-            self.inputs.check(&depfile, "compiler depfile")?;
+            self.inputs
+                .check_native_output(&depfile, "compiler depfile")?;
         }
         Stamp::remove_unverified(previous, self, artifacts)?;
         let prefixes = object_prefixes(artifacts);
