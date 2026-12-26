@@ -230,16 +230,16 @@ impl<'a> Reader<'a> {
         let Some(faults) = faults else {
             return true;
         };
-        for (span, problem) in faults {
+        for fault in faults {
             // One already reported still rejects, and is not reported
             // again.
-            let Some(problem) = problem else {
+            let Some(problem) = fault.problem else {
                 continue;
             };
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_COUNT,
-                self.at(span),
+                fault.at,
                 problem,
                 "GEN-29",
             ));
@@ -260,17 +260,8 @@ impl<'a> Reader<'a> {
         }
         callees
             .iter()
-            .flat_map(|&callee| {
-                self.call_expansion_faults(node, callee)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(move |(span, problem)| (callee, span, problem))
-            })
-            .map(|(callee, span, problem)| crate::DeclinedExpansion {
-                callee,
-                at: self.at(span),
-                problem,
-            })
+            .filter_map(|&callee| self.call_expansion_faults(node, callee))
+            .flatten()
             .collect()
     }
 
@@ -279,27 +270,23 @@ impl<'a> Reader<'a> {
     /// of each, and what is wrong unless it is already reported. Empty
     /// where there is none; `None` where `callee` has no declaration to
     /// read.
-    fn call_expansion_faults(&self, node: Use, callee: Id) -> Option<Vec<(Span, Option<String>)>> {
+    fn call_expansion_faults(
+        &self,
+        node: Use,
+        callee: Id,
+    ) -> Option<Vec<crate::DeclinedExpansion>> {
         let body = self.body();
         let Term::Apply { inputs, .. } = body.term(arm_of(body, node).term) else {
             return None;
         };
-        let (name, forms) = self.body_of(callee).map(|(_, declared)| {
-            let named = super::scan::named_pack_names(declared);
-            let forms = generic_forms(declared);
-            let forms: Vec<bool> = super::scan::written_slots(&forms, &named)
-                .into_iter()
-                .map(|slot| matches!(forms[slot].2, Form::Pack(..)))
-                .collect();
-            (
-                self.program.modules[callee.0].declarations[callee.1]
-                    .name
-                    .clone(),
-                forms,
-            )
-        })?;
-        // The written position of the callee's first type pack.
-        let first_pack = forms.iter().position(|pack| *pack);
+        let (_, declared) = self.body_of(callee)?;
+        let name = &self.program.modules[callee.0].declarations[callee.1].name;
+        let named = super::scan::named_pack_names(declared);
+        let forms = generic_forms(declared);
+        // GEN-8b: a named pack takes no written position.
+        let first_pack = super::scan::written_slots(&forms, &named)
+            .into_iter()
+            .position(|slot| matches!(forms[slot].2, Form::Pack(..)));
         let mut faults = Vec::new();
         for (index, input) in inputs
             .iter()
@@ -320,7 +307,11 @@ impl<'a> Reader<'a> {
                 }
             };
             let reported = self.reported_within(origin.span);
-            faults.push((ellipsis, (!reported).then_some(problem)));
+            faults.push(crate::DeclinedExpansion {
+                callee,
+                at: self.at(ellipsis),
+                problem: (!reported).then_some(problem),
+            });
         }
         Some(faults)
     }

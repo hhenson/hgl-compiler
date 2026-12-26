@@ -143,6 +143,11 @@ pub trait TargetDriver {
         out: &Path,
     ) -> ExitCode;
 
+    /// Reports an unsupported prepare command before the CLI reads the sources.
+    fn check_prepare(&self) -> Result<(), ExitCode> {
+        Ok(())
+    }
+
     /// Writes what the author of the project's native value functions
     /// implements for this target, in the tree of `project` (NATIVE-7). It
     /// writes no library's: `trees` gives the tree of each file.

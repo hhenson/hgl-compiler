@@ -1661,44 +1661,76 @@ fn forwarding_callbacks_share_their_fixed_inputs_and_tail_bounds() {
     // with the fixed inputs and ends with the caller's bounded pack.
     let signature =
         "sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool";
-    for operator in [false, true] {
-        let declaration = if operator {
-            format!("operator {signature}\nimpl const fn {signature} => true")
-        } else {
-            format!("const fn {signature} => true")
-        };
-        for (bound, prefix, second, ok) in [
-            ("", "a: str, ", "ints", false),
-            ("", "a: i64, ", "ints", true),
-            ("", "a: i64, b: i64, c: i64, ", "ints", false),
-            ("", "a: i64, b: i64, ", "ints", true),
-            ("{3:*}", "", "ints", false),
-            ("{2:*}", "", "ints", true),
-            ("{0}", "a: i64, b: i64, ", "strs", false),
-            ("{0}", "a: i64, b: i64, ", "ints", true),
-            ("", "a: i64, ", "g2", false),
-            ("", "a: str, ", "g2", true),
-        ] {
-            let source = format!("{PAIRS}{declaration}
-export const fn probe<...Us{bound}, ...Vs>(g: const fn({prefix}...{{Us}}) -> bool, g2: const fn(a: str, ...{{Vs}}) -> bool) -> bool => sample(g, {second})\n");
-            for (source, later) in [
-                (source.clone(), second),
-                (
-                    source.replace(
-                        &format!("sample(g, {second})"),
-                        &format!("sample({second}, g)"),
-                    ),
-                    "g",
-                ),
-            ] {
-                if ok {
-                    accepts(&source);
-                } else if operator {
-                    expect(&source, &[("operator/operator.no_candidate", "sample")]);
-                } else {
-                    expect(&source, &[("type/type.mismatch", later)]);
+    let cases = [
+        ("wrong_type", "", "a: str, ", "ints", false),
+        ("one_fixed", "", "a: i64, ", "ints", true),
+        ("too_many", "", "a: i64, b: i64, c: i64, ", "ints", false),
+        ("two_fixed", "", "a: i64, b: i64, ", "ints", true),
+        ("min_three", "{3:*}", "", "ints", false),
+        ("min_two", "{2:*}", "", "ints", true),
+        ("empty_strs", "{0}", "a: i64, b: i64, ", "strs", false),
+        ("empty_ints", "{0}", "a: i64, b: i64, ", "ints", true),
+        ("unlike_prefix", "", "a: i64, ", "g2", false),
+        ("like_prefix", "", "a: str, ", "g2", true),
+    ];
+    for (kind, declaration) in [
+        ("function", format!("const fn {signature} => true")),
+        (
+            "operator",
+            format!("operator {signature}\nimpl const fn {signature} => true"),
+        ),
+    ] {
+        let shared = format!("{PAIRS}{declaration}\n");
+        for accepted in [true, false] {
+            // UNIT-1: one part per probe keeps even identical primaries
+            // attributable to the row and argument order that produced them.
+            let mut parts = Vec::new();
+            for (case, bound, prefix, other, ok) in cases {
+                if ok != accepted {
+                    continue;
+                }
+                for (first, later) in [("g", other), (other, "g")] {
+                    let name = format!("{kind}_{case}_{first}_{later}");
+                    let source = format!(
+                        "module m part {name}\n\
+                         export const fn probe_{name}<...Us{bound}, ...Vs>(g: const fn({prefix}...{{Us}}) -> bool, g2: const fn(a: str, ...{{Vs}}) -> bool) -> bool => sample({first}, {later})\n"
+                    );
+                    parts.push((format!("{name}.hgl"), source, later));
                 }
             }
+            let mut files = vec![("m.hgl", shared.as_str())];
+            files.extend(
+                parts
+                    .iter()
+                    .map(|(file, text, _)| (file.as_str(), text.as_str())),
+            );
+            let checked = check(&files);
+            if accepted {
+                assert!(!checked.rejected, "{kind}: {}", checked.report);
+                continue;
+            }
+            // check orders findings by file and position. Compare the entire
+            // list so a missing or extra diagnostic cannot hide in another row.
+            parts.sort_by(|a, b| a.0.cmp(&b.0));
+            let expected: Vec<_> = parts
+                .iter()
+                .map(|(file, _, later)| {
+                    if kind == "operator" {
+                        (file.as_str(), "operator/operator.no_candidate", "sample")
+                    } else {
+                        (file.as_str(), "type/type.mismatch", *later)
+                    }
+                })
+                .collect();
+            let found: Vec<_> = checked
+                .findings
+                .iter()
+                .map(|finding| {
+                    let (file, _) = finding.at.split_once(':').unwrap();
+                    (file, finding.code.as_str(), finding.primary.as_str())
+                })
+                .collect();
+            assert_eq!(found, expected, "{kind}: {}", checked.report);
         }
     }
 }
