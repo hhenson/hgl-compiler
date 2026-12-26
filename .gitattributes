@@ -2,6 +2,7 @@
 # on every platform. A golden holds the offsets of its source and the text a
 # stage prints with `\n`, so a CRLF checkout would shift and differ (#1690).
 crates/*/tests/fixtures/** -text
+crates/hgl_analyser/tests/analyser/examples.source.inc -text
 crates/*/tests/goldens/** -text
 crates/*/src/**/goldens/** -text
 runtime/rust/tests/baseline/** -text

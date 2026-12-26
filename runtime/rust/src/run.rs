@@ -53,14 +53,20 @@ impl Run {
         Ok(Run { root, sched })
     }
 
-    /// What follows: see [`Sched::next`].
+    /// What follows: see [`Sched::next`]. An ended run stays ended (CRUN-6).
     pub fn next(&mut self, driver: Driver) -> Next {
+        if self.root.ended() {
+            return Next::End;
+        }
         self.sched.next(&mut self.root, driver)
     }
 
     /// Runs the cycle at `now`. If a node fails, or the clock of the run, the graph is
-    /// ended.
+    /// ended. After the end this does nothing.
     pub fn cycle(&mut self, now: Time) -> Result<(), Failures> {
+        if self.root.ended() {
+            return Ok(());
+        }
         let begun = self.sched.begin(&mut self.root, now);
         let done = begun.and_then(|()| self.root.cycle(now, &mut self.sched));
         done.map_err(|first| Failures::new(first, self.end()))
