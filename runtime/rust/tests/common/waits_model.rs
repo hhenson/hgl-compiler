@@ -32,7 +32,7 @@ use super::waits::{Ask, desc};
 
 stored! {
     /// Which node it is in its graph, and when it asks for nothing any more.
-    pub struct Asked { seed: i64, letter: i64, until: Time }
+    pub struct Asked { pub(super) seed: i64, pub(super) letter: i64, pub(super) until: Time }
 }
 
 const TAGS: [Option<&str>; 6] = [
@@ -45,7 +45,7 @@ const TAGS: [Option<&str>; 6] = [
 ];
 
 /// The furthest that a wake is asked for.
-const FURTHEST: u64 = 9;
+pub(super) const FURTHEST: u64 = 9;
 
 /// How far the clock of a run in real time is ahead at most, and behind.
 const AHEAD: u64 = 12;
@@ -59,13 +59,10 @@ fn clock_at(seed: u64, now: Time) -> Time {
     now - BEHIND + random.below(AHEAD + BEHIND as u64 + 1)
 }
 
-/// What a node asks for in an evaluation, or in its `start`.
-fn asks(asked: &Asked, at: i64, now: Time, starts: bool) -> Vec<Ask> {
-    let now = now - START;
-    if now >= asked.until {
-        return Vec::new();
-    }
-    let node = [asked.seed, asked.letter, at, now, i64::from(starts)];
+/// The random numbers of a node at a time, the same for the node and for the model.
+/// `what` tells apart what they are for.
+pub(super) fn chance(asked: &Asked, at: i64, now: Time, what: i64) -> Random {
+    let node = [asked.seed, asked.letter, at, now, what];
     let seed = node.iter().fold(0, |seed: u64, part| {
         (seed ^ *part as u64).wrapping_mul(0x0100_0000_01B3) >> 1
     });
@@ -73,6 +70,16 @@ fn asks(asked: &Asked, at: i64, now: Time, starts: bool) -> Vec<Ask> {
     // The first ones depend on little of the seed.
     random.below(2);
     random.below(2);
+    random
+}
+
+/// What a node asks for in an evaluation, or in its `start`.
+pub(super) fn asks(asked: &Asked, at: i64, now: Time, starts: bool) -> Vec<Ask> {
+    let now = now - START;
+    if now >= asked.until {
+        return Vec::new();
+    }
+    let mut random = chance(asked, at, now, i64::from(starts));
     let least = i64::from(!starts);
     let count = random.below(4);
     (0..count)
@@ -175,12 +182,12 @@ waiter!(
     alarm_finds
 );
 
-fn ask_scheduler(ask: Ask, scheduler: &mut Scheduler, cx: &Cx<'_>) -> Result<(), Fault> {
+pub(super) fn ask_scheduler(ask: Ask, scheduler: &mut Scheduler, cx: &Cx<'_>) -> Result<(), Fault> {
     ask.of(scheduler, cx, Waits::DESC.at)
 }
 
 /// An alarm has no tags and no wall clock, and nothing takes its wake back.
-fn ask_alarm(ask: Ask, alarm: &mut Alarm, cx: &Cx<'_>) -> Result<(), Fault> {
+pub(super) fn ask_alarm(ask: Ask, alarm: &mut Alarm, cx: &Cx<'_>) -> Result<(), Fault> {
     match ask {
         After(delay, _) | AfterClock(delay, _) => alarm.after(delay, cx, Alarms::DESC.at)?,
         AtTime(after, _) | AtClock(after, _) => alarm.at(cx.now() + after, cx),
@@ -189,23 +196,23 @@ fn ask_alarm(ask: Ask, alarm: &mut Alarm, cx: &Cx<'_>) -> Result<(), Fault> {
     Ok(())
 }
 
-fn scheduler_finds(scheduler: &Scheduler) -> String {
+pub(super) fn scheduler_finds(scheduler: &Scheduler) -> String {
     let next = scheduler.next_scheduled_time();
     assert_eq!(next.is_some(), scheduler.is_scheduled());
     found(scheduler.is_scheduled_now(), next.map(|time| time - START))
 }
 
-fn alarm_finds(alarm: &Alarm) -> String {
+pub(super) fn alarm_finds(alarm: &Alarm) -> String {
     format!("due {}", alarm.is_due())
 }
 
 /// What a scheduler tells.
-fn found(now: bool, next: Option<Time>) -> String {
+pub(super) fn found(now: bool, next: Option<Time>) -> String {
     format!("now {now} next {next:?}")
 }
 
 /// What an input shows, whether it woke the node or not.
-fn seen_at(input: In<'_, i64>) -> String {
+pub(super) fn seen_at(input: In<'_, i64>) -> String {
     match input.value() {
         Some(value) if !input.modified() => format!("still {value}"),
         _ => seen(input),
@@ -216,7 +223,7 @@ fn seen_at(input: In<'_, i64>) -> String {
 
 /// The wakes of a node.
 #[derive(Default)]
-struct Pending {
+pub(super) struct Pending {
     tagged: BTreeMap<&'static str, Time>,
     untagged: BTreeSet<Time>,
     /// How many were dropped.
@@ -226,20 +233,20 @@ struct Pending {
 /// When a node asks: the time, whether that is in its `start`, and what the clock says in
 /// real time.
 #[derive(Clone, Copy)]
-struct Asking {
-    now: Time,
-    starts: bool,
-    clock: Option<Time>,
+pub(super) struct Asking {
+    pub(super) now: Time,
+    pub(super) starts: bool,
+    pub(super) clock: Option<Time>,
 }
 
 impl Pending {
-    fn next(&self) -> Option<Time> {
+    pub(super) fn next(&self) -> Option<Time> {
         let all = self.tagged.values().chain(&self.untagged);
         all.min().copied()
     }
 
     /// Takes what is due.
-    fn take(&mut self, now: Time) -> bool {
+    pub(super) fn take(&mut self, now: Time) -> bool {
         let due = self.next().is_some_and(|next| next <= now);
         self.tagged.retain(|_, time| *time > now);
         self.untagged.retain(|time| *time > now);
@@ -247,7 +254,7 @@ impl Pending {
     }
 
     /// Gives the time that was asked for, where the wake is dropped.
-    fn ask(&mut self, ask: Ask, asking: Asking) -> Option<Time> {
+    pub(super) fn ask(&mut self, ask: Ask, asking: Asking) -> Option<Time> {
         let Asking { now, starts, clock } = asking;
         let first = now + i64::from(!starts);
         let (time, tag) = match (ask, clock) {
@@ -278,6 +285,19 @@ impl Pending {
             None => drop(self.untagged.insert(time)),
         }
         None
+    }
+
+    /// The same for an alarm, which keeps the earliest of what it is asked for.
+    pub(super) fn ask_alarm(&mut self, ask: Ask, asking: Asking) -> Option<Time> {
+        match ask {
+            After(after, _) | AtTime(after, _) | AfterClock(after, _) | AtClock(after, _) => {
+                let dropped = self.ask(AtTime(after, None), asking);
+                let first = self.untagged.first().copied();
+                self.untagged = first.into_iter().collect();
+                dropped
+            }
+            Cancel(_) | Reset => None,
+        }
     }
 }
 
@@ -325,7 +345,7 @@ const LETTERS: [(char, bool, bool); 4] = [
     ('w', false, false),
 ];
 
-fn asked(seed: u64, letter: char, until: Time) -> Asked {
+pub(super) fn asked(seed: u64, letter: char, until: Time) -> Asked {
     let (seed, letter) = (seed as i64, i64::from(u32::from(letter)));
     Asked {
         seed,
@@ -350,19 +370,13 @@ impl Run<'_> {
         asks(&asked, at, START + now, starts)
     }
 
-    /// An alarm keeps the earliest of what it is asked for.
     fn ask(&self, pending: &mut Pending, alarm: bool, ask: Ask, now: Time, starts: bool) {
         let clock = self.real_time.then(|| clock_at(self.seed, now));
         let asking = Asking { now, starts, clock };
-        let dropped = match ask {
-            _ if !alarm => pending.ask(ask, asking),
-            After(after, _) | AtTime(after, _) | AfterClock(after, _) | AtClock(after, _) => {
-                let dropped = pending.ask(AtTime(after, None), asking);
-                let first = pending.untagged.first().copied();
-                pending.untagged = first.into_iter().collect();
-                dropped
-            }
-            Cancel(_) | Reset => None,
+        let dropped = if alarm {
+            pending.ask_alarm(ask, asking)
+        } else {
+            pending.ask(ask, asking)
         };
         if let Some(time) = dropped.filter(|_| pending.dropped == 1) {
             let said = format!("Dropped({})", START + time);

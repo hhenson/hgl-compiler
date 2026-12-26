@@ -16,6 +16,8 @@
 //!   [`Scheduler`] (its wakes are in `pending`) or an [`Alarm`]. [`Sched`] is what
 //!   the instances of a run share: the time, and hints (`hints`) of where a wake
 //!   may be. It chooses the next cycle.
+//! - A node that switches its inputs on and off as it runs holds an [`Activity`]
+//!   (`activity`).
 //! - [`Run`] is a graph with its own `Sched`: what a program runs.
 //! - [`Given`] is what a run is given: its clock, its log (`log`) and its store
 //!   ([`Store`]). A node reaches them through [`Cx`]. [`RunConfig`] gives the bounds of a
@@ -49,6 +51,7 @@
 /// [`trial`]. They name it as another crate does.
 #[cfg(test)]
 extern crate self as hgl_engine;
+mod activity;
 mod alarm;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
@@ -93,6 +96,7 @@ mod wakes;
 mod wants;
 mod wiring;
 
+pub use activity::Activity;
 pub use alarm::Alarm;
 pub use config::{Bounds, RunConfig};
 pub use dict::Dict;

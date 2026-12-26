@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use crate::piece::NodeDesc;
 use crate::sched::InstanceId;
 
 /// What the walks of this thread did.
@@ -21,6 +22,10 @@ pub(crate) struct Counts {
     /// Slots that a host went through to tell its members of a value from
     /// outside that they read as a whole.
     pub(crate) told: usize,
+    /// Nodes whose body did not run, as only a passive input had news.
+    pub(crate) filtered: usize,
+    /// Nodes that were asked what woke them: see [`was_woken`].
+    pub(crate) asked: usize,
     /// Runs of the resolver of a reference.
     pub(crate) resolved: usize,
     /// Entries that the schedulers read of their pending wakes.
@@ -29,8 +34,12 @@ pub(crate) struct Counts {
 
 thread_local! {
     static COUNTS: Cell<Counts> = const {
-        Cell::new(Counts { words: 0, members: 0, nodes: 0, told: 0, resolved: 0, wakes: 0 })
+        Cell::new(Counts {
+            words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
+        })
     };
+    /// See [`wakes_by_hand`].
+    static BY_HAND: Cell<bool> = const { Cell::new(false) };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };
     /// The state of the random numbers, and one of how many nodes waits.
@@ -51,6 +60,25 @@ pub(crate) fn count(add: impl FnOnce(&mut Counts)) {
 /// What was counted since the last call.
 pub(crate) fn counts() -> Counts {
     COUNTS.take()
+}
+
+/// Notes whether the test itself woke a node since an instance started: such a wake
+/// has no news.
+pub(crate) fn wakes_by_hand(woken: bool) {
+    BY_HAND.set(woken);
+}
+
+/// Asks a node that is due what a node that switches its inputs asks: whether one that
+/// is not passive has news, or its timer is due. For one that switches none the answer
+/// is yes, as it would not be due otherwise. So each kind of input whose news the
+/// filter does not know is found here.
+pub(crate) fn was_woken(node: &NodeDesc, switches: bool, woke: impl FnOnce() -> bool) {
+    if BY_HAND.get() {
+        return;
+    }
+    count(|counts| counts.asked += 1);
+    let woke = woke();
+    assert!(woke || switches, "nothing woke `{}`", node.name);
 }
 
 /// Counts wants that came, or went.

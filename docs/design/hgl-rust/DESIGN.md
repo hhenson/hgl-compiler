@@ -98,7 +98,7 @@ pub struct Table {                                       // not generic: dict, s
     ops: &'static KeyOps }                               // size, align, hash, eq, drop of the key type
 pub enum Step { Field(u32), Entry { slot: u32, gen: u32 }, Position { at: i32, from_end: bool } }  // a designation is steps from a root
 pub struct RefSlot { changed_at: Time, to: Designation }
-pub trait Piece: Stored { const DESC; const PASSIVE: u64; const STARTS: bool; const STOPS: bool; const DROPS: bool; const CLOCKED: bool;
+pub trait Piece: Stored { const DESC; const PASSIVE: u64; const SWITCHED: u64; const STARTS: bool; const STOPS: bool; const DROPS: bool; const CLOCKED: bool;
                           const SINK: bool;                  // the contract of generated code
                           type Consts: Stored; type In: Inputs; type Out: Stored + Default;    // In is a tuple: (i64, Parts<f64, 3>)
                           fn init(..); fn start(..); fn run(&mut self, &Consts, views of In, &mut Out<Self::Out>, &mut Cx) -> Result<(), Fault>; fn stop(..); }
@@ -122,6 +122,7 @@ pub struct Wakes { pending: Time, hint: Time /* or a mark: delivered now */, ear
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
 pub struct Scheduler { wakes: Wakes, pending: Option<Box<Pending>>, drops: Drops }  // of one with a `scheduler`, 40 B; Pending: made by the first ask
 pub enum Timer<'n> { Wakes(&'n mut Wakes), Scheduler(&'n mut Scheduler), Alarm(&'n mut Alarm) }
+pub struct Activity { active: u16, switched: u16, input_woke: bool }  // in the struct of a node that switches inputs, 8 B in its frame; Piece::activity gives it
 pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Box<Failure>), Waits }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
 pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Vec<Step>, panic: Option<String> }  // later: check_at
@@ -239,9 +240,9 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   order is topological, so all a piece reads lies below it; a member reads the graphs around through a link that says how many hosts
   up, and the host's own struct lies above all that it reads.
 - Activity is the reader's. Passive by declaration: in no list, costs nothing (17 ns a quote with 0 or 100 passive
-  readers). Passivated at run time [S]: the reader's prologue filters first; later a list the reader leaves and
-  rejoins (0 to 0.6 ns a passive reader a tick against 5 to 7; it wins once a reader stays passive for two ticks).
-  The list lies in the frame: a plan is shared by all members.
+  readers). Passivated at run time [S]: the reader's record filters (as built, 2d). Later, at the latest
+  with 4d, whose ended parts need it: a list the reader leaves and rejoins (0 to 0.6 ns a passive reader a tick against
+  5 to 7; it wins once a reader stays passive for two ticks). The list lies in the frame: a plan is shared by all members.
 - Due set: the header's word (more words above 64 pieces); a host holds one bit a member. A mark from outside walks
   the path down and stops at a set bit. A mark for a reader in another instance waits in Sched until the walk is back
   at the level that owns it.
@@ -340,6 +341,23 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   copy of that alone (CRUN-7). So a value has to be `Clone + Send + Sync`.
 - **`RunConfig::bounds`** checks before there is a plan (CRUN-1), and gives a code. A run whose end is not after its start is
   right: its nodes start and stop, and no cycle comes. `Run::start` is still the simulation without all this.
+
+**As built (2d, hgl-compiler#3169): `activate`, `passivate`, `is_active`.**
+- **The reader filters.** `Piece::SWITCHED` says which inputs a node may switch, a bit each as in `PASSIVE`. Its struct holds an
+  `Activity`, which `Piece::activity` gives. Before the body the record's call asks whether an active input ticked or lost its value
+  (TIME-3, END-4), or the timer is due. If not, the body does not run, and nothing changes: a pending wake keeps its hint. The answer
+  comes from the views of the body. A node that switches none has no such test, and its frame and its record are as before.
+- An input in both sets starts passive and is in the lists of readers, or `activate` could wake nothing. It asks for no cycle at the
+  start: a `ref` parameter given an ordinary connection does so only where it is active by declaration (TIME-10), since `start`
+  cannot switch it (TIME-5).
+- The activity is set as the node is made, so a member whose key comes back begins as declared. In `stop` no input is active.
+- **`input_woke`** says whether an active input woke this evaluation. It is settled before the body, whatever that switches: an `alarm`
+  is `scheduled()` only where it is false (TIME-11), and the handlers of inputs run only where it is true. `is_active` changes at the call.
+- A list of connections is one input. A `ref` parameter is about another reference, never about a tick of what is named.
+- Switching an input that is not in the constant panics and names it, as with `DROPS`.
+- `Instance::wake` alone does not run such a node: the filter finds no news.
+- **Measured** (ns a tick for each reader that is passive): 7.3, 5.9 and 5.8 with 1, 10 and 100 in a graph, and 20 for each of 10,000
+  members of a `map` that passivated one connection from around, since the host makes each of them due.
 
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order

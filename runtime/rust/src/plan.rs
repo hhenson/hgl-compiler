@@ -140,7 +140,15 @@ impl<P: Piece> Called for Record<P> {
         let done = match job {
             Job::Init(start) => {
                 phase = Phase::Init;
-                P::init(consts).map(|own| {
+                P::init(consts).map(|mut own| {
+                    let activity = own.activity();
+                    assert!(
+                        P::SWITCHED == 0 || activity.is_some(),
+                        "a node with a `Piece::SWITCHED` gives its `Piece::activity`"
+                    );
+                    if let Some(activity) = activity {
+                        activity.starts(P::PASSIVE, P::SWITCHED);
+                    }
                     let out = Stamped::never(P::Out::default());
                     start.make(*at, Node { out, own });
                 })
@@ -169,10 +177,26 @@ impl<P: Piece> Called for Record<P> {
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
-                let mut out = Out::new(out, cx.now());
                 if let Some(timer) = own.timer() {
                     timer.before(cx.now());
                 }
+                #[cfg(test)]
+                crate::trial::was_woken(P::DESC, own.activity().is_some(), || {
+                    let active = !crate::activity::bits(P::PASSIVE);
+                    P::In::woke(&inputs, active) || is_due(own)
+                });
+                if let Some(activity) = own.activity() {
+                    let input_woke = P::In::woke(&inputs, activity.active());
+                    activity.before(input_woke);
+                    // A tick of a passive input alone (TIME-3). Nothing has changed: a
+                    // wake that is pending has its hint still.
+                    if !input_woke && !is_due(own) {
+                        #[cfg(test)]
+                        crate::trial::count(|counts| counts.filtered += 1);
+                        return Flow::Idle;
+                    }
+                }
+                let mut out = Out::new(out, cx.now());
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
                 after(own, &done, cx.now() + 1, cx);
@@ -184,6 +208,9 @@ impl<P: Piece> Called for Record<P> {
                 let (lower, Node { out, own }) = frame.split(*at);
                 if let Some(timer) = own.timer() {
                     timer.wakes().stops(cx.now());
+                }
+                if let Some(activity) = own.activity() {
+                    activity.stops();
                 }
                 let stopped = caught(|| {
                     if !P::STOPS {
@@ -219,6 +246,12 @@ impl<P: Piece> Called for Record<P> {
             Ok(()) => Flow::Idle,
         }
     }
+}
+
+/// Whether a wake of the node's timer is due in the evaluation that runs.
+fn is_due<P: Piece>(own: &mut P) -> bool {
+    let timer = own.timer();
+    timer.is_some_and(|timer| timer.wakes().delivered())
 }
 
 /// Settles the wakes of a node after its body: asks for a hint of the first one,

@@ -7,6 +7,7 @@
 
 use std::marker::PhantomData;
 
+use crate::activity::Activity;
 use crate::given::{Clock, Given};
 use crate::hints::{Hint, Hints};
 use crate::log::Logger;
@@ -200,6 +201,11 @@ pub trait Piece: Stored + Sized {
     /// The inputs that are passive by declaration, one bit for each position
     /// of [`In`](Self::In), the first lowest. They wake nothing (TIME-3).
     const PASSIVE: u64 = 0;
+    /// The inputs that it may switch on and off as it runs (TIME-9), as bits in the
+    /// same way. It then has an [`activity`](Self::activity). One that is also in
+    /// [`PASSIVE`](Self::PASSIVE) starts passive. A node that switches another input
+    /// panics at the call.
+    const SWITCHED: u64 = 0;
     /// Whether it has a [`start`](Self::start). One that is written is not
     /// called where this is false.
     const STARTS: bool = false;
@@ -246,6 +252,14 @@ pub trait Piece: Stored + Sized {
         self.wakes().map(Timer::Wakes)
     }
 
+    /// Which of its inputs are active, if it switches them: a field of the struct. The
+    /// engine asks for it as the node is made, before each body and before `stop`. A
+    /// node that has it runs only where an active input ticked or lost its value, or
+    /// where its timer is due.
+    fn activity(&mut self) -> Option<&mut Activity> {
+        None
+    }
+
     /// The hook of the same name in HGL.
     fn start(&mut self, consts: &Self::Consts, cx: &mut Cx<'_>) -> Result<(), Fault> {
         let _ = (consts, cx);
@@ -255,7 +269,8 @@ pub trait Piece: Stored + Sized {
     /// Evaluates the node.
     ///
     /// The engine does not say why: an input ticked or lost its value, or the
-    /// node was woken. The body decides by what it finds in its inputs.
+    /// node was woken. The body decides by what it finds in its inputs. One that
+    /// switches them asks its [`Activity`] first.
     fn run(
         &mut self,
         consts: &Self::Consts,
@@ -305,6 +320,10 @@ pub trait Inputs: sealed::Sealed {
     /// Makes the views of one evaluation.
     #[doc(hidden)]
     fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c>;
+    /// Whether one of the inputs in `active`, a bit for each, ticked or lost its
+    /// value, so that it wakes the node (TIME-3).
+    #[doc(hidden)]
+    fn woke(views: &Self::Views<'_>, active: u16) -> bool;
 }
 
 /// What a node may read in one evaluation, and when that is.
@@ -347,6 +366,8 @@ mod sealed {
         fn wire(wire: Self::Wire, to: &mut Edges<'_>);
         fn link(from: &mut Sources<'_>) -> Self::Links;
         fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c>;
+        /// Whether it wakes a node in which it is active.
+        fn woke(view: &Self::View<'_>) -> bool;
     }
 
     impl<T: Stored> Input for T {
@@ -364,6 +385,10 @@ mod sealed {
 
         fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
             reader.view(*link)
+        }
+
+        fn woke(view: &In<'_, T>) -> bool {
+            view.modified() || view.lost()
         }
     }
 
@@ -385,6 +410,10 @@ mod sealed {
         fn view<'c>(links: &[Link<T>; N], reader: Reader<'_, 'c>) -> [In<'c, T>; N] {
             links.map(|link| reader.view(link))
         }
+
+        fn woke(views: &[In<'_, T>; N]) -> bool {
+            views.iter().any(T::woke)
+        }
     }
 
     impl<T: Stored> Input for Named<T> {
@@ -402,6 +431,10 @@ mod sealed {
 
         fn view<'c>(link: &NamedLink<T>, reader: Reader<'_, 'c>) -> Named<T> {
             link.view(reader.lower, reader.now)
+        }
+
+        fn woke(view: &Named<T>) -> bool {
+            view.modified() || view.lost()
         }
     }
 
@@ -421,6 +454,10 @@ mod sealed {
         fn view<'c>(link: &KeyedLink<T>, reader: Reader<'_, 'c>) -> KeyedIn<'c, T> {
             link.view(reader.lower, reader.now)
         }
+
+        fn woke(view: &KeyedIn<'_, T>) -> bool {
+            Dict::<T>::woke(&view.dict)
+        }
     }
 }
 
@@ -431,7 +468,7 @@ macro_rules! inputs {
             for ($($first, $($rest,)*)?) {}
 
         #[allow(non_snake_case, reason = "a value has the name of its type")]
-        #[allow(clippy::unused_unit, unused_variables, reason = "the empty tuple")]
+        #[allow(clippy::unused_unit, unused_variables, unused_mut, reason = "the empty tuple")]
         impl<$($first: sealed::Input, $($rest: sealed::Input),*)?> Inputs
             for ($($first, $($rest,)*)?)
         {
@@ -455,6 +492,17 @@ macro_rules! inputs {
             fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c> {
                 let ($($first, $($rest,)*)?) = links;
                 ($($first::view($first, reader), $($rest::view($rest, reader),)*)?)
+            }
+
+            fn woke(views: &Self::Views<'_>, mut active: u16) -> bool {
+                let ($($first, $($rest,)*)?) = views;
+                false $(
+                    || (active & 1 != 0 && $first::woke($first))
+                    $(|| {
+                        active >>= 1;
+                        active & 1 != 0 && $rest::woke($rest)
+                    })*
+                )?
             }
         }
 
