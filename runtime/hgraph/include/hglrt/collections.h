@@ -87,15 +87,27 @@ using nullable_t = std::conditional_t<detail::is_optional<T>::value, T, std::opt
 template <class A>
 concept abstract_value = requires(const A& value) { value.held_->hash_(); };
 
+namespace detail {
+
+/// Fails with `key.unstable` where `key` holds an `any` that holds an `f64`
+/// (TYPE-1), at `where`, the call's own place (ERR-1). `key_hash` checks a key
+/// only where the container hashes it, which one with no entry need not do.
+template <class K>
+void check_stable_key(const K& key, std::source_location where) {
+    if (has_unstable_any(key)) {
+        fail(codes::key_unstable, "an `any` holding an `f64` cannot be a set element or dictionary key", where);
+    }
+}
+
+} // namespace detail
+
 /// The hash of a key, alike for keys that are `==` (`hash_of`, values.h).
 /// An `any` holding an `f64` (at any depth) is rejected with `key.unstable`
 /// (TYPE-1).
 struct key_hash {
     template <class T>
     std::size_t operator()(const T& value) const {
-        if (detail::has_unstable_any(value)) {
-            fail(codes::key_unstable, "an `any` holding an `f64` cannot be a set element or dictionary key");
-        }
+        detail::check_stable_key(value, std::source_location::current());
         return ::hglrt::hash_of(value);
     }
 };
@@ -157,14 +169,16 @@ struct dict : std::unordered_map<K, V, key_hash, key_equal> {
     }
 };
 
-/// The dictionary `[key: value, ...]` (EXPR-9) of `entries`, each in the order
-/// written: where a key is written again, the value written last is the one
-/// held.
+/// The dictionary `[key: value, ...]` (EXPR-9, TYPE-1, ERR-1) of `entries`,
+/// each in the order written: where a key is written again, the value written
+/// last is the one held.
 template <class K, class V>
-dict<K, V> dict_of(std::initializer_list<std::pair<K, V>> entries) {
+dict<K, V> dict_of(std::initializer_list<std::pair<K, V>> entries,
+                   std::source_location where = std::source_location::current()) {
     dict<K, V> made;
     made.reserve(entries.size());
     for (const auto& [key, value] : entries) {
+        detail::check_stable_key(key, where);
         made.insert_or_assign(key, value);
     }
     return made;
@@ -176,12 +190,14 @@ namespace detail {
 [[noreturn]] void missing_key(std::source_location where);
 } // namespace detail
 
-/// `book[key]` read (ERR-6, EXPR-7): "Ordinary/atomic dictionary brackets and
-/// `at` are strict point-in-time reads; absence fails", with
-/// `value.missing_key`.
+/// `book[key]` read (ERR-6, EXPR-7, TYPE-1, ERR-1): "Ordinary/atomic
+/// dictionary brackets and `at` are strict point-in-time reads; absence
+/// fails", with `value.missing_key`. An unstable key fails with `key.unstable`
+/// before lookup, even when the dictionary is empty.
 template <class K, class V>
 HGLRT_NO_DANGLING const V& entry_at(const dict<K, V>& book, const std::type_identity_t<K>& key,
                                     std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     const auto found = book.find(key);
     if (found == book.end()) {
         detail::missing_key(where);
@@ -190,10 +206,12 @@ HGLRT_NO_DANGLING const V& entry_at(const dict<K, V>& book, const std::type_iden
 }
 
 /// `book[key]` as a place that a compound assignment reads first, or that is
-/// part of a larger place (EXPR-3): the key must be there.
+/// part of a larger place (EXPR-3, TYPE-1, ERR-1): the key must be stable and
+/// present.
 template <class K, class V>
 HGLRT_NO_DANGLING V& entry_at(dict<K, V>& book, const std::type_identity_t<K>& key,
                               std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     const auto found = book.find(key);
     if (found == book.end()) {
         detail::missing_key(where);
@@ -201,19 +219,22 @@ HGLRT_NO_DANGLING V& entry_at(dict<K, V>& book, const std::type_identity_t<K>& k
     return found->second;
 }
 
-/// `book[key]` as the place an assignment writes whole (EXPR-3): "A key the
-/// dictionary has not is added". The key is added, or its value replaced,
-/// where the value is assigned, and not before: naming the place changes
-/// nothing, so a value that fails leaves the dictionary as it was. It holds
-/// its dictionary by reference and its key as a value of its own, and lives
-/// only in the statement that assigns it.
+/// `book[key]` as the place an assignment writes whole (EXPR-3, TYPE-1,
+/// ERR-1): "A key the dictionary has not is added". The key is added, or its
+/// value replaced, where the value is assigned, and not before: naming the
+/// place changes nothing, so a value that fails leaves the dictionary as it
+/// was. It holds its dictionary by reference, its key as a value of its own,
+/// and the caller's source location, and lives only in the statement that
+/// assigns it.
 template <class K, class V>
 class entry_place {
   public:
-    entry_place(dict<K, V>& book, K key) : book_(book), key_(std::move(key)) {}
+    entry_place(dict<K, V>& book, K key, std::source_location where = std::source_location::current())
+        : book_(book), key_(std::move(key)), where_(where) {}
 
     /// Gives the key `value`, adding the key where the dictionary has not.
     entry_place& operator=(V value) {
+        detail::check_stable_key(key_, where_);
         book_.insert_or_assign(key_, std::move(value));
         return *this;
     }
@@ -221,22 +242,27 @@ class entry_place {
   private:
     dict<K, V>& book_;
     K key_;
+    std::source_location where_;
 };
 
 /// The place `book[key]` an assignment writes whole (`entry_place`).
 template <class K, class V>
-entry_place<K, V> entry(dict<K, V>& book, const std::type_identity_t<K>& key) {
-    return {book, key};
+entry_place<K, V> entry(dict<K, V>& book, const std::type_identity_t<K>& key,
+                        std::source_location where = std::source_location::current()) {
+    return {book, key, where};
 }
 
 /// `get<K, T>(store: dict<K, T>, key: K) -> T?` (core's capabilities.hgl,
-/// ERR-6): the value the dictionary has for the key, or null where it has
-/// none. A `T` that is a nullable already gives itself: `T?` of an `i64?`
-/// is an `i64?` (TYPE-14), and a null held is null. A nullable's delta is
-/// no nullable (TYPE-16, `nullable_delta`): one held, a published null
-/// among them, is no null.
+/// ERR-6, IDX-4, TYPE-1, ERR-1): the value the dictionary has for the key, or
+/// null where it has none. An unstable key fails with `key.unstable` before
+/// lookup, even when the dictionary is empty. A `T` that is a nullable already
+/// gives itself: `T?` of an `i64?` is an `i64?` (TYPE-14), and a null held is
+/// null. A nullable's delta is no nullable (TYPE-16, `nullable_delta`): one
+/// held, a published null among them, is no null.
 template <class K, class T>
-nullable_t<T> get_dict_K__T__K(const dict<K, T>& store, const std::type_identity_t<K>& key) {
+nullable_t<T> get_dict_K__T__K(const dict<K, T>& store, const std::type_identity_t<K>& key,
+                               std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     const auto found = store.find(key);
     if (found == store.end()) {
         return std::nullopt;
@@ -244,10 +270,14 @@ nullable_t<T> get_dict_K__T__K(const dict<K, T>& store, const std::type_identity
     return found->second;
 }
 
-/// The ERR-6 result of a dictionary read. An absent key fails, while a
-/// held nullable value, including null, is an ordinary success.
+/// The ERR-6 and IDX-4 result of a dictionary read. An unstable key raises
+/// `key.unstable` before lookup, even when the dictionary is empty (TYPE-1,
+/// ERR-1); an absent stable key returns `err(value.missing_key)`, while a held
+/// nullable value, including null, is an ordinary success.
 template <class K, class T>
-result<T> get_dict_result(const dict<K, T>& store, const std::type_identity_t<K>& key) {
+result<T> get_dict_result(const dict<K, T>& store, const std::type_identity_t<K>& key,
+                          std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     const auto found = store.find(key);
     if (found == store.end()) {
         return std::unexpected(make_error("the dictionary has no value for the key",

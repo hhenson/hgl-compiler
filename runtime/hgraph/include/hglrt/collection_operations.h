@@ -37,16 +37,6 @@ namespace detail {
     return static_cast<i64>(count);
 }
 
-/// Fails with `key.unstable` where `key` holds an `any` that holds an `f64`
-/// (TYPE-1), at `where`, the call's own place (ERR-1). `key_hash` checks a key
-/// only where the container hashes it, which one with no entry need not do.
-template <class K>
-void check_stable_key(const K& key, std::source_location where) {
-    if (has_unstable_any(key)) {
-        fail(codes::key_unstable, "an `any` holding an `f64` cannot be a set element or dictionary key", where);
-    }
-}
-
 } // namespace detail
 
 /// `len<T>(values: list<T>) -> i64` (COLL-1, NUM-2): the number of entries of

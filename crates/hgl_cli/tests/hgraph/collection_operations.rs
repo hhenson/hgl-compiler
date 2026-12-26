@@ -216,6 +216,20 @@ const fn removed_member(values: set<Key>, key: Key) -> set<Key> {
     return rest
 }
 
+const fn bumped_key(values: dict<Key, i64>, key: Key) -> dict<Key, i64> {
+    var rest = values
+    rest[key] += 1
+    return rest
+}
+
+const fn written_key(values: dict<Key, i64>, key: Key) -> dict<Key, i64> {
+    var rest = values
+    rest[key] = 1
+    return rest
+}
+
+const fn get_result_key(values: dict<Key, i64>, key: Key) -> result<i64, error> => get(values, key)
+
 test type_1_unstable_keys_fail_in_an_empty_container {
     let none: dict<Key, i64> = {:}
     let one: dict<Key, i64> = {stable(): 1}
@@ -229,6 +243,31 @@ test type_1_unstable_keys_fail_in_an_empty_container {
     assert raises("key.unstable") { removed(none, unstable()) }
     assert raises("key.unstable") { removed(emptied, unstable()) }
     assert raises("key.unstable") { removed(one, unstable()) }
+
+    # TYPE-1, IDX-4, ERR-6 (hgl-compiler#3182): indexing, compound assignment,
+    # assignment, and `get` reject unstable keys alike on empty and filled dicts.
+    assert get(none, stable()) == null
+    assert get(none, stable(), 0) == 0
+    assert raises("value.missing_key") { none[stable()] }
+    assert raises("value.missing_key") { bumped_key(none, stable()) }
+    assert raises("key.unstable") { get(none, unstable()) }
+    assert raises("key.unstable") { get(emptied, unstable()) }
+    assert raises("key.unstable") { get(one, unstable()) }
+    assert raises("key.unstable") { get(none, unstable(), 0) }
+    assert raises("key.unstable") { get(emptied, unstable(), 0) }
+    assert raises("key.unstable") { get(one, unstable(), 0) }
+    assert raises("key.unstable") { get_result_key(none, unstable()) }
+    assert raises("key.unstable") { get_result_key(emptied, unstable()) }
+    assert raises("key.unstable") { get_result_key(one, unstable()) }
+    assert raises("key.unstable") { none[unstable()] }
+    assert raises("key.unstable") { emptied[unstable()] }
+    assert raises("key.unstable") { one[unstable()] }
+    assert raises("key.unstable") { bumped_key(none, unstable()) }
+    assert raises("key.unstable") { bumped_key(emptied, unstable()) }
+    assert raises("key.unstable") { bumped_key(one, unstable()) }
+    assert raises("key.unstable") { written_key(none, unstable()) }
+    assert raises("key.unstable") { written_key(emptied, unstable()) }
+    assert raises("key.unstable") { written_key(one, unstable()) }
 
     let no_members: set<Key> = {,}
     let member: set<Key> = {stable(),}
