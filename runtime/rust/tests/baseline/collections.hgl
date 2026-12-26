@@ -1,0 +1,40 @@
+/** Window contents, dictionary updates and empty dictionaries. */
+module bench.collections
+
+fn last_two(value: i64) -> rolling_window<i64, 2, 2> {
+    when { return value }
+}
+
+fn digits(window: rolling_window<i64, 2, 2>) -> i64 {
+    when all_valid(window) {
+        let values: list<i64> = window
+        return 10 * values[0] + values[1]
+    }
+}
+
+fn window_digits(value: i64) -> i64 => digits(last_two(value))
+
+# The window first holds 2 and 4 and gives 24 at 1us. It keeps both across the
+# gap. At 3us, 7 replaces 2 and the window gives 47 (TYPE-11, END-9).
+test count_window { eval window_digits([2, 4, _, 7]) }
+
+fn entries(value: i64) -> dict<i64, i64> {
+    when value == 2 { return {1: value, 2: 3} }
+    when { return delta<dict<i64, i64>>(updated: {1: value}) }
+}
+
+# Both entries are new at 0us. At 2us the delta updates only key 1 to 7
+# and the full value retains key 2 at 3 (TYPE-16, END-3).
+test dictionary_delta { eval entries([2, _, 7]) }
+
+fn entry_status(book: dict<i64, i64>) -> i64 {
+    when valid([]) {
+        if valid(book[1]) { return 2 }
+        return if valid(book) { 1 } else { 0 }
+    }
+}
+
+# An empty dictionary is valid at 0us. Adding key 1 at 1us and removing it at
+# 2us both tick. Removing it again is silent (TYPE-16, END-3, END-7, END-8).
+# The observer publishes 1 at 0us, 2 at 1us and 1 at 2us.
+test empty_and_removed_entries { eval entry_status([{:}, {1: 7}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(removed: {1,})]) }
