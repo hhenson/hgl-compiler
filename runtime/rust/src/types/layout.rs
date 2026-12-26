@@ -7,7 +7,7 @@
 
 use std::marker::PhantomData;
 
-use super::{TypeDef, Value};
+use super::{Value, fingerprint_of};
 
 fn extent<T: Value>(count: usize) -> Option<usize> {
     if T::FIXED == 0 || !T::FIXED.is_multiple_of(8) {
@@ -23,7 +23,7 @@ pub fn put<T: Value>(value: &T, bytes: &mut Vec<u8>) -> Option<()> {
     let end = 8usize.checked_add(extent::<T>(1)?)?;
     u32::try_from(end).ok()?;
     bytes.try_reserve(end).ok()?;
-    bytes.extend(TypeDef::of::<T>().fingerprint().to_le_bytes());
+    bytes.extend(fingerprint_of::<T>().to_le_bytes());
     bytes.resize(end, 0);
     let mut writer = Writer { bytes, at: 8 };
     if value.write(&mut writer).is_none() || writer.at != end {
@@ -99,7 +99,7 @@ pub fn view<T: Value>(bytes: &[u8]) -> Option<T::View<'_>> {
         fixed: bytes.get(..tail)?,
         tail,
     };
-    if reader.word()? != TypeDef::of::<T>().fingerprint() {
+    if reader.word()? != fingerprint_of::<T>() {
         return None;
     }
     let value = T::read(&mut reader)?;

@@ -21,6 +21,8 @@ pub struct Part {
     pub name: &'static str,
     /// Definition of the component.
     pub definition: fn() -> TypeDef,
+    // A parent needs just this word to include the child's whole definition.
+    fingerprint: u64,
 }
 
 impl Part {
@@ -29,6 +31,7 @@ impl Part {
         Self {
             name,
             definition: TypeDef::of::<T>,
+            fingerprint: fingerprint_of::<T>(),
         }
     }
 }
@@ -38,19 +41,25 @@ impl Part {
 pub type Compare<T> = fn(&T, &T) -> Option<Ordering>;
 
 /// What generated and native code supply for one value type. [`crate::scalar!`]
-/// and [`crate::value_struct!`] write the common cases. Abilities are the
-/// functions themselves, so no flag can claim an absent implementation.
+/// and [`crate::value_struct!`] write the common cases. Optional functions
+/// describe the operations a type supplies. [`Value::KEY`] records whether
+/// the type can be used directly as a key.
 pub trait Value: Clone + 'static {
     /// The scalar or constructor name. Parts distinguish instantiations.
     const NAME: &'static str;
+    /// TYPE-3. A nominal type qualifies its name with its origin.
+    const IDENTITY: &'static str = Self::NAME;
     /// Raise this when the interpretation changes.
     const VERSION: u32 = 1;
     /// Children in declaration order.
     const PARTS: &'static [Part] = &[];
     /// Bytes before the variable tail. A positive multiple of eight.
     const FIXED: usize;
-    /// TYPE-1. A hash is available exactly for keys.
+    /// TYPE-1. Can this value participate in the hash of a composite?
     const HASH: Option<fn(&Self) -> u64>;
+    /// TYPE-14. A nullable part can be hashed inside a key, but a nullable
+    /// cannot itself be a dictionary key or set element.
+    const KEY: bool = Self::HASH.is_some();
     /// OPS-2, OPS-14. Absent if any required comparison is missing.
     const ORDER: Option<Compare<Self>>;
     /// Read back this type's own text where supported. This is an engine
@@ -105,6 +114,8 @@ pub type ErasedParse = fn(&str) -> Option<Box<dyn Any>>;
 pub struct TypeDef {
     /// Scalar or constructor.
     pub name: &'static str,
+    /// TYPE-3 identity, independent of the short name used in text.
+    pub identity: &'static str,
     /// Provider version.
     pub version: u32,
     /// Fields or parameters.
@@ -119,7 +130,9 @@ pub struct TypeDef {
     pub equal: fn(&dyn Any, &dyn Any) -> Option<bool>,
     /// Format as a standalone value.
     pub text: fn(&dyn Any) -> Option<String>,
-    /// TYPE-1 key hash, if available.
+    /// TYPE-1, TYPE-14. Eligible as a dictionary key or set element.
+    pub key: bool,
+    /// Hash for use in a composite, including a nullable part.
     pub hash: Option<fn(&dyn Any) -> Option<u64>>,
     /// OPS-2 comparison, if available.
     pub order: Option<ErasedCompare>,
@@ -132,6 +145,8 @@ impl TypeDef {
     pub const fn of<T: Value>() -> Self {
         Self {
             name: T::NAME,
+            identity: T::IDENTITY,
+            key: T::KEY,
             version: T::VERSION,
             parts: T::PARTS,
             fixed: T::FIXED,
@@ -163,32 +178,55 @@ impl TypeDef {
         }
     }
 
-    /// Stable FNV-1a over length-delimited names, version, size, abilities
-    /// and the ordered parts. Rust's TypeId and default hasher may change
+    /// Stable FNV-1a over the name, identity, version, size, abilities
+    /// and ordered parts. Rust's TypeId and default hasher may change
     /// between builds. This identifies a layout, it does not authenticate it.
-    pub fn fingerprint(&self) -> u64 {
-        let mut state = 0xcbf29ce484222325u64;
-        let mut add = |bytes: &[u8]| {
-            for byte in bytes {
-                state ^= u64::from(*byte);
-                state = state.wrapping_mul(0x100000001b3);
-            }
-        };
-        add(&(self.name.len() as u64).to_le_bytes());
-        add(self.name.as_bytes());
-        add(&self.version.to_le_bytes());
-        add(&(self.fixed as u64).to_le_bytes());
-        add(&[
+    pub const fn fingerprint(&self) -> u64 {
+        let mut state = Fingerprint(0xcbf29ce484222325);
+        state.name(self.name);
+        state.name(self.identity);
+        state.add(&self.version.to_le_bytes());
+        state.add(&(self.fixed as u64).to_le_bytes());
+        state.add(&[
+            self.key as u8,
             self.hash.is_some() as u8,
             self.order.is_some() as u8,
             self.parse.is_some() as u8,
         ]);
-        add(&(self.parts.len() as u64).to_le_bytes());
-        for part in self.parts {
-            add(&(part.name.len() as u64).to_le_bytes());
-            add(part.name.as_bytes());
-            add(&(part.definition)().fingerprint().to_le_bytes());
+        state.add(&(self.parts.len() as u64).to_le_bytes());
+        let mut i = 0;
+        while i < self.parts.len() {
+            let part = &self.parts[i];
+            state.name(part.name);
+            state.add(&part.fingerprint.to_le_bytes());
+            i += 1;
         }
-        state
+        state.0
+    }
+}
+
+// An inline const is evaluated at compile time for each T. Part::of
+// stores that result in the parent's static list. A repeated child never
+// requires another walk through its own parts, even on the first read.
+const fn fingerprint_of<T: Value>() -> u64 {
+    const { TypeDef::of::<T>().fingerprint() }
+}
+
+struct Fingerprint(u64);
+
+impl Fingerprint {
+    const fn name(&mut self, name: &str) {
+        self.add(&(name.len() as u64).to_le_bytes());
+        self.add(name.as_bytes());
+    }
+
+    const fn add(&mut self, bytes: &[u8]) {
+        // A while loop works during const evaluation, unlike an iterator.
+        let mut i = 0;
+        while i < bytes.len() {
+            self.0 ^= bytes[i] as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+            i += 1;
+        }
     }
 }

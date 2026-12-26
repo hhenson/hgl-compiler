@@ -7,9 +7,10 @@ use std::hash::{DefaultHasher, Hasher};
 use super::{Compare, ListView, Part, Reader, Value, Writer};
 
 // TYPE-14: a null is a value. OPS-2 gives nullable equality but no
-// compare_ candidate. TYPE-1 still allows a nullable key.
+// compare_ candidate. TYPE-1 allows hashing a nullable part of a key.
 impl<T: Value> Value for Option<T> {
     const NAME: &'static str = "nullable";
+    const KEY: bool = false;
     const PARTS: &'static [Part] = &[Part::of::<T>("")];
     const FIXED: usize = 8 + T::FIXED;
     const HASH: Option<fn(&Self) -> u64> = if T::HASH.is_some() {
@@ -120,6 +121,9 @@ impl<T: Value> Value for Vec<T> {
 
 /// One definition of a concrete struct. The generated view is a tuple of
 /// the fields' views in declaration order. The type itself owns its fields.
+/// TYPE-3 identity defaults to the defining module and struct name. To
+/// preserve a declaration across providers, supply its stable qualified
+/// name after the version, as in `struct Point, 1, "geometry::Point"`.
 ///
 /// ```
 /// use hgl_engine::{value_struct, types::Value};
@@ -128,13 +132,14 @@ impl<T: Value> Value for Vec<T> {
 /// ```
 #[macro_export]
 macro_rules! value_struct {
-    ($(#[$attr:meta])* $vis:vis struct $name:ident, $version:literal {
+    ($(#[$attr:meta])* $vis:vis struct $name:ident, $version:literal $(, $identity:literal)? {
         $($(#[$fa:meta])* $fv:vis $field:ident: $ty:ty),* $(,)?
     }) => {
         $(#[$attr])*
         #[derive(Clone)]
         $vis struct $name { $($(#[$fa])* $fv $field: $ty,)* }
         impl $crate::types::Value for $name {
+            const IDENTITY: &'static str = $crate::value_struct!(@identity $name $(, $identity)?);
             $crate::value_struct!(@product stringify!($name), $version, false,
                 $($field: $ty => stringify!($field)),*);
 
@@ -144,6 +149,8 @@ macro_rules! value_struct {
             }
         }
     };
+    (@identity $name:ident) => { concat!(module_path!(), "::", stringify!($name)) };
+    (@identity $name:ident, $identity:literal) => { $identity };
     (@product $name:expr, $version:expr, $tuple:expr,
         $($field:tt: $ty:ty => $label:expr),*) => {
         const NAME: &'static str = $name;
@@ -185,9 +192,12 @@ macro_rules! value_struct {
         fn write_text(&self, out: &mut String, _: bool) {
             if !$tuple { out.push_str(Self::NAME); }
             out.push('(');
-            let _start = out.len();
+            // FMT-5. Shadow the separator after each position, even when
+            // the previous conversion appended no characters.
+            let _separator = "";
             $(
-                if out.len() != _start { out.push_str(", "); }
+                out.push_str(_separator);
+                let _separator = ", ";
                 if !$tuple {
                     out.push_str($label);
                     out.push_str(": ");

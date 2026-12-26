@@ -5,7 +5,7 @@
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 
 use hgl_engine::memory::{Stamped, Stored};
-use hgl_engine::types::{Str, TypeDef, Value, put, view};
+use hgl_engine::types::{Part, Reader, Str, TypeDef, Value, Writer, put, view};
 use hgl_engine::{scalar, value_struct};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 use hgl_value_rules::text;
@@ -93,13 +93,16 @@ fn laws<T: Value>(a: T, b: T, noise: u64) {
         assert_eq!(order(&a, &b), order(&b, &a).map(Ordering::reverse));
         assert_eq!(order(&a, &b) == Some(Equal), a.equal(&b));
         assert_eq!(order(&a, &copy) == Some(Equal), a.equal(&copy));
-        if T::HASH.is_some() {
+        if T::KEY {
             assert!(order(&a, &b).is_some());
         }
     }
 
     // V6. Every erased function, including rejection of wrong operands.
     let def = TypeDef::of::<T>();
+    assert_eq!(def.key, T::KEY);
+    assert_eq!(def.identity, T::IDENTITY);
+    assert_eq!(def.fingerprint().to_le_bytes(), bytes[..8]);
     let mut buffer = Vec::new();
     (def.put)(&a, &mut buffer).unwrap();
     assert_eq!(buffer, bytes);
@@ -219,6 +222,22 @@ fn values_and_their_definitions_follow_the_six_laws() {
     );
 }
 
+/// TYPE-14 excludes a direct nullable key. TYPE-1 excludes f64 at any depth.
+#[test]
+fn a_nullable_can_be_part_of_a_key_but_cannot_be_the_key() {
+    let nullable = TypeDef::of::<Option<i64>>();
+    assert!(!nullable.key);
+    assert!(nullable.hash.is_some());
+    let tuple = TypeDef::of::<(Option<i64>,)>();
+    assert!(tuple.key);
+    assert!(TypeDef::of::<Instrument>().key);
+    assert!(TypeDef::of::<Vec<Option<i64>>>().key);
+    assert!(!TypeDef::of::<(Option<Vec<Quote>>,)>().key);
+    assert!(!TypeDef::of::<Vec<Option<f64>>>().key);
+    laws((None::<i64>,), (Some(7_i64),), 14);
+    laws((Some(7_i64),), (Some(7_i64),), 15);
+}
+
 #[test]
 fn keys_order_and_text_follow_the_parts() {
     // TYPE-1, TYPE-14, OPS-2, OPS-14. Reaching a NaN differs from
@@ -259,6 +278,124 @@ fn keys_order_and_text_follow_the_parts() {
     assert_eq!(vec![Some(5_i64), None].text(), "[5, null]");
 }
 
+/// TYPE-3. The spelling used for FMT-5 does not identify the declaration.
+#[test]
+fn equal_shape_and_display_name_do_not_make_one_type() {
+    mod a {
+        hgl_engine::value_struct! { pub(super) struct Point, 1 { pub(super) x: i64 } }
+    }
+    mod b {
+        hgl_engine::value_struct! { pub(super) struct Point, 1 { pub(super) x: i64 } }
+    }
+    let point = a::Point { x: 7 };
+    assert_eq!(point.text(), b::Point { x: 7 }.text());
+    let bytes = layout(&point);
+    assert!(view::<b::Point>(&bytes).is_none());
+    assert!((TypeDef::of::<b::Point>().view)(&bytes).is_none());
+    assert!(view::<Vec<b::Point>>(&layout(&vec![point])).is_none());
+}
+
+/// FMT-5. A conversion can write no characters and still occupy a position.
+#[test]
+fn empty_text_does_not_erase_a_tuple_position() {
+    #[derive(Clone, Copy, PartialEq)]
+    struct Blank;
+    scalar!(
+        Blank,
+        "blank",
+        1,
+        |_| 0,
+        |_| Some(Blank),
+        |_, _| (),
+        None,
+        None,
+        None
+    );
+    assert_eq!((Blank, 7_i64).text(), "(, 7)");
+    assert_eq!((Blank, Blank, Blank).text(), "(, , )");
+    assert_eq!((Blank,).text(), "(,)");
+}
+
+/// OPS-14, FMT-5. Exercise the last position of the largest supported tuple.
+#[test]
+fn position_twelve_participates_in_the_layout_text_and_order() {
+    type Twelve = (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, Str);
+    let tuple = |last: &str| -> Twelve { (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, Str::from(last)) };
+    let (a, b) = (tuple("a"), tuple("b"));
+    assert_eq!(view::<Twelve>(&layout(&a)).unwrap().11, "a");
+    assert_eq!(a.text(), r#"(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, "a")"#);
+    assert_eq!(Twelve::ORDER.unwrap()(&a, &b), Some(Less));
+    laws(a, b, 12);
+}
+
+/// A small value with a wide, shared definition must not expand every path
+/// to the leaf. Fail early if the old recursive walk returns.
+#[test]
+fn fingerprint_reuses_repeated_children() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static VISITS: AtomicUsize = AtomicUsize::new(0);
+    fn counted() -> TypeDef {
+        assert!(VISITS.fetch_add(1, Relaxed) < 64, "repeated leaf walk");
+        TypeDef::of::<i64>()
+    }
+    #[derive(Clone)]
+    struct Leaf(i64);
+    impl Value for Leaf {
+        const NAME: &'static str = "Leaf";
+        const PARTS: &'static [Part] = &[{
+            let mut part = Part::of::<i64>("n");
+            part.definition = counted;
+            part
+        }];
+        const FIXED: usize = i64::FIXED;
+        const HASH: Option<fn(&Self) -> u64> = None;
+        const ORDER: Option<hgl_engine::types::Compare<Self>> = None;
+        type View<'a> = i64;
+
+        fn equal(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+        fn write_text(&self, out: &mut String, _: bool) {
+            text::i64_text(out, self.0);
+        }
+        fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
+            self.0.write(writer)
+        }
+        fn read<'a>(reader: &mut Reader<'a>) -> Option<i64> {
+            i64::read(reader)
+        }
+        fn own(view: i64) -> Self {
+            Self(view)
+        }
+    }
+    macro_rules! level {
+        ($name:ident, $child:ty) => {
+            value_struct! {
+                #[derive(Default)]
+                struct $name, 1 {
+                    a: Vec<$child>, b: Vec<$child>, c: Vec<$child>, d: Vec<$child>,
+                    e: Vec<$child>, f: Vec<$child>, g: Vec<$child>, h: Vec<$child>,
+                }
+            }
+        };
+    }
+    level!(A, Leaf);
+    level!(B, A);
+    level!(C, B);
+    level!(D, C);
+    level!(E, D);
+    level!(F, E);
+    level!(G, F);
+    level!(H, G);
+    level!(I, H);
+    level!(Root, I);
+    let bytes = layout(&Root::default());
+    assert_eq!(bytes.len(), 72);
+    assert!(view::<Root>(&bytes).is_some());
+    assert!((TypeDef::of::<Root>().view)(&bytes).is_some());
+    assert_eq!(VISITS.load(Relaxed), 0);
+}
+
 #[test]
 fn definition_and_layout_are_checked_before_lending_bytes() {
     let def = TypeDef::of::<Instrument>();
@@ -268,14 +405,16 @@ fn definition_and_layout_are_checked_before_lending_bytes() {
     // A field renamed or a version raised leaves the byte count alone.
     // Even when nested it must invalidate an old header.
     mod first {
-        hgl_engine::value_struct! { pub(super) struct Point, 1 { pub(super) x: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 1, "geometry::Point" { pub(super) x: i64 } }
     }
     mod renamed {
-        hgl_engine::value_struct! { pub(super) struct Point, 1 { y: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 1, "geometry::Point" { y: i64 } }
     }
     mod raised {
-        hgl_engine::value_struct! { pub(super) struct Point, 2 { x: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 2, "geometry::Point" { x: i64 } }
     }
+    assert_eq!(first::Point::IDENTITY, renamed::Point::IDENTITY);
+    assert_eq!(first::Point::IDENTITY, raised::Point::IDENTITY);
     let old = layout(&vec![first::Point { x: 1 }]);
     assert!(view::<Vec<renamed::Point>>(&old).is_none());
     assert!((TypeDef::of::<Vec<raised::Point>>().view)(&old).is_none());
