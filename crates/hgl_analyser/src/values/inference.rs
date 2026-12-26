@@ -1833,9 +1833,6 @@ impl<'a> Typer<'a> {
             .iter()
             .zip(&placed.arguments)
             .any(|(assigned, argument)| self.leaves_type_unknown(places, assigned, argument));
-        if unknown && takes == Takes::Parameters && self.modes.graph() {
-            learned.reopen_list_sizes(places, &placed.arguments);
-        }
         // GEN-2, GEN-17: move the accepted prefixes out of the complete
         // bindings. The caller fills in the remaining types from values.
         let value_prefixes = packs
@@ -1849,6 +1846,7 @@ impl<'a> Typer<'a> {
             arguments: placed.arguments,
             checked: placed.checked,
             found: learned.found,
+            by_argument: learned.by_argument,
             unknown,
             omitted,
             contextual: placed.contextual,
@@ -4440,6 +4438,8 @@ pub(super) struct Inferred {
     pub(super) arguments: Vec<hir::Argument>,
     /// What is known of each generic parameter.
     pub(super) found: Vec<Option<Argument>>,
+    /// Which bindings came from arguments and can still change in a graph instance (GEN-2b).
+    pub(super) by_argument: Vec<bool>,
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type.
     pub(super) unknown: bool,
@@ -4519,25 +4519,6 @@ struct Learned<'s> {
 }
 
 impl Learned<'_> {
-    /// GEN-2b, TYPE-10: a list inferred from an argument fixes the
-    /// size. Infer it again in declaration order so the instance
-    /// distinguishes it from a written or expected unsized list.
-    fn reopen_list_sizes(&mut self, places: &Places, arguments: &[hir::Argument]) {
-        for argument in arguments {
-            if !whole(&argument.value.ty)
-                && let Some(slot) = argument.parameter
-                && let Some(index) = bare_parameter(
-                    super::slots::present(places.patterns[slot]),
-                    places.generics,
-                )
-                && self.by_argument[index]
-                && matches!(&self.found[index], Some(Argument::Type(ty)) if takes_any_size(ty))
-            {
-                self.reopened.push(places.generics[index].at);
-            }
-        }
-    }
-
     /// Starts from `found`, before any argument is read.
     fn new(found: Vec<Option<Argument>>) -> Self {
         Learned {

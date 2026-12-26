@@ -176,6 +176,24 @@ struct ResolvedCall<'r> {
     pack_types: &'r PackTypes<'r>,
 }
 
+impl Inferred {
+    /// GEN-2b, TYPE-10: a list inferred from an argument fixes the
+    /// size. Infer it again in declaration order so the instance
+    /// distinguishes it from a written or expected unsized list.
+    fn reopen_list_sizes(&mut self, places: &Places) {
+        for argument in &self.arguments {
+            if !whole(&argument.value.ty)
+                && let Some(slot) = argument.parameter
+                && let Some(index) = bare_parameter(present(places.patterns[slot]), places.generics)
+                && self.by_argument[index]
+                && matches!(&self.found[index], Some(Argument::Type(ty)) if takes_any_size(ty))
+            {
+                self.reopened.push(places.generics[index].at);
+            }
+        }
+    }
+}
+
 impl<'a> Typer<'a> {
     // ---- Calls and constructions ----
 
@@ -436,6 +454,9 @@ impl<'a> Typer<'a> {
                 .collect(),
         };
         let mut read = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        if read.unknown && self.modes.graph() {
+            read.reopen_list_sizes(&places);
+        }
         let defaults = places.defaults;
         // GEN-2, GEN-7: the graph instance decides these.
         for (generic, found) in generics.iter().zip(&mut read.found) {
