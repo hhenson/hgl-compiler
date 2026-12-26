@@ -39,6 +39,10 @@ hgraph: partial
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
 
+hgl-rust: partial
+
+- A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
+
 ## TIME-2
 
 analyser: partial
@@ -249,6 +253,10 @@ hgraph: partial
   Unsupported reads and writes of `out` and its children are reported.
   Other publication forms are under TYPE-9 and window observation limits are under END-9.
 
+hgl-rust: partial
+
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+
 ## TIME-8
 
 analyser: partial
@@ -318,6 +326,10 @@ hgraph: partial
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
+
+hgl-rust: partial
+
+- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
 
 ## TIME-10
 

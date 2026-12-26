@@ -686,6 +686,10 @@ hgraph: partial
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
 
+hgl-rust: partial
+
+- The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
+
 ## TYPE-17
 
 analyser: done

@@ -103,6 +103,10 @@ hgraph: partial
   collection with no members evaluates none (FN-9, MAP-7).
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- The hand-wired dictionary retains completed writes when evaluation fails. Generated dictionary writes remain open.
+
 ## ERR-6
 
 analyser: done
