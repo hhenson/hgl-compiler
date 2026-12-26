@@ -236,6 +236,26 @@ fn twice_project(name: &str) -> PathBuf {
     root
 }
 
+/// Checks a successful build's reuse decision and names the test phase on failure.
+fn built_twice(root: &Path, out: &str, phase: &str, reused: bool) {
+    let arguments = ["build", "--tests", "--format", "json", "--out", out];
+    let (status, output, errors) = hgl(root, &arguments);
+    assert_eq!(status, Some(0), "{phase}: {output}{errors}");
+    let built: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(built["reused"], reused, "{phase}: {output}");
+}
+
+/// Checks that a build rejects a missing provider input and names it.
+fn missing_twice_input(root: &Path, out: &str, phase: &str, input: &str) {
+    let arguments = ["build", "--tests", "--format", "json", "--out", out];
+    let (status, output, errors) = hgl(root, &arguments);
+    assert_eq!(status, Some(2), "{phase}: {output}{errors}");
+    assert!(
+        errors.contains("demo.twice") && errors.contains(input),
+        "{phase}: {output}{errors}"
+    );
+}
+
 /// Every file under `directory` with its bytes.
 #[cfg(unix)]
 fn files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -888,11 +908,37 @@ fn a_build_that_no_longer_holds_is_not_reused() {
     passes();
 }
 
-/// NATIVE-7, #2544, #2800: a link above the providers leads the scan into a
+/// NATIVE-7, LIB-15f, #3477: a workspace under `toolchains` still needs
+/// the provider's source even when it can reuse the build.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_workspace_under_toolchains_still_reads_its_provider_source() {
+    missing_provider_under_toolchains("source", "twice.cpp");
+}
+
+/// NATIVE-7, LIB-15f, #3477: the same ownership check protects the header.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_workspace_under_toolchains_still_reads_its_provider_header() {
+    missing_provider_under_toolchains("header", "twice.hpp");
+}
+
+fn missing_provider_under_toolchains(name: &str, missing: &str) {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project(&format!("providers/{name}/toolchains/demo"));
+    built_twice(&root, ".", &format!("cold build with {name}"), false);
+    built_twice(&root, ".", &format!("unchanged warm {name}"), true);
+    fs::remove_file(root.join("native/hgraph/demo").join(missing)).unwrap();
+    missing_twice_input(&root, ".", &format!("warm missing {name}"), missing);
+    missing_twice_input(&root, "cold", &format!("cold missing {name}"), missing);
+}
+
+/// NATIVE-7, #2544, #2800, #3477: a link above the providers leads the scan into a
 /// build directory in the project. What the build writes there is no input:
 /// the first build succeeds, the next reuses it, and a header of the
-/// project's that the link reaches — including one placed under `obj/` — is
-/// still one.
+/// project's that the link reaches is still one, under `obj/` or `modules/`.
 #[cfg(unix)]
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -908,7 +954,8 @@ fn a_build_directory_a_link_reaches_is_no_input() {
         "build/obj/modules/mod-options.i",
         "#define SCALE 1\n",
     );
-    let picked = twice(TWICE_BODY).replace("2 *", "((PICKED + OFFSET) * SCALE) *");
+    write(&root, "build/modules/mod-options.h", "#define ADJUST 0\n");
+    let picked = twice(TWICE_BODY).replace("2 *", "((PICKED + OFFSET) * SCALE + ADJUST) *");
     write(
         &root,
         "native/hgraph/demo/twice.cpp",
@@ -916,32 +963,29 @@ fn a_build_directory_a_link_reaches_is_no_input() {
             "#include \"../up/value.hpp\"\n\
              #include \"../up/build/obj/value.hpp\"\n\
              #include \"../up/build/obj/modules/mod-options.i\"\n\
+             #include \"../up/build/modules/mod-options.h\"\n\
              {picked}"
         ),
     );
     std::os::unix::fs::symlink("../..", root.join("native/hgraph/up")).unwrap();
-    let build = |reused: bool| {
-        let arguments = ["build", "--tests", "--format", "json", "--out", "build"];
-        let (status, output, errors) = hgl(&root, &arguments);
-        assert_eq!(status, Some(0), "{output}{errors}");
-        let built: serde_json::Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(built["reused"], reused, "{output}");
-    };
-    build(false);
-    build(true);
-    write(&root, "value.hpp", "#define PICKED (1 + 1)\n");
-    build(false);
-    build(true);
-    write(&root, "build/obj/value.hpp", "#define OFFSET (1 - 1)\n");
-    build(false);
-    build(true);
-    write(
-        &root,
-        "build/obj/modules/mod-options.i",
-        "#define SCALE (2 - 1)\n",
-    );
-    build(false);
-    build(true);
+    built_twice(&root, "build", "cold build with handwritten headers", false);
+    built_twice(&root, "build", "unchanged warm headers", true);
+    let inputs = root.join("build/modules/prov-demo-twice.inputs");
+    for (header, edit) in [
+        ("value.hpp", "#define PICKED (1 + 1)\n"),
+        ("build/obj/value.hpp", "#define OFFSET (1 - 1)\n"),
+        ("build/obj/modules/mod-options.i", "#define SCALE (2 - 1)\n"),
+        ("build/modules/mod-options.h", "#define ADJUST (3 - 3)\n"),
+    ] {
+        let before = fs::read(&inputs).unwrap();
+        write(&root, header, edit);
+        built_twice(&root, "build", &format!("warm edit to {header}"), false);
+        assert_ne!(fs::read(&inputs).unwrap(), before, "{header}");
+        built_twice(&root, "build", &format!("unchanged warm {header}"), true);
+    }
+    fs::remove_file(root.join("build/modules/mod-options.h")).unwrap();
+    missing_twice_input(&root, "build", "warm missing include", "mod-options.h");
+    missing_twice_input(&root, "cold", "cold missing include", "mod-options.h");
 }
 
 /// LIB-12, #519: roots given on the command line have no tree, and a native

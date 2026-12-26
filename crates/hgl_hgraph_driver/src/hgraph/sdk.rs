@@ -38,6 +38,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -95,6 +96,33 @@ pub(super) const FLAGS: &str = "HGL_CPP_FLAGS";
 /// The file a prepared toolchain's description is kept in. It is
 /// written last: a directory that holds it is ready.
 const DESCRIPTION: &str = "description.json";
+
+const TOOLCHAINS: &str = "toolchains";
+const TOOLCHAIN_MARKER: &str = ".hgl-toolchain";
+const TOOLCHAIN_MARK: &str = "HGL hgraph toolchain cache\n";
+
+/// Whether a locked directory holds a toolchain cache entry. The marker
+/// covers preparation in progress, and the description covers older entries.
+pub(super) fn owns_toolchain(directory: &Path) -> bool {
+    if directory.parent().and_then(Path::file_name) != Some(TOOLCHAINS.as_ref())
+        || !directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|key| {
+                key.len() == 16
+                    && key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            })
+    {
+        return false;
+    }
+    marked_toolchain(&directory.join(TOOLCHAIN_MARKER)) || cached_description(directory).is_some()
+}
+
+fn marked_toolchain(marker: &Path) -> bool {
+    marker.is_file() && fs::read_to_string(marker).is_ok_and(|text| text == TOOLCHAIN_MARK)
+}
 
 /// The flags that confine every CMake configure of a toolchain to the SDK
 /// and the dependency prefix it names (`CMAKE_PREFIX_PATH`): no package is
@@ -641,7 +669,7 @@ impl Toolchain {
         // The phase holds the wait for another run making the library,
         // and the check that it is made, as well as its build.
         hgl_driver::progress::begin(hgl_driver::progress::Phase::Runtime);
-        let directory = cache.join("toolchains").join(key);
+        let directory = cache.join(TOOLCHAINS).join(key);
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         // Two runs that both find the toolchain unprepared make it once.
@@ -655,6 +683,8 @@ impl Toolchain {
              for each SDK (https://cmake.org)"
                 .to_string()
         })?;
+        // A provider's include path can reach this cache before it is ready.
+        mark_toolchain(&directory)?;
         let runtime = self.build_runtime(&cmake, &directory, jobs, &held, interrupt)?;
         let mut description = self.describe(&cmake, &directory, &runtime, &held, interrupt)?;
         description.header = self.precompile(&directory, &description, &held, interrupt)?;
@@ -673,8 +703,7 @@ impl Toolchain {
     /// Reads a toolchain that has already been prepared. Its description
     /// is published by an atomic rename after preparation succeeds.
     pub(super) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
-        let text = fs::read_to_string(cache.join("toolchains").join(key).join(DESCRIPTION)).ok()?;
-        let description = read_description(&text)?;
+        let description = cached_description(&cache.join(TOOLCHAINS).join(key))?;
         match &description.header {
             None if self.no_pch => Some(description),
             Some(header) if !self.no_pch => {
@@ -1513,6 +1542,34 @@ fn description_of(target: &Value, family: Family, compiler: &Path) -> Result<Des
     })
 }
 
+/// Publishes ownership before preparation writes files into the cache.
+/// The caller holds the entry lock. A foreign file at the marker path survives.
+fn mark_toolchain(directory: &Path) -> Result<(), String> {
+    let marker = directory.join(TOOLCHAIN_MARKER);
+    if marked_toolchain(&marker) {
+        return Ok(());
+    }
+    let failed =
+        |error: std::io::Error| format!("{} could not be written: {error}", marker.display());
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(failed)?;
+    temporary
+        .write_all(TOOLCHAIN_MARK.as_bytes())
+        .map_err(failed)?;
+    temporary
+        .persist_noclobber(&marker)
+        .map_err(|error| failed(error.error))?;
+    Ok(())
+}
+
+/// Reads a finished description from a regular file in the cache entry.
+fn cached_description(directory: &Path) -> Option<Description> {
+    let path = directory.join(DESCRIPTION);
+    if !path.is_file() {
+        return None;
+    }
+    read_description(&fs::read_to_string(path).ok()?)
+}
+
 /// A description as `prepare` wrote it, or `None` for text that is not
 /// one.
 fn read_description(text: &str) -> Option<Description> {
@@ -2287,6 +2344,29 @@ mod tests {
         // A debug build that links the optimised libraries builds its
         // runtime library for debugging all the same.
         assert_ne!(ordinary, toolchain(&libexec, Build::Optimised, true).key());
+    }
+
+    #[test]
+    fn cache_ownership_is_published_before_the_toolchain_is_ready() {
+        let cache = tempfile::tempdir().unwrap();
+        let directory = cache.path().join("toolchains/0123456789abcdef");
+        fs::create_dir_all(&directory).unwrap();
+        let _held = super::lock(&directory).unwrap();
+        assert!(!super::owns_toolchain(&directory));
+
+        let marker = directory.join(super::TOOLCHAIN_MARKER);
+        fs::write(&marker, "a file of the user's own").unwrap();
+        assert!(super::mark_toolchain(&directory).is_err());
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "a file of the user's own"
+        );
+
+        fs::remove_file(marker).unwrap();
+        super::mark_toolchain(&directory).unwrap();
+        super::mark_toolchain(&directory).unwrap();
+        assert!(super::owns_toolchain(&directory));
+        assert!(super::cached_description(&directory).is_none());
     }
 
     #[test]

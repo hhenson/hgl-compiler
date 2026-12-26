@@ -25,6 +25,7 @@ use walkdir::WalkDir;
 use super::build::{LOCK, write_if_changed};
 use super::clean::is_output;
 use super::prepare::DIRECTORY;
+use super::sdk;
 use super::stamp::{PreviousBuild, file_digest};
 use crate::case_outcome::place;
 
@@ -108,13 +109,13 @@ impl Files {
 
     fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
         let mut digests = BTreeMap::new();
-        let mut stamps = HashMap::new();
+        let mut outputs = BuildOutputs::default();
         for root in roots.iter().filter(|root| root.is_dir()) {
             // `"../a.hpp"` is found from where the directory is, which a link
             // on the way to it may move with every file under it as it was.
             let real = fs::canonicalize(root).map_err(|error| unseen(root, &error))?;
             digests.insert(root.clone(), format!("the directory {}", location(&real)));
-            read_directory(root, &mut Vec::new(), &mut digests, &mut stamps)?;
+            read_directory(root, &mut Vec::new(), &mut digests, &mut outputs)?;
         }
         Ok(Self { roots, digests })
     }
@@ -147,7 +148,7 @@ fn read_directory(
     directory: &Path,
     through: &mut Vec<Inside>,
     digests: &mut BTreeMap<PathBuf, String>,
-    stamps: &mut HashMap<PathBuf, Option<PreviousBuild>>,
+    outputs: &mut BuildOutputs,
 ) -> Result<(), String> {
     let real = |path: &Path| fs::canonicalize(path).map_err(|error| unseen(path, &error));
     let first = real(directory)?;
@@ -174,10 +175,7 @@ fn read_directory(
             continue;
         }
         // No link is followed below `directory`, so this is its own path.
-        if written_by_hgl(
-            &first.join(path.strip_prefix(directory).unwrap_or(path)),
-            stamps,
-        ) {
+        if outputs.contains(&first.join(path.strip_prefix(directory).unwrap_or(path))) {
             continue;
         }
         let kind = if entry.path_is_symlink() {
@@ -200,7 +198,7 @@ fn read_directory(
                 .iter()
                 .any(|(from, to)| target.starts_with(from) && to.starts_with(&target));
             if !read {
-                read_directory(path, through, digests, stamps)?;
+                read_directory(path, through, digests, outputs)?;
             }
             through.pop();
             // `link/../a.hpp` is found from where the link leads, which the
@@ -216,7 +214,7 @@ fn read_directory(
                 // A compiler may know a file by where it is and not by what
                 // it holds: `#pragma once` reads two alike both.
                 let target = real(path)?;
-                let held = if written_by_hgl(&target, stamps) {
+                let held = if outputs.contains(&target) {
                     // It follows from what the key holds already, and a
                     // provider's `.inputs` would take in its own digest.
                     "written by hgl".to_string()
@@ -241,50 +239,60 @@ fn location(path: &Path) -> blake3::Hash {
     blake3::hash(path.as_os_str().as_encoded_bytes())
 }
 
-/// Whether `real`, a file's own path with no link in it, is one a build
-/// writes. A link above a provider directory can lead the scan to a build's
-/// workspace or to the cache: to read them would make each build's key the
-/// last one's output. Both hold their lock, whichever build made them.
-///
-/// Files under `obj/` are excluded only when recorded with a matching digest
-/// in the workspace's stamps (`.hgl-built.json` or `.hgl-previous-build.json`),
-/// tying exclusion to actual compiler outputs rather than names alone (#2800).
-fn written_by_hgl(real: &Path, stamps: &mut HashMap<PathBuf, Option<PreviousBuild>>) -> bool {
-    real.ancestors()
-        .skip(1)
-        .enumerate()
-        .any(|(above, directory)| {
-            if !directory.join(LOCK).is_file() {
-                return false;
-            }
-            // All of a toolchain's directory is made by the build of it.
-            if directory.parent().and_then(Path::file_name) == Some("toolchains".as_ref()) {
-                return true;
-            }
-            // The deepest of a workspace's outputs is `obj/modules/a.o`.
-            if above >= 3 {
-                return false;
-            }
-            let Ok(relative) = real.strip_prefix(directory) else {
-                return false;
-            };
-            if is_output(relative) {
-                return true;
-            }
-            let parts: Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect();
-            if let Some(parts) = parts
-                && parts.first().copied() == Some("obj")
-            {
-                let relative = parts.join("/");
-                let previous = stamps
+/// Ownership evidence read once per locked directory during a provider scan.
+#[derive(Default)]
+struct BuildOutputs {
+    toolchains: HashMap<PathBuf, bool>,
+    stamps: HashMap<PathBuf, Option<PreviousBuild>>,
+}
+
+impl BuildOutputs {
+    /// Detects native build output at a canonical path. A link above a
+    /// provider directory can reach a workspace or a toolchain cache.
+    /// Including those outputs would make a build depend on its own products.
+    fn contains(&mut self, real: &Path) -> bool {
+        real.ancestors()
+            .skip(1)
+            .enumerate()
+            .any(|(above, directory)| {
+                if !directory.join(LOCK).is_file() {
+                    return false;
+                }
+                if *self
+                    .toolchains
                     .entry(directory.to_path_buf())
-                    .or_insert_with(|| PreviousBuild::read_dir(directory));
-                return previous
-                    .as_ref()
-                    .is_some_and(|previous| previous.matches_artifact(directory, &relative));
-            }
-            false
-        })
+                    .or_insert_with(|| sdk::owns_toolchain(directory))
+                {
+                    return true;
+                }
+                // The deepest of a workspace's outputs is `obj/modules/a.o`.
+                if above >= 3 {
+                    return false;
+                }
+                let Ok(relative) = real.strip_prefix(directory) else {
+                    return false;
+                };
+                if is_output(real, relative) {
+                    return true;
+                }
+                let parts: Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect();
+                if let Some(parts) = parts
+                    && parts.first().copied() == Some("obj")
+                {
+                    // Flag-dependent side products also need matching stamped
+                    // digests, since their names can collide with inputs (#2800).
+                    let relative = parts.join("/");
+                    let previous = self
+                        .stamps
+                        .entry(directory.to_path_buf())
+                        .or_insert_with(|| PreviousBuild::read_dir(directory));
+                    return previous
+                        .as_ref()
+                        .is_some_and(|previous| previous.matches_artifact(directory, &relative));
+                }
+                false
+            })
+    }
 }
 
 /// Why a build stops at `path`: a directory that is there and is not listed
@@ -1017,15 +1025,30 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
-        // A workspace, one whose own directory is the project's, and a
-        // cache's toolchain, each with the lock a build takes first.
-        for held in ["build", ".", "cache/toolchains/k"] {
+        // Workspaces and toolchains share a lock. Only the marked and
+        // prepared cache entries own their whole directory (#3477).
+        let marked = "cache/toolchains/0123456789abcdef";
+        let prepared = "cache/toolchains/fedcba9876543210";
+        let ordinary = "toolchains/0000000000000000";
+        for held in ["build", ".", marked, prepared, ordinary] {
             write(&format!("{held}/{LOCK}"), "");
         }
+        write(
+            &format!("{marked}/.hgl-toolchain"),
+            "HGL hgraph toolchain cache\n",
+        );
+        write(
+            &format!("{prepared}/description.json"),
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        );
+        write(&format!("{ordinary}/description.json"), "{}");
         fs::create_dir_all(&root).unwrap();
         std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
         // A link to an output holds where it leads alone.
-        write("build/modules/prov-m.inputs", "first");
+        write(
+            "build/modules/prov-m.inputs",
+            &format!("{GENERATED_HEADER}\nfirst"),
+        );
         std::os::unix::fs::symlink("../../build/modules/prov-m.inputs", root.join("inputs"))
             .unwrap();
         let roots = BTreeSet::from([root.clone()]);
@@ -1052,10 +1075,17 @@ mod tests {
             "build/debug-sources/m.hgl.source",
             "modules/prov-m.inputs",
             "build.ninja",
-            "cache/toolchains/k/toolchain.json",
-            "cache/toolchains/k/runtime-build/deep/er/a.o",
+            &format!("{marked}/runtime-build/deep/er/a.o"),
+            &format!("{prepared}/runtime-build/deep/er/a.o"),
         ] {
-            write(output, "second");
+            if [".cpp", ".h", ".inputs"]
+                .iter()
+                .any(|suffix| output.ends_with(suffix))
+            {
+                write(output, &format!("{GENERATED_HEADER}\nsecond"));
+            } else {
+                write(output, "second");
+            }
             assert!(files.unchanged().unwrap(), "{output}");
         }
         // Actual compiled objects and compiler side products (such as `-gsplit-dwarf`
@@ -1099,6 +1129,7 @@ mod tests {
             "a.hpp",
             "build/config.hpp",
             "build/modules/own.hpp",
+            "build/modules/mod-options.h",
             "build/obj/value.hpp",
             "build/obj/mod-m.o",
             "build/obj/modules/value.hpp",
@@ -1110,7 +1141,7 @@ mod tests {
             "build/obj/applications/value.hpp",
             "build/obj/applications/app-m.hpp",
             "modules/own.hpp",
-            "toolchains/k/a.hpp",
+            &format!("{ordinary}/a.hpp"),
         ] {
             let files = Files::read(roots.clone()).unwrap();
             write(input, "first");

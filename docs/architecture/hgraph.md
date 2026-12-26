@@ -618,8 +618,8 @@ family and version, the build banner from the same predefined-macro probe,
 the selected `ld.lld` version, the flags, the runtime library's sources,
 the [precompiled header setting](cli.md#precompiled-c-header)
 and the compiler's environment (`MACOSX_DEPLOYMENT_TARGET` and `SDKROOT`
-on macOS). Under a lock, the runtime
-library is configured, built and installed with CMake; a small CMake
+on macOS). Under a lock, the driver marks the cache entry before CMake
+configures, builds and installs the runtime library. A small CMake
 project of the driver's own, a program linked with it, is configured,
 and CMake's file API describes how CMake compiles and links it, which
 is the description every generated unit is built with
@@ -714,8 +714,10 @@ core, every file under `native/hgraph/` of each tree the sources are in and
 where each link to a directory there leads, where each source's providers
 are kept or why it has none, the HGL compiler version and executable
 contents, the prepared toolchain and flags, and any application
-replacements. The inventory
-records whether the tests were built. `hgl run` and `hgl test` reuse the
+replacements. Provider scans skip toolchain entries identified by their cache
+marker or a valid description. In workspaces, the scan and cleanup recognise
+generated C++ sources and provider digests by their compiler header.
+The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
 A rebuild atomically moves the previous stamp aside. A failed or interrupted
 build leaves no runnable stamp. Its predecessor's digests remain available

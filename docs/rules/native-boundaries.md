@@ -108,6 +108,8 @@ hgraph: partial
 - A build refuses a provider whose committed header is not what the declarations give,
   before it compiles any C++, and one that lacks a declared function or defines it with
   another signature, before anything is linked or run.
+- Removing a required provider source or header invalidates a reusable build and reports
+  the missing file. Edits to handwritten includes also invalidate reuse.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
 - Left: user-supplied native candidates, non-HGL temporal bodies,
