@@ -75,7 +75,8 @@ with open(listed, "w", encoding="utf-8") as out:
 tracked = subprocess.run(
     ["git", "ls-files", "-z", "--recurse-submodules"], stdout=subprocess.PIPE, check=True
 ).stdout
-with tarfile.open(f"{build}/{name}.tar.gz", "w:gz", compresslevel=1) as tar:
+# Level 1 exceeded the builder's 256 MiB limit even with stripped binaries.
+with tarfile.open(f"{build}/{name}.tar.gz", "w:gz", compresslevel=6) as tar:
     tar.add(f"{build}/hgl-tests", "hgl-tests")
     tar.add(listed, "tree/target/debug/programs.json")
     for path in map(os.fsdecode, filter(None, tracked.split(b"\0"))):
