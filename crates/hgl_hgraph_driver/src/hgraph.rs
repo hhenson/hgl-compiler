@@ -254,7 +254,9 @@ impl BuildSession {
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
         self.inputs = sources.trees.clone();
-        let key = Files::of(&sources.trees).and_then(|files| {
+        let selected = sdk::toolchain_directory(&self.workspace.cache, &self.toolchain_key);
+        let key = Files::of(&sources.trees, selected).and_then(|files| {
+            self.workspace.inputs.extend(files.input_paths())?;
             self.files = files;
             stamp::key(
                 &sources.files,
@@ -354,6 +356,7 @@ impl BuildSession {
         );
         interrupt.check()?;
         let description = description?;
+        self.workspace.check_outputs(output, &plan)?;
         self.workspace.write(
             output,
             providers,

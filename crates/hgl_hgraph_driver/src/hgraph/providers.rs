@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hgl_diagnostics::Location;
-use hgl_driver::tree::{SourceTrees, Tree, TreeKind};
+use hgl_driver::tree::{SourcePath, SourceTrees, Tree, TreeKind};
 use hgl_hgraph::provider::{Committed, Defined, FORMAT, Function, marked, no_provider};
 use hgl_hgraph::{GENERATED_HEADER, Native, Output};
 use hgl_source::SourceMap;
@@ -92,42 +92,78 @@ pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Root> {
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Files {
     roots: BTreeSet<PathBuf>,
+    toolchain: Option<PathBuf>,
+    scanned: ScannedFiles,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct ScannedFiles {
     /// The digest of each file, or why it has none: an editor's dangling
     /// lock file is no reason to stop, and what cannot be opened here cannot
     /// be compiled. A provider directory and each link to a file or a
     /// directory hold where they lead.
     digests: BTreeMap<PathBuf, String>,
+    /// Regular handwritten files, including names reached through links.
+    inputs: Vec<SourcePath>,
 }
 
 impl Files {
     /// The files of the trees in `trees`, as they are now. It fails where
     /// a file could be compiled from and not be seen here: a build that did
     /// not know it would be reused after an edit to it.
-    pub(super) fn of(trees: &SourceTrees) -> Result<Self, String> {
-        Self::read(trees.all().map(directory).collect())
+    pub(super) fn of(trees: &SourceTrees, toolchain: PathBuf) -> Result<Self, String> {
+        Self::scan(trees.all().map(directory).collect(), Some(toolchain))
     }
 
+    #[cfg(test)]
     fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
-        let mut digests = BTreeMap::new();
-        let mut outputs = BuildOutputs::default();
+        Self::scan(roots, None)
+    }
+
+    fn scan(roots: BTreeSet<PathBuf>, toolchain: Option<PathBuf>) -> Result<Self, String> {
+        let mut scanned = ScannedFiles::default();
+        let mut outputs = BuildOutputs {
+            // The cache prefix can be a symlink. Resolve it without giving a
+            // symlink at the entry itself ownership of its target.
+            selected_toolchain: toolchain.as_ref().and_then(|entry| {
+                let parent = fs::canonicalize(entry.parent()?).ok()?;
+                Some(parent.join(entry.file_name()?))
+            }),
+            ..BuildOutputs::default()
+        };
         for root in roots.iter().filter(|root| root.is_dir()) {
             // `"../a.hpp"` is found from where the directory is, which a link
             // on the way to it may move with every file under it as it was.
             let real = fs::canonicalize(root).map_err(|error| unseen(root, &error))?;
-            digests.insert(root.clone(), format!("the directory {}", location(&real)));
-            read_directory(root, &mut Vec::new(), &mut digests, &mut outputs)?;
+            scanned
+                .digests
+                .insert(root.clone(), format!("the directory {}", location(&real)));
+            read_directory(root, &mut Vec::new(), &mut scanned, &mut outputs)?;
         }
-        Ok(Self { roots, digests })
+        scanned
+            .inputs
+            .sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(Self {
+            roots,
+            toolchain,
+            scanned,
+        })
     }
 
     /// Whether nothing has changed since these were read.
     pub(super) fn unchanged(&self) -> Result<bool, String> {
-        Ok(*self == Self::read(self.roots.clone())?)
+        Ok(*self == Self::scan(self.roots.clone(), self.toolchain.clone())?)
+    }
+
+    /// The input identities that must be protected before writing outputs.
+    pub(super) fn input_paths(&self) -> impl Iterator<Item = &SourcePath> {
+        self.scanned.inputs.iter()
     }
 
     /// Each file and its digest, in a fixed order.
     pub(super) fn digests(&self) -> impl Iterator<Item = (&Path, &str)> {
-        self.digests
+        self.scanned
+            .digests
             .iter()
             .map(|(path, digest)| (path.as_path(), digest.as_str()))
     }
@@ -137,7 +173,7 @@ impl Files {
 /// own paths with no link in them.
 type Inside = (PathBuf, PathBuf);
 
-/// Adds to `digests` what is under `directory`, which may be a link. `through`
+/// Scans what is under `directory`, which may be a link. `through`
 /// is how it was reached: the directories passed before each link on the way.
 ///
 /// A link is followed, as the compiler follows it. That is done here and not
@@ -147,7 +183,7 @@ type Inside = (PathBuf, PathBuf);
 fn read_directory(
     directory: &Path,
     through: &mut Vec<Inside>,
-    digests: &mut BTreeMap<PathBuf, String>,
+    scanned: &mut ScannedFiles,
     outputs: &mut BuildOutputs,
 ) -> Result<(), String> {
     let real = |path: &Path| fs::canonicalize(path).map_err(|error| unseen(path, &error));
@@ -160,7 +196,9 @@ fn read_directory(
                 match error.io_error() {
                     // It is gone, or in a directory nothing can be opened in.
                     Some(error) if unopened(error) && !path.is_dir() => {
-                        digests.insert(path.to_path_buf(), error.kind().to_string());
+                        scanned
+                            .digests
+                            .insert(path.to_path_buf(), error.kind().to_string());
                         continue;
                     }
                     Some(error) => return Err(unseen(path, error)),
@@ -182,7 +220,9 @@ fn read_directory(
             match fs::metadata(path) {
                 Ok(found) => found.file_type(),
                 Err(error) if unopened(&error) || leads_nowhere(&error) => {
-                    digests.insert(path.to_path_buf(), error.kind().to_string());
+                    scanned
+                        .digests
+                        .insert(path.to_path_buf(), error.kind().to_string());
                     continue;
                 }
                 Err(error) => return Err(unseen(path, &error)),
@@ -198,7 +238,7 @@ fn read_directory(
                 .iter()
                 .any(|(from, to)| target.starts_with(from) && to.starts_with(&target));
             if !read {
-                read_directory(path, through, digests, outputs)?;
+                read_directory(path, through, scanned, outputs)?;
             }
             through.pop();
             // `link/../a.hpp` is found from where the link leads, which the
@@ -219,17 +259,19 @@ fn read_directory(
                     // provider's `.inputs` would take in its own digest.
                     "written by hgl".to_string()
                 } else {
+                    scanned.inputs.push(SourcePath::given(path.to_path_buf()));
                     content(path)?
                 };
                 format!("a link to the file {}, {held}", location(&target))
             } else {
+                scanned.inputs.push(SourcePath::given(path.to_path_buf()));
                 content(path)?
             }
         } else {
             // To open a pipe waits for its writer.
             "not a regular file".to_string()
         };
-        digests.insert(path.to_path_buf(), digest);
+        scanned.digests.insert(path.to_path_buf(), digest);
     }
     Ok(())
 }
@@ -242,6 +284,7 @@ fn location(path: &Path) -> blake3::Hash {
 /// Ownership evidence read once per locked directory during a provider scan.
 #[derive(Default)]
 struct BuildOutputs {
+    selected_toolchain: Option<PathBuf>,
     toolchains: HashMap<PathBuf, bool>,
     stamps: HashMap<PathBuf, Option<PreviousBuild>>,
 }
@@ -251,6 +294,16 @@ impl BuildOutputs {
     /// provider directory can reach a workspace or a toolchain cache.
     /// Including those outputs would make a build depend on its own products.
     fn contains(&mut self, real: &Path) -> bool {
+        // An interrupted build from an older compiler can leave this entry
+        // without a description or marker. Preparation will claim it, so both
+        // scans use the selected cache path from the start.
+        if self
+            .selected_toolchain
+            .as_ref()
+            .is_some_and(|entry| real.starts_with(entry))
+        {
+            return true;
+        }
         real.ancestors()
             .skip(1)
             .enumerate()
@@ -272,25 +325,15 @@ impl BuildOutputs {
                 let Ok(relative) = real.strip_prefix(directory) else {
                     return false;
                 };
-                if is_output(real, relative) {
-                    return true;
-                }
-                let parts: Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect();
-                if let Some(parts) = parts
-                    && parts.first().copied() == Some("obj")
-                {
-                    // Flag-dependent side products also need matching stamped
-                    // digests, since their names can collide with inputs (#2800).
-                    let relative = parts.join("/");
+                is_output(real, relative, |relative| {
                     let previous = self
                         .stamps
                         .entry(directory.to_path_buf())
                         .or_insert_with(|| PreviousBuild::read_dir(directory));
-                    return previous
+                    previous
                         .as_ref()
-                        .is_some_and(|previous| previous.matches_artifact(directory, &relative));
-                }
-                false
+                        .is_some_and(|previous| previous.matches_artifact(directory, relative))
+                })
             })
     }
 }
@@ -1030,7 +1073,8 @@ mod tests {
         let marked = "cache/toolchains/0123456789abcdef";
         let prepared = "cache/toolchains/fedcba9876543210";
         let ordinary = "toolchains/0000000000000000";
-        for held in ["build", ".", marked, prepared, ordinary] {
+        let old_fake_cache = "cache/toolchains/k";
+        for held in ["build", ".", marked, prepared, ordinary, old_fake_cache] {
             write(&format!("{held}/{LOCK}"), "");
         }
         write(
@@ -1068,13 +1112,10 @@ mod tests {
             "build/modules/prov-m.inputs",
             "build/tests/test-m.cpp",
             "build/applications/app-m.cpp",
-            "build/bin/test-m",
-            "build/run/app-m",
-            "build/results/test-m.0.txt",
             "build/debug-results/m.txt",
-            "build/debug-sources/m.hgl.source",
             "modules/prov-m.inputs",
             "build.ninja",
+            &format!("{marked}/hgl_pch.h"),
             &format!("{marked}/runtime-build/deep/er/a.o"),
             &format!("{prepared}/runtime-build/deep/er/a.o"),
         ] {
@@ -1098,6 +1139,10 @@ mod tests {
             "obj/modules/mod-m.cpp.364r.final",
             "obj/tests/test-m.o",
             "obj/applications/app-m.o",
+            "bin/test-m",
+            "run/app-m",
+            "results/test-m.0.txt",
+            "debug-sources/m.hgl.source",
         ];
         let stamp = serde_json::json!({
             "version": 2,
@@ -1107,10 +1152,14 @@ mod tests {
                 {"path": "obj/modules/prov-m.o", "digest": digest},
                 {"path": "obj/tests/test-m.o", "digest": digest},
                 {"path": "obj/applications/app-m.o", "digest": digest},
+                {"path": "bin/test-m", "digest": digest},
+                {"path": "run/app-m", "digest": digest},
             ],
             "retained_artifacts": [
                 {"path": "obj/modules/prov-m.dwo", "digest": digest},
                 {"path": "obj/modules/mod-m.cpp.364r.final", "digest": digest},
+                {"path": "results/test-m.0.txt", "digest": digest},
+                {"path": "debug-sources/m.hgl.source", "digest": digest},
             ]
         });
         write("build/.hgl-built.json", &stamp.to_string());
@@ -1118,12 +1167,14 @@ mod tests {
             write(&format!("build/{output}"), "second");
             assert!(files.unchanged().unwrap(), "{output}");
         }
-        // Editing a previously recorded dump makes it a user input again.
-        let edited_dump = Files::read(roots.clone()).unwrap();
-        write("build/obj/modules/mod-m.cpp.364r.final", "edited");
-        assert!(!edited_dump.unchanged().unwrap());
-        write("build/obj/modules/mod-m.cpp.364r.final", "second");
-        assert!(edited_dump.unchanged().unwrap());
+        // Editing a recorded product makes it a user input again.
+        let built = Files::read(roots.clone()).unwrap();
+        for output in ["build/obj/modules/mod-m.cpp.364r.final", "build/run/app-m"] {
+            write(output, "edited");
+            assert!(!built.unchanged().unwrap(), "{output}");
+            write(output, "second");
+            assert!(built.unchanged().unwrap(), "{output}");
+        }
 
         for input in [
             "a.hpp",
@@ -1140,8 +1191,12 @@ mod tests {
             "build/obj/tests/test-m.hpp",
             "build/obj/applications/value.hpp",
             "build/obj/applications/app-m.hpp",
+            "build/bin/test-options.h",
+            "build/run/app-options.h",
             "modules/own.hpp",
             &format!("{ordinary}/a.hpp"),
+            &format!("{old_fake_cache}/toolchain.json"),
+            &format!("{old_fake_cache}/runtime-build/deep/er/a.o"),
         ] {
             let files = Files::read(roots.clone()).unwrap();
             write(input, "first");
@@ -1150,6 +1205,30 @@ mod tests {
             write(input, "second");
             assert!(!edited.unchanged().unwrap(), "{input} edit");
         }
+    }
+
+    /// A selected, partially prepared legacy cache may gain its marker
+    /// during a build. An unselected lock-only entry remains an input.
+    #[cfg(unix)]
+    #[test]
+    fn preparing_the_selected_toolchain_keeps_provider_inputs_stable() {
+        let project = tempdir().unwrap();
+        let root = project.path().join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        let cache = project.path().join("cache/toolchains/0123456789abcdef");
+        fs::create_dir_all(cache.join("runtime-source")).unwrap();
+        fs::write(cache.join(LOCK), "").unwrap();
+        fs::write(cache.join("runtime-source/CMakeLists.txt"), "partial").unwrap();
+
+        let roots = BTreeSet::from([root]);
+        let without_selection = Files::read(roots.clone()).unwrap();
+        let selected = Files::scan(roots, Some(cache.clone())).unwrap();
+        fs::write(cache.join(".hgl-toolchain"), "HGL hgraph toolchain cache\n").unwrap();
+        fs::write(cache.join("runtime-source/CMakeLists.txt"), "prepared").unwrap();
+
+        assert!(!without_selection.unchanged().unwrap());
+        assert!(selected.unchanged().unwrap());
     }
 
     /// NATIVE-7, #2800: user headers placed directly under `obj/` or beside

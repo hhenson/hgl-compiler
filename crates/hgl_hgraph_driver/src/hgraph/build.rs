@@ -608,11 +608,9 @@ impl Workspace {
     /// what they need, every object is compiled first, and each provider's
     /// is held to its header before anything is linked (NATIVE-7).
     ///
-    /// Records every newly-created or modified object and compiler side
-    /// product matching the planned object stems in `.hgl-previous-build.json`
-    /// even if Ninja fails, so provider scanning distinguishes real compiler
-    /// products (including arbitrary flag dumps such as `-fdump-rtl-final`)
-    /// from user files under `obj/` (#2800).
+    /// Records linked executables, newly created or modified objects, and
+    /// compiler side products matching the planned object stems in
+    /// `.hgl-previous-build.json`, even if Ninja fails (#2800, #3477).
     pub(super) fn build(
         &self,
         ninja: &Path,
@@ -658,7 +656,15 @@ impl Workspace {
             }
             self.build_targets(ninja, targets, counted, jobs, interrupt)
         })();
-        let written = changed_object_outputs(&self.directory, &prefixes, &before);
+        let mut written = changed_object_outputs(&self.directory, &prefixes, &before);
+        // Before Ninja, every planned executable was verified or removed.
+        // Record those present now so the final provider scan skips them.
+        written.extend(
+            artifacts
+                .iter()
+                .filter(|path| path.starts_with("bin/") || path.starts_with("run/"))
+                .cloned(),
+        );
         let recorded = Stamp::record_previous_optional(self, &written);
         result?;
         recorded?;

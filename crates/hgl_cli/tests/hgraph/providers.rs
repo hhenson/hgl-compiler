@@ -935,6 +935,43 @@ fn missing_provider_under_toolchains(name: &str, missing: &str) {
     missing_twice_input(&root, "cold", &format!("cold missing {name}"), missing);
 }
 
+/// NATIVE-7, #3477: a locked project cannot borrow another directory's cache
+/// ownership, even under a hash-shaped name.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn symlinked_toolchain_evidence_does_not_hide_providers() {
+    if !sdk_named() {
+        return;
+    }
+    for (evidence, contents, missing) in [
+        (
+            "description.json",
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+            "twice.cpp",
+        ),
+        (
+            ".hgl-toolchain",
+            "HGL hgraph toolchain cache\n",
+            "twice.hpp",
+        ),
+    ] {
+        let root = twice_project(&format!(
+            "providers/borrowed-{evidence}/toolchains/0123456789abcdef"
+        ));
+        let foreign = root.parent().unwrap().join("fedcba9876543210");
+        write(&foreign, ".hgl-lock", "");
+        let target = write(&foreign, evidence, contents);
+        std::os::unix::fs::symlink(target, root.join(evidence)).unwrap();
+
+        built_twice(&root, ".", &format!("cold with borrowed {evidence}"), false);
+        built_twice(&root, ".", &format!("warm with borrowed {evidence}"), true);
+        fs::remove_file(root.join("native/hgraph/demo").join(missing)).unwrap();
+        missing_twice_input(&root, ".", &format!("warm without {missing}"), missing);
+        missing_twice_input(&root, "cold", &format!("cold without {missing}"), missing);
+    }
+}
+
 /// NATIVE-7, #2544, #2800, #3477: a link above the providers leads the scan into a
 /// build directory in the project. What the build writes there is no input:
 /// the first build succeeds, the next reuses it, and a header of the
@@ -986,6 +1023,119 @@ fn a_build_directory_a_link_reaches_is_no_input() {
     fs::remove_file(root.join("build/modules/mod-options.h")).unwrap();
     missing_twice_input(&root, "build", "warm missing include", "mod-options.h");
     missing_twice_input(&root, "cold", "cold missing include", "mod-options.h");
+}
+
+/// NATIVE-7, #3477: handwritten includes with executable-like names are
+/// tracked by both the reuse key and the provider's input digest.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn handwritten_headers_beside_executables_are_provider_inputs() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/headers-beside-executables");
+    let headers = [
+        (
+            "bin/test-options.h",
+            "#define OFFSET 0\n",
+            "#define OFFSET (1 - 1)\n",
+        ),
+        (
+            "run/app-options.h",
+            "#define SCALE 2\n",
+            "#define SCALE (1 + 1)\n",
+        ),
+    ];
+    for (header, original, _) in headers {
+        write(&root.join("build"), header, original);
+    }
+    let body = twice(TWICE_BODY).replace("2 *", "(SCALE + OFFSET) *");
+    write(
+        &root,
+        "native/hgraph/demo/twice.cpp",
+        &format!(
+            "#include \"../up/build/bin/test-options.h\"\n\
+             #include \"../up/build/run/app-options.h\"\n\
+             {body}"
+        ),
+    );
+    std::os::unix::fs::symlink("../..", root.join("native/hgraph/up")).unwrap();
+    built_twice(&root, "build", "cold with both headers", false);
+    built_twice(&root, "build", "warm with both headers", true);
+
+    let inputs = root.join("build/modules/prov-demo-twice.inputs");
+    for (header, _, edit) in headers {
+        let before = fs::read(&inputs).unwrap();
+        let path = write(&root.join("build"), header, edit);
+        built_twice(&root, "build", &format!("warm edit to {header}"), false);
+        assert_ne!(fs::read(&inputs).unwrap(), before, "{header}");
+        built_twice(&root, "build", &format!("warm with edited {header}"), true);
+        fs::remove_file(&path).unwrap();
+        missing_twice_input(&root, "build", &format!("warm without {header}"), header);
+        let (directory, _) = header.split_once('/').unwrap();
+        let cold = format!("cold-{directory}");
+        missing_twice_input(&root, &cold, &format!("cold without {header}"), header);
+        fs::write(path, edit).unwrap();
+        built_twice(
+            &root,
+            "build",
+            &format!("first recovery with {header}"),
+            false,
+        );
+        built_twice(
+            &root,
+            "build",
+            &format!("warm after restoring {header}"),
+            true,
+        );
+    }
+}
+
+/// NATIVE-7, #3477: check all output paths before a generated header
+/// replaces a handwritten include reached through a directory link.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn generated_headers_cannot_overwrite_linked_provider_inputs() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/generated-header-collision");
+    let header = "build/modules/mod-demo-twice.h";
+    let handwritten = "#define PICKED 2\n";
+    write(&root, header, handwritten);
+    let source = "native/hgraph/demo/twice.cpp";
+    let provider = format!(
+        "#include \"../up/{header}\"\n{}",
+        twice(TWICE_BODY).replace("2 *", "PICKED *")
+    );
+    write(&root, source, &provider);
+    std::os::unix::fs::symlink("../..", root.join("native/hgraph/up")).unwrap();
+    let (status, output, errors) = hgl(
+        &root,
+        &["build", "--tests", "--format", "json", "--out", "build"],
+    );
+    assert_eq!(fs::read(root.join(header)).unwrap(), handwritten.as_bytes());
+    assert_eq!(status, Some(2), "{output}{errors}");
+    assert!(
+        errors.contains("would overwrite input") && errors.contains("mod-demo-twice.h"),
+        "{errors}"
+    );
+    assert!(!root.join("build/build.ninja").exists());
+    assert_eq!(fs::read_dir(root.join("build/modules")).unwrap().count(), 1);
+
+    let safe = "build/modules/mod-options.h";
+    fs::rename(root.join(header), root.join(safe)).unwrap();
+    write(&root, source, &provider.replace(header, safe));
+    built_twice(
+        &root,
+        "build",
+        "first build after moving the include",
+        false,
+    );
+    built_twice(&root, "build", "warm after moving the include", true);
+    assert_eq!(fs::read(root.join(safe)).unwrap(), handwritten.as_bytes());
 }
 
 /// LIB-12, #519: roots given on the command line have no tree, and a native

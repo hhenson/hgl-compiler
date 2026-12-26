@@ -720,9 +720,12 @@ core, every file under `native/hgraph/` of each tree the sources are in and
 where each link to a directory there leads, where each source's providers
 are kept or why it has none, the HGL compiler version and executable
 contents, the prepared toolchain and flags, and any application
-replacements. Provider scans skip toolchain entries identified by their cache
-marker or a valid description. In workspaces, the scan and cleanup recognise
-generated C++ sources and provider digests by their compiler header.
+replacements. Provider scans skip the selected toolchain's cache entry during
+preparation and recovery. Other entries need a local cache marker or a valid
+local description. In workspaces, generated C++ sources and provider digests
+need their compiler header, and compiled or linked outputs need a matching
+stamp digest. The output preflight protects scanned provider inputs alongside
+discovered HGL sources.
 The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
 A rebuild atomically moves the previous stamp aside. A failed or interrupted

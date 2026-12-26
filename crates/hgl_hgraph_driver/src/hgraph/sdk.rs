@@ -101,6 +101,11 @@ const TOOLCHAINS: &str = "toolchains";
 const TOOLCHAIN_MARKER: &str = ".hgl-toolchain";
 const TOOLCHAIN_MARK: &str = "HGL hgraph toolchain cache\n";
 
+/// The entry reserved for the toolchain selected for this build.
+pub(super) fn toolchain_directory(cache: &Path, key: &str) -> PathBuf {
+    cache.join(TOOLCHAINS).join(key)
+}
+
 /// Whether a locked directory holds a toolchain cache entry. The marker
 /// covers preparation in progress, and the description covers older entries.
 pub(super) fn owns_toolchain(directory: &Path) -> bool {
@@ -121,7 +126,12 @@ pub(super) fn owns_toolchain(directory: &Path) -> bool {
 }
 
 fn marked_toolchain(marker: &Path) -> bool {
-    marker.is_file() && fs::read_to_string(marker).is_ok_and(|text| text == TOOLCHAIN_MARK)
+    local_regular_file(marker)
+        && fs::read_to_string(marker).is_ok_and(|text| text == TOOLCHAIN_MARK)
+}
+
+fn local_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 /// The flags that confine every CMake configure of a toolchain to the SDK
@@ -669,7 +679,7 @@ impl Toolchain {
         // The phase holds the wait for another run making the library,
         // and the check that it is made, as well as its build.
         hgl_driver::progress::begin(hgl_driver::progress::Phase::Runtime);
-        let directory = cache.join(TOOLCHAINS).join(key);
+        let directory = toolchain_directory(cache, key);
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         // Two runs that both find the toolchain unprepared make it once.
@@ -703,7 +713,7 @@ impl Toolchain {
     /// Reads a toolchain that has already been prepared. Its description
     /// is published by an atomic rename after preparation succeeds.
     pub(super) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
-        let description = cached_description(&cache.join(TOOLCHAINS).join(key))?;
+        let description = cached_description(&toolchain_directory(cache, key))?;
         match &description.header {
             None if self.no_pch => Some(description),
             Some(header) if !self.no_pch => {
@@ -1564,7 +1574,7 @@ fn mark_toolchain(directory: &Path) -> Result<(), String> {
 /// Reads a finished description from a regular file in the cache entry.
 fn cached_description(directory: &Path) -> Option<Description> {
     let path = directory.join(DESCRIPTION);
-    if !path.is_file() {
+    if !local_regular_file(&path) {
         return None;
     }
     read_description(&fs::read_to_string(path).ok()?)

@@ -109,10 +109,12 @@ fn owns_generated_source(path: &Path, dir: &str, name: &str) -> io::Result<bool>
 /// that a provider's input scan should skip. Generated sources and provider
 /// digests require the same ownership evidence as cleanup.
 ///
-/// Files under `obj/` require a matching stamp digest in the provider scan.
-pub(super) fn is_output(real: &Path, relative: &Path) -> bool {
-    let parts: Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect();
-    let Some((&name, directories)) = parts.as_deref().and_then(<[_]>::split_last) else {
+/// Compiled, linked and recorded optional files require a matching stamp digest.
+pub(super) fn is_output(real: &Path, relative: &Path, recorded: impl FnOnce(&str) -> bool) -> bool {
+    let Some(parts): Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect() else {
+        return false;
+    };
+    let Some((&name, directories)) = parts.split_last() else {
         return false;
     };
     let dir = directories.join("/");
@@ -124,11 +126,10 @@ pub(super) fn is_output(real: &Path, relative: &Path) -> bool {
                 || STAMP_FILES.contains(&name)
                 || NINJA_FILES.contains(&name)
         }
-        "obj" | "obj/modules" | "obj/tests" | "obj/applications" => false,
         "debug-results" => name.ends_with(".txt"),
         _ => {
             // If ownership cannot be read, the scan handles the path as an input.
-            is_recorded_product_name(dir, name)
+            (is_recorded_product_name(dir, name) && recorded(&parts.join("/")))
                 || owns_generated_source(real, dir, name).unwrap_or(false)
         }
     }
