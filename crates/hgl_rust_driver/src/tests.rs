@@ -171,6 +171,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         },
         // `CARGO_BUILD_JOBS` says, which the builder sets.
         jobs: None,
+        no_pch: false,
     }
 }
 

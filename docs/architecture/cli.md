@@ -235,6 +235,18 @@ nothing.
 - It is no part of a build's identity: another number builds nothing again.
 - It is not a limit across commands: two commands run at once each take N.
 
+## Precompiled C++ header
+
+By default, `hgl build`, `hgl test --target hgraph` and `hgl run` precompile
+the runtime header once per toolchain. Use `--no-pch` to skip building and
+using it when a compiler cache such as ccache bypasses those compilations.
+Set `HGL_NO_PCH=true` for the same effect across commands, including commands
+started by a test suite. Unset it or set it to `false` for the default.
+
+Each mode has its own [cached toolchain](hgraph.md). Keep the setting the
+same across commands to reuse a build. It has no effect on a command
+that compiles no C++.
+
 ## Running an application
 
 `hgl run ROOT... [--application PATH] [--arg NAME=VALUE]... [--config

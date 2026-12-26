@@ -37,6 +37,7 @@ pub(super) struct BuildRequest<'a> {
     running: bool,
     limits: LimitArgs,
     jobs: Option<NonZeroUsize>,
+    no_pch: bool,
     replacements: Replacements<'a>,
 }
 
@@ -56,6 +57,28 @@ pub(super) enum TestFailure {
 }
 
 impl<'a> BuildRequest<'a> {
+    /// A build with the requested inventory, including a clean rebuild.
+    fn for_build(arguments: &'a BuildArgs, clean: bool) -> Self {
+        Self {
+            roots: &arguments.roots,
+            keep: arguments.out.as_deref(),
+            debug: arguments.debug,
+            tests: arguments.tests,
+            compile_commands: arguments.compile_commands,
+            clean,
+            running: false,
+            limits: arguments.limits,
+            jobs: arguments.jobs,
+            no_pch: arguments.no_pch,
+            replacements: Replacements {
+                application: arguments.application.as_deref(),
+                arguments: &arguments.arguments,
+                configuration: &arguments.config,
+            },
+        }
+    }
+
+    /// A test build in the requested workspace.
     pub(super) fn tests(arguments: &'a TestArgs) -> Self {
         Self {
             roots: &arguments.roots,
@@ -67,6 +90,7 @@ impl<'a> BuildRequest<'a> {
             running: false,
             limits: arguments.limits,
             jobs: arguments.jobs,
+            no_pch: arguments.no_pch,
             replacements: Replacements {
                 application: None,
                 arguments: &[],
@@ -96,7 +120,13 @@ impl<'a> BuildRequest<'a> {
 
     fn open(&self, interrupt: &Interrupt) -> Result<BuildSession, String> {
         BuildSession::open(
-            self.roots, self.keep, self.debug, self.clean, self.jobs, interrupt,
+            self.roots,
+            self.keep,
+            self.debug,
+            self.clean,
+            self.jobs,
+            self.no_pch,
+            interrupt,
         )
     }
 
@@ -394,6 +424,7 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
         running: true,
         limits: arguments.limits,
         jobs: arguments.jobs,
+        no_pch: arguments.no_pch,
         replacements: Replacements {
             application: arguments.application.as_deref(),
             arguments: &arguments.arguments,
@@ -454,6 +485,7 @@ fn legacy_debug(
         true,
         false,
         request.jobs,
+        request.no_pch,
         &interrupt,
     )
     .map_err(build_error)?;
@@ -488,22 +520,7 @@ fn debug_session(directory: &Path) -> Result<tempfile::TempDir, String> {
 /// Builds or reuses a program without starting any executable. A clean
 /// build clears the workspace before compiling, under the same lock.
 pub(super) fn build(arguments: &BuildArgs, clean: bool) -> ExitCode {
-    let request = BuildRequest {
-        roots: &arguments.roots,
-        keep: arguments.out.as_deref(),
-        debug: arguments.debug,
-        tests: arguments.tests,
-        compile_commands: arguments.compile_commands,
-        clean,
-        running: false,
-        limits: arguments.limits,
-        jobs: arguments.jobs,
-        replacements: Replacements {
-            application: arguments.application.as_deref(),
-            arguments: &arguments.arguments,
-            configuration: &arguments.config,
-        },
-    };
+    let request = BuildRequest::for_build(arguments, clean);
     let interrupt = match Interrupt::watch(None) {
         Ok(interrupt) => interrupt,
         Err(reason) => return build_error(reason),
@@ -668,6 +685,51 @@ fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
         RanApplication::NotRun(reason) => {
             eprintln!("hgl: {path} was not run: {reason}");
             ExitCode::from(EXIT_FAILED)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_and_test_requests_preserve_the_header_choice() {
+        let limits = LimitArgs {
+            nesting_limit: Default::default(),
+            tree_depth_limit: Default::default(),
+        };
+        for no_pch in [false, true] {
+            let build = BuildArgs {
+                roots: vec![],
+                tests: true,
+                compile_commands: false,
+                out: None,
+                debug: false,
+                format: BuildFormat::Text,
+                application: None,
+                arguments: vec![],
+                config: vec![],
+                limits,
+                jobs: None,
+                no_pch,
+            };
+            let test = TestArgs {
+                roots: vec![],
+                debug_build: None,
+                keep: None,
+                record: None,
+                limits,
+                jobs: None,
+                no_pch,
+            };
+            assert_eq!(BuildRequest::for_build(&build, false).no_pch, no_pch);
+            assert_eq!(BuildRequest::for_build(&build, true).no_pch, no_pch);
+            assert_eq!(BuildRequest::tests(&test).no_pch, no_pch);
+            assert_eq!(
+                BuildRequest::debug_tests(&test, Path::new(".")).no_pch,
+                no_pch
+            );
         }
     }
 }

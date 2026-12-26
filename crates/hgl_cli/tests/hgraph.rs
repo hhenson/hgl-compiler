@@ -637,6 +637,14 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
         "tests/test-demo-flags.cpp",
     ] {
         assert!(out.join(file).is_file(), "{file}");
+        // Module and type headers must work without a forced include.
+        if file.ends_with(".h") {
+            let header = fs::read_to_string(out.join(file)).unwrap();
+            assert!(
+                header.contains(&format!("#include <{}>", hgl_hgraph::runtime::HEADER)),
+                "{file}"
+            );
+        }
     }
 
     let source = write(&root, "src/flags.hgl", FLAGS);
