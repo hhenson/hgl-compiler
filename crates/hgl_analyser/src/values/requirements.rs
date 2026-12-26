@@ -2503,7 +2503,9 @@ impl<'a> Typer<'a> {
         // GEN-16g, condition 3: where the candidate that an instance selects
         // takes a place, what the body gives it is one (FN-15). A `var` mark
         // is the candidate's, so the instance tells.
-        if stating.is_empty() || options::takes_place(self.env.program, operator) {
+        if stating.is_empty()
+            || options::takes_place(self.env.program, self.env.test_candidates, operator)
+        {
             return None;
         }
         let asked = self.call_asking((operator, public), given.iter().copied());
@@ -2540,16 +2542,39 @@ impl<'a> Typer<'a> {
             return None;
         }
         let options = self.call_asking((operator, public), given).options;
+        // GEN-16c, GEN-16h: a use can widen to the stated option type.
+        // Constants and the solver's requirement identities stay exact.
+        let fits = |supplied: &RequiredOption, expected: &RequiredOption| {
+            supplied == expected
+                || supplied.name == expected.name
+                    && matches!(
+                        (&supplied.given, &expected.given),
+                        (Argument::Type(_), Argument::Type(_))
+                    )
+                    && self.admits(&expected.ty, &supplied.ty)
+        };
         let named = |option: &&RequiredOption| {
-            stating
-                .iter()
-                .any(|said| said.asking.options.contains(option))
+            stating.iter().any(|said| {
+                said.asking
+                    .options
+                    .iter()
+                    .any(|expected| fits(option, expected))
+            })
         };
         let named = options.iter().filter(named);
         let named = named.map(|option| option.name.clone()).collect();
         let mut incomplete = None;
+        let matches = |said: &Stating| {
+            options.len() == said.asking.options.len()
+                && options
+                    .iter()
+                    .zip(&said.asking.options)
+                    .all(|(given, expected)| fits(given, expected))
+        };
         if stating.iter().any(|said| said.asking.options == options) {
             stating.retain(|said| said.asking.options == options);
+        } else if stating.iter().any(matches) {
+            stating.retain(matches);
         } else {
             incomplete = Incomplete::of(options, &stating);
         }
@@ -2796,7 +2821,13 @@ impl<'a> Typer<'a> {
                 && requirement.operands.iter().eq(operands.iter().copied())
                 && match (&requirement.result, result) {
                     (Some(stated), Some(result)) => self.admits(result, stated),
-                    _ => true,
+                    (Some(_), None) => false,
+                    // GEN-16c: no arrow leaves the result unconstrained.
+                    // FN-17 still distinguishes a void operator from a value.
+                    (None, _) => matches!(
+                        &self.env.program.modules[operator.module].details[operator.declaration],
+                        Detail::Callable(public) if public.result.is_some() == result.is_some()
+                    ),
                 }
         });
         let stating: Vec<Stating> = stating
@@ -3040,7 +3071,20 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             }
             for call in clause.operations().filter(|node| node.constraint_call()) {
                 if named_operator(program, &call).is_none() {
-                    if program.binding_of(call.owner, call.used).is_some()
+                    // GEN-16a, GEN-18: a law takes no options, even empty
+                    // braces. Keep its argument in the law's value scope.
+                    if call.configured()
+                        && crate::laws::requirement(module, (call.owner, call.body()), call.used)
+                            .is_some()
+                    {
+                        diagnostics.emit(crate::local_error(
+                            Category::Constraint,
+                            codes::local::REQUIREMENT_CALLEE,
+                            call.at(),
+                            "a law predicate takes no options".to_string(),
+                            "GEN-16a",
+                        ));
+                    } else if program.binding_of(call.owner, call.used).is_some()
                         && let Some(name) = call.name()
                     {
                         diagnostics.emit(uncallable(&name, "GEN-16"));
@@ -3048,7 +3092,14 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                     continue;
                 }
                 if let Some(operator) = named_operator(program, &call) {
-                    check_options(program, (file, generics), (operator, &call), diagnostics);
+                    let scope =
+                        crate::TestCandidateScope::of(program, module, declaration.test_only);
+                    check_options(
+                        program,
+                        (file, generics, scope),
+                        (operator, &call),
+                        diagnostics,
+                    );
                 }
                 for operand in call.requirement_operands() {
                     // GEN-17: a resolved pack member supplies a type.

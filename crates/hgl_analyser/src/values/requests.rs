@@ -486,20 +486,16 @@ impl<'a> Typer<'a> {
             }
         }
         self.infer_operator_inputs(public, &mut requested, &fixed);
-        let mut request = self.request_output(
+        // GEN-6g, UNIT-8: a default in a generic body also waits for
+        // the candidate to fit these inputs before inferring its types.
+        self.request_output(
             operator,
             public,
             found,
             &supplied,
             said,
             OutputInputs::Value(requested),
-        );
-        if !self.env.signature.generics.is_empty() {
-            // UNIT-8: retain generic configuration-default metadata. GEN-7
-            // changes the requested result here, not those defaults.
-            request.call_generics = request.generics.clone();
-        }
-        request
+        )
     }
 
     /// GEN-4: keep the original members so a selection report can

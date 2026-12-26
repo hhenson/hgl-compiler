@@ -280,7 +280,12 @@ impl<'a> Typer<'a> {
                 return true;
             }
         }
+        // FN-17, GEN-16c: an unarrowed callability query accepts any
+        // result. It cannot establish a void callback for a value operator.
         template.value
+            && (template.result.is_some()
+                || matches!(&self.env.program.modules[operator.module].details[operator.declaration],
+                    Detail::Callable(public) if public.result.is_none()))
             && self.callable(
                 (operator, &Asking::default()),
                 (self.env.file, operands),

@@ -16,7 +16,7 @@ use crate::values::call_terms::options_of;
 use crate::values::fit::is_integer_literal;
 use crate::values::operands::constant_text;
 use crate::values::requirement_solver::{Asking, RequiredOption};
-use crate::{codes, error};
+use crate::{TestCandidateScope, codes, error};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
@@ -49,14 +49,19 @@ pub(super) enum Declared {
 
 /// How `operator` and its candidates, of either kind, declare the option
 /// `name` (GEN-16h, conditions 2 and 4).
-pub(super) fn declared(program: &Program, operator: OperatorRef, name: &str) -> Declared {
+pub(super) fn declared(
+    program: &Program,
+    scope: Option<TestCandidateScope>,
+    operator: OperatorRef,
+    name: &str,
+) -> Declared {
     let Some(Detail::Callable(public)) = program.modules[operator.module]
         .details
         .get(operator.declaration)
     else {
         return Declared::Nowhere;
     };
-    let candidates = candidates(program, operator);
+    let candidates = candidates(program, scope, operator);
     let key = options_of(public, &candidates).name_key(name, true);
     match &key {
         Key::Generic(_) => {
@@ -76,13 +81,18 @@ pub(super) fn declared(program: &Program, operator: OperatorRef, name: &str) -> 
     }
 }
 
-/// Every candidate of `operator` in the program. A requirement's options
+/// Every visible candidate of `operator` (TST-1, UNIT-14). A requirement's options
 /// are read from what each declares, whether or not it answers.
-fn candidates(program: &Program, operator: OperatorRef) -> Vec<(usize, usize, &Signature)> {
+fn candidates(
+    program: &Program,
+    scope: Option<TestCandidateScope>,
+    operator: OperatorRef,
+) -> Vec<(usize, usize, &Signature)> {
     let mut found = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
         for (index, declaration) in unit.declarations.iter().enumerate() {
             if matches!(declaration.kind.candidate(), Some((_, Some(of))) if of == operator)
+                && TestCandidateScope::sees(program, scope, module, declaration)
                 && let Some(Detail::Callable(signature)) = unit.details.get(index)
             {
                 found.push((module, index, signature));
@@ -93,8 +103,12 @@ fn candidates(program: &Program, operator: OperatorRef) -> Vec<(usize, usize, &S
 }
 
 /// Whether a candidate of `operator` marks a parameter `var` (FN-15).
-pub(super) fn takes_place(program: &Program, operator: OperatorRef) -> bool {
-    candidates(program, operator)
+pub(super) fn takes_place(
+    program: &Program,
+    scope: Option<TestCandidateScope>,
+    operator: OperatorRef,
+) -> bool {
+    candidates(program, scope, operator)
         .iter()
         .any(|(_, _, signature)| signature.parameters.iter().any(|parameter| parameter.var))
 }
@@ -120,7 +134,7 @@ pub(super) fn written_options(call: &SourceUse) -> Vec<(TokenSite, SourceUse)> {
 /// where it takes a constant or a constant where it takes a type.
 pub(super) fn check_options(
     program: &Program,
-    (file, generics): (FileId, &[GenericParameter]),
+    (file, generics, scope): (FileId, &[GenericParameter], Option<TestCandidateScope>),
     (operator, call): (OperatorRef, &SourceUse),
     diagnostics: &mut Diagnostics,
 ) {
@@ -139,7 +153,7 @@ pub(super) fn check_options(
             ));
             continue;
         }
-        let declared = declared(program, operator, &text);
+        let declared = declared(program, scope, operator, &text);
         let constant = match declared {
             Declared::Constant(_) => true,
             Declared::Type => false,
@@ -170,6 +184,38 @@ pub(super) fn check_options(
                 ),
                 "GEN-16h",
             ));
+        } else if let Declared::Constant(types) = declared {
+            // GEN-16h, EXPR-5: read in the declaring scope, before any
+            // instance tests the requirement. Any declared type can fit.
+            let parameter = |at| match &generics.iter().find(|generic| generic.at == at)?.kind {
+                GenericKind::Value(ty) => Some(ty.clone()),
+                _ => None,
+            };
+            let context = crate::constant::Scope {
+                program,
+                file,
+                parameter: &parameter,
+                arguments: &[],
+                type_packs: &[],
+                constants: &crate::constant::Constants::default(),
+            };
+            let mut fault = None;
+            for ty in &types {
+                match crate::constant::read((given.owner, given.used), Some(ty), &context) {
+                    Ok(_) => {
+                        fault = None;
+                        break;
+                    }
+                    Err(why) => {
+                        fault.get_or_insert((why, ty));
+                    }
+                }
+            }
+            if let Some((why, ty)) = fault
+                && let Some(report) = why.report(given.at(), &format!("the option `{text}`"), ty)
+            {
+                diagnostics.emit(report);
+            }
         }
         named.push(text);
     }
@@ -216,30 +262,30 @@ impl Typer<'_> {
         let program = self.env.program;
         let mut options = Vec::new();
         for (name, node) in written_options(call) {
-            let (given, ty) = match declared(program, operator, &name.text) {
-                Declared::Constant(types) => {
-                    let (value, ty) = types.into_iter().find_map(|ty| {
-                        let value = self.source_constant(&node, Some(&ty)).ok()?;
-                        Some((value, ty))
-                    })?;
-                    let value = value.substituted(&|at| {
-                        bound
-                            .iter()
-                            .find(|(declared, _)| *declared == at)
-                            .and_then(|(_, given)| match given {
-                                Argument::Constant(given) => Some(given.value.clone()),
-                                Argument::Type(_) | Argument::NoResult => None,
-                            })
-                    });
-                    let text = constant_text(&node);
-                    (Argument::Constant(Constant { text, value }), ty)
-                }
-                Declared::Type => {
-                    let ty = written(&node)?;
-                    (Argument::Type(ty.clone()), ty)
-                }
-                Declared::Nowhere => return None,
-            };
+            let (given, ty) =
+                match declared(program, self.env.test_candidates, operator, &name.text) {
+                    Declared::Constant(types) => {
+                        let (value, ty) = types.into_iter().find_map(|ty| {
+                            let value = self.source_constant(&node, Some(&ty)).ok()?;
+                            Some((value, ty))
+                        })?;
+                        let value = value.substituted(&|at| {
+                            bound.iter().find(|(declared, _)| *declared == at).and_then(
+                                |(_, given)| match given {
+                                    Argument::Constant(given) => Some(given.value.clone()),
+                                    Argument::Type(_) | Argument::NoResult => None,
+                                },
+                            )
+                        });
+                        let text = constant_text(&node);
+                        (Argument::Constant(Constant { text, value }), ty)
+                    }
+                    Declared::Type => {
+                        let ty = written(&node)?;
+                        (Argument::Type(ty.clone()), ty)
+                    }
+                    Declared::Nowhere => return None,
+                };
             options.push(RequiredOption {
                 name: name.text.to_string(),
                 node,
@@ -262,7 +308,7 @@ impl Typer<'_> {
         if options.is_empty() {
             return Vec::new();
         }
-        let candidates = candidates(self.env.program, operator);
+        let candidates = candidates(self.env.program, self.env.test_candidates, operator);
         let known = options_of(public, &candidates);
         options
             .iter()
@@ -299,26 +345,27 @@ impl Typer<'_> {
             .filter_map(|given| {
                 let name = given.key.name()?.to_string();
                 let node = given.node.clone()?;
-                let (given, ty) = match declared(self.env.program, operator, &name) {
-                    Declared::Constant(types) => {
-                        let read = types.into_iter().find_map(|ty| {
-                            let value = self.option_constant(given, Some(&ty))?.ok()?;
-                            Some((value, ty))
-                        });
-                        let (value, ty) =
-                            read.unwrap_or_else(|| (ConstantValue::Unknown, given.ty().clone()));
-                        let text = constant_text(&node);
-                        (Argument::Constant(Constant { text, value }), ty)
-                    }
-                    _ => {
-                        // EXPR-5: an integer literal is an `f64` where the
-                        // option takes one.
-                        let ty = self
-                            .literal_option(operator, given)
-                            .unwrap_or_else(|| given.ty().clone());
-                        (Argument::Type(ty.clone()), ty)
-                    }
-                };
+                let (given, ty) =
+                    match declared(self.env.program, self.env.test_candidates, operator, &name) {
+                        Declared::Constant(types) => {
+                            let read = types.into_iter().find_map(|ty| {
+                                let value = self.option_constant(given, Some(&ty))?.ok()?;
+                                Some((value, ty))
+                            });
+                            let (value, ty) = read
+                                .unwrap_or_else(|| (ConstantValue::Unknown, given.ty().clone()));
+                            let text = constant_text(&node);
+                            (Argument::Constant(Constant { text, value }), ty)
+                        }
+                        _ => {
+                            // EXPR-5: an integer literal is an `f64` where the
+                            // option takes one.
+                            let ty = self
+                                .literal_option(operator, given)
+                                .unwrap_or_else(|| given.ty().clone());
+                            (Argument::Type(ty.clone()), ty)
+                        }
+                    };
                 Some(RequiredOption {
                     name,
                     node,
@@ -339,7 +386,7 @@ impl Typer<'_> {
     fn literal_option(&self, operator: OperatorRef, given: &Given) -> Option<Type> {
         let float = Type::Scalar(Scalar::F64);
         let name = given.key.name()?;
-        let mut declaring = candidates(self.env.program, operator)
+        let mut declaring = candidates(self.env.program, self.env.test_candidates, operator)
             .into_iter()
             .flat_map(|(_, _, signature)| &signature.parameters)
             .filter(|parameter| parameter.name == name)

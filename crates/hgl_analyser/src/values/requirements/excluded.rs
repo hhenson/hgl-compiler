@@ -334,12 +334,7 @@ fn composed_by_an_instance(
             let decided = match node.term() {
                 Term::Iterate { .. } => node.iteration_domain(),
                 Term::Select { .. } => node.guard().filter(|guard| {
-                    guard.operations().any(|part| {
-                        matches!(
-                            part.predicate(),
-                            Some(Predicate::Is | Predicate::Membership)
-                        )
-                    })
+                    crate::values::tables::selects_branch(program, owner, guard.used)
                 }),
                 _ => None,
             };
@@ -358,16 +353,31 @@ fn composed_by_an_instance(
         }
     }
     // A fixed-size list whose size names a generic value parameter.
+    let Some(Detail::Callable(signature)) = program.modules[module].details.get(position) else {
+        return apart;
+    };
+    let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
     let sized = |ty: &Type| {
         matches!(ty, Type::List { size: Some(size), .. }
-            if !crate::constant::worked_out(&size.value))
+            if size.value.names_one_of(&own) || !crate::constant::worked_out(&size.value))
             || matches!(ty, Type::Parameter { .. })
     };
+    collect_loops(body, &sized, &mut apart);
+    apart
+}
+
+/// FN-14, GEN-16i: nested functions have their own statements.
+fn collect_loops(body: &hir::Body, sized: &dyn Fn(&Type) -> bool, apart: &mut Vec<Span>) {
     hir::walk_statement_nodes(&body.statements, &mut |node| match node {
         Node::Statement(Stmt::For { sequence, at, .. }) if sized(&sequence.ty) => {
             apart.push(at.span);
         }
         Node::Expression(expression) => {
+            if let Some(Callee::Anonymous(function)) =
+                crate::instance_set::called_or_referenced(expression)
+            {
+                collect_loops(&function.body, sized, apart);
+            }
             if let ExprKind::ListComprehension { sequence, .. } = &expression.kind
                 && sized(&sequence.ty)
             {
@@ -376,7 +386,6 @@ fn composed_by_an_instance(
         }
         _ => {}
     });
-    apart
 }
 
 impl Typer<'_> {

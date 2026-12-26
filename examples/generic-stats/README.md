@@ -406,6 +406,15 @@ const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 ```
 
+The `reading` helper uses one module constant for the conversion policy
+in both the requirement and the call ([GEN-16][generics]).
+
+```hgl
+const STRICT: InvalidPolicy = .fail
+const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
+    convert<f64>{invalid: STRICT}(value)
+```
+
 An amount can carry its currency in its type, as a `const` argument that
 is a `str` ([GEN-13][generics]). `Amount<"GBP">` and `Amount<"EUR">` are
 two types, so a function that takes one currency cannot be given the other,
@@ -599,7 +608,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:205 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:211 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money

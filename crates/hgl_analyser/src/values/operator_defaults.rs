@@ -197,12 +197,33 @@ impl<'a> Defaults<'a> {
                 check_inherited_defaults(program, self, (callee, value.at), supplied, diagnostics);
             }
             ExprKind::Construct { .. } => self.check_field_defaults(program, value, diagnostics),
-            ExprKind::StaticCallable(callee)
-                if let Callee::Anonymous(function) = callee.as_ref() =>
-            {
-                hir::walk_statements(&function.body.statements, &mut |value| {
-                    self.visit(program, value, diagnostics);
-                });
+            ExprKind::StaticCallable(callee) => {
+                if let Callee::Anonymous(function) = callee.as_ref() {
+                    hir::walk_statements(&function.body.statements, &mut |value| {
+                        self.visit(program, value, diagnostics);
+                    });
+                } else if let Some((module, index)) = callee.declaration()
+                    && let Some(Detail::Callable(signature)) =
+                        program.modules[module].details.get(index)
+                {
+                    // FN-17, FN-18: a named callback receives its ordinary
+                    // arguments from its caller and omits its configuration.
+                    let supplied = |slot: usize| !signature.parameters[slot].configuration;
+                    check_declared_defaults(
+                        program,
+                        self,
+                        (callee, value.at),
+                        supplied,
+                        diagnostics,
+                    );
+                    check_inherited_defaults(
+                        program,
+                        self,
+                        (callee, value.at),
+                        supplied,
+                        diagnostics,
+                    );
+                }
             }
             _ => {}
         }
@@ -281,10 +302,20 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
                     found = omitted_fields(program, value)
                         .any(|(_, field)| program.field_default_depends(field));
                 }
-                ExprKind::StaticCallable(callee)
-                    if let Callee::Anonymous(function) = callee.as_ref() =>
-                {
-                    found = in_body(program, &function.body, has_default);
+                ExprKind::StaticCallable(callee) => {
+                    found = match callee.as_ref() {
+                        Callee::Anonymous(function) => {
+                            in_body(program, &function.body, has_default)
+                        }
+                        Callee::Required { operator, .. } => has_default(*operator),
+                        Callee::Candidate {
+                            operator,
+                            module,
+                            declaration,
+                            ..
+                        } => has_default(*operator) || has_default((*module, *declaration)),
+                        _ => callee.declaration().is_some_and(has_default),
+                    };
                 }
                 _ => {}
             }
@@ -314,7 +345,9 @@ pub(super) fn check_instance(
         if matches!(
             value.kind,
             ExprKind::Call { .. } | ExprKind::Construct { .. }
-        ) {
+        ) || matches!(&value.kind, ExprKind::StaticCallable(callee)
+            if !matches!(callee.as_ref(), Callee::Anonymous(_)))
+        {
             follow_defaults(
                 program,
                 value,

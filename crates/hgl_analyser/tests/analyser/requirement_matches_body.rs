@@ -308,3 +308,203 @@ fn a_listed_type_that_some_call_may_admit_is_not_warned_of() {
         &[],
     );
 }
+
+/// GEN-7r, UNIT-8, FN-17, FN-18: only omissions ask for the operator.
+#[test]
+fn omitted_defaults_resolve_their_helpers_requirements() {
+    assert_found(
+        &[
+            "operator seed() -> i64",
+            "impl const fn seed() -> i64 => 7",
+            "const fn pick_seed<T>() -> T requires seed() -> T => seed()",
+            "const fn need_add<T>() -> i64 requires add_(T, T) -> T => 1",
+            "const fn ok_default<U>(v: U, x: U = pick_seed<U>()) -> U => x",
+            "const fn bad_default<U>(v: U, x: i64 = need_add<U>()) -> i64 => x",
+            "const OK: i64 = ok_default(10)",
+            "const BAD: i64 = bad_default(true)",
+            "const fn relay<U>{opt: i64 = need_add<U>()}(v: U) -> i64 => opt",
+            "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
+            "const ALSO_BAD: i64 = apply(relay, true)",
+            "const OVERRIDE: i64 = bad_default(true, 2)",
+        ],
+        &[
+            "m.hgl:5:40 warning/requires.unused GEN-16i",
+            "m.hgl:9:18 constraint/requires.unmet GEN-3",
+            "m.hgl:12:29 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-7c condition 6, GEN-7r: the entire conjunct waits for an instance.
+#[test]
+fn compound_operator_conjuncts_are_judged_at_instantiation() {
+    assert_found(
+        &[
+            "const fn each_both<...Ts>(xs: tuple<...Ts>) -> i64",
+            "    requires each T in types(Ts) { T == i64 && add_(T, T) -> T } => 1",
+            "const fn bad_each<U>(x: U) -> i64 => each_both((x, \"not_i64\"))",
+            "const fn not_or<T, V>(x: T, y: V) -> i64",
+            "    requires !(T == str || add_(V, V) -> V) => 1",
+            "const fn bad_not<U>(y: U) -> i64 => not_or(\"still_str\", y)",
+            "const BAD: i64 = bad_each(1)",
+            "const ALSO_BAD: i64 = bad_not(true)",
+        ],
+        &[
+            "m.hgl:3:48 warning/requires.unused GEN-16i",
+            "m.hgl:8:18 constraint/requires.unmet GEN-3",
+            "m.hgl:9:23 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-16h, UNIT-13, GEN-17: an option takes a constant or a single type.
+#[test]
+fn requirement_options_read_constants_and_pack_members() {
+    assert_found(
+        &[
+            "enum Mode { fast, safe }",
+            "const FAST: Mode = .fast",
+            "operator paced<T, const mode: Mode = .safe>(x: T) -> T",
+            "impl const fn paced<const mode: Mode = .safe>(x: i64) -> i64 => x",
+            "const fn run_fast<T>(x: T) -> T requires paced{mode: FAST}(T) -> T => paced{mode: FAST}(x)",
+            "const OK: i64 = run_fast(2)",
+            "struct Check<T, ...Ts> requires each key in arg_keys(Ts) { eq_{abs: Ts[key]}(T, T) -> bool } { x: T }",
+        ],
+        &[],
+    );
+}
+
+/// GEN-16h, GEN-10d, GEN-18, TST-1: invalid options reject where written.
+#[test]
+fn requirement_options_check_types_laws_and_visible_names() {
+    assert_found(
+        &[
+            "enum Mode { fast, safe }",
+            "operator paced<T, const mode: Mode = .safe>(x: T) -> T",
+            "struct Checked<T> requires paced{mode: \"not_a_mode\"}(T) -> T {",
+            "    value: T",
+            "}",
+            "const EPS: f64 = 0.1",
+            "struct Wrong<T> requires eq_{abs: EPS}(T, T) -> bool { value: T }",
+            "struct Many<T, ...Ts> requires eq_{abs: Ts}(T, T) -> bool { value: T }",
+            "const fn law<T>(f: const fn(T, T) -> T) -> i64 requires associative{bogus: 1}(f) => 1",
+            "test local {",
+            "    impl const fn paced{secret: i64 = 0}(x: bool) -> bool => x",
+            "}",
+            "struct Hidden<T> requires paced{secret: i64}(T) -> T { value: T }",
+        ],
+        &[
+            "m.hgl:4:40 type/type.mismatch EXPR-5",
+            "m.hgl:8:35 constraint/requirement.operand GEN-16h",
+            "m.hgl:9:41 type/type.not_a_type GEN-2",
+            "m.hgl:10:57 local:constraint/requirement.callee GEN-16a",
+            "m.hgl:14:33 name/argument.unknown GEN-16h",
+        ],
+    );
+}
+
+/// OPS-2, GEN-16b, GEN-16h: the instance selects the whole nullable pair.
+#[test]
+fn nullable_comparisons_keep_per_instance_selection() {
+    let checked = assert_found(
+        &[
+            "struct Box { x: i64 }",
+            "impl const fn eq_{abs: f64 = 0.0}(a: Box?, b: Box?) -> bool => true",
+            "const fn apply<U>(f: const fn(U) -> bool, v: U) -> bool => f(v)",
+            "fn in_graph_lambda<T>(a: T?, b: T?) -> bool requires eq_(T?, T?) -> bool =>",
+            "    apply(fn(v) => v == b, a)",
+            "const fn with_req_option<T>(a: T?, b: T?) -> bool requires eq_{abs: f64}(T?, T?) -> bool =>",
+            "    a == b",
+            "const fn configured_member<T>(a: T?, b: T?) -> bool requires T in {Box} =>",
+            "    a =={abs: 0.5} b",
+            "const CALL_MEMBER: bool = configured_member<Box>(Box(x: 1), Box(x: 1))",
+            "impl const fn ne_{abs: f64 = 0.0}(a: Box?, b: Box?) -> bool => false",
+            "const fn different<T>(a: T?, b: T?) -> bool requires ne_{abs: f64}(T?, T?) -> bool => a !={abs: 0.5} b",
+            "const OTHER: bool = different<Box>(null, null)",
+        ],
+        &["m.hgl:8:7 warning/requires.incomplete GEN-16i"],
+    );
+    assert_eq!(
+        crate::common::selected_in_instances(&checked, "different"),
+        ["value ne_<>(f64, Box?, Box?)"]
+    );
+    assert_eq!(
+        crate::common::selected_in_instances(&checked, "configured_member"),
+        ["value eq_<>(f64, Box?, Box?)"]
+    );
+}
+
+/// GEN-7b, FN-17: the callback result must agree with the stated use.
+#[test]
+fn a_void_operator_cannot_supply_a_value_callback() {
+    assert_found(
+        &[
+            "operator act<T>(x: T)",
+            "impl const fn act(x: i64) {}",
+            "const fn run_val<T>(f: const fn(T) -> str, x: T) -> str => f(x)",
+            "const fn bad<T>(x: T) -> str requires act(T) => run_val(act, x)",
+            "operator measure<T>(x: T) -> i64",
+            "impl const fn measure(x: i64) -> i64 => 1",
+            "const fn run_void<T>(f: const fn(T), x: T) { f(x) }",
+            "const fn wrong<T>(x: T) requires measure(T) -> i64 { run_void(measure, x) }",
+        ],
+        &[
+            "m.hgl:5:57 type/type.mismatch FN-17",
+            "m.hgl:9:63 type/type.mismatch FN-17",
+        ],
+    );
+}
+
+/// GEN-16h, GEN-16i: an option fits as it does at an ordinary call.
+#[test]
+fn requirement_options_admit_widened_values() {
+    assert_found(
+        &[
+            "operator pick<T>(x: T) -> i64",
+            "impl const fn pick{fallback: i64?}(x: bool) -> i64 => 1",
+            "impl const fn pick{fallback: list<i64>}(x: str) -> i64 => 2",
+            "const fn one<T>(x: T) -> i64 requires pick{fallback: i64?}(T) -> i64 => pick{fallback: 1}(x)",
+            "const fn absent<T>(x: T) -> i64 requires pick{fallback: i64?}(T) -> i64 => pick{fallback: null}(x)",
+            "const fn many<T>(x: T) -> i64 requires pick{fallback: list<i64>}(T) -> i64 => pick{fallback: [1, 2]}(x)",
+            "const OK: i64 = one(true) + absent(true) + many(\"x\")",
+        ],
+        &[],
+    );
+}
+
+/// GEN-16i, GEN-7j: only the loop may disappear when composing the body.
+#[test]
+fn excluded_distinguishes_a_lambda_loop_from_a_runtime_type_test() {
+    assert_found(
+        &[
+            TOTAL,
+            "const fn apply(f: const fn() -> i64) -> i64 => f()",
+            "const fn looped<T, const N: i64>(xs: list<T, N>) -> i64 requires T in {i64, bool} => apply(fn() -> i64 {",
+            "    for x in xs { let sum = total(x, x) }",
+            "    return 1",
+            "})",
+            "abstract struct Shape { id: i64 }",
+            "struct Box<T> : Shape { value: T }",
+            "const fn runtime<T>(s: Shape, x: T) -> T requires T in {i64, bool} {",
+            "    if s is Box<T> { return total(x, x) }",
+            "    return x",
+            "}",
+        ],
+        &["m.hgl:10:62 warning/requires.excluded GEN-16i"],
+    );
+}
+
+/// GEN-16i: the candidate rejected by the flag cannot state the lambda's use.
+#[test]
+fn discarded_callback_trials_do_not_use_requirements() {
+    assert_found(
+        &[
+            "operator choose<F, T, U>(f: F, x: T, flag: U) -> i64",
+            "impl const fn choose<T>(f: const fn(T) -> T, x: T, flag: bool) -> i64 => 1",
+            "impl const fn choose<T>(f: const fn(i64) -> i64, x: T, flag: i64) -> i64 => f(1)",
+            "const fn picked<T>(x: T) -> i64 requires add_(T, T) -> T => choose(fn(v) => v + v, x, 1)",
+            "const fn chosen<T>(x: T) -> i64 requires add_(T, T) -> T => choose(fn(v) => v + v, x, true)",
+        ],
+        &["m.hgl:5:42 warning/requires.unused GEN-16i"],
+    );
+}
