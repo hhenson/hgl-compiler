@@ -222,6 +222,12 @@ impl<'a> BuildRequest<'a> {
             runnable_application(&program, path, self.debug)?;
         }
         let (session, key) = session.map_err(|reason| self.failed(chosen.as_deref(), reason))?;
+        if self.compile_commands {
+            session
+                .workspace
+                .check_compile_commands()
+                .map_err(build_error)?;
+        }
         let description = session
             .finish_build(&key, &written, &program, interrupt)
             .map_err(|reason| self.failed(chosen.as_deref(), reason))?;

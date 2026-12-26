@@ -746,6 +746,14 @@ impl Reader<'_> {
         if !self.names_a_constant(node) {
             return false;
         }
+        // UNIT-13, GEN-16h: a braced option may take a constant.
+        // Its declaration decides whether a type is required instead.
+        if matches!(self.around(node), Around::Input { parent, input }
+            if matches!(input.role, Role::Configuration(_))
+                && self.predicate(parent) == Some(Predicate::Call))
+        {
+            return true;
+        }
         // The relation, and the operand on the other side of it.
         let Some((relation, set)) = self.relation_of(node) else {
             return false;

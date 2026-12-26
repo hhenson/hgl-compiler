@@ -1,24 +1,23 @@
 # hgl-rust: the plan
 
-Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the architect's (hgl-compiler#2929, comments
-170278 and 170601); the split inside them and all later names are this plan's.
+Section 5 gives dependencies. Section 6 gives the order across lanes as of 26 December 2026
+(hgl-compiler#2929). A hand-wired engine test can precede the emitter that generates the same program.
+The generated program still has to match hgraph.
 
 ## 1. Rules of the plan
-- **Hold.** The release (2026.12.14) is out since 25 December. Nothing we cannot deliver: a slice starts only
-  when what it needs has passed its gate and an author of the present seats is free. No new seats.
-  Nothing in stage 1 waits for the owner. Filed: #2941 (V1),
-  #3000 (R1a.1), #3001 (H1), #3002 (N1), #3003 (the Miri step).
-- **N1 starts later than the rest**: after #2898 and #2883 have landed (both change `nodes.rs`) and the compiler has
-  moved to v3; #2887 and #2892 land before N3. While N1 to N4 are open, no other new task goes into `nodes.rs`,
-  `calls.rs`, `expressions.rs` or `statements.rs`. Moving an existing pass to type facts is never part of N1 to N5.
+- **Parallel work.** Use the available authors. Split by files and by what can be proved independently. A slice
+  starts when its dependencies have landed or the issue names a PR to build on and land after. One author takes
+  the node IR through N4b and the remaining part of N5.
+- **Reserved for N3 and N4.** In `crates/hgl_hgraph/src/emit/`, leave `nodes.rs`, `calls.rs`, `expressions.rs`
+  and `statements.rs` to that author. Reserve `crates/hgl_lower/src/code.rs` and `crates/hgl_lower/src/code/`
+  as well. Moving an existing pass to type facts stays a separate change.
 - **Every slice lands alone** through the train and leaves main releasable: the hgraph target's C++ is byte for byte
   what it was, and the plan can stop after any slice.
-- **Gates.** Counts (allocations, bytes, work counters) and Miri fail a build; Miri needs a nightly toolchain on the
+- **Gates.** Counts (allocations, bytes, work counters) and Miri fail a build. Miri (#3003) needs a nightly toolchain on the
   builders, a recipe change of its own, and until that lands the author runs Miri and reports it. Times are recorded beside hgraph's on
   one machine with the load, and reviewed. The pack list of cases not yet passing only shrinks.
 - **Reviews** follow the fleet's rules. No gate waits for a Carbon review; its findings go into the slice that runs.
 - **Size.** S: one or two days. M: three to five. Anything larger is split before it starts. Stage 1 is S and M only.
-- **At most four authors**, one a lane: A lowering, B engine, C emitter, CLI and harness, D values, natives, reference.
 
 ## 2. Notes and rule text before their slice (the architect's; OPEN.md part B)
 | Note | Says | Needed by |
@@ -63,11 +62,12 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 **Stage 1: scalars end to end.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| N1 | S | `Node` whole but bodies in the IR, read by the C++ emitter; IR goldens and checker | C++ goldens byte for byte; `compare-emit.sh`; hgraph pack unchanged | 0 bytes of C++ diff; count of `hir` reads recorded | #2898 and #2883 landed; the compiler on v3 |
-| N2 | S | Guards, `Let`, `If`, `Publish`, `Leave`; the `pick` program joins the goldens first | as N1 | as N1 | N1 |
-| N3 | S | Reads, literals, `Convert`, `Not`, `And`, `Or`, `Test Null`, `Take`, `If` value, `Ask` | as N1 | as N1 | N2; #2887 and #2892 landed |
+| N1 (#3002) | S | `Node` whole but bodies in the IR, read by the C++ emitter; IR goldens and checker | C++ goldens byte for byte; `compare-emit.sh`; hgraph pack unchanged | 0 bytes of C++ diff; count of `hir` reads recorded | #2898 and #2883 |
+| N2 (#3296) | S | Guards, `Let`, `If`, `Publish`, `Leave`; the `pick` program joins the goldens first | as N1 | as N1 | N1 |
+| N3 (#3556) | S | Reads, literals, `Convert`, `Not`, `And`, `Or`, `Test Null`, `Take`, `If` value, `Ask` | as N1 | as N1 | N2, #2887 and #2892 |
 | N4a, N4b | S, S | The checked list of core's operations; `Call`, `Argument`, defaults | as N1 | as N1 | N3 |
-| N5 | S | `assert eval` in the run plan | as N1 | as N1 | N4b |
+| N5, run plan (#3285) | S | Trace bindings, comparisons and expected failures in test order | as N1 | as N1 | Run plans from lowering |
+| N5, remaining | S | Finish the C++ test statements that still use `statements.rs` after #3285 | as N1 | as N1 | N4b |
 | V1 (#2941) | M | Crate `hgl_value_rules`, exactly as #2941 says: functions for `i64` and `f64` arithmetic. The table of candidates called by name comes later | Operand tables through hgraph's C++ and through Rust: equal results and failures | none | release 2026.12.14 |
 | R1a.1 | S | Unsafe core: `Stored`, `Off`, `OuterOff`, `Layout`, `Stamped`, `In`, `Out`, the frame split | none (no behaviour yet); Miri, by the author until the builders have it | <= 500 lines, `unsafe` in one module | release 2026.12.14 |
 | R1a.2 | M | Plan, `Record`, assembler (`seq`, storage order, links, lists; unused nodes left out of the plan, FN-3), frame, walk, due word, `Flow`, hooks; T1's chain written by hand | hgraph's record of `baseline/scalar.hgl` equals the hand-written chain's; `invoice` of hgl_spec#643 by hand, with and without a sink on the unread result | G1 gate and report; no record and no byte of the frame for an unused node | R1a.1 |
@@ -80,18 +80,18 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | R2.1 (#3097) | S | Crates, functions of graphs, tests of bare `eval`s, `main`; a form not written leaves out what reaches it. The emitter reads no `ExprKind` and no `Callee`, from here on | The golden of R3 but its nodes: `chained`, `chain`, `chain_out`, both tests, `main` and what each crate uses; names compiled with Cargo, with no warning | none | R3 |
 | R2.2 (#3098) | S | Traces, by the engine's own `replay`: the first programs of HGL with a result that run | `passed`, `flag`: equal records | a tick of a trace allocates nothing | R2.1 |
 | R2.3 (#3099) | S | Lifted calls of core's natives, come forward from slice 2: `x * y + 1` in a graph | The programs of #3099: equal records and failures | G1 on generated code; a warm node and the first tick reported | R2.2, V1 |
+| R2.6 (#3102) | S | `assert eval`, `assert raises` | Both targets say the same of a test that fails; core's cases that pass, counted for R4 | none | R2.3, #3285 and the native table #3274 |
 | R2.4 (#3100) | S | Nodes: handlers, guards, publish; `Typed` reports "not written" | `gated`, `both`, `quiet`: equal records; an input that is passive wakes nothing (count) | a tick and a quiet cycle allocate nothing | N1, N2, N3; R2.2 |
-| R2.5 (#3101) | S | Operations in a node, each with its place | `divides`, `pass`, `over`, `two_failures` of `timed.hgl`; the first of two failures, by its line | none | N4a, N4b; R2.3, R2.4 |
-| R2.6 (#3102) | S | `assert eval`, `assert raises` | Both targets say the same of a test that fails; core's cases that pass, counted for R4 | none | N5, so all of N1 to N5; R2.3 |
 | R2.7 (#3103) | S | Generic instances; nodes without a result, `null_sink` (FN-3) | `kept` of #3103; an unread result beside a sink does not run | no record for an unused node (count) | N1, N2, N3; R2.3, R2.4 |
+| R2.5 (#3101) | S | Operations in a node, each with its place | `divides`, `pass`, `over`, `two_failures` of `timed.hgl`; the first of two failures, by its line | none | N4a, N4b; R2.3, R2.4 |
 | R3 (#3048) | M | Done on a program written by hand (`crates/hgl_rust_driver/tests/goldens/scalar`, R2.1's golden): `--target hgl-rust` in the CLI, hidden; cargo offline, the engine and test host carried by `hgl` and nothing vendored, a named oldest toolchain, newer ones accepted (OPEN.md A5); the test host. R2 joins it: `hgl_rust::transpile` writes the crates | Record of `chain_10` and `chain_out_10` equal; with R2, `hgl test` on the scalar cases, both targets. Not all of `scalar.hgl` is R2's: its value functions, the lifted call of one and `state` come with 2b, its source with 3d | build of that program on a busy host: first 1.6 s, one line changed 0.1 s, nothing changed 0.0 s | R1a.3 |
 | R4 | S | CI: pack on both targets, record compare, counts, bench report | Every scalar case passes on both (roughly 57 of 1,338); a seeded wrong cell is named alike | G1 | R2.1 to R2.7, R3, H1 |
 
 **Stage 2: functions and time.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| 2a | M | IR: functions, lifted calls, `Set`, `Do`, `Var`, `For`, `While`, `Switch`, cells, `Demand::Whole` | C++ byte for byte | as N1 | N5 |
-| 2b | M | Emitter for 2a, lifted calls of a function among it; `state`, `cache` | Pack FN, NUM, EXPR; record; of `scalar.hgl` all but its source | warm node reported (bench: 36 ns) | 2a, R4 |
+| 2a | M | IR: functions, lifted calls, `Set`, `Do`, `Var`, `For`, `While`, `Switch`, cells, `Demand::Whole` | C++ byte for byte | as N1 | N4b for value functions |
+| 2b | M | Emitter for 2a, lifted calls of a function among it; `state`, `cache` | Pack FN, NUM, EXPR; record; of `scalar.hgl` all but its source | warm node reported (bench: 36 ns) | 2a for value functions, R4 for the remaining work |
 | 2c.1 (#3147) | M | `scheduler` with tags and `alarm` by hand, in a graph and in the members of a `map` | hgraph's record of `baseline/waits.hgl`, 13 programs; core's `scheduled_wakes.hgl` and `tagged_wakes.hgl` by hand; random graphs at three depths against the model, with pauses, and their cycles | one hint a node, and one for a `map`; an ask among 10,000 pending reads at most 64 entries; nothing allocated for an `alarm`, or to ask again | R1b.2 |
 | 2c.2 (#3163) | M | By hand: the other properties of `clock`, wakes `on_wall_clock` in real time, `logger` with the warning for a dropped wake, store, run configuration | hgraph's record of `baseline/given.hgl`, 24 programs; core's `run_store.hgl`, and of `capability_members.hgl`, `scheduled_wakes.hgl` and `run_lifecycle.hgl` what the slice makes possible, by hand; a table for real time; the random graphs of 2c.1 with the option, in real time and with their records | no clock read where no node reads one, and one read for a request on the wall clock; one hint a node; nothing allocated for a record, a dropped wake, or a value of a key that has one; no call at the stop of a member that can drop no wake | 2c.1 |
 | 2c.3 | S | The emitter's part of 2c.1, 2c.2 and 2d. It sets `Piece::DROPS`, `CLOCKED` and `SWITCHED` | Pack TIME, CAP; record | as 2c.1 and 2d, on generated code | 2b, 2c.2, 2d |
@@ -103,52 +103,100 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 **Stage 3: types and collections.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| 3a | M | `TypeDef`, the one layout, generic equality, hash, order, text, delta, apply; the mark "had no value before" in every stamp, seen by `In` and `Out` only (references 4.1); law tests; memory report | Laws V1 to V6 on both targets; a test type added with no engine file changed | scalar 16 B, `str` 24 B | R4 |
-| 3b.1 to 3b.3 | M each | `Table`: slots, word, index; two planes, net delta, removal and drain; small stores and bounded growth; the two marks of an evaluation and the stamps set at its end; what a child held before the cycle can be told, by the mark of 3a, and a list's size before the evaluation (references 4.1) | Pack END, CTRL-12, MAP-10; laws S1 to S7, grown before 3b.1 lands (a key with no value, `invalidate` of an entry and of a collection, the negative stamp, a whole write, lists and structs with a stamp a child); a failure between two writes, a write after `invalidate(out[k])` (fails) and after a removal (does not), `last_modified(out[k])` after a write; record | G3 table; worst insert at 1,000,000 <= 1 ms; more than 16,777,216 members works or fails by name; a tick against a plain map reported, budget 2 times; stamps at the end against stamping at once, where the node never looks back | 3a |
+| 3a (#3276) | M | By hand, the `Value` trait, `TypeDef`, one layout, equality, hash, order, text and a memory report | Laws V1 to V6 on both targets; a test type added with no engine file changed | scalar 16 B, `str` 24 B | #3199 for the layout, R4 for generated use |
+| 3b.1 (#3275, #3445) | M | `Table` with slots, word and index. Sets and the key view use the key plane alone | Laws S1 to S7 against a model, including a key with no value, whole writes, removal and drain | G3 table, small stores and bounded growth | No 3a dependency for the table or sets |
+| 3b.2 (#3569) | M | Entry plane, delta and apply. Keep the two marks of an evaluation and stamp at its end. Record “had no value before” in the stamp for `In` and `Out` (references 4.1) | S1 to S7 with invalidation of an entry and of the collection, a failure between writes, a write after invalidation (fails) and after removal (succeeds), `last_modified(out[k])` after a write. Then nested lists and structs with a stamp per child and the prior list size. Pack END, CTRL-12, MAP-10 on generated code | G3 table. Above 16,777,216 members the table must work or give a named failure | 3b.1 and 3a for stamped entries |
+| 3b.3 (#3580) | M | Measure reads per update before tuning | Keep S1 to S7 passing. Compare with a plain map doing the same stamp and change tracking, and with immediate stamping where the node never looks back | Report worst insert at 1,000,000 keys (budget 1 ms) and update time (budget twice a plain map) | #3574 |
 | 3c | M | IR `Part`, `Step`, `Make`, deltas, output facts; structs, tuples, lists in place; the old stamp in locals | Pack TYPE, endpoints; C++ byte for byte; `out[i] = 1.0; invalidate(out[j])`, `i == j`, on `list<f64, 4>` (locals), `list<f64, 100>` and a dictionary (stamps at the end): equal; the same on a part of an empty struct: no tick | composite word; `touched` from 16 children | 2a, 3a |
-| 3d | M | Sources: `Work::Source`, `Yield` (first the experiment: `async` body or state machine) | Pack SOURCE; record; `scalar.hgl` whole, generated against hgraph | a source's state lies in its frame | SOURCE note, 3c |
+| 3d | M | Sources: `Work::Source`, `Yield` (first the experiment: `async` body or state machine) | Pack SOURCE; record; `scalar.hgl` whole, generated against hgraph | a source's state lies in its frame | SOURCE note for the trial and hand-wired engine (#3579), then 3c for generated sources |
 | 3e | S | Core's `record` and `replay` run on hgl-rust | One case through the engine's tap and through HGL: equal | none | 3b, 3c |
 
 **Stage 4: nested graphs and references.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| 4a | M | `Template` whole, ports, links; `switch` and `if` with fixed members | Pack CTRL; `branch_samples`; a selector apart from the input (the uncaught fault of `children test`); `direct` and `arm` of hgl_spec#643: a host that holds a sink stays, and its unread result runs (`arm`); without a child graph only the sink stays (`direct`) | G2 for a branch | 3c, R1b.1 |
+| 4a | M | `Template` whole, ports, links; `switch` and `if` with fixed members | Pack CTRL; `branch_samples`; a selector apart from the input (the uncaught fault of `children test`); `direct` and `arm` of hgl_spec#643: a host that holds a sink stays, and its unread result runs (`arm`); without a child graph only the sink stays (`direct`) | G2 for a branch | R1b.1 and #3357 for fixed scalar branches by hand (#3277), 3c for generated branches |
 | 4b | M | `map` over dict, set and `list<V>` (over `list<V, N>` it is wiring: nodes of the graph around it); the result column; the many-member workload in HGL | Pack MAP; `keyed_map_key_changes.hgl`; its checksum (6,705,000 events) on both | G2, G3, G4; times beside hgraph's and that workload's own engine | 4a, 3b |
-| 4c | M | `reduce`, tree and ordered | Pack RED; the reduce programs of the many-member workload (two keys in different subtrees, 1 % burst, remove and restore) | <= 16 B a key; calls of `f` for one change <= levels | 4b |
+| 4c | M | `reduce`, tree and ordered | Pack RED; the reduce programs of the many-member workload (two keys in different subtrees, 1 % burst, remove and restore) | <= 16 B a key; calls of `f` for one change <= levels | Dictionary slots for the engine trial (#3570), 4b for generated programs |
 | 4d | S | `capture`: the end of a part, its new start, `restart`, `.value` and `.error` held by the host; failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program; `examples.captured_lifetimes` (ERR-8); a restart by an input that the part reads only passively; a new part whose `dict` result lacks an old key | no scan in a cut-short walk; a `map` finishes its due members (MAP-12); `restart: false`: a million later ticks evaluate nothing (count) | 4b |
-| 4e.1 to 4e.4 | S each | References: scalar resolver; selections and keys; whole struct and list; `switch`, `if` | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model; `examples.changed_endpoint` in 4e.2 to 4e.4; the four tests of references 4.1 in 4e.3 and 4e.4 | ns a reader reported; watch 24 B | 4a, R1b.2 |
+| 4e.1 to 4e.4 | S each | References through a scalar resolver, selections and keys, whole structs and lists, then `switch` and `if` with collections and references | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model; `examples.changed_endpoint` in 4e.2 to 4e.4; the four tests of references 4.1 in 4e.3 and 4e.4 | ns a reader reported; watch 24 B | 4a, R1b.2 |
 | 4f | M | References in members of `map` and `reduce`; `reduce(map)`, `map` in `map`, a result of designations | Row 6; the composed programs before any host figure is quoted | bytes a member of five nodes with one reference | 4c, 4e.4 |
 
 **Stages 5 to 9.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
-| 5 | M | Windows: ring, the value that left, an exit cycle only where read | Pack windows (END-9); with 4d: a window in the `.value` of a `capture` that empties while the part is ended | no cycle for an unread exit | 3b, 4d |
+| 5 | M | Windows: ring, the value that left, an exit cycle only where read | Pack windows (END-9); with 4d: a window in the `.value` of a `capture` that empties while the part is ended | no cycle for an unread exit | 3a for the ring alone (#3571), 3b and 4d for the full slice |
 | 6a | M | Service books, gather and post; `feed`, `subscribe` | Pack SVC, CSVC with simulated channels; record | 10,000 members calling in a cycle make one tick | 4f |
 | 6b | M | `request`, `publish`, clients in members, ids, time-outs | Pack; late client, removed client | post O(answers) by counter; a feed read by every member reported | 6a |
 | 6c | M | Channels and `Connector`; HGL adaptors; the connector pack (scripted offers and cycles) | The connector pack on both targets | offer at the bound refused; nothing allocated a tick | 6b |
 | T | M | Tenors as HGL over four primitives; the remaining value natives. **Every case of core and std passes** | The whole pack on both; nightly random programs | all gates | 5, 6c, V3b |
-| 7a | M | The loop, clock rules, thread-style adaptors, `Io` | Live tier, path-gated: a busy graph still reads; nothing queued is lost at the peer's end | arrival to observation reported | 6c |
-| 7b | M, M | Proactor (io_uring); std TCP client, file and line readers | Bytes equal to hgraph's adaptors; a task that wakes itself delays no cycle | one kernel entry a turn | 7a |
+| 7a | M | The loop, clock rules and one wait for wakes and I/O. Vendor adaptors have their own threads | Live tier, path-gated: a busy graph still reads; nothing queued is lost at the peer's end | arrival to observation reported | Engine loop by hand with 7b (#3578), 6c for channels |
+| 7b | M, M | Our network uses a proactor on the engine thread. Use io_uring on Linux when available and a readiness wait otherwise. Then the TCP client, file and line readers | Bytes equal to hgraph's adaptors; a task that wakes itself delays no cycle | one kernel entry a turn | With 7a for socket I/O, then the adaptors |
 | 7c | M | Native providers: `<module>.decl.rs` from `hgl prepare`, the traits, a vendor thread behind a C interface | NATIVE pack; a missing provider fails by name | none | native note, 7a |
-| 8a | M | Library `link` over TCP: IMAGE, DELTA, END; late reader, restart | No hgraph counterpart: the service bench's 19 tests, two processes, laws | none | 7b (OPEN.md A3) |
-| 8b | M, M | The shared-memory queue: the log, its model, kill tests, mutants | as 8a; the model | append and roll reported (bench: 30 ns, 2 to 3 ms) | 8a |
+| 8a | M | Library `link` over TCP: IMAGE, DELTA, END; late reader, restart | No hgraph counterpart: the service bench's 19 tests, two processes, laws | none | Protocol and TCP trial under #3527, 7b for integration |
+| 8b | M, M | The shared-memory queue: the log, its model, kill tests, mutants | as 8a; the model | append and roll reported (bench: 30 ns, 2 to 3 ms) | Prototype under #3527, 8a for integration |
 | 8c | M | Typed values read in place over the one layout | A delta of `dict<str, f64>` read where it lies; another definition refused | copies a key only where the result lacks it | 8b, 3a |
 | 9 | M each | Status page, event ring, `hgl ps`, trace and profile readers | none | observation off costs nothing in generated code | R4 |
 
 ## 6. Side by side
+
+The lanes identify the work. Several authors can work in a lane when their files are separate.
+
 | Stage | A lowering | B engine | C emitter, CLI, harness | D values, natives, reference |
 | --- | --- | --- | --- | --- |
-| 1 | N1 (once its conditions hold), N2, N3, N4a, N4b, N5 | R1a.1, R1a.2, R1a.3, R1b.1, R1b.2 | H1; then R3, R2.1 to R2.7, R4 | V1; then X1 (a trial) |
+| 1 | N1 to N4b, N5 in two parts | R1a and R1b | H1, H2, R3, R2.1 to R2.3, R2.6, R2.4, R2.7, R2.5, R4 | V1, X1 (trial) |
 | 2 | 2a | 2c.1, 2c.2, 2d | 2b, 2c.3 | V2, V3a, V3b |
-| 3 | 3c (IR) | 3b.1 to 3b.3 | 3c (emitter), 3e | 3a, 3d |
+| 3 | 3c (IR) | 3b.1 to 3b.3, 3d by hand | 3c and 3d (emitter), 3e | 3a |
 | 4 | 4a (IR) | 4a to 4d (engine) | emitter of each | 4e, the many-member workload, 4f |
 | 5, 6 | service plan | 5, 6a, 6b | 6c | T |
 | 7 to 9 | - | 7a, 7b, 8b | 9 | 7c, 8a, 8c |
 
-When release 2026.12.14 is out three slices start side by side: R1a.1, H1, V1. R1a.1 and V1 both add a crate to the
-workspace; whichever lands second rebases a few lines. N1 follows once #2898 and #2883 have landed and the compiler
-is on v3. Lane B does not wait for lane A; R1b and R2.1 to R2.3 run while the N slices finish, and R2.4 is the first that
-needs them. The longest chain is N1 to N5, R2.6, R4, then 2a onward. With fewer than four authors the lanes merge in this order: D into C, then A into C.
+### Lowering and the Rust emitter
+
+N1 and N2 landed in #3287 and #3506. N3 (#3563) precedes N4a and N4b. The run plan part of N5 landed
+separately in #3343. That lets work on assertions start while the node IR is still being built.
+
+| Order for core | What unlocks it |
+| --- | --- |
+| R2.6 (#3102), `assert eval` and `assert raises` | R2.3, the native table and the test plan are on main |
+| R2.4 (#3100), handlers | N3 |
+| R2.7 (#3103), generic instances and sinks | R2.4. Most of core's value functions are generic |
+| R2.5 (#3101), operations in handlers | R2.4 and N4b |
+| 2a then 2b, value functions | Start after N4b alongside the rest of N5. Do `if`, `let`, `return` and calls before `var`, `for` and `while` |
+| 3c, collections, nullable values and text | Use the type and table work below. Then take `state`, timers and the rest of 2c.3 |
+
+Core's case counter (#3282) and native table (#3274) landed before R4. Numbers, text and bytes, dates and
+times, and tenors (#3278 to #3281) share the table. N4a adds the checked operation list in lowering.
+R4 compares the scalar pack on both targets.
+
+### Portability alongside N3 and N4
+
+Move one language decision at a time to `hgl_lower`. Keep C++ representation and refusals in hgraph.
+Run `scripts/compare-emit.sh` against the base and record the exact counts in `graph_boundary.rs`.
+The first three moves reduced expression and callee reads in `keyed.rs` from 86 to 17 (#3283),
+`store.rs` from 32 to 2 (#3284) and `tests.rs` from 9 to 4 (#3285).
+
+| Issue | Decision moving into lowering | Base |
+| --- | --- | --- |
+| #3286 (#3576) | Containment, inheritance and delta field types in `composites/layouts.rs` (113 to 63 type reads in #3576) | #3264 |
+| #3582 | Child paths and declared endpoint types in `endpoints.rs` | main |
+| #3584 | Which designations a `ref` result samples or follows in `references.rs` | main, independent of #3582 |
+| #3585 | Delta properties and omitted values in `composites/construction.rs` | #3576 for `property_type` |
+
+### Engine, values and network
+
+| Work that can run by hand | What still follows |
+| --- | --- |
+| 3b.1 and sets landed in #3322 and #3457. The 3a layout landed in #3516 | Stamped dictionary entries (#3574), then cost per update (#3580). Migrate callers of the old dictionary and add nested deltas separately |
+| Fixed scalar `switch` and `if` (#3481), tree and ordered `reduce` (#3577) | Generate them with 4a and 4c. A hand-wired reduction can run before generated `map` |
+| The window ring (#3572) and the source experiment (#3579) | Schedule exits only for readers. Compare async and a state machine, then build `Work::Source` by hand before generating sources |
+| One loop for proactor completions and clock wakes (#3578) | Test with scripted I/O first. Bind channels after 6c |
+
+The network protocol (#3527) runs alongside the engine. Codec (#3543) and feed (#3568 and #3542)
+landed on main. Frame (#3536) merged into `operator/net-base`. Until it reaches main, include #3536
+in the stack for both the simulated session (#3546) and the single-thread TCP trial (#3547).
+Exercise link, mux, image and locator in virtual time. The session joins frame, link and mux.
+The TCP trial can start with frame and mux. It and the shared-memory prototype (#3548) precede
+service binding. Generating HGL `feed` and `subscribe` remains in 6a.
 
 ## 7. The four costs, where each is first measured
 | Cost | By hand | On generated code | Acceptance |
