@@ -34,6 +34,7 @@ use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Split, Splits, Tell, Up, is_
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
 use crate::sched::InstanceId;
+use crate::stored::registered;
 use crate::views::{NEVER, News, Time};
 use crate::wakes::Found;
 use crate::wants::Wants;
@@ -105,6 +106,15 @@ pub(crate) struct State {
     /// The first failure of a `stop` after a member that did not start. The end
     /// of the host reports it, as [`Failures::stop`](crate::Failures::stop).
     unstopped: Option<Box<Failure>>,
+}
+
+registered! {
+    [] State {
+        Self {
+            turn, changed, begun, there, members, slots, gone, due,
+            look, ended, raised, hints, wakes, wants, failed, unstopped,
+        }
+    }
 }
 
 impl State {

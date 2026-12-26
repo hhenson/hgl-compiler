@@ -4,6 +4,7 @@
 
 use crate::memory::Stored;
 use crate::refs::To;
+use crate::stored::registered;
 
 /// A time of the engine, in microseconds. 0 is [`NEVER`].
 pub type Time = i64;
@@ -19,6 +20,10 @@ pub const NEVER: Time = 0;
 pub struct Stamped<T> {
     stamp: Time,
     value: T,
+}
+
+registered! {
+    [T: Stored] Stamped<T> { Self { stamp, value } }
 }
 
 impl<T> Stamped<T> {

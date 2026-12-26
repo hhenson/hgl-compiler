@@ -13,6 +13,7 @@
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::numbers::ByNumber;
 use crate::outer::is_slot;
+use crate::stored::registered;
 use crate::views::{In, NEVER, News, Out, Time};
 
 /// The slot holds a key of the dictionary.
@@ -73,6 +74,10 @@ pub(crate) struct EntryId {
     generation: u32,
 }
 
+registered! {
+    [] EntryId { Self { since, slot, generation } }
+}
+
 /// The number of the slot after so many others. The last numbers are none: a host
 /// has [marks](is_slot) in their place.
 fn next_slot(slots: usize) -> u32 {
@@ -106,6 +111,12 @@ pub(crate) struct Keys {
     /// How many slots have marks that tick, and that are a change of keys.
     ticks: u32,
     keyed: u32,
+}
+
+registered! {
+    [] Keys {
+        Self { index, keys, marks, generations, touched, free, since, open, at, held, valid, ticks, keyed }
+    }
 }
 
 impl Keys {
@@ -341,6 +352,10 @@ pub(crate) enum Entries<V> {
     Members(Slab, Link<V>),
 }
 
+registered! {
+    [V: Stored] Entries<V> { Self::Own(entries), Self::Members(slab, result) }
+}
+
 /// A dictionary with keys of `i64`, as the output of a node.
 ///
 /// A node writes one with [`Out::set`] and [`Out::remove`], and never replaces
@@ -348,6 +363,13 @@ pub(crate) enum Entries<V> {
 pub struct Dict<V> {
     pub(crate) keys: Keys,
     pub(crate) entries: Entries<V>,
+}
+
+registered! {
+    [V: Stored] Dict<V> { Self { keys, entries } }
+    fn keys_at(&self) -> Time {
+        self.keys.at()
+    }
 }
 
 impl<V> Dict<V> {

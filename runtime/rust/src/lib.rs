@@ -44,8 +44,10 @@
 //! the engine needs `panic = "unwind"`, the default. It does not compile under
 //! `abort`.
 //!
-//! `unsafe` stands in `memory` and in what [`stored!`] writes, and nowhere
-//! else. The crate denies it, and generated code forbids it.
+//! The four files that implement `memory` interpret the bytes of a frame.
+//! The macros and type registrations in `stored.rs` establish which types
+//! can lie there. These are the two places that write `unsafe` in the engine.
+//! The crate denies it elsewhere, and generated code forbids it.
 
 /// The programs of the tests in `tests/`, for those that need the engine's own
 /// [`trial`]. They name it as another crate does.
@@ -88,6 +90,7 @@ mod run;
 mod sched;
 mod scheduler;
 mod store;
+#[allow(unsafe_code, reason = "establishes which types may lie in a frame")]
 mod stored;
 #[cfg(test)]
 mod trial;

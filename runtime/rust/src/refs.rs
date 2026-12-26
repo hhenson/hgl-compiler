@@ -19,6 +19,7 @@ use crate::dict::{Dict, EntryId};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
 use crate::piece::{Cx, NodeDesc, Place};
+use crate::stored::registered;
 use crate::wants::{Want, Wanted};
 
 /// What a reference names. `at` is the number of a candidate.
@@ -38,6 +39,16 @@ pub(crate) enum To {
     /// The entry that it named has left. Nobody was told, as that is no write, and
     /// the next write is a change, whatever it names (END-10).
     Expired,
+}
+
+registered! {
+    [] To {
+        Self::Nothing,
+        Self::At(at),
+        Self::Entry { at, entry },
+        Self::Key { at, key },
+        Self::Expired,
+    }
 }
 
 // Each resolver has one in its frame, and so has each node that names.
@@ -66,6 +77,10 @@ impl To {
 pub struct Ref<T> {
     pub(crate) to: To,
     of: PhantomData<fn(T) -> T>,
+}
+
+registered! {
+    [T: 'static] Ref<T> { Self { to, of } }
 }
 
 // By hand: `derive` would ask that `T` has them.

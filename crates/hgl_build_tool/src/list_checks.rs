@@ -39,7 +39,7 @@ enum Program {
 
 /// The checks of one test program.
 struct Check {
-    /// The crate's directory under `crates/`.
+    /// The crate name, usually also its directory under `crates/`.
     krate: &'static str,
     program: Program,
     /// The full name of each test, as its program lists it.
@@ -51,6 +51,15 @@ struct Check {
 /// the sources give on them, so a change that adds or removes a warning
 /// there fails here (#2764).
 const STATIC: &[Check] = &[
+    Check {
+        krate: "hgl_engine",
+        program: Program::Lib,
+        tests: &[
+            "memory::tests::the_module_is_at_most_950_lines",
+            "memory::tests::registrations_are_at_most_150_lines",
+            "memory::tests::unsafe_stays_in_memory_and_stored",
+        ],
+    },
     Check {
         krate: "hgl_analyser",
         program: Program::Test("layers"),
@@ -364,8 +373,14 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
             Program::Bin => ("bin", check.krate),
             Program::Test(name) => ("test", name),
         };
-        let mut command = Command::new(directory.join(format!("{}-{kind}-{target}", check.krate)));
-        command.current_dir(root.join("crates").join(check.krate));
+        let crate_dir = if check.krate == "hgl_engine" {
+            root.join("runtime/rust")
+        } else {
+            root.join("crates").join(check.krate)
+        };
+        let packed_name = crate_dir.file_name().unwrap().to_string_lossy();
+        let mut command = Command::new(directory.join(format!("{packed_name}-{kind}-{target}")));
+        command.current_dir(crate_dir);
         passed &= run(command, std::slice::from_ref(check))?;
     }
     Ok(passed)
