@@ -176,6 +176,13 @@ test buys_and_sales_reconcile_to_the_close {
     assert eval closing_position([100], [8], [3]) == [105]
 }
 
+fn whole_lots(quantity: i64, lot_size: i64) -> i64 => quantity // lot_size
+
+test lots_need_a_nonzero_size {
+    assert eval whole_lots([125, _, 200], [50]) == [2, _, 4]
+    assert raises("numeric.division_by_zero") { eval whole_lots([125], [50, 0]) }
+}
+
 /** Positions after selling or buying ten units at the current balance. */
 export fn trade_scenarios(balance: i64) -> list<i64, 2> =>
     [for change in [-10, 10]: balance + change]

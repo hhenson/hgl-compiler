@@ -332,3 +332,7 @@ analyser: done
 hgraph: planned
 
 - The first failure of a run, its file and its line, the same on every target.
+
+hgl-rust: partial
+
+- Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.

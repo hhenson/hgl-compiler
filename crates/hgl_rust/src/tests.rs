@@ -339,21 +339,25 @@ fn what_reaches_a_form_left_out_is_left_out() {
         [
             Some("2: the node `ticks`"),
             None,
-            Some("12: an `assert` statement in a test"),
+            Some("12: an `assert` of an ordinary value"),
             None,
-            Some("15: the bounds of a run"),
+            None,
         ]
     );
     let (output, said) = written(&[("m.hgl", source)]);
     assert_eq!(said[..2], ["2: the node `ticks`", "5: the type `str`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
-    // `kept`, `quiet` and two tests.
-    assert_eq!(functions, 4, "{text}");
+    // `kept`, `quiet` and three tests.
+    assert_eq!(functions, 5, "{text}");
     assert!(text.contains("\nfn kept(") && text.contains("\npub fn quiet("));
-    // The `main` runs those two alone.
-    assert_eq!(output.files[1].text.matches("Test {").count(), 2);
-    for test in ["::m::tests::runs", "::m::tests::given"] {
+    // The `main` runs those three alone.
+    assert_eq!(output.files[1].text.matches("Test {").count(), 3);
+    for test in [
+        "::m::tests::runs",
+        "::m::tests::given",
+        "::m::tests::bounded",
+    ] {
         assert!(output.files[1].text.contains(test));
     }
 }
@@ -451,7 +455,9 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
 fn test_refusals_name_the_statement() {
     let (_, said) = module(
         "module m
-test binding { let x = 1 }
+fn input(const x: i64) {}
+test binding { let x = 1
+    eval input(x) }
 test checking { assert true }
 test raising { assert raises(\"numeric.out_of_range\") { assert true } }
 ",
@@ -459,9 +465,9 @@ test raising { assert raises(\"numeric.out_of_range\") { assert true } }
     assert_eq!(
         said,
         [
-            "2: a `let` statement in a test",
-            "3: an `assert` statement in a test",
-            "4: an `assert raises` statement in a test",
+            "3: a `let` statement in a test",
+            "5: an `assert` of an ordinary value",
+            "6: an `assert` of an ordinary value",
         ]
     );
 }
@@ -726,11 +732,11 @@ fn a_trace_of_another_form_is_named() {
     let forms = [
         (
             "eval passed(x: [1us + 1us: 5])",
-            "a time of a trace that is no `duration` literal",
+            "a nonliteral time of a trace",
         ),
         (
-            "eval passed(x: [@2026-01-01T00:00:00Z: 5])",
-            "a time of a trace that is no `duration` literal",
+            "eval{start: @2026-01-02T00:00Z} passed(x: [@2026-01-01T00:00Z: 5])",
+            "a time of a trace before the start",
         ),
         (
             "eval passed(x: [253402300799999999us: 5])",
@@ -754,7 +760,19 @@ fn a_trace_of_another_form_is_named() {
         ),
         ("eval price(x: [1])", "a cell of a trace that is no literal"),
         ("eval maybe(x: [null])", "the type `i64?`"),
-        ("eval{length: 1us} passed(x: [1])", "the bounds of a run"),
+        (
+            "eval{length: 1us + 1us} passed(x: [1])",
+            "a nonliteral `length` bound",
+        ),
+        ("let seen = eval passed([1])", "a `let` of a trace"),
+        (
+            "assert eval price([1.5]) == [1.5]",
+            "the record of a result of type `f64`",
+        ),
+        (
+            "assert eval passed([1]) == [N]",
+            "a cell of a trace that is no literal",
+        ),
     ];
     let mut source = String::from(
         "module m\nconst N: i64 = 1\nfn passed(x: i64) -> i64 => x\nfn price(x: f64) -> f64 => x\n\

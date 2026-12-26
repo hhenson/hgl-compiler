@@ -642,6 +642,7 @@ name = "hgl_test_host"
 version = "2026.12.15"
 dependencies = [
  "hgl_engine",
+ "hgl_value_rules",
 ]
 
 [[package]]

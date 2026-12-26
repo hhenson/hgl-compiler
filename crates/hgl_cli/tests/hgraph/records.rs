@@ -142,3 +142,39 @@ fn a_test_not_run_is_recorded_as_not_run() {
     assert_eq!(text(&output.stdout), "");
     assert!(text(&output.stderr).contains("cannot be written"));
 }
+
+/// TST-3, TST-4, TST-10: the record and mismatch shared with the Rust driver.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn assertions_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = workspace().join("crates/hgl_rust_driver/tests/goldens/assertions");
+    let file = argument(&root.join("assertions.hgl"));
+    let record = scratch("records_assertions").join("record.txt");
+    let output = hgl_in(
+        &[
+            "test",
+            &file,
+            "--target",
+            "hgraph",
+            "--record",
+            &argument(&record),
+        ],
+        &[],
+        &[],
+    );
+    let said = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{said}{}",
+        text(&output.stderr)
+    );
+    assert!(said.contains(&format!("{file}:8:5: the traces differ at 2us from the start: the eval has 3, and the trace written out has 4")), "{said}");
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        fs::read_to_string(root.join("hgraph.txt")).unwrap()
+    );
+}

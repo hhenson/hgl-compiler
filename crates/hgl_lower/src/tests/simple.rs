@@ -72,22 +72,23 @@ fn cells(trace: &str) -> Vec<(Option<i64>, Option<Simple>)> {
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let module = program.module_index("m").unwrap();
-    let planned = lowered.runs.bare(&program, module, 0).unwrap();
-    let Given::Replayed(replayed) = &planned[0].1.as_ref().unwrap().given[0] else {
+    let test = lowered.runs.test(module, 0).unwrap();
+    let planned = lowered.runs.eval(module, 0, test.statements[0]).unwrap();
+    let Given::Replayed(replayed) = &planned.as_ref().unwrap().given[0] else {
         panic!("a trace")
     };
     let Trace::Cells(cells) = &replayed.trace else {
         panic!("a trace written out")
     };
     let cell = |cell: &hgl_analyser::hir::Cell| {
-        let time = cell.time.as_ref().and_then(micros);
+        let time = cell.time.as_ref().and_then(|value| micros(value, 1));
         (time, cell.value.as_ref().and_then(literal))
     };
     cells.iter().map(cell).collect()
 }
 
 /// A cell of a trace is read as any value is, and its time where that is a
-/// `duration` literal (TST-7). A sum and a `datetime` are not.
+/// duration or datetime literal (TST-7). A sum is not.
 #[test]
 fn a_cell_of_a_trace_is_simple() {
     let int = |value| Some(Simple::Int(value));
@@ -99,5 +100,8 @@ fn a_cell_of_a_trace_is_simple() {
         cells("[0us: 1, 2us: 2, 1ms + 1us: 3]"),
         [(Some(0), int(1)), (Some(2), int(2)), (None, int(3))]
     );
-    assert_eq!(cells("[@2026-01-01T00:00:00Z: 1]"), [(None, int(1))]);
+    assert_eq!(
+        cells("[@1970-01-01T01:00:00.000003+01:00: 1]"),
+        [(Some(2), int(1))]
+    );
 }

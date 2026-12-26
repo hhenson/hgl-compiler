@@ -271,3 +271,112 @@ fn a_failure_names_the_right_eval_on_one_line() {
         assert_eq!(*ending, format!("failed {line}"));
     }
 }
+
+/// TST-3, TST-4, TST-10: the same program and record as the SDK test.
+/// A mismatch ends just that test. A caught failure retains its partial record.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn assertions_match_the_sdk() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/assertions");
+    let file = root.join("assertions.hgl");
+    let directory = scratch();
+    let args = arguments(&file, &directory.path().join("w"));
+    let (sources, prepared) = Checked::prepare(&args);
+    let output = transpiled(&prepared.program.unwrap(), &mut Diagnostics::new());
+    let tests: Vec<_> = prepared
+        .report
+        .cases
+        .iter()
+        .map(|case| test_case(case, &output, &sources))
+        .collect();
+    let cases: Vec<_> = tests.iter().collect();
+    let (_, ran) = build_and_run(&args, &output, &cases, true).unwrap();
+    assert_eq!(
+        said(&ran[1].0),
+        format!(
+            "{}:8:5: the traces differ at 2us from the start: the eval has 3, and the trace written out has 4",
+            file.display()
+        )
+    );
+    let record = directory.path().join("record.txt");
+    let entries: Vec<_> = cases
+        .iter()
+        .zip(ran)
+        .map(|(case, (_, record))| (case.identity.as_str(), record))
+        .collect();
+    RecordFile::create(&record, TARGET)
+        .unwrap()
+        .write(&entries)
+        .unwrap();
+    let expected = fs::read_to_string(root.join("hgraph.txt"))
+        .unwrap()
+        .replacen("target hgraph", "target hgl-rust", 1);
+    assert_eq!(fs::read_to_string(record).unwrap(), expected);
+}
+
+/// TST-4, TST-6, TST-7, TST-9 to TST-11, CRUN-2, CRUN-3.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn trace_shapes_bounds_and_escaping_failures() {
+    let source = r#"module m
+fn pass(x: i64) -> i64 => x
+fn flag(x: bool) -> bool => x
+fn divides(x: i64) -> i64 => 12 // x
+test short { assert eval pass([1, 2]) == [1] }
+test long { assert eval pass([1]) == [1, _, 2] }
+test silent { assert eval pass([_, 2]) == [0, 2] }
+test timed { assert eval pass([1s: 2]) == [2s: 2] }
+test same { assert eval flag([false]) != [false, _] }
+test nothing { assert raises("numeric.division_by_zero") { eval divides([1]) } }
+test other { assert raises("numeric.out_of_range") { eval divides([0]) } }
+test before {
+    eval divides([0])
+    assert raises("numeric.division_by_zero") { eval divides([0]) }
+}
+test nested {
+    assert raises("numeric.division_by_zero") {
+        assert raises("numeric.out_of_range") { eval divides([0]) }
+    }
+}
+test two {
+    assert raises("numeric.division_by_zero") {
+        eval divides([2])
+        eval divides([0])
+        eval pass([99])
+    }
+    assert eval pass([0, _, _]) == [0]
+}
+test bounds {
+    assert eval{length: 2us} pass([0us: 1, 2us: 3]) == [0us: 1]
+    assert eval{start: @2026-01-01T01:00+01:00, end: @2026-01-01T00:00:00.000001Z} pass([1, 2]) == [1]
+    assert eval{length: 0us} pass([1]) == []
+    assert eval{start: @2026-01-01T00:00Z} pass([@2026-01-01T00:00:02Z: 3]) == [2s: 3]
+    assert eval{start: @2026-01-01T00:00Z} pass([2s: 3]) == [@2026-01-01T00:00:02Z: 3]
+    assert raises("run.end_and_length") { eval{end: @2026-01-01T00:00Z, length: 1us} pass([1]) }
+    assert raises("run.bounds") { eval{start: @1970-01-01T00:00Z} pass([1]) }
+}
+"#;
+    let directory = scratch();
+    let (status, record) = ran(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::FAILURE));
+    assert_eq!(
+        record
+            .lines()
+            .filter(|line| line.starts_with("failed "))
+            .collect::<Vec<_>>(),
+        [
+            "failed 5",
+            "failed 6",
+            "failed 7",
+            "failed 8",
+            "failed 9",
+            "failed 10",
+            "failed 11",
+            "failed 13",
+            "failed 17"
+        ],
+        "{record}"
+    );
+    assert!(record.contains("test m::two\neval 22\ncell 0 6\nended\neval 22\nbroke numeric.division_by_zero\neval 27\ncell 0 0\nended\npassed\n"), "{record}");
+    assert!(record.ends_with("broke run.bounds\npassed\n"), "{record}");
+}

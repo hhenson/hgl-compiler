@@ -78,6 +78,10 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
+The Rust test host compares literal scalar traces and checks escaping
+execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
+supported forms and [Core](rules/core.md) for simulation bounds.
+
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
 graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary

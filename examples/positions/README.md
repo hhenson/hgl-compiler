@@ -370,6 +370,18 @@ test buys_and_sales_reconcile_to_the_close {
 }
 ```
 
+Divide a long position by its lot size to count whole lots. A change to
+zero fails the run even after it has published a count ([TST-10][tests]).
+
+```hgl
+fn whole_lots(quantity: i64, lot_size: i64) -> i64 => quantity // lot_size
+
+test lots_need_a_nonzero_size {
+    assert eval whole_lots([125, _, 200], [50]) == [2, _, 4]
+    assert raises("numeric.division_by_zero") { eval whole_lots([125], [50, 0]) }
+}
+```
+
 To compare two possible trades, apply each change to the same live
 balance. The list of changes is constant, so the graph builds two
 connections in order, one for selling and one for buying
@@ -589,6 +601,7 @@ passed   executable  examples.positions::the_instruments_change_only_when_one_ar
 passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
 passed   executable  examples.positions::each_side_of_the_market_keeps_its_own_total
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
+passed   executable  examples.positions::lots_need_a_nonzero_size
 passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
 passed   executable  examples.positions::configured_fees_are_charged_per_lot
 passed   executable  examples.positions::each_sale_leaves_one_lot_fewer
@@ -599,7 +612,7 @@ passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
 rejection cases: 0 passed, 0 failed
-executable cases: 17 passed, 0 failed, 0 not run
+executable cases: 18 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
