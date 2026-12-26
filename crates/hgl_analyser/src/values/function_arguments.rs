@@ -26,7 +26,7 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
-use super::unification::{infer, type_pack};
+use super::unification::type_pack;
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
