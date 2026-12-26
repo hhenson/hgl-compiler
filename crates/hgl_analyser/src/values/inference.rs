@@ -1724,6 +1724,15 @@ impl<'a> Typer<'a> {
         self.signal_fields(std::mem::take(&mut learned.signal_fields));
         self.infer_written_values(places, &given.assigned, &learned.late, &mut learned.found);
         self.read_late_callbacks(places, &mut given, &mut learned.found);
+        // GEN-2b.3, FN-17: a callback can decide a list size too.
+        // Record it before the result place and defaults supply types.
+        for (index, found) in learned.found.iter().enumerate() {
+            if !learned.placed[index]
+                && matches!(found, Some(Argument::Type(ty)) if takes_any_size(ty))
+            {
+                learned.by_argument[index] = true;
+            }
+        }
         self.infer_from_result(name, places, &mut learned.found);
         let omitted = self.settle_defaults(places, &given, &learned.late, &mut learned.found);
         // A resolved callback determines its reflected types before
@@ -3229,9 +3238,10 @@ impl<'a> Typer<'a> {
                 let value = self.read_at_place(places, node, &slot.ty);
                 given(self.fit_argument(value, slot, traced, takes))
             }
-            // FN-17d: a bare function or operator needs the settled
-            // template. An anonymous body can still have faults of its own.
-            None if defer_callback && !node.ungrouped().lambda() => {
+            // GEN-7a D1, FN-17d: only a generic function or operator
+            // needs the template to select its target. Check other
+            // arguments now, including one that is no function.
+            None if defer_callback && self.awaits_callback_template(node) => {
                 given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
             }
             None if placeless => {
@@ -3280,6 +3290,23 @@ impl<'a> Typer<'a> {
             None if provisional => given(self.read_in_part(node, slot, takes)),
             None => self.argument(Some(index), node, Some((slot, traced)), takes),
         }
+    }
+
+    /// FN-17d: the template supplies a bare generic reference's types.
+    fn awaits_callback_template(&self, node: &SourceUse) -> bool {
+        let node = node.ungrouped();
+        if !node.bare_function() {
+            return false;
+        }
+        let Some((module, declarations)) = self.named_declarations(&node) else {
+            return false;
+        };
+        let unit = &self.env.program.modules[module];
+        declarations.iter().any(|&index| {
+            unit.declarations[index].kind == DeclarationKind::Operator
+                || matches!(&unit.details[index], Detail::Callable(signature)
+                    if !signature.generics.is_empty())
+        })
     }
 
     /// FN-17, GEN-8: a function given bare takes its input types from the

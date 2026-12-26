@@ -891,7 +891,7 @@ impl<'a> Typer<'a> {
                         self.read_source_with_fit(
                             node,
                             place,
-                            super::expressions::ExpressionFit::InputPattern,
+                            super::expressions::ExpressionFit::ListParameter,
                         )
                     } else {
                         self.read_source(node, place)

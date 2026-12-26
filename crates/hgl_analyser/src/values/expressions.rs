@@ -49,7 +49,12 @@ impl ExpressionFit {
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
             Self::Value => None,
-            Self::InputPattern => fitted_input_pattern(supplied, expected),
+            Self::ListParameter
+                if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
+            {
+                None
+            }
+            Self::InputPattern | Self::ListParameter => fitted_input_pattern(supplied, expected),
         }
     }
 }
@@ -89,6 +94,18 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        // EXPR-1, TYPE-10: a block or conditional passes its own
+        // place through to the tail. Literal entries get ordinary places.
+        let fit = if fit == ExpressionFit::ListParameter {
+            let inner = node.ungrouped();
+            if inner.block() || inner.conditional() {
+                fit
+            } else {
+                ExpressionFit::Value
+            }
+        } else {
+            fit
+        };
         // TYPE-9: outside a graph a place takes an ordinary value, and a
         // literal written there is one.
         let ordinary = expected.map(|expected| {
@@ -1358,6 +1375,9 @@ impl<'a> Typer<'a> {
             let of = sequence_element(&known[side], has_null[side]);
             if waits[side] {
                 of.map(|ty| match ty {
+                    // EXPR-9, TYPE-14: a whole tuple fixes each position
+                    // for the next entry, including a nested null.
+                    _ if whole(&ty) && matches!(not_null(Some(&ty)), Some(Type::Tuple(_))) => ty,
                     Type::Nullable(_) => Type::Nullable(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
                 })

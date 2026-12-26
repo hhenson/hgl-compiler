@@ -396,7 +396,7 @@ parser: partial
 
 analyser: partial
 
-- When an input type comes from a later argument in a generic graph, the instance selects a bare function or operator and checks an anonymous body with that input. The callback can then decide the result type (FN-17d, GEN-2, GEN-7, #3115).
+- When an input type comes from a later argument in a generic graph, the instance selects a bare function or operator and checks an anonymous body with that input. The callback can then decide the result type. The declaration still rejects a non-function (FN-17d, GEN-2, GEN-7, #3115).
 - Check the fixed template's phase, input names and input and result types. A value target may lift in a temporal template. An anonymous body's phase comes from the accepting template (FN-7).
 - A function type may reflect a named pack `...{Ps}` (GEN-17). A positional pack `...T` in a function type reports `pack.function_type` at the ellipsis. Callable declarations may still declare positional packs (FN-8).
 - When a graph instance completes a call's parameter types, an anonymous callback takes the completed template in its lexical scope. Its synthesized capture inputs are separate from the written arguments (GEN-2).

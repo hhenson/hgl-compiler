@@ -1584,24 +1584,9 @@ impl<'a> Typer<'a> {
                 .parameter
                 .is_none_or(|slot| slot < signature.parameters.len())
         };
-        let Some(mut supplied) = arguments
-            .iter()
-            .filter(|argument| written(argument))
-            .enumerate()
-            .map(|(position, argument)| {
-                let replay = contextual
-                    .binary_search_by_key(&position, |source| source.position)
-                    .ok()
-                    .map(|index| &contextual[index]);
-                Some((argument.parameter?, &argument.value, replay))
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
+        let Some(supplied) = supplied_inputs(signature, arguments, contextual) else {
             return false;
         };
-        // Use declaration order for inference, leaving the HIR itself
-        // in written order for evaluation (GEN-12, EXPR-13).
-        supplied.sort_by_key(|(slot, ..)| *slot);
         let declared = &owner.declarations[*declaration];
         let unfound: Vec<_> = signature
             .generics
@@ -2372,11 +2357,28 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-8, ERR-9: every graph value has settled and `call` has not. Each
-    /// argument kept for it is read alone, so that its `null`, its empty
-    /// sequence or a call in it says what it lacks (TYPE-14, EXPR-9), as where
-    /// no graph settles first. Where none does, the call says what it leaves
-    /// unresolved.
+    /// FN-17: report faults in the callback using its recovered template.
+    /// Discard the speculative body and captures along with the failed call.
+    fn report_unsettled_callback(&mut self, node: &SourceUse, place: Type) {
+        if !whole(&place) || !self.may_reread() {
+            return;
+        }
+        let Type::Function(template) = place else {
+            return;
+        };
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        self.function_argument(node, &template);
+        let reports = self.results.diagnostics.as_slice()[before..].to_vec();
+        self.take_back(mark, false);
+        for report in reports {
+            self.results.diagnostics.emit(report);
+        }
+    }
+
+    /// GEN-8, ERR-9: once the graph settles, report an argument's own
+    /// fault first (TYPE-14, EXPR-9). Otherwise name the parameters the
+    /// call still leaves open.
     pub(super) fn report_unsettled_call(&mut self, call: &Expr, reported: usize) {
         let ExprKind::Call {
             callee:
@@ -2409,37 +2411,53 @@ impl<'a> Typer<'a> {
         if contextual.is_empty() && arguments.iter().any(|argument| !whole(&argument.value.ty)) {
             return;
         }
+        // GEN-8: a failed inference trial commits no bindings. Recover
+        // the inputs and callback results before naming what is missing.
+        let mut found: Vec<_> = generics
+            .iter()
+            .map(|argument| {
+                (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
+            })
+            .collect();
+        let listed = self.env.program.modules[*module].declarations[*declaration]
+            .kind
+            .role()
+            == Some(Role::Value);
         self.index_instance_locals();
+        if let Some(supplied) = supplied_inputs(signature, arguments, contextual)
+            && self.infer_settled_inputs(signature, supplied, listed, &mut found)
+        {
+            self.infer_settled_callbacks(signature, arguments, contextual, &mut found);
+        }
+        let own: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
         for source in contextual {
-            if let Some(node) = self.contextual_source(source.at) {
-                let previous = self.replay_facts(source);
+            let Some(node) = self.contextual_source(source.at) else {
+                continue;
+            };
+            let previous = self.replay_facts(source);
+            let parameter = arguments[source.position]
+                .parameter
+                .and_then(|slot| signature.parameters.get(slot));
+            if let Some(parameter) = parameter.filter(|p| matches!(p.ty, Type::Function(_))) {
+                let place = generic_value_place(&parameter.ty, &own, &found);
+                self.report_unsettled_callback(&node, place);
+            } else {
                 self.read_alone(&node, reported);
-                self.flow.replace_facts(previous);
             }
+            self.flow.replace_facts(previous);
         }
         if !self.explained(call.at, reported) {
-            let mut found: Vec<_> = generics
-                .iter()
-                .map(|argument| {
-                    (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
-                })
-                .collect();
-            let callee = (*module, *declaration);
-            // GEN-8: a failed inference trial commits no bindings.
-            // Name only what the now concrete arguments leave open.
-            if contextual.is_empty() {
-                let listed = self.env.program.modules[*module].declarations[*declaration]
-                    .kind
-                    .role()
-                    == Some(Role::Value);
-                let mut supplied: Vec<_> = arguments
-                    .iter()
-                    .filter_map(|argument| Some((argument.parameter?, &argument.value, None)))
-                    .collect();
-                supplied.sort_by_key(|(slot, ..)| *slot);
-                self.infer_settled_inputs(signature, supplied, listed, &mut found);
-            }
-            self.report_unresolved_after_pack(call.at, callee, signature, &found, type_packs);
+            self.report_unresolved_after_pack(
+                call.at,
+                (*module, *declaration),
+                signature,
+                &found,
+                type_packs,
+            );
         }
     }
 
@@ -3133,6 +3151,28 @@ fn ready_values(
 /// An argument whose type has settled: its parameter, its value, and how it
 /// was kept where it is to be read again.
 type Supplied<'a> = (usize, &'a Expr, Option<&'a hir::ContextualArgument>);
+
+/// GEN-12, EXPR-13: infer in declaration order without changing the
+/// order of evaluation. Synthesized callback captures follow the inputs.
+fn supplied_inputs<'a>(
+    signature: &Signature,
+    arguments: &'a [hir::Argument],
+    contextual: &'a [hir::ContextualArgument],
+) -> Option<Vec<Supplied<'a>>> {
+    let mut supplied = Vec::new();
+    for (position, argument) in arguments.iter().enumerate() {
+        let slot = argument.parameter?;
+        if slot < signature.parameters.len() {
+            let replay = contextual
+                .binary_search_by_key(&position, |source| source.position)
+                .ok()
+                .map(|index| &contextual[index]);
+            supplied.push((slot, &argument.value, replay));
+        }
+    }
+    supplied.sort_by_key(|(slot, ..)| *slot);
+    Some(supplied)
+}
 
 /// GEN-2, GEN-10: the parameters the arguments of a call still decide.
 fn undecided_parameters(

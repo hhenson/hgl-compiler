@@ -523,7 +523,8 @@ fn late_graph_fixed_lists() {
          let xs = if predicate(input) { p }\n\
          let v = value(xs)\nlet h = head(xs)\n\
          let a = one<list<f64>>(if predicate(input) { p })\n\
-         let b = all<list<f64>>(if predicate(input) { p })\nreturn h",
+         let b = all<list<f64>>(if predicate(input) { p })\n\
+         let c = value(({ p }))\nreturn h",
     );
     settled_graph(&checked);
 }
@@ -576,17 +577,22 @@ fn late_graph_answers() {
     );
 }
 
-/// GEN-3, GEN-10: a written pack is known before the input settles.
+/// GEN-3, GEN-10: the ordinary input waits, although the pack is
+/// written. The instance call must carry the rejection.
 #[test]
 fn late_graph_pack_requirement() {
     let bad = late_graph(
-        "const fn bad_pack<...Ps>(x: ...Ps) -> bool\n\
+        "const fn bad_pack<...Ps>(x: i64, rest: ...Ps) -> bool\n\
              requires each U in types(Ps) { U in {str, bool} } => true",
         "bool",
-        "return bad_pack<i64>(chosen)",
+        "return bad_pack<i64>(chosen, 1)",
     );
-    assert_eq!(bad.summary().len(), 1, "{}", bad.report);
-    assert_eq!(bad.findings[0].code, "constraint/requires.unmet");
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:11:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        bad.report
+    );
 }
 
 /// GEN-3, GEN-7, FMT-4, FN-18: nested calls made only on replay
@@ -682,4 +688,100 @@ fn late_graph_callback_body() {
     );
     assert_eq!(checked.summary().len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/format.specifier");
+}
+
+/// GEN-7a D1, FN-17: no choice of input makes a boolean a callback.
+#[test]
+fn late_graph_non_callable_in_uncalled_body() {
+    let checked = late(
+        "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)\n\
+         fn wrapper<T>(const input: T) -> i64 {\n\
+             let chosen = if predicate(input) { 1 }\n\
+             return ap(true, chosen)\n\
+         }\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:11 type/function.argument FN-17"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8, FN-17: a callback needs its template even when an unrelated
+/// parameter is still missing.
+#[test]
+fn late_graph_unresolved_beside_callback() {
+    let declaration = "const fn unused<P, Q>(f: const fn(Q) -> Q, x: Q) -> i64 => 1";
+    let checked = late_graph(declaration, "i64", "return unused(neg_, chosen)");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.findings[0].code, "type/generic.unresolved",
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("leaves `P` unresolved"),
+        "{}",
+        checked.report
+    );
+    // ERR-9: a fault in the callback itself takes precedence.
+    let bad = late_graph(declaration, "i64", "return unused(fn(x) => !x, chosen)");
+    assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "type/type.mismatch", "{}", bad.report);
+}
+
+/// TYPE-10: the unsized list exception stops at the outer parameter.
+#[test]
+fn late_graph_nested_list_sizes() {
+    for rows in ["[p]", "{ [p] }", "if true { [p] } else { [p] }"] {
+        let checked = late(&format!(
+            "const fn rows(xs: list<list<i64>>) -> i64 => 1\n\
+             const fn outer(p: list<i64, 2>) -> i64 => rows({rows})\n"
+        ));
+        assert!(!checked.findings.is_empty(), "{rows}: {}", checked.report);
+        assert!(
+            checked
+                .findings
+                .iter()
+                .all(|f| f.code == "type/type.mismatch"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2b.3, TYPE-10: a callback result decides the exact list size.
+#[test]
+fn late_graph_callback_decides_size() {
+    let check = |call: &str| {
+        late_graph(
+            "const fn make(x: i64) -> list<f64> => [1.0]\n\
+         const fn same<U>(f: const fn(i64) -> U, y: U) -> i64 => 1",
+            "i64",
+            &format!(
+                "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let xs = if predicate(input) {{ p }}\n\
+         return {call}"
+            ),
+        )
+    };
+    let checked = check("same(make, xs)");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+    settled_graph(&check("same<list<f64>>(make, xs)"));
+}
+
+/// EXPR-9, TYPE-14: an earlier dictionary value gives the tuple its
+/// nullable position even while another position waits for the instance.
+#[test]
+fn late_graph_dictionary_tuple_context() {
+    let checked = late_graph(
+        "",
+        "i64",
+        "let exemplar: tuple<i64, i64?> = (1, null)\n\
+         let d = {1: exemplar, 2: (chosen, null)}\n\
+         return chosen",
+    );
+    settled_graph(&checked);
 }
