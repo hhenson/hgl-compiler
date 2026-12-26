@@ -289,7 +289,8 @@ pub(super) fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
     write_text(path, text)
 }
 
-fn write_text(path: &Path, text: &str) -> Result<(), String> {
+/// Atomically replaces the file at `path`, including a symlink at that name.
+pub(super) fn write_text(path: &Path, text: &str) -> Result<(), String> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|error| format!("{} could not be made: {error}", parent.display()))?;
@@ -443,13 +444,16 @@ impl Workspace {
     pub(super) fn write(
         &self,
         output: &Output,
+        plan: &BuildPlan,
         providers: &Providers,
         files: &Files,
         description: &Description,
         tests: bool,
     ) -> Result<(), String> {
-        // Toolchain preparation can take place after the plan check.
-        self.inputs.validate()?;
+        // Toolchain preparation can outlast the first preflight. Rescan for
+        // files that appeared since keying before checking the output paths.
+        files.validate()?;
+        self.check_outputs(output, plan)?;
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {

@@ -150,8 +150,15 @@ impl Files {
         })
     }
 
-    /// Whether nothing has changed since these were read.
-    pub(super) fn unchanged(&self) -> Result<bool, String> {
+    /// Rejects a change to the files used to key this build.
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if !self.unchanged()? {
+            return Err("a provider's files changed during the build: build again".to_string());
+        }
+        Ok(())
+    }
+
+    fn unchanged(&self) -> Result<bool, String> {
         Ok(*self == Self::scan(self.roots.clone(), self.toolchain.clone())?)
     }
 
@@ -1229,6 +1236,68 @@ mod tests {
 
         assert!(!without_selection.unchanged().unwrap());
         assert!(selected.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #3477: generation rechecks the snapshot after toolchain
+    /// preparation, which can span the arrival of another input.
+    #[cfg(unix)]
+    #[test]
+    fn generation_preserves_a_linked_header_added_since_keying() {
+        use super::super::build::{BuildPlan, Workspace};
+        use super::super::sdk::{Description, Family};
+
+        let project = tempdir().unwrap();
+        let root = project.path().join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        let out = project.path().join("build");
+        let mut workspace = Workspace::open(Some(&out), &[], project.path(), false).unwrap();
+        let files = Files::read(BTreeSet::from([root])).unwrap();
+        workspace.inputs.extend(files.input_paths()).unwrap();
+
+        let header = "modules/mod-demo-twice.h";
+        let other = "modules/mod-demo-other.h";
+        let handwritten = "#define PICKED 2\n";
+        fs::create_dir_all(out.join("modules")).unwrap();
+        fs::write(out.join(header), handwritten).unwrap();
+        let output = Output {
+            units: vec![],
+            files: [other, header]
+                .into_iter()
+                .map(|path| hgl_hgraph::File {
+                    path: path.to_string(),
+                    text: format!("{GENERATED_HEADER}\n"),
+                })
+                .collect(),
+            executables: vec![],
+            tests: vec![],
+            applications: vec![],
+            providers: vec![],
+        };
+        let description = Description {
+            family: Family::Gcc,
+            compiler: "g++".to_string(),
+            compile: vec![],
+            link: vec![],
+            header: None,
+            libraries: vec![],
+        };
+        let plan = BuildPlan::program(&output, false);
+        let result = workspace.write(
+            &output,
+            &plan,
+            &Providers::default(),
+            &files,
+            &description,
+            false,
+        );
+
+        assert_eq!(fs::read(out.join(header)).unwrap(), handwritten.as_bytes());
+        assert!(!out.join(other).exists());
+        assert_eq!(
+            result.unwrap_err(),
+            "a provider's files changed during the build: build again"
+        );
     }
 
     /// NATIVE-7, #2800: user headers placed directly under `obj/` or beside

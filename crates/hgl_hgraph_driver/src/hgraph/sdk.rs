@@ -46,7 +46,7 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use super::build::{
-    Interrupt, lock, native_command, native_tool_command, quoted, write_if_changed,
+    Interrupt, lock, native_command, native_tool_command, quoted, write_if_changed, write_text,
 };
 use super::stamp::file_digest;
 
@@ -520,6 +520,22 @@ pub(super) struct Description {
     pub(super) libraries: Vec<String>,
 }
 
+impl Description {
+    /// Publishes the finished settings as a local regular file. The cache
+    /// may hold a symlink to a description with exactly the same bytes.
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::json!({
+            "family": self.family.word(),
+            "compiler": self.compiler,
+            "compile": self.compile,
+            "link": self.link,
+            "header": self.header,
+            "libraries": self.libraries,
+        });
+        write_text(path, &json.to_string())
+    }
+}
+
 impl Toolchain {
     /// Builds a toolchain description around `hgraph`, probing the
     /// platform's C++ compiler and tools as the environment says.
@@ -698,15 +714,7 @@ impl Toolchain {
         let runtime = self.build_runtime(&cmake, &directory, jobs, &held, interrupt)?;
         let mut description = self.describe(&cmake, &directory, &runtime, &held, interrupt)?;
         description.header = self.precompile(&directory, &description, &held, interrupt)?;
-        let json = serde_json::json!({
-            "family": description.family.word(),
-            "compiler": description.compiler,
-            "compile": description.compile,
-            "link": description.link,
-            "header": description.header,
-            "libraries": description.libraries,
-        });
-        write_if_changed(&described, &json.to_string())?;
+        description.save(&described)?;
         Ok(description)
     }
 
@@ -2377,6 +2385,34 @@ mod tests {
         super::mark_toolchain(&directory).unwrap();
         assert!(super::owns_toolchain(&directory));
         assert!(super::cached_description(&directory).is_none());
+    }
+
+    /// Republishing an equal no-PCH description repairs its entry without
+    /// writing through the symlink to the saved copy.
+    #[cfg(unix)]
+    #[test]
+    fn publishing_a_description_replaces_an_equal_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let mut plain = toolchain(root.path(), Build::Optimised, false);
+        plain.no_pch = true;
+        let key = plain.key();
+        let entry = super::toolchain_directory(root.path(), &key);
+        fs::create_dir_all(&entry).unwrap();
+        let description = read_description(
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        )
+        .unwrap();
+        let saved = entry.join("saved.json");
+        description.save(&saved).unwrap();
+        let original = fs::read(&saved).unwrap();
+        let path = entry.join(super::DESCRIPTION);
+        std::os::unix::fs::symlink(&saved, &path).unwrap();
+        assert!(plain.prepared(root.path(), &key).is_none());
+
+        description.save(&path).unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        assert_eq!(plain.prepared(root.path(), &key), Some(description));
     }
 
     #[test]

@@ -356,9 +356,9 @@ impl BuildSession {
         );
         interrupt.check()?;
         let description = description?;
-        self.workspace.check_outputs(output, &plan)?;
         self.workspace.write(
             output,
+            &plan,
             providers,
             &self.files,
             &description,
@@ -386,9 +386,7 @@ impl BuildSession {
         if self.toolchain.key() != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
-        if !self.files.unchanged()? {
-            return Err("a provider's files changed during the build: build again".to_string());
-        }
+        self.files.validate()?;
         let retained = debug_tests.and(previous);
         // Re-read `.hgl-previous-build.json` so compiler side products and
         // debug copies recorded during this build carry into the saved stamp.
