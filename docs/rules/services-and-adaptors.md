@@ -159,7 +159,7 @@ parser: done
 analyser: partial
 
 - Items 1, 2 and 9: a `bind` stands after an application's declarations and before its run statement (`application.statement`), or in a test. It names an adaptor (local `bind.adaptor`).
-- Item 4: each option once, of its type and value code (`argument.unknown`, `argument.duplicate`, `argument.missing`, `call.role`). The path is a compile-time `str` (local `service.path`).
+- Item 4: each option once, of its type and value code (`argument.unknown`, `argument.duplicate`, `argument.missing`, `call.role`). The path is a compile-time `str` (local `service.path`). An omitted nullable option has the implicit null default (UNIT-8).
 - A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42). An open one is held to them for each set of arguments a run uses, its options too.
 - Left: an instance that a type pack gives.
 

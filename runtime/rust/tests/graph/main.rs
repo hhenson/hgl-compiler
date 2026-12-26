@@ -21,6 +21,7 @@ mod order;
 mod panics;
 mod programs;
 mod refs;
+mod rewalk;
 mod timed;
 mod timers;
 mod traces;

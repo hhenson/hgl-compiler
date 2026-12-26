@@ -687,6 +687,22 @@ fn the_levels_rise_in_the_order_of_core() {
 
 // --- The store ---
 
+/// CAP-6, CRUN-8, TIME-12, ERR-17: only the run can use its output key.
+#[test]
+fn the_run_owns_its_output_key() {
+    let wiring = Wiring::new();
+    let store = wiring.global_state();
+    let reserved = Fault::new("store.reserved_key", AT);
+    assert_eq!(store.put("run.output", 1_i64, AT), Err(reserved));
+    assert_eq!(store.get::<i64>("run.output", AT), Err(reserved));
+    assert_eq!(store.has("run.output", AT), Err(reserved));
+
+    assert_eq!(store.has("run.output.extra", AT), Ok(false));
+    assert_eq!(store.put("run.output.extra", 2_i64, AT), Ok(()));
+    assert_eq!(store.has("run.output.extra", AT), Ok(true));
+    assert_eq!(store.get("run.output.extra", AT), Ok(2_i64));
+}
+
 /// CAP-6: the first `get` or `put` of a key binds its type, a `get` that fails too. A `has`
 /// binds nothing. A call that fails changes nothing.
 #[test]
@@ -694,25 +710,31 @@ fn the_first_use_of_a_key_binds_its_type() {
     let wiring = Wiring::new();
     let store = wiring.global_state();
     let failed = |code| Fault::new(code, AT);
-    assert!(!store.has("a"));
+    assert_eq!(store.has("a", AT), Ok(false));
     assert_eq!(store.get::<i64>("a", AT), Err(failed("value.missing_key")));
-    assert!(!store.has("a"));
+    assert_eq!(store.has("a", AT), Ok(false));
     assert_eq!(store.put("a", true, AT), Err(failed("store.key_type")));
     assert_eq!(store.get::<bool>("a", AT), Err(failed("store.key_type")));
     // The nullable type is another one.
     let null = None::<i64>;
     assert_eq!(store.put("a", null, AT), Err(failed("store.key_type")));
-    assert!(!store.has("a"));
+    assert_eq!(store.has("a", AT), Ok(false));
     assert_eq!(store.put("a", 7_i64, AT), Ok(()));
     assert_eq!(
         store.put("a", "text".to_owned(), AT),
         Err(failed("store.key_type"))
     );
-    assert_eq!((store.has("a"), store.get("a", AT)), (true, Ok(7_i64)));
+    assert_eq!(
+        (store.has("a", AT), store.get("a", AT)),
+        (Ok(true), Ok(7_i64))
+    );
     // `has` on a key that it was asked for before.
-    assert!(!store.has("b"));
+    assert_eq!(store.has("b", AT), Ok(false));
     assert_eq!(store.put("b", null, AT), Ok(()));
-    assert_eq!((store.has("b"), store.get("b", AT)), (true, Ok(null)));
+    assert_eq!(
+        (store.has("b", AT), store.get("b", AT)),
+        (Ok(true), Ok(null))
+    );
 }
 
 /// CRUN-7: each run of a plan begins with what its wiring put, and nothing of another run,
