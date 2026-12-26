@@ -696,6 +696,36 @@ fn a_broken_node_fails_at_the_changed_fact() {
     );
 }
 
+/// TYPE-8, TIME-3, CTRL-10. Both conditions reach lowering as `any`.
+#[test]
+fn any_conditions_survive_handler_checks() {
+    use crate::code::StatementKind;
+    use crate::nodes::{Guard, Work};
+    use hgl_analyser::{Scalar, Type};
+
+    let node = checked_node(
+        "module m
+fn choose(x: i64, const enabled: any, const take: any) -> i64 {
+    when enabled {
+        if take { return x }
+        return 0
+    }
+}
+",
+        "choose",
+    );
+    let Work::Handlers(handlers) = &node.work;
+    let handler = &handlers[0];
+    let Some(Guard::Holds(guard)) = handler.guards.last() else {
+        panic!("missing when condition")
+    };
+    let StatementKind::If(choice) = &handler.body.code.statements[0].kind else {
+        panic!("missing hook if")
+    };
+    assert_eq!(guard.typed().ty, Type::Scalar(Scalar::Any));
+    assert_eq!(choice.cond.typed().ty, Type::Scalar(Scalar::Any));
+}
+
 /// TIME-3, TIME-4, EXPR-3, CTRL-10, FN-7. Corrupt one lowered fact
 /// at a time, including actions in a nested branch.
 #[test]

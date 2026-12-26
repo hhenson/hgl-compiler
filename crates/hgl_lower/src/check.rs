@@ -863,10 +863,7 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
                     Guard::Modified(named) if !named.iter().all(input) => {
                         return Err((index, "modification names a non-input"));
                     }
-                    Guard::Holds(value)
-                        if value.typed().ty
-                            != hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool) =>
-                    {
+                    Guard::Holds(value) if !is_condition(value) => {
                         return Err((index, "non-boolean guard"));
                     }
                     Guard::Modified(_) | Guard::Holds(_) => conditions += 1,
@@ -910,6 +907,13 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
     Ok(())
 }
 
+// TYPE-8, CTRL-10, TIME-3. The analyser leaves an `any` condition
+// open. Lowering must preserve it for the target's conversion checks.
+fn is_condition(value: &crate::code::Value) -> bool {
+    use hgl_analyser::{Scalar, Type};
+    matches!(value.typed().ty, Type::Scalar(Scalar::Bool | Scalar::Any))
+}
+
 // EXPR-3, CTRL-10, TIME-7, FN-7. Check every nested branch and the
 // adjacency of the two actions contributed by a publishing return.
 fn block(
@@ -931,8 +935,7 @@ fn block(
                 }
             }
             StatementKind::If(choice) => {
-                if choice.cond.typed().ty != hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool)
-                {
+                if !is_condition(&choice.cond) {
                     return Err("non-boolean if");
                 }
                 if choice.chained
