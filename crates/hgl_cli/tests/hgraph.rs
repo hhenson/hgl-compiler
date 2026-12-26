@@ -216,7 +216,9 @@ mod written_selection;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
+
+use serde_json::Value;
 
 use common::{argument, hgl_in, scratch, text, write};
 
@@ -5600,6 +5602,29 @@ fn names_a_platform_takes_are_built() {
     );
 }
 
+/// Follow a debugger description with the exact arguments, working directory
+/// and environment additions supplied by the driver.
+fn run_debug_launch(launch: &Value) -> Output {
+    Command::new(launch["executable"].as_str().unwrap())
+        .args(
+            launch["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap()),
+        )
+        .current_dir(launch["workingDirectory"].as_str().unwrap())
+        .envs(
+            launch["environment"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, value)| (key, value.as_str().unwrap())),
+        )
+        .output()
+        .unwrap()
+}
+
 /// UNIT-14, RUN-1: preparing a debugger launch executes no user code. The
 /// described child can run with its debugger's closed stdin and reports each publication.
 #[test]
@@ -5650,27 +5675,11 @@ fn builds_an_isolated_debug_application_without_running_it() {
         assert!(std::env::split_paths(directories).all(|path| !path.as_os_str().is_empty()));
         check_backtest_line_table(executable);
     }
-    let args = launch["arguments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap());
     let results = std::path::Path::new(launch["arguments"][0].as_str().unwrap());
     assert!(!results.exists());
     // A subsequent session cannot rebuild the executable a debugger is using.
     assert_ne!(prepare()["executable"], executable);
-    let run = Command::new(executable)
-        .args(args)
-        .current_dir(launch["workingDirectory"].as_str().unwrap())
-        .envs(
-            launch["environment"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| (k, v.as_str().unwrap())),
-        )
-        .output()
-        .unwrap();
+    let run = run_debug_launch(&launch);
     assert!(run.status.success(), "{}", text(&run.stderr));
     assert_eq!(std::fs::read(results).unwrap(), run.stdout);
     assert_eq!(

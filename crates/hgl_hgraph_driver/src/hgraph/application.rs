@@ -356,6 +356,17 @@ mod tests {
     use super::*;
     use crate::hgraph::sdk::Build;
 
+    fn debug_libraries(root: &Path) -> Hgraph {
+        Hgraph {
+            build: Build::Debug,
+            sdk: root.into(),
+            deps: root.into(),
+            debug_sources: None,
+            found: String::new(),
+            tag_mismatch: None,
+        }
+    }
+
     /// #3456: even without an executable, launch used to unlink its second
     /// input before spawn failed. A debugger would also truncate a hard link.
     #[test]
@@ -380,14 +391,7 @@ mod tests {
 
         let debug = root.join("results.txt");
         fs::hard_link(&app, &debug).unwrap();
-        let hgraph = Hgraph {
-            build: Build::Debug,
-            sdk: root.into(),
-            deps: root.into(),
-            debug_sources: None,
-            found: String::new(),
-            tag_mismatch: None,
-        };
+        let hgraph = debug_libraries(root);
         let launch = debug_launch(&workspace, &roots, "demo.app", None, &hgraph);
         assert!(matches!(launch, Err(reason) if reason.contains("would overwrite input")));
         assert_eq!(fs::read(&source).unwrap(), b"module demo.stamped");
@@ -395,6 +399,62 @@ mod tests {
         fs::remove_file(&debug).unwrap();
         fs::write(&debug, "previous result").unwrap();
         assert!(debug_launch(&workspace, &roots, "demo.app", None, &hgraph).is_ok());
+    }
+
+    /// #3456: a source reached through a directory and a symlink retains its
+    /// original path even when the displayed name cannot represent its bytes.
+    #[cfg(unix)]
+    #[test]
+    fn discovered_inputs_protect_both_application_results() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let src = root.join("src");
+        // Linux also permits names that are not UTF-8 on disk.
+        let app = if cfg!(target_os = "linux") {
+            src.join(OsStr::from_bytes(b"app-\xff.hgl"))
+        } else {
+            src.join("app.hgl")
+        };
+        let source = src.join("stamped.hgl");
+        let result = root.join("results/app-demo-app.run.txt");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(root.join("results")).unwrap();
+        fs::write(&source, "module demo.stamped").unwrap();
+        fs::write(&result, "application demo.app").unwrap();
+        symlink("../results/app-demo-app.run.txt", &app).unwrap();
+        fs::hard_link(&result, root.join("results.txt")).unwrap();
+        let sources = crate::ProgramSources::read(&[SourcePath::given(src)]).unwrap();
+        let inputs = sources.trees.paths();
+        assert!(inputs.iter().any(|input| input.path == app));
+        let run = launch(&workspace, inputs, "demo.app", &None, &Stop::new());
+        assert!(
+            matches!(run, RanApplication::NotRun(reason) if reason.contains("would overwrite input"))
+        );
+        let debug = debug_launch(&workspace, inputs, "demo.app", None, &debug_libraries(root));
+        assert!(matches!(debug, Err(reason) if reason.contains("would overwrite input")));
+        assert_eq!(fs::read(source).unwrap(), b"module demo.stamped");
+        assert_eq!(fs::read(app).unwrap(), b"application demo.app");
+    }
+
+    /// #3456: comparing identities needs no read permission on a previous result.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_only_result_is_replaceable() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let app = root.join("app.hgl");
+        let result = root.join("results.txt");
+        fs::write(&app, "application demo.app").unwrap();
+        fs::write(&result, "previous result").unwrap();
+        fs::set_permissions(&result, fs::Permissions::from_mode(0o200)).unwrap();
+        check_output(&result, &[SourcePath::given(app)], "application results").unwrap();
     }
 
     #[test]
