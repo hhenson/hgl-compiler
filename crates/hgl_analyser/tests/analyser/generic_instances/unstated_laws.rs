@@ -375,10 +375,15 @@ fn a_law_cannot_wait_for_an_equality_with_an_unbound_operand() {
 
 /// GEN-8d: check the declaration and both choices of the deferred call.
 fn check_instances(source: &str) -> Checked {
+    check_callers(source, "const ")
+}
+
+/// GEN-8d: exercise the calls in the same phase as the wrapper.
+fn check_callers(source: &str, phase: &str) -> Checked {
     let checked = module(&format!(
         "{source}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
-         const fn from_int() -> bool => outer(sub, 1)\n\
-         const fn from_text() -> bool => outer(sub, \"a\")\n"
+         {phase}fn from_int() -> bool => outer(sub, 1)\n\
+         {phase}fn from_text() -> bool => outer(sub, \"a\")\n"
     ));
     assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
     checked
@@ -556,9 +561,15 @@ fn a_deferred_pack_entry_still_has_a_known_key_type() {
          const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
             requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
     );
-    check_unresolved_law(&source);
-    check_unresolved_law(&source.replace("n == p", "p == (n)"));
-    check_instances(&source.replace("n: str", "n: i64").replace("\"x\"", "0"));
+    let graph = source
+        .replace("const fn g<", "fn g<")
+        .replace("const fn outer<", "fn outer<");
+    for (program, phase) in [(&source, "const "), (&graph, "")] {
+        check_unresolved_law(program);
+        check_unresolved_law(&program.replace("n == p", "p == (n)"));
+        let supplied = program.replace("n: str", "n: i64").replace("\"x\"", "0");
+        check_callers(&supplied, phase);
+    }
 }
 
 /// GEN-10f.5: the shape of S is known even while k is pending.
@@ -586,6 +597,23 @@ fn a_field_witness_depends_on_the_equated_shape() {
     );
     check_unresolved_law(&reversed);
     check_instances(&reversed.replace("tuple<Box<k>, i64>", "Box<k>"));
+}
+
+/// GEN-3c, GEN-18b.5: a second equality must match the shape
+/// already forced by the first, even while k waits.
+#[test]
+fn a_type_pattern_must_match_the_equated_shape() {
+    for pattern in ["S == Box<law>", "Box<law> == S"] {
+        let source = format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>) -> bool \
+                requires S == tuple<Box<k>, i64> && {pattern} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x))\n"
+        );
+        check_unresolved_law(&source);
+        check_instances(&source.replace("tuple<Box<k>, i64>", "Box<k>"));
+    }
 }
 
 /// GEN-10b.2: every alternative has to name the offered generic.
@@ -632,6 +660,8 @@ fn a_membership_cannot_bind_through_a_contradictory_subject() {
 #[test]
 fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
     for condition in [
+        "tuple<Box<law>, Box<law>, Box<k>, Box<m>> == tuple<Box<k>, Box<m>, Box<true>, Box<false>>",
+        "tuple<Box<k>, Box<m>, Box<true>, Box<false>> == tuple<Box<law>, Box<law>, Box<k>, Box<m>>",
         "tuple<Box<law>, Box<k>, Box<m>, Box<false>> == tuple<Box<m>, Box<true>, Box<k>, Box<m>>",
         "tuple<Box<m>, Box<true>, Box<k>, Box<m>> == tuple<Box<law>, Box<k>, Box<m>, Box<false>>",
         "tuple<Box<law>, Box<k>, Box<false>> == tuple<Box<m>, Box<true>, Box<k>>",
@@ -688,6 +718,26 @@ fn a_deferred_law_still_checks_the_shape_of_a_forwarded_type() {
             ));
         }
     }
+}
+
+/// GEN-7a, GEN-7c.2: an unrelated wait does not prove that every
+/// admitted A will provide a Box for the law.
+#[test]
+fn an_unrestricted_forwarded_type_cannot_promise_a_box() {
+    let source = format!(
+        "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires S == Box<law> => law\n\
+         const fn outer<T, A>(op: const fn(i64, i64) -> i64, x: T, z: A) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), z)\n"
+    );
+    check_unresolved_law(&source);
+    let admitted = source.replace("} => g(op,", "} && A in {Box<true>, Box<false>} => g(op,");
+    let checked = module(&format!(
+        "{admitted}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         const fn one() -> bool => outer(sub, 1, wrap(1))\n\
+         const fn two() -> bool => outer(sub, \"a\", wrap(\"a\"))\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 /// GEN-7c.2: unrelated forwarded parameters do not enlarge the

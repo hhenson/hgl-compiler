@@ -145,6 +145,15 @@ struct Unstated {
     waiting: Vec<usize>,
 }
 
+/// GEN-7c: whether an argument carries any of the caller's parameters.
+fn forwards_any(argument: &Argument, own: &[Location]) -> bool {
+    match argument {
+        Argument::Type(ty) => mentions(ty, own),
+        Argument::Constant(c) => c.value.names_one_of(own),
+        Argument::NoResult => false,
+    }
+}
+
 /// GEN-2d: an equality that used a default is itself a fallback. Keep
 /// these apart from bindings that can prevent a default being taken.
 fn before_defaults(found: &[Option<Argument>], fallback: &[bool]) -> Vec<bool> {
@@ -2700,26 +2709,27 @@ impl<'a> Typer<'a> {
         let mut fixed = read.bound.clone();
         let deferred = read.read.unknown && in_instance;
         let caller = self.env.generic_locations();
-        let forwarded = |argument: &Argument, own: &[Location]| match argument {
-            Argument::Type(ty) => mentions(ty, own),
-            Argument::Constant(c) => c.value.names_one_of(own),
-            Argument::NoResult => false,
-        };
         let mut has_forwarded = false;
         if deferred {
             for (fixed, value) in fixed.iter_mut().zip(&read.read.found) {
-                if *fixed && value.as_ref().is_some_and(|arg| forwarded(arg, &caller)) {
+                if *fixed && value.as_ref().is_some_and(|arg| forwards_any(arg, &caller)) {
                     *fixed = false;
                     has_forwarded = true;
                 }
             }
         }
-        for pack in packs.iter().filter(|pack| !pack.infer_from_arguments) {
-            let open = deferred
-                && pack
-                    .types
-                    .iter()
-                    .any(|ty| !whole(ty) || mentions(ty, &caller));
+        // GEN-17a: a captured graph argument has its key before its
+        // type is settled. Its pack is an available but open input.
+        for pack in packs {
+            if pack.infer_from_arguments && pack.keys.is_empty() {
+                continue;
+            }
+            let open = pack.infer_from_arguments
+                || deferred
+                    && pack
+                        .types
+                        .iter()
+                        .any(|ty| !whole(ty) || mentions(ty, &caller));
             fixed[pack.parameter] = !open;
             possible[pack.parameter] = true;
             has_forwarded |= open;
@@ -2742,36 +2752,7 @@ impl<'a> Typer<'a> {
         let Some(condition) = declaration.written_condition(self.env.program) else {
             return check(&read.read.found, packs);
         };
-        let laws = read.unstated.iter().map(|&index| generics[index].at);
-        let reads = self.related_parameters(&condition, laws);
-        let relevant = |slot: usize| reads.contains(&generics[slot].at);
-        let mut inputs: HashSet<_> = caller
-            .iter()
-            .copied()
-            .filter(|at| {
-                let own = [*at];
-                read.read.found.iter().enumerate().any(|(slot, arg)| {
-                    read.bound[slot]
-                        && relevant(slot)
-                        && arg.as_ref().is_some_and(|arg| forwarded(arg, &own))
-                }) || packs.iter().any(|pack| {
-                    relevant(pack.parameter) && pack.types.iter().any(|ty| mentions(ty, &own))
-                })
-            })
-            .collect();
-        if inputs.is_empty() {
-            return check(&read.read.found, packs);
-        }
-        if let Some(own) = self.env.declaration.written_condition(self.env.program) {
-            inputs = self.related_parameters(&own, inputs);
-        }
-        let domains = self.finite_domains();
-        let choices: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(at, _)| inputs.contains(at))
-            .collect();
-        let trials = self.admitted_trials(&domains, &choices);
+        let trials = self.law_trials(generics, read, packs, &condition);
         if trials.len() > crate::INSTANCES {
             // An incomplete set of trials cannot justify deferring the
             // law. ERR-9: the first check may already have reported it.
@@ -2782,11 +2763,12 @@ impl<'a> Typer<'a> {
                 );
                 self.results
                     .diagnostics
-                    .emit(super::requirements::trial_limit(
+                    .emit(super::requirements::untold_with_reason(
                         self.env.program,
                         callee,
                         at,
                         &condition,
+                        super::requirements::TRIAL_LIMIT,
                     ));
             }
             return Unstated::default();
@@ -2820,6 +2802,48 @@ impl<'a> Typer<'a> {
             .filter(|&i| left[i] || waiting[i])
             .partition(|&i| left[i]);
         Unstated { left, waiting }
+    }
+
+    /// GEN-7c.2: the finite assignments relevant to an unstated law.
+    /// A caller parameter outside these trials is still symbolic.
+    fn law_trials(
+        &self,
+        generics: &[GenericParameter],
+        read: &ReadCall<'_>,
+        packs: &[hir::TypePackArgument],
+        condition: &SourceUse,
+    ) -> Vec<Vec<(Location, Argument)>> {
+        let laws = read.unstated.iter().map(|&index| generics[index].at);
+        let reads = self.related_parameters(condition, laws);
+        let relevant = |slot: usize| reads.contains(&generics[slot].at);
+        let mut inputs: HashSet<_> = self
+            .env
+            .generic_locations()
+            .into_iter()
+            .filter(|at| {
+                let own = [*at];
+                read.read.found.iter().enumerate().any(|(slot, arg)| {
+                    read.bound[slot]
+                        && relevant(slot)
+                        && arg.as_ref().is_some_and(|arg| forwards_any(arg, &own))
+                }) || packs.iter().any(|pack| {
+                    relevant(pack.parameter) && pack.types.iter().any(|ty| mentions(ty, &own))
+                })
+            })
+            .collect();
+        if inputs.is_empty() {
+            return Vec::new();
+        }
+        if let Some(own) = self.env.declaration.written_condition(self.env.program) {
+            inputs = self.related_parameters(&own, inputs);
+        }
+        let domains = self.finite_domains();
+        let choices: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| inputs.contains(at))
+            .collect();
+        self.admitted_trials(&domains, &choices)
     }
 
     /// GEN-2d, GEN-8: follow dependencies in one possible instance,

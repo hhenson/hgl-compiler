@@ -11,8 +11,8 @@ use super::super::inference::unsaid;
 use super::super::quantifiers;
 use super::super::unification::infer;
 use super::{
-    conjoined_relations, mentions, same_type, strip_null_where_resolved, substitute_within,
-    types_may_meet,
+    conjoined_relations, identity::types_meet_under, mentions, same_type,
+    strip_null_where_resolved, substitute_within,
 };
 use crate::body::terms::Predicate;
 use crate::hir::TypePackArgument;
@@ -22,6 +22,18 @@ use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type,
 };
 use crate::values::{SourceUse, Typer};
+
+/// The arguments available to a positive quantifier during one
+/// trial of the caller's admitted types (GEN-7c, GEN-10b).
+struct WitnessInputs<'a> {
+    generics: &'a [GenericParameter],
+    slots: &'a HashMap<Location, usize>,
+    bound: &'a [bool],
+    fixed: &'a [bool],
+    found: &'a [Option<Argument>],
+    shapes: &'a [Option<Argument>],
+    packs: &'a [TypePackArgument],
+}
 
 impl Typer<'_> {
     /// The generic value parameter of the declaration being read that
@@ -109,10 +121,6 @@ impl Typer<'_> {
             .enumerate()
             .map(|(index, generic)| (generic.at, index))
             .collect();
-        let parameter = |operand: &SourceUse| match self.binding(operand)? {
-            Binding::Local { at, .. } => slots.get(at).copied(),
-            Binding::Declarations { .. } => None,
-        };
         let known: Vec<_> = generics
             .iter()
             .zip(found)
@@ -136,55 +144,26 @@ impl Typer<'_> {
                 (generic.at, blank)
             })
             .collect();
-        // GEN-3c, GEN-10f.5: S == R and R == tuple<Box<k>, i64>
-        // fix the shape of S even before k arrives. Index the equations
-        // in both directions so order and cycles do not affect lookup.
-        let mut equations = vec![Vec::new(); generics.len()];
-        for conjunct in &conjuncts {
-            if conjunct.predicate() == Some(Predicate::Equal)
-                && let Some((left, right)) = conjunct.predicate_pair()
-            {
-                for (name, other) in [(&left, &right), (&right, &left)] {
-                    if let Some(slot) = parameter(name)
-                        && let Some(written) = self.env.program.written_of(other.owner, other.used)
-                    {
-                        equations[slot].push(&written.ty);
-                    }
-                }
-            }
-        }
-        let fields_of = |slot: usize| {
-            let mut seen = vec![false; generics.len()];
-            let mut pending = vec![slot];
-            while let Some(index) = pending.pop() {
-                if seen[index] {
-                    continue;
-                }
-                seen[index] = true;
-                for other in &equations[index] {
-                    let Ok(ty) = types.project(other, &known) else {
-                        continue;
-                    };
-                    let ty = strip_null_where_resolved(ty);
-                    if let Type::Parameter { at, .. } = ty {
-                        if let Some(&alias) = slots.get(&at) {
-                            pending.push(alias);
-                        }
-                    } else if !matches!(ty, Type::StripNull(_))
-                        && let Some(fields) = super::field_types(self.env.program, &ty)
-                    {
-                        return Some(
-                            fields
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(Argument::Type)
-                                .collect::<Vec<_>>(),
-                        );
-                    }
-                }
-            }
-            None
+        // Shape evidence constrains a trial. Keep the written operands
+        // for tracking the inputs that can actually supply each slot.
+        let shapes = self.equated_shapes(&conjuncts, generics, &slots, &types, &known);
+        let mut known = known;
+        known.extend(
+            generics
+                .iter()
+                .zip(&shapes)
+                .filter_map(|(generic, shape)| Some((generic.at, shape.as_ref()?))),
+        );
+        let inputs = WitnessInputs {
+            generics,
+            slots: &slots,
+            bound,
+            fixed,
+            found,
+            shapes: &shapes,
+            packs,
         };
+        let caller = self.env.generic_locations();
         let mut sources = Vec::new();
         for conjunct in &conjuncts {
             let body = conjunct.iteration_body();
@@ -203,50 +182,34 @@ impl Typer<'_> {
                     })
                     .collect::<Vec<_>>()
             });
-            let mut consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
+            let consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
                 let equal = relation.predicate() == Some(Predicate::Equal);
                 if !equal && !membership {
                     return;
                 }
-                let mut value_equality = false;
-                for (name, other) in [(&left, &right), (&right, &left)] {
-                    let Some(index) = self.value_parameter_slot(generics, name) else {
-                        continue;
-                    };
-                    value_equality = true;
-                    if !equal {
-                        continue;
-                    }
-                    // GEN-17a, GEN-10b.1: a pack entry may still be open
-                    // while its key already has a definite type. Check the
-                    // key in the same scope used by concrete inference.
-                    let keys = &bindings[known.len()..];
-                    if let [(key, Argument::Constant(_))] = keys
-                        && matches!(self.binding(&other.ungrouped()), Some(Binding::Local { at, .. }) if at == key)
-                        && let GenericKind::Value(ty) = &generics[index].kind
-                    {
-                        let expected = substitute_within(ty, &known);
-                        if !mentions_any(&expected)
-                            && self
-                                .instance_value_with_keys(
-                                    other.view(),
-                                    &expected,
-                                    (generics, &[]),
-                                    keys,
+                let left_value = self.value_parameter_slot(generics, &left);
+                let right_value = self.value_parameter_slot(generics, &right);
+                if left_value.is_some() || right_value.is_some() {
+                    if equal {
+                        for (index, other) in [(left_value, &right), (right_value, &left)] {
+                            if let Some(index) = index
+                                && self.key_fits(
+                                    other,
+                                    &generics[index],
+                                    &known,
+                                    &bindings[known.len()..],
                                 )
-                                .is_err()
-                        {
-                            continue;
+                            {
+                                let mut inputs: Vec<_> = view.into_iter().collect();
+                                inputs.extend(
+                                    other
+                                        .generic_reads(self.env.program)
+                                        .filter_map(|at| slots.get(&at).copied()),
+                                );
+                                sources.push((index, inputs));
+                            }
                         }
                     }
-                    let mut inputs: Vec<_> = view.into_iter().collect();
-                    other.visit(|part| {
-                        inputs.extend(parameter(part));
-                        true
-                    });
-                    sources.push((index, inputs));
-                }
-                if value_equality {
                     return;
                 }
                 let written = |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
@@ -257,7 +220,7 @@ impl Typer<'_> {
                             view,
                             (generics, fixed),
                             (&types, bindings),
-                            &blanks,
+                            (&blanks, &caller),
                             offered.as_deref(),
                             &mut sources,
                         );
@@ -271,65 +234,186 @@ impl Typer<'_> {
                     }
                 }
             };
-            let Some(domain) = conjunct.iteration_domain() else {
-                consider(None, &known);
-                continue;
-            };
-            let Some((callee, subject)) =
-                super::field_view(domain.clone()).or_else(|| super::pack_view(domain.clone()))
-            else {
-                continue;
-            };
-            if self.binding(&callee).is_some() {
-                continue;
-            }
-            // GEN-10b/f: a captured pack may have a known length and
-            // still depend on the caller. Use its entries in this trial.
-            let pending = parameter(&subject).filter(|&slot| !fixed[slot]);
-            let Some(name) = conjunct.quantifier_name() else {
-                continue;
-            };
-            let elements = if let Some(slot) = pending
-                && !packs
-                    .iter()
-                    .any(|pack| pack.parameter == slot && !pack.infer_from_arguments)
-                && (!bound[slot]
-                    || matches!(
-                        found[slot],
-                        Some(Argument::Type(
-                            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
-                        ))
-                    )) {
-                let Some(elements) = (callee.bare_name() == Some(crate::FIELD_TYPES))
-                    .then(|| fields_of(slot))
-                    .flatten()
-                else {
-                    consider(pending, &known);
-                    continue;
-                };
-                elements
-            } else {
-                let Some(elements) = quantifiers::view_elements(
-                    self.env.program,
-                    domain,
-                    &name.text,
-                    generics,
-                    packs,
-                    found,
-                ) else {
-                    continue;
-                };
-                elements
-            };
-            let at = Location::new(declaration.at.file, name.span);
-            let mut bindings = known.clone();
-            for element in &elements {
-                bindings.push((at, element));
-                consider(pending, &bindings);
-                bindings.pop();
-            }
+            self.for_each_witness(declaration, conjunct, &inputs, &known, consider);
         }
         sources
+    }
+
+    /// GEN-10b/f: try each element in a known view. An open view
+    /// keeps its dependency on the subject until an instance supplies it.
+    fn for_each_witness(
+        &self,
+        declaration: &Declaration,
+        conjunct: &SourceUse,
+        inputs: &WitnessInputs<'_>,
+        known: &[(Location, &Argument)],
+        mut consider: impl FnMut(Option<usize>, &[(Location, &Argument)]),
+    ) {
+        let WitnessInputs {
+            generics,
+            slots,
+            bound,
+            fixed,
+            found,
+            shapes,
+            packs,
+        } = *inputs;
+        let Some(domain) = conjunct.iteration_domain() else {
+            consider(None, known);
+            return;
+        };
+        let Some((callee, subject)) =
+            super::field_view(domain.clone()).or_else(|| super::pack_view(domain.clone()))
+        else {
+            return;
+        };
+        if self.binding(&callee).is_some() {
+            return;
+        }
+        // GEN-10b/f: a captured pack may have a known length and
+        // still depend on the caller. Use its entries in this trial.
+        let pending = match self.binding(&subject) {
+            Some(Binding::Local { at, .. }) => slots.get(at).copied().filter(|&slot| !fixed[slot]),
+            _ => None,
+        };
+        let Some(name) = conjunct.quantifier_name() else {
+            return;
+        };
+        // GEN-17a: graph inference may still need the types of
+        // captured entries, but their positions or names are known.
+        let captured = |slot| {
+            packs.iter().any(|pack| {
+                pack.parameter == slot && (!pack.infer_from_arguments || !pack.keys.is_empty())
+            })
+        };
+        let elements = if let Some(slot) = pending
+            && !captured(slot)
+            && (!bound[slot]
+                || matches!(
+                    found[slot],
+                    Some(Argument::Type(Type::PackMember { .. } | Type::Unknown))
+                )) {
+            if let Some(Argument::Type(ty)) = &shapes[slot]
+                && callee.bare_name() == Some(crate::FIELD_TYPES)
+                && let Some(fields) = super::field_types(self.env.program, ty)
+            {
+                fields
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Argument::Type)
+                    .collect()
+            } else {
+                consider(pending, known);
+                return;
+            }
+        } else {
+            let Some(elements) = quantifiers::view_elements(
+                self.env.program,
+                domain,
+                &name.text,
+                generics,
+                packs,
+                found,
+            ) else {
+                return;
+            };
+            elements
+        };
+        let at = Location::new(declaration.at.file, name.span);
+        let mut bindings = known.to_vec();
+        for element in &elements {
+            bindings.push((at, element));
+            consider(pending, &bindings);
+            bindings.pop();
+        }
+    }
+
+    /// GEN-17a, GEN-10b.1: check an already captured key against the
+    /// declared value type even if the corresponding entry still waits.
+    fn key_fits(
+        &self,
+        other: &SourceUse,
+        generic: &GenericParameter,
+        known: &[(Location, &Argument)],
+        keys: &[(Location, &Argument)],
+    ) -> bool {
+        if let [(key, Argument::Constant(_))] = keys
+            && matches!(self.binding(&other.ungrouped()), Some(Binding::Local { at, .. }) if at == key)
+            && let GenericKind::Value(ty) = &generic.kind
+        {
+            let expected = substitute_within(ty, known);
+            return mentions_any(&expected)
+                || self
+                    .instance_value_with_keys(other.view(), &expected, (&[], &[]), keys)
+                    .is_ok();
+        }
+        true
+    }
+
+    /// GEN-3c, GEN-10f.5: propagate the outer shape across aliases
+    /// before checking type patterns or looking up fields. For example
+    /// S == R and R == tuple<Box<k>, i64> force S to be a tuple even
+    /// while k is pending. Each slot is visited at most once.
+    fn equated_shapes(
+        &self,
+        conjuncts: &[SourceUse],
+        generics: &[GenericParameter],
+        slots: &HashMap<Location, usize>,
+        types: &PackTypes<'_>,
+        known: &[(Location, &Argument)],
+    ) -> Vec<Option<Argument>> {
+        let mut aliases = vec![Vec::new(); generics.len()];
+        let mut shapes = vec![None; generics.len()];
+        let mut pending = Vec::new();
+        for conjunct in conjuncts {
+            if conjunct.predicate() != Some(Predicate::Equal) {
+                continue;
+            }
+            let Some((left, right)) = conjunct.predicate_pair() else {
+                continue;
+            };
+            for (name, other) in [(&left, &right), (&right, &left)] {
+                let Some(Binding::Local { at, .. }) = self.binding(&name.ungrouped()) else {
+                    continue;
+                };
+                let Some(&slot) = slots.get(at) else {
+                    continue;
+                };
+                if !matches!(generics[slot].kind, GenericKind::Type | GenericKind::Plain)
+                    || known.iter().any(|(bound, _)| bound == at)
+                {
+                    continue;
+                }
+                let Some(written) = self.env.program.written_of(other.owner, other.used) else {
+                    continue;
+                };
+                let Ok(ty) = types.project(&written.ty, known) else {
+                    continue;
+                };
+                match strip_null_where_resolved(ty) {
+                    Type::Parameter { at, .. } => {
+                        if let Some(&alias) = slots.get(&at) {
+                            aliases[alias].push(slot);
+                        }
+                    }
+                    Type::Unknown | Type::StripNull(_) | Type::PackMember { .. } => {}
+                    ty if shapes[slot].is_none() => {
+                        shapes[slot] = Some(Argument::Type(ty));
+                        pending.push(slot);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        while let Some(slot) = pending.pop() {
+            for &alias in &aliases[slot] {
+                if shapes[alias].is_none() {
+                    shapes[alias] = shapes[slot].clone();
+                    pending.push(alias);
+                }
+            }
+        }
+        shapes
     }
 
     /// Gives the parameters of the declaration being read what its
@@ -444,7 +528,7 @@ fn pattern_sources(
     view: Option<usize>,
     (generics, fixed): (&[GenericParameter], &[bool]),
     (packs, known): (&PackTypes<'_>, &[(Location, &Argument)]),
-    blanks: &[(Location, &Argument)],
+    (blanks, caller): (&[(Location, &Argument)], &[Location]),
     offered: Option<&[bool]>,
     sources: &mut Vec<(usize, Vec<usize>)>,
 ) {
@@ -461,6 +545,7 @@ fn pattern_sources(
     }
     // GEN-17b, GEN-3d: project keyed members with this witness in place.
     let project = |ty| packs.project(ty, known).map(strip_null_where_resolved);
+    let written = (pattern, actual);
     let (Ok(pattern), Ok(actual)) = (project(pattern), project(actual)) else {
         return;
     };
@@ -468,31 +553,47 @@ fn pattern_sources(
     // A symbolic occurrence cannot hide a later fixed value. A binding
     // from one side must also hold everywhere it occurs on the other.
     let mut inferred = vec![None; generics.len()];
-    for (from, to) in [(&actual, &pattern), (&pattern, &actual)] {
-        if mentions_any(from) {
-            infer(
-                to,
-                &substitute_within(from, blanks),
-                generics,
-                &mut inferred,
-            );
-        } else {
-            infer(to, from, generics, &mut inferred);
+    let (mut a, mut b) = (pattern.clone(), actual.clone());
+    let mut resolved = 0;
+    loop {
+        for (from, to) in [(&b, &a), (&a, &b)] {
+            if mentions_any(from) {
+                infer(
+                    to,
+                    &substitute_within(from, blanks),
+                    generics,
+                    &mut inferred,
+                );
+            } else {
+                infer(to, from, generics, &mut inferred);
+            }
         }
+        let trial: Vec<_> = generics
+            .iter()
+            .zip(&inferred)
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        // GEN-3c: k and m can supply the repeated law only after
+        // earlier positions fixed them. Inference only fills empty slots.
+        if trial.len() == resolved {
+            break;
+        }
+        resolved = trial.len();
+        let checked = |ty| strip_null_where_resolved(substitute_within(ty, &trial));
+        a = checked(&pattern);
+        b = checked(&actual);
     }
-    let trial: Vec<_> = generics
-        .iter()
-        .zip(&inferred)
-        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-        .collect();
-    let checked = |ty| strip_null_where_resolved(substitute_within(ty, &trial));
-    let (a, b) = (checked(&pattern), checked(&actual));
     let compatible = if !whole(&a) || !whole(&b) || mentions_any(&a) || mentions_any(&b) {
-        types_may_meet(&a, &b, &|at| {
-            generics
-                .iter()
-                .any(|generic| generic.at == at && matches!(generic.kind, GenericKind::Pack { .. }))
-        })
+        types_meet_under(
+            &a,
+            &b,
+            &|at| {
+                generics.iter().any(|generic| {
+                    generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
+                })
+            },
+            &|at| caller.contains(&at),
+        )
     } else {
         same_type(&a, &b) == Some(true)
     };
@@ -517,8 +618,8 @@ fn pattern_sources(
             }
         }
     };
-    record(&pattern, &left, &right);
+    record(written.0, &left, &right);
     if offered.is_none() {
-        record(&actual, &right, &left);
+        record(written.1, &right, &left);
     }
 }

@@ -86,7 +86,30 @@ pub(crate) fn types_may_meet(
     right: &Type,
     is_pack: &dyn Fn(Location) -> bool,
 ) -> bool {
-    let meet = |left: &Type, right: &Type| types_may_meet(left, right, is_pack);
+    types_meet_under(left, right, is_pack, &|_| false)
+}
+
+/// GEN-7c.2: a caller type left unrestricted after admission must fit
+/// for every choice. It can match itself or a still-open callee input,
+/// but cannot promise a particular shape such as a struct.
+pub(super) fn types_meet_under(
+    left: &Type,
+    right: &Type,
+    is_pack: &dyn Fn(Location) -> bool,
+    unrestricted: &dyn Fn(Location) -> bool,
+) -> bool {
+    let meet = |left: &Type, right: &Type| types_meet_under(left, right, is_pack, unrestricted);
+    for (parameter, other) in [(left, right), (right, left)] {
+        if let Type::Parameter { at, .. } = parameter
+            && unrestricted(*at)
+        {
+            return match other {
+                Type::Parameter { at: second, .. } => at == second || !unrestricted(*second),
+                Type::Unknown | Type::PackMember { .. } => true,
+                _ => false,
+            };
+        }
+    }
     fn atomic_may_unwrap(payload: &Type) -> bool {
         match payload {
             Type::Unknown

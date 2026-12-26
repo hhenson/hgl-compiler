@@ -1148,9 +1148,13 @@ impl<'a> Typer<'a> {
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
         if combinations.len() > remaining {
-            self.results
-                .diagnostics
-                .emit(trial_limit(program, callee, at, condition));
+            self.results.diagnostics.emit(untold_with_reason(
+                program,
+                callee,
+                at,
+                condition,
+                TRIAL_LIMIT,
+            ));
             return !reflected;
         }
         for combination in &combinations {
@@ -1196,9 +1200,13 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.results
-                    .diagnostics
-                    .emit(trial_limit(program, callee, at, condition));
+                self.results.diagnostics.emit(untold_with_reason(
+                    program,
+                    callee,
+                    at,
+                    condition,
+                    TRIAL_LIMIT,
+                ));
                 return !reflected;
             };
             remaining = rest;
@@ -4192,6 +4200,10 @@ fn answered(
     laws
 }
 
+/// GEN-7c.2: no proof when the search cannot cover the admitted choices.
+pub(super) const TRIAL_LIMIT: &str =
+    "the analyser's limit on combinations of stated requirements was reached";
+
 /// Why a condition is not told for want of a law (GEN-18b).
 const LAW_UNKNOWN: &str = "the function's declared law is not known for this call";
 
@@ -4361,26 +4373,9 @@ fn unjudged(
     )
 }
 
-/// GEN-7c.2: a bounded search that could not check all admitted
-/// combinations supplies no proof of the callee's condition.
-pub(super) fn trial_limit(
-    program: &Program,
-    callee: (usize, usize),
-    at: Location,
-    condition: &SourceUse,
-) -> hgl_diagnostics::Diagnostic {
-    untold_with_reason(
-        program,
-        callee,
-        at,
-        condition,
-        "the analyser's limit on combinations of stated requirements was reached",
-    )
-}
-
 /// A condition that cannot be judged has the diagnostic of an unmet
 /// requirement and says why this compiler cannot tell whether it holds.
-fn untold_with_reason(
+pub(super) fn untold_with_reason(
     program: &Program,
     (module, declaration): (usize, usize),
     at: Location,
