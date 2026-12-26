@@ -36,6 +36,9 @@ fn looped(prices: dict<str, i64>) {
 # expect-error(type, "for.sequence")
 fn listed(prices: list<i64>) -> list<i64> => [for price in prices: twice(price)]
 fn doubled(prices: dict<str, i64>) -> dict<str, i64> => map(twice, prices)
+fn note(price: i64) { when { debug_print("{}", price) } }
+fn noted(prices: dict<str, i64>) { map(note, prices) }
+fn noted_list(prices: list<i64>) { map(note, prices) }
 
 test in_a_graph {
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
@@ -43,4 +46,6 @@ test in_a_graph {
     assert eval above(offset: [10], sizes: [1, 2, 3]) == [[11, 12, 13]]
     assert eval ladder(offset: [10], n: 3) == [[10, 11, 12]]
     assert eval doubled(prices: [["a": 1], ["b": 3]]) == [["a": 2], ["b": 6]]
+    eval noted(prices: [["a": 1], ["b": 3]])
+    eval noted_list(prices: [[1], [1, 3]])
 }

@@ -4,11 +4,12 @@
 
 use super::{counted, with_waits};
 use crate::common::members::Act::{Remove, Set};
-use crate::common::members::{Act, INNER, MAP, OUTER, Pair, Row, Size, dict, drive, value};
+use crate::common::members::{Act, INNER, MAP, OUTER, Pair, Row, Silent, Size, dict, drive, value};
 use crate::common::refs::{
     Above, AwayAndBack, CASES, Item, Pick, Relay, Sample, SecondIn, SecondOf, row,
 };
 use crate::common::refs_model::random_refs;
+use crate::common::refs_ways::{comes_back_with_another_key, leaves_without_a_value, random_ways};
 use crate::trial;
 use crate::{Dict, In, Join, Stored, Wiring};
 
@@ -50,6 +51,16 @@ fn waits_do_not_change_random_references_2() {
 #[test]
 fn waits_do_not_change_random_references_3() {
     random(3);
+}
+
+#[test]
+fn waits_do_not_change_what_is_told_of_an_entry_that_leaves() {
+    let (seeds, steps) = if cfg!(miri) { (1, 10) } else { (10, 500) };
+    for seed in 0..seeds {
+        with_waits(seed, leaves_without_a_value);
+        with_waits(seed, comes_back_with_another_key);
+        with_waits(seed, || random_ways(seed, steps));
+    }
 }
 
 /// A slot of a dictionary that had all its entries goes to no other key, so no
@@ -198,6 +209,38 @@ fn a_dictionary_read_in_both_ways_is_told_once() {
     let cycles = counted::<Dict<i64>>(wiring, |_| {});
     assert_eq!(cycles[1].0, "{1: 31, 2: 40, 3: 20}");
     assert_eq!((cycles[1].1.told, cycles[1].1.resolved), (3, 1));
+}
+
+/// An entry that leaves without a value is told once: later turns of the host around
+/// run no resolver for it.
+#[test]
+fn an_entry_that_left_without_a_value_is_told_once() {
+    let mut wiring = Wiring::new();
+    let numbers = dict(
+        &mut wiring,
+        vec![(0, vec![Set(1, 3)]), (1, vec![Remove(1)])],
+    );
+    let ticks = (0..4).map(|time| (time, vec![Set(1, time)])).collect();
+    let ticks = dict(&mut wiring, ticks);
+    let one = dict(&mut wiring, vec![(0, vec![Set(1, 0)])]);
+    let entries = wiring.map(MAP, Join::Inner, (numbers,), |inner, (number,)| {
+        let row = inner.node::<Row>((), (number,));
+        inner.map(INNER, Join::Inner, (row,), |inner, (v,)| {
+            inner.node::<Silent>((), (v,))
+        })
+    });
+    let made = wiring.map(OUTER, Join::Outer, (entries, ticks), |inner, (d, tick)| {
+        let one = inner.outer(one);
+        inner.map(INNER, Join::Inner, (one,), |inner, (key,)| {
+            let (d, tick) = (inner.outer(d), inner.outer(tick));
+            let selected = inner.select(d, key);
+            inner.node::<Pair>((), (tick, selected))
+        })
+    });
+    wiring.result(made);
+    let cycles = counted::<Dict<Dict<i64>>>(wiring, |_| {});
+    let resolved: Vec<_> = cycles.iter().map(|(_, counts)| counts.resolved).collect();
+    assert_eq!(resolved, [1, 1, 0, 0]);
 }
 
 /// How many wants there are after each cycle of a graph, and that none is left
@@ -406,6 +449,26 @@ fn a_reference_away_and_back_runs_no_resolver() {
     let cycles = counted::<i64>(wiring, |_| {});
     let made = cycles.iter().map(|(_, counts)| counts.resolved);
     assert_eq!(made.collect::<Vec<_>>(), [1, 0, 1, 0, 1]);
+}
+
+/// The same where both are entries. The node itself sees that it changed nothing.
+#[test]
+fn an_entry_away_and_back_runs_no_resolver() {
+    let mut wiring = Wiring::new();
+    let sel = row(&mut wiring, "1 1 2 2 1");
+    let d = dict(&mut wiring, vec![(0, vec![Set(1, 10), Set(2, 20)])]);
+    let [a, b] = [1, 2].map(|key| {
+        let key = value(&mut wiring, vec![(0, key)]);
+        wiring.select(d, key)
+    });
+    let named = wiring.node::<AwayAndBack>((), (sel, a, b));
+    let followed = wiring.follow(named);
+    let item = wiring.node::<Item>((), (followed,));
+    wiring.result(item);
+    let cycles = counted::<i64>(wiring, |_| {});
+    let made = cycles.iter().map(|(_, counts)| counts.resolved);
+    // With those of the two entries at the start.
+    assert_eq!(made.collect::<Vec<_>>(), [1 + 2, 0, 1, 0, 1]);
 }
 
 /// "Wake whoever wants this key" stands alone: it can be called between two

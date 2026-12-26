@@ -182,7 +182,7 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics, reports);
-    key_types::check_instantiations(&program, diagnostics);
+    key_types::check_instantiations(&program, values::branches_left_out, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);
     warnings::check(&program, store, diagnostics);

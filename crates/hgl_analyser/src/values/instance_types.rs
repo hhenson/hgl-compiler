@@ -93,7 +93,36 @@ pub(crate) fn instance_types(
         _ => return,
     };
     let signals = SignalInputs::new(program, signature, given, packs_given);
-    for written in written_types(program, callee, signature) {
+    let written = written_types(program, callee, signature).into_iter();
+    types_stand(program, written, &signals, project, diagnostics);
+}
+
+/// [`instance_types`] of `types`, each where a branch that a test of a type
+/// selects writes it, which are judged for the instance that selects it
+/// (GEN-7j). `map` and `packs` are what that gives the generic parameters.
+pub(super) fn branch_types<'t>(
+    program: &Program,
+    types: impl Iterator<Item = (Location, &'t Type)>,
+    (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
+    project: impl Fn(&Type) -> Option<Type>,
+    diagnostics: &mut Diagnostics,
+) {
+    let given = packs.bindings().iter().copied();
+    let signals = SignalInputs::of(program, map.to_vec(), given);
+    let place = Place::Other;
+    let written = types.map(|(at, ty)| WrittenAt { at, ty, place });
+    types_stand(program, written, &signals, project, diagnostics);
+}
+
+/// Reports the first of the types `written` that is none in the instance.
+fn types_stand<'t>(
+    program: &Program,
+    written: impl Iterator<Item = WrittenAt<'t>>,
+    signals: &SignalInputs<'_>,
+    project: impl Fn(&Type) -> Option<Type>,
+    diagnostics: &mut Diagnostics,
+) {
+    for written in written {
         // TYPE-12: a `signal` "is not a result, nested shape, field,
         // const value, local's annotation"; in a body, I11.
         if written.place != Place::ValueInput
@@ -234,16 +263,27 @@ impl<'g> SignalInputs<'g> {
         given: &'g [Argument],
         packs_given: &'g [TypePackArgument],
     ) -> Self {
-        let map: Vec<_> = signature
+        let map = signature
             .generics
             .iter()
             .map(|generic| generic.at)
             .zip(given)
             .collect();
-        let packs: Vec<_> = packs_given
+        let packs = packs_given
             .iter()
-            .filter(|pack| pack.types.iter().any(is_signal))
-            .filter_map(|pack| Some((signature.generics.get(pack.parameter)?.at, pack)))
+            .filter_map(|pack| Some((signature.generics.get(pack.parameter)?.at, pack)));
+        Self::of(program, map, packs)
+    }
+
+    /// [`Self::new`] of what the instance gives each generic parameter and
+    /// each type pack, by where it is declared.
+    fn of(
+        program: &'g Program,
+        map: Vec<(Location, &'g Argument)>,
+        packs: impl Iterator<Item = (Location, &'g TypePackArgument)>,
+    ) -> Self {
+        let packs: Vec<_> = packs
+            .filter(|(_, pack)| pack.types.iter().any(is_signal))
             .collect();
         let declared = map
             .iter()

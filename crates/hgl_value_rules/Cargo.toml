@@ -1,6 +1,6 @@
 [package]
 name = "hgl_value_rules"
-description = "The arithmetic of HGL's i64 and f64 (NUM-1 to NUM-3, NUM-12), shared by whatever computes values in Rust."
+description = "The arithmetic of HGL's numbers, dates, times and durations, the text of its scalars, and write, shared by whatever computes values in Rust."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

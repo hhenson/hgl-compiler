@@ -63,7 +63,7 @@ fn written_by_hand() -> Output {
     }
 }
 
-/// The hand-made program with its checked HGL, as `hgl test` has them.
+/// A program with its checked HGL, as `hgl test` has them.
 struct Checked {
     output: Output,
     report: Report,
@@ -72,10 +72,8 @@ struct Checked {
 }
 
 impl Checked {
-    /// The program, to be built in `keep`.
-    fn new(keep: &Path) -> Self {
+    fn prepare(arguments: &TestArgs) -> (SourceMap, hgl_runner::PreparedRun) {
         let limits = Limits::default();
-        let arguments = arguments(&golden().join("hgl"), keep);
         let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
         let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
         let sources = parsed.sources;
@@ -85,6 +83,13 @@ impl Checked {
             &parsed.diagnostics,
             &Selection::default(),
         );
+        (sources, prepared)
+    }
+
+    /// The hand-made program, to be built in `keep`.
+    fn new(keep: &Path) -> Self {
+        let arguments = arguments(&golden().join("hgl"), keep);
+        let (sources, prepared) = Self::prepare(&arguments);
         let report = prepared.report;
         let mut output = written_by_hand();
         output.tests = report
@@ -170,10 +175,12 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
 }
 
 /// What `cargo build` of the workspace in `directory` says, with no option but
-/// `--offline`: its warnings and errors. It succeeds.
+/// `--offline` and the one that keeps a build directory of the user's out of
+/// the test: its warnings and errors. It succeeds.
 fn built_by_hand(directory: &Path) -> String {
     let output = std::process::Command::new("cargo")
         .args(["build", "--offline", "--quiet"])
+        .args(cargo::OWN_BUILD_DIRECTORY)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTFLAGS")
         .current_dir(directory)
@@ -321,7 +328,6 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    let eval = "test.eval::<i64>(crate::at(24), |wiring| {";
     let divides = checked.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0)");
     let (_, ran) = checked.run(&divides).unwrap();
     for (index, (outcome, ending)) in ran.iter().enumerate() {
@@ -338,7 +344,9 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert!(checked.place(0).ends_with("scalar.hgl:24:17"));
 
     let stops = |at: &str| checked.with(SCALAR, at, &format!("{at} std::process::exit(7);"));
-    let (_, ran) = checked.run(&stops(eval)).unwrap();
+    let (_, ran) = checked
+        .run(&stops("let temp0 = crate::chain(wiring, 1000, 10);"))
+        .unwrap();
     assert!(
         ran.iter()
             .all(|(end, _)| matches!(end, CaseOutcome::NotRun(_)))
@@ -348,7 +356,7 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert_eq!((&*ran[0].1, &*ran[1].1), ("stopped", "not run"));
 
     let (_, ran) = checked
-        .run(&stops("test.eval::<i64>(crate::at(25), |wiring| {"))
+        .run(&stops("let temp0 = crate::chain_out(wiring, 1000, 10);"))
         .unwrap();
     assert_eq!((&*ran[0].1, &*ran[1].1), ("passed", "stopped"));
 }

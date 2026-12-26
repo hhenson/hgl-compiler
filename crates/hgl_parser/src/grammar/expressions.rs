@@ -437,13 +437,29 @@ impl Parser<'_> {
     /// The cursor is on the `[`. Of a slice (EXPR-35) this gives the
     /// position of its first colon, for a report where one has no place.
     pub(crate) fn index_suffix(&mut self) -> Option<usize> {
+        self.index_suffix_in(Context::INDEX)
+    }
+
+    /// As [`Parser::index_suffix`], for brackets directly on an assignment
+    /// target (`place`), where a slice is never assigned (EXPR-35,
+    /// condition 7).
+    pub(crate) fn place_index_suffix(&mut self) -> Option<usize> {
+        self.index_suffix_in(Context::PLACE_INDEX)
+    }
+
+    fn index_suffix_in(&mut self, context: Context) -> Option<usize> {
         self.bump();
-        self.nested(Context::INDEX, |parser| {
+        self.nested(context, |parser| {
+            let mark = parser.mark();
             if !matches!(parser.current(), Colon | ColonColon) {
                 parser.expression();
             }
             let mut slice = None;
             if matches!(parser.current(), Colon | ColonColon) {
+                // EXPR-35, GEN-14: a slice colon already stands at this
+                // bracket level, so no comparison trial in the begin
+                // expression may expose another `::` here.
+                parser.restrict_runs(mark, false);
                 slice = Some(parser.position);
                 // LEX-17: `::` is one token, and leaves the end out.
                 let end = parser.at(Colon);
@@ -465,7 +481,11 @@ impl Parser<'_> {
     /// condition 1).
     fn slice_part(&mut self) {
         if !matches!(self.current(), Colon | ColonColon | RBracket) {
+            let mark = self.mark();
             self.expression();
+            // EXPR-35, GEN-14: a slice colon already precedes this part,
+            // so no comparison trial here may expose a `::` at this level.
+            self.restrict_runs(mark, false);
         }
     }
 
@@ -882,8 +902,10 @@ impl Parser<'_> {
     ///   analyser selects one of the two trees.
     /// * `a < b > (c)`: the `(` stands apart from the `>`, so it is no
     ///   call's (LEX-27), and only the comparison reads. `No`.
-    /// * `xs[a<b::c>(d)]`, with `b` no import alias: the `::` is a
-    ///   slice's (EXPR-35), and `a` begins a comparison. `No`.
+    /// * `xs[a<b::c>(d)]`, with `b` no import alias: `a` may name a
+    ///   generic constructor taking `b::c`, or a value beginning the
+    ///   slice `a < b :: c > (d)` (EXPR-35, GEN-14). `Both` when
+    ///   attached, `No` when spaced (`a < b::c > (d)`).
     fn probe_constructor(&mut self) -> Verdict {
         let start = self.position;
         let snapshot = self.snapshot();
@@ -941,22 +963,27 @@ impl Parser<'_> {
             self.bump();
         }
         self.expression();
+        let mut slice_split = false;
         if self.position < end && self.at(ColonColon) && self.context.slice {
-            // EXPR-35, condition 9: the constructor took `b::c` for a name
-            // and this reading did not. `xs[a<b::c>(d)]` is the slice from
-            // `a<b` on, every `c>(d)`-th, where that reads.
+            // EXPR-35, condition 9; GEN-14: the constructor took `b::c`
+            // for a qualified name inside `<...>` and this reading did
+            // not. `xs[Box<nothing::T>(1)]` vs `xs[a<b::c>(d)]` turns on
+            // whether the head names a generic declaration, so keep
+            // `Both` when attached and retain the slice comparison trial.
             self.bump();
             self.expression();
-            if self.position == end && !self.errors_between(first_report, end) {
-                return Verdict::No;
-            }
-            return Verdict::Yes;
+            slice_split = true;
         }
         // Errors past `end` are in what follows, under either reading.
         let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
+            // EXPR-35, condition 7: directly in an assignment target's
+            // brackets, expose a slice `::` to `place()` so `xs[a<b::c>(d)] = y`
+            // keeps `syntax.expected_token` at `::` while non-splitting
+            // generic index targets still parse as `Place::Local`.
+            (true, true) if slice_split && self.context.place_slice => Verdict::No,
             (true, true) => {
-                self.retain_comparison(&snapshot, !shape.commas.is_empty());
+                self.retain_comparison(&snapshot, !shape.commas.is_empty() || slice_split);
                 Verdict::Both
             }
             (false, true) => Verdict::No,

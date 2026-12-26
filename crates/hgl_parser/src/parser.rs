@@ -55,6 +55,10 @@ pub(crate) struct Context {
     /// A `:` or a `::` here can be a slice's, so `a::b` is a qualified
     /// name only where `a` is an import alias (EXPR-35).
     pub(crate) slice: bool,
+    /// These brackets belong directly to an assignment target (`place`),
+    /// where a slice `::` inside angle arguments must still be exposed so
+    /// EXPR-35 condition 7 reports it at `::`.
+    pub(crate) place_slice: bool,
 }
 
 impl Context {
@@ -65,6 +69,7 @@ impl Context {
         no_gt: false,
         comma_list: false,
         slice: false,
+        place_slice: false,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
     /// ordinary call arguments.
@@ -74,6 +79,7 @@ impl Context {
         no_gt: false,
         comma_list: true,
         slice: false,
+        place_slice: false,
     };
     /// Delimiters whose commas, if any, do not separate expressions:
     /// import sets, constraint sets, property lists, pack types.
@@ -83,6 +89,7 @@ impl Context {
         no_gt: false,
         comma_list: false,
         slice: false,
+        place_slice: false,
     };
     /// The brackets of an index or a slice. Any delimiter inside them
     /// replaces this context, so what it says of `a::b` holds only
@@ -91,6 +98,12 @@ impl Context {
         slice: true,
         ..Context::PLAIN
     };
+    /// The brackets of an index directly on an assignment target (`place`),
+    /// where a slice is never assigned (EXPR-35, condition 7).
+    pub(crate) const PLACE_INDEX: Context = Context {
+        place_slice: true,
+        ..Context::INDEX
+    };
     /// Generic parameters or arguments.
     pub(crate) const ANGLE: Context = Context {
         newlines: false,
@@ -98,6 +111,7 @@ impl Context {
         no_gt: true,
         comma_list: false,
         slice: false,
+        place_slice: false,
     };
 
     /// This context where what is read must end before the brackets of a
@@ -106,17 +120,19 @@ impl Context {
     pub(crate) fn within_slice_part(self) -> Context {
         Context {
             slice: false,
+            place_slice: false,
             ..self
         }
     }
 
-    /// The five answers packed into one number, for use in a lookup key.
+    /// The six answers packed into one number, for use in a lookup key.
     fn bits(self) -> u8 {
         u8::from(self.newlines)
             | u8::from(self.no_brace) << 1
             | u8::from(self.no_gt) << 2
             | u8::from(self.comma_list) << 3
             | u8::from(self.slice) << 4
+            | u8::from(self.place_slice) << 5
     }
 }
 

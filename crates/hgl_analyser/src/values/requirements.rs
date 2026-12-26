@@ -3,6 +3,7 @@
 //! body may call because its requirements name them (GEN-3, GEN-7,
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
+mod branch_types;
 mod categories;
 mod constants;
 mod deferred;
@@ -29,6 +30,7 @@ mod type_tests;
 mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
+pub(super) use branch_types::{branches_left_out, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
@@ -236,23 +238,29 @@ impl<'a> Typer<'a> {
     /// of this reading, an instance's or the declaration's.
     pub(super) fn branch_types(&mut self, branch: &SourceUse) {
         let program = self.env.program;
-        let (annotations, applications) = program.types_in_branch(branch.owner, branch.used);
+        let site = super::tables::branch_site(program, branch.owner, branch.used);
+        let within = program.written_in_branch(site);
+        let written = program.types_in_branch(site, &within);
         let given = self.env.instance().to_vec();
         let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
         // The sizes of a branch that the declaration reads are held with the
         // rest of its body's ([`Program::judged_branches`]).
-        let site = crate::body::Site {
-            owner: branch.owner,
-            origin: crate::body::walk::own(branch.body(), branch.used).at,
-        };
         if given.is_empty() && !self.modes.naming_tests() {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
-        for (key, written) in annotations {
+        let selected = sized && !super::tables::in_loop_named_branch(program, site);
+        if selected && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within)
+        {
+            return;
+        }
+        for (key, written) in written.types {
             if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
+                if selected {
+                    self.follow_branch_type(written.at, &ty);
+                }
             }
             if !sized {
                 continue;
@@ -262,7 +270,7 @@ impl<'a> Typer<'a> {
                 self.results.diagnostics.emit(report);
             }
         }
-        for key in applications {
+        for (key, _) in written.given {
             let Some(call) = self.env.call_at(key) else {
                 continue;
             };
@@ -270,6 +278,9 @@ impl<'a> Typer<'a> {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
                     self.check_struct_applications(*at, &ty);
+                    if selected {
+                        self.follow_branch_type(*at, &ty);
+                    }
                 }
             }
         }

@@ -1,0 +1,329 @@
+module is_tests.loops
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Held<V> requires V is Round { v: V }
+
+struct Outer<U> { inner: Held<U>? }
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+const ROUND: Round = Round(name: "r", radius: 1.0)
+
+const SQUARE: Square = Square(name: "s", side: 1.0)
+
+const POINT: Point = Point(x: 1, y: 2)
+
+# GEN-10, GEN-17: the body reads a member of its pack, or gives the pack on
+const fn take_pair(a: i64, b: i64) -> i64 => a + b
+
+const fn index_and_field<T, ...Ps>(x: T, args: ...{Ps}) -> i64 {
+    for name, value in POINT { if T is Shape && name == "x" { let s: set<T>? = null } }
+    return args["a"]
+}
+
+const fn fwd_and_field<T, ...Ps>(x: T, args: ...{Ps}) -> i64 {
+    for name, value in POINT { if T is Shape && name == "x" { let s: set<T>? = null } }
+    return take_pair(...args)
+}
+
+const INDEXED: i64 = index_and_field(1, a: 42)
+
+const FORWARDED: i64 = fwd_and_field(1, a: 1, b: 2)
+
+# expect-error(type, "key.unstable")
+const INDEXED_ROUND: i64 = index_and_field(ROUND, a: 42)
+
+# expect-error(type, "key.unstable")
+const FORWARDED_ROUND: i64 = fwd_and_field(ROUND, a: 1, b: 2)
+
+# GEN-2d: the body omits an argument whose default names a type
+const fn def_arg<U>() -> i64 => 0
+
+const fn helper<U>(x: U, n: i64 = def_arg<U>()) -> i64 => n
+
+const fn field_and_cfg<T>(x: T) -> i64 {
+    let a: i64 = helper(x)
+    for name, value in POINT { if T is Shape && name == "x" { let s: set<T>? = null } }
+    return a
+}
+
+# expect-error(type, "key.unstable")
+const fn by_round(n: i64 = field_and_cfg(ROUND)) -> i64 => n
+
+const fn by_one(n: i64 = field_and_cfg(1)) -> i64 => n
+
+const DEFAULT_ONE: i64 = by_one()
+
+const DIRECT_ONE: i64 = field_and_cfg(1)
+
+# expect-error(type, "key.unstable")
+const DIRECT_ROUND: i64 = field_and_cfg(ROUND)
+
+const fn cfg_only<T>() -> i64 {
+    let a: i64 = def_arg<T>()
+    for name, value in POINT { if T is Shape && name == "x" { let s: set<T>? = null } }
+    return a
+}
+
+const fn by_field_and_cfg<T>(x: T, n: i64 = cfg_only<T>()) -> i64 => n
+
+const BY_ONE: i64 = by_field_and_cfg(1)
+
+# expect-error(type, "key.unstable")
+const BY_ROUND: i64 = by_field_and_cfg(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_FLOAT: i64 = by_field_and_cfg(1.5)
+
+operator op_field<T>(x: T) -> i64
+
+impl const fn op_field<T>(x: T) -> i64 => field_and_cfg(x)
+
+const fn rq_field<T>(x: T) -> i64 requires op_field(T) -> i64 => op_field(x)
+
+const REQUIRED_ONE: i64 = rq_field(1)
+
+# expect-error(type, "key.unstable")
+const REQUIRED_ROUND: i64 = rq_field(ROUND)
+
+operator op_self<T>(x: T) -> i64
+
+impl const fn op_self<T>(x: T) -> i64 {
+    let a: i64 = helper(x)
+    for name, value in POINT { if T is Shape && name == "x" { let s: set<T>? = null } }
+    return a
+}
+
+const fn rq_self<T>(x: T) -> i64 requires op_self(T) -> i64 => op_self(x)
+
+const SELF_ONE: i64 = rq_self(1)
+
+# expect-error(type, "key.unstable")
+const SELF_ROUND: i64 = rq_self(ROUND)
+
+# CTRL-15: a number of a list
+const fn number<T>() -> i64 {
+    for i in [0, 1] { if T is Round && i == 1 { let s: set<T>? = null } }
+    return 0
+}
+
+const fn by_number<T>(x: T, n: i64 = number<T>()) -> i64 => n
+
+const NUMBER_ONE: i64 = by_number(1)
+
+# expect-error(type, "key.unstable")
+const NUMBER_ROUND: i64 = by_number(ROUND)
+
+# expect-error(type, "key.unstable")
+const NUMBER_SQUARE: i64 = by_number(SQUARE)
+
+# CTRL-16: no pass selects it, and each instance judges it
+const fn no_field<T>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "z" { let s: set<T>? = null } }
+    return 0
+}
+
+const fn by_none<T>(x: T, n: i64 = no_field<T>()) -> i64 => n
+
+const NONE_ONE: i64 = by_none(1)
+
+# expect-error(type, "key.unstable")
+const NONE_ROUND: i64 = by_none(ROUND)
+
+# expect-error(type, "key.unstable")
+const NONE_DIRECT: i64 = no_field<Round>()
+
+# GEN-3: only a reading of the body holds a type to its `requires`, and only
+# that of the struct it names (TYPE-10: and its sizes)
+const fn field_held<T>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "y" { let w: Outer<T>? = null } }
+    return 0
+}
+
+const fn by_held<T>(x: T, n: i64 = field_held<T>()) -> i64 => n
+
+const HELD_ROUND: i64 = by_held(ROUND)
+
+const HELD_SQUARE: i64 = by_held(SQUARE)
+
+const HELD_DIRECT: i64 = field_held<Square>()
+
+const fn field_direct_held<T>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "y" { let w: Held<T>? = null } }
+    return 0
+}
+
+const fn by_direct_held<T>(x: T, n: i64 = field_direct_held<T>()) -> i64 => n
+
+const DIRECT_HELD_SQUARE: i64 = by_direct_held(SQUARE)
+
+# expect-error(constraint, "requires.unmet")
+const DIRECT_HELD: i64 = field_direct_held<Square>()
+
+const fn field_spread<T, ...Ts>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "y" { let w: Pair<...Ts>? = null } }
+    return 0
+}
+
+const fn by_spread<T>(x: T, n: i64 = field_spread<T, i64>()) -> i64 => n
+
+const SPREAD: i64 = by_spread(ROUND)
+
+const SPREAD_DIRECT: i64 = field_spread<Round, i64>()
+
+const fn field_delta<T>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "y" { return 1 } else { let d: delta<T>? = null } }
+    return 0
+}
+
+const fn by_delta<T>(x: T, n: i64 = field_delta<T>()) -> i64 => n
+
+# expect-error(shape, "delta.unsupported_shape")
+const DELTA: i64 = by_delta(type(1))
+
+const fn field_size<T, const N: i64>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "y" { let xs: list<i64, (N - 2)>? = null } }
+    return 0
+}
+
+const fn by_size<T>(x: T, n: i64 = field_size<T, 1>()) -> i64 => n
+
+const SIZE: i64 = by_size(ROUND)
+
+const SIZE_ONE: i64 = by_size(1)
+
+# expect-error(type, "list.size")
+const SIZE_DIRECT: i64 = field_size<Round, 1>()
+
+# GEN-7j: a test of a type around it, and one in it
+const fn within<T>() -> i64 {
+    if T is Shape { for name, value in POINT { if T is Round && name == "x" { let s: set<T>? = null } } }
+    return 0
+}
+
+const fn by_within<T>(x: T, n: i64 = within<T>()) -> i64 => n
+
+const WITHIN_ONE: i64 = by_within(1)
+
+# expect-error(type, "key.unstable")
+const WITHIN_ROUND: i64 = by_within(ROUND)
+
+# expect-error(type, "key.unstable")
+const WITHIN_SQUARE: i64 = by_within(SQUARE)
+
+const fn around<T>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "x" { if T is Square { return 1 } else { let s: set<T>? = null } } }
+    return 0
+}
+
+const fn by_around<T>(x: T, n: i64 = around<T>()) -> i64 => n
+
+const AROUND_ONE: i64 = by_around(1)
+
+# expect-error(type, "key.unstable")
+const AROUND_ROUND: i64 = by_around(ROUND)
+
+# expect-error(type, "key.unstable")
+const AROUND_SQUARE: i64 = by_around(SQUARE)
+
+# expect-error(type, "key.unstable")
+const AROUND_DIRECT_SQUARE: i64 = around<Square>()
+
+# expect-error(type, "key.unstable")
+const AROUND_DIRECT_ROUND: i64 = around<Round>()
+
+const fn beside<T>() -> i64 {
+    if T is Shape { return 1 }
+    for name, value in POINT { if T is Round && name == "x" { let s: set<T>? = null } else if T is Square { return 1 } else { let e: set<T>? = null } }
+    return 0
+}
+
+const fn by_beside<T>(x: T, n: i64 = beside<T>()) -> i64 => n
+
+const BESIDE_ONE: i64 = by_beside(1)
+
+# expect-error(type, "key.unstable")
+const BESIDE_ROUND: i64 = by_beside(ROUND)
+
+# expect-error(type, "key.unstable")
+const BESIDE_SQUARE: i64 = by_beside(SQUARE)
+
+# GEN-17: keys beside a name
+const fn keyed<T, ...Ts>() -> i64 {
+    for k in arg_keys(Ts) { for name, value in POINT { if T is Round && k == 1 && name == "x" { let s: set<T>? = null } } }
+    return 0
+}
+
+const fn by_keyed<T>(x: T, n: i64 = keyed<T, str>()) -> i64 => n
+
+const KEYED_ONE: i64 = by_keyed(1)
+
+# expect-error(type, "key.unstable")
+const KEYED_ROUND: i64 = by_keyed(ROUND)
+
+# UNIT-13: what each branch reads is a dependency
+const fn cyc<T>() -> i64 {
+    for name, value in POINT { if T is Shape && name == "x" { return LOOPED } }
+    return 0
+}
+
+const LOOPED: i64 = cyc<i64>()
+
+const fn cyc_named() -> i64 {
+    for name, value in POINT { if Round is Square && name == "x" { return LOOPED_NAMED } }
+    return 0
+}
+
+# expect-error(name, "constant.cycle")
+const LOOPED_NAMED: i64 = cyc_named()
+
+instantiate number<i64>
+
+# expect-error(type, "key.unstable")
+instantiate number<Round>
+
+# expect-error(type, "key.unstable")
+instantiate number<Square>
+
+# expect-error(type, "key.unstable")
+instantiate no_field<Round>
+
+# expect-error(type, "key.unstable")
+instantiate within<Square>
+
+# expect-error(type, "key.unstable")
+instantiate around<Square>
+
+# expect-error(type, "key.unstable")
+instantiate cfg_only<Round>
+
+instantiate cfg_only<i64>
+
+# CTRL-15: a value of a field
+const fn by_value<T>(x: T) -> i64 {
+    for name, value in POINT { if T is Shape && value == 1 { let s: set<T>? = null } }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+const VALUE_ROUND: i64 = by_value(ROUND)
+
+const VALUE_ONE: i64 = by_value(1)
+
+# GEN-7j: in a branch that the instance does not select, neither is judged
+const WITHIN_FLOAT: i64 = by_within(1.5)
+
+instantiate within<f64>

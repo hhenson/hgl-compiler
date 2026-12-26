@@ -1,0 +1,138 @@
+module demo.map_no_result_services
+
+# eval-run: compiler, 8 tests: how the hgraph target names the clients in a map with no result (#3149)
+
+# A map with no result whose children are clients of services (MAP-10, SVC-3,
+# SVC-13, SVC-51, hgl-compiler#3149), as a socket's `echo` is over its streams:
+# keys come and go during the run. `journal` tells what the children publish
+# through a feedback, so one smallest step later (CSVC-46).
+
+publish audit(event: str)
+publish priced(event: i64)
+subscribe price(key: str) -> i64
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+feed seen() -> str
+feed watched() -> set<str>
+
+# How many clients are live, and what the one that ticked says.
+fn noted(events: dict<requestor_id, str>) -> str {
+    when modified(events) {
+        var live = 0
+        for client, event in events { live += 1 }
+        for client, event in delta_value(events).updated { return format("{} live, {}", live, event) }
+        return format("{} live", live)
+    }
+}
+fn summed(events: dict<requestor_id, i64>) -> str {
+    when modified(events) {
+        var sum = 0
+        for client, event in events { sum += event }
+        return format("sum {}", sum)
+    }
+}
+const fn lengths(keys: set<str>) -> dict<str, i64> {
+    var entries: dict<str, i64> = {:}
+    for key in keys { entries[key] = if key == "a" { 10 } else { 20 } }
+    return entries
+}
+const fn twice(value: i64) -> result<i64, error> => ok(value * 2)
+
+adaptor journal serves audit, seen { seen = noted(audit.event) }
+adaptor ledger serves priced, seen { seen = summed(priced.event) }
+adaptor market serves price, watched {
+    price = lengths(price.keys)
+    watched = price.keys
+}
+adaptor desk serves doubled { doubled = map(twice, doubled.requests) }
+
+fn told(key: str, price: i64, reply: result<i64, error>) -> str {
+    when { return format("{} at {} gives {}", key, price, if is_ok(reply) { reply.value } else { -1 }) }
+}
+
+# ---- `subscribe`, `request` and `publish` in one child ---------------------------
+
+fn echo(key: str, value: i64) { audit(told(key, price(key), doubled(value).outcome)) }
+fn served(streams: dict<str, i64>) -> str {
+    map(echo, streams)
+    return seen()
+}
+test keys_that_come_during_the_run {
+    bind journal
+    bind market
+    bind desk
+    # The reply takes a step more than the price, and what a child then
+    # publishes is seen a step after that, as from an `if` (below). `market`
+    # writes every price again as `b` comes, so `a` tells its own once more.
+    assert eval served(streams: [{:}, {"a": 1}, _, _, _, delta<dict<str, i64>>(updated: {"b": 2}), _, _, _, delta<dict<str, i64>>(updated: {"a": 3})]) ==
+        ["0 live", _, _, _, "1 live, a at 10 gives 2", _, _, "1 live, a at 10 gives 2", "2 live, b at 20 gives 4", _, _, _, "2 live, a at 10 gives 6"]
+}
+fn in_if(on: bool, value: i64) -> str {
+    if on { echo("a", value) }
+    return seen()
+}
+test the_same_calls_in_an_if {
+    bind journal
+    bind market
+    bind desk
+    assert eval in_if(on: [false, true], value: [1]) == ["0 live", _, _, _, "1 live, a at 10 gives 2"]
+}
+
+# The subscriptions of a child end with it (MAP-7).
+fn subscribed(streams: dict<str, i64>) -> set<str> {
+    map(echo, streams)
+    return watched()
+}
+test a_child_that_goes_ends_its_clients {
+    bind journal
+    bind market
+    bind desk
+    assert eval subscribed(streams: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 2}), delta<dict<str, i64>>(removed: {"a",})]) ==
+        [{,}, delta<set<str>>(added: {"a",}), delta<set<str>>(added: {"b",}), delta<set<str>>(removed: {"a",})]
+}
+
+# ---- The other forms --------------------------------------------------------------
+
+# FN-17: the `publish` itself is the function.
+fn given(prices: dict<str, i64>) -> str {
+    map(priced, prices)
+    return seen()
+}
+test a_publish_is_the_function {
+    bind ledger
+    assert eval given(prices: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 5}), delta<dict<str, i64>>(removed: {"a",})]) == ["sum 0", "sum 1", "sum 6", "sum 5"]
+}
+fn given_at(prices: list<i64>) -> str {
+    map(priced, prices)
+    return seen()
+}
+test a_publish_by_position {
+    bind ledger
+    assert eval given_at(prices: [[1], [1, 5], [2]]) == ["sum 0", "sum 1", "sum 6", "sum 2"]
+}
+fn given_joined(prices: dict<str, i64>, more: dict<str, i64>, wanted: set<str>) -> str {
+    map{keys: wanted}(fn(value: i64, other: i64) { priced(value + other) }, prices, more)
+    return seen()
+}
+test a_client_under_the_keys_given {
+    bind ledger
+    assert eval given_joined(prices: [{"a": 1, "b": 2}], more: [{"a": 10, "b": 20}], wanted: [{"a",}, {"a", "b"}]) == ["sum 0", "sum 11", "sum 33"]
+}
+
+# A map in a map, and one in a branch.
+fn row(key: str, prices: dict<str, i64>) { map(priced, prices) }
+fn nested(rows: dict<str, dict<str, i64>>) -> str {
+    map(row, rows)
+    return seen()
+}
+test a_client_two_maps_down {
+    bind ledger
+    assert eval nested(rows: [{"r": {"a": 1}}, delta<dict<str, dict<str, i64>>>(updated: {"s": delta<dict<str, i64>>(updated: {"b": 5})})]) == ["sum 0", "sum 1", "sum 6"]
+}
+fn branched(on: bool, prices: dict<str, i64>) -> str {
+    if on { map(priced, prices) }
+    return seen()
+}
+test a_client_in_a_map_in_a_branch {
+    bind ledger
+    assert eval branched(on: [false, true, false], prices: [{"a": 1}]) == ["sum 0", _, "sum 1", "sum 0"]
+}
