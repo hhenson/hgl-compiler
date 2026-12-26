@@ -32,15 +32,19 @@ fn reads(stream: TokenStream) -> usize {
 
 #[test]
 fn no_source_reads_an_expression_or_a_callee() {
-    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     let mut seen = 0;
-    for entry in fs::read_dir(sources).unwrap() {
-        let path = entry.unwrap().path();
-        // A directory would hide its files from this count.
-        assert!(path.is_file(), "{}: count what is in it", path.display());
-        let source = fs::read_to_string(&path).unwrap();
-        assert_eq!(reads(source.parse().unwrap()), 0, "{}", path.display());
-        seen += 1;
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = fs::read_to_string(&path).unwrap();
+                assert_eq!(reads(source.parse().unwrap()), 0, "{}", path.display());
+                seen += 1;
+            }
+        }
     }
     assert!(seen > 3);
 }

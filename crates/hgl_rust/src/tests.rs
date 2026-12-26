@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use hgl_analyser::{ParsedFile, analyse};
+use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
@@ -23,9 +23,9 @@ fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
     seen
 }
 
-/// As [`lowered`], and gives what lowering reports, such as a run that fails
-/// admission (RUN-2). `hgl test` drops that and runs what is not blocked.
-fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
+/// Lexes, validates, parses and analyses `files` with bundled core. Returns
+/// the rendered diagnostics when the front end reports an error.
+pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -39,8 +39,16 @@ fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, 
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
-    let said = render::to_string(&sources, &diagnostics);
-    assert!(!diagnostics.has_errors(), "{said}");
+    if diagnostics.has_errors() {
+        return Err(render::to_string(&sources, &diagnostics));
+    }
+    Ok((program, sources))
+}
+
+/// As [`lowered`], and gives what lowering reports, such as a run that fails
+/// admission (RUN-2). `hgl test` drops that and runs what is not blocked.
+fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
+    let (program, sources) = analysed(files).unwrap_or_else(|said| panic!("{said}"));
     let mut diagnostics = Diagnostics::new();
     let lowered = hgl_lower::lower(
         &program,
@@ -50,6 +58,19 @@ fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, 
     );
     let said = render::to_string(&sources, &diagnostics);
     (look(&lowered), said)
+}
+
+/// LEX-11: a date with valid token shape still needs its fields validated.
+#[test]
+fn analysis_rejects_an_invalid_date_literal() {
+    let files = [("m.hgl", "module m\nconst day: date = @2026-02-30\n")];
+    let Err(said) = analysed(&files) else {
+        panic!("accepted February 30");
+    };
+    assert!(
+        said.contains("error[parse/date_time.invalid_field]"),
+        "{said}"
+    );
 }
 
 /// What is written for `files`, and each report: its line and what it is of.
