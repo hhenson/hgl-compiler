@@ -43,6 +43,7 @@
 //! * `calls` reads calls, and what composes a temporal child.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Body, Expr, LocalId, TypePackArgument};
@@ -135,31 +136,115 @@ struct Invocation {
 struct Key {
     call: Rc<Invocation>,
     room: u64,
-    callers: Callers,
+    budget: Budget,
 }
 
-/// Decreasing calls share exits at the same depths, regardless of the
-/// arguments or the order of the calls on the way down.
+/// SVC-39: share a fixed point at the same remaining depths, even
+/// when different sequences of arguments lead to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-struct Callers {
+struct Budget {
+    entry: Option<RecursionEntry>,
     depths: BTreeMap<BodyId, usize>,
-    recursive: Vec<Recursion>,
 }
 
-/// A walk that can read an active invocation's previous round also
-/// depends on the inputs and budgets of that invocation.
+/// The invocation whose previous round a recursion can read and the
+/// passes and depths available when the walk entered the group.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Recursion {
+struct RecursionEntry {
     call: Rc<Invocation>,
     room: u64,
     depths: BTreeMap<BodyId, usize>,
 }
 
-/// The invocations reached from one call and the bodies they compose.
-#[derive(Default)]
-struct Reach {
-    calls: HashSet<Rc<Invocation>>,
-    bodies: HashSet<BodyId>,
+/// Strongly connected components of the calls seen so far. The body
+/// graph tells which depth limits matter. The invocation graph tells
+/// which calls can reach each other with the same arguments.
+struct Groups<T> {
+    children: HashMap<T, HashSet<T>>,
+    parents: HashMap<T, Vec<T>>,
+    /// Each nontrivial component names one member.
+    member: HashMap<T, T>,
+    /// Direct edges recorded or examined when a group grows.
+    #[cfg(test)]
+    visits: usize,
+}
+
+impl<T: Eq + Hash + Clone> Groups<T> {
+    fn new() -> Self {
+        Self {
+            children: HashMap::new(),
+            parents: HashMap::new(),
+            member: HashMap::new(),
+            #[cfg(test)]
+            visits: 0,
+        }
+    }
+
+    /// The representative is borrowed from the table or the argument.
+    fn group<'g>(&'g self, node: &'g T) -> &'g T {
+        self.member.get(node).unwrap_or(node)
+    }
+
+    #[cfg(test)]
+    fn retained(&self) -> usize {
+        self.children.values().map(HashSet::len).sum::<usize>()
+            + self.parents.values().map(Vec::len).sum::<usize>()
+            + self.member.len()
+    }
+
+    /// A new edge from `from` to `to` can only join nodes on paths
+    /// back from `to` to `from`. Keep no transitive sets between calls.
+    fn connect(&mut self, from: &T, to: &T) {
+        if self.group(from) == self.group(to)
+            || !self
+                .children
+                .entry(from.clone())
+                .or_default()
+                .insert(to.clone())
+        {
+            return;
+        }
+        self.parents
+            .entry(to.clone())
+            .or_default()
+            .push(from.clone());
+        #[cfg(test)]
+        {
+            self.visits += 1;
+        }
+        if !self.parents.contains_key(from) || !self.children.contains_key(to) {
+            return;
+        }
+
+        // Find the nodes that can reach the caller. Of these, exactly
+        // those reachable from the callee now belong to the same group.
+        let mut ancestors = HashSet::new();
+        let mut pending = vec![from];
+        while let Some(node) = pending.pop() {
+            if ancestors.insert(node)
+                && let Some(parents) = self.parents.get(node)
+            {
+                #[cfg(test)]
+                {
+                    self.visits += parents.len();
+                }
+                pending.extend(parents);
+            }
+        }
+        pending.push(to);
+        while let Some(node) = pending.pop() {
+            if ancestors.remove(node) {
+                self.member.insert(node.clone(), from.clone());
+                if let Some(children) = self.children.get(node) {
+                    #[cfg(test)]
+                    {
+                        self.visits += children.len();
+                    }
+                    pending.extend(children);
+                }
+            }
+        }
+    }
 }
 
 /// What a call gives one parameter.
@@ -185,10 +270,7 @@ const ROUNDS: usize = 16;
 pub struct Flows<'a> {
     /// Bodies composed, excluding cache hits.
     #[cfg(test)]
-    pub(crate) walks: usize,
-    /// Edges examined to find reachable callers.
-    #[cfg(test)]
-    pub(crate) edges: usize,
+    walks: usize,
     program: &'a Program,
     instances: &'a Instances,
     children: Children,
@@ -201,10 +283,8 @@ pub struct Flows<'a> {
     /// Those of them walked in this round.
     walked: HashSet<Key>,
     active: Vec<Key>,
-    /// Calls seen by the walk, including those answered from a cache.
-    callees: HashMap<Rc<Invocation>, HashSet<Rc<Invocation>>>,
-    /// Transitive calls, valid until the walk discovers another edge.
-    reached: HashMap<Rc<Invocation>, Reach>,
+    bodies: Groups<BodyId>,
+    invocations: Groups<Rc<Invocation>>,
     /// True where this round read a body before its walk ended.
     recursive: bool,
     changed: bool,
@@ -221,8 +301,6 @@ impl<'a> Flows<'a> {
         Flows {
             #[cfg(test)]
             walks: 0,
-            #[cfg(test)]
-            edges: 0,
             program,
             instances,
             children,
@@ -231,13 +309,23 @@ impl<'a> Flows<'a> {
             round: HashMap::new(),
             walked: HashSet::new(),
             active: Vec::new(),
-            callees: HashMap::new(),
-            reached: HashMap::new(),
+            bodies: Groups::new(),
+            invocations: Groups::new(),
             recursive: false,
             changed: false,
             room: PASSES,
             generics: Generics::default(),
         }
+    }
+
+    /// Body walks, edge visits and entries retained for recursion groups.
+    #[cfg(test)]
+    pub(crate) fn work(&self) -> (usize, usize, usize) {
+        (
+            self.walks,
+            self.bodies.visits + self.invocations.visits,
+            self.bodies.retained() + self.invocations.retained(),
+        )
     }
 
     /// Each call met so far, at its [`CallId`].
@@ -294,45 +382,27 @@ impl<'a> Flows<'a> {
         summary(path.finish())
     }
 
-    /// Keep just the enclosing calls the walk can reach. A body can be
-    /// reachable without its active inputs being reachable, as when a
-    /// known counter decreases at every step.
-    fn callers(&mut self, call: &Rc<Invocation>) -> Callers {
-        let mut callers = Callers::default();
-        if self.active.is_empty() {
-            return callers;
-        }
-        let reached = self.reached.entry(call.clone()).or_insert_with(|| {
-            let mut reached = Reach::default();
-            let mut pending = vec![call.clone()];
-            while let Some(next) = pending.pop() {
-                if reached.calls.insert(next.clone()) {
-                    reached.bodies.insert(next.body);
-                    if let Some(callees) = self.callees.get(&next) {
-                        #[cfg(test)]
-                        {
-                            self.edges += callees.len();
-                        }
-                        pending.extend(callees.iter().cloned());
-                    }
+    /// Keep the depth of each enclosing body this call can revisit.
+    /// Keeping just the entry to the recursion lets all orders of the
+    /// same recursive calls share a round.
+    fn budget(&self, call: &Rc<Invocation>) -> Budget {
+        let bodies = self.bodies.group(&call.body);
+        let invocations = self.invocations.group(call);
+        let mut budget = Budget::default();
+        for caller in &self.active {
+            if self.bodies.group(&caller.call.body) == bodies {
+                if budget.entry.is_none() && self.invocations.group(&caller.call) == invocations {
+                    budget.entry = Some(RecursionEntry {
+                        call: caller.call.clone(),
+                        room: caller.room,
+                        depths: budget.depths.clone(),
+                    });
                 }
-            }
-            reached
-        });
-        for key in &self.active {
-            if reached.calls.contains(&key.call) {
-                callers.recursive.push(Recursion {
-                    call: key.call.clone(),
-                    room: key.room,
-                    depths: callers.depths.clone(),
-                });
-            }
-            if reached.bodies.contains(&key.call.body) {
-                let depth = callers.depths.entry(key.call.body).or_default();
+                let depth = budget.depths.entry(caller.call.body).or_insert(0);
                 *depth = (*depth + 1).min(KNOWN_DEPTH);
             }
         }
-        callers
+        budget
     }
 
     /// What `body` does with what it is `given`. `None` where no path
@@ -362,14 +432,9 @@ impl<'a> Flows<'a> {
                 .collect(),
             generics: generics.key(self.program),
         });
-        if let Some(caller) = self.active.last()
-            && self
-                .callees
-                .entry(caller.call.clone())
-                .or_default()
-                .insert(call.clone())
-        {
-            self.reached.clear();
+        if let Some(caller) = self.active.last() {
+            self.bodies.connect(&caller.call.body, &id);
+            self.invocations.connect(&caller.call, &call);
         }
         // Repeating the same inputs reads the active walk's previous
         // round. Spending another level here would forget even a constant
@@ -380,7 +445,7 @@ impl<'a> Flows<'a> {
         }
         let mut key = Key {
             room: self.room,
-            callers: self.callers(&call),
+            budget: self.budget(&call),
             call,
         };
         if let Some(done) = self.finished.get(&key) {
@@ -406,7 +471,7 @@ impl<'a> Flows<'a> {
             self.active.pop();
             // This walk may have found a new path back to a caller.
             // Include that caller before sharing the result.
-            key.callers = self.callers(&key.call);
+            key.budget = self.budget(&key.call);
             let before = self.round.get(&key).cloned().flatten();
             if round >= ROUNDS {
                 next = state::either(next, before.clone(), |a, b| a.join(b, shape::Join::Choice));

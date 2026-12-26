@@ -516,8 +516,48 @@ fn down(x: i64, y: i64, const left: i64, const keep: bool, const turn: bool) -> 
     }
 }
 
-/// Body walks and call edges examined by one SVC-39 walk of `client`.
-fn work(client: &str, helpers: &str) -> (usize, usize) {
+/// SVC-39, FN-15: a call from the loop can return to a caller with
+/// all its passes available, or to one with only 31 left.
+#[test]
+fn recursive_calls_keep_their_outer_loop_room() {
+    let helpers = "const fn clear(var n: i64) { n = 0 }
+fn down(x: i64, y: i64, const left: i64, const tag: i64) -> i64 {
+    if tag == 3 {
+        let e = x
+        let n = left
+        FIRST
+        SECOND
+        return z
+    }
+    if tag == 1 { return down(x, y, left, 2) }
+    if tag == 2 { return down(x, y, left, 0) }
+    if left > 0 {
+        var z = x
+        for j in 0..<33 { z = down(x, y, left - 1, 2) }
+        return z
+    }
+    var v = y
+    for i in 0..<32 { if i == 31 { v = x } }
+    return v
+}
+";
+    let unused = "for j in 0..<33 { let unused = down(e, y, n, 1) }";
+    let direct = "let z = down(e, y, n, 0)";
+    for (first, second) in [(unused, direct), (direct, unused)] {
+        let helpers = helpers.replace("FIRST", first).replace("SECOND", second);
+        check_client(
+            "    var n = 0
+    clear(n)
+    return ask(down(echo_sent(), y, n, 3)).request",
+            &helpers,
+            true,
+        );
+    }
+}
+
+/// One SVC-39 walk of `client`, counting body walks, edge visits and
+/// entries retained to answer reachability queries.
+fn work(client: &str, helpers: &str) -> (usize, usize, usize) {
     use crate::services::BodyId;
     use crate::services::flow::{Children, Flows};
 
@@ -530,61 +570,127 @@ fn work(client: &str, helpers: &str) -> (usize, usize) {
     flows
         .graph(BodyId::Declared((module, client)), &[])
         .unwrap();
-    (flows.walks, flows.edges)
+    flows.work()
+}
+
+/// FN-15: `clear` leaves the selector unknown. Each choice changes
+/// the tag, but the tag does not affect the result.
+fn fan(tags: usize) -> String {
+    let mut source = String::from(
+        "const fn clear(var n: i64) { n = 0 }
+fn fan(x: i64, const left: i64, const n: i64, const tag: i64) -> i64 {
+    if left == 0 { return x }
+    switch n {
+",
+    );
+    for tag in 0..tags {
+        let label = if tag + 1 == tags {
+            "default".to_string()
+        } else {
+            format!("case {tag}")
+        };
+        source.push_str(&format!(
+            "        {label}: return fan(x, left - 1, n, {tag})\n"
+        ));
+    }
+    source + "    }\n}\n"
+}
+
+fn fan_client(depth: &str) -> String {
+    format!(
+        "    var n = 0
+    clear(n)
+    return ask(fan(echo_sent(), {depth}, n, 0)).request"
+    )
 }
 
 /// SVC-39: four possible calls per level, regardless of the tags on the
 /// way to that level. A decreasing depth cannot revisit an active call.
 #[test]
 fn decreasing_recursion_shares_each_level() {
-    let helpers = "const fn clear(var n: i64) { n = 0 }
-fn fan(x: i64, const left: i64, const n: i64, const tag: i64) -> i64 {
-    if left == 0 { return x }
-    switch n {
-        case 0: return fan(x, left - 1, n, 0)
-        case 1: return fan(x, left - 1, n, 1)
-        case 2: return fan(x, left - 1, n, 2)
-        default: return fan(x, left - 1, n, 3)
-    }
-}
-";
-    let client = |depth: usize| {
-        format!(
-            "    var n = 0
-    clear(n)
-    return ask(fan(echo_sent(), {depth}, n, 0)).request"
-        )
-    };
+    let helpers = fan(4);
     for depth in [2, 4] {
         // The client, the first fan, then four invocations per level.
-        assert_eq!(work(&client(depth), helpers).0, 2 + 4 * depth);
+        assert_eq!(
+            work(&fan_client(&depth.to_string()), &helpers).0,
+            2 + 4 * depth
+        );
     }
-    check_client(&client(15), helpers, true);
+    check_client(&fan_client("15"), &helpers, true);
 }
 
-/// SVC-39: repeated hits on an acyclic wrapper need no new search of
-/// the edges to its children.
+/// SVC-39: with unknown depth every tag can reach every other tag.
+/// Share the fixed point instead of enumerating permutations of callers.
+#[test]
+fn unknown_recursion_shares_the_fixed_point() {
+    let client = fan_client("n");
+    for tags in [4, 6] {
+        // The client and at most one walk per tag and depth per round.
+        // The second round confirms that every arm still returns x.
+        let walks = work(&client, &fan(tags)).0;
+        assert!(walks <= 2 * (1 + tags * tags), "{tags} tags, {walks} walks");
+    }
+    check_client(&client, &fan(13), true);
+}
+
+/// A shared graph with `count` distinct children.
+fn wrapper(count: usize) -> String {
+    let mut helpers = String::new();
+    let mut wrapper = String::from("fn wrap(x: i64) -> i64 {\n");
+    for i in 0..count {
+        helpers.push_str(&format!("fn child{i}(x: i64) -> i64 => x\n"));
+        wrapper.push_str(&format!("    let a{i} = child{i}(x)\n"));
+    }
+    helpers + &wrapper + "    return a0\n}\n"
+}
+
+/// SVC-39: new calls from the client do not change what the wrapper reaches.
 #[test]
 fn repeated_calls_share_reachability() {
-    let visits = |count: usize| {
-        let mut helpers = String::new();
-        let mut wrapper = String::from("fn wrap(x: i64) -> i64 {\n");
-        let mut client = String::from("    let e = echo_sent()\n");
-        for i in 0..count {
-            helpers.push_str(&format!("fn child{i}(x: i64) -> i64 => x\n"));
-            wrapper.push_str(&format!("    let a{i} = child{i}(x)\n"));
-            client.push_str(&format!("    let b{i} = wrap(e)\n"));
+    for interleaved in [false, true] {
+        let visits = |count: usize| {
+            let helpers = wrapper(count);
+            let mut client = String::from("    let e = echo_sent()\n");
+            for i in 0..count {
+                if interleaved {
+                    client.push_str(&format!("    let c{i} = child{i}(e)\n"));
+                }
+                client.push_str(&format!("    let b{i} = wrap(e)\n"));
+            }
+            client += "    return ask(b0).request";
+            let (walks, edges, _) = work(&client, &helpers);
+            assert_eq!(walks, count + 2);
+            check_client(&client, &helpers, true);
+            edges
+        };
+        // Each graph records one edge to wrap, one per child and one
+        // extra per interleaved direct call. No edge needs a second visit.
+        let per_child = if interleaved { 2 } else { 1 };
+        for count in [8, 16] {
+            assert_eq!(visits(count), 2 * (1 + count * per_child));
         }
-        wrapper += "    return a0\n}\n";
-        helpers += &wrapper;
+    }
+}
+
+/// SVC-39: the tagged callers share the wrapper's children even after a
+/// second pass with all edges known.
+#[test]
+fn tagged_callers_share_downstream_storage() {
+    let retained = |count: usize| {
+        let helpers = wrapper(count) + "fn via(x: i64, const tag: i64) -> i64 => wrap(x)\n";
+        let mut client = String::from("    let e = echo_sent()\n");
+        for name in ["a", "b"] {
+            for i in 0..count {
+                client.push_str(&format!("    let {name}{i} = via(e, {i})\n"));
+            }
+        }
         client += "    return ask(b0).request";
-        let (walks, edges) = work(&client, &helpers);
-        assert_eq!(walks, count + 2);
-        check_client(&client, &helpers, true);
-        edges
+        let (walks, _, entries) = work(&client, &helpers);
+        assert_eq!(walks, 2 * count + 2);
+        entries
     };
-    // Each edge to a child is visited once, even as the hit count grows.
-    assert_eq!((visits(8), visits(16)), (8, 16));
+    let (small, large) = (retained(8), retained(16));
+    assert!(large <= 2 * small, "{small} then {large}");
 }
 
 /// SVC-39: the first run leaves a finished walk of `two`. Neither call
