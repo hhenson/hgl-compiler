@@ -537,6 +537,52 @@ fn an_equality_can_take_its_value_from_the_quantifier_key() {
     ));
 }
 
+/// GEN-3c.3, GEN-10b.1: key zero can supply n, but only key one
+/// satisfies the whole condition. GEN-2d takes defaults last.
+#[test]
+fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
+    let offer = "any p in arg_keys(Ts) { n == p }";
+    for (extra, condition) in [
+        ("", format!("{offer} && !(n == 0)")),
+        ("", format!("!(n == 0) && {offer}")),
+        ("const m: i64, ", format!("{offer} && m == n && !(m == 0)")),
+    ] {
+        let source = [" = 1", " = 0", ""]
+            .iter()
+            .enumerate()
+            .map(|(i, default)| {
+                format!(
+                    "const fn first{i}<const n: i64{default}, {extra}...Ts>(xs: ...Ts) -> i64 \
+                 requires {condition} => n\n\
+                 const fn key{i}() -> i64 => first{i}(7, 8)\n"
+                )
+            })
+            .collect::<String>();
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+        for i in 0..3 {
+            let caller = body(&checked, &format!("key{i}"));
+            let values = constant_arguments(&checked, caller, &format!("first{i}"));
+            assert_eq!(values.len(), if extra.is_empty() { 1 } else { 2 });
+            assert!(
+                values
+                    .iter()
+                    .all(|value| matches!(value, ConstantValue::Int(1))),
+                "{source}: {values:?}"
+            );
+        }
+        let rejected = module(&source.replace("7, 8", "7"));
+        assert_eq!(rejected.findings.len(), 3, "{}", rejected.report);
+        for finding in &rejected.findings {
+            assert_eq!(
+                finding.code, "constraint/requires.unmet",
+                "{source}: {}",
+                rejected.report
+            );
+        }
+    }
+}
+
 /// GEN-8d, GEN-10b: the argument pack has one entry whose type is
 /// unknown until wrap is selected in each instance.
 #[test]
