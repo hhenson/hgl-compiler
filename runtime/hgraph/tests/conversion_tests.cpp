@@ -6,6 +6,8 @@
 
 #include <doctest/doctest.h>
 
+#include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -13,6 +15,7 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -86,7 +89,94 @@ void check_invalid(const hglrt::result<T>& made, std::string_view expected) {
     CHECK(made.error().message == expected);
 }
 
+constexpr const char* shared_cases =
+#include "conversion_cases.inc"
+    ;
+
+f64 shared_real(const std::string& bits) {
+    return std::bit_cast<f64>(static_cast<std::uint64_t>(std::stoull(bits, nullptr, 16)));
+}
+
+std::string shared_value(i64 value) { return std::to_string(value); }
+std::string shared_value(bool value) { return value ? "true" : "false"; }
+std::string shared_value(f64 value) {
+    if (std::isnan(value)) return "nan";
+    char buffer[16];
+    const auto end = std::to_chars(buffer, buffer + 16, std::bit_cast<std::uint64_t>(value), 16).ptr;
+    const std::string digits(buffer, end);
+    return "0x" + std::string(16 - digits.size(), '0') + digits;
+}
+
+/// OPS-7, OPS-8: report if a conversion returned an Err or raised a failure.
+template <class Convert>
+std::string with_policy(const std::string& policy, Convert&& convert) {
+    if (policy == "error") {
+        const auto made = convert.template operator()<InvalidPolicy::error>();
+        if (made) return "ok:" + shared_value(*made);
+        return "err:" + made.error().code.value();
+    }
+    REQUIRE(policy == "fail");
+    try {
+        return shared_value(convert.template operator()<InvalidPolicy::fail>());
+    } catch (const hglrt::Failure& failure) {
+        return "raise:" + failure.error().code.value();
+    }
+}
+
+Rounding shared_rounding(const std::string& name) {
+    if (name == "truncate") return Rounding::truncate;
+    if (name == "floor") return Rounding::floor;
+    if (name == "ceiling") return Rounding::ceiling;
+    if (name == "half_even") return Rounding::half_even;
+    if (name == "half_up") return Rounding::half_up;
+    REQUIRE(name == "half_down");
+    return Rounding::half_down;
+}
+
+std::string shared_conversion(const std::vector<std::string>& fields) {
+    using namespace hglrt;
+    const auto& operation = fields.at(0);
+    const auto& first = fields.at(1);
+    if (operation == "i64_to_f64") return shared_value(convert_i64<f64>(std::stoll(first)));
+    if (operation == "i64_to_bool") return shared_value(convert_i64<bool>(std::stoll(first)));
+    if (operation == "f64_to_bool") return shared_value(convert_f64<bool>(shared_real(first)));
+    if (operation == "bool_to_i64") return shared_value(convert_bool<i64>(first == "true"));
+    if (operation == "bool_to_f64") return shared_value(convert_bool<f64>(first == "true"));
+    const auto& value = fields.at(2);
+    if (operation == "str_to_i64") {
+        return with_policy(first, [&]<InvalidPolicy policy> { return convert_str<i64, policy>(value); });
+    }
+    if (operation == "str_to_f64") {
+        return with_policy(first, [&]<InvalidPolicy policy> { return convert_str<f64, policy>(value); });
+    }
+    if (operation == "str_to_bool") {
+        return with_policy(first, [&]<InvalidPolicy policy> { return convert_str<bool, policy>(value); });
+    }
+    REQUIRE(operation == "f64_to_i64");
+    const auto rounding = shared_rounding(fields.at(3));
+    const auto& sentinel = fields.at(4);
+    const std::optional<i64> nan = sentinel == "null" ? std::nullopt : std::optional<i64>(std::stoll(sentinel));
+    return with_policy(first, [&]<InvalidPolicy policy> {
+        return convert_f64_Rounding_i64_<policy>(shared_real(value), rounding, nan);
+    });
+}
+
 } // namespace
+
+TEST_CASE("the conversion cases shared with hgl_value_rules hold (OPS-6 to OPS-8)") {
+    std::istringstream lines{shared_cases};
+    for (std::string line; std::getline(lines, line);) {
+        if (line.empty() || line.starts_with('#')) continue;
+        INFO(line);
+        std::istringstream fields{line};
+        std::vector<std::string> row;
+        for (std::string field; std::getline(fields, field, '|');) row.push_back(std::move(field));
+        REQUIRE(row.size() >= 3);
+        const std::string expected = row.back();
+        row.pop_back();
+        CHECK(shared_conversion(row) == expected);
+    }
+}
 
 TEST_CASE("a number is a flag and back, and an i64 an f64 (OPS-6)") {
     // core's case a_number_is_a_flag_and_back.

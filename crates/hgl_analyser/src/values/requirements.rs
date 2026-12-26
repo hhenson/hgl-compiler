@@ -3668,8 +3668,8 @@ pub(super) struct Condition<'c> {
     /// name, or one not worked out. Such a constant is not taken as
     /// known, so a `requires` not told for it is not taken to hold.
     pub(super) unvalued: &'c std::cell::Cell<Option<Unvalued>>,
-    /// Whether an alternative that names `strip_null(T)` of a T not
-    /// resolved leaves its set untold. A call leaves it out of the set
+    /// Whether an alternative that names `strip_null(T)` of an unsupplied
+    /// T leaves its set untold. A call leaves it out of the set
     /// (GEN-3); a declaration judged with its other parameters open may
     /// yet admit it (GEN-3b, condition 5).
     pub(super) open_alternatives: bool,
@@ -4027,9 +4027,7 @@ fn requires_holds(
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
         match pack_types.project(&read.ty, &map) {
-            // GEN-3: `strip_null(T)` reads the resolved T without its
-            // outer `?`; an unresolved T supplies no type.
-            Ok(ty) => strip_null(ty),
+            Ok(ty) => Some(ty),
             Err(fault) => {
                 if let Some(target) = place.member_fault {
                     target.borrow_mut().get_or_insert(fault);
@@ -4042,7 +4040,8 @@ fn requires_holds(
     // without resolving every nested generic. same_type keeps a
     // possible match unknown; this check never contributes a binding.
     let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| {
-        let ty = projected(node, keys)?;
+        // GEN-3d: an unresolved strip_null(T) supplies no concrete type.
+        let ty = strip_null(projected(node, keys)?)?;
         if keys.is_empty() {
             told(placed(ty, &own))
         } else {
@@ -4051,8 +4050,11 @@ fn requires_holds(
     };
     let symbolic = |node: &SourceUse, keys: &[ConstraintKey<'_>]| {
         let read = &program.written_of(node.owner, node.used)?.ty;
+        // GEN-3d, GEN-7c: keep strip_null(U) when the caller supplies U,
+        // including through a pack member selected by a quantifier's key.
         identity::supplied(read, parameters, (generics, place.type_packs))
             .then(|| projected(node, keys))?
+            .and_then(|ty| without_strip_null(ty, true))
             .filter(identity::symbolic)
     };
     let written = |node: &SourceUse| keyed_type(node, &[]);
@@ -4793,39 +4795,34 @@ fn holds_with_packs(
                     let mut found = Some(false);
                     let mut remaining = false;
                     for member in right.parts() {
-                        let member_ty = written(&member);
-                        if member_ty.is_none() {
-                            // GEN-3: an alternative that names
-                            // `strip_null(T)` where T is not resolved
-                            // supplies no type, at any depth; the set
-                            // is the alternatives that remain.
-                            if member.operations().any(|part| {
-                                matches!(
-                                    part.term(),
-                                    Term::Apply {
-                                        head: Head::Primitive(Primitive::Type(
-                                            TypeConstructor::StripNull
-                                        )),
-                                        ..
-                                    }
-                                )
-                            }) {
-                                if of.open_alternatives {
-                                    found = None;
+                        let same = if let Some(member) = written(&member) {
+                            typed_alike(&member, ty, of)
+                        } else if let Some(member) = of_caller(&member) {
+                            // GEN-7b, GEN-7c: strip_null(U) may be i64 in an
+                            // instance, but list<strip_null(U)> cannot be.
+                            let is_pack = |at| of.program.is_type_pack(at);
+                            (!identity::types_may_meet(ty, &member, &is_pack)).then_some(false)
+                        } else if member.operations().any(|part| {
+                            matches!(
+                                part.term(),
+                                Term::Apply {
+                                    head: Head::Primitive(Primitive::Type(
+                                        TypeConstructor::StripNull
+                                    )),
+                                    ..
                                 }
-                                continue;
+                            )
+                        }) {
+                            // GEN-3d: only an unsupplied type leaves this
+                            // alternative out of the set at a call.
+                            if of.open_alternatives {
+                                found = None;
                             }
-                        }
-                        remaining = true;
-                        let same = match &member_ty {
-                            Some(member) => typed_alike(member, ty, of),
-                            // GEN-7c: a member that names a parameter of the
-                            // caller, `list<U>`, is no `i64` in any instance.
-                            None => of_caller(&member).and_then(|member| {
-                                let is_pack = |at| of.program.is_type_pack(at);
-                                (!identity::types_may_meet(ty, &member, &is_pack)).then_some(false)
-                            }),
+                            continue;
+                        } else {
+                            None
                         };
+                        remaining = true;
                         // One not told, a generic parameter of the caller,
                         // leaves the members after it to settle the set.
                         match same {

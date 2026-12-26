@@ -190,6 +190,39 @@ fn an_unknown_key_of_a_lock_is_a_warning() {
     assert_eq!(keys, ["future", "library[0].note"]);
 }
 
+#[test]
+fn lock_warnings_distinguish_literal_keys_from_nested_fields() {
+    // LIB-6: the root key spells the entire path of the unknown entry field.
+    let (lock, warnings) = Lock::parse(
+        Path::new("/p/hgl.lock"),
+        r#"
+'project.dependencies.a."x.y"' = 1
+[project]
+"x.y" = 2
+[project.dependencies]
+a = { path = "a", "x.y" = 3 }
+[[library]]
+name = "a"
+path = "a"
+"x.y" = 4
+"#,
+    )
+    .expect("reads");
+    let keys: Vec<_> = warnings.iter().map(|w| w.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            r#"library[0]."x.y""#,
+            r#"project.dependencies.a."x.y""#,
+            r#"project."x.y""#,
+            r#""project.dependencies.a.\"x.y\"""#,
+        ]
+    );
+    // Ignoring the four keys leaves the same project entry and locked path.
+    let project = manifest("[dependencies]\na = { path = 'a' }\n");
+    assert_eq!(lock, lock_of(&project));
+}
+
 fn project_text() -> &'static str {
     "[dependencies]\nstd = \"2026.12.1\"\npricing = { git = \"https://e.org/p\", release = \"2026.11.2\" }\n[test-dependencies]\nt = { path = \"../t\" }\n"
 }
@@ -381,6 +414,45 @@ fn a_truncated_lock_is_out_of_step() {
             name: "local".into()
         })
     );
+}
+
+#[test]
+fn a_shared_requirement_is_checked_once_before_orphans() {
+    // LIB-3, LIB-9, LIB-10: the higher test release still serves both tables.
+    let project =
+        manifest("[dependencies]\nstd = \"2026.12.1\"\n[test-dependencies]\nstd = \"2026.12.2\"\n");
+    let mut lock = lock_of(&project);
+    assert_eq!(step(&lock, &project), Ok(()));
+    assert!(!lock.libraries[0].test);
+    let Source::Release { release: held, .. } = &mut lock.libraries[0].source else {
+        panic!("expected a release");
+    };
+    *held = release("2026.12.1");
+    assert_eq!(
+        step(&lock, &project),
+        Err(OutOfStep::Library { name: "std".into() })
+    );
+    // Renaming the row makes it an orphan and leaves std missing.
+    lock.libraries[0].name = "extra".into();
+    assert_eq!(
+        step(&lock, &project),
+        Err(OutOfStep::NoLibrary { name: "std".into() })
+    );
+}
+
+#[test]
+fn an_in_memory_lock_must_have_only_one_row_per_library() {
+    // LIB-10: even identical rows count twice, in either order.
+    let project = manifest("[dependencies]\nstd = \"2026.12.1\"\n");
+    let mut lock = lock_of(&project);
+    assert_eq!(step(&lock, &project), Ok(()));
+    let duplicate = Err(OutOfStep::Library { name: "std".into() });
+    lock.libraries.push(lock.libraries[0].clone());
+    assert_eq!(step(&lock, &project), duplicate);
+    lock.libraries[1].test = true;
+    assert_eq!(step(&lock, &project), duplicate);
+    lock.libraries.reverse();
+    assert_eq!(step(&lock, &project), duplicate);
 }
 
 #[test]

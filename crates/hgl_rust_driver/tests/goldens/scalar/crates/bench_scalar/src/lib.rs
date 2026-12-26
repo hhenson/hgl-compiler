@@ -19,11 +19,7 @@ const fn at(line: u32) -> Place {
 
 /// The execution failure of an operation at `at` (NUM-2, NUM-3).
 fn failed(fault: hgl_value_rules::Fault, at: Place) -> Fault {
-    let code = match fault {
-        hgl_value_rules::Fault::OutOfRange => "numeric.out_of_range",
-        hgl_value_rules::Fault::ZeroDivisor => "numeric.division_by_zero",
-    };
-    Fault::new(code, at)
+    Fault::new(fault.code(), at)
 }
 
 fn step(value: i64, by: i64) -> Result<i64, Fault> {
