@@ -23,10 +23,11 @@ use super::{
 use crate::dict::Dict;
 use crate::flow::{Flow, Job};
 use crate::hints::Hints;
-use crate::outer::{ABSENT, GONE, MOST_SPLITS, Split, Splits, Up};
+use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Split, Splits, Up, tell};
 use crate::piece::Cx;
 use crate::replay::Cells;
 use crate::sched::InstanceId;
+use crate::views::News;
 use values::{Gibibyte, Loud, Sum, Text, Token, Wide, dropped};
 
 /// Values that a test places. Each `Drop` tells the test's thread.
@@ -875,6 +876,26 @@ fn a_node_reads_the_entry_of_its_key() {
     assert_eq!(seen(&splits, ABSENT, runs, 0), none);
     assert_eq!(seen(&splits, GONE, runs, 0), lost);
     assert_eq!(seen(&splits, GONE, first, 0), none);
+    // One that left without a value is no loss (END-5), but news of keys (MAP-10).
+    assert_eq!(seen(&splits, LEFT, runs, 0), none);
+    let news = |slot, started| {
+        let in_root = Up {
+            splits: &splits,
+            slots: &[slot],
+            started,
+            ..up(host)
+        };
+        let lower = leaf.read();
+        let lower = Lower {
+            up: Some(&in_root),
+            ..lower
+        };
+        tell(dict.link().entry(0))(&lower, 12)
+    };
+    assert_eq!(news(LEFT, 5), (News::Keys, false));
+    assert_eq!(news(LEFT, 12), (News::None, false));
+    assert_eq!(news(GONE, 5), (News::Value, false));
+    assert_eq!(news(ABSENT, 5), (News::None, false));
     // It started at 11, after the entry was published.
     let later = (Some(70), false, false, Some(11));
     assert_eq!(seen(&splits, 0, (11, false), 0), later);

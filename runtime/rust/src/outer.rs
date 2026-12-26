@@ -13,16 +13,24 @@ use crate::views::{In, NEVER, News, Time};
 
 /// In a host's list of slots: the dictionary has not the key.
 pub(crate) const ABSENT: u32 = u32::MAX;
-/// It lost the key in the cycle of the host's last turn.
+/// It lost the key in the cycle of the host's last turn, and with it a value.
 pub(crate) const GONE: u32 = u32::MAX - 1;
+/// It lost the key in that cycle, and the entry had no value. None is lost (END-5),
+/// but whoever hears of keys hears of that (MAP-10).
+pub(crate) const LEFT: u32 = u32::MAX - 2;
+
+/// Whether this is a slot, and none of the marks above.
+pub(crate) fn is_slot(slot: u32) -> bool {
+    slot < LEFT
+}
 
 /// What a member sees of its host.
 pub(crate) struct Up<'c> {
     /// What the host sees in its own graph, and above.
     pub(crate) host: Lower<'c>,
     pub(crate) splits: &'c Splits<'c>,
-    /// The slot of this member's key in each of these, or [`ABSENT`] or
-    /// [`GONE`].
+    /// The slot of this member's key in each of these, or [`ABSENT`], [`GONE`] or
+    /// [`LEFT`].
     pub(crate) slots: &'c [u32],
     /// In which of these its entry had a value at the host's last turn: a bit
     /// for each.
@@ -110,6 +118,8 @@ impl<'c> Lower<'c> {
             let slot = match up.slots[split] {
                 ABSENT => return In::absent(),
                 GONE => return left,
+                LEFT if first => return In::absent(),
+                LEFT => return In::left(now),
                 slot => slot,
             };
             let Split { place, keys, .. } = up.splits[split];

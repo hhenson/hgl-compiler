@@ -12,6 +12,7 @@
 
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::numbers::ByNumber;
+use crate::outer::is_slot;
 use crate::views::{In, NEVER, News, Out, Time};
 
 /// The slot holds a key of the dictionary.
@@ -59,6 +60,26 @@ pub(crate) fn last_generation() -> u32 {
     u32::MAX
 }
 
+/// One entry of one dictionary, which no later one is equal to (END-10).
+///
+/// A dictionary may be an entry itself. Then another one may come to lie where it
+/// did, and its slots begin at their first generation again. So the generation
+/// tells the entries of one dictionary apart, and `since` the dictionaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EntryId {
+    /// When the dictionary was first written.
+    since: Time,
+    pub(crate) slot: u32,
+    generation: u32,
+}
+
+/// The number of the slot after so many others. The last numbers are none: a host
+/// has [marks](is_slot) in their place.
+fn next_slot(slots: usize) -> u32 {
+    let slot = u32::try_from(slots).ok().filter(|slot| is_slot(*slot));
+    slot.expect("a dictionary has fewer than 2^32 - 3 keys")
+}
+
 /// The keys of a dictionary, each in a slot that it keeps while it is there.
 ///
 /// The marks are of one evaluation of the writer, and that of the next one
@@ -69,11 +90,12 @@ pub(crate) struct Keys {
     /// The key of each slot, and its marks. Apart they take 9 bytes, together 16.
     keys: Vec<i64>,
     marks: Vec<u8>,
-    /// How many entries a slot had that left. With the slot it names one of
-    /// them, so that a saved designation never meets a later one (END-10).
+    /// How many entries a slot had that left: see [`EntryId`].
     generations: Vec<u32>,
     touched: Vec<u32>,
     free: Vec<u32>,
+    /// The time of the first evaluation.
+    since: Time,
     /// The time of the evaluation that the marks are of.
     open: Time,
     /// When a key last came or went before that, here or in an entry.
@@ -96,6 +118,7 @@ impl Keys {
             generations: Vec::new(),
             touched: Vec::new(),
             free: Vec::new(),
+            since: NEVER,
             open: NEVER,
             at: NEVER,
             held: 0,
@@ -111,6 +134,9 @@ impl Keys {
     pub(crate) fn begin(&mut self, now: Time, mut fate: impl FnMut(u32) -> Fate) {
         if self.open == now {
             return;
+        }
+        if self.open == NEVER {
+            self.since = now;
         }
         self.at = self.at();
         self.open = now;
@@ -173,10 +199,11 @@ impl Keys {
                 self.marks[at as usize] = 0;
                 return at;
             }
+            let at = next_slot(self.keys.len());
             self.keys.push(key);
             self.marks.push(0);
             self.generations.push(0);
-            u32::try_from(self.keys.len() - 1).expect("a dictionary has fewer than 2^32 keys")
+            at
         })
     }
 
@@ -232,14 +259,19 @@ impl Keys {
         self.marks[at as usize] & HELD != 0
     }
 
-    /// The generation of the entry in a slot that holds a key.
-    pub(crate) fn generation(&self, at: u32) -> u32 {
-        self.generations[at as usize]
+    /// The entry in a slot that holds a key.
+    pub(crate) fn id(&self, at: u32) -> EntryId {
+        EntryId {
+            since: self.since,
+            slot: at,
+            generation: self.generations[at as usize],
+        }
     }
 
-    /// Whether a slot still holds the entry of that generation.
-    pub(crate) fn holds(&self, at: u32, generation: u32) -> bool {
-        self.held(at) && self.generation(at) == generation
+    /// Whether that entry is still there. It may be one of an earlier dictionary,
+    /// which had more slots.
+    pub(crate) fn holds(&self, entry: EntryId) -> bool {
+        entry.since == self.since && self.held(entry.slot) && self.id(entry.slot) == entry
     }
 
     /// The slots that the evaluation at `now` touched: none if there was none.
@@ -347,10 +379,9 @@ impl<V: Stored> Dict<V> {
         }
     }
 
-    /// The entry of that slot and generation, if it is still there.
-    pub(crate) fn named(&self, slot: u32, generation: u32) -> Option<&Stamped<V>> {
-        let holds = self.keys.holds(slot, generation);
-        holds.then(|| self.entry(slot))
+    /// What lies at that entry, if it is still there.
+    pub(crate) fn named(&self, entry: EntryId) -> Option<&Stamped<V>> {
+        self.keys.holds(entry).then(|| self.entry(entry.slot))
     }
 
     /// The keys, and the entries that a node writes.
@@ -484,8 +515,9 @@ impl<'c, V: Stored> In<'c, Dict<V>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Dict;
+    use super::{Dict, next_slot};
     use crate::memory::Stamped;
+    use crate::outer::{ABSENT, GONE, LEFT};
     use crate::views::{In, News, Out, Time};
 
     /// What one evaluation does.
@@ -584,7 +616,8 @@ mod tests {
         let mut place = Stamped::never(Dict::default());
         let place = &mut place;
         at(place, 1, &|out| out.set(1, 10));
-        let saved = |place: &Stamped<Dict<i64>>| place.inside().named(0, 0).is_some();
+        let entry = place.inside().keys.id(0);
+        let saved = |place: &Stamped<Dict<i64>>| place.inside().named(entry).is_some();
         assert!(saved(place));
         at(place, 2, &|out| {
             out.remove(1);
@@ -601,7 +634,46 @@ mod tests {
         at(place, 7, &|out| out.set(1, 13));
         assert!(!saved(place));
         let keys = &place.inside().keys;
-        assert_eq!((keys.slots(), keys.generation(0)), (1, 2));
+        assert_eq!((keys.slots(), keys.generations[0]), (1, 2));
+    }
+
+    /// END-10: nor is it met in a later dictionary in the same place, which may have
+    /// fewer slots.
+    #[test]
+    fn an_entry_of_an_earlier_dictionary_is_never_met() {
+        let mut place = Stamped::never(Dict::default());
+        at(&mut place, 1, &|out| {
+            out.set(1, 10);
+            out.set(2, 20);
+        });
+        at(&mut place, 2, &|out| out.set(1, 11));
+        let saved = [0, 1].map(|slot| place.inside().keys.id(slot));
+        assert!(saved.iter().all(|id| place.inside().named(*id).is_some()));
+        place = Stamped::never(Dict::default());
+        let met = |place: &Stamped<Dict<i64>>| {
+            let mut saved = saved.iter();
+            saved.any(|id| place.inside().named(*id).is_some())
+        };
+        assert!(!met(&place));
+        at(&mut place, 3, &|out| out.set(1, 10));
+        assert!(!met(&place));
+        let now = place.inside().keys.id(0);
+        assert_eq!(
+            (now.slot, now.generation),
+            (saved[0].slot, saved[0].generation)
+        );
+        assert_ne!(now, saved[0]);
+    }
+
+    /// The numbers from [`LEFT`] on are no slots.
+    #[test]
+    fn a_mark_is_the_number_of_no_slot() {
+        assert_eq!(next_slot(0), 0);
+        assert_eq!(next_slot(LEFT as usize - 1), LEFT - 1);
+        for slots in [LEFT, GONE, ABSENT] {
+            let made = std::panic::catch_unwind(|| next_slot(slots as usize));
+            assert!(made.is_err(), "{slots}");
+        }
     }
 
     /// A slot that had all its generations goes to no other key.

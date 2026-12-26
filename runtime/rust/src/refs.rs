@@ -4,8 +4,8 @@
 //! What a reference can name is known when the graph is wired: its *candidates*,
 //! those of the `ref` parameters ([`Named`]) and of the dictionaries ([`Keyed`])
 //! of its node, one after the other. A designation ([`To`]) is a number in that
-//! list, and for the entry of a dictionary its slot and generation. So it holds
-//! no address, and no offset is made from it.
+//! list, and for the entry of a dictionary which one it is ([`EntryId`]). So it
+//! holds no address, and no offset is made from it.
 //!
 //! One [`Resolver`] for each reference, a node of the engine's own, stands after
 //! the reference and its candidates. It has two results: the value of what is
@@ -15,7 +15,7 @@
 
 use std::marker::PhantomData;
 
-use crate::dict::Dict;
+use crate::dict::{Dict, EntryId};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
 use crate::piece::{Cx, NodeDesc, Place};
@@ -29,9 +29,9 @@ pub(crate) enum To {
     Nothing,
     /// The candidate itself.
     At(u32),
-    /// The entry that a slot of the candidate held at that generation. It ends
-    /// with the entry, and a later one of its key is another (END-10).
-    Entry { at: u32, slot: u32, generation: u32 },
+    /// One entry of the candidate. It ends with the entry, and a later one of its
+    /// key is another (END-10).
+    Entry { at: u32, entry: EntryId },
     /// Whatever entry the key has in the candidate. Only the source of a resolver
     /// says so: what `ref` parameters see is the entry of now.
     Key { at: u32, key: i64 },
@@ -40,6 +40,9 @@ pub(crate) enum To {
     Expired,
 }
 
+// Each resolver has one in its frame, and so has each node that names.
+const _: () = assert!(size_of::<To>() == 24, "a designation is a small value");
+
 impl To {
     /// The same in a list where the candidates begin at `base`.
     fn after(self, base: u32) -> Self {
@@ -47,14 +50,9 @@ impl To {
             // Whoever passes on what has expired names nothing.
             To::Nothing | To::Expired => To::Nothing,
             To::At(at) => To::At(base + at),
-            To::Entry {
-                at,
-                slot,
-                generation,
-            } => To::Entry {
+            To::Entry { at, entry } => To::Entry {
                 at: base + at,
-                slot,
-                generation,
+                entry,
             },
             To::Key { at, key } => To::Key { at: base + at, key },
         }
@@ -95,7 +93,8 @@ impl<T> Ref<T> {
 impl<T: Stored> Out<'_, Ref<T>> {
     /// Names an endpoint: `return` of a `ref` parameter, or of an entry. The
     /// designation that the result had before the evaluation is quiet (END-10),
-    /// also if another one was named in between (END-5).
+    /// also if another one was named in between (END-5). One that has expired is
+    /// never equal to what is named now, so the first write after that is not.
     pub fn name(&mut self, what: Ref<T>) {
         if !self.changed() {
             self.named = self.value().map(|had| had.to);
@@ -288,20 +287,15 @@ impl<T: Stored + Copy> Resolver<T> {
     /// The concrete form of what the source says. `had` is what this found last.
     fn find(&self, lower: &Lower<'_>, now: Time, asked: To, said: bool, had: Option<To>) -> To {
         match asked {
-            // Until the node names something again. The dictionary itself may
-            // have left and come back, and then its generations begin again.
-            _ if !said && had == Some(To::Expired) => To::Expired,
-            To::Entry {
-                at,
-                slot,
-                generation,
-            } => {
+            To::Entry { at, entry } => {
                 let dict = self.dict(lower, now, at).0;
-                if dict.is_some_and(|dict| dict.keys.holds(slot, generation)) {
+                if dict.is_some_and(|dict| dict.keys.holds(entry)) {
                     asked
                 } else if said {
                     To::Nothing
                 } else {
+                    // And so until the node names something again: no later entry
+                    // is this one.
                     To::Expired
                 }
             }
@@ -311,27 +305,18 @@ impl<T: Stored + Copy> Resolver<T> {
                 };
                 let keys = &dict.keys;
                 // The one from before needs no look-up.
-                if let Some(To::Entry {
-                    at: same,
-                    slot,
-                    generation,
-                }) = had
+                if let Some(To::Entry { at: same, entry }) = had
                     && same == at
-                    && keys.holds(slot, generation)
-                    && keys.key(slot) == key
+                    && keys.holds(entry)
+                    && keys.key(entry.slot) == key
                 {
-                    return To::Entry {
-                        at,
-                        slot,
-                        generation,
-                    };
+                    return To::Entry { at, entry };
                 }
                 // Also one without a value: it is a key of the dictionary (MAP-10).
                 let slot = keys.find(key).filter(|slot| keys.held(*slot));
-                slot.map_or(To::Nothing, |slot| To::Entry {
-                    at,
-                    slot,
-                    generation: keys.generation(slot),
+                slot.map_or(To::Nothing, |slot| {
+                    let entry = keys.id(slot);
+                    To::Entry { at, entry }
                 })
             }
             To::Nothing | To::At(_) | To::Expired => asked,
@@ -348,11 +333,7 @@ impl<T: Stored + Copy> Resolver<T> {
                 };
                 lower.input(link, now).place()
             }
-            To::Entry {
-                at,
-                slot,
-                generation,
-            } => self.dict(lower, now, at).0?.named(slot, generation),
+            To::Entry { at, entry } => self.dict(lower, now, at).0?.named(entry),
             To::Key { .. } => unreachable!("a resolver finds the entry of a key"),
         }
     }
@@ -370,7 +351,7 @@ impl<T: Stored + Copy> Resolver<T> {
         let key = match (asked, found) {
             // Also one that the dictionary has not.
             (Some(To::Key { key, .. }), _) => key,
-            (_, To::Entry { slot, .. }) => self.dict(lower, now, at).0?.keys.key(slot),
+            (_, To::Entry { entry, .. }) => self.dict(lower, now, at).0?.keys.key(entry.slot),
             _ => return None,
         };
         Some((by_key, key))
