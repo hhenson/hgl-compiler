@@ -432,6 +432,25 @@ fn the_search_from_a_relative_start_reaches_the_directories_above_the_working_on
 
 #[cfg(unix)]
 #[test]
+fn a_manifest_link_with_a_missing_target_stops_the_search() {
+    // LIB-12: the link exists even when its target does not.
+    let (_keep, top) = real_temp();
+    let inner = top.join("inner");
+    let link = inner.join("hgl.toml");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(top.join("hgl.toml"), "").unwrap();
+    std::os::unix::fs::symlink("project.toml", &link).unwrap();
+
+    let error = find_manifest(&inner).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains(&link.display().to_string()));
+
+    std::fs::write(inner.join("project.toml"), "").unwrap();
+    assert_eq!(find_manifest(&inner).unwrap(), Some(link));
+}
+
+#[cfg(unix)]
+#[test]
 fn the_search_through_a_link_goes_up_from_the_real_directory() {
     // LIB-12: `work/link` is `project/sub`; `link/..` is `project`, not `work`.
     let (_keep, top) = real_temp();
