@@ -40,6 +40,7 @@ enum Start {
 
 struct Load {
     begin: u64,
+    pieces: u64,
     resets: u32,
     idle: Time,
     end: Time,
@@ -242,8 +243,13 @@ impl Reader {
                 last,
             } => {
                 let load = self.load.take().ok_or(Error::Unexpected("image end"))?;
+                // Each walked key required a put since the empty book, and
+                // each correction required a further edit. Count only this
+                // load, since an unchanged reload can repeat the revision.
+                let pieces = load.pieces + u64::from(last.is_some());
                 if begin != load.begin
                     || revision < self.minimum_revision
+                    || revision < pieces
                     || (last.is_none() && !self.value().is_empty())
                 {
                     return Err(Error::Unexpected("image end"));
@@ -283,6 +289,7 @@ impl Reader {
         self.start = Start::Started;
         self.load = Some(Load {
             begin,
+            pieces: 0,
             idle,
             end,
             resets,
@@ -300,6 +307,8 @@ impl Reader {
         }
         self.cache.change(now, key, value)?;
         if let Some(load) = &mut self.load {
+            // Bounded by the consecutive message number after Begin.
+            load.pieces += 1;
             load.idle = now.after(self.settings.idle);
         }
         Ok(if value.is_some() {

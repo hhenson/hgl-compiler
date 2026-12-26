@@ -24,7 +24,8 @@
 //! of edits can extend either phase indefinitely. Revisions count local
 //! book edits, including a relay's reset. The Begin sequence identifies
 //! each load on its binding. Each live edit raises the minimum revision
-//! the reader will accept at the next End.
+//! the reader will accept at the next End. Each walk also needs at least
+//! one local edit per piece, including corrections and the final piece.
 //!
 //! #3533.3–4, hgl_std#127/183185 and /183119. Begin empties the raw value.
 //! A fresh Begin also clears stale. A relay serves its complete book stale
@@ -35,8 +36,9 @@
 //! status marker so changes cannot collapse across it (hgl_std#134 §7).
 //!
 //! The first Begin is due within `begin` of connection acceptance. A
-//! relay with no complete image explicitly reports Unavailable. In that
-//! case the interval starts when the relay promises a load with Status.
+//! relay with no complete image reports Unavailable and updates waiting
+//! readers when it learns upstream freshness. The interval then starts
+//! only when the relay promises a load with Status.
 //! Further status messages cannot extend it. On timeout the reader marks
 //! the binding stale and disconnected. Retry uses a new binding number.
 //!

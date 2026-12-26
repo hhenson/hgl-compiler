@@ -846,6 +846,39 @@ fn complete_end_without_begin_retires_the_binding() {
     assert_eq!(reader.receive(NOW, &begin), Ok(None));
 }
 
+// #3533.2. The last put counts toward the minimum even on the first load.
+#[test]
+fn the_sealed_revision_must_cover_every_key_before_commit() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    let mut bad = Reader::new(Settings::default());
+    bad.connect(NOW, 1).unwrap();
+    for event in [Event::Status(false), Event::Begin, put(1)] {
+        let record = source.poll(1).unwrap().unwrap();
+        for target in [&mut reader, &mut bad] {
+            assert_eq!(target.receive(NOW, &record), Ok(Some(event.clone())));
+        }
+    }
+    let mut end = source.poll(1).unwrap().unwrap();
+    assert_eq!(reader.receive(NOW, &end), Ok(Some(final_put(2))));
+    assert_eq!(reader.end_revision(), Some(2));
+    end[25..33].copy_from_slice(&1u64.to_be_bytes());
+    assert_eq!(bad.receive(NOW, &end), Err(Error::Unexpected("image end")));
+    assert!(bad.initialising() && bad.stale() && !bad.connected());
+    assert_eq!(bad.end_revision(), None);
+    assert!(!bad.value().contains_key(&[2][..]));
+    assert_eq!(&*bad.value()[&[1][..]], &[10]);
+
+    source.reload(NOW);
+    assert_eq!(
+        drain(|| source.poll(1).unwrap(), &mut reader),
+        [Event::Begin, put(1), final_put(2)]
+    );
+    assert_eq!(reader.end_revision(), Some(2));
+    check(&reader, &[(1, 10), (2, 20)]);
+}
+
 // #3533.2. An unchanged reload can repeat a revision, a live edit cannot.
 #[test]
 fn live_edits_raise_the_minimum_revision_for_the_next_end() {
@@ -966,6 +999,62 @@ fn unavailable_cache_can_wait_but_its_later_promise_is_timed() {
     }
 }
 
+// #3533.3–4. First freshness propagates even through another cold relay.
+#[test]
+fn waiting_readers_learn_freshness_without_a_load_promise() {
+    let settings = Settings::default();
+    let (mut source, mut relay) = pair(settings);
+    let mut early = Reader::new(settings);
+    let mut late = Reader::new(settings);
+    let mut slow = Reader::new(settings);
+    let mut leaf = Reader::new(settings);
+    early.subscribe(NOW, 5).unwrap();
+    leaf.connect(NOW, 5).unwrap();
+    for (id, client) in [(2, &mut early), (3, &mut slow)] {
+        relay.subscribe(NOW, id).unwrap();
+        client.connect(NOW, id).unwrap();
+        assert_eq!(
+            drain(|| relay.poll(id).unwrap(), client),
+            [Event::Unavailable(None)]
+        );
+    }
+    assert_eq!(
+        drain(|| early.poll(5).unwrap(), &mut leaf),
+        [Event::Unavailable(None)]
+    );
+
+    assert_eq!(step(&mut source, &mut relay), Event::Status(false));
+    relay.subscribe(NOW, 4).unwrap();
+    late.connect(NOW, 4).unwrap();
+    for (id, client) in [(2, &mut early), (4, &mut late)] {
+        assert_eq!(
+            drain(|| relay.poll(id).unwrap(), client),
+            [Event::Unavailable(Some(false))]
+        );
+        assert_eq!(client.deadline(), None);
+    }
+    assert_eq!(
+        drain(|| early.poll(5).unwrap(), &mut leaf),
+        [Event::Unavailable(Some(false))]
+    );
+    assert_eq!(leaf.deadline(), None);
+
+    // End beats the slow reader's next poll. Only a fresh promise is due.
+    drain(|| source.poll(1).unwrap(), &mut relay);
+    for (id, client) in [(2, &mut early), (3, &mut slow), (4, &mut late)] {
+        let promise = relay.poll(id).unwrap().unwrap();
+        assert_eq!(
+            client.receive(NOW, &promise),
+            Ok(Some(Event::Status(false)))
+        );
+        assert_eq!(client.deadline(), Some(at(5)));
+        assert_eq!(
+            drain(|| relay.poll(id).unwrap(), client),
+            [Event::Begin, Event::End(None)]
+        );
+    }
+}
+
 // #3533.3. A consecutive withdrawal cannot evade a promised Begin.
 #[test]
 fn a_late_unavailable_marker_cannot_cancel_a_promise() {
@@ -1011,6 +1100,10 @@ fn availability_records_cut_lost_repeated_or_late() {
         }
         relay.subscribe(NOW, 1).unwrap();
         let mut records = vec![relay.poll(1).unwrap().unwrap()];
+        if known.is_none() {
+            assert_eq!(step(&mut source, &mut relay), Event::Status(false));
+            records.push(relay.poll(1).unwrap().unwrap());
+        }
         let waiting = replay(&records);
         assert!(waiting.initialising() && waiting.deadline().is_none());
         set(&mut source, 1, 1);

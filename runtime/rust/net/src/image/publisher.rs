@@ -176,15 +176,16 @@ impl Publisher {
             .number
             .checked_add(1)
             .ok_or(Error::Unexpected("image sequence exhausted"))?;
-        let change = if !self.ready && (cursor.number == 0 || cursor.waiting) {
-            if cursor.waiting && !cursor.status_due {
+        let change = if !self.ready && cursor.availability != Availability::Promised {
+            let stale = self.known.then_some(self.stale);
+            if cursor.availability == Availability::Unavailable(stale) {
                 return Ok(None);
             }
-            cursor.waiting = true;
+            cursor.availability = Availability::Unavailable(stale);
             cursor.status_due = false;
-            Change::Unavailable(self.known.then_some(self.stale))
-        } else if cursor.number == 0 || cursor.status_due || cursor.waiting {
-            cursor.waiting = false;
+            Change::Unavailable(stale)
+        } else if cursor.availability != Availability::Promised || cursor.status_due {
+            cursor.availability = Availability::Promised;
             let stale = cursor.status_due || self.stale;
             cursor.status_due = false;
             Change::Status(stale)
@@ -278,11 +279,21 @@ impl Pending {
     }
 }
 
+// What this reader has heard. A fresh indication can replace unknown
+// while waiting, but only Status promises a Begin.
+#[derive(Default, PartialEq, Eq)]
+enum Availability {
+    #[default]
+    New,
+    Unavailable(Option<bool>),
+    Promised,
+}
+
 #[derive(Default)]
 struct Cursor {
     number: u64,
     status_due: bool,
-    waiting: bool,
+    availability: Availability,
     phase: Phase,
     // Membership after all fixed records, including any sealed corrections.
     sent: BTreeSet<Rc<[u8]>>,
