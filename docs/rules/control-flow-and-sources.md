@@ -511,6 +511,10 @@ hgraph: done
   clock, logger and store capabilities.
 - Disallowed injections, `when` and a missing result arrow reject before emission.
 
+hgl-rust: partial
+
+- A hand-written source uses the piece's hooks. Stop sees the state before the first yield, during suspension and after completion. Source emission is left.
+
 ## SOURCE-2
 
 analyser: done
@@ -524,12 +528,20 @@ hgraph: done
   absolute time and validates it. Each generic instance uses the relative or
   absolute form selected by its actual time type.
 
+hgl-rust: partial
+
+- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Emitting the expressions in order is left.
+
 ## SOURCE-3
 
 hgraph: done
 
 - Skips past targets, publishes current ones, and holds a future payload until its wake.
   The generator resumes after that yield and checks strictly increasing targets.
+
+hgl-rust: partial
+
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. Capture and source emission are left.
 
 ## SOURCE-4
 
@@ -545,3 +557,7 @@ hgraph: done
   A valued return has a defensive target report.
 - A source instance with an empty field layout or with every yield removed by a
   constant field guard completes without publishing.
+
+hgl-rust: partial
+
+- The hand-written machine keeps locals in the frame, ends on return or completion and starts fresh in a new instance. Restore and source emission are left.

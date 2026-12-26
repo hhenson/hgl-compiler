@@ -1,0 +1,129 @@
+//! The engine side of `Work::Source` (SOURCE-1 to SOURCE-4). A generated
+//! [piece](crate::Piece) holds its state machine and a [`Source`] side by side.
+//! The machine runs to a [`Yield`] or the end. The source decides when to
+//! publish and when the machine may run again.
+
+use hgl_value_rules::temporal::{DateTime, Duration};
+
+use crate::stored::registered;
+use crate::{Cx, Fault, Place, Stored, Time, Wakes};
+
+enum When {
+    After(Time),
+    At(Time),
+}
+
+/// One suspension point. Pass the time expression first and the payload
+/// second, so Rust evaluates each once in that order before validation
+/// (SOURCE-2). `T` can be a whole value or a change to apply to the output.
+pub struct Yield<T> {
+    time: When,
+    change: T,
+    place: Place,
+}
+
+impl<T> Yield<T> {
+    /// A duration in microseconds relative to this evaluation.
+    pub fn after(delay: Time, change: T, place: Place) -> Self {
+        Self {
+            time: When::After(delay),
+            change,
+            place,
+        }
+    }
+
+    /// An absolute datetime in microseconds.
+    pub fn at(time: Time, change: T, place: Place) -> Self {
+        Self {
+            time: When::At(time),
+            change,
+            place,
+        }
+    }
+
+    /// SOURCE-2, OPS-10. The sum must fit both i64 and a datetime.
+    fn target(&self, now: Time) -> Result<Time, Fault> {
+        match self.time {
+            When::At(time) => Ok(time),
+            When::After(delay) if delay < 0 => {
+                Err(Fault::new("yield.negative_duration", self.place))
+            }
+            When::After(delay) => DateTime::from_micros(now)
+                .expect("every cycle is a datetime")
+                .plus(Duration::from_micros(delay))
+                .map(DateTime::micros)
+                .map_err(|error| Fault::new(error.code(), self.place)),
+        }
+    }
+}
+
+/// A source's single wake and the payload that awaits it. Like the machine's
+/// locals, these belong to this invocation only (SOURCE-4).
+pub struct Source<T> {
+    wakes: Wakes,
+    pending: Option<T>,
+}
+
+registered! {
+    [T: Stored] Source<T> { Self { wakes, pending } }
+}
+
+impl<T> Default for Source<T> {
+    fn default() -> Self {
+        Self {
+            wakes: Wakes::new(),
+            pending: None,
+        }
+    }
+}
+
+impl<T> Source<T> {
+    /// Call from [`Piece::start`](crate::Piece::start). The body begins in
+    /// the first evaluation, even for a member starting mid-cycle (SOURCE-2).
+    pub fn start(&mut self, cx: &Cx<'_>) {
+        self.wakes.at(cx.now());
+    }
+
+    /// The scheduler hook for [`Piece::wakes`](crate::Piece::wakes).
+    pub fn wakes(&mut self) -> &mut Wakes {
+        &mut self.wakes
+    }
+
+    /// Run at the evaluation time `now`. Each `step` resumes just after the
+    /// last yield and returns `None` on a bare return or completion (SOURCE-4).
+    /// Publish before resuming, even if the next step fails (ERR-8).
+    pub fn resume(
+        &mut self,
+        now: Time,
+        mut step: impl FnMut() -> Result<Option<Yield<T>>, Fault>,
+        mut publish: impl FnMut(T),
+    ) -> Result<(), Fault> {
+        // A further walk at this time must not advance the body.
+        if !self.wakes.delivered() {
+            return Ok(());
+        }
+        // SOURCE-3. Only a future yield crosses evaluations. On its wake
+        // its target is now, so the previous time needs no frame slot.
+        let mut previous = self.pending.take().map(|change| {
+            publish(change);
+            now
+        });
+        while let Some(next) = step()? {
+            let target = next.target(now)?;
+            if previous.is_some_and(|last| target <= last) {
+                return Err(Fault::new("yield.non_increasing_time", next.place));
+            }
+            // Even a skipped past target counts towards strict ordering.
+            previous = Some(target);
+            if target > now {
+                self.pending = Some(next.change);
+                self.wakes.at(target);
+                break;
+            }
+            if target == now {
+                publish(next.change);
+            }
+        }
+        Ok(())
+    }
+}

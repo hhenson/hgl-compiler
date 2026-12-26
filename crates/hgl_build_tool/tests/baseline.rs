@@ -18,11 +18,12 @@ use std::process::Command;
 use std::sync::Arc;
 
 use common::given::Script;
-use common::keyed::{self, checked, every_key, one_key};
+use common::keyed::{self, every_key, one_key};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
+use common::sources::{Changes, Counter, checked};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, Ticking, activity, every, given, waits};
+use common::{Program, activity, every, given, waits};
 use hgl_engine::{
     Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Next, NodeDesc, Out,
     Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
@@ -340,7 +341,7 @@ fn waited_by_key(wiring: &mut Wiring, program: fn(&mut Wiring) -> Wire<Dict<i64>
 /// Wires a program over the ticks that `n: 1000` gives.
 fn ticked(wiring: &mut Wiring, program: Program) {
     let n = 1000;
-    let tick = wiring.node::<Ticking>(every(1, n), ());
+    let tick = wiring.node::<Counter>(every(1, n), ());
     program(wiring, tick, n);
 }
 
@@ -354,7 +355,7 @@ fn idle(wiring: &mut Wiring, tick: Wire<i64>, _: i64) {
 }
 
 fn slow(wiring: &mut Wiring) {
-    let made = wiring.node::<Ticking>(every(10 * MS, 3), ());
+    let made = wiring.node::<Counter>(every(10 * MS, 3), ());
     wiring.result(made);
 }
 
@@ -396,7 +397,7 @@ fn failing_start(wiring: &mut Wiring) {
 }
 
 fn mapped_out(wiring: &mut Wiring) {
-    let source = wiring.node::<keyed::Changes>(one_key(5, 3), ());
+    let source = wiring.node::<Changes>(one_key(5, 3), ());
     let made = keyed::mapped(wiring, source);
     wiring.node::<Published>(NUMBERS, (made,));
 }
