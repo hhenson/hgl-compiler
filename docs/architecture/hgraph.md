@@ -665,9 +665,10 @@ roots before moving a recognized stamp aside. The build still reports
 the original error. An input at a stamp path takes precedence over
 changing that stamp (#3476).
 
-Before starting Ninja for a build, the driver checks `.ninja_log`,
-`.ninja_deps`, and the compiler depfile for each planned object against
-the same sources (#3550).
+Before starting Ninja for a build, the driver checks its logs, the logs'
+`.recompact` paths, `.ninja_lock`, and the compiler depfile for each planned
+object against the same sources. It rejects unresolved symlinks at these
+outputs because the tools can create directories before writing them (#3550).
 
 `hgl build ROOT...` checks the program, writes production files and builds
 its production units and application executables. `--tests` includes test
