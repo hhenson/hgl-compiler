@@ -91,7 +91,7 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
 pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
     match expected.omission_removed() {
         Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
-        _ => fixed_list_for_unsized(expected, actual),
+        present => fixed_list_for_unsized(present, actual),
     }
 }
 

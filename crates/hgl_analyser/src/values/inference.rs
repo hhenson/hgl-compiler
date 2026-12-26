@@ -27,7 +27,7 @@ use super::shared_packs::{
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
     without_partial_packs,
 };
-use super::slots::{Assigned, Slot, Takes, takes_any_size};
+use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
 use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
@@ -1793,9 +1793,10 @@ impl<'a> Typer<'a> {
             // as a field loop's for another field, keeps its own
             // ([`Typer::check_selected_callback`], #1786).
             for position in unchecked {
-                let value = &mut placed.arguments[position].value;
-                if matches!(value.kind, hir::ExprKind::StaticCallable(_)) {
-                    value.kind = hir::ExprKind::Unread;
+                if let Some(argument) = &mut placed.arguments[position]
+                    && matches!(argument.value.kind, hir::ExprKind::StaticCallable(_))
+                {
+                    argument.value.kind = hir::ExprKind::Unread;
                 }
             }
         }
@@ -1803,6 +1804,7 @@ impl<'a> Typer<'a> {
             .assigned
             .iter()
             .zip(&placed.arguments)
+            .filter_map(|(assigned, argument)| Some((assigned, argument.as_ref()?)))
             .any(|(assigned, argument)| self.leaves_type_unknown(places, assigned, argument));
         // GEN-2, GEN-17: move the accepted prefixes out of the complete
         // bindings. The caller fills in the remaining types from values.
@@ -1814,7 +1816,7 @@ impl<'a> Typer<'a> {
         // supplies the forwarded pack in declaration order.
         packs.bound.dedup_by_key(|pack| pack.parameter);
         Inferred {
-            arguments: placed.arguments,
+            arguments: placed.arguments.into_iter().flatten().collect(),
             checked: placed.checked,
             found: learned.found,
             unknown,
@@ -2780,21 +2782,30 @@ impl<'a> Typer<'a> {
             contextual: Vec::new(),
             missing_pack_context: Vec::new(),
         };
+        let mut kept = 0;
         for (position, assigned) in given.assigned.iter().enumerate() {
-            placed.checked.push(Some(&assigned.value));
+            let contextual = placed.contextual.len();
             let value = given.values[position].take();
             let argument = match (assigned.slot, value) {
                 (Some(index), value) => {
                     let read = (value, given.unfitted[position]);
                     self.place_argument(&placing, (position, index), read, &mut placed)
                 }
-                (None, Some(value)) => hir::Argument {
+                (None, Some(value)) => Some(hir::Argument {
                     parameter: None,
                     pack: None,
                     value,
-                },
-                (None, None) => self.argument(None, &assigned.value, None, takes),
+                }),
+                (None, None) => Some(self.argument(None, &assigned.value, None, takes)),
             };
+            if argument.is_some() {
+                placed.checked.push(Some(&assigned.value));
+                // Contextual replay indexes the arguments that survive omission.
+                for source in &mut placed.contextual[contextual..] {
+                    source.position = kept;
+                }
+                kept += 1;
+            }
             placed.arguments.push(argument);
         }
         placed
@@ -2808,7 +2819,7 @@ impl<'a> Typer<'a> {
         (position, index): (usize, usize),
         (value, unfitted): (Option<Expr>, bool),
         placed: &mut PlacedArguments,
-    ) -> hir::Argument {
+    ) -> Option<hir::Argument> {
         let places = placing.places;
         let Assigned {
             pack,
@@ -2839,6 +2850,20 @@ impl<'a> Typer<'a> {
             any_size,
             ..places.slots[index]
         };
+        // UNIT-8, TYPE-9: decide a written null after the generic shape is
+        // placed. An atomic that normalizes to a scalar can make it ordinary.
+        if placing.takes == Takes::Parameters
+            && forwarded.is_none()
+            && !slot.constant
+            && slot.pack.is_none()
+            && !slot.required
+            && written_null(node)
+            && whole(&slot.ty)
+            && (marks_omission(&slot.ty)
+                || traced && slot.ty.trace_payload().as_ref().is_some_and(marks_omission))
+        {
+            return None;
+        }
         let depends_on_instance = self.depends_on_instance(placing, position, pattern, &slot);
         // A place whose type names a parameter nothing resolved
         // is not known, and where the call is settled it never
@@ -2941,7 +2966,7 @@ impl<'a> Typer<'a> {
                 (facts, offers),
             ));
         }
-        argument
+        Some(argument)
     }
 
     /// GEN-2b, condition 3: reports `value`, a list of a fixed size, in the
@@ -4291,7 +4316,8 @@ struct ArgumentPlace<'r> {
 
 /// The arguments in their places, as [`Inferred`] gives them on.
 struct PlacedArguments {
-    arguments: Vec<hir::Argument>,
+    /// Preserve source positions for deferred checks until omission is applied.
+    arguments: Vec<Option<hir::Argument>>,
     checked: super::arguments::CheckedArguments,
     contextual: Vec<hir::ContextualArgument>,
     missing_pack_context: Vec<usize>,

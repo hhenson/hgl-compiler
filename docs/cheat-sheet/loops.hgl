@@ -40,6 +40,14 @@ fn note(price: i64) { when { debug_print("{}", price) } }
 fn noted(prices: dict<str, i64>) { map(note, prices) }
 fn noted_list(prices: list<i64>) { map(note, prices) }
 
+# MAP-2, TYPE-14, UNIT-8: each child gets its quote and the same reference.
+struct Quote { bid: i64 }
+fn bid_spread(quote: atomic<Quote>?, reference: atomic<Quote>?) -> i64 {
+    when valid(quote) && valid(reference) { return quote.bid - reference.bid }
+}
+fn spreads(quotes: dict<str, atomic<Quote>>, reference: atomic<Quote>) -> dict<str, i64> =>
+    map(bid_spread, quotes, reference: reference)
+
 test in_a_graph {
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
     assert eval both(pair: [[1, 2]]) == [[2, 4]]
@@ -48,4 +56,5 @@ test in_a_graph {
     assert eval doubled(prices: [["a": 1], ["b": 3]]) == [["a": 2], ["b": 6]]
     eval noted(prices: [["a": 1], ["b": 3]])
     eval noted_list(prices: [[1], [1, 3]])
+    assert eval spreads(quotes: [{"a": Quote(bid: 5), "b": Quote(bid: 8)}], reference: [Quote(bid: 3)]) == [{"a": 2, "b": 5}]
 }
