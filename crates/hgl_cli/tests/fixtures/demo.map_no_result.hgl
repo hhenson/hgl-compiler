@@ -1,0 +1,237 @@
+module demo.map_no_result
+
+# eval-run: compiler, 13 tests: how the hgraph target writes a map with no result (#3149)
+
+# A native `map` of a function that gives no result gives none (MAP-10,
+# hgl-compiler#3149). A child has nothing to look at, so each notes what it did
+# in the run's store, under a name of its own as a map promises no order, and
+# `log_at` reads the notes in a later cycle, where no child runs.
+
+const fn added(log: dict<str, str>, name: str, note: str) -> dict<str, str> {
+    var next = log
+    let before = get(log, name)
+    next[name] = if before == null { note } else { before + " " + note }
+    return next
+}
+const fn no_notes() -> dict<str, str> => {:}
+fn log_at(ask: bool) -> dict<str, str> {
+    inject global_state
+    when { return get<dict<str, str>>(global_state, "log") }
+}
+
+# How often this child has run, with what it was given, and its end.
+fn keyed(key: str, value: i64) {
+    inject global_state
+    state runs: i64 = 0
+    when {
+        runs += 1
+        put(global_state, "log", added(get(global_state, "log"), key, format("{}:{}", runs, value)))
+    }
+    stop { if valid(key) { put(global_state, "log", added(get(global_state, "log"), key, "end")) } }
+}
+fn named(name: i64, value: i64) => keyed(at(name), value)
+fn at(name: i64) -> str { when { return format("at {}", name) } }
+
+# The same with no key: the value names the child.
+fn plain(value: i64) {
+    inject global_state
+    when { put(global_state, "log", added(get(global_state, "log"), format("{}", value), "ran")) }
+}
+fn scaled(key: str, value: i64, factor: i64) { keyed(key, value * factor) }
+const fn printed(key: str, value: i64) { debug_print("{} {}", key, value) }
+
+# ---- By key ----------------------------------------------------------------------
+
+fn by_value(items: dict<str, i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(plain, items)
+    return log_at(ask)
+}
+test a_child_runs_for_each_key {
+    assert eval by_value(items: [{"a": 1, "b": 2}], ask: [_, true]) == [_, {"1": "ran", "2": "ran"}]
+}
+
+fn by_key(items: dict<str, i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(keyed, items)
+    return log_at(ask)
+}
+# MAP-7: `a` is updated and starts nothing anew, `b` comes, goes and comes back
+# with fresh state.
+test keys_come_go_and_come_back {
+    assert eval by_key(
+        items: [
+            {"a": 1},
+            delta<dict<str, i64>>(updated: {"b": 5}),
+            delta<dict<str, i64>>(updated: {"a": 2, "b": 6}),
+            delta<dict<str, i64>>(removed: {"b",}),
+            delta<dict<str, i64>>(updated: {"b": 7}),
+        ],
+        ask: [_, _, _, _, _, true],
+    ) == [_, _, _, _, _, {"a": "1:1 2:2", "b": "1:5 2:6 end 1:7"}]
+}
+
+# MAP-9: the key by another name, and not first.
+fn by_name(items: dict<i64, i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map{key: "name"}(named, items)
+    return log_at(ask)
+}
+test the_key_by_another_name {
+    assert eval by_name(items: [{4: 1}], ask: [_, true]) == [_, {"at 4": "1:1"}]
+}
+
+# FN-11: a value function that gives nothing is lifted.
+fn by_lifted(items: dict<str, i64>) { map(printed, items) }
+test a_lifted_child_runs { eval by_lifted(items: [{"lifted": 41}, delta<dict<str, i64>>(updated: {"lifted": 42})]) }
+
+# ---- Beside the split one --------------------------------------------------------
+
+fn whole(items: dict<str, i64>, factor: i64, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(scaled, items, factor)
+    return log_at(ask)
+}
+test a_whole_argument_reaches_each_child {
+    assert eval whole(items: [{"a": 1, "b": 2}], factor: [10, 100], ask: [_, _, true]) ==
+        [_, _, {"a": "1:10 2:100", "b": "1:20 2:200"}]
+}
+
+fn pair(key: str, left: i64, right: i64) {
+    inject global_state
+    when valid(key) {
+        let sides = format("{}{}", if valid(left) { "l" } else { "-" }, if valid(right) { "r" } else { "-" })
+        put(global_state, "log", added(get(global_state, "log"), key, sides))
+    }
+}
+fn joined(const join: Join, left: dict<str, i64>, right: dict<str, i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    if join == .inner { map(pair, left, right) }
+    if join == .left { map{join: .left}(pair, left, right) }
+    if join == .outer { map{join: .outer}(pair, left, right) }
+    return log_at(ask)
+}
+# MAP-5, MAP-8: the keys of each join, and a missing entry that is not valid.
+test two_dictionaries_under_each_join {
+    assert eval joined{join: .inner}(left: [{"a": 1, "b": 2}], right: [{"b": 3, "c": 4}], ask: [_, true]) == [_, {"b": "lr"}]
+    assert eval joined{join: .left}(left: [{"a": 1, "b": 2}], right: [{"b": 3, "c": 4}], ask: [_, true]) ==
+        [_, {"a": "l-", "b": "lr"}]
+    assert eval joined{join: .outer}(left: [{"a": 1, "b": 2}], right: [{"b": 3, "c": 4}], ask: [_, true]) ==
+        [_, {"a": "l-", "b": "lr", "c": "-r"}]
+}
+
+fn chosen(items: dict<str, i64>, wanted: set<str>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map{keys: wanted}(keyed, items)
+    return log_at(ask)
+}
+test the_keys_given {
+    assert eval chosen(
+        items: [{"a": 1, "b": 2}],
+        wanted: [{"b", "c"}, delta<set<str>>(added: {"a",}, removed: {"b",})],
+        ask: [_, _, true],
+    ) == [_, _, {"a": "1:1", "b": "1:2 end"}]
+}
+
+# ---- By position -----------------------------------------------------------------
+
+fn placed(key: i64, value: i64) => named(key, value)
+fn by_position(items: list<i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(placed, items)
+    return log_at(ask)
+}
+# MAP-6, MAP-7: position 1 goes and comes back with fresh state.
+test a_list_that_grows_and_shrinks {
+    assert eval by_position(
+        items: [[1], [1, 5], [2, 6], [3], [3, 7]],
+        ask: [_, _, _, _, _, true],
+    ) == [_, _, _, _, _, {"at 0": "1:1 2:1 3:2 4:3 5:3", "at 1": "1:5 2:6 end 1:7"}]
+}
+
+# ---- A parameter of `T?` ---------------------------------------------------------
+
+fn optional(key: str, value: i64?, other: i64?) {
+    inject global_state
+    when valid(key) {
+        let shown = format("{} {}", if valid(value) { "some" } else { "none" }, if valid(other) { "some" } else { "none" })
+        put(global_state, "log", added(get(global_state, "log"), key, shown))
+    }
+}
+fn optional_at(key: i64, value: i64?, other: i64?) => optional(at(key), value, other)
+fn widened(items: dict<str, i64>, others: dict<str, i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map{join: .outer}(optional, items, others)
+    return log_at(ask)
+}
+fn widened_at(items: list<i64>, other: i64, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(optional_at, items, other)
+    return log_at(ask)
+}
+# MAP-2, MAP-8, TYPE-14.
+test a_nullable_parameter_splits_a_collection {
+    assert eval widened(items: [{"a": 1}], others: [{"b": 2}], ask: [_, true]) == [_, {"a": "some none", "b": "none some"}]
+    assert eval widened_at(items: [[1]], other: [2], ask: [_, true]) == [_, {"at 0": "some some"}]
+}
+
+# ---- What a child is, and what is in it ------------------------------------------
+
+# FN-14: a connection and a constant captured.
+fn captured(items: dict<str, i64>, factor: i64, const more: i64, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(fn(key: str, value: i64) { keyed(key, value * factor + more) }, items)
+    return log_at(ask)
+}
+test an_anonymous_function_with_captures {
+    assert eval captured{more: 1}(items: [{"a": 2}], factor: [10], ask: [_, true]) == [_, {"a": "1:21"}]
+}
+
+# A map with no result inside the function given to another.
+fn row(key: str, items: dict<str, i64>) {
+    map{key: "inner"}(fn(value: i64, inner: str) { keyed(inner, value) }, items)
+}
+fn nested(rows: dict<str, dict<str, i64>>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(row, rows)
+    return log_at(ask)
+}
+test a_map_inside_a_map {
+    assert eval nested(
+        rows: [{"r": {"a": 1}, "s": {"b": 2}}, delta<dict<str, dict<str, i64>>>(updated: {"r": delta<dict<str, i64>>(updated: {"c": 3})}, removed: {"s",})],
+        ask: [_, _, true],
+    ) == [_, _, {"a": "1:1", "b": "1:2 end", "c": "1:3"}]
+}
+
+# In a branch, which starts and ends its children.
+fn branched(on: bool, items: dict<str, i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    if on { map(keyed, items) }
+    return log_at(ask)
+}
+test a_map_in_a_branch {
+    assert eval branched(on: [true, false], items: [{"a": 1}], ask: [_, _, true]) == [_, _, {"a": "1:1 end"}]
+}
+
+const LIMITS: dict<str, i64> = {"a": 4}
+fn failing(key: str, value: i64) { when { debug_print("{} {}", LIMITS[key], value) } }
+fn failed(items: dict<str, i64>) { map(failing, items) }
+fn failed_at(items: list<i64>) { map(fn(key: i64, value: i64) { failing(at(key), value) }, items) }
+# MAP-10: a failure that leaves a child leaves the map.
+test a_failure_of_a_child_fails_the_run {
+    eval failed(items: [{"a": 1}])
+    assert raises("value.missing_key") { eval failed(items: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 1})]) }
+    assert raises("value.missing_key") { eval failed_at(items: [[1]]) }
+}

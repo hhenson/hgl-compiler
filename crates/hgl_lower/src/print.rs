@@ -832,7 +832,7 @@ impl<'a> Printer<'a> {
 
     fn keyed_map(&self, out: &mut String, indent: usize, map: &KeyedMap) {
         let mut line = Line::default();
-        let mut text = format!("{} = keyed_map", self.output(&map.gives));
+        let mut text = format!("{} = keyed_map", self.outputs(map.gives.as_slice()));
         if map.positional {
             text.push_str(" positional");
         }

@@ -1196,14 +1196,12 @@ runner: planned
 
 lowering: partial
 
-- Turns the selected callback of a result-bearing map into a child graph for each key or position (`hgl_lower::wire::mapping`).
+- Turns the selected callback of a map into a child graph for each key or position (`hgl_lower::wire::mapping`). A map of a function that gives no result is a statement (#3149).
 - Left: a keyed map passing a function argument to its child is reported (`MAP_FUNCTION`).
 
 hgraph: partial
 
-- Fixed-size list `map` runs its HGL candidates. C++ wires a result-bearing keyed map over one or more split dictionaries.
-- Core currently declares result-bearing native map candidates. Native calls with resultless callbacks reject during checking.
-- C++ also wires the result-bearing positional map over one split growing list.
+- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries, and a positional map over one split growing list, each of a function with a result or with none (#3149).
 - Left: several split growing lists (#370).
 
 ## MAP-2
@@ -1241,7 +1239,7 @@ analyser: done
 
 analyser: done
 
-- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`).
+- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`). A map with no result has that of its first split dictionary (#3149).
 - No hgraph code or test cites MAP-4, so it has no `hgraph` entry yet (#1988).
 
 ## MAP-5
@@ -1310,6 +1308,7 @@ hgraph: partial
 hgraph: partial
 
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
+- A native map of a function that gives no result, by key or by position, gives none: hgraph's `map_sink_` runs its children. Its joins, `keys`, captures and child lifetimes are those of a map with a result (MAP-5 to MAP-9, #3149).
 - The native keyed map holds an entry for each live child. The entry has no value until the child first publishes, and that publication fills the entry a reader may already follow (TIME-10, END-9, hgl_core#640, #2043). `all_valid` counts it unless it is optional (END-7), and a whole read leaves it out.
 - The result is valid while it is empty or a child has a value (TIME-9). A start or stop of a child without a value does not tick a valid result (TIME-7). A result whose last value leaves while a child stays becomes invalid, which wakes its readers without a tick (TIME-3). When the last child stops it publishes the valid empty dictionary.
 - A key without a value that comes or goes in a row, or in a dictionary inside a child's list, struct or tuple, reaches each copy of it in that cycle, also where a map splits what a switch or a `ref` result gives (#2507). It ticks no reader of the rows (END-5).
@@ -1328,7 +1327,7 @@ hgraph: partial
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
-- Left: the native `map` of a function that gives no result, over a dictionary or a growing list, which the analyser accepts (hgl_core#147, #3149); other native result shapes (#370).
+- Left: other native result shapes (#370).
 
 ## MAP-11
 
@@ -1484,6 +1483,7 @@ hgraph: partial
 - Plain string fields measure width and precision in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
 - A width or a precision has at most ten digits, zeros before it among them, as fmt reads it; one with more rejects with `format.specifier`.
 - Left: the alternate `#` form of an `f64` with neither a letter nor a precision, and width or precision combined with `?`. Where an `f` precision asks for more than 767 digits, counted from the first that is not zero, the text has too few of them, and so with `#` and `g` for a number below 1: fmt 12.1 makes 767 at most.
+- Open: what the width of a temporal field counts where a wide character stands between its directives, as in `{:>5%H時}`. fmt pads that field and counts `時` as two, and `hgl_value_rules` counts it as one. FMT-4 says that a width counts characters for a `str` alone (hhenson/hgl_core#883).
 
 ## FMT-5
 

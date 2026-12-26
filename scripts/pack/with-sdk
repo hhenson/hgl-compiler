@@ -1,0 +1,14 @@
+#!/bin/sh
+# Runs a command with the packed SDK, and with the packed libhglrt where there is one.
+set -eu
+root=$(cd "$(dirname "$0")" && pwd -P)
+export HGL_HGRAPH_SDK="$root/sdk"
+export HGL_HGRAPH_DEPS="$HGL_SDK_HGRAPH_DEPS"
+export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+if [ -d "$root/runtime" ]; then
+  export HGL_RUNTIME_TESTS="$root/runtime"
+  export CTEST_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
+  libraries="$root/runtime:$root/sdk/lib:$HGL_SDK_HGRAPH_DEPS/lib"
+  export LD_LIBRARY_PATH="$libraries" DYLD_LIBRARY_PATH="$libraries"
+fi
+exec "$@"
