@@ -552,6 +552,11 @@ fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
             "const m: i64 = 1, ",
             format!("{offer} && !(n == 0 && m == 1)"),
         ),
+        // GEN-3c.2: a disjunction tests m but cannot supply it.
+        (
+            "const m: i64 = 1, ",
+            format!("{offer} && any q in arg_keys(Ts) {{ n != 0 || m != 1 }}"),
+        ),
     ] {
         let source = [" = 1", " = 0", ""]
             .iter()
@@ -1199,4 +1204,42 @@ fn a_law_and_a_cyclic_or_blocked_default_are_both_unresolved() {
             checked.report
         );
     }
+}
+
+/// GEN-2d.2, GEN-3c.2: neither membership of a value nor a negated
+/// equality can offer m. Its default rules out the first key for n.
+#[test]
+fn a_filter_only_reads_the_sibling_default() {
+    let offer = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
+    for test in ["m in {q}", "!(q == m)"] {
+        let filter = format!("any q in arg_keys(Ts) {{ {test} }}");
+        for condition in [
+            format!("{offer} && {filter}"),
+            format!("{filter} && {offer}"),
+        ] {
+            let source = format!(
+                "const fn first0<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+                 requires {condition} => n\n\
+                 const fn key0() -> i64 => first0(7, 8)\n"
+            );
+            check_key_calls(&source, 1, &[1, 1]);
+            let explicit = module(&source.replace("first0(7", "first0<1>(7"));
+            assert!(explicit.findings.is_empty(), "{}", explicit.report);
+        }
+    }
+}
+
+/// GEN-3c.3: the only key is refuted, even with an independent
+/// positive category test that offers no binding.
+#[test]
+fn an_independent_category_does_not_hide_a_refuted_key() {
+    let checked = module(
+        "struct Tag { v: i64 }\n\
+         const fn first<const n: i64, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } && !(n == 0) \
+               && any T in types(Ts) { T in struct } => n\n\
+         const fn key(tag: Tag) -> i64 => first(tag)\n",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
 }

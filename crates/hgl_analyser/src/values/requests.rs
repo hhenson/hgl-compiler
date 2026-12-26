@@ -43,6 +43,9 @@ pub(super) struct Requested {
     /// Arguments for the operator's defaults a candidate takes: an argument-derived
     /// type stays open until the candidate fits its source expression.
     pub(super) call_generics: Vec<Argument>,
+    /// GEN-8d: bindings supplied by reflected requirements that the
+    /// candidate signature alone cannot reconstruct for the public guard.
+    reflected_bindings: Vec<usize>,
     /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17).
     pub(super) type_packs: Vec<hir::TypePackArgument>,
     /// Failure to specialize or fit a default the call takes (GEN-8, GEN-13).
@@ -50,6 +53,27 @@ pub(super) struct Requested {
 }
 
 impl Requested {
+    /// Add only the public slots reflection settled, keeping explicit
+    /// arguments and leaving ordinary inputs to candidate fitting (GEN-5).
+    pub(super) fn guard_arguments(&self, written: &mut [Option<Argument>]) {
+        for &index in &self.reflected_bindings {
+            written[index].get_or_insert_with(|| self.generics[index].clone());
+        }
+    }
+
+    /// FN-17: each contextual callback trial gets its own public guard.
+    pub(super) fn trial_guard(
+        &self,
+        written: Option<&[Option<Argument>]>,
+    ) -> Option<Vec<Option<Argument>>> {
+        if self.reflected_bindings.is_empty() {
+            return None;
+        }
+        let mut guard = written.map_or_else(|| vec![None; self.generics.len()], <[_]>::to_vec);
+        self.guard_arguments(&mut guard);
+        Some(guard)
+    }
+
     fn rejected(unfit: Unfit) -> Self {
         Self {
             place: None,
@@ -57,6 +81,7 @@ impl Requested {
             origins: ResultOrigins::default(),
             generics: Vec::new(),
             call_generics: Vec::new(),
+            reflected_bindings: Vec::new(),
             type_packs: Vec::new(),
             unfit: Some(unfit),
         }
@@ -315,10 +340,17 @@ impl<'a> Typer<'a> {
             packs,
             &mut found,
         );
+        let mut reflected_bindings = Vec::new();
         let mut asked = said;
         let mut defaulted = Vec::new();
         for (index, generic) in public.generics.iter().enumerate() {
-            if before[index] || !matches!(generic.kind, GenericKind::Value(_)) {
+            if before[index] {
+                continue;
+            }
+            if !packs.is_empty() && found[index].is_some() && !taken.contains(&index) {
+                reflected_bindings.push(index);
+            }
+            if !matches!(generic.kind, GenericKind::Value(_)) {
                 continue;
             }
             asked |= found[index].is_some();
@@ -452,6 +484,7 @@ impl<'a> Typer<'a> {
             } else {
                 Vec::new()
             },
+            reflected_bindings,
             call_generics: if keeps_call_arguments {
                 output_arguments
             } else {

@@ -712,8 +712,12 @@ impl<'a> Typer<'a> {
                 let admitted = if let Some(trials) = &function_trials {
                     let mut admitted = Admissions::default();
                     for trial in &trials.prepared {
+                        let guard = trial
+                            .request
+                            .as_ref()
+                            .and_then(|request| request.trial_guard(wanted.said));
                         let reflected = trial.request.as_ref().map(|request| Wanted {
-                            said: wanted.said,
+                            said: guard.as_deref().or(wanted.said),
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
                             explicit_result: wanted.explicit_result,

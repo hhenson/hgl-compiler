@@ -1165,21 +1165,24 @@ fn independent_witnesses_with_a_filter() {
     }
 }
 
-/// GEN-8d: the operator's reflected pack binds N before its default.
+/// GEN-8d, GEN-5: the reflected pack binds N before its default.
+/// Admission must use that same value for the public guard.
 #[test]
 fn a_public_default_waits_for_callback_reflection() {
-    assert_locals(
-        "operator width<...Ps, const N: i64 = 3>(callback: const fn(...{Ps}) -> i64) -> i64
-            requires any T in types(Ps) { T == list<i64, N> }
-         impl const fn width<...Ps, const N: i64>(callback: const fn(...{Ps}) -> i64) -> i64
-            requires any T in types(Ps) { T == list<i64, N> } => N
-         const fn five(xs: list<i64, 5>) -> i64 => 1
-         const fn f() -> i64 {
-             let a = width(five)
-             return a
-         }",
-        &["a: i64"],
-    );
+    for guard in ["", " && !(N == 3)"] {
+        assert_locals(
+            &format!("operator width<...Ps, const N: i64 = 3>(callback: const fn(...{{Ps}}) -> i64) -> i64
+                requires any T in types(Ps) {{ T == list<i64, N> }}{guard}
+             impl const fn width<...Ps, const N: i64>(callback: const fn(...{{Ps}}) -> i64) -> i64
+                requires any T in types(Ps) {{ T == list<i64, N> }} => N
+             const fn five(xs: list<i64, 5>) -> i64 => 1
+             const fn f() -> i64 {{
+                 let a = width(five)
+                 return a
+             }}"),
+            &["a: i64"],
+        );
+    }
 }
 
 /// GEN-2d, GEN-3c: candidate c completes public d on the second exchange.

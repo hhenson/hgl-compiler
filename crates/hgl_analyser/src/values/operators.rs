@@ -939,7 +939,10 @@ impl<'a> Typer<'a> {
                 (found, said),
                 given,
             ) {
-                Ok(reflected) => reflected,
+                Ok(reflected) => {
+                    reflected.guard_arguments(&mut request.said_public);
+                    reflected
+                }
                 Err(fitting) => {
                     self.reject_reflected_callbacks(public, given, &fitting);
                     return None;

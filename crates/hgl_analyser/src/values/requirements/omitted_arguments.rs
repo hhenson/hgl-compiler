@@ -320,10 +320,21 @@ impl Typer<'_> {
                 let default =
                     crate::values::operands::generic_default(program, declaration, generic)?;
                 // A pending view can still bind this slot before a default.
-                if any
-                    .iter()
-                    .any(|term| term.generic_reads(program).any(|at| at == generic.at))
-                {
+                if any.iter().any(|term| {
+                    let Some(body) = term.iteration_body().map(|body| body.condition_term()) else {
+                        return false;
+                    };
+                    if body.predicate() == Some(Predicate::Membership) {
+                        return body.predicate_pair().is_some_and(|(_, set)| {
+                            quantifiers::every_alternative_names(program, &set, generic.at)
+                        });
+                    }
+                    body.predicate_pair().is_some_and(|(left, right)| {
+                        self.value_parameter_slot(generics, &left) == Some(index)
+                            || self.value_parameter_slot(generics, &right) == Some(index)
+                            || quantifiers::body_mentions_generic(program, &body, generic.at)
+                    })
+                }) {
                     return None;
                 }
                 let place = crate::values::inference::generic_value_place(ty, &own, found);

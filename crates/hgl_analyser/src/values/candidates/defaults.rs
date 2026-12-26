@@ -88,20 +88,28 @@ impl Typer<'_> {
     ) -> Vec<Argument> {
         let dependent = dependent_slot(owner, signature)
             .and_then(|slot| owner.dependent_packs.get(&signature.parameters[slot].at));
+        // FN-8d, GEN-2d.3: an exclusion can read another default, in
+        // either declaration order. Resolve in private and retain only
+        // the exclusions. The reflected pack can still bind other slots.
+        let mut provisional = found.to_vec();
+        if let Some(pack) = dependent
+            && !pack.without.is_empty()
+        {
+            let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
+            self.resolve_public_defaults(declaration, signature, &own, &[], &mut provisional);
+        }
         signature
             .generics
             .iter()
             .zip(found)
-            .map(|(generic, value)| {
-                value
-                    .clone()
-                    .or_else(|| {
-                        dependent
-                            .filter(|pack| pack.without.contains(&generic.at))
-                            .and_then(|_| self.default_constant(declaration, generic))
-                            .map(Argument::Constant)
-                    })
-                    .unwrap_or(Argument::Type(Type::Unknown))
+            .zip(provisional)
+            .map(|((generic, value), trial)| {
+                if dependent.is_some_and(|pack| pack.without.contains(&generic.at)) {
+                    trial
+                } else {
+                    value.clone()
+                }
+                .unwrap_or(Argument::Type(Type::Unknown))
             })
             .collect()
     }
