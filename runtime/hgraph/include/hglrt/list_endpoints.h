@@ -559,7 +559,10 @@ void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::
 
 /// Drops the positions of the growing `list` from `size` on, and clears them for
 /// the readers of a saved reference, as `withdraw_leaving` does an entry
-/// (TIME-10, END-10, SET-1, MAP-1).
+/// (TIME-10, END-10, SET-1, MAP-1). Valid empty collections and empty fixed
+/// composites are cleared once the evaluating node finishes if still dropped, so
+/// a same-evaluation restore keeps its pre-evaluation state quietly (TIME-7,
+/// END-5).
 void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
 
 /// Tells the enclosing list that `part`, a position dropped and given again in

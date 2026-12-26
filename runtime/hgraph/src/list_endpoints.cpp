@@ -1,6 +1,8 @@
 // The temporal forms of a list and of a tuple (list_endpoints.h).
 #include <hglrt/list_endpoints.h>
 
+#include <hgraph/runtime/graph.h>
+#include <hgraph/runtime/lifecycle_observer.h>
 #include <hgraph/types/time_series/ts_data/ops.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
@@ -195,6 +197,89 @@ void clear_dropped(const hgraph::TSOutputView& part) {
     detail::clear_windows(part, detail::WindowReset::Withdrawn);
 }
 
+/// Whether `part` is a valid empty collection or empty fixed composite
+/// (`list<T, 0>`, `tuple<>`, empty struct). Deferring its clear until the
+/// evaluating node finishes preserves its pre-evaluation state if a later
+/// write in the same evaluation restores the position (TIME-7, END-5), while
+/// still clearing a final drop or a gap (TIME-10, END-10).
+bool is_valid_empty(const hgraph::TSOutputView& part) {
+    if (!part.valid()) {
+        return false;
+    }
+    switch (part.schema()->kind) {
+    case hgraph::TSTypeKind::TSS: return part.as_set().empty();
+    case hgraph::TSTypeKind::TSD: return part.as_dict().empty();
+    case hgraph::TSTypeKind::TSL:
+    case hgraph::TSTypeKind::TSB: return part.data_view().indexed_child_count() == 0;
+    default: return false;
+    }
+}
+
+/// Clears valid empty tail elements that remain dropped when the evaluating
+/// node finishes (TIME-7, END-5, TIME-10, END-10, SET-1, MAP-1).
+struct DeferredEmptyTail final : hgraph::LifecycleObserver {
+    struct Entry {
+        hgraph::TSOutputView list;
+        std::size_t index;
+        hgraph::TSOutputView child;
+    };
+
+    hgraph::LifecycleObserverList* registered{nullptr};
+    std::vector<Entry> entries{};
+
+    void defer(hgraph::LifecycleObserverList& observers, const hgraph::TSOutputView& list, std::size_t index,
+               const hgraph::TSOutputView& child) {
+        if (registered != &observers) {
+            flush();
+            observers.add(this);
+            registered = &observers;
+        }
+        const void* storage = list.data_view().data();
+        for (auto& existing : entries) {
+            if (existing.list.data_view().data() == storage && existing.index == index) {
+                existing.list = list.borrowed_ref();
+                existing.child = child.borrowed_ref();
+                return;
+            }
+        }
+        entries.push_back(Entry{list.borrowed_ref(), index, child.borrowed_ref()});
+    }
+
+    void flush() {
+        if (registered != nullptr) {
+            registered->remove(this);
+            registered = nullptr;
+        }
+        if (entries.empty()) {
+            return;
+        }
+        auto pending = std::move(entries);
+        entries.clear();
+        for (const auto& entry : pending) {
+            if (entry.index >= entry.list.data_view().indexed_child_count()) {
+                clear_dropped(entry.child);
+            }
+        }
+    }
+
+    void discard() {
+        if (registered != nullptr) {
+            registered->remove(this);
+            registered = nullptr;
+        }
+        entries.clear();
+    }
+
+    void on_after_node_evaluation(const hgraph::NodeView&) override { flush(); }
+    void on_after_graph_evaluation(const hgraph::GraphView&) override { flush(); }
+    void on_before_stop_graph(const hgraph::GraphView&) override { discard(); }
+};
+
+DeferredEmptyTail& deferred_empty_tail() {
+    thread_local DeferredEmptyTail pending;
+    return pending;
+}
+
 } // namespace
 
 // By the schema, as `clear_windows` (windows.cpp): the forms of the parts do
@@ -253,16 +338,32 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     if (size >= held) {
         return;
     }
+    const auto graph = list.owner_graph();
+    const bool defer_empty = graph.valid() && graph.evaluating();
     // The list shrinks first. Cleared before, its last value would leave it with
     // none for a moment, which a dictionary around it records as a loss (END-5).
-    std::vector<hgraph::TSOutputView> dropped;
-    dropped.reserve(held - size);
+    std::vector<hgraph::TSOutputView> immediate;
+    std::vector<std::pair<std::size_t, hgraph::TSOutputView>> deferred;
     for (std::size_t index = size; index < held; ++index) {
-        dropped.push_back(list.indexed_child_at(index));
+        auto child = list.indexed_child_at(index);
+        if (defer_empty && is_valid_empty(child)) {
+            deferred.emplace_back(index, std::move(child));
+        } else {
+            immediate.push_back(std::move(child));
+        }
     }
     list.as_list().resize(size);
-    for (const auto& child : dropped) {
+    for (const auto& child : immediate) {
         clear_dropped(child);
+    }
+    if (!deferred.empty()) {
+        const auto resolved = hgraph::resolve_forwarding_source(list.borrowed_ref());
+        const auto& storage_view = resolved.bound() && !resolved.forwarding() ? resolved : list;
+        auto& pending = deferred_empty_tail();
+        auto& observers = graph.lifecycle_observers();
+        for (const auto& [index, child] : deferred) {
+            pending.defer(observers, storage_view, index, child);
+        }
     }
 }
 

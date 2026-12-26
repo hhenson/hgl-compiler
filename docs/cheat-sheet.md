@@ -263,10 +263,10 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `inject global_state`, `put(global_state, "count", 0)` | One store for the run. `get<i64>(global_state, "count")` gives a `result`, `has` asks | `GlobalState` | [CAP-6][cap], [TIME-12][time] |
 | `activate(price)`, `passivate(price)`, `is_active(price)` | Whether an input's ticks wake the node | `.make_active()`, `.make_passive()`, `.active` | [TIME-9][time] |
 | `removed_value(prices)` | Of a `rolling_window`, what left it in this cycle | `.removed_value` | [TYPE-11][types] |
-| `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | A connection passed on, not its values: the node does not wake for them | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time] |
+| `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | A connection passed on, not its values: the node does not wake for them; when a saved entry or list position leaves its collection, ordinary readers lose its value while a `ref` follower stays quiet | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time], [END-10][end] |
 | `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
 | `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added | `print_` | [OUT-1][out], [OUT-2][out] |
-| `keys(book)` | The keys of a dictionary, a `set`; it ticks as they change | `keys_`, `.key_set` | [SET-1][map] |
+| `keys(book)` | The keys of a dictionary, a `set`; it ticks as they change, and loses its value when a saved dictionary position leaves its list | `keys_`, `.key_set` | [SET-1][map], [END-10][end] |
 
 ## Other forms
 

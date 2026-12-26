@@ -84,6 +84,29 @@ test references_and_signals {
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)
 
+fn hold_book(poke: i64, ref book: dict<str, i64>) -> ref dict<str, i64> {
+    when modified(poke) { return book }
+}
+fn book_live(book: dict<str, i64>) -> bool {
+    when valid([]) { return valid(book) }
+}
+fn keys_live(ks: set<str>) -> bool {
+    when valid([]) { return valid(ks) }
+}
+fn ref_wakes(ref book: dict<str, i64>) -> i64 {
+    state count: i64 = 0
+    when {
+        count += 1
+        return count
+    }
+}
+fn saved_book_live(poke: i64, books: list<dict<str, i64>>) -> bool => book_live(hold_book(poke, books[0]))
+fn saved_keys_live(poke: i64, books: list<dict<str, i64>>) -> bool => keys_live(keys(hold_book(poke, books[0])))
+fn saved_ref_wakes(poke: i64, books: list<dict<str, i64>>) -> i64 => ref_wakes(hold_book(poke, books[0]))
+
 test the_keys {
     assert eval names(book: [["a": 1], ["a": 2]]) == [["a"], _]
+    assert eval saved_book_live(poke: [1], books: [[[]], []]) == [true, false]
+    assert eval saved_keys_live(poke: [1], books: [[["a": 1]], []]) == [true, false]
+    assert eval saved_ref_wakes(poke: [1], books: [[["a": 1]], []]) == [1, _]
 }
