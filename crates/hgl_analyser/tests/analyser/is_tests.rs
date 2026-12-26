@@ -317,3 +317,39 @@ fn nested_passes_skip_unused_keys_but_correlate_named_keys() {
         include_str!("fixtures/is_tests.deep_passes.hgl"),
     );
 }
+
+/// FN-7/17, GEN-2b: direct arguments, result places and sibling callbacks.
+#[test]
+fn anonymous_inputs_follow_call_inference() {
+    as_annotated(
+        "is_tests.callback_places.hgl",
+        include_str!("fixtures/is_tests.callback_places.hgl"),
+    );
+}
+
+/// EXPR-6/20, ERR-12: a scalar configured link still guards its right operand.
+#[test]
+fn configured_logic_restores_scalar_proofs() {
+    as_annotated(
+        "is_tests.configured_proofs.hgl",
+        include_str!("fixtures/is_tests.configured_proofs.hgl"),
+    );
+}
+
+/// TYPE-18, GEN-8: a request's type can itself contain a cold Boolean query.
+#[test]
+fn deferred_queries_resolve_inside_request_types() {
+    as_annotated(
+        "is_tests.request_queries.hgl",
+        include_str!("fixtures/is_tests.request_queries.hgl"),
+    );
+}
+
+/// CTRL-15/16, GEN-7j: a dead alias cannot distinguish two loop passes.
+#[test]
+fn unrelated_locals_do_not_multiply_field_passes() {
+    as_annotated(
+        "is_tests.irrelevant_keys.hgl",
+        include_str!("fixtures/is_tests.irrelevant_keys.hgl"),
+    );
+}
