@@ -38,8 +38,9 @@ thread_local! {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
         })
     };
-    /// See [`wakes_by_hand`].
-    static BY_HAND: Cell<bool> = const { Cell::new(false) };
+    /// The nodes that a test woke itself, and that did not run since: see
+    /// [`wakes_by_hand`].
+    static BY_HAND: RefCell<Vec<(InstanceId, u32)>> = const { RefCell::new(Vec::new()) };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };
     /// The state of the random numbers, and one of how many nodes waits.
@@ -62,18 +63,34 @@ pub(crate) fn counts() -> Counts {
     COUNTS.take()
 }
 
-/// Notes whether the test itself woke a node since an instance started: such a wake
-/// has no news.
-pub(crate) fn wakes_by_hand(woken: bool) {
-    BY_HAND.set(woken);
+/// Notes that the test itself wakes a node: that wake has no news. The next evaluation
+/// of the node is the one that is not asked.
+pub(crate) fn wakes_by_hand(instance: InstanceId, node: u32) {
+    BY_HAND.with_borrow_mut(|woken| woken.push((instance, node)));
+}
+
+/// An instance starts. Another run may have had one with its number.
+pub(crate) fn forgets_wakes_by_hand(instance: InstanceId) {
+    BY_HAND.with_borrow_mut(|woken| woken.retain(|(of, _)| *of != instance));
 }
 
 /// Asks a node that is due what a node that switches its inputs asks: whether one that
 /// is not passive has news, or its timer is due. For one that switches none the answer
 /// is yes, as it would not be due otherwise. So each kind of input whose news the
-/// filter does not know is found here.
-pub(crate) fn was_woken(node: &NodeDesc, switches: bool, woke: impl FnOnce() -> bool) {
-    if BY_HAND.get() {
+/// filter does not know is found here. A node that only asks for its activity switches
+/// none.
+pub(crate) fn was_woken(
+    at: Option<(InstanceId, u32)>,
+    node: &NodeDesc,
+    switches: bool,
+    woke: impl FnOnce() -> bool,
+) {
+    let by_hand = BY_HAND.with_borrow_mut(|woken| {
+        let before = woken.len();
+        woken.retain(|woken| Some(*woken) != at);
+        woken.len() < before
+    });
+    if by_hand {
         return;
     }
     count(|counts| counts.asked += 1);

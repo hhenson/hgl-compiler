@@ -108,6 +108,13 @@ impl<'r> Cx<'r> {
         }
     }
 
+    /// The instance and the node that runs.
+    #[cfg(test)]
+    pub(crate) fn at(&self) -> Option<(InstanceId, u32)> {
+        let (instance, _) = self.run.as_ref()?;
+        Some((*instance, self.node))
+    }
+
     /// For the end of an instance.
     pub(crate) fn ending(now: Time) -> Self {
         Cx {

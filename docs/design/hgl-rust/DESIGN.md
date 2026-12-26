@@ -239,8 +239,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   `Flow::Ran`: those that ticked or lost their value. A write marks nothing itself. Why the borrows hold: storage
   order is topological, so all a piece reads lies below it; a member reads the graphs around through a link that says how many hosts
   up, and the host's own struct lies above all that it reads.
-- Activity is the reader's. Passive by declaration: in no list, costs nothing (17 ns a quote with 0 or 100 passive
-  readers). Passivated at run time [S]: the reader's record filters (as built, 2d). Later, at the latest
+- Activity is the reader's. Passive by declaration and never switched: in no list, costs nothing (17 ns a quote with 0 or 100
+  passive readers). One that may be switched is in the list from the start, also before it is activated. Passivated at run time [S]: the reader's record filters (as built, 2d). Later, at the latest
   with 4d, whose ended parts need it: a list the reader leaves and rejoins (0 to 0.6 ns a passive reader a tick against
   5 to 7; it wins once a reader stays passive for two ticks). The list lies in the frame: a plan is shared by all members.
 - Due set: the header's word (more words above 64 pieces); a host holds one bit a member. A mark from outside walks
@@ -346,8 +346,11 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - **The reader filters.** `Piece::SWITCHED` says which inputs a node may switch, a bit each as in `PASSIVE`. Its struct holds an
   `Activity`, which `Piece::activity` gives. Before the body the record's call asks whether an active input ticked or lost its value
   (TIME-3, END-4), or the timer is due. If not, the body does not run, and nothing changes: a pending wake keeps its hint. The answer
-  comes from the views of the body. A node that switches none has no such test, and its frame and its record are as before.
-- An input in both sets starts passive and is in the lists of readers, or `activate` could wake nothing. It asks for no cycle at the
+  comes from the views of the body. The test is there for each
+  node that has an `Activity`, also one that only asks `is_active`. A node without one has no test, and its frame and its record are as
+  before.
+- An input in both sets starts passive and is in the lists of readers, or `activate` could wake nothing. So each of its ticks
+  costs a visit from the start on. It asks for no cycle at the
   start: a `ref` parameter given an ordinary connection does so only where it is active by declaration (TIME-10), since `start`
   cannot switch it (TIME-5).
 - The activity is set as the node is made, so a member whose key comes back begins as declared. In `stop` no input is active.

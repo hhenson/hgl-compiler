@@ -152,11 +152,11 @@ its `gen` and slot are the host's arrays (`scale.md` 6.4).
   is whole (S7). A block is allocated at 16 bytes; `place` refuses a type that needs more (A7).
 
 ## 4. Waking and the cycle
-- **Marks.** After the body the engine marks the lists of the exported outputs in `Flow::Ran`. An input passive by declaration is in no
-  list. An input passive by declaration is not listed and costs nothing a tick (measured, section 8). An input the reader can `passivate`
-  stays listed and the reader's record filters (agreed, 4a; built in 2d, #3169). In its place for such inputs, in a slice of its own, at
-  the latest with 4d: the writer's entry names a list that the reader leaves and joins (section 8). Lists are per field where the compiler sees
-  readers of single fields.
+- **Marks.** After the body the engine marks the lists of the exported outputs in `Flow::Ran`. An input passive by declaration that the
+  reader never switches is not listed and costs nothing a tick (measured, section 8). One that the reader can `activate` or `passivate`
+  is listed from the start, whatever it is by declaration, and the reader's record filters (agreed, 4a; built in 2d, #3169). In its place
+  for such inputs, in a slice of its own, at the latest with 4d: the writer's entry names a list that the reader leaves and joins (section
+  8). Lists are per field where the compiler sees readers of single fields.
 - **Due set.** The header's word, with more words behind it where a template has over 64 pieces; a host holds one bit a child. A mark from
   outside walks the path down from the root, sets a bit a level and stops at a set bit. A mark for a reader in another instance (a watch)
   waits in Sched until the walk is back at the level that owns it; that reader is later in `seq`.
@@ -385,7 +385,7 @@ A node whose result nothing uses is wired out (FN-3, hgl_spec#643): a test's pro
 | 1 | Storage | a) one block per instance, split borrows, unsafe core with `Stored`; b) cell arenas | a, agreed (170278) |
 | 2 | Storage order | a) along the event path, apart from `seq`; b) follows `seq` | a, agreed |
 | 3 | Pieces | a) the contract speaks of pieces from R1, one node a piece; b) merging inside slice 1; c) one node a call | a, agreed; merging itself is open (section 2) |
-| 4 | Passive inputs | a) declared passive: not subscribed; `passivate`: the reader filters; b) an edge bit; c) a list the reader leaves and joins | a, agreed, and built in 2d (#3169). c for inputs passivated at run time comes in a slice of its own, at the latest with 4d, whose ended parts need it |
+| 4 | Passive inputs | a) declared passive and never switched: not subscribed; switched: the reader filters; b) an edge bit; c) a list the reader leaves and joins | a, agreed, and built in 2d (#3169). c for inputs passivated at run time comes in a slice of its own, at the latest with 4d, whose ended parts need it |
 | 5 | References | a) one resolver a reference, plain readers, values of 16 B or less copied; b) each reader resolves; c) links re-pointed | a recommended; not ruled |
 | 6 | A panic in node code | a) engine fault, every `stop` runs; b) abort | a, agreed (CRUN-6) |
 | 7 | Order between children of one `map` | | Decided by the owner [D]: the implementation's; slot order here |
