@@ -22,7 +22,7 @@
 //! lowering's, of its `RUNS` list. Whether a target can write a type is
 //! the target's.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 use hgl_analyser::hir::{
     Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
@@ -52,13 +52,154 @@ pub struct TestPlan {
     /// with [`Self::statement`], as for the body of [`TestStatement::Raises`].
     pub statements: Vec<Location>,
     by_place: HashMap<Location, TestStatement>,
+    // CTRL-12, TYPE-18: the analyser unrolls a field loop before lowering.
+    // Only additional passes need the typed input to distinguish copies.
+    passes: HashMap<Location, Vec<(Stmt, TestStatement)>>,
+    pass_evals: HashMap<Location, Vec<(Expr, Planned)>>,
     evals: Vec<Planned>,
 }
 
 impl TestPlan {
     /// What the test does at `at`, including inside a nested block.
+    /// For a repeated place this gives the first pass. Use [`Self::statement_for`]
+    /// while writing the statements of an unrolled loop.
     pub fn statement(&self, at: Location) -> Option<&TestStatement> {
         self.by_place.get(&at)
+    }
+
+    /// The action for a typed copy, including after a branch has been
+    /// cloned for emission (CTRL-12). A hoisted declaration can have
+    /// its initializer removed (UNIT-12), but keeps its local.
+    pub fn statement_for(&self, statement: &Stmt, locals: &[Local]) -> Option<&TestStatement> {
+        let at = statement_at(statement, locals);
+        self.pass(at, statement)
+            .map(|(_, action)| action)
+            .or_else(|| self.statement(at))
+    }
+
+    fn pass(&self, at: Location, statement: &Stmt) -> Option<&(Stmt, TestStatement)> {
+        self.passes
+            .get(&at)?
+            .iter()
+            .find(|(original, _)| match (original, statement) {
+                (Stmt::Declare { local, .. }, Stmt::Declare { local: id, .. }) => local == id,
+                _ => original == statement,
+            })
+    }
+
+    /// Follow trace bindings to the payload type and any literal cells
+    /// (TST-16). A recording has no literal cells. A window's trace names
+    /// only its arrivals, so read the result type from the run (TYPE-11).
+    pub fn trace_origin(
+        &self,
+        mut local: LocalId,
+        locals: &[Local],
+    ) -> Option<(&Type, Option<&[Cell]>)> {
+        loop {
+            let at = locals.get(local)?.at;
+            let declaration = Stmt::Declare { local, value: None };
+            let (source, action) = match self.pass(at, &declaration) {
+                Some((original, action)) => (original, action),
+                None => (&declaration, self.statement(at)?),
+            };
+            let TestStatement::Let { value, .. } = action else {
+                return None;
+            };
+            match value {
+                Side::Local(earlier) => local = *earlier,
+                Side::Cells { ty, cells, .. } => return Some((ty, Some(cells))),
+                Side::Eval(place) => {
+                    let run = self
+                        .eval_in(*place, Node::Statement(source))?
+                        .as_ref()
+                        .ok()?;
+                    return Some((&run.record.as_ref()?.ty, None));
+                }
+            }
+        }
+    }
+
+    fn eval(&self, at: Location) -> Option<&Result<RunPlan, Unwritten>> {
+        self.evals
+            .iter()
+            .find(|(written, _)| *written == at)
+            .map(|(_, plan)| plan)
+    }
+
+    /// The run at `at` in the typed statement or expression being
+    /// written. Only an unrolled loop can need a different plan for
+    /// each copy of the same source expression (CTRL-12, TYPE-18).
+    pub fn eval_in(&self, at: Location, source: Node<'_>) -> Option<&Result<RunPlan, Unwritten>> {
+        let Some(copies) = self.pass_evals.get(&at) else {
+            return self.eval(at);
+        };
+        let mut found = None;
+        let mut visit = |value: &Expr| {
+            if value.at == at
+                && let Some((_, (_, plan))) = copies.iter().find(|(expr, _)| expr == value)
+            {
+                found = Some(plan);
+            }
+        };
+        match source {
+            Node::Expression(value) => visit(value),
+            Node::Statement(statement) => {
+                hgl_analyser::hir::walk_statements(std::slice::from_ref(statement), &mut visit)
+            }
+        }
+        found.or_else(|| self.eval(at))
+    }
+
+    /// CTRL-10: a block used as a statement drops its tail. Its writer
+    /// reaches the tail as a statement, though the typed walk sees only
+    /// an expression. A block used as a value keeps its tail as a value.
+    fn discarded(&mut self, value: &Expr) {
+        match &value.kind {
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => {
+                self.by_place
+                    .entry(tail.at)
+                    .or_insert_with(|| TestStatement::expression(tail));
+                self.discarded(tail);
+            }
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                self.discarded(then);
+                if let Some(otherwise) = otherwise {
+                    self.discarded(otherwise);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn insert(&mut self, statement: &Stmt, locals: &[Local]) {
+        let at = statement_at(statement, locals);
+        let action = TestStatement::of(statement, locals);
+        match self.by_place.entry(at) {
+            Entry::Vacant(entry) => {
+                entry.insert(action);
+            }
+            // CTRL-12: declarations and comparisons can name different
+            // locals in each copy. The enclosing pass blocks share a
+            // place too, but all are ordinary value code.
+            Entry::Occupied(entry)
+                if matches!(statement, Stmt::Declare { .. } | Stmt::Assert { .. })
+                    && !(matches!(entry.get(), TestStatement::Other(_))
+                        && matches!(action, TestStatement::Other(_))) =>
+            {
+                self.passes
+                    .entry(at)
+                    .or_default()
+                    .push((statement.clone(), action));
+            }
+            _ => {}
+        }
+        if let Stmt::Expr(value) = statement {
+            self.discarded(value);
+        }
     }
 }
 
@@ -128,6 +269,11 @@ pub enum Side {
 impl Side {
     fn of(value: &Expr) -> Option<Self> {
         match &value.kind {
+            // CTRL-10: an empty value block only supplies its tail.
+            ExprKind::Block {
+                statements,
+                value: Some(inner),
+            } if statements.is_empty() => Self::of(inner),
             ExprKind::Eval { .. } => Some(Self::Eval(value.at)),
             ExprKind::Trace(cells) => Some(Self::Cells {
                 at: value.at,
@@ -140,9 +286,17 @@ impl Side {
 }
 
 impl TestStatement {
+    fn expression(value: &Expr) -> Self {
+        if matches!(value.kind, ExprKind::Eval { .. }) {
+            Self::Bare
+        } else {
+            Self::Other(Other::Value)
+        }
+    }
+
     fn of(statement: &Stmt, locals: &[Local]) -> Self {
         match statement {
-            Stmt::Expr(value) if matches!(value.kind, ExprKind::Eval { .. }) => Self::Bare,
+            Stmt::Expr(value) => Self::expression(value),
             Stmt::Declare {
                 local,
                 value: Some(value),
@@ -233,19 +387,32 @@ impl Runs {
                 // A compound assignment, `items[i] += 1`, keeps its place
                 // and a copy of it in the call it makes (EXPR-3): an eval
                 // read there is one eval, planned once.
+                let mut first = HashMap::new();
                 walk_statement_nodes(&body.statements, &mut |node| match node {
-                    Node::Statement(statement) => {
-                        let at = statement_at(statement, &body.locals);
-                        plan.by_place
-                            .insert(at, TestStatement::of(statement, &body.locals));
-                    }
-                    Node::Expression(value) => {
-                        if matches!(value.kind, ExprKind::Eval { .. })
-                            && !plan.evals.iter().any(|(at, _)| *at == value.at)
-                        {
-                            plan.evals.push((value.at, eval(&site, value)));
+                    Node::Statement(statement) => plan.insert(statement, &body.locals),
+                    Node::Expression(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
+                        let at = value.at;
+                        let original = match first.entry(at) {
+                            Entry::Vacant(entry) => {
+                                entry.insert(value);
+                                plan.evals.push((at, eval(&site, value)));
+                                return;
+                            }
+                            Entry::Occupied(entry) => *entry.get(),
+                        };
+                        // CTRL-12: a pass can change the inputs of the run
+                        // itself. A copied place in an assignment is identical.
+                        if original == value {
+                            return;
+                        }
+                        let copies = plan.pass_evals.entry(at).or_default();
+                        if !copies.iter().any(|(expr, _)| expr == value) {
+                            let copy = (at, eval(&site, value));
+                            crate::check::debug_runs(std::slice::from_ref(&copy), &site);
+                            copies.push((value.clone(), copy));
                         }
                     }
+                    Node::Expression(_) => {}
                 });
                 crate::check::debug_runs(&plan.evals, &site);
                 runs.tests.insert((module, test), plan);
@@ -299,18 +466,15 @@ impl Runs {
     }
 
     /// The plan of the eval written at `at` in test `test` of module
-    /// `module`. `None` where no eval stands there.
+    /// `module`. `None` where no eval stands there. For a field loop
+    /// this gives the first pass. [`TestPlan::eval_in`] resolves each copy.
     pub fn eval(
         &self,
         module: usize,
         test: usize,
         at: Location,
     ) -> Option<&Result<RunPlan, Unwritten>> {
-        self.test(module, test)?
-            .evals
-            .iter()
-            .find(|(written, _)| *written == at)
-            .map(|(_, plan)| plan)
+        self.test(module, test)?.eval(at)
     }
 
     /// The plans of test `test` of module `module` of `program`, in the
@@ -357,7 +521,7 @@ impl Runs {
             .map(|(key, plan)| (*key, plan.evals.as_slice()))
     }
 
-    /// The number of plans.
+    /// The number of distinct source runs, counting an unrolled site once.
     pub fn len(&self) -> usize {
         self.tests
             .values()
@@ -374,10 +538,10 @@ impl Runs {
     /// Every planned run in `self`, mutable, for post-lowering passes such as
     /// sink marking (FN-3).
     pub(crate) fn plans_mut(&mut self) -> impl Iterator<Item = &mut Result<RunPlan, Unwritten>> {
-        let evals = self
-            .tests
-            .values_mut()
-            .flat_map(|test| test.evals.iter_mut().map(|(_, plan)| plan));
+        let evals = self.tests.values_mut().flat_map(|test| {
+            let copies = test.pass_evals.values_mut().flatten().map(|(_, plan)| plan);
+            test.evals.iter_mut().chain(copies).map(|(_, plan)| plan)
+        });
         evals.chain(self.applications.values_mut())
     }
 }

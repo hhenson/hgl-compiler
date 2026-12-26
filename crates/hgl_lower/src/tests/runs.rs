@@ -450,3 +450,40 @@ integration_test nested {
         TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
     ] if local == read));
 }
+
+/// CTRL-10, TST-3, TST-8, TST-17: a discarded block tail becomes a
+/// statement when its enclosing branch or block is emitted. An expression
+/// used to initialise a binding is not a discarded tail.
+#[test]
+fn discarded_tails_have_actions_without_becoming_top_level_runs() {
+    let source = "module m
+fn pass(x: i64) -> i64 => x
+integration_test tails {
+    if true { run pass([1]) } else { eval pass([2]) }
+    { eval pass([3]) }
+    let seen = { eval pass([4]) }
+    assert { seen } == eval pass([4])
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "tails");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let places = evals(&program, test);
+    assert_eq!(places.len(), 5);
+    for &at in &places[..3] {
+        assert!(matches!(plan.statement(at), Some(TestStatement::Bare)));
+    }
+    assert!(plan.statement(places[3]).is_none());
+    let &[_, _, binding, comparison] = plan.statements.as_slice() else {
+        panic!("only the four outer statements");
+    };
+    // TST-4, TST-16: the empty blocks keep the trace and comparison.
+    assert!(
+        matches!(plan.statement(binding), Some(TestStatement::Let { value: Side::Eval(at), .. }) if *at == places[3])
+    );
+    assert!(
+        matches!(plan.statement(comparison), Some(TestStatement::Compare { left: Side::Local(_), right: Side::Eval(at), .. }) if *at == places[4])
+    );
+}

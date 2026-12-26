@@ -30,7 +30,7 @@
 //! the call leaves out as configuration, and written ahead of the test.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Cell, Expr, ExprKind, Stmt};
+use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
@@ -81,9 +81,12 @@ impl Emitter<'_> {
     }
 
     /// The run at `at` and the trace it recorded (TST-5, TST-8, CEVAL-1).
-    fn eval(&mut self, scope: &mut Scope, at: Location) -> String {
+    fn eval(&mut self, scope: &mut Scope, at: Location, source: Node) -> String {
         let runs = self.runs;
-        let Some(plan) = self.test.and_then(|test| runs.eval(self.module, test, at)) else {
+        let Some(plan) = self
+            .test
+            .and_then(|test| runs.test(self.module, test)?.eval_in(at, source))
+        else {
             return self.missing(at, "an eval of this");
         };
         let plan = match plan {
@@ -429,9 +432,9 @@ impl Emitter<'_> {
     }
 
     /// A trace in a comparison or binding (TST-4, TST-16).
-    fn compared(&mut self, scope: &mut Scope, side: &Side) -> String {
+    fn compared(&mut self, scope: &mut Scope, side: &Side, statement: &Stmt) -> String {
         match side {
-            Side::Eval(at) => self.eval(scope, *at),
+            Side::Eval(at) => self.eval(scope, *at, Node::Statement(statement)),
             Side::Cells { at, ty, cells } => self.trace_cells(scope, cells, *at, ty),
             Side::Local(local) => {
                 scope.read = true;
@@ -488,7 +491,7 @@ impl Family for Tests {
         match &value.kind {
             ExprKind::Eval { .. } => {
                 scope.acted = true;
-                Some(emitter.eval(scope, value.at))
+                Some(emitter.eval(scope, value.at, Node::Expression(value)))
             }
             // TST-4: "Harness comparison is intrinsic", the left trace
             // first (EXPR-2).
@@ -537,28 +540,59 @@ impl Family for Tests {
         if !scope.testing {
             return false;
         }
-        let at = statement_at(statement, &scope.body.locals);
         let runs = emitter.runs;
-        let Some(action) = emitter
+        let Some(plan) = emitter
             .test
             .and_then(|test| runs.test(emitter.module, test))
-            .and_then(|plan| plan.statement(at))
         else {
+            return false;
+        };
+        let locals = &scope.body.locals;
+        let Some(action) = plan.statement_for(statement, locals) else {
             return false;
         };
         let indent = INDENT.repeat(depth);
         let (left, right, negated) = match action {
             TestStatement::Bare => {
                 scope.acted = true;
-                let run = emitter.eval(scope, at);
+                let run = emitter.eval(
+                    scope,
+                    statement_at(statement, locals),
+                    Node::Statement(statement),
+                );
                 text.push_str(&format!("{indent}static_cast<void>({run});\n"));
                 return true;
             }
             // TST-16: keep the recording or cells as the test host has them.
             TestStatement::Let { local, value } => {
                 let name = scope.local(*local);
+                // UNIT-12: a case binding read after its switch has storage
+                // outside it. Only the assignment inside the case runs the
+                // initializer. The two synthetic statements share a place.
+                match statement {
+                    Stmt::Declare { value: None, .. } => {
+                        let Some((ty, cells)) = plan.trace_origin(*local, locals) else {
+                            return false;
+                        };
+                        let kind = match cells {
+                            None => "Recording",
+                            Some(cells) if cells.iter().any(|cell| cell.time.is_some()) => "Timed",
+                            Some(_) => "Dense",
+                        };
+                        if let Some((_, types)) = emitter.trace_types(ty, locals[*local].at) {
+                            let storage = names::testing(kind);
+                            text.push_str(&format!(
+                                "{indent}[[maybe_unused]] {storage}<{types}> {name}{{}};\n"
+                            ));
+                        }
+                        return true;
+                    }
+                    Stmt::Declare { value: Some(_), .. } => {}
+                    // statements.rs writes the assignment in the case.
+                    _ => return false,
+                }
                 scope.acted = matches!(value, Side::Eval(_));
-                let written = emitter.compared(scope, value);
+                let written = emitter.compared(scope, value, statement);
                 text.push_str(&format!(
                     "{indent}[[maybe_unused]] const auto {name} = {written};\n"
                 ));
@@ -573,8 +607,8 @@ impl Family for Tests {
             TestStatement::Raises { .. } | TestStatement::Other(_) => return false,
         };
         let inner = INDENT.repeat(depth + 1);
-        let left = emitter.compared(scope, left);
-        let right = emitter.compared(scope, right);
+        let left = emitter.compared(scope, left, statement);
+        let right = emitter.compared(scope, right, statement);
         let held_left = names::temporary("left", emitter.temporary());
         let held_right = names::temporary("right", emitter.temporary());
         let expect = if *negated {
@@ -586,5 +620,148 @@ impl Family for Tests {
             "{indent}[&] {{\n{inner}const auto {held_left} = {left};\n{inner}const auto {held_right} = {right};\n{inner}{expect}({held_left}, {held_right});\n{indent}}}();\n"
         ));
         true
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    //! Check the C++ at the point where the value writer hands a
+    //! transformed statement back to the test writer.
+    use hgl_analyser::{CORE_FILES, ParsedFile, analyse};
+    use hgl_diagnostics::{Diagnostics, render};
+    use hgl_lexer::{lex, literal};
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    fn written(test: &str) -> String {
+        let source = format!("module m\nfn pass(x: i64) -> i64 => x\n{test}\n");
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let parsed: Vec<_> = [("m.hgl", source.as_str())]
+            .into_iter()
+            .chain(CORE_FILES)
+            .map(|(name, text)| {
+                let id = sources.add(name, text).unwrap();
+                let tokens = lex(&sources, id, &mut diagnostics);
+                literal::validate_literals(&sources, id, &tokens, &mut diagnostics);
+                let tree = parse(
+                    &sources,
+                    id,
+                    &tokens,
+                    Entry::SourceFile,
+                    Limits::default(),
+                    &mut diagnostics,
+                );
+                let mut file = ParsedFile::new(id, &tree).with_source(sources.file(id).clone());
+                file.compiler_supplied = name != "m.hgl";
+                file
+            })
+            .collect();
+        let program = analyse(&parsed, &mut diagnostics);
+        let lowered = hgl_lower::lower(
+            &program,
+            crate::CALLABLE_LIMITS,
+            crate::RETURNING_PASSES,
+            &mut diagnostics,
+        );
+        let output =
+            crate::transpile_for(&lowered, &crate::runtime::provides, None, &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        output
+            .files
+            .into_iter()
+            .find(|file| file.path == "modules/mod-m.cpp")
+            .unwrap()
+            .text
+    }
+
+    /// CTRL-12, TYPE-18, TST-4, TST-16: both the replay and the expected
+    /// cells, as well as the trace bindings, belong to the current field.
+    #[test]
+    fn field_passes_use_their_own_traces() {
+        let cpp = written(
+            "struct Pair {
+    a: i64
+    b: i64
+}
+test fields {
+    let pair = Pair(a: 1, b: 2)
+    for name, val in pair {
+        let seen = eval pass([val])
+        let copy = seen
+        assert copy == [val]
+    }
+}",
+        );
+        let (_, fields) = cpp.split_once("void fields_hgl()").unwrap();
+        let (first, second) = fields.split_once("name_hgl_l6_").unwrap();
+        for (pass, value, seen, copy) in [(first, 3, 4, 5), (second, 7, 8, 9)] {
+            assert_eq!(
+                pass.matches(&format!("{{val_hgl_l{value}_}}")).count(),
+                2,
+                "{pass}"
+            );
+            assert!(
+                pass.contains(&format!("const auto seen_hgl_l{seen}_ = ")),
+                "{pass}"
+            );
+            assert!(
+                pass.contains(&format!("copy_hgl_l{copy}_ = seen_hgl_l{seen}_;")),
+                "{pass}"
+            );
+            assert!(pass.contains(&format!(" = copy_hgl_l{copy}_;")), "{pass}");
+        }
+    }
+
+    /// UNIT-12, TST-3: only storage precedes the switch. Its case
+    /// evaluates the trace exactly once, after the argument is bound.
+    #[test]
+    fn hoisted_trace_runs_only_in_its_case() {
+        let cpp = written(
+            "test switched {
+    switch true {
+        default:
+            let n = 1
+            let seen = eval pass([n])
+            let saved = seen
+    }
+    assert saved == seen
+}",
+        );
+        let (before, case) = cpp.split_once("n_hgl = 1;").unwrap();
+        assert!(
+            before.contains("Recording<::hgraph::Int> seen_hgl{};"),
+            "{before}"
+        );
+        assert!(
+            before.contains("Recording<::hgraph::Int> saved_hgl{};"),
+            "{before}"
+        );
+        assert!(case.contains("saved_hgl = seen_hgl;"), "{case}");
+        assert_eq!(cpp.matches("::testing::evaluate<").count(), 1);
+        assert!(
+            case.contains("seen_hgl = ::hglrt::testing::evaluate<"),
+            "{case}"
+        );
+        assert!(case.contains("::testing::expect_same("));
+    }
+
+    /// CTRL-10, TST-4, TST-16: a block with just a tail preserves the
+    /// trace binding and the harness's first-mismatch report.
+    #[test]
+    fn empty_blocks_preserve_trace_bindings_and_comparisons() {
+        let cpp = written(
+            "test wrapped {
+    let seen = { eval pass([1]) }
+    let saved = { seen }
+    assert { saved } == eval pass([1])
+}",
+        );
+        assert!(cpp.contains("const auto saved_hgl = seen_hgl;"));
+        assert!(cpp.contains("::testing::expect_same("));
     }
 }
