@@ -7,7 +7,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{Detail, InterfaceKind, Phase, Type};
 use hgl_diagnostics::Location;
 
-use super::super::bodies::Named;
+use super::super::{bodies::Named, omitted_null};
 use super::generics::Generics;
 use super::shape::{Certainty, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
@@ -231,7 +231,10 @@ impl<'a> Flows<'a> {
                 let default = omitted.then(|| left_out(program, callee, declared, parameter));
                 let known = match default.flatten() {
                     Some(LeftOut::Default(default)) => self.known_with(&default, None, &generics),
-                    _ => None,
+                    Some(LeftOut::Null) => {
+                        self.known_with(&omitted_null(parameter), None, &generics)
+                    }
+                    None => None,
                 };
                 Given {
                     known,

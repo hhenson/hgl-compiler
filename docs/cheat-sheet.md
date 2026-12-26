@@ -272,6 +272,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `activate(price)`, `passivate(price)`, `is_active(price)` | Whether an input's ticks wake the node | `.make_active()`, `.make_passive()`, `.active` | [TIME-9][time] |
 | `removed_value(prices)` | Of a `rolling_window`, what left it in this cycle | `.removed_value` | [TYPE-11][types] |
 | `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | A connection passed on, not its values: the node does not wake for them; when a saved entry or non-empty list position leaves its collection, ordinary readers lose its value while a `ref` follower stays quiet | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time], [END-10][end] |
+| `fn present<T>(ref input: T) -> bool` | A call cannot bind a `ref` input to a signal or a window, or a `ref` result to a window | `REF` | [FN-16][fn], [TYPE-12][types] |
 | `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
 | `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added | `print_` | [OUT-1][out], [OUT-2][out] |
 | `keys(book)` | The keys of a dictionary, a `set`; it ticks as they change, and loses its value when a saved non-empty dictionary position leaves its list | `keys_`, `.key_set` | [SET-1][map], [END-10][end] |

@@ -330,25 +330,22 @@ void forward_dictionary(const hgraph::TSOutputView& target, const hgraph::TSInpu
 /// Whether the entry at `slot` had a value before this cycle, of which `changed`
 /// says whether the dictionary records any change.
 bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool changed) {
-    return (changed && dictionary.slot_removed(slot)) ||
-           (dictionary.slot_published(slot) && !(changed && dictionary.slot_added(slot)));
+    // TIME-10, CTRL-13, END-5: slot_published includes a removal until the
+    // next mutation. Only a removal this cycle was still held before it.
+    if (dictionary.slot_removed(slot)) {
+        return changed;
+    }
+    return dictionary.slot_live(slot) && !(changed && dictionary.slot_added(slot)) && dictionary.slot_published(slot);
 }
 
 } // namespace
 
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
     std::vector<hgraph::Value> lost;
-    // The input's own end of the binding, which knows the dictionary before.
-    const auto endpoint = view.base().input_data_view();
-    const auto* link = hgraph::detail::target_link_storage(endpoint);
-    if (link == nullptr || !link->structural_transition_active()) {
-        for (const auto& [key, child] : view.removed_items()) {
-            lost.emplace_back(key);
-        }
-        return lost;
-    }
-    // hgraph's own `removed_items` leaves out a key that is still there.
-    const auto before = link->previous_target_view();
+    // TIME-10, CTRL-13, END-5: a row can inherit the switch. sampled_move
+    // follows its key in the previous dictionary, even if its slot changed.
+    // removed_items reports key exits there, including keys that had no value.
+    const auto before = view.base().sampled_move().prior;
     if (!before.valid()) {
         return lost;
     }
