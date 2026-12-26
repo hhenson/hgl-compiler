@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, VecDeque};
 /// Current state and the independent interests in one selection.
 pub struct Writer {
     settings: Settings,
-    current: Bytes,
+    // None means a fresh sample would exceed the byte budget. Even a
+    // writer with no readers keeps no unbounded snapshot.
+    current: Option<Bytes>,
     peers: BTreeMap<ProcessId, Peer>,
 }
 
@@ -106,7 +108,7 @@ impl Peer {
         &mut self,
         now: Time,
         mut input: &[u8],
-        current: &Bytes,
+        current: Option<&Bytes>,
         settings: Settings,
     ) -> Result<(), Error> {
         let (kind, join) = message::header(&mut input)?;
@@ -122,7 +124,11 @@ impl Peer {
                     self.join = join;
                     self.broken = None;
                     self.active = (kind == JOIN).then(Backlog::default);
-                    self.push(now, current, settings);
+                    if let Some(sample) = current {
+                        self.push(now, sample, settings);
+                    } else {
+                        self.stop(Reason::Bytes);
+                    }
                 }
             }
             ACK if join == self.join => {
@@ -138,6 +144,10 @@ impl Peer {
     }
 }
 
+fn retainable(settings: Settings, current: Bytes) -> Option<Bytes> {
+    (current.len() < settings.bytes && u32::try_from(current.len()).is_ok()).then_some(current)
+}
+
 impl Writer {
     /// Start at the given cycle boundary. A zero batch size cannot progress.
     pub fn new(settings: Settings, current: Bytes) -> Result<Self, Error> {
@@ -146,7 +156,7 @@ impl Writer {
         }
         Ok(Self {
             settings,
-            current,
+            current: retainable(settings, current),
             peers: BTreeMap::new(),
         })
     }
@@ -202,13 +212,13 @@ impl Writer {
             .filter(|p| p.binding == binding)
             .ok_or(Error::Unexpected("feed binding"))?;
         peer.expire(now, self.settings);
-        peer.control(now, input, &self.current, self.settings)
+        peer.control(now, input, self.current.as_ref(), self.settings)
     }
 
     /// Commit a whole cycle. New joins sample the result. Existing readers
     /// see just the change, once. A replacement can use the same bytes twice.
     pub fn publish(&mut self, now: Time, current: Bytes, change: Bytes) {
-        self.current = current;
+        self.current = retainable(self.settings, current);
         for peer in self.peers.values_mut() {
             peer.push(now, &change, self.settings);
         }

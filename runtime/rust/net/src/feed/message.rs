@@ -13,6 +13,7 @@ pub(super) const BREAK: u8 = 5;
 pub(super) const ASK: u8 = 6;
 pub(super) const ANSWER: u8 = 7;
 pub(super) const FAILURE: u8 = 8;
+pub(super) const CANCEL: u8 = 9;
 pub(super) const RECORD: usize = 5;
 
 const REASONS: &[Reason] = &[

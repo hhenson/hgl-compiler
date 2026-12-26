@@ -3,19 +3,45 @@
 //! back in any order. Closing retires all unanswered numbers. A caller
 //! cannot tell from a loss whether the service acted.
 
-use super::message::{self, ANSWER, ASK, FAILURE};
+use super::message::{self, ANSWER, ASK, CANCEL, FAILURE};
 use super::{Binding, Bytes, Message, Settings, limit};
 use crate::{Error, Time};
 use std::collections::{BTreeSet, VecDeque};
 
 /// Deliver once to the service.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Request {
-    /// Unique within this direction of the binding.
-    pub number: u64,
-    /// Checked length, opaque application content.
-    pub body: Bytes,
+pub enum Request {
+    /// New work for the service.
+    Ask {
+        /// Unique within this direction of the binding.
+        number: u64,
+        /// Checked length, opaque application content.
+        body: Bytes,
+    },
+    /// A caller no longer wants the answer.
+    Cancel(u64),
 }
+
+/// The caller lost contact. The service may have done the work (#3532.6).
+/// The caller owns its original evaluation deadline throughout. No retry
+/// or timer is started here, even if that deadline is still in the future.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutcomeUnknown {
+    /// The unanswered request on this binding.
+    pub number: u64,
+}
+
+impl std::fmt::Display for OutcomeUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "request {} lost, whether the service did the work is unknown",
+            self.number
+        )
+    }
+}
+
+impl std::error::Error for OutcomeUnknown {}
 
 /// A terminal result for the caller.
 #[derive(Debug, PartialEq, Eq)]
@@ -25,7 +51,11 @@ pub enum Completion {
     /// Number and application error.
     Error(u64, Bytes),
     /// No answer was received before the binding ended.
-    Lost(u64),
+    Lost(OutcomeUnknown),
+    /// The caller cancelled this number.
+    Cancelled(u64),
+    /// The caller's evaluation-time deadline passed.
+    Timeout(u64),
 }
 
 /// Both directions of a request service. Create a new instance on rebind.
@@ -88,6 +118,26 @@ impl Calls {
         Ok((self.issued, Self::send(ASK, self.issued, body)))
     }
 
+    /// CSVC-17, 25–27, 35. In one evaluation cycle submit cancellations
+    /// first, then incoming replies, then timeouts. Forward the returned
+    /// message if the channel remains open.
+    pub fn cancel(&mut self, _now: Time, number: u64) -> Option<Message> {
+        self.retire(number, Completion::Cancelled(number))
+    }
+
+    /// An evaluation-time expiry cannot overtake an accepted reply.
+    pub fn timeout(&mut self, _now: Time, number: u64) -> Option<Message> {
+        self.retire(number, Completion::Timeout(number))
+    }
+
+    fn retire(&mut self, number: u64, result: Completion) -> Option<Message> {
+        if !self.pending.remove(&number) {
+            return None;
+        }
+        self.ready.push_back(result);
+        Some(Self::send(CANCEL, number, Bytes::default()))
+    }
+
     /// Complete an admitted question once, with an answer or an error.
     pub fn answer(
         &mut self,
@@ -135,11 +185,15 @@ impl Calls {
                 }
                 self.seen = number;
                 self.serving.insert(number);
-                Ok(Some(Request {
+                Ok(Some(Request::Ask {
                     number,
                     body: body.into(),
                 }))
             }
+            CANCEL if number <= self.seen && body.is_empty() => Ok(self
+                .serving
+                .remove(&number)
+                .then_some(Request::Cancel(number))),
             ANSWER | FAILURE if number <= self.issued => {
                 if self.pending.remove(&number) {
                     self.ready.push_back(if tag == ANSWER {
@@ -162,7 +216,7 @@ impl Calls {
             self.ready.extend(
                 std::mem::take(&mut self.pending)
                     .into_iter()
-                    .map(Completion::Lost),
+                    .map(|number| Completion::Lost(OutcomeUnknown { number })),
             );
         }
     }

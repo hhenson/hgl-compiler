@@ -197,6 +197,32 @@ impl Reader {
         let last = first
             .checked_add(u64::from(count - 1))
             .ok_or(Error::Malformed("cycle range"))?;
+        // Validate even a repeated or out-of-order batch. Stage borrowed
+        // slices only, bounded by the smaller of the batch and cycle limits.
+        if count as usize >= self.settings.cycles {
+            self.stop(Reason::Cycles);
+            return Err(limit(
+                count as usize,
+                self.settings.cycles.saturating_sub(1),
+            ));
+        }
+        if input.len() >= self.settings.bytes {
+            self.stop(Reason::Bytes);
+            return Err(limit(input.len(), self.settings.bytes.saturating_sub(1)));
+        }
+        let size = input.len();
+        let mut batch = Vec::new();
+        for number in first..=last {
+            let [sample] = message::take(&mut input)?;
+            if sample != u8::from(number == 1) {
+                return Err(Error::Malformed("sample position"));
+            }
+            let size = u32::from_be_bytes(message::take(&mut input)?) as usize;
+            let (body, rest) = input.split_at_checked(size).ok_or(Error::Short)?;
+            batch.push(body);
+            input = rest;
+        }
+        message::end(input)?;
         if last <= self.accepted {
             return Ok(());
         }
@@ -205,7 +231,7 @@ impl Reader {
             return Err(Error::Unexpected("cycle gap or overlap"));
         }
         let cycles = self.pending.len().saturating_add(count as usize);
-        let bytes = self.bytes.saturating_add(input.len());
+        let bytes = self.bytes.saturating_add(size);
         if cycles >= self.settings.cycles {
             self.stop(Reason::Cycles);
             return Err(limit(cycles, self.settings.cycles.saturating_sub(1)));
@@ -214,19 +240,7 @@ impl Reader {
             self.stop(Reason::Bytes);
             return Err(limit(bytes, self.settings.bytes.saturating_sub(1)));
         }
-        let mut batch = VecDeque::new();
-        for number in first..=last {
-            let [sample] = message::take(&mut input)?;
-            if sample != u8::from(number == 1) {
-                return Err(Error::Malformed("sample position"));
-            }
-            let size = u32::from_be_bytes(message::take(&mut input)?) as usize;
-            let (body, rest) = input.split_at_checked(size).ok_or(Error::Short)?;
-            batch.push_back(Bytes::from(body));
-            input = rest;
-        }
-        message::end(input)?;
-        self.pending.append(&mut batch);
+        self.pending.extend(batch.into_iter().map(Bytes::from));
         self.bytes = bytes;
         self.accepted = last;
         Ok(())

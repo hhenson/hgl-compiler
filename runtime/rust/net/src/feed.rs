@@ -24,15 +24,24 @@
 //! No history crosses a break. Reconnect explicitly with a fresh sample.
 //!
 //! Each process has one slot, including its last join number until detach.
-//! Each side retains at most one backlog and a current sample per selection.
+//! Each peer retains at most one backlog. A current sample is held once
+//! per selection on each side and must be smaller than the byte threshold.
 //! The owner budgets bindings and messages it has taken from poll separately.
+//! The writer alone has an age timer. Receive and call processing is driven
+//! by input, with evaluation deadlines kept by the caller (CSVC-17).
+//!
+//! Each message starts with a tag and a nonzero 64-bit join or call number.
+//! A batch carries the first cycle number (64 bits), count (32 bits), then
+//! one sample flag, 32-bit length and body per cycle. An acknowledgement
+//! carries the last received cycle number. A break carries its reason byte.
+//! Calls carry a 32-bit length then the body. All numbers are big-endian.
 
 mod calls;
 mod message;
 mod reader;
 mod writer;
 
-pub use calls::{Calls, Completion, Request};
+pub use calls::{Calls, Completion, OutcomeUnknown, Request};
 pub use message::Message;
 pub use reader::{Event, Reader, State};
 pub use writer::Writer;
@@ -93,7 +102,7 @@ impl Default for Settings {
     }
 }
 
-/// Why a reader must start afresh, or a call has no reply.
+/// Why a reader must start afresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// Too many outstanding cycles.

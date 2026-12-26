@@ -2,7 +2,8 @@
 //! Messages travel only when the test moves them.
 
 use hgl_net::feed::{
-    Binding, Bytes, Calls, Completion, Event, Message, Reader, Reason, Settings, State, Writer,
+    Binding, Bytes, Calls, Completion, Event, Message, OutcomeUnknown, Reader, Reason, Request,
+    Settings, State, Writer,
 };
 use hgl_net::{ChannelId, Grant, ProcessId, SessionId, Time};
 use std::time::Duration;
@@ -51,7 +52,11 @@ fn start(w: &mut Writer, p: ProcessId, settings: Settings) -> Reader {
 }
 
 fn state(r: &mut Reader, want: State) {
-    assert!(matches!(r.poll(), Some(Event::State(s)) if s == want));
+    let got = r.poll();
+    assert!(
+        matches!(got, Some(Event::State(s)) if s == want),
+        "wanted {want:?}, got {got:?}"
+    );
     assert_eq!(r.state(), want);
 }
 
@@ -148,7 +153,13 @@ fn one_result_per_call_even_across_loss() {
         assert_eq!(q, u64::from(n));
         let bytes = encode(m);
         let req = server.receive(AT, ROUTE, &bytes).unwrap().unwrap();
-        assert_eq!((req.number, req.body), (q, value(n)));
+        assert_eq!(
+            req,
+            Request::Ask {
+                number: q,
+                body: value(n)
+            }
+        );
         assert_eq!(server.receive(AT, ROUTE, &bytes), Ok(None));
     }
     let error = encode(server.answer(AT, 2, Err(value(4))).unwrap());
@@ -161,7 +172,631 @@ fn one_result_per_call_even_across_loss() {
     client.lost(AT, ROUTE);
     assert_eq!(client.poll(), Some(Completion::Error(2, value(4))));
     assert_eq!(client.poll(), Some(Completion::Answer(1, value(5))));
-    assert_eq!(client.poll(), Some(Completion::Lost(3)));
+    assert_eq!(
+        client.poll(),
+        Some(Completion::Lost(OutcomeUnknown { number: 3 }))
+    );
     assert_eq!(client.poll(), None);
     assert!(client.ask(AT, value(7)).is_err());
+}
+
+#[test]
+fn oldest_receipt_and_record_bytes_break_at_threshold() {
+    // #3532.3. Release a prefix, not the outstanding suffix.
+    let age = Duration::from_millis(5);
+    let then = AT.after(Duration::from_millis(2));
+    let s = Settings {
+        age,
+        bytes: 13,
+        ..Settings::default()
+    };
+    let mut w = Writer::new(s, value(1)).unwrap();
+    let mut r = start(&mut w, A, s);
+    receive(&mut w, A, &mut r, AT);
+    sample(&mut r, 1);
+    publish(&mut w, then, 2);
+    assert_eq!(w.deadline(), Some(AT.after(age)));
+    w.receive(then, A, ROUTE, &control(&mut r)).unwrap();
+    assert_eq!(w.deadline(), Some(then.after(age)));
+    w.tick(AT.after(age));
+    assert!(w.subscribed(A));
+    let due = then.after(age);
+    w.tick(due);
+    assert_eq!(w.deadline(), None);
+    receive(&mut w, A, &mut r, due);
+    state(&mut r, State::Broken(Reason::Age));
+    r.restart(due, ROUTE).unwrap();
+    w.receive(due, A, ROUTE, &control(&mut r)).unwrap();
+    // Two headers (5 each) plus one and two payload bytes reach 13.
+    w.publish(due, Bytes::default(), Bytes::from([1, 2]));
+    receive(&mut w, A, &mut r, due);
+    state(&mut r, State::Broken(Reason::Bytes));
+    assert!(w.poll(A).is_none());
+    assert!(!w.subscribed(A));
+}
+
+#[test]
+fn delta_samples_and_an_ordered_break_before_fresh_absence() {
+    // #3532.1,4,5. Two keys in one cycle. The test codec uses an empty
+    // selection for absence, [0] for invalid and [1,x,y] for a valid pair.
+    let s = Settings::default();
+    let mut w = Writer::new(s, Bytes::from([1, 10, 10])).unwrap();
+    let mut r = Reader::with_delta(s, ROUTE, |prev, change| {
+        let [1, x, y] = **prev else {
+            return Err(hgl_net::Error::Malformed("pair"));
+        };
+        match **change {
+            [0] => Ok(change.clone()),
+            [dx, dy] => Ok(Bytes::from([1, x.wrapping_add(dx), y.wrapping_add(dy)])),
+            _ => Err(hgl_net::Error::Malformed("delta")),
+        }
+    });
+    w.attach(AT, A, ROUTE).unwrap();
+    r.subscribe(AT, 1).unwrap();
+    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+    w.publish(AT, Bytes::from([1, 14, 6]), Bytes::from([4, 252]));
+    w.publish(AT, value(0), value(0));
+    receive(&mut w, A, &mut r, AT);
+    r.lost(AT, ROUTE);
+    assert!(r.restart(AT, ROUTE).is_err());
+    state(&mut r, State::Connected);
+    assert!(matches!(r.poll(),Some(Event::Sample(v)) if *v == [1,10,10]));
+    assert!(matches!(r.poll(),Some(Event::Change(v)) if *v == [4,252]));
+    assert_eq!(r.subscribe(AT, 2), Ok(Some(Bytes::from([1, 14, 6]))));
+    change(&mut r, 0);
+    assert_eq!(r.subscribe(AT, 3), Ok(Some(value(0))));
+    state(&mut r, State::Broken(Reason::Lost));
+    w.detach(AT, A, ROUTE);
+    w.publish(AT, Bytes::default(), Bytes::default());
+    let route = Binding {
+        session: SessionId(99),
+        ..ROUTE
+    };
+    r.restart(AT, route).unwrap();
+    w.attach(AT, A, route).unwrap();
+    w.receive(AT, A, route, &control(&mut r)).unwrap();
+    r.receive(AT, route, &encode(w.poll(A).unwrap())).unwrap();
+    state(&mut r, State::Connected);
+    assert!(matches!(r.poll(),Some(Event::Sample(v)) if v.is_empty()));
+}
+
+#[test]
+fn cancellation_reply_and_evaluation_timeout_retire_once() {
+    // #3532.6 and CSVC-17,25–27,35. A staged answer cannot time out.
+    let mut client = Calls::new(Settings::default(), ROUTE);
+    let mut server = Calls::new(Settings::default(), ROUTE);
+    for n in 1..=3 {
+        let (_, m) = client.ask(AT, value(n)).unwrap();
+        server.receive(AT, ROUTE, &encode(m)).unwrap();
+    }
+    let late = encode(server.answer(AT, 1, Ok(value(1))).unwrap());
+    let cancel = encode(client.cancel(AT, 1).unwrap());
+    assert_eq!(server.receive(AT, ROUTE, &cancel), Ok(None));
+    client.receive(AT, ROUTE, &late).unwrap();
+    let reply = encode(server.answer(AT, 2, Ok(value(2))).unwrap());
+    client.receive(AT, ROUTE, &reply).unwrap();
+    assert!(client.timeout(AT, 2).is_none());
+    let timeout = encode(client.timeout(AT, 3).unwrap());
+    assert_eq!(
+        server.receive(AT, ROUTE, &timeout),
+        Ok(Some(Request::Cancel(3)))
+    );
+    assert_eq!(server.receive(AT, ROUTE, &timeout), Ok(None));
+    assert!(server.answer(AT, 3, Ok(value(3))).is_err());
+    client.lost(AT, ROUTE);
+    assert_eq!(client.poll(), Some(Completion::Cancelled(1)));
+    assert_eq!(client.poll(), Some(Completion::Answer(2, value(2))));
+    assert_eq!(client.poll(), Some(Completion::Timeout(3)));
+    assert_eq!(client.poll(), None);
+}
+
+#[test]
+fn admission_and_untrusted_counts_are_bounded() {
+    // #3532.2,3,5,6. No reservation on the strength of a count or length.
+    let s = Settings {
+        peers: 1,
+        subscribers: 1,
+        calls: 1,
+        call_bytes: 1,
+        ..Settings::default()
+    };
+    let mut w = Writer::new(s, value(0)).unwrap();
+    let mut r = start(&mut w, A, s);
+    assert!(w.attach(AT, B, ROUTE).is_err());
+    assert!(w.attach(AT, A, ROUTE).is_err());
+    assert!(r.subscribe(AT, 11).is_err());
+    let batch = encode(w.poll(A).unwrap());
+    for range in [9..17, 17..21, 22..26] {
+        let mut bad = batch.clone();
+        bad[range].fill(255);
+        let mut reader = Reader::new(s, ROUTE);
+        reader.subscribe(AT, 1).unwrap();
+        control(&mut reader);
+        assert!(reader.receive(AT, ROUTE, &bad).is_err());
+        assert!(matches!(
+            reader.poll(),
+            Some(Event::State(State::Broken(_)))
+        ));
+        assert!(reader.poll().is_none());
+    }
+    r.receive(AT, ROUTE, &batch).unwrap();
+    sample(&mut r, 0);
+    let mut ack = control(&mut r);
+    ack[9..].fill(255);
+    assert!(w.receive(AT, A, ROUTE, &ack).is_err());
+    assert!(w.deadline().is_some());
+    let mut c = Calls::new(s, ROUTE);
+    let mut p = Calls::new(s, ROUTE);
+    assert!(c.ask(AT, Bytes::from([1, 2])).is_err());
+    let (_, m) = c.ask(AT, value(1)).unwrap();
+    let mut question = encode(m);
+    let mut bad = question.clone();
+    bad[9..13].fill(255);
+    assert!(p.receive(AT, ROUTE, &bad).is_err());
+    p.receive(AT, ROUTE, &question).unwrap();
+    question[8] = 2;
+    assert!(p.receive(AT, ROUTE, &question).is_err());
+    let answer = encode(p.answer(AT, 1, Ok(value(2))).unwrap());
+    c.receive(AT, ROUTE, &answer).unwrap();
+    assert!(c.ask(AT, value(2)).is_err());
+    assert_eq!(c.poll(), Some(Completion::Answer(1, value(2))));
+    assert_eq!(c.ask(AT, value(3)).unwrap().0, 2);
+}
+
+// #3532 fault model. Enumerate every permutation of a short trace. In each
+// order also omit, double, move to the end or truncate each message at each
+// byte. A missing tail is finally reported by the owner as binding loss.
+fn schedules(messages: &[Vec<u8>], mut run: impl FnMut(&[&[u8]])) {
+    fn visit(order: &mut [&[u8]], i: usize, run: &mut impl FnMut(&[&[u8]])) {
+        if i < order.len() {
+            for j in i..order.len() {
+                order.swap(i, j);
+                visit(order, i + 1, run);
+                order.swap(i, j);
+            }
+            return;
+        }
+        run(order);
+        for (pos, m) in order.iter().enumerate() {
+            let mut v = order.to_vec();
+            v.remove(pos);
+            run(&v);
+            v.push(m);
+            run(&v);
+            v.pop();
+            v.insert(pos, m);
+            v.insert(pos, m);
+            run(&v);
+            v.remove(pos);
+            for end in 0..m.len() {
+                v[pos] = &m[..end];
+                run(&v);
+            }
+        }
+    }
+    let mut order: Vec<_> = messages.iter().map(Vec::as_slice).collect();
+    visit(&mut order, 0, &mut run);
+}
+
+#[test]
+fn all_batch_orders_deliver_only_a_complete_prefix_then_break() {
+    // #3532.1,4,5. A cut through the second record cannot admit the first.
+    let s = Settings {
+        batch: 2,
+        ..Settings::default()
+    };
+    let mut w = Writer::new(s, value(0)).unwrap();
+    start(&mut w, A, s);
+    for n in 1..8 {
+        publish(&mut w, AT, n);
+    }
+    let messages: Vec<_> = std::iter::from_fn(|| w.poll(A)).map(encode).collect();
+    assert_eq!(messages.len(), 4);
+    schedules(&messages, |order| {
+        let mut r = Reader::new(s, ROUTE);
+        r.subscribe(AT, 1).unwrap();
+        control(&mut r);
+        let mut expected = 0;
+        let mut reason = Reason::Lost;
+        for m in order {
+            if m.len() != messages[0].len() {
+                assert!(r.receive(AT, ROUTE, m).is_err());
+                reason = Reason::Invalid;
+                break;
+            }
+            let first = m[26];
+            if first > expected {
+                assert!(r.receive(AT, ROUTE, m).is_err());
+                reason = Reason::Gap;
+                break;
+            }
+            r.receive(AT, ROUTE, m).unwrap();
+            if first == expected {
+                expected += 2;
+            }
+        }
+        r.lost(AT, ROUTE);
+        for m in &messages {
+            r.receive(AT, ROUTE, m).unwrap();
+        }
+        if expected > 0 {
+            sample(&mut r, 0);
+            for n in 1..expected {
+                change(&mut r, n);
+            }
+        }
+        state(&mut r, State::Broken(reason));
+        assert!(r.poll().is_none());
+    });
+}
+
+#[test]
+fn all_join_leave_orders_fence_earlier_interests() {
+    // #3532.2,4. Includes a leave before its join and a delayed old leave.
+    let s = Settings::default();
+    let mut r = Reader::new(s, ROUTE);
+    let mut messages = Vec::new();
+    for id in 1..=2 {
+        r.subscribe(AT, id).unwrap();
+        messages.push(control(&mut r));
+        r.leave(AT, id);
+        messages.push(control(&mut r));
+    }
+    r.subscribe(AT, 3).unwrap();
+    let fresh = control(&mut r);
+    schedules(&messages, |order| {
+        let mut w = Writer::new(s, value(0)).unwrap();
+        let mut r = Reader::new(s, ROUTE);
+        for id in 1..=3 {
+            r.subscribe(AT, id).unwrap();
+            if id < 3 {
+                r.leave(AT, id);
+            }
+        }
+        assert_eq!(control(&mut r), fresh);
+        w.attach(AT, A, ROUTE).unwrap();
+        let mut latest = 0;
+        for m in order {
+            if m.len() < 9 {
+                assert!(w.receive(AT, A, ROUTE, m).is_err());
+                break;
+            }
+            latest = latest.max(messages.iter().position(|b| b == m).unwrap() + 1);
+            w.receive(AT, A, ROUTE, m).unwrap();
+            assert_eq!(w.subscribed(A), latest % 2 == 1);
+        }
+        publish(&mut w, AT, 3);
+        w.receive(AT, A, ROUTE, &fresh).unwrap();
+        for old in &messages {
+            w.receive(AT, A, ROUTE, old).unwrap();
+        }
+        assert!(w.subscribed(A));
+        r.receive(AT, ROUTE, &encode(w.poll(A).unwrap())).unwrap();
+        assert!(w.poll(A).is_none());
+        sample(&mut r, 3);
+    });
+}
+
+#[test]
+fn all_receipt_orders_release_only_a_sent_prefix() {
+    // #3532.3. Include outstanding cycles already handed to the channel.
+    let s = Settings::default();
+    let times = [
+        AT,
+        AT.after(Duration::from_secs(1)),
+        AT.after(Duration::from_secs(2)),
+    ];
+    let mut w = Writer::new(s, value(0)).unwrap();
+    let mut r = start(&mut w, A, s);
+    let mut receipts = Vec::new();
+    for (i, t) in times.iter().enumerate() {
+        if i != 0 {
+            publish(&mut w, *t, i as u8);
+        }
+        receive(&mut w, A, &mut r, *t);
+        if i == 0 {
+            sample(&mut r, 0);
+        } else {
+            change(&mut r, i as u8);
+        }
+        receipts.push(control(&mut r));
+    }
+    schedules(&receipts, |order| {
+        let mut w = Writer::new(s, value(0)).unwrap();
+        start(&mut w, A, s);
+        publish(&mut w, times[1], 1);
+        publish(&mut w, times[2], 2);
+        w.poll(A).unwrap();
+        let mut through = 0;
+        for m in order {
+            if m.len() < receipts[0].len() {
+                assert!(w.receive(times[2], A, ROUTE, m).is_err());
+                break;
+            }
+            w.receive(times[2], A, ROUTE, m).unwrap();
+            through = through.max(usize::from(m[16]));
+            assert_eq!(w.deadline(), times.get(through).map(|t| t.after(s.age)));
+        }
+        w.tick(times[2].after(s.age));
+        assert_eq!(w.subscribed(A), through == 3);
+    });
+}
+
+#[test]
+fn all_call_orders_execute_once_and_finish_every_number() {
+    // #3532.6. Questions share an ordered path. Replies may pass each other.
+    let s = Settings::default();
+    let mut client = Calls::new(s, ROUTE);
+    let mut server = Calls::new(s, ROUTE);
+    let questions: Vec<_> = (1..=3)
+        .map(|n| encode(client.ask(AT, value(n)).unwrap().1))
+        .collect();
+    for q in &questions {
+        server.receive(AT, ROUTE, q).unwrap();
+    }
+    let replies = [
+        encode(server.answer(AT, 1, Ok(value(1))).unwrap()),
+        encode(server.answer(AT, 2, Err(value(2))).unwrap()),
+        encode(server.answer(AT, 3, Ok(value(3))).unwrap()),
+    ];
+    schedules(&questions, |order| {
+        let mut p = Calls::new(s, ROUTE);
+        let mut seen = 0;
+        for m in order {
+            let got = p.receive(AT, ROUTE, m);
+            if m.len() != questions[0].len() || m[8] > seen + 1 {
+                assert!(got.is_err());
+                break;
+            }
+            if m[8] <= seen {
+                assert_eq!(got, Ok(None));
+            } else {
+                seen += 1;
+                assert_eq!(
+                    got,
+                    Ok(Some(Request::Ask {
+                        number: u64::from(seen),
+                        body: value(seen)
+                    }))
+                );
+            }
+        }
+        p.lost(AT, ROUTE);
+        for m in &questions {
+            assert!(p.receive(AT, ROUTE, m).is_err());
+        }
+    });
+    schedules(&replies, |order| {
+        let mut c = Calls::new(s, ROUTE);
+        for n in 1..=3 {
+            c.ask(AT, value(n)).unwrap();
+        }
+        let mut taken = [false; 3];
+        for m in order {
+            if m.len() != replies[0].len() {
+                assert!(c.receive(AT, ROUTE, m).is_err());
+                break;
+            }
+            c.receive(AT, ROUTE, m).unwrap();
+            taken[usize::from(m[8] - 1)] = true;
+        }
+        c.lost(AT, ROUTE);
+        let mut done = [false; 3];
+        while let Some(result) = c.poll() {
+            let n = match &result {
+                Completion::Answer(n, _)
+                | Completion::Error(n, _)
+                | Completion::Lost(OutcomeUnknown { number: n }) => *n,
+                _ => panic!("unexpected retirement"),
+            };
+            let i = n as usize - 1;
+            assert!(!done[i]);
+            done[i] = true;
+            assert_eq!(
+                result,
+                if !taken[i] {
+                    Completion::Lost(OutcomeUnknown { number: n })
+                } else if n == 2 {
+                    Completion::Error(n, value(2))
+                } else {
+                    Completion::Answer(n, value(n as u8))
+                }
+            );
+        }
+        assert_eq!(done, [true; 3]);
+    });
+}
+
+#[test]
+fn loss_carries_unknown_outcome_and_does_not_move_the_callers_deadline() {
+    // #3532.6. Same error whether the service executed the question or not.
+    let due = AT.after(Duration::from_secs(1));
+    for acted in [false, true] {
+        let mut c = Calls::new(Settings::default(), ROUTE);
+        let mut p = Calls::new(Settings::default(), ROUTE);
+        let (number, m) = c.ask(AT, value(0)).unwrap();
+        if acted {
+            p.receive(AT, ROUTE, &encode(m)).unwrap();
+            p.answer(AT, number, Ok(value(42))).unwrap();
+        }
+        c.lost(AT, ROUTE);
+        let Some(Completion::Lost(unknown)) = c.poll() else {
+            panic!("expected loss")
+        };
+        assert_eq!(unknown.number, number);
+        assert_eq!(
+            unknown.to_string(),
+            "request 1 lost, whether the service did the work is unknown"
+        );
+        // The caller still runs its original deadline. No second result.
+        assert!(c.timeout(due, number).is_none());
+        assert!(c.poll().is_none());
+    }
+}
+
+#[test]
+fn all_orders_of_break_and_data_fence_the_next_join() {
+    // #3532.4. Withdrawal or loss can precede the last data. Even a late
+    // break on the same channel cannot affect a newer interest.
+    let s = Settings::default();
+    let mut w = Writer::new(s, value(30)).unwrap();
+    start(&mut w, A, s);
+    let initial = encode(w.poll(A).unwrap());
+    w.withdraw(AT);
+    let stop = encode(w.poll(A).unwrap());
+    let messages = [initial, stop];
+    schedules(&messages, |order| {
+        let mut w = Writer::new(s, value(30)).unwrap();
+        let mut r = start(&mut w, A, s);
+        let mut accepted = false;
+        let mut reason = Reason::Lost;
+        for m in order {
+            if *m == messages[0] {
+                r.receive(AT, ROUTE, m).unwrap();
+                accepted = true;
+            } else if *m == messages[1] {
+                r.receive(AT, ROUTE, m).unwrap();
+                reason = Reason::Withdrawn;
+                break;
+            } else {
+                assert!(r.receive(AT, ROUTE, m).is_err());
+                reason = Reason::Invalid;
+                break;
+            }
+        }
+        r.lost(AT, ROUTE);
+        if accepted {
+            sample(&mut r, 30);
+        }
+        state(&mut r, State::Broken(reason));
+        publish(&mut w, AT, 32);
+        r.restart(AT, ROUTE).unwrap();
+        w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+        for old in &messages {
+            r.receive(AT, ROUTE, old).unwrap();
+        }
+        receive(&mut w, A, &mut r, AT);
+        sample(&mut r, 32);
+    });
+}
+
+#[test]
+fn all_orders_of_request_and_cancellation_do_work_at_most_once() {
+    // #3532.6. A cancellation arriving before its question fails closed.
+    let s = Settings::default();
+    let mut c = Calls::new(s, ROUTE);
+    let (q, m) = c.ask(AT, value(0)).unwrap();
+    let messages = [encode(m), encode(c.cancel(AT, q).unwrap())];
+    schedules(&messages, |order| {
+        let mut p = Calls::new(s, ROUTE);
+        let mut asked = false;
+        let mut cancelled = false;
+        for m in order {
+            let result = p.receive(AT, ROUTE, m);
+            if *m == messages[0] {
+                let request = Request::Ask {
+                    number: q,
+                    body: value(0),
+                };
+                assert_eq!(result, Ok((!asked).then_some(request)));
+                asked = true;
+            } else if *m == messages[1] && asked {
+                assert_eq!(result, Ok((!cancelled).then_some(Request::Cancel(q))));
+                cancelled = true;
+            } else {
+                assert!(result.is_err());
+                break;
+            }
+        }
+        p.lost(AT, ROUTE);
+        assert!(p.answer(AT, q, Ok(value(0))).is_err());
+    });
+}
+
+#[test]
+fn every_binding_field_fences_old_data_and_replies() {
+    // #3532.4,6. Even when join and request numbers coincide.
+    let s = Settings::default();
+    let mut w = Writer::new(s, value(1)).unwrap();
+    let mut r = start(&mut w, A, s);
+    let sample_message = encode(w.poll(A).unwrap());
+    let mut c = Calls::new(s, ROUTE);
+    let mut p = Calls::new(s, ROUTE);
+    let (_, question) = c.ask(AT, value(1)).unwrap();
+    p.receive(AT, ROUTE, &encode(question)).unwrap();
+    let answer = encode(p.answer(AT, 1, Ok(value(42))).unwrap());
+    for old in [
+        Binding {
+            provider: ProcessId(70),
+            ..ROUTE
+        },
+        Binding {
+            grant: Grant(70),
+            ..ROUTE
+        },
+        Binding {
+            session: SessionId(70),
+            ..ROUTE
+        },
+        Binding {
+            channel: ChannelId(70),
+            ..ROUTE
+        },
+    ] {
+        w.detach(AT, A, old);
+        assert!(w.subscribed(A));
+        assert!(r.receive(AT, old, &sample_message).is_err());
+        r.lost(AT, old);
+        assert!(r.poll().is_none());
+        assert!(c.receive(AT, old, &answer).is_err());
+        c.lost(AT, old);
+        assert!(c.poll().is_none());
+    }
+    r.receive(AT, ROUTE, &sample_message).unwrap();
+    sample(&mut r, 1);
+    c.receive(AT, ROUTE, &answer).unwrap();
+    assert_eq!(c.poll(), Some(Completion::Answer(1, value(42))));
+}
+
+#[test]
+fn oversize_sample_is_released_and_the_next_join_can_fit() {
+    // #3532.3,4. An inadmissible sample must not pin storage indefinitely.
+    let s = Settings {
+        bytes: 8,
+        ..Settings::default()
+    };
+    let large = Bytes::from([0; 32]);
+    let mut w = Writer::new(s, large.clone()).unwrap();
+    assert_eq!(Bytes::strong_count(&large), 1);
+    let mut r = start(&mut w, A, s);
+    receive(&mut w, A, &mut r, AT);
+    state(&mut r, State::Broken(Reason::Bytes));
+    publish(&mut w, AT, 7);
+    r.restart(AT, ROUTE).unwrap();
+    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+    receive(&mut w, A, &mut r, AT);
+    sample(&mut r, 7);
+}
+
+#[test]
+fn blocks_preserve_a_frozen_batch_while_the_writer_advances() {
+    // #3532.1,5 and hgl_std#127 point 6. A paused send shares its source.
+    let s = Settings::default();
+    let data = Bytes::from([42; 1024]);
+    let mut w = Writer::new(s, data.clone()).unwrap();
+    let mut r = start(&mut w, A, s);
+    let mut message = w.poll(A).unwrap();
+    assert_eq!(message.fill(&mut []), (0, false));
+    let mut out = vec![0; 100];
+    assert_eq!(message.fill(&mut out), (100, false));
+    publish(&mut w, AT, 1);
+    assert!(Bytes::strong_count(&data) > 1);
+    out.extend(encode(message));
+    r.receive(AT, ROUTE, &out).unwrap();
+    state(&mut r, State::Connected);
+    assert!(matches!(r.poll(),Some(Event::Sample(v)) if v == data));
+    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+    assert_eq!(Bytes::strong_count(&data), 1);
+    receive(&mut w, A, &mut r, AT);
+    change(&mut r, 1);
 }
