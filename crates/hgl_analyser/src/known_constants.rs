@@ -4,7 +4,7 @@
 //! helpers and configured labels. `const_inputs`, the pattern reader and
 //! the typer ask it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::Location;
@@ -115,6 +115,10 @@ pub(crate) struct Reader<'a> {
     pub(crate) helper_reads: usize,
     /// False where a call of a string helper stays unread.
     pub(crate) read_string_helpers: bool,
+    /// Only switch labels may follow configured value implementations.
+    read_configured: bool,
+    /// Selected ordinary results in the HIR currently being walked (SVC-13).
+    composed: Option<&'a HashMap<*const Expr, Expr>>,
 }
 
 /// Normalize a known value in an immediate anonymous call's lexical scope.
@@ -135,14 +139,42 @@ pub(crate) fn immediate_value(
     reader.read(expression, INPUT_DEPTH, &generics)
 }
 
-/// EXPR-13, GEN-5, CTRL-6: read a configured label through its selected
-/// implementation. Only a single return is supported, with no calls to
-/// string helpers. The arguments and return share one reader budget.
-pub(crate) fn configured_symbol(
+/// SVC-13, EXPR-7: read a projection or operation with the ordinary
+/// results the channel walk has already selected, under one reader budget.
+pub(crate) fn composed_value(
+    program: &Program,
+    expression: &Expr,
+    locals: &[(LocalId, Rc<Expr>)],
+    results: &HashMap<*const Expr, Expr>,
+) -> Option<Expr> {
+    let mut reader = Reader::new(program);
+    reader.locals = Some(locals);
+    reader.read_string_helpers = false;
+    reader.composed = Some(results);
+    reader.read(expression, INPUT_DEPTH, &[]).ok()
+}
+
+/// EXPR-13, GEN-5, CTRL-6: read a configured label, including builtin
+/// expressions around configured symbols. Leave other labels to the
+/// source reader and the memoized placement check.
+pub(crate) fn configured_label(
     program: &Program,
     expression: &Expr,
     instance: &[(Location, GenericArgument)],
 ) -> Option<Expr> {
+    let mut configured = false;
+    expression.walk(&mut |part| configured |= configured_call(part).is_some());
+    if !configured {
+        return None;
+    }
+    let mut reader = Reader::new(program);
+    reader.read_string_helpers = false;
+    reader.read_configured = true;
+    let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
+    reader.read(expression, INPUT_DEPTH, &generics).ok()
+}
+
+fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
     let ExprKind::Call {
         callee,
         form,
@@ -157,36 +189,7 @@ pub(crate) fn configured_symbol(
         Form::Unary(_) => 1,
         Form::Named => return None,
     };
-    let (module, declaration) = callee.declaration()?;
-    if arguments.len() <= operands
-        || !matches!(
-            program.modules[module].declarations[declaration].kind,
-            crate::DeclarationKind::Implementation(Role::Value, _)
-        )
-    {
-        return None;
-    }
-    let mut reader = Reader::new(program);
-    reader.read_string_helpers = false;
-    let body = reader
-        .callable_body((module, declaration), arguments.len())
-        .ok()?;
-    let [
-        Stmt::Return {
-            value: Some(result),
-            ..
-        },
-    ] = body.statements.as_slice()
-    else {
-        return None;
-    };
-    // GEN-7 I8: the caller's parameters are in scope in the operands
-    // and configuration, but not in the selected implementation.
-    let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
-    let locals = reader
-        .bind_arguments(arguments, INPUT_DEPTH, &generics)
-        .ok()?;
-    reader.in_local_scope(result, INPUT_DEPTH, &locals).ok()
+    (arguments.len() > operands).then_some((callee.declaration()?, arguments))
 }
 
 impl<'a> Reader<'a> {
@@ -200,6 +203,8 @@ impl<'a> Reader<'a> {
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
+            read_configured: false,
+            composed: None,
         }
     }
 
@@ -275,6 +280,17 @@ impl<'a> Reader<'a> {
 
         let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
         self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+        // Node identity distinguishes equal-span expressions in this walk.
+        // No pointer is dereferenced or retained after the read.
+        let expression = self
+            .composed
+            .and_then(|results| results.get(&std::ptr::from_ref(expression)))
+            .unwrap_or(expression);
+        if self.read_configured
+            && let Some((id, arguments)) = configured_call(expression)
+        {
+            return self.configured_result(id, arguments, next, generics);
+        }
         let kind = match &expression.kind {
             ExprKind::Literal(value) => {
                 if let Value::Str(text) = value {
@@ -536,6 +552,40 @@ impl<'a> Reader<'a> {
             category: ValueCategory::Value,
             widened: false,
         })
+    }
+
+    /// EXPR-13, GEN-7 I8: evaluate the arguments in the caller's instance.
+    /// A single return sees only the implementation's own parameters.
+    fn configured_result(
+        &mut self,
+        id: Declaration,
+        arguments: &[Argument],
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::Unread;
+        if !matches!(
+            self.program.modules[id.0].declarations[id.1].kind,
+            crate::DeclarationKind::Implementation(Role::Value, _)
+        ) || self.reading.contains(&(id, None))
+        {
+            return Err(Unread);
+        }
+        let body = self.callable_body(id, arguments.len())?;
+        let [
+            Stmt::Return {
+                value: Some(result),
+                ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            return Err(Unread);
+        };
+        let locals = self.bind_arguments(arguments, depth, generics)?;
+        self.reading.push((id, None));
+        let read = self.in_local_scope(result, depth, &locals);
+        self.reading.pop();
+        read
     }
 
     /// Only a fixed signature with one ordinary argument per parameter
@@ -840,6 +890,8 @@ impl<'a> Reader<'a> {
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
+            read_configured: self.read_configured,
+            composed: None,
         };
         let read = scope.read(expression, depth, &[]);
         self.steps_left = scope.steps_left;
@@ -925,7 +977,13 @@ impl<'a> Reader<'a> {
         } else {
             return Err(Unread);
         };
-        operation_result(value, calculated).ok_or(Unread)
+        Ok(Expr {
+            kind: ExprKind::Literal(calculated.literal().ok_or(Unread)?),
+            at: value.at,
+            ty: value.ty.clone(),
+            category: ValueCategory::Value,
+            widened: false,
+        })
     }
 
     /// The components of one joined pattern share the same depth budget.
@@ -956,21 +1014,6 @@ impl<'a> Reader<'a> {
         }
         Ok(text)
     }
-}
-
-/// A builtin result at its original site. Keep the reader's text limit
-/// when the channel walk has already evaluated the operands separately.
-pub(crate) fn operation_result(value: &Expr, result: ConstantValue) -> Option<Expr> {
-    if matches!(&result, ConstantValue::Str(text) if text.len() > INPUT_BUDGET) {
-        return None;
-    }
-    Some(Expr {
-        kind: ExprKind::Literal(result.literal()?),
-        at: value.at,
-        ty: value.ty.clone(),
-        category: ValueCategory::Value,
-        widened: false,
-    })
 }
 
 /// A user's named candidate can run value code. Fold only the checked

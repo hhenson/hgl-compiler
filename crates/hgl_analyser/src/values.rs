@@ -258,6 +258,46 @@ use {
     typer::{Mark, REREADS},
 };
 
+/// GEN-5, CTRL-6: only fixed value candidates with configuration can
+/// supply a label. A body with its own switch needs the ordinary flow
+/// pass and cannot be evaluated as a single return by the label reader.
+fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, HashSet<usize>> {
+    let symbols = control::label_symbols(&program.body_tree);
+    let mut candidates = std::collections::BTreeMap::new();
+    if symbols.is_empty() {
+        return candidates;
+    }
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, declaration) in module.declarations.iter().enumerate() {
+            if matches!(
+                declaration.kind,
+                DeclarationKind::Implementation(Role::Value, _)
+            ) && let Some(&operands) = symbols.get(declaration.name.as_str())
+                && let Some(Detail::Callable(signature)) = module.details.get(position)
+                && signature.generics.is_empty()
+                && signature.parameters.len() > operands
+                && !program
+                    .body_tree
+                    .owner(declaration.typing_owner())
+                    .terms
+                    .iter()
+                    .any(|term| {
+                        matches!(
+                            term,
+                            crate::body::Term::Select {
+                                subject: Some(_),
+                                ..
+                            }
+                        )
+                    })
+            {
+                candidates.entry(index).or_default().insert(position);
+            }
+        }
+    }
+    candidates
+}
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,
@@ -320,7 +360,14 @@ pub(crate) fn check(
         program.modules[index].constants = constants;
         program.modules[index].direct_anonymous = direct.into_inner();
     }
-    for index in 0..program.modules.len() {
+    // CTRL-6: publish configured implementations before judging switch
+    // flow. Each declaration keeps its original slot and is typed once.
+    let candidates = label_candidates(program);
+    let early_modules = candidates.keys().map(|&index| (index, true));
+    let modules = (0..program.modules.len()).map(|index| (index, false));
+    for (index, early) in early_modules.chain(modules) {
+        let published = candidates.get(&index);
+        let mut selected = std::mem::take(&mut program.modules[index].selecting);
         let module = &program.modules[index];
         let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
@@ -331,10 +378,10 @@ pub(crate) fn check(
             applications: &calls,
             selecting: &selecting,
         };
-        let mut bodies = Vec::with_capacity(module.declarations.len());
+        let mut bodies = vec![None; module.declarations.len()];
         // The calls each body selects for each instance, by the
         // declaration whose body it is.
-        let mut selected = Vec::with_capacity(module.declarations.len());
+        selected.resize_with(module.declarations.len(), Vec::new);
         let mut graph_sources = Vec::new();
         let mut graph_return_checks = Vec::with_capacity(module.declarations.len());
         let mut deferred_type_fits = Vec::new();
@@ -345,7 +392,11 @@ pub(crate) fn check(
         let mut expectations = Vec::with_capacity(module.declarations.len());
         let mut expect_selected = Vec::with_capacity(module.declarations.len());
         for (position, declaration) in module.declarations.iter().enumerate() {
-            {
+            let candidate = published.is_some_and(|positions| positions.contains(&position));
+            if early && !candidate {
+                continue;
+            }
+            if !early {
                 let of_struct;
                 let header_signature = match module.details.get(position) {
                     Some(Detail::Callable(signature)) => signature,
@@ -372,6 +423,7 @@ pub(crate) fn check(
             let generic_field_loop = Cell::new(false);
             let body_inferred_keys = RefCell::new(Vec::new());
             let body = match (&declaration.kind, module.details.get(position)) {
+                _ if candidate && !early => None,
                 // FN-1: a `const fn`. GEN-4: "an `impl const fn` a value
                 // candidate", whose body is a value function's.
                 (
@@ -505,8 +557,11 @@ pub(crate) fn check(
             if let Some(body) = &body {
                 candidates::record_tag_tests(body, &mut calls);
             }
-            bodies.push(body);
-            selected.push(calls);
+            bodies[position] = body;
+            selected[position].extend(calls);
+            if early {
+                continue;
+            }
             graph_return_checks.push(check_return);
             // FN-20: the `expect` lines, read where the declaration is.
             let (lines, calls) = match module.details.get(position) {
@@ -532,6 +587,19 @@ pub(crate) fn check(
             };
             expectations.push(lines);
             expect_selected.push(calls);
+        }
+        if early {
+            for body in bodies.iter_mut().flatten() {
+                lifting::record(program, body, false);
+            }
+            let module = &mut program.modules[index];
+            module.bodies = bodies;
+            module.selecting = selected;
+            module.direct_anonymous.extend(direct.into_inner());
+            apply_resolved_written(module, resolved_written.into_inner());
+            program.deferred_type_fits.extend(deferred_type_fits);
+            program.generic_field_loops.extend(generic_field_loops);
+            continue;
         }
         for &(file_index, owner) in &module.instantiations {
             let body = tree.owner(owner);
@@ -700,6 +768,11 @@ pub(crate) fn check(
                 let mut body = default.into_body();
                 lifting::record(program, &mut body, false);
                 *slot = Some(hir::DefaultExpr::from_body(body));
+            }
+        }
+        if let Some(positions) = published {
+            for &position in positions {
+                bodies[position] = program.modules[index].bodies[position].take();
             }
         }
         apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());

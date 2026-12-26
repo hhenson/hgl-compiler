@@ -2359,6 +2359,47 @@ pub(crate) fn covers_every_value(
     covered.len() + pending >= size
 }
 
+/// CTRL-6, EXPR-13: the configured symbols a switch label can need.
+/// Follow the labels' input edges once per owner, including nested uses.
+pub(super) fn label_symbols(tree: &crate::body::BodyStore) -> HashMap<&'static str, usize> {
+    use crate::body::terms::{CoreName, Role};
+    let mut symbols = HashMap::new();
+    for owner in &tree.owners {
+        let labels = owner
+            .terms
+            .iter()
+            .flat_map(|term| match term {
+                Term::Select { arms, .. } => arms.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|arm| match arm.test {
+                Match::Label(label) => Some(label),
+                _ => None,
+            });
+        for reached in crate::body::walk::reached(owner, labels) {
+            let Term::Apply {
+                head: Head::Identity(symbol),
+                inputs,
+            } = owner.term(reached.term)
+            else {
+                continue;
+            };
+            let operands = match symbol {
+                CoreName::Binary(_) => 2,
+                CoreName::Unary(_) => 1,
+                _ => continue,
+            };
+            if inputs
+                .iter()
+                .any(|input| matches!(input.role, Role::Configuration(_)))
+            {
+                symbols.insert(symbol.identity(), operands);
+            }
+        }
+    }
+    symbols
+}
+
 /// EXPR-13, CTRL-6: convert the selected implementation's result just
 /// like a literal or enum member supplied by placement.
 fn configured_label(
@@ -2366,7 +2407,7 @@ fn configured_label(
     label: &Expr,
     instance: &[(Location, Argument)],
 ) -> Option<ConstantValue> {
-    let result = crate::known_constants::configured_symbol(program, label, instance)?;
+    let result = crate::known_constants::configured_label(program, label, instance)?;
     placed_label_constant(program, &result, 0, &mut HashMap::new())
 }
 

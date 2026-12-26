@@ -14,7 +14,7 @@
 //! is known. What only the building of the graph shows fails its construction
 //! (hgl-compiler#1997).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -118,11 +118,6 @@ impl Count<'_> {
         if let Some((stop, left, right)) = ordinary_link(value) {
             return self.logical(stop, left, right, sites);
         }
-        if value.category == ValueCategory::Value
-            && crate::known_constants::builtin_operation(self.program, value)
-        {
-            return self.operation(value, sites);
-        }
         let before = self.bindings.len();
         let result = match &value.kind {
             ExprKind::Block { statements, value } => {
@@ -140,31 +135,33 @@ impl Count<'_> {
                 self.branch(condition, then, otherwise.as_deref(), sites)
             }
             _ => {
-                walk_block_nodes_if(&[], Some(value), &mut |node| self.node(node, sites));
-                ImmediateValues::new(self.program, &[], &self.bindings).read(value)
+                let mut results = HashMap::new();
+                walk_block_nodes_if(&[], Some(value), &mut |node| {
+                    if let Node::Expression(part) = node
+                        && (matches!(part.kind, ExprKind::Block { .. })
+                            || matches!(&part.kind, ExprKind::If { condition, .. }
+                                if condition.category != ValueCategory::Connection)
+                            || ordinary_link(part).is_some())
+                    {
+                        // EXPR-7: keep selected entries for the projection
+                        // reader, visiting each composed operand only once.
+                        if let Some(result) = self.evaluated(part, sites) {
+                            results.insert(std::ptr::from_ref(part), result);
+                        }
+                        return false;
+                    }
+                    self.node(node, sites)
+                });
+                crate::known_constants::composed_value(
+                    self.program,
+                    value,
+                    &self.bindings,
+                    &results,
+                )
             }
         };
         self.bindings.truncate(before);
         result
-    }
-
-    /// EXPR-6, CTRL-10: use the results of selected operands, whose
-    /// local bindings are gone by the time the operator runs.
-    fn operation(&mut self, value: &Expr, sites: &mut Sites) -> Option<Expr> {
-        let mut operand = |input| match self.evaluated(input, sites)?.kind {
-            ExprKind::Literal(literal) => Some(ConstantValue::from(literal)),
-            _ => None,
-        };
-        let result = if let Some((operator, left, right)) = value.kind.binary() {
-            // Both operands compose even if the first value is unknown.
-            let left = operand(left);
-            let right = operand(right);
-            crate::constant::combined(operator, &left?, &right?)
-        } else {
-            let (operator, input) = value.kind.unary()?;
-            crate::constant::negated_or_not(operator, &operand(input)?)
-        };
-        crate::known_constants::operation_result(value, result)
     }
 
     /// EXPR-6, EXPR-20: an unknown prefix makes the right operand

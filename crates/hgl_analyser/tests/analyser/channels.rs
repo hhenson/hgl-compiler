@@ -1411,6 +1411,86 @@ adaptor temporal serves heard {
     );
 }
 
+/// CTRL-6, FN-7: declaration checks see a same-module implementation
+/// even before its written definition and without any call to the function.
+#[test]
+fn configured_labels_decide_coverage_and_duplicates_at_declaration() {
+    channels(
+        r#"const fn covered(fast: bool) -> i64 {
+    switch fast {
+        case 0 =={forced: false} 0: return 1
+        case true: return 2
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+const fn repeated(fast: bool) -> i64 {
+    switch fast {
+        case 0 =={forced: true} 0: return 1
+        case true: return 2 #! type/switch.duplicate_label CTRL-6
+        default: return 3
+    }
+}
+"#,
+    );
+}
+
+/// CTRL-6, GEN-7 I8: a builtin consumes a configured result on reread
+/// (coverage) and when placing a body that has a returning default.
+#[test]
+fn configured_labels_inside_builtin_operators() {
+    channels(
+        r#"impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+const fn reread<const Key: i64, const Force: bool>(fast: bool) -> i64 {
+    switch fast {
+        case !(Key =={forced: Force} 0): return 1
+        case false: return 2
+    }
+}
+const fn placed<const Key: i64, const Force: bool>(fast: bool) -> i64 {
+    switch fast {
+        case (Key =={forced: Force} 0) == false: return 1
+        case false: return 2
+        default: return 3
+    }
+}
+test distinct {
+    assert reread<0, false>(true) == 1
+    assert placed<0, false>(true) == 1
+}
+test repeated {
+    assert reread<0, true>(true) == 1 #! type/switch.duplicate_label CTRL-6
+    assert placed<0, true>(true) == 1 #! type/switch.duplicate_label CTRL-6
+}
+"#,
+    );
+}
+
+/// EXPR-6, EXPR-7, SVC-13: projecting a known entry keeps the result
+/// of the ordinary expression that computed it.
+#[test]
+fn ordinary_projections_use_nested_results() {
+    channels(
+        r#"struct Flag { on: bool }
+adaptor skipped{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if [fast || true][0] { } else { wire(wire(1)) }
+    if Flag(on: fast && false).on { wire(wire(1)) }
+    let settings: dict<str, bool> = ["set": fast || true]
+    if settings["set"] { } else { wire(wire(1)) }
+    let flags = [fast || true]
+    if flags[0] { } else { wire(wire(1)) }
+    if ([{ sink(1)
+        fast || true }][0]) { sink(2) } #! local:type/channel.call SVC-13
+}
+adaptor possible{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if [fast || false][0] { } else { wire(wire(1)) } #! local:type/channel.call SVC-13
+    if Flag(on: fast && true).on { wire(wire(1)) } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
 // ---- The receiving forms (SVC-16) ----
 
 /// The table of SVC-16: `atomic<list<delta<R>>>` for `burst`, and R for
