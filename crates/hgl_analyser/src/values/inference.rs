@@ -3,7 +3,13 @@
 //! of the rest (GEN-2, GEN-8, GEN-12, GEN-13). Part of the typing pass
 //! ([`super`]).
 
-use super::unification::{bare_parameter, expanded_pack, infer, tuple_pack_cardinality, type_pack};
+use super::unification::{
+    bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
+};
+pub(super) use super::unification::{
+    has_tuple_equation, infer_equations, revisit_tuple_inputs, settle_tuple_inputs,
+    tuple_pack_bindings, tuple_pack_fits,
+};
 use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Predicate, Term};
 use crate::values::{SourceUse, operands::ungrouped};
@@ -4371,59 +4377,6 @@ pub(super) fn reference_equations<'t>(
         .collect()
 }
 
-/// FN-17b/d: compare the known parts of every occurrence of the
-/// same parameter, without committing a partial type as its binding.
-fn infer_callback_parts(
-    equations: &[(&Type, &Type)],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) -> bool {
-    // Resolve the widths first so that even a tuple split by a later
-    // equation contributes every capture on the comparison pass.
-    infer_equations(equations, generics, found);
-    let mut parts: Vec<(Location, Type)> = Vec::new();
-    let mut conflict = false;
-    let mut compare = |at, ty: &Type| {
-        conflict |= parts.iter().any(|(other, known)| {
-            *other == at && crate::declared::same_type(known, ty) == Some(false)
-        });
-        parts.push((at, ty.clone()));
-    };
-    for (pattern, expected) in equations {
-        super::unification::infer_with_parts(pattern, expected, generics, found, &mut compare);
-    }
-    // GEN-10d: a later tuple may fill a hole in the first capture.
-    // Its type then constrains member lookups and value pack inputs.
-    for (at, part) in parts {
-        if let Type::Tuple(types) = part
-            && let Some(index) = generics
-                .iter()
-                .position(|g| g.at == at && matches!(g.kind, GenericKind::Pack { .. }))
-            && let Some(Argument::Type(Type::Tuple(slots))) = &mut found[index]
-        {
-            for (slot, ty) in slots.iter_mut().zip(types) {
-                if !whole(slot) && whole(&ty) {
-                    *slot = ty;
-                }
-            }
-        }
-    }
-    !conflict
-}
-
-/// Learn from every equation in order, then again from those that still
-/// name an unknown until none adds a binding (GEN-2, GEN-3).
-pub(super) fn infer_equations(
-    equations: &[(&Type, &Type)],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) {
-    for (pattern, actual) in equations {
-        infer(pattern, actual, generics, found);
-    }
-    settle_tuple_inputs(equations, generics, found);
-}
-
 /// The source and raw arguments shared across trials of a reference.
 pub(super) struct ReferenceBindings<'a> {
     /// The arguments at the written reference, when present.
@@ -5175,117 +5128,6 @@ pub(super) fn may_widen(found: &Option<Argument>) -> bool {
         Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
         _ => false,
     }
-}
-
-/// GEN-3 and GEN-10: retain tuple-pack equations in these input
-/// containers, including a named type's generic arguments, such as the
-/// `tuple<...Us, ...Vs>` of `Boxed<tuple<...Us, ...Vs>>`. This discovers
-/// evidence; infer still performs every binding.
-pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bool {
-    match ty {
-        // GEN-31 (proposed): a struct's arguments that expand a pack are
-        // an equation as a tuple's elements are.
-        Type::Named { arguments, .. } => arguments.iter().any(|argument| {
-            matches!(argument, Argument::Type(ty)
-                if expanded_pack(ty, generics).is_some() || has_tuple_equation(ty, generics))
-        }),
-        Type::Tuple(elements) => elements.iter().any(|element| {
-            expanded_pack(element, generics).is_some() || has_tuple_equation(element, generics)
-        }),
-        Type::List { element, .. } | Type::Nullable(element) | Type::Set(element) => {
-            has_tuple_equation(element, generics)
-        }
-        Type::Dict { key, value } | Type::Result { value, error: key } => {
-            has_tuple_equation(key, generics) || has_tuple_equation(value, generics)
-        }
-        _ => false,
-    }
-}
-
-/// GEN-3, GEN-10: revisit tuple equations until no new generic is bound.
-/// Once the widths are known the split can still decide a scalar.
-/// Each pass adds a binding or terminates; it never guesses a partition.
-pub(super) fn settle_tuple_inputs(
-    inputs: &[(&Type, &Type)],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) {
-    revisit_tuple_inputs(inputs, generics, found, infer);
-}
-
-/// GEN-2b, GEN-10: replay can require complete bindings where
-/// the initial reading also records provisional pack widths.
-pub(super) fn revisit_tuple_inputs(
-    inputs: &[(&Type, &Type)],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-    learn: impl Fn(&Type, &Type, &[GenericParameter], &mut [Option<Argument>]),
-) {
-    loop {
-        let before = found.iter().filter(|argument| argument.is_some()).count();
-        for (pattern, actual) in inputs {
-            if generics
-                .iter()
-                .zip(found.iter())
-                .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
-            {
-                learn(pattern, actual, generics, found);
-            }
-        }
-        if before == found.iter().filter(|argument| argument.is_some()).count() {
-            break;
-        }
-    }
-}
-
-/// GEN-7 and GEN-10: a tuple capture satisfies the callee's cardinality
-/// for all lengths admitted by the declaration that forwards it.
-pub(super) fn tuple_pack_fits(
-    pack: &hir::TypePackArgument,
-    generic: &GenericParameter,
-    enclosing: &[GenericParameter],
-    program: &Program,
-) -> bool {
-    let GenericKind::Pack { minimum, maximum } = generic.kind else {
-        return true;
-    };
-    let (lower, upper) = tuple_pack_cardinality(pack, enclosing, program);
-    lower >= minimum && maximum.is_none_or(|maximum| upper.is_some_and(|upper| upper <= maximum))
-}
-
-/// Move tuple-captured sequences into the same pack table used by value
-/// packs and reflection. Generic argument slots retain the existing unknown
-/// marker: a pack is never substituted as a single tuple-valued type.
-pub(super) fn tuple_pack_bindings(
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-    enclosing: &[GenericParameter],
-) -> Vec<hir::TypePackArgument> {
-    let mut packs = Vec::new();
-    for (index, generic) in generics.iter().enumerate() {
-        if matches!(generic.kind, GenericKind::Pack { .. })
-            && let Some(Argument::Type(Type::Tuple(types))) = &mut found[index]
-        {
-            let mut sources = Vec::new();
-            for ty in types.iter() {
-                if let Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } = ty
-                    && enclosing.iter().any(|generic| {
-                        generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
-                    })
-                    && !sources.contains(at)
-                {
-                    sources.push(*at);
-                }
-            }
-            let types = std::mem::take(types);
-            let mut captured = hir::TypePackArgument::positional(index, types);
-            captured.forwarded_from = sources.first().copied();
-            captured.tuple_sources = sources;
-            packs.push(captured);
-            found[index] = Some(Argument::Type(Type::Unknown));
-        }
-    }
-    packs
 }
 
 /// The number of entries written out, as a list's size (TYPE-10).
