@@ -18,6 +18,8 @@
 //! a capability a child reads, say, is the target's to report.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::{
@@ -25,10 +27,10 @@ use crate::{
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
-    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, Wired, readers::Readers},
+    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Readers},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
-use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
+use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 
@@ -322,12 +324,14 @@ pub(crate) enum Selected {
 
 /// What `statement`, a statement of a graph followed by `rest`, is where it
 /// selects at runtime, is a loop, or holds a return that does. `None` for
-/// any other.
+/// any other. `case_reads` checks later uses in the same lexical scope,
+/// including a comprehension entry or branch result (UNIT-12, EXPR-17).
 /// `in_value` is [`statement::lower`]'s.
 pub(crate) fn statement(
     site: &Site,
     statement: &Stmt,
     rest: &[Stmt],
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Option<Selected> {
     match statement {
@@ -403,14 +407,9 @@ pub(crate) fn statement(
             // statements bind in the block around the `switch`". A case
             // here is a graph of its own, so a binding of one that is read
             // after the `switch` is not expressed yet.
-            let outlives = branches
-                .iter()
-                .flat_map(|(_, statements)| statements)
-                .filter_map(|bound| match bound {
-                    Stmt::Declare { local, .. } => Some(*local),
-                    _ => None,
-                })
-                .any(|local| reads(rest, local));
+            let mut bound = Vec::new();
+            crate::choice::case_bindings(std::slice::from_ref(statement), true, &mut bound);
+            let outlives = case_reads.is_some_and(|reads| bound.into_iter().any(reads));
             if outlives {
                 let unwritten = Unwritten {
                     at: *at,
@@ -805,15 +804,62 @@ fn refused(unwritten: Unwritten, first: Vec<Expr>) -> Vec<Step> {
     }]
 }
 
-/// True where `statements` read or assign `local`, at any depth.
-fn reads(statements: &[Stmt], local: usize) -> bool {
-    let mut found = false;
-    walk_statement_nodes(statements, &mut |node| {
-        let (mut read, mut declared) = (Vec::new(), Vec::new());
-        named_in(node, &mut read, &mut declared);
-        found |= read.contains(&local);
-    });
-    found
+/// True where this step refuses an escaping case binding, including inside
+/// an ordinary switch, whose case shares the enclosing lexical scope (UNIT-12).
+pub(crate) fn refuses_case_binding(step: &Step) -> bool {
+    match step {
+        Step::Refused { error, .. } => error.reason == &reasons::CASE_BINDING,
+        Step::Choice(choice) if choice.form == Form::Switch => choice.arms.iter().any(|arm| {
+            arm.body
+                .last()
+                .is_some_and(|last| last.steps.iter().any(refuses_case_binding))
+        }),
+        _ => false,
+    }
+}
+
+/// Tests whether a case binding is used at or after a statement position
+/// (UNIT-12). The first lookup indexes the whole list, shared by every suffix.
+/// The tail, if any, follows the last statement.
+pub(crate) fn case_binding_reads<'a>(
+    statements: &'a [Stmt],
+    tail: Option<&'a Expr>,
+) -> impl Fn(usize, LocalId) -> bool + 'a {
+    let last_uses = OnceCell::new();
+    move |first, local| {
+        first < statements.len() + usize::from(tail.is_some())
+            && last_uses
+                .get_or_init(|| {
+                    let mut read = Vec::new();
+                    let mut declared = Vec::new();
+                    let mut last = HashMap::new();
+                    let mut index = |position, statements, tail| {
+                        walk_block_nodes_if(statements, tail, &mut |node| {
+                            named_in(node, &mut read, &mut declared);
+                            true
+                        });
+                        last.extend(read.drain(..).map(|local| (local, position)));
+                        declared.clear();
+                    };
+                    for (position, statement) in statements.iter().enumerate() {
+                        #[cfg(test)]
+                        CASE_READ_STATEMENT_VISITS.with(|visits| visits.set(visits.get() + 1));
+                        index(position, std::slice::from_ref(statement), None);
+                    }
+                    if let Some(tail) = tail {
+                        index(statements.len(), &[], Some(tail));
+                    }
+                    last
+                })
+                .get(&local)
+                .is_some_and(|&position| position >= first)
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Statement roots visited while building case-binding use indexes.
+    pub(crate) static CASE_READ_STATEMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// An `if` or a `switch` over the connection `key` that stands as a
@@ -934,7 +980,7 @@ fn assigned(
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
 /// when it exists on every path that reaches that boundary.
 fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
-    use hgl_analyser::hir::{BinaryOperator, Node, walk_block_nodes_if};
+    use hgl_analyser::hir::{BinaryOperator, Node};
     let mut bound = false;
     walk_block_nodes_if(statements, tail, &mut |node| {
         if bound {
@@ -1283,7 +1329,12 @@ fn child(
         },
         ..*site
     };
-    let (mut body, bound) = statement::run(&site, &branch.statements, false);
+    let (mut body, bound) =
+        statement::run_with_tail(&site, &branch.statements, branch.value.as_ref(), false);
+    let refused = gives
+        .iter()
+        .any(|output| !matches!(output, Output::Returned(_)))
+        && statement::result_after_case_refusal(&mut body);
     let site = Site {
         bound: &bound,
         ..site
@@ -1296,6 +1347,7 @@ fn child(
         let ty = output.ty(site.locals);
         sources.push(match (output, &branch.value) {
             (Output::Returned(_), _) => continue,
+            _ if refused => last.silent(at, ty),
             (Output::Var(local), _) => Operand::Local { local: *local },
             (Output::Value { .. }, Some(value)) => {
                 if gives.len() == 1 {
@@ -1303,9 +1355,7 @@ fn child(
                 }
                 last.taken(value, ty)
             }
-            (Output::Value { .. }, None) => {
-                last.push(at, Wired::Silent { ty: ty.clone() }, ty, false)
-            }
+            (Output::Value { .. }, None) => last.silent(at, ty),
         });
     }
     if !sources.is_empty() {
