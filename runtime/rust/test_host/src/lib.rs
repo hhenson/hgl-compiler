@@ -51,12 +51,17 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Bounds, Driver, FOREVER, Failure, Failures, Given, NEVER, Next, Plan, Run, RunConfig, Stored,
-    Time, Wiring,
+    Bounds, Driver, FOREVER, Failure, Failures, Given, NEVER, Next, Place, Plan, Run, RunConfig,
+    Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
 pub const START: Time = NEVER + 1;
+
+const DEFAULT_BOUNDS: Bounds = Bounds {
+    start: START,
+    end: FOREVER,
+};
 
 /// A type of a result that a test records: its values have the text that a record
 /// gives them (`docs/architecture/runner.md`). `()` stands for no result.
@@ -187,7 +192,7 @@ impl Running<'_> {
         statement: usize,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
-        self.evaluate::<T>(statement, RunConfig::default(), None, wire)
+        self.evaluate::<T>(statement, None, None, wire)
     }
 
     /// CEVAL-1, TST-4: check the bounds before wiring and the trace only
@@ -195,32 +200,29 @@ impl Running<'_> {
     pub fn evaluate<T: Recorded>(
         &mut self,
         statement: usize,
-        config: RunConfig,
+        config: Option<(RunConfig, Place)>,
         mut expected: Option<Expected<'_, T>>,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let mut mismatch = None;
-        let ended = config
-            .bounds(&Given::simulation())
-            .map_err(single)
-            .and_then(|bounds| {
-                let mut wiring = Wiring::new();
-                wire(&mut wiring);
-                simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
-                    if let Some(value) = publication::<T>(run) {
-                        if self.recording {
-                            self.record("cell", &format!("{time} {}", value.text()));
-                        }
-                        if mismatch.is_none()
-                            && let Some(trace) = &mut expected
-                        {
-                            mismatch = trace.compare(time, value);
-                        }
+        let ended = simulation_bounds(config).and_then(|bounds| {
+            let mut wiring = Wiring::new();
+            wire(&mut wiring);
+            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
+                if let Some(value) = publication::<T>(run) {
+                    if self.recording {
+                        self.record("cell", &format!("{time} {}", value.text()));
                     }
-                })
-            });
+                    if mismatch.is_none()
+                        && let Some(trace) = &mut expected
+                    {
+                        mismatch = trace.compare(time, value);
+                    }
+                }
+            })
+        });
         match &ended {
             Ok(()) => self.record("ended", ""),
             // A panic has no execution code.
@@ -248,14 +250,18 @@ impl Running<'_> {
 /// After each cycle, even one that failed, `cycled` gets the time since
 /// the start and the run with its publications ([`published`]).
 pub fn simulate(plan: &Arc<Plan>, cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
-    simulate_with(
-        plan,
-        Bounds {
-            start: START,
-            end: FOREVER,
-        },
-        cycled,
-    )
+    simulate_with(plan, DEFAULT_BOUNDS, cycled)
+}
+
+/// ERR-17.5: a configuration fails at its eval, even when the record
+/// belongs to an enclosing assertion.
+fn simulation_bounds(config: Option<(RunConfig, Place)>) -> Result<Bounds, Failures> {
+    let Some((config, at)) = config else {
+        return Ok(DEFAULT_BOUNDS);
+    };
+    config
+        .bounds(&Given::simulation())
+        .map_err(|failure| single(Failure { at, ..failure }))
 }
 
 fn single(first: Failure) -> Failures {

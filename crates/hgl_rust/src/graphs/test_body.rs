@@ -13,6 +13,7 @@ use hgl_lower::simple;
 
 use super::{Piece, Writer, indent};
 use crate::names;
+use crate::program::place;
 
 /// The last instant of the year 9999, in microseconds from the epoch (TYPE-2).
 /// Replay times may lie past the run's exclusive end
@@ -166,6 +167,9 @@ impl Writer<'_> {
     fn config(&mut self, plan: &RunPlan) -> (String, i64) {
         // CRUN-3: earliest_start is one microsecond after the epoch.
         let mut start = 1;
+        if !plan.bounds.configured() {
+            return ("None".to_owned(), start);
+        }
         if plan.bounds.inherited.is_some() {
             self.decline(plan.at, "an inherited run configuration");
         }
@@ -183,8 +187,13 @@ impl Writer<'_> {
                 None => self.decline(plan.at, format!("a nonliteral `{}` bound", field.name())),
             }
         }
+        // ERR-17.5: bounds are checked before there is a node to report.
+        self.piece.engine.insert("Place");
+        let at = place(self.lowered, self.module, plan.at);
         (
-            format!("::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }}"),
+            format!(
+                "Some((::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }}, {at}))"
+            ),
             start,
         )
     }

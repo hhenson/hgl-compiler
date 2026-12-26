@@ -348,8 +348,8 @@ fn what_reaches_a_form_left_out_is_left_out() {
     assert_eq!(said[..2], ["2: the node `ticks`", "5: the type `str`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
-    // `kept`, `quiet` and three tests.
-    assert_eq!(functions, 5, "{text}");
+    // `kept`, `quiet`, the bounded eval's `at` helper and three tests.
+    assert_eq!(functions, 6, "{text}");
     assert!(text.contains("\nfn kept(") && text.contains("\npub fn quiet("));
     // The `main` runs those three alone.
     assert_eq!(output.files[1].text.matches("Test {").count(), 3);

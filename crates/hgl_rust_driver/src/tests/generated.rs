@@ -272,15 +272,9 @@ fn a_failure_names_the_right_eval_on_one_line() {
     }
 }
 
-/// TST-3, TST-4, TST-10: the same program and record as the SDK test.
-/// A mismatch ends just that test. A caught failure retains its partial record.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn assertions_match_the_sdk() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/assertions");
-    let file = root.join("assertions.hgl");
-    let directory = scratch();
-    let args = arguments(&file, &directory.path().join("w"));
+/// Run a generated program and keep both the reports and the full record.
+fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
+    let args = arguments(file, &directory.join("w"));
     let (sources, prepared) = Checked::prepare(&args);
     let output = transpiled(&prepared.program.unwrap(), &mut Diagnostics::new());
     let tests: Vec<_> = prepared
@@ -291,27 +285,69 @@ fn assertions_match_the_sdk() {
         .collect();
     let cases: Vec<_> = tests.iter().collect();
     let (_, ran) = build_and_run(&args, &output, &cases, true).unwrap();
+    let record = directory.join("record.txt");
+    let (outcomes, entries): (_, Vec<_>) = cases
+        .iter()
+        .zip(ran)
+        .map(|(case, (outcome, record))| (outcome, (case.identity.as_str(), record)))
+        .unzip();
+    RecordFile::create(&record, TARGET)
+        .unwrap()
+        .write(&entries)
+        .unwrap();
+    (outcomes, fs::read_to_string(record).unwrap())
+}
+
+/// ERR-17.5, TST-10: the report names the eval that failed while the
+/// assertion keeps its own line in the report and record.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_bounds_failure_names_the_eval_inside_raises() {
+    let directory = scratch();
+    let file = directory.path().join("bounds.hgl");
+    let source = r#"module m
+fn pass(x: i64) -> i64 => x
+test wrong_code {
+    assert raises("numeric.division_by_zero") {
+        eval{start: @1970-01-01T00:00Z} pass([1])
+    }
+}
+"#;
+    fs::write(&file, source).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
     assert_eq!(
-        said(&ran[1].0),
+        said(&outcomes[0]),
+        format!(
+            "{}:4:5: the block raised bounds.hgl:5: run.bounds, in start of `run`, and `numeric.division_by_zero` was expected",
+            file.display()
+        )
+    );
+    assert_eq!(
+        record,
+        "target hgl-rust\ntest m::wrong_code\neval 4\nbroke run.bounds\nfailed 4\n"
+    );
+}
+
+/// TST-3, TST-4, TST-10: the same program and record as the SDK test.
+/// A mismatch ends just that test. A caught failure retains its partial record.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn assertions_match_the_sdk() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/assertions");
+    let file = root.join("assertions.hgl");
+    let directory = scratch();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(
+        said(&outcomes[1]),
         format!(
             "{}:8:5: the traces differ at 2us from the start: the eval has 3, and the trace written out has 4",
             file.display()
         )
     );
-    let record = directory.path().join("record.txt");
-    let entries: Vec<_> = cases
-        .iter()
-        .zip(ran)
-        .map(|(case, (_, record))| (case.identity.as_str(), record))
-        .collect();
-    RecordFile::create(&record, TARGET)
-        .unwrap()
-        .write(&entries)
-        .unwrap();
     let expected = fs::read_to_string(root.join("hgraph.txt"))
         .unwrap()
         .replacen("target hgraph", "target hgl-rust", 1);
-    assert_eq!(fs::read_to_string(record).unwrap(), expected);
+    assert_eq!(record, expected);
 }
 
 /// TST-4, TST-6, TST-7, TST-9 to TST-11, CRUN-2, CRUN-3.
@@ -355,6 +391,7 @@ test bounds {
     assert raises("run.end_and_length") { eval{end: @2026-01-01T00:00Z, length: 1us} pass([1]) }
     assert raises("run.bounds") { eval{start: @1970-01-01T00:00Z} pass([1]) }
 }
+test different { assert eval flag([false, _, true]) != [true, _, false] }
 "#;
     let directory = scratch();
     let (status, record) = ran(directory.path(), &[("m.hgl", source)]);
@@ -378,5 +415,11 @@ test bounds {
         "{record}"
     );
     assert!(record.contains("test m::two\neval 22\ncell 0 6\nended\neval 22\nbroke numeric.division_by_zero\neval 27\ncell 0 0\nended\npassed\n"), "{record}");
-    assert!(record.ends_with("broke run.bounds\npassed\n"), "{record}");
+    assert!(
+        record.ends_with(
+            "broke run.bounds\npassed\n\
+             test m::different\neval 38\ncell 0 false\ncell 2 true\nended\npassed\n"
+        ),
+        "{record}"
+    );
 }
