@@ -10,6 +10,8 @@
 //! Keys and entries change apart (MAP-10): a key that comes or goes without a
 //! value is no tick of the dictionary, but a `map` over it must hear of it.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::numbers::ByNumber;
 use crate::outer::is_slot;
@@ -29,6 +31,8 @@ const WRITTEN: u8 = 16;
 const KEYED: u8 = 32;
 /// It is in the list of what this evaluation touched.
 const TOUCHED: u8 = 64;
+/// The slot ran out of generations on an earlier walk in this cycle.
+const RETIRED: u8 = 128;
 
 /// Whether these marks are a change that readers of the entries see.
 fn ticks(marks: u8) -> bool {
@@ -60,15 +64,28 @@ pub(crate) fn last_generation() -> u32 {
     u32::MAX
 }
 
+/// An identity follows a dictionary when it moves. Time cannot identify it:
+/// two replacements can be built in the same evaluation (END-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DictId(u64);
+
+impl DictId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // Only uniqueness matters. No ordering between runs is needed.
+        let id = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+        Self(id.expect("a process makes fewer than 2^64 dictionaries"))
+    }
+}
+
 /// One entry of one dictionary, which no later one is equal to (END-10).
 ///
 /// A dictionary may be an entry itself. Then another one may come to lie where it
 /// did, and its slots begin at their first generation again. So the generation
-/// tells the entries of one dictionary apart, and `since` the dictionaries.
+/// tells the entries of one dictionary apart, and `dict` the dictionaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EntryId {
-    /// When the dictionary was first written.
-    since: Time,
+    dict: DictId,
     pub(crate) slot: u32,
     generation: u32,
 }
@@ -82,8 +99,8 @@ fn next_slot(slots: usize) -> u32 {
 
 /// The keys of a dictionary, each in a slot that it keeps while it is there.
 ///
-/// The marks are of one evaluation of the writer, and that of the next one
-/// clears them ([`begin`](Self::begin)). So a cycle costs what it touches.
+/// The cycle marks are cleared at the next time the writer runs
+/// ([`begin`](Self::begin)). A cycle costs what it touches.
 pub(crate) struct Keys {
     /// The slot of each key. It is only looked up, never walked.
     index: ByNumber<i64, u32>,
@@ -94,8 +111,9 @@ pub(crate) struct Keys {
     generations: Vec<u32>,
     touched: Vec<u32>,
     free: Vec<u32>,
-    /// The time of the first evaluation.
-    since: Time,
+    dict: DictId,
+    /// Each evaluation of the writer has its own number, even at one time.
+    revision: u64,
     /// The time of the evaluation that the marks are of.
     open: Time,
     /// When a key last came or went before that, here or in an entry.
@@ -106,40 +124,59 @@ pub(crate) struct Keys {
     /// How many slots have marks that tick, and that are a change of keys.
     ticks: u32,
     keyed: u32,
-    /// How many of this cycle's ticks a host has already reported (TIME-2).
-    reported: u32,
+    /// On a second evaluation at one time, the cycle marks above remain
+    /// visible to In. A sparse second set describes just this evaluation.
+    again: bool,
+    later: Later,
 }
 
-/// What a host has already gathered from one dictionary. A new dictionary
-/// can occupy the same place without an intervening absence (TYPE-16).
+#[derive(Default)]
+struct Later {
+    marks: ByNumber<u32, u8>,
+    touched: Vec<u32>,
+    ticks: u32,
+    keyed: u32,
+}
+
+/// Which dictionary and which evaluation a host has already read (TYPE-16).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Seen {
-    since: Time,
-    read: usize,
+    dict: Option<DictId>,
+    revision: u64,
 }
 
 impl Seen {
-    /// The first write to an empty placeholder is incremental. A dictionary
-    /// already populated before it arrived needs a full read too.
-    pub(crate) fn replaced(&self, keys: &Keys, now: Time) -> bool {
-        self.since != keys.since && (self.since != NEVER || keys.since != now)
+    pub(crate) fn replaced(&self, keys: &Keys) -> bool {
+        self.dict.is_some_and(|id| id != keys.dict)
     }
 
-    /// Whether this replaces a previous dictionary, and the part of this
-    /// cycle's list that the host has yet to read.
-    pub(crate) fn gather<'a>(
-        &mut self,
-        keys: &'a Keys,
-        now: Time,
-        again: bool,
-    ) -> (bool, &'a [u32]) {
-        let replaced = self.replaced(keys, now);
-        let touched = keys.touched(now);
-        let skip = if again && !replaced { self.read } else { 0 };
-        self.since = keys.since;
-        self.read = touched.len();
-        (replaced, &touched[skip..])
+    /// A slot can change in every walk (TIME-2). Only a repeat of the
+    /// same evaluation is quiet.
+    pub(crate) fn gather<'a>(&mut self, keys: &'a Keys, now: Time) -> (bool, &'a [u32]) {
+        let replaced = self.replaced(keys);
+        let fresh = replaced || self.revision != keys.revision;
+        self.dict = Some(keys.dict);
+        self.revision = keys.revision;
+        let slots = if !fresh || keys.open != now {
+            &[][..]
+        } else if keys.again {
+            &keys.later.touched
+        } else {
+            &keys.touched
+        };
+        (replaced, slots)
     }
+}
+
+/// The live bits become the previous bits at an evaluation boundary.
+fn baseline(marks: u8) -> u8 {
+    let live = marks & (HELD | VALID);
+    live | live << 1
+}
+
+fn count(count: &mut u32, was: bool, is: bool) {
+    // Wrapping: the step down is an addition too.
+    *count = count.wrapping_add(u32::from(is).wrapping_sub(u32::from(was)));
 }
 
 impl Keys {
@@ -152,41 +189,71 @@ impl Keys {
             generations: Vec::new(),
             touched: Vec::new(),
             free: Vec::new(),
-            since: NEVER,
+            dict: DictId::next(),
+            revision: 0,
             open: NEVER,
             at: NEVER,
             held: 0,
             valid: 0,
             ticks: 0,
             keyed: 0,
-            reported: 0,
+            again: false,
+            later: Later::default(),
         }
     }
 
-    /// Begins the writer's evaluation at `now`, if this is not in it already.
-    /// The marks of the one before go. `fate` says what becomes of a slot that
-    /// it touched and that holds no key now.
+    /// Begin once per writer evaluation. Only a new cycle releases slots
+    /// and clears the cycle delta (TIME-7). A later walk starts with the
+    /// membership and validity that the previous walk left.
     pub(crate) fn begin(&mut self, now: Time, mut fate: impl FnMut(u32) -> Fate) {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .expect("dictionary revision overflow");
         if self.open == now {
+            // END-10: a later evaluation cannot restore a saved designation.
+            let previous = if self.again {
+                &self.later.touched
+            } else {
+                &self.touched
+            };
+            for &at in previous {
+                let marks = self.latest(at);
+                if marks & (HELD | WAS_HELD) == WAS_HELD {
+                    let generation = &mut self.generations[at as usize];
+                    if *generation < last_generation() {
+                        *generation += 1;
+                    } else {
+                        self.marks[at as usize] |= RETIRED;
+                        let key = &self.keys[at as usize];
+                        if fate(at) != Fate::Keep && self.index.get(key) == Some(&at) {
+                            self.index.remove(key);
+                        }
+                    }
+                }
+            }
+            self.again = true;
+            self.later.marks.clear();
+            self.later.touched.clear();
+            (self.later.ticks, self.later.keyed) = (0, 0);
             return;
-        }
-        if self.open == NEVER {
-            self.since = now;
         }
         self.at = self.at();
         self.open = now;
         (self.ticks, self.keyed) = (0, 0);
-        self.reported = 0;
         while let Some(at) = self.touched.pop() {
+            let last = self.latest(at);
+            let left = last & (HELD | WAS_HELD) == WAS_HELD;
             let (key, marks) = (&self.keys[at as usize], &mut self.marks[at as usize]);
-            let left = *marks & (HELD | WAS_HELD) == WAS_HELD;
-            // `WAS_HELD` is beside `HELD`, and `WAS_VALID` beside `VALID`.
-            let now = *marks & (HELD | VALID);
-            *marks = now | now << 1;
-            if now & HELD != 0 {
+            let retired = *marks & RETIRED != 0;
+            *marks = baseline(*marks);
+            if *marks & HELD != 0 {
                 continue;
             }
             let mut fate = fate(at);
+            if retired && fate == Fate::Free {
+                fate = Fate::Retire;
+            }
             // One that left and was set again in one evaluation has never left
             // (END-5), so it is only now that its entry is over.
             if left {
@@ -205,10 +272,20 @@ impl Keys {
                 self.free.push(at);
             }
         }
+        self.again = false;
+    }
+
+    /// Marks of the most recent evaluation alone (MAP-10).
+    fn latest(&self, at: u32) -> u8 {
+        if self.again {
+            self.later.marks.get(&at).copied().unwrap_or(0)
+        } else {
+            self.marks[at as usize]
+        }
     }
 
     /// Changes the marks of a slot and what is counted of them.
-    fn mark(&mut self, at: u32, to: impl FnOnce(u8) -> u8) {
+    fn mark(&mut self, at: u32, to: impl Fn(u8) -> u8) {
         let marks = &mut self.marks[at as usize];
         let before = *marks;
         if before & TOUCHED == 0 {
@@ -216,10 +293,17 @@ impl Keys {
         }
         let after = to(before) | TOUCHED;
         *marks = after;
-        let count = |count: &mut u32, was: bool, is: bool| {
-            // Wrapping: the step down is an addition too.
-            *count = count.wrapping_add(u32::from(is).wrapping_sub(u32::from(was)));
-        };
+        if self.again {
+            let later = &mut self.later;
+            let marks = later.marks.entry(at).or_insert_with(|| {
+                later.touched.push(at);
+                baseline(before)
+            });
+            let old = *marks;
+            *marks = to(old);
+            count(&mut later.ticks, ticks(old), ticks(*marks));
+            count(&mut later.keyed, keyed(old), keyed(*marks));
+        }
         count(&mut self.held, before & HELD != 0, after & HELD != 0);
         count(&mut self.valid, before & VALID != 0, after & VALID != 0);
         count(&mut self.ticks, ticks(before), ticks(after));
@@ -295,10 +379,15 @@ impl Keys {
         self.marks[at as usize] & HELD != 0
     }
 
+    /// Whether this walk started the member of this slot.
+    pub(crate) fn entered(&self, at: u32) -> bool {
+        self.latest(at) & (HELD | WAS_HELD) == HELD
+    }
+
     /// The entry in a slot that holds a key.
     pub(crate) fn id(&self, at: u32) -> EntryId {
         EntryId {
-            since: self.since,
+            dict: self.dict,
             slot: at,
             generation: self.generations[at as usize],
         }
@@ -307,7 +396,7 @@ impl Keys {
     /// Whether that entry is still there. It may be one of an earlier dictionary,
     /// which had more slots.
     pub(crate) fn holds(&self, entry: EntryId) -> bool {
-        entry.since == self.since
+        entry.dict == self.dict
             && entry.slot < self.slots()
             && self.held(entry.slot)
             && self.id(entry.slot) == entry
@@ -321,7 +410,7 @@ impl Keys {
     /// Whether the evaluation at `now` did to a slot what one who selects its key
     /// hears of: the key came or went, or its entry was published or lost.
     pub(crate) fn is_news(&self, at: u32, now: Time) -> bool {
-        let marks = self.marks[at as usize];
+        let marks = self.latest(at);
         self.open == now && (ticks(marks) || keyed(marks))
     }
 
@@ -342,7 +431,7 @@ impl Keys {
 
     /// What this evaluation did to the entry of a slot that holds a key.
     pub(crate) fn news(&self, at: u32) -> News {
-        let marks = self.marks[at as usize];
+        let marks = self.latest(at);
         if ticks(marks) {
             News::Value
         } else if marks & KEYED != 0 {
@@ -434,11 +523,19 @@ impl<V: Stored> Dict<V> {
 }
 
 impl<V: Stored> Out<'_, Dict<V>> {
+    /// All set/remove calls through one output belong to one evaluation (END-5).
+    fn begin_dict(&mut self) {
+        if !std::mem::replace(&mut self.begun, true) {
+            let now = self.now();
+            self.inside().keys.begin(now, |_| Fate::Free);
+        }
+    }
+
     /// Sets the entry of a key: `out[key] = value`.
     pub fn set(&mut self, key: i64, value: V) {
         let now = self.now();
+        self.begin_dict();
         let (keys, entries) = self.inside().own();
-        keys.begin(now, |_| Fate::Free);
         let at = keys.slot(key);
         keys.set(at);
         if let Some(entry) = entries.get_mut(at as usize) {
@@ -454,8 +551,8 @@ impl<V: Stored> Out<'_, Dict<V>> {
     /// Takes a key and its entry out, if it is there: `remove(out, key)`.
     pub fn remove(&mut self, key: i64) {
         let now = self.now();
+        self.begin_dict();
         let (keys, entries) = self.inside().own();
-        keys.begin(now, |_| Fate::Free);
         if let Some(at) = keys.find(key).filter(|at| keys.held(*at)) {
             keys.leave(at);
             Out::new(&mut entries[at as usize], now).invalidate();
@@ -465,8 +562,7 @@ impl<V: Stored> Out<'_, Dict<V>> {
 
     /// Takes all keys out, and publishes the empty dictionary: `out = {:}`.
     pub fn clear(&mut self) {
-        let now = self.now();
-        self.inside().keys.begin(now, |_| Fate::Free);
+        self.begin_dict();
         for at in 0..self.inside().keys.slots() {
             let keys = &self.inside().keys;
             if keys.held(at) {
@@ -480,23 +576,14 @@ impl<V: Stored> Out<'_, Dict<V>> {
     /// Stamps the dictionary with what this evaluation did so far, and gives
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
-        let ticks = self.inside().keys.ticks > 0;
-        self.settle_with(ticks)
-    }
-
-    /// A completed walk already woke its value readers. Keep the marks for
-    /// readers of the whole cycle, but report only new ticks (TIME-2, MAP-10).
-    pub(crate) fn settle_host(&mut self) -> News {
-        let keys = &mut self.inside().keys;
-        let ticks = keys.ticks != keys.reported;
-        keys.reported = keys.ticks;
-        self.settle_with(ticks)
-    }
-
-    fn settle_with(&mut self, ticks: bool) -> News {
         let was = self.was_valid();
         let keys = &self.inside().keys;
-        let (valid, keyed) = (keys.valid(), keys.keyed > 0);
+        let valid = keys.valid();
+        let (ticks, keyed) = if keys.again {
+            (keys.later.ticks > 0, keys.later.keyed > 0)
+        } else {
+            (keys.ticks > 0, keys.keyed > 0)
+        };
         if valid && (ticks || !was) {
             self.publish();
             News::Value
@@ -709,7 +796,8 @@ mod tests {
             saved.any(|id| place.inside().named(*id).is_some())
         };
         assert!(!met(&place));
-        at(&mut place, 3, &|out| out.set(1, 10));
+        // Both were first written at time 1.
+        at(&mut place, 1, &|out| out.set(1, 10));
         assert!(!met(&place));
         let now = place.inside().keys.id(0);
         assert_eq!(
@@ -717,6 +805,43 @@ mod tests {
             (saved[0].slot, saved[0].generation)
         );
         assert_ne!(now, saved[0]);
+    }
+
+    /// TIME-7, MAP-10. Walks have independent notifications even while
+    /// the cycle retains earlier publications and key changes.
+    #[test]
+    fn a_later_quiet_walk_does_not_repeat_keys() {
+        let mut place = Stamped::never(Dict::<i64>::default());
+        let mut out = Out::new(&mut place, 10);
+        let keys = &mut out.inside().keys;
+        keys.begin(10, |_| super::Fate::Free);
+        let slot = keys.slot(1);
+        keys.enter(slot);
+        assert_eq!(out.settle(), News::Keys);
+        let mut out = Out::new(&mut place, 10);
+        out.inside().keys.begin(10, |_| super::Fate::Free);
+        assert_eq!(out.settle(), News::None);
+        assert_eq!(In::new(&place, 10).news(), News::Keys);
+
+        at(&mut place, 11, &|out| out.set(1, 10));
+        let change = at(&mut place, 11, &|out| out.set(2, 20));
+        assert_eq!(change, (News::Value, vec![(1, 10), (2, 20)], vec![]));
+    }
+
+    /// END-10. A slot exhausted during a rewalk stays retired when
+    /// the next cycle releases the other slots.
+    #[test]
+    fn a_rewalk_cannot_reuse_an_exhausted_slot() {
+        crate::trial::allow_generations(1);
+        let mut place = Stamped::never(Dict::default());
+        for _ in 0..2 {
+            at(&mut place, 1, &|out| out.set(1, 10));
+            at(&mut place, 1, &|out| out.remove(1));
+        }
+        at(&mut place, 1, &|out| out.set(1, 11));
+        at(&mut place, 2, &|out| out.set(2, 12));
+        crate::trial::allow_generations(u32::MAX);
+        assert_eq!(place.inside().keys.slots(), 3);
     }
 
     /// The numbers from [`LEFT`] on are no slots.

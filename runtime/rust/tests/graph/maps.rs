@@ -469,10 +469,15 @@ node! {
     const SINK: bool = true;
 }
 
-/// MAP-10, TIME-2, TIME-3. One row publishes a value. Another gains a
+/// MAP-10, TIME-2, TIME-3. One row publishes a value. Either row gains a
 /// key without a value at the same time. Only the splitter hears of it.
 #[test]
 fn a_second_walk_delivers_only_the_new_keys() {
+    second_walk(1, "{1: {0: 0, 1: 1}, 2: {0: 0}}");
+    second_walk(2, "{1: {0: 0}, 2: {0: 0, 1: 1}}");
+}
+
+fn second_walk(key: i64, expected: &str) {
     use crate::common::Alone;
     use crate::common::members::Row;
     use crate::common::refs::Item;
@@ -482,7 +487,7 @@ fn a_second_walk_delivers_only_the_new_keys() {
         &mut graph,
         vec![(0, vec![Set(1, 1), Set(2, 1)]), (1, vec![Set(1, 5)])],
     );
-    let b = dict(&mut graph, vec![(1, vec![Set(2, 10)])]);
+    let b = dict(&mut graph, vec![(1, vec![Set(key, 10)])]);
     let rows = graph.map(OUTER, Join::Outer, (a, b), |outer, (a, b)| {
         // Each nonzero digit gives a key. Only digits of a give values.
         let [a, b] = [a, b].map(|v| outer.node::<Row>((), (v,)));
@@ -504,10 +509,7 @@ fn a_second_walk_delivers_only_the_new_keys() {
     assert_eq!(said(), ["{1: {0: 5}, 2: {0: 1}}"]);
     run.wake(b.node());
     run.cycle(10).unwrap();
-    assert_eq!(
-        Dict::<Dict<i64>>::whole(run.result().unwrap()),
-        "{1: {0: 0}, 2: {0: 0, 1: 1}}"
-    );
+    assert_eq!(Dict::<Dict<i64>>::whole(run.result().unwrap()), expected);
     assert!(said().is_empty());
     run.stop().unwrap();
 }

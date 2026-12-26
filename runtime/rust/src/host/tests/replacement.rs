@@ -1,6 +1,9 @@
 //! Whole dictionaries written as entries (TYPE-16). Only a unit test
 //! can build the replacement through the engine's private Out::new.
 
+use std::sync::Arc;
+
+use crate::common::Alone;
 use crate::common::members::Act::Set;
 use crate::common::members::{
     Both, Hooked, INNER, OUTER, Pair, Shown, cells, desc, dict, gives, said, value,
@@ -32,7 +35,11 @@ impl Piece for Books {
         let input = *key.value().unwrap();
         let key = input.abs();
         if key != 0 {
-            Out::new(self, cx.now()).set(key, key * 100);
+            let mut book = Out::new(self, cx.now());
+            book.set(key, key * 100);
+            if key == 3 {
+                book.set(4, 400);
+            }
         }
         out.set(10, std::mem::take(self.inside_mut()));
         if input < 0 {
@@ -118,4 +125,76 @@ fn a_replacement_wakes_those_who_want_the_old_key() {
             "2 {10: {1: 40000}}",
         ],
     );
+}
+
+/// MAP-7, TYPE-16, ERR-8. The next book has a different key in slot zero
+/// and no slot one. Both old members must see the loss, even if the writer
+/// fails before the splitters get their turns.
+#[test]
+fn a_shorter_book_at_the_same_time_retires_both_members() {
+    for next in [2, -2] {
+        let mut graph = Wiring::new();
+        let tick = value(&mut graph, vec![(1, 3), (2, next)]);
+        let books = graph.node::<Books>((), (tick,));
+        let result = graph.map(OUTER, Join::Inner, (books,), |outer, (book,)| {
+            outer.map(INNER, Join::Inner, (book,), |inner, (x,)| {
+                let key = inner.key();
+                inner.node::<Hooked>((), (key, x, x))
+            })
+        });
+        graph.result(result);
+        let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+        run.wake(tick.node());
+        run.cycle(10).unwrap();
+        said();
+        run.wake(tick.node());
+        let done = run.cycle(10);
+        if next < 0 {
+            assert_eq!(done.unwrap_err().code, "test.after_write");
+        } else {
+            done.unwrap();
+            assert_eq!(
+                Dict::<Dict<i64>>::whole(run.result().unwrap()),
+                "{10: {2: 22001}}"
+            );
+        }
+        run.stop().unwrap();
+        let mut stops = said();
+        stops.retain(|line| line.starts_with("stop"));
+        stops.sort();
+        let mut expected = vec!["stop 3 after 1 with None", "stop 4 after 1 with None"];
+        if next > 0 {
+            expected.insert(0, "stop 2 after 1 with Some(200)");
+        }
+        assert_eq!(stops, expected);
+    }
+}
+
+/// END-10. Even an identical replacement expires the saved entry. The
+/// selection follows the new slot with the very same key and generation.
+#[test]
+fn another_book_at_the_same_time_expires_an_entry() {
+    let mut graph = Wiring::new();
+    let tick = value(&mut graph, vec![(1, 1), (2, 1)]);
+    let books = graph.node::<Books>((), (tick,));
+    let who = dict(&mut graph, vec![(1, vec![Set(1, 1)])]);
+    let result = graph.map(OUTER, Join::Inner, (books,), |outer, (book,)| {
+        let who = outer.outer(who);
+        outer.map(INNER, Join::Inner, (who,), |inner, (one,)| {
+            let book = inner.outer_dict(book);
+            let selected = inner.select(book, one);
+            let saved = inner.node::<Sample>((), (one, selected));
+            let saved = inner.follow(saved);
+            inner.node::<Both>((), (selected, saved))
+        })
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    run.wake(who.node());
+    for expected in ["{10: {1: 20100}}", "{10: {1: 30000}}"] {
+        run.wake(tick.node());
+        run.cycle(10).unwrap();
+        assert_eq!(Dict::<Dict<i64>>::whole(run.result().unwrap()), expected);
+    }
+    run.stop().unwrap();
 }

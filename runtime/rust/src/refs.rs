@@ -19,6 +19,8 @@ use crate::dict::{Dict, EntryId};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
 use crate::piece::{Cx, NodeDesc, Place};
+use crate::publications::Report;
+use crate::views::News;
 use crate::wants::{Want, Wanted};
 
 /// What a reference names. `at` is the number of a candidate.
@@ -229,12 +231,16 @@ pub(crate) enum Source<T> {
 
 impl<T: Stored> Source<T> {
     /// What to follow, or `None` for no reference, and whether that was said in
-    /// this cycle.
-    fn read(&self, lower: &Lower<'_>, now: Time) -> (Option<To>, bool) {
+    /// this walk.
+    fn read(&self, lower: &Lower<'_>, now: Time, report: Option<Report<'_>>) -> (Option<To>, bool) {
         match self {
             Source::Named(link) => {
                 let named = lower.input(*link, now);
-                (named.value().map(|named| named.to), named.modified())
+                let said = report.map_or_else(
+                    || named.modified(),
+                    |report| lower.publication(*link, report) == News::Value,
+                );
+                (named.value().map(|named| named.to), said)
             }
             // It always designates something: nothing, where the key has no
             // value (TIME-10). And it is selected anew each time.
@@ -338,6 +344,30 @@ impl<T: Stored + Copy> Resolver<T> {
         }
     }
 
+    /// A candidate can wake this resolver for another key. A stamp from a
+    /// previous walk must not repeat the selected value (TIME-2, TIME-3).
+    fn published(&self, lower: &Lower<'_>, now: Time, to: To, report: Report<'_>) -> bool {
+        match to {
+            To::At(at) => {
+                let Candidate::At(link) = self.candidates[at as usize] else {
+                    unreachable!("the target is an output");
+                };
+                lower.publication(link, report) == News::Value
+            }
+            To::Entry { at, entry } => {
+                let Candidate::Dict(link, _) = self.candidates[at as usize] else {
+                    unreachable!("the target is an entry");
+                };
+                lower.publication(link, report) == News::Value
+                    && self
+                        .dict(lower, now, at)
+                        .0
+                        .is_some_and(|dict| dict.keys.news(entry.slot) == News::Value)
+            }
+            _ => false,
+        }
+    }
+
     /// The key whose changes concern what is followed, if its dictionary wakes
     /// by key. In the frame of the dictionary the resolver is one of its readers.
     fn wanted(&self, lower: &Lower<'_>, now: Time, asked: Option<To>, found: To) -> Option<Wanted> {
@@ -368,7 +398,7 @@ impl<T: Stored + Copy> Resolver<T> {
         let mut name = Out::new(cell, now);
         let mut value = Out::new(&mut node.out, now);
 
-        let (asked, said) = self.source.read(lower, now);
+        let (asked, said) = self.source.read(lower, now, cx.report());
         let had = name.value().map(|had| had.to);
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
         let target = found.and_then(|found| self.target(lower, now, found));
@@ -392,8 +422,19 @@ impl<T: Stored + Copy> Resolver<T> {
             None => name.invalidate(),
         }
         // An endpoint that is new to the readers ticks with what it holds.
+        let published = |target: &Stamped<T>| {
+            target.stamp() == now
+                && cx.report().is_none_or(|report| {
+                    self.published(
+                        lower,
+                        now,
+                        found.expect("a target has a designation"),
+                        report,
+                    )
+                })
+        };
         match target.filter(|target| target.stamp() > crate::NEVER) {
-            Some(target) if moved || target.stamp() == now => {
+            Some(target) if moved || published(target) => {
                 value.write(*target.inside());
             }
             Some(_) => {}
@@ -428,6 +469,12 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
             Job::Run(frame, cx) => {
                 let (lower, node) = frame.split(self.at);
                 let Changed { value, name } = self.run(&lower, node, cx);
+                if value {
+                    cx.record(self.at.link(), News::Value);
+                }
+                if name {
+                    cx.record(self.at.second(), News::Value);
+                }
                 return match (value, name) {
                     (true, true) => Flow::Ran(readers),
                     (true, false) => Flow::Ran(&readers[..self.values]),
