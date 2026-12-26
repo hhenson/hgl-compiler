@@ -193,6 +193,35 @@ pub(crate) fn warning_strings(body: &OwnerBody) -> impl Iterator<Item = (&TokenS
         })
 }
 
+/// UNIT-12, ERR-9: an unknown type leaves the decision to the written
+/// binding and its errors, unless another reading typed it.
+pub(crate) fn function_binding(ty: &Type) -> Option<bool> {
+    match ty {
+        Type::Unknown => None,
+        Type::Function(_) => Some(true),
+        _ => Some(false),
+    }
+}
+
+/// UNIT-12: some direct calls keep their statements outside the enclosing
+/// body. Include their own locals and those of callbacks in the statements.
+fn direct_bindings(module: &Module) -> HashMap<Location, bool> {
+    let mut typed = HashMap::new();
+    for direct in &module.direct_anonymous {
+        for &(at, function) in &direct.typed_bindings {
+            *typed.entry(at).or_default() |= function;
+        }
+        hir::walk_statements(&direct.statements, &mut |expr| {
+            visit_anonymous_bindings(expr, &mut |bound| {
+                if let Some(function) = function_binding(&bound.ty) {
+                    *typed.entry(bound.at).or_default() |= function;
+                }
+            });
+        });
+    }
+    typed
+}
+
 /// Warn once at each function-typed binding that hides a callable, and at
 /// each other local that hides a name from outside its body (UNIT-12).
 pub(crate) fn warn_hidden_callables(
@@ -201,6 +230,21 @@ pub(crate) fn warn_hidden_callables(
     diagnostics: &mut Diagnostics,
 ) {
     let code = codes::NAME_HIDES_FUNCTION;
+    // GEN-7: the public diagnostic can point at the call. Keep the original
+    // error site in the instance for the binding check (ERR-9).
+    let instances = program.instances();
+    let errors: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .chain(
+            instances
+                .instances()
+                .iter()
+                .flat_map(|instance| instance.reports()),
+        )
+        .filter(|report| report.severity == hgl_diagnostics::Severity::Error)
+        .map(|report| report.primary)
+        .collect();
     for (module_index, module) in program.modules.iter().enumerate() {
         let mut remaining = program.hidden_callables_for(module_index);
         if remaining.is_none() && module.hidden_declarations.is_empty() {
@@ -208,10 +252,12 @@ pub(crate) fn warn_hidden_callables(
         }
         // Whether each local read is of a function type, by where it is
         // bound. One body can read a local more than once.
-        let mut typed: HashMap<Location, bool> = HashMap::new();
+        let mut typed = direct_bindings(module);
         let mut report =
             |owner: Option<OwnerId>, name: &str, at: Location, ty: &Type, suppressed: bool| {
-                let function = matches!(ty, Type::Function(_));
+                let Some(function) = function_binding(ty) else {
+                    return;
+                };
                 *typed.entry(at).or_default() |= function;
                 let Some(remaining) = remaining.as_mut().filter(|_| function && !suppressed) else {
                     return;
@@ -259,6 +305,13 @@ pub(crate) fn warn_hidden_callables(
             }
             if let Some(expected) = module.expectations.get(index) {
                 visit_body_bindings(&expected.as_body(), &mut local);
+            }
+            for &id in instances.of_declaration((module_index, index)) {
+                let instance = instances.get(id);
+                visit_body_bindings(instance.body(), &mut local);
+                if let Some(expected) = instance.expectations() {
+                    visit_body_bindings(&expected.as_body(), &mut local);
+                }
             }
             let defaults = module.defaults.get(index).into_iter().flatten().flatten();
             for written in defaults.chain(module.constants.get(index).and_then(Option::as_ref)) {
@@ -308,7 +361,7 @@ pub(crate) fn warn_hidden_callables(
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
         }
-        hidden_declarations(program, store, module, &typed, diagnostics);
+        hidden_declarations(program, store, module, &typed, &errors, diagnostics);
     }
 }
 
@@ -326,23 +379,20 @@ fn hidden_declarations(
     store: &BodyStore,
     module: &Module,
     typed: &HashMap<Location, bool>,
+    errors: &[Location],
     diagnostics: &mut Diagnostics,
 ) {
     for found in &module.hidden_declarations {
         if suppresses_warning(store.owner(found.owner), codes::NAME_HIDES_DECLARATION) {
             continue;
         }
-        if found.callable {
-            let function = match typed.get(&found.at) {
-                Some(&function) => function,
-                None => {
-                    written_as_function(program, store, found.owner, found.at, typed)
-                        || rejected_binding(store.owner(found.owner), found.at, diagnostics)
-                }
-            };
-            if function {
-                continue;
-            }
+        if found.callable && written_as_function(program, store, found.owner, found.at, typed) {
+            continue;
+        }
+        if !typed.contains_key(&found.at)
+            && rejected_binding(store.owner(found.owner), found.at, errors)
+        {
+            continue;
         }
         diagnostics.emit(
             warning(
@@ -440,16 +490,15 @@ fn written_as_function(
 /// ERR-9: whether an error is reported in the statement that binds the local
 /// at `at`, or in the lines the parser could not read whole. What such a
 /// local is says nothing sure.
-fn rejected_binding(body: &OwnerBody, at: Location, diagnostics: &Diagnostics) -> bool {
+fn rejected_binding(body: &OwnerBody, at: Location, errors: &[Location]) -> bool {
     let Some(binder) = local_at(body, at) else {
         return true;
     };
     let statement = body.origin(binder.at).span;
-    diagnostics.as_slice().iter().any(|report| {
-        report.severity == hgl_diagnostics::Severity::Error
-            && report.primary.file == at.file
-            && report.primary.span.start < statement.end
-            && statement.start < report.primary.span.end
+    errors.iter().any(|error| {
+        error.file == at.file
+            && error.span.start < statement.end
+            && statement.start < error.span.end
     })
 }
 

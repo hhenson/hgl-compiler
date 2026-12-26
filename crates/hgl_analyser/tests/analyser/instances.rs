@@ -1631,7 +1631,13 @@ fn effects(value: i64) {
 }
 "#,
     );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // FN-7, ERR-10: only discard drops the callback's pure result.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:22:22 warning/statement.no_effect ERR-10"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5: keeping the callback result takes precedence over the

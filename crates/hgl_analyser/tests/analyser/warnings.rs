@@ -92,6 +92,42 @@ test drops {
     );
 }
 
+/// ERR-10, TYPE-18: a call inside `type(e)` never runs. A call beside
+/// the query still counts, and a query used as a value is not dropped.
+#[test]
+fn a_type_query_does_not_run_its_operand() {
+    lines(
+        r#"const fn seen(x: i64) -> i64 => x
+const fn check(x: i64) -> Type {
+    type(seen(x)) #! warning/statement.no_effect ERR-10
+    type(seen(x)) == type(x) #! warning/statement.no_effect ERR-10
+    (type(seen(x)), seen(x))
+    return type(seen(x))
+}
+"#,
+    );
+}
+
+/// ERR-10, FN-7, FN-17: an arrow drops its expression under the same
+/// conditions as a block, including when the parameter supplies the result.
+#[test]
+fn a_void_arrow_drops_its_expression() {
+    lines(
+        r#"const fn seen(x: i64) -> i64 => x
+const fn drop_named(x: i64) => x + 1 #! warning/statement.no_effect ERR-10
+const fn called(x: i64) => seen(x)
+@suppress_warning("statement.no_effect")
+const fn quiet(x: i64) => x + 1
+const fn run_void(f: const fn(i64)) { f(1) }
+const fn given() {
+    run_void(fn(x: i64) => x + 1) #! warning/statement.no_effect ERR-10
+    run_void(fn(x: i64) => { x + 1 }) #! warning/statement.no_effect ERR-10
+    run_void(fn(x: i64) => seen(x))
+}
+"#,
+    );
+}
+
 /// ERR-10: "A call is not reported, nor is a block or an `if` that
 /// assigns." A block's result is no dropped value (FN-7), and an
 /// expression evaluated for the error it raises (TST-10) is not either.
@@ -410,6 +446,76 @@ const fn of_a_value(value: i64) -> i64 {
     let helper = value #! warning/name.hides_declaration UNIT-12
     return helper
 }
+"#,
+    );
+}
+
+/// ERR-9, UNIT-12, FN-17: a rejected initializer does not establish a
+/// value binding that hides the function. A different binding still can.
+#[test]
+fn a_rejected_binding_does_not_also_warn_that_it_hides_a_function() {
+    lines(
+        r#"const fn helper(x: i64) -> i64 => x
+const LIMIT: i64 = 1
+const fn named() {
+    let helper = helper #! type/function.value FN-17
+}
+const fn missing() {
+    let helper = unknown_symbol #! name/name.unknown UNIT-10
+    let LIMIT = unknown_limit #! name/name.unknown UNIT-10
+    let named = 1 #! warning/name.hides_declaration UNIT-12
+}
+"#,
+    );
+    // FN-17: the missing function.value on an unannotated anonymous
+    // initializer is #2445. Check only for the spurious UNIT-12 warning.
+    let literal = module(
+        "const fn helper(x: i64) -> i64 => x\nconst fn literal() { let helper = fn(y: i64) -> i64 => y }\n",
+    );
+    assert!(
+        !literal
+            .findings
+            .iter()
+            .any(|finding| finding.code == "warning/name.hides_declaration"),
+        "{}",
+        literal.report
+    );
+}
+
+/// UNIT-12, ERR-9: a separate error in a block need not prevent typing
+/// its result. Keep the known binding from a direct call (TYPE-18) and
+/// a selected generic branch (CTRL-16).
+#[test]
+fn a_known_binding_in_a_direct_call_or_instance_still_hides_a_function() {
+    lines(
+        r#"const fn helper(x: i64) -> i64 => x
+const fn direct() -> Type {
+    return type((fn(x: i64) -> i64 {
+        let helper = { #! warning/name.hides_declaration UNIT-12
+            let bad = missing #! name/name.unknown UNIT-10
+            x
+        }
+        return helper
+    })(1))
+}
+const fn selected<T>(x: T) -> i64 {
+    if T is i64 {
+        let helper = { #! warning/name.hides_declaration UNIT-12
+            let bad = missing
+            1
+        }
+        return helper
+    }
+    return 0
+}
+const USED: i64 = selected(1) #! name/name.unknown UNIT-10
+const fn rejected<T>(x: T) -> i64 {
+    if T is i64 {
+        let helper = missing
+    }
+    return 0
+}
+const ALSO_USED: i64 = rejected(1) #! name/name.unknown UNIT-10
 "#,
     );
 }

@@ -564,11 +564,22 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// Keeps a directly called body for cycle checking (UNIT-8).
-    pub(super) fn record_direct_body(&mut self, at: Location, statements: &[crate::hir::Stmt]) {
+    /// Keeps a directly called body for cycle and hiding checks (UNIT-8, UNIT-12).
+    pub(super) fn record_direct_body(
+        &mut self,
+        at: Location,
+        statements: &[crate::hir::Stmt],
+        locals: &[crate::hir::Local],
+    ) {
         if let Some(target) = self.direct_anonymous {
             let body = DirectAnonymous {
                 at,
+                typed_bindings: locals
+                    .iter()
+                    .filter_map(|local| {
+                        Some((local.at, crate::resolve::function_binding(&local.ty)?))
+                    })
+                    .collect(),
                 statements: statements.to_vec(),
             };
             let mut kept = target.borrow_mut();
@@ -731,15 +742,15 @@ mod tests {
         results.direct_anonymous = Some(&bodies);
 
         // UNIT-8: a repeated observation is one body for the cycle check.
-        results.record_direct_body(earlier, &[]);
+        results.record_direct_body(earlier, &[], &[]);
         let outer = results.mark();
         let size = results.mark();
-        results.record_direct_body(earlier, &[]);
+        results.record_direct_body(earlier, &[], &[]);
         results.record_written(
             crate::body::TermKey::new(crate::body::OwnerId(0), crate::body::TermId(0)),
             &Type::Unknown,
         );
-        results.record_direct_body(later, &[]);
+        results.record_direct_body(later, &[], &[]);
         results.defer_list_size();
         results.set_nested_query_selects(true);
 

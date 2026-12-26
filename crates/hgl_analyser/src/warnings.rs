@@ -13,8 +13,8 @@ use hgl_diagnostics::{Category, Diagnostics, Location, Severity, catalogue};
 use hgl_source::FileId;
 
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
-use crate::body::walk::{Edge, own};
-use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use, WrittenForm};
+use crate::body::walk::Edge;
+use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
 use crate::hir::{self, Callee, ExprKind};
 use crate::program::{Module, Program};
 use crate::resolve::{suppresses_warning, warning_strings};
@@ -147,9 +147,9 @@ fn no_effect(
     {
         return;
     }
-    // FN-7: the expression a body ends in is a statement where the
-    // declaration gives no result, and what it returns where it does. An
-    // adaptor returns nothing (SVC-10, item 2).
+    // FN-7: both a block and an arrow lower to a region. Its tail is a
+    // statement where the declaration gives no result. An adaptor returns
+    // nothing (SVC-10, item 2).
     let unread_tail = match body.declaration.role {
         OwnerRole::Function => body.root(Slot::Result).is_none(),
         role => matches!(
@@ -164,12 +164,7 @@ fn no_effect(
     let mut stack: Vec<(Use, bool)> = body
         .roots
         .iter()
-        .map(|&(slot, root)| {
-            (
-                root,
-                slot == Slot::Body && unread_tail && written_block(body, root),
-            )
-        })
+        .map(|&(slot, root)| (root, slot == Slot::Body && unread_tail))
         .collect();
     while let Some((used, dropped)) = stack.pop() {
         if !seen.insert(used.term) {
@@ -202,7 +197,7 @@ fn no_effect(
                 // result ends in a statement, as a declared one's does.
                 (Term::Lambda { result: None, .. }, Edge::Body) => {
                     let at = Location::new(file, body.origin(body.term_site(used.term)).span);
-                    void.get(&at) == Some(&true) && written_block(body, inner)
+                    void.get(&at) == Some(&true)
                 }
                 // `assert raises("...") { 7 // 0 }` (TST-10) evaluates the last
                 // expression of its block for the error it raises, and that is
@@ -244,14 +239,6 @@ fn no_effect(
     }
 }
 
-/// True where `used` is a body written as a block, `{ ... }`, and not the
-/// expression after `=>`.
-fn written_block(body: &OwnerBody, used: Use) -> bool {
-    let used = own(body, used);
-    matches!(body.term(used.term), Term::Region { .. })
-        && body.origin(used.at).form == WrittenForm::Block
-}
-
 /// True where the term is an expression that has a value: no declaration,
 /// loop or other statement, and no block whose branches all end in one.
 fn gives_value(body: &OwnerBody, used: Use) -> bool {
@@ -290,7 +277,12 @@ fn has_effect(body: &OwnerBody, used: Use) -> bool {
         }
         let term = body.term(id);
         let effect = match term {
-            Term::Lambda { .. } => continue,
+            // TYPE-18: the operand is checked but never evaluated.
+            Term::Lambda { .. }
+            | Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            } => continue,
             Term::Leave { .. } | Term::Gap { .. } => true,
             Term::Apply {
                 head: Head::Callable(_),

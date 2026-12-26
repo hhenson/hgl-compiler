@@ -536,6 +536,9 @@ impl Program {
 pub(crate) struct DirectAnonymous {
     /// Where the call is written.
     pub(crate) at: Location,
+    /// UNIT-12: where each known local is bound and whether it is a function.
+    /// The full local table goes out of scope after the direct call.
+    pub(crate) typed_bindings: Vec<(Location, bool)>,
     /// The function's statements, with its own calls still selected.
     pub(crate) statements: Vec<crate::hir::Stmt>,
 }
