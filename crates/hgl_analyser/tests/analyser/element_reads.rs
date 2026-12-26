@@ -375,3 +375,113 @@ fn used(const rows: list<i64>) -> i64 => read(1, rows) {finding}
         marked(&[("m.hgl", &source)]);
     }
 }
+
+/// GEN-2b, GEN-19a, EXPR-9, TYPE-10/11: C supplies a literal's
+/// context and takes fixed lists and lifted windows as list parameters.
+#[test]
+fn written_index_fits() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn entry() -> i64 => getitem_<dict<str, i64>, str, i64>(["a": 1], "a")
+const fn fixed(xs: list<i64, 2>) -> i64 => getitem_<list<i64>>(xs, 0)
+const fn past(xs: list<i64, 2>) -> i64 => getitem_<list<i64>>(xs, 2) #! type/list.index EXPR-7
+fn lifted(xs: rolling_window<i64, 3>) -> i64 => getitem_<list<i64>>(xs, 0)
+fn wrong(xs: rolling_window<i64, 3>) -> i64 => getitem_<list<str>>(xs, 0) #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}
+
+/// TIME-1/4, GEN-19d: calls and brackets name the same child.
+#[test]
+fn written_index_guards() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+fn fixed(xs: list<i64, 2>) -> i64 {
+    when valid(xs[0]) { return getitem_<list<i64, 2>, i64, i64>(xs, 0) + 1 }
+}
+fn named(xs: list<i64, 2>) -> i64 {
+    when valid(getitem_<list<i64>>(key: 0, container: xs)) { return xs[0] + 1 }
+}
+fn sibling(xs: list<i64, 2>) -> i64 {
+    when valid(xs[0]) { return getitem_(xs, 1) + 1 } #! phase/payload.unguarded TIME-1
+}
+fn grouped(xs: list<i64>) -> i64 {
+    when valid(xs[0]) { return (getitem_<list<i64>>(key: 0, container: xs)) + 1 }
+}
+fn growing(xs: list<i64>) -> i64 {
+    when valid(xs) { return getitem_<list<i64>, i64, i64>(xs, 0) + 1 } #! phase/payload.unguarded TIME-1
+}
+"#,
+    )]);
+}
+
+/// GEN-7/8, TYPE-9: V still constrains a projection whose result
+/// settles after selection, even when the destination accepts it.
+#[test]
+fn written_projection_after_selection() {
+    for (field, element, finding) in [
+        ("atomic<Inner>", "T", ""),
+        ("Inner", "bool", "#! type/type.mismatch EXPR-5"),
+    ] {
+        let source = format!(
+            r#"module m
+struct Inner {{ n: i64 }}
+struct Holder {{ inner: atomic<Inner> }}
+operator make_holder<T>(input: T) -> Holder
+impl const fn make_holder<T>(input: T) -> Holder => Holder(inner: Inner(n: 1))
+impl fn make_holder(input: i64) -> Holder {{ when {{ return Holder(inner: Inner(n: input)) }} }}
+fn read_holder<T>(const input: T) -> atomic<Inner> {{
+    let built = make_holder(input)
+    return getattr_<Holder, {field}>(built, "inner")
+}}
+fn connection() -> atomic<Inner> => read_holder(1) {finding}
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+fn read<T>(const input: T) -> i64 {{
+    let chosen = if predicate(input) {{ 1 }}
+    return getitem_<tuple<i64, i64>, i64, {element}>((chosen, 2), 0)
+}}
+fn used() -> i64 => read(1) {finding}
+"#
+        );
+        marked(&[("m.hgl", &source)]);
+    }
+}
+
+/// EXPR-2, GEN-19d: a call changing n must precede the list that reads n.
+#[test]
+fn written_index_argument_order() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+const fn set_key(var n: i64) -> i64 {
+    n = 1
+    return 0
+}
+const fn read() -> i64 {
+    var n = 0
+    return getitem_<list<i64>>(key: set_key(n), container: [n])
+}
+const fn inferred() -> i64 {
+    var n = 0
+    return getitem_(key: (set_key(n)), container: [n])
+}
+"#,
+    )]);
+    for name in ["read", "inferred"] {
+        let mut order = Vec::new();
+        walk_statement_nodes(&body(&checked, name).statements, &mut |node| {
+            if let Node::Expression(value) = node {
+                match value.kind {
+                    ExprKind::Call { .. } => order.push("key"),
+                    ExprKind::Sequence(_) => order.push("list"),
+                    _ => {}
+                }
+            }
+        });
+        assert_eq!(order, ["key", "list"], "{name}");
+    }
+}

@@ -1080,3 +1080,29 @@ fn bad_hook(b: Book) -> Quote {
 "#,
     )]);
 }
+
+/// TIME-9, GEN-8, TYPE-9/14/16: a named endpoint keeps the published
+/// type. Omission applies only to the input or field.
+#[test]
+fn written_member_endpoints() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { last: atomic<Quote> }
+struct Maybe { last: atomic<Quote>? }
+fn last(b: Maybe) -> atomic<Quote> => getattr_<Maybe, atomic<Quote>>(b, "last")
+fn hook(b: Book) -> Quote {
+    when valid(getattr_<Book, atomic<Quote>>(b, "last")) { return b.last }
+}
+fn bound(b: Book) -> bool {
+    when {
+        let observed = getattr_<Book, atomic<Quote>>(b, "last")
+        return valid(observed)
+    }
+}
+fn bad<S>(p: atomic<S>?) -> i64 requires S in struct => getattr_(p, "absent")
+fn used(p: atomic<Quote>) -> i64 => bad(p) #! name/member.unknown EXPR-7
+"#,
+    )]);
+}

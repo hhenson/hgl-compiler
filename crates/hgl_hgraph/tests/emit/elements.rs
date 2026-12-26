@@ -2,12 +2,11 @@
 //! GEN-19d, GEN-21a condition 7; hgl-compiler#2935): each is read by the
 //! runtime library in value code, and of a connection in a lifted node.
 
-use super::emit;
+use super::made::module;
 
 #[test]
 fn an_element_is_read_by_the_runtime_library() {
-    let emitted = emit(&[(
-        "m.hgl",
+    let unit = module(
         r#"module m
 const fn letter(text: str, i: i64) -> str => text[i]
 const fn octet(data: bytes) -> i64 => data[0]
@@ -19,11 +18,7 @@ fn hook(word: str) -> str {
     when { return word[0] }
 }
 "#,
-    )]);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let files = &emitted.output.files;
-    let unit = files.iter().find(|file| file.path == "modules/mod-m.cpp");
-    let unit = &unit.expect("the module's unit").text;
+    );
     for line in [
         "return ::hglrt::getitem__str_i64(text_hgl, i_hgl);",
         "return ::hglrt::getitem__bytes_i64(data_hgl, 0);",
@@ -43,21 +38,12 @@ fn hook(word: str) -> str {
 /// collection. Lowering selects the same position as on a required input.
 #[test]
 fn optional_atomic_positions() {
-    let emitted = emit(&[(
-        "m.hgl",
+    let unit = module(
         r#"module m
 fn last(pair: atomic<tuple<i64, str>>?) -> str => pair[0 + 1]
 fn first(xs: atomic<list<i64, 2>>?) -> i64 => getitem_(xs, 0)
 "#,
-    )]);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
+    );
     assert!(
         unit.contains("::hglrt::atomic_field<1, ::hgraph::TS<::hgraph::Str>>"),
         "{unit}"
@@ -67,4 +53,27 @@ fn first(xs: atomic<list<i64, 2>>?) -> i64 => getitem_(xs, 0)
         1,
         "{unit}"
     );
+}
+
+/// EXPR-2, GEN-19d: bind the key before evaluating the container when
+/// named arguments are written in that order.
+#[test]
+fn key_before_container() {
+    let unit = module(
+        r#"module m
+const fn set_key(var n: i64) { n = 1 }
+const fn read() -> i64 {
+    var n = 0
+    return getitem_<list<i64>>(key: {
+        set_key(n)
+        0
+    }, container: [n])
+}
+"#,
+    );
+    let after_key = unit
+        .split_once("set_key_hgl(n_hgl)")
+        .unwrap_or_else(|| panic!("{unit}"))
+        .1;
+    assert!(after_key.contains("{n_hgl}"), "{unit}");
 }

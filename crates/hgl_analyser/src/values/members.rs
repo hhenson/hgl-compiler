@@ -343,9 +343,18 @@ impl Typer<'_> {
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
     pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {
+        self.projection_base_with_hint(base, None)
+    }
+
+    /// EXPR-9, GEN-8: a written container type can give a literal its shape.
+    pub(super) fn projection_base_with_hint(
+        &mut self,
+        base: Written<'_>,
+        hint: Option<&Type>,
+    ) -> Expr {
         let (value, source) = self.expression_with_fit(
             &base.retain(),
-            None,
+            hint,
             ValueUse::Required,
             ExpressionFit::Value,
         );
@@ -599,7 +608,8 @@ impl<'a> Typer<'a> {
         // V": an `atomic<Quote>` holds whole quotes, and its field is
         // the field of each, itself an atomic of the field's type, as
         // complete as the quote it is read from.
-        let (whole, atomic) = match &base.ty {
+        // TYPE-14: omission belongs to the input, not its published atomic.
+        let (whole, atomic) = match base.ty.omission_removed() {
             Type::Atomic(payload) => (&**payload, true),
             other => (other, false),
         };
@@ -844,15 +854,9 @@ impl<'a> Typer<'a> {
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
         self.check_element_read(&base);
-        let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
         let (mut value, source) = match read {
             Some(value) => (value, index.used),
-            None => self.expression_with_fit(
-                &index.retain(),
-                Some(expected),
-                ValueUse::Required,
-                ExpressionFit::Value,
-            ),
+            None => self.index_key(index, &base.ty),
         };
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
@@ -871,6 +875,22 @@ impl<'a> Typer<'a> {
             index: Box::new(value),
         };
         (kind, ty)
+    }
+
+    /// EXPR-1/2, EXPR-7: keep the source the key resolves to, even
+    /// when a named key is read before the container.
+    pub(super) fn index_key(
+        &mut self,
+        index: Written<'_>,
+        collection: &Type,
+    ) -> (Expr, crate::body::Use) {
+        let expected = index_operand(collection).map_or(&Type::Unknown, |(ty, _)| ty);
+        self.expression_with_fit(
+            &index.retain(),
+            Some(expected),
+            ValueUse::Required,
+            ExpressionFit::Value,
+        )
     }
 
     /// EXPR-7: the index `value` as `collection` takes it.

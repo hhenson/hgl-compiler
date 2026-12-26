@@ -59,6 +59,7 @@ impl GraphDestinations {
     pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
+        let mut pending_projection = false;
         let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut index_bases = HashSet::new();
@@ -153,6 +154,11 @@ impl GraphDestinations {
                         .map(|value| value.at),
                 );
             }
+            // GEN-7/8: a projection can retain a written constraint
+            // even when its container already has a known shape.
+            pending_projection |= matches!(&value.kind,
+                ExprKind::DeferredMember { base, .. } | ExprKind::Field { base, .. } | ExprKind::Index { base, .. }
+                    if !whole(&value.ty) || !whole(&base.ty));
             replay_source |= match &value.kind {
                 ExprKind::DeferredBinary { configuration, .. }
                 | ExprKind::DeferredNegation { configuration, .. } => !configuration.is_empty(),
@@ -168,6 +174,12 @@ impl GraphDestinations {
                 _ => false,
             };
         });
+        replay_source |= pending_projection
+            && sources.records.as_ref().is_some_and(|records| {
+                records
+                    .keys()
+                    .any(|(_, role, _)| *role == super::Read::Generics)
+            });
         Self {
             sources,
             expressions,
@@ -346,6 +358,12 @@ impl GraphDestinations {
         node: NodeMut<'_>,
         rejected: &HashSet<Location>,
     ) {
+        if let NodeMut::Expression(value) = &node
+            && let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &value.kind
+            && (self.known(value) || self.known(base))
+        {
+            typer.check_settled_projection(value);
+        }
         let (value, expected, place, input) = match node {
             NodeMut::Statement(Stmt::Return {
                 value: Some(value), ..

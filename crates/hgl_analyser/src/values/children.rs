@@ -591,7 +591,10 @@ impl<'a> Typer<'a> {
         let Some(parent) = self.following_read(node) else {
             return false;
         };
-        match parent.projection() {
+        match parent
+            .projection()
+            .or_else(|| self.index_call(parent).map(|_| CoreName::GetItem))
+        {
             Some(CoreName::GetItem) => {
                 matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
             }
@@ -665,12 +668,14 @@ impl<'a> Typer<'a> {
     }
 
     /// The value `node` reads a part of: the base of a dot or of brackets,
-    /// or the value of a member read written as a call (GEN-19b).
+    /// or the base of a written call (GEN-19b, GEN-19d).
     fn read_base(&self, node: Written<'a>) -> Option<Written<'a>> {
         if node.projection().is_some() {
             return node.operand(Operand::Base);
         }
-        self.member_call(node).map(|(value, _)| value)
+        self.member_call(node)
+            .map(|(value, _)| value)
+            .or_else(|| self.index_call(node).map(|(value, _)| value))
     }
 
     /// The name a place is written from, `book` of `book.orders[0]`, or
@@ -699,11 +704,16 @@ impl<'a> Typer<'a> {
             }
             node = parent;
         };
-        let base = match parent.projection() {
-            Some(_) => parent.operand(Operand::Base)?.used.term,
-            None => self.member_call(parent)?.0.used.term,
-        };
-        (base == node.used.term).then(|| parent.ungrouped())
+        let base = self.read_base(self.env.program.operand_use(parent.owner, parent.used))?;
+        (base.used.term == node.used.term).then(|| parent.ungrouped())
+    }
+
+    /// TIME-9, ERR-14: a name or binding denotes the endpoint itself.
+    /// The naming mode records the root, the binding mode the whole read.
+    pub(super) fn names_child(&self, value: &Expr) -> bool {
+        self.steps_of(value)
+            .is_some_and(|(_, at)| self.modes.naming() == Some(at))
+            || (self.modes.binding_child() == Some(value.at) && self.child_origin(value).is_some())
     }
 
     /// `value`, written at `node`, as a read in a hook: where it reads a
@@ -728,12 +738,7 @@ impl<'a> Typer<'a> {
         }
         // A child named as an endpoint, `parts[1]` of `valid(parts[1])`,
         // is not read.
-        let named = self
-            .steps_of(&value)
-            .is_some_and(|(_, at)| self.modes.naming() == Some(at));
-        if named
-            || (self.modes.binding_child() == Some(value.at) && self.child_origin(&value).is_some())
-        {
+        if self.names_child(&value) {
             return value;
         }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
@@ -1468,6 +1473,7 @@ impl<'a> Typer<'a> {
                 ),
                 _ => match next
                     .operand(Operand::Key)
+                    .or_else(|| self.index_call(next).map(|(_, key)| key))
                     .map(|key| self.read_value(key, None))
                 {
                     // One of another type names no child when the program
