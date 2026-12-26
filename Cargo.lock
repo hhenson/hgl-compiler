@@ -530,6 +530,7 @@ version = "2026.12.15"
 dependencies = [
  "hgl_diagnostics",
  "hgl_source",
+ "hgl_value_rules",
 ]
 
 [[package]]

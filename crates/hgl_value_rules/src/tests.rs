@@ -10,6 +10,44 @@ mod tenors;
 /// The texts, and what `write` writes.
 mod text;
 
+/// Check a table shared with the hgraph tests. Each operation takes
+/// two operands unless listed in `unary`, when the right argument is empty.
+fn check_operand_cases(
+    cases: &str,
+    unary: &[&str],
+    evaluate: impl Fn(&str, &str, &str) -> String,
+) -> usize {
+    let mut rows = 0;
+    for line in cases.lines() {
+        // C++ includes the table as a raw string. Rust sees the delimiters too.
+        if line.starts_with('#') || matches!(line, "" | "R\"cases(" | ")cases\"") {
+            continue;
+        }
+        let words: Vec<_> = line.split_whitespace().collect();
+        let (op, left, right, expected) = match words[..] {
+            [op, left, expected] if unary.contains(&op) => (op, left, "", expected),
+            [op, left, right, expected] if !unary.contains(&op) => (op, left, right, expected),
+            _ => panic!("invalid operand row: {line}"),
+        };
+        assert_eq!(evaluate(op, left, right), expected, "{line}");
+        rows += 1;
+    }
+    assert!(rows > 500, "only {rows} rows were read");
+    rows
+}
+
+#[test]
+#[should_panic(expected = "invalid operand row: negate 3 4 -3")]
+fn an_extra_operand_is_rejected() {
+    check_operand_cases("negate 3 4 -3", &["negate"], |_, _, _| unreachable!());
+}
+
+#[test]
+#[should_panic(expected = "invalid operand row: add 1 2")]
+fn a_missing_operand_is_rejected() {
+    check_operand_cases("add 1 2", &[], |_, _, _| unreachable!());
+}
+
 /// The cases shared with `runtime/hgraph/tests/scalar_tests.cpp`. The file
 /// says what a row is. `include_str!` puts its text in the test program,
 /// which then runs with no checkout.
