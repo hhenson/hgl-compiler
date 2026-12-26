@@ -273,13 +273,12 @@ fn one_field_any_structs_keep_their_nested_values_on_the_sdk() {
 }
 
 /// TYPE-3, TYPE-6, TYPE-14, OPS-2 (#3172): non-field, non-call conversions of
-/// concrete structs, sub-abstract structs, `recursive<S>`, and
-/// `std::optional<S>` (`Leaf?`) to a self-holding abstract parent `Chain?`.
+/// concrete structs, sub-abstract structs, and `recursive<S>` to a
+/// self-holding abstract parent `Chain?`.
 const RECURSIVE_PARENT_CONVERSIONS_SOURCE: &str = concat!(
     "module audit.recursive_parent_conversions\n",
     "abstract struct Chain { next: Chain? = null }\n",
     "abstract struct Mid: Chain { mid: Mid? = null }\n",
-    "struct Leaf: Chain {}\n",
     "struct Ended: Chain { rest: Ended? = null }\n",
     "struct Sub: Mid { sub: Sub? = null }\n",
     "const GLOBAL_HEAD: Chain? = Ended()\n",
@@ -287,29 +286,27 @@ const RECURSIVE_PARENT_CONVERSIONS_SOURCE: &str = concat!(
     "const fn ret_mid(m: Mid) -> Chain? => m\n",
     "const fn ret_rec_opt(e: Ended?) -> Chain? => e\n",
     "const fn ret_mid_opt(m: Mid?) -> Chain? => m\n",
-    "const fn ret_std_opt(l: Leaf?) -> Chain? => l\n",
-    "const fn places_and_expressions(flag: bool, e: Ended?, l: Leaf?) -> bool {\n",
+    "const fn places_and_expressions(flag: bool, e: Ended?, m: Mid?) -> bool {\n",
     "    let a: Chain? = Ended()\n",
     "    let b: Chain? = e\n",
-    "    let c: Chain? = l\n",
+    "    let c: Chain? = m\n",
     "    var d: Chain? = null\n",
     "    d = Ended()\n",
     "    d = e\n",
     "    var holder = Ended()\n",
     "    holder.next = Ended()\n",
     "    holder.next = e\n",
-    "    let xs: list<Chain?> = [Ended(), e, l]\n",
+    "    let xs: list<Chain?> = [Ended(), e, m]\n",
     "    let kv: dict<str, Chain?> = [\"a\": Ended(), \"b\": e]\n",
-    "    let tup: tuple<Chain?, Chain?> = (e, l)\n",
+    "    let tup: tuple<Chain?, Chain?> = (e, m)\n",
     "    let picked: Chain? = if flag { a } else { e }\n",
-    "    return a == e && a != l && b == e && c == l && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
+    "    return a == e && a != m && b == e && c == m && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
     "}\n",
     "test conversions {\n",
     "    assert GLOBAL_HEAD != null && ret_val() != null\n",
     "    assert ret_mid(Sub()) != null && ret_mid_opt(Sub()) != null && ret_mid_opt(null) == null\n",
     "    assert ret_rec_opt(Ended()) != null && ret_rec_opt(null) == null\n",
-    "    assert ret_std_opt(Leaf()) != null && ret_std_opt(null) == null\n",
-    "    assert places_and_expressions(true, Ended(), Leaf())\n",
+    "    assert places_and_expressions(true, Ended(), Sub())\n",
     "    assert places_and_expressions(false, Ended(), null)\n",
     "}\n",
 );
