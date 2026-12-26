@@ -20,6 +20,35 @@ fn field_passes_defer_only_constant_pack_guards() {
     );
 }
 
+/// CTRL-16, GEN-17, ERR-9: a selected pack lookup reports its own failure
+/// before an operator can use the member's type.
+#[test]
+fn selected_field_pack_members_report_the_lookup_once() {
+    crate::common::as_annotated(
+        "field_pack_guards.selected_member.hgl",
+        r#"module field_pack_guards.selected_member
+
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+const FIRST: i64 = 0
+const SECOND: i64 = 1
+
+const fn ident<T>(value: T) -> T => value
+const fn read_second<...Ps>(items: ...Ps) -> i64 {
+    for name in POINT {
+        if FIRST in arg_keys(Ps) { let n = 1 + ident<Ps[SECOND]>(7) }
+    }
+    return 0
+}
+
+const SKIPPED: i64 = read_second()
+# expect-error(type, "pack.name")
+const MISSING: i64 = read_second(7)
+const PRESENT: i64 = read_second(7, 8)
+"#,
+    );
+}
+
 /// CTRL-16 and EXPR-34: naming a value test inside deferred arms preserves
 /// its narrowing even through a deep chain of pack guards.
 #[test]

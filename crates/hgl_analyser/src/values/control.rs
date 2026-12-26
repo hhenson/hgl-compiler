@@ -460,7 +460,13 @@ impl<'a> Typer<'a> {
             match kind {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
-                    // An unresolved guard leaves both alternatives to its instance.
+                    // CTRL-16, GEN-7j: a direct pack guard leaves its arms to
+                    // the instance. Check declaration admission in field
+                    // passes and in an admission read already in progress.
+                    let admit = admit
+                        && (self.modes.admitting_branch()
+                            || !self.flow.field_names().is_empty()
+                            || !self.flow.field_passes().is_empty());
                     return self.instance_branches(kind, branches, place, node, admit);
                 }
             }

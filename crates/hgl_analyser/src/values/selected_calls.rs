@@ -1163,7 +1163,7 @@ impl<'a> Typer<'a> {
         let mut tried = 0;
         // The type the selected candidate gives in each combination.
         let mut results: Vec<Type> = Vec::new();
-        self.with_position(Modes::TRYING_MEMBER, true, |typer| {
+        let waiting_for_member = self.with_position(Modes::TRYING_MEMBER, true, |typer| {
             for combination in &ordinary_trials {
                 let bindings: Vec<_> = bound
                     .iter()
@@ -1184,6 +1184,12 @@ impl<'a> Typer<'a> {
                 let mut member_trials = domains.member_trials(&member_choices);
                 if member_choices.is_empty() {
                     if memberships.is_empty() {
+                        // GEN-17, ERR-9: a deferred arm with no type for its
+                        // pack member leaves the lookup and the operation
+                        // that uses it to the selected instance.
+                        if uses_member && typer.modes.admitting_branch() {
+                            return true;
+                        }
                         failed = Some((Vec::new(), Vec::new(), unsettled(typer)));
                         break;
                     }
@@ -1252,7 +1258,11 @@ impl<'a> Typer<'a> {
                     break;
                 }
             }
+            false
         });
+        if waiting_for_member {
+            return Settled::Deferred(Type::Unknown);
+        }
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()
