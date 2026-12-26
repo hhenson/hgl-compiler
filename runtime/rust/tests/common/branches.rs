@@ -7,7 +7,7 @@ use hgl_engine::{
 
 use super::START;
 use super::keyed::Counted;
-use super::members::Act::{Remove, Set};
+use super::members::Act::{Clear, Remove, Set};
 use super::members::{MAP, Random, dict, drive, maybe};
 use super::refs::row;
 use super::waits::PastAlarm;
@@ -162,11 +162,19 @@ pub fn map_in_branch(
     other: Option<i64>,
     member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
 ) -> Wire<i64> {
-    let side = w.replay(vec![(0, false), (1, true), (3, false), (4, true)]);
-    let d = dict(
-        w,
-        vec![(0, vec![Set(1, 1)]), (2, vec![Set(1, 2), Set(2, 3)])],
-    );
+    let mut sides = vec![(0, false), (1, true), (3, false), (4, true)];
+    let mut inputs = vec![(0, vec![Set(1, 1)]), (2, vec![Set(1, 2), Set(2, 3)])];
+    if other.is_some() {
+        // Extend the counts run with changed keys and an empty map at exit.
+        sides.extend([(5, false), (7, true), (9, false), (11, true)]);
+        inputs.extend([
+            (6, vec![Clear, Set(3, 7), Set(4, 8)]),
+            (8, vec![Clear]),
+            (10, vec![Set(1, 9), Set(2, 10)]),
+        ]);
+    }
+    let side = w.replay(sides);
+    let d = dict(w, inputs);
     let counts = |b: &mut Wiring| {
         let d = b.outer(d);
         let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| member(m, x));

@@ -176,7 +176,7 @@ fn check_map_flip(other: Option<i64>, member: impl FnOnce(&mut Wiring, Wire<i64>
     let result = map_in_branch(&mut w, other, member);
     w.result(result);
     let before = Cell::new(super::counts());
-    let mut returned = false;
+    let mut returns = 0;
     drive(
         w,
         |_| before.set(super::counts()),
@@ -185,17 +185,19 @@ fn check_map_flip(other: Option<i64>, member: impl FnOnce(&mut Wiring, Wire<i64>
             if time == 2 {
                 assert_eq!(result.value(), Some(&3));
             }
-            if time == 3 {
+            if matches!(time, 3 | 5 | 9) {
                 assert_eq!(result.value().copied(), other);
                 assert_eq!(made.allocations, 0, "time={time} {made:?}");
             }
-            if time == 4 {
+            // CTRL-2, END-10. Held keys, different keys, then a return
+            // after all members had left before the previous exit.
+            if matches!(time, 4 | 7 | 11) {
                 assert_eq!(result.value(), Some(&2));
                 assert_eq!(made.allocations, 0, "time={time} {made:?}");
-                returned = true;
+                returns += 1;
             }
         },
     )
     .unwrap();
-    assert!(returned);
+    assert_eq!(returns, if other.is_some() { 3 } else { 1 });
 }
