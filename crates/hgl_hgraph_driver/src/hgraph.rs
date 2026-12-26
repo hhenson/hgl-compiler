@@ -9,6 +9,7 @@ mod build;
 mod clean;
 mod commands;
 mod debug_tests;
+mod inputs;
 mod plan;
 mod prepare;
 mod providers;
@@ -32,7 +33,7 @@ use hgl_source::SourceMap;
 use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
-use build::{Interrupt, Workspace, write_if_changed};
+use build::{BuildPlan, Interrupt, Workspace, write_if_changed};
 use hgl_driver::cases::{Action, TestCase};
 use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
 use hgl_driver::progress::{self, Phase};
@@ -159,6 +160,8 @@ pub(super) struct BuildSession {
     cache: PathBuf,
     debug: bool,
     jobs: Option<String>,
+    /// Discovered paths for this invocation, including on a cache hit.
+    inputs: SourceTrees,
     /// The files of the program's providers as its key was made.
     files: Files,
 }
@@ -242,6 +245,7 @@ impl BuildSession {
             cache,
             debug,
             jobs,
+            inputs: SourceTrees::default(),
             files: Files::default(),
         })
     }
@@ -252,6 +256,7 @@ impl BuildSession {
         limits: LimitArgs,
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
+        self.inputs = sources.trees.clone();
         let key = Files::of(&sources.trees).and_then(|files| {
             self.files = files;
             stamp::key(
@@ -304,6 +309,7 @@ impl BuildSession {
 
     /// Withdraws the runnable stamp before checking or writing a new build.
     pub(super) fn begin(&self) -> Result<(), String> {
+        self.workspace.check_stamps(self.inputs.paths())?;
         PreviousBuild::invalidate(&self.workspace, self.previous.as_ref())
     }
 
@@ -335,6 +341,12 @@ impl BuildSession {
     ) -> Result<Description, String> {
         interrupt.check()?;
         let Written { output, providers } = written;
+        let plan = match debug_tests {
+            Some(stems) => BuildPlan::debug_tests(output, stems)?,
+            None => BuildPlan::program(output, program.tests.is_some()),
+        };
+        self.workspace
+            .check_outputs(output, &plan, self.inputs.paths())?;
         providers.check_headers()?;
         let ninja = self.toolchain.ninja()?;
         let description = self.toolchain.prepare(
@@ -363,20 +375,9 @@ impl BuildSession {
         }
         let previous = self.previous.as_ref().map(|previous| &previous.stamp);
         let jobs = self.jobs.as_deref();
-        let artifacts = match debug_tests {
-            Some(stems) => self
-                .workspace
-                .build_debug_tests(ninja, output, providers, stems, jobs, previous, interrupt),
-            None => self.workspace.build_program(
-                ninja,
-                output,
-                providers,
-                program.tests.is_some(),
-                jobs,
-                previous,
-                interrupt,
-            ),
-        };
+        let artifacts = self
+            .workspace
+            .build(ninja, plan, providers, jobs, previous, interrupt);
         interrupt.check()?;
         let mut artifacts = artifacts?;
         // A reusable debug launch needs the sources from its line tables

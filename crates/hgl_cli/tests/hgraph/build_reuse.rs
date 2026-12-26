@@ -1,6 +1,9 @@
 //! Checks build coverage and invalidation against the SDK, with a wrapper
 //! that records only Ninja calls for the program's workspace.
 
+#[path = "rebuild_inputs.rs"]
+mod rebuild_inputs;
+
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
 use std::io::Read as _;

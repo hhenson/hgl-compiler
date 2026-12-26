@@ -8,10 +8,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::build::{LOCK, MANIFEST_HEADERS, Workspace};
-use super::stamp::PreviousBuild;
+use super::stamp::{PreviousBuild, STAMP_FILES};
 
 const COMPILE_COMMANDS: &str = "compile_commands.json";
-const STAMP_FILES: [&str; 2] = [".hgl-built.json", ".hgl-previous-build.json"];
 const NINJA_FILES: [&str; 2] = [".ninja_log", ".ninja_deps"];
 
 /// The caller holds the workspace lock until the replacement build completes.

@@ -511,6 +511,7 @@ dependencies = [
  "hgl_source",
  "nix",
  "object 0.41.0",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

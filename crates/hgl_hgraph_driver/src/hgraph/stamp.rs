@@ -18,6 +18,8 @@ use crate::replace::Replacements;
 
 const FILE: &str = ".hgl-built.json";
 const PREVIOUS: &str = ".hgl-previous-build.json";
+/// Both stamp paths can be changed when a build starts.
+pub(super) const STAMP_FILES: [&str; 2] = [FILE, PREVIOUS];
 const VERSION: u32 = 2;
 
 /// A successful build for one input key, with its recorded artifacts.

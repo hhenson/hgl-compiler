@@ -38,6 +38,7 @@ use super::providers::{Files, Providers, inputs_path, provider_source};
 use super::{
     DEBUG_SOURCES,
     application::Stop,
+    inputs::check_output,
     sdk::{Description, last_lines},
     stamp::{Stamp, file_digest},
 };
@@ -360,10 +361,51 @@ impl Workspace {
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         let lock = lock(&directory)?;
-        Ok(Workspace {
+        let workspace = Workspace {
             directory,
             _lock: lock,
-        })
+        };
+        // A toolchain or source read failure can invalidate stamps before
+        // the full set of discovered files is available (#3476).
+        let explicit: Vec<_> = roots
+            .iter()
+            .filter(|root| root.path.is_file())
+            .cloned()
+            .collect();
+        workspace.check_stamps(&explicit)?;
+        Ok(workspace)
+    }
+
+    /// Both stamp paths can change when permission to reuse is withdrawn.
+    pub(super) fn check_stamps(&self, inputs: &[SourcePath]) -> Result<(), String> {
+        if !inputs.is_empty() {
+            for name in super::stamp::STAMP_FILES {
+                check_output(&self.directory.join(name), inputs, "build stamp")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the complete plan before replacing generated files or removing
+    /// unverified artifacts. The workspace stays locked through the build.
+    pub(super) fn check_outputs(
+        &self,
+        output: &Output,
+        plan: &BuildPlan,
+        inputs: &[SourcePath],
+    ) -> Result<(), String> {
+        let check = |name: &str| check_output(&self.directory.join(name), inputs, "build output");
+        check_output(&self.manifest(), inputs, "build manifest")?;
+        for file in &output.files {
+            check(&file.path)?;
+        }
+        for provider in &output.providers {
+            check(&inputs_path(provider))?;
+        }
+        for artifact in &plan.artifacts {
+            check(artifact)?;
+        }
+        Ok(())
     }
 
     /// The path of a built test executable given its artifact stem.
@@ -389,10 +431,7 @@ impl Workspace {
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {
-            let path = file
-                .path
-                .split('/')
-                .fold(self.directory.clone(), |path, part| path.join(part));
+            let path = self.directory.join(&file.path);
             // The build stamp requires a regular copy of the debug source.
             // Rename over an old symlink without following its target.
             if Path::new(&file.path).starts_with(DEBUG_SOURCES)
@@ -442,21 +481,19 @@ impl Workspace {
         }
         Ok(path)
     }
+}
 
-    /// Compiles the program's units, then links its applications and,
-    /// where asked for, its test executables. Returns every built path.
-    /// The provider of every module is built, called or not.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_program(
-        &self,
-        ninja: &Path,
-        output: &Output,
-        providers: &Providers,
-        tests: bool,
-        jobs: Option<&str>,
-        previous: Option<&Stamp>,
-        interrupt: &Interrupt,
-    ) -> Result<Vec<String>, String> {
+/// Ninja targets, all the artifacts they depend on and the providers to
+/// verify. The preflight and the build must use the same paths (#3476).
+pub(super) struct BuildPlan {
+    targets: Vec<String>,
+    artifacts: Vec<String>,
+    chosen: BTreeSet<usize>,
+}
+
+impl BuildPlan {
+    /// Every production unit and provider, plus the requested executables.
+    pub(super) fn program(output: &Output, tests: bool) -> Self {
         let mut targets: Vec<_> = output
             .units
             .iter()
@@ -492,34 +529,15 @@ impl Workspace {
         let built: Vec<_> = built.collect();
         targets.extend(built.iter().cloned());
         artifacts.extend(built);
-        if !targets.is_empty() {
-            Stamp::remove_unverified(previous, self, &artifacts)?;
-            let chosen = (0..output.providers.len()).collect();
-            self.build_checked(
-                ninja,
-                &targets,
-                &artifacts,
-                (providers, &chosen),
-                jobs,
-                interrupt,
-            )?;
+        Self {
+            targets,
+            artifacts,
+            chosen: (0..output.providers.len()).collect(),
         }
-        Ok(artifacts)
     }
 
-    /// Builds the selected test executables and their object dependencies.
-    /// The full manifest lets a later selection reuse the same files.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_debug_tests(
-        &self,
-        ninja: &Path,
-        output: &Output,
-        providers: &Providers,
-        stems: &BTreeSet<&str>,
-        jobs: Option<&str>,
-        previous: Option<&Stamp>,
-        interrupt: &Interrupt,
-    ) -> Result<Vec<String>, String> {
+    /// Only the selected test executables and their dependencies.
+    pub(super) fn debug_tests(output: &Output, stems: &BTreeSet<&str>) -> Result<Self, String> {
         let mut targets = Vec::new();
         let mut artifacts = BTreeSet::new();
         let mut chosen = BTreeSet::new();
@@ -544,22 +562,17 @@ impl Workspace {
         if targets.len() != stems.len() {
             return Err("the test build plan is missing a selected module".to_string());
         }
-        let artifacts: Vec<_> = artifacts.into_iter().collect();
-        if !targets.is_empty() {
-            Stamp::remove_unverified(previous, self, &artifacts)?;
-            self.build_checked(
-                ninja,
-                &targets,
-                &artifacts,
-                (providers, &chosen),
-                jobs,
-                interrupt,
-            )?;
-        }
-        Ok(artifacts)
+        Ok(Self {
+            targets,
+            artifacts: artifacts.into_iter().collect(),
+            chosen,
+        })
     }
+}
 
-    /// Builds `targets`. Where any of the providers at `chosen` is among
+impl Workspace {
+    /// Removes unverified artifacts before Ninja builds the checked targets.
+    /// Where any of the providers at `chosen` is among
     /// what they need, every object is compiled first, and each provider's
     /// is held to its header before anything is linked (NATIVE-7).
     ///
@@ -568,15 +581,24 @@ impl Workspace {
     /// even if Ninja fails, so provider scanning distinguishes real compiler
     /// products (including arbitrary flag dumps such as `-fdump-rtl-final`)
     /// from user files under `obj/` (#2800).
-    fn build_checked(
+    pub(super) fn build(
         &self,
         ninja: &Path,
-        targets: &[String],
-        artifacts: &[String],
-        (providers, chosen): (&Providers, &BTreeSet<usize>),
+        plan: BuildPlan,
+        providers: &Providers,
         jobs: Option<&str>,
+        previous: Option<&Stamp>,
         interrupt: &Interrupt,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
+        let BuildPlan {
+            targets,
+            artifacts,
+            chosen,
+        } = &plan;
+        if targets.is_empty() {
+            return Ok(plan.artifacts);
+        }
+        Stamp::remove_unverified(previous, self, artifacts)?;
         let prefixes = object_prefixes(artifacts);
         let before = snapshot_object_outputs(&self.directory, &prefixes);
         let result = (|| {
@@ -599,7 +621,8 @@ impl Workspace {
         let written = changed_object_outputs(&self.directory, &prefixes, &before);
         let recorded = Stamp::record_previous_optional(self, &written);
         result?;
-        recorded
+        recorded?;
+        Ok(plan.artifacts)
     }
 
     /// Runs Ninja for every requested artifact. A failed build is never stamped.
@@ -998,6 +1021,25 @@ mod tests {
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+
+    /// #3476: stamp invalidation may run before a build plan exists.
+    #[test]
+    fn stamp_paths_cannot_alias_an_input() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let source = root.join("source.hgl");
+        fs::write(&source, "module demo").unwrap();
+        let inputs = [super::SourcePath::given(source.clone())];
+        for name in crate::hgraph::stamp::STAMP_FILES {
+            let stamp = root.join(name);
+            fs::hard_link(&source, &stamp).unwrap();
+            let opened = Workspace::open(Some(root), &inputs, root, false);
+            assert!(matches!(opened, Err(reason) if reason.contains("would overwrite input")));
+            assert_eq!(fs::read(&stamp).unwrap(), b"module demo");
+            fs::remove_file(stamp).unwrap();
+        }
+        Workspace::open(Some(root), &inputs, root, false).unwrap();
+    }
 
     #[test]
     fn only_module_units_use_the_optional_precompiled_header() {
