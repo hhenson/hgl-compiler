@@ -17,11 +17,15 @@
 //!
 //! With prompt polling and drain reports at R bytes per unit time, a credited
 //! one-turn message behind k eligible channels finishes within
-//! (Q + k*B + M + C)/R. Q is the queue limit, B the block limit, M the
-//! message size including header, C the intervening control bytes (at most
-//! (k+1)*control_burst*HEADER). Each predecessor can go only once. Use actual
-//! smaller turn sizes when known. No finite time follows during a stall or
-//! without credit. This measures the mux stream, excluding outer envelopes.
+//! `(Q + k*B + M + C)/R`. Q is the queue limit, B the block limit, M the
+//! message size including headers, C the intervening control bytes (at most
+//! `(k+1)*control_burst*(HEADER+envelope_bytes)`). Each predecessor can go
+//! only once. Use smaller turn sizes when known. No finite time follows
+//! during a stall or without credit.
+//!
+//! For example, at 62,500 bytes/ms with default limits, two bulk senders,
+//! twenty 32-byte messages and controls only in the reverse direction, the
+//! last small message takes at most (65,536 + 2×16,384 + 20×61)/62,500 ms.
 
 use crate::wire::Reader;
 use crate::{ChannelId, Error, ProcessId, SessionId, Time};
@@ -43,8 +47,11 @@ pub struct Settings {
     pub channels: usize,
     /// Initial payload credit per channel in each direction.
     pub window: u32,
-    /// Maximum bytes per turn including the record header.
+    /// Maximum bytes per turn including the record header and envelope.
     pub block_bytes: usize,
+    /// Extra bytes charged per record for its carrier envelope. Use an upper
+    /// bound and release any unused allowance when the actual size is known.
+    pub envelope_bytes: usize,
     /// Maximum submitted but undrained bytes, controls included.
     pub queue_bytes: usize,
     /// Part of the queue data may never use.
@@ -59,10 +66,21 @@ impl Default for Settings {
             channels: 1024,
             window: 65536,
             block_bytes: 16384,
+            envelope_bytes: 0,
             queue_bytes: 65536,
             control_bytes: 4096,
             control_burst: 8,
         }
+    }
+}
+
+impl Settings {
+    fn header(self) -> usize {
+        HEADER.saturating_add(self.envelope_bytes)
+    }
+
+    fn payload(self) -> usize {
+        self.block_bytes.saturating_sub(self.header())
     }
 }
 
@@ -120,7 +138,9 @@ impl Channel {
     }
 }
 
-/// A bounded scheduler. Queues hold identifiers only, never application data.
+/// A bounded scheduler. Each live channel can hold one ready slot, one open
+/// or coalesced credit, and one close. There is one heartbeat per session.
+/// Queues hold identifiers only, never application data.
 pub struct Mux {
     s: Settings,
     session: SessionId,
@@ -151,9 +171,9 @@ impl Mux {
             || s.channels == 0
             || s.window == 0
             || s.control_burst == 0
-            || s.block_bytes <= HEADER
-            || u32::try_from(s.block_bytes - HEADER).is_err()
-            || s.control_bytes < HEADER
+            || s.payload() == 0
+            || u32::try_from(s.payload()).is_err()
+            || s.control_bytes < s.header()
             || s.queue_bytes.saturating_sub(s.control_bytes) < s.block_bytes
         {
             return Err(Error::Malformed("mux settings or identities"));
@@ -261,6 +281,9 @@ impl Mux {
             c.closing = true;
             c.wants = false;
             self.ready.retain(|&other| other != id);
+            if self.ready.is_empty() {
+                self.streak = 0;
+            }
             self.controls.push_back((CLOSE, id));
         }
         Ok(())
@@ -285,7 +308,8 @@ impl Mux {
         self.queued
     }
 
-    /// Release exactly the completed part of the ordered prefix.
+    /// Release exactly the completed part of the ordered prefix, including
+    /// the envelope. Without bounded write completions use peer receipts.
     ///
     /// # Errors
     /// More bytes than submitted.
@@ -325,7 +349,8 @@ impl Mux {
         Ok(0)
     }
 
-    /// Submit one complete record in `out[..n]`. Preserve submission order.
+    /// Submit one complete record in `out[..n]`. The owner adds its envelope
+    /// and preserves submission order. Both count towards [Self::queued].
     /// Poll until None, then resume on work, credit or drain. Provide a full
     /// block for data. No bytes are requested while the writer is full.
     ///
@@ -344,7 +369,7 @@ impl Mux {
                 .tx
                 .checked_add(1)
                 .ok_or(Error::Unexpected("serial exhaustion"))?;
-            if room < HEADER {
+            if room < self.s.header() {
                 return Ok(None);
             }
             if out.len() < HEADER {
@@ -366,13 +391,14 @@ impl Mux {
             let Some(&id) = self.ready.front() else {
                 return Ok(None);
             };
-            let max = (self.channel(id)?.send as usize).min(self.s.block_bytes - HEADER);
+            let max = (self.channel(id)?.send as usize).min(self.s.payload());
             let buf = out.get_mut(HEADER..HEADER + max).ok_or(Error::Short)?;
             let Fill { written, more } = fill(id, buf);
             if written > max {
                 return Err(Error::Unexpected("excess fill"));
             }
             self.ready.pop_front();
+            self.streak = 0;
             let c = self.channel(id)?;
             c.wants = written > 0 && more;
             if written == 0 {
@@ -382,7 +408,6 @@ impl Mux {
             if c.eligible() {
                 self.ready.push_back(id);
             }
-            self.streak = 0;
             return Ok(Some(self.submit(out, serial, DATA, id, written as u32)));
         }
         Ok(None)
@@ -408,7 +433,7 @@ impl Mux {
         } else {
             HEADER
         };
-        self.queued += size;
+        self.queued += size + self.s.envelope_bytes;
         size
     }
 
@@ -428,7 +453,7 @@ impl Mux {
             return Err(Error::Unexpected("session or serial"));
         }
         let event = if kind == DATA {
-            let data = r.bytes((self.s.block_bytes - HEADER) as u32)?;
+            let data = r.bytes(self.s.payload() as u32)?;
             r.end()?;
             let window = self.s.window;
             let c = self.peer_channel(id)?;
@@ -505,4 +530,44 @@ impl Mux {
 
     /// Advancing time alone does not change credit or readiness.
     pub fn tick(&mut self, _now: Time) {}
+}
+
+#[cfg(test)]
+mod tests {
+    //! Reach the last legal number without opening billions of channels.
+    use super::*;
+
+    // #3530.1. Exhaustion never wraps into a new or previously used number.
+    #[test]
+    fn exhaustion_stops_both_ends_before_wrap() {
+        let make = |a, b| {
+            Mux::new(
+                Settings::default(),
+                SessionId(1),
+                ProcessId(a),
+                ProcessId(b),
+            )
+            .unwrap()
+        };
+        for (local, peer, last) in [(1, 2, u64::MAX), (2, 1, u64::MAX - 1)] {
+            let mut a = make(local, peer);
+            let mut b = make(peer, local);
+            a.next_local = Some(last);
+            b.next_peer = Some(last);
+            a.tx = u64::MAX - 1;
+            b.rx = u64::MAX - 1;
+            let now = Time::default();
+            let id = a.open(now).unwrap();
+            assert_eq!(id, ChannelId(last));
+            assert!(a.open(now).is_err());
+            let mut out = [0; HEADER];
+            assert_eq!(a.poll(now, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
+            assert_eq!(b.receive(now, &out), Ok(Event::Opened(id)));
+            assert_eq!(b.next_peer, None);
+            a.heartbeat(now).unwrap();
+            assert!(a.poll(now, &mut out, |_, _| panic!()).is_err());
+            out[9..17].fill(0);
+            assert!(b.receive(now, &out).is_err());
+        }
+    }
 }
