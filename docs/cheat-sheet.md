@@ -110,8 +110,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `@2026-07-24`, `@12:00` | `date`, `time` | [LEX-11][lex] |
 | `@2026-07-24T12:00Z`, `@2026-07-24T12:00+04:00` | `datetime`, an instant | [LEX-11][lex] |
 | `@2026-07-24T12:00` | `civil_datetime`: no zone, no instant | [LEX-11][lex] |
-| `@2026-07-24T12:00[Europe/London]` | `zoned_datetime`: a repeated hour's first, a skipped one moved on | [LEX-12][lex] |
-| `@2026-07-24T12:00+01:00[Europe/London]` | The same, its offset checked | [LEX-12][lex] |
+| `@2026-07-24T12:00[Europe/London]`, `@1883-11-02T00:03:58[America/New_York]` | `zoned_datetime`: a repeated hour's first, a skipped one moved on. A historical offset can print seconds (such as `-04:56:02`) | [LEX-12][lex], [TYPE-2][types] |
+| `@2026-07-24T12:00+01:00[Europe/London]` | The same, its offset checked; a written offset stays whole minutes (`±HH:MM`) | [LEX-12][lex], [LEX-19][lex] |
 | `1h30m`, `500ms` | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |

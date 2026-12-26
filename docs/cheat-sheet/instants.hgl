@@ -7,12 +7,14 @@ const offset: datetime = @2026-07-24T12:00+04:00
 const civil: civil_datetime = @2026-07-24T12:00
 const zoned: zoned_datetime = @2026-07-24T12:00[Europe/London]
 const written: zoned_datetime = @2026-07-24T12:00+01:00[Europe/London]
+const early_new_york: zoned_datetime = @1883-11-02T00:03:58[America/New_York]
 const zone: timezone = @[Europe/London]
 const elapsed: duration = 1h30m
 const settles: tenor = 3M
 
 test literals {
     assert zoned == written
+    assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
     assert instant - offset == 4h
     assert elapsed == 90m
     assert day + settles == @2026-10-24
