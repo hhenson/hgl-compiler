@@ -194,7 +194,9 @@ hgraph: done
 analyser: partial
 
 - Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
-- Item 2: a second site of one channel is rejected, a site in a loop counted once for each pass where the source writes the number of passes, a literal range or a list of a written size.
+- Item 2 rejects a second composed site of one channel. Temporal branches count together (SVC-40). For ordinary choices the bounded constant reader follows known `let` values and short circuits (EXPR-6, CTRL-1, CTRL-15). An exhaustive Boolean or enum switch leaves no default path, including where distinct labels cover every valid instance (CTRL-6, GEN-7).
+- For an unknown choice the analyser checks each possible branch and carries forward only calls common to all. Choices that depend on configuration, mutable locals or expressions beyond the reader can leave a second call to graph construction (RUN-4).
+- A site in a loop counts once for each pass where the source writes the number of passes, a literal range or a list of a written size.
 - A loop whose passes a generic argument of the adaptor gives is counted in the instance.
 
 lowering: done

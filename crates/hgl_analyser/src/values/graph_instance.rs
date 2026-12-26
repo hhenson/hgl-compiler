@@ -11,7 +11,7 @@ use crate::{LocalKind, codes, error};
 
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
-    comprehension_extent_error, duplicate_switch_label, placed_label_value, range_connection,
+    comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{atomic_payload, index_collection, indexed_payload, iterates, tagged_side};
@@ -1198,7 +1198,7 @@ impl GraphReturnCheck {
                 ..
             }) = node
                 && pending.contains(at)
-                && covers_every_value(typer, selector, cases)
+                && covers_every_value(typer.env.program, selector, cases, false)
             {
                 pending.remove(at);
             }
@@ -1247,39 +1247,6 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
         read.at = tail.at;
         read
     })
-}
-
-/// CTRL-6: the cases cover every member when all the distinct
-/// positions of the selector's own enum are among the settled labels,
-/// and a `bool` when both its values are.
-fn covers_every_value(typer: &Typer<'_>, selector: &Expr, cases: &[hir::Case]) -> bool {
-    let resolved = |case: &hir::Case| {
-        case.value
-            .clone()
-            .or_else(|| placed_label_value(typer.env.program, &case.label))
-    };
-    if selector.ty == Type::Scalar(Scalar::Bool) {
-        return [true, false].iter().all(|side| {
-            cases
-                .iter()
-                .any(|case| resolved(case) == Some(hir::LabelValue::Bool(*side)))
-        });
-    }
-    let Some(members) = typer.enum_members(&selector.ty) else {
-        return false;
-    };
-    let covered: HashSet<_> = cases
-        .iter()
-        .filter_map(|case| match resolved(case) {
-            Some(hir::LabelValue::Member(member))
-                if case.label.ty == selector.ty && member < members =>
-            {
-                Some(member)
-            }
-            _ => None,
-        })
-        .collect();
-    covered.len() == members
 }
 
 /// What a graph's `for` or loop form iterates, with the number of its names.

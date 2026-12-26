@@ -9,23 +9,24 @@
 //! "The calls counted are those composed." A temporal `if` or `switch`
 //! composes each of its branches, so its sites are counted together. One
 //! over an ordinary value composes the branch selected when the graph is
-//! built, and a loop a body for each pass: this pass counts what the
-//! source shows, a branch by itself and a loop whose number of passes is
-//! written. What only the building of the graph shows fails its
-//! construction (hgl-compiler#1997).
+//! built. Check each possible branch for duplicates and keep the calls
+//! that every choice makes. A loop counts once per pass where its length
+//! is known. What only the building of the graph shows fails its construction
+//! (hgl-compiler#1997).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::hir::{
-    Body, Callee, Case, Expr, ExprKind, LabelValue, Node, Stmt, Value, ValueCategory,
-    walk_block_nodes_if,
+    BinaryOperator, Body, Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, Value,
+    ValueCategory, walk_block_nodes_if,
 };
-use crate::known_constants::immediate_value;
-use crate::program::{DeclarationKind, InterfaceKind, Program};
+use crate::program::{DeclarationKind, InterfaceKind, LocalKind, Program};
 use crate::services::kind_of;
-use crate::types::{ConstantValue, Detail, Scalar, Type};
+use crate::types::{ConstantValue, Type};
+use crate::values::{ImmediateValues, covers_every_value};
 use crate::{codes, local_error};
 
 /// A channel: its module and its declaration there.
@@ -42,12 +43,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
             if declaration.kind == DeclarationKind::Adaptor
                 && let Some(body) = body
             {
-                let mut count = Count {
-                    program,
-                    adaptor: &declaration.name,
-                    diagnostics,
-                };
-                count.block(&body.statements, None, &mut Sites::new());
+                count_body(program, &declaration.name, body, true, diagnostics);
             }
         }
     }
@@ -63,19 +59,38 @@ impl Program {
         body: &Body,
         diagnostics: &mut Diagnostics,
     ) {
-        let mut count = Count {
-            program: self,
-            adaptor: &self.modules[adaptor.0].declarations[adaptor.1].name,
-            diagnostics,
-        };
-        count.block(&body.statements, None, &mut Sites::new());
+        let name = &self.modules[adaptor.0].declarations[adaptor.1].name;
+        count_body(self, name, body, false, diagnostics);
     }
+}
+
+fn count_body(
+    program: &Program,
+    adaptor: &str,
+    body: &Body,
+    declared: bool,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut count = Count {
+        program,
+        adaptor,
+        declared,
+        locals: &body.locals,
+        bindings: Vec::new(),
+        diagnostics,
+    };
+    count.block(&body.statements, None, &mut Sites::new());
 }
 
 /// One adaptor's body, being counted.
 struct Count<'a> {
     program: &'a Program,
     adaptor: &'a str,
+    /// A generic declaration may rely on distinct labels in valid instances.
+    declared: bool,
+    locals: &'a [Local],
+    /// The constant reader shares immutable initializers through `Rc`.
+    bindings: Vec<(LocalId, Rc<Expr>)>,
     diagnostics: &'a mut Diagnostics,
 }
 
@@ -83,7 +98,9 @@ impl Count<'_> {
     /// Adds the sites of `statements` and `tail` to `sites`, those that
     /// come before them.
     fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>, sites: &mut Sites) {
+        let before = self.bindings.len();
         walk_block_nodes_if(statements, tail, &mut |node| self.node(node, sites));
+        self.bindings.truncate(before);
     }
 
     fn expression(&mut self, value: &Expr, sites: &mut Sites) {
@@ -104,21 +121,22 @@ impl Count<'_> {
                     otherwise,
                     ..
                 } if condition.category != ValueCategory::Connection => {
-                    self.expression(condition, sites);
-                    // CTRL-1, CTRL-13: a known choice composes just that arm.
-                    if let Some(LabelValue::Bool(taken)) = self.known(condition) {
-                        if taken {
-                            self.expression(then, sites);
-                        } else if let Some(otherwise) = otherwise {
-                            self.expression(otherwise, sites);
-                        }
-                        return false;
+                    self.branch(condition, Some(then), otherwise.as_deref(), sites);
+                    false
+                }
+                // EXPR-6: ordinary Boolean operators conditionally evaluate
+                // their right operand. A connection composes both inputs.
+                ExprKind::Binary {
+                    operator: op @ (BinaryOperator::And | BinaryOperator::Or),
+                    left,
+                    right,
+                    ..
+                } if value.category == ValueCategory::Value => {
+                    if *op == BinaryOperator::And {
+                        self.branch(left, Some(right), None, sites);
+                    } else {
+                        self.branch(left, None, Some(right), sites);
                     }
-                    let then = self.apart(&[], Some(then));
-                    let otherwise = otherwise
-                        .as_deref()
-                        .map_or_else(Sites::new, |branch| self.apart(&[], Some(branch)));
-                    self.selected([then, otherwise], sites);
                     false
                 }
                 ExprKind::ListComprehension {
@@ -130,6 +148,21 @@ impl Count<'_> {
                 }
                 _ => true,
             },
+            Node::Statement(Stmt::Declare {
+                local,
+                value: Some(value),
+            }) => {
+                // EXPR-3: only an immutable ordinary binding keeps its
+                // initializer's value. Still walk it for calls it composes.
+                let binding = &self.locals[*local];
+                if binding.kind == LocalKind::Let
+                    && binding.category == ValueCategory::Value
+                    && let Some(value) = self.known().read(value)
+                {
+                    self.bindings.push((*local, Rc::new(value)));
+                }
+                true
+            }
             Node::Statement(Stmt::Switch {
                 selector,
                 cases,
@@ -148,14 +181,26 @@ impl Count<'_> {
         }
     }
 
-    /// CTRL-6: compare a known ordinary value with the resolved labels.
-    fn known(&self, selector: &Expr) -> Option<LabelValue> {
-        match immediate_value(self.program, selector, &[], &[]).ok()?.kind {
-            ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(value)),
-            ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(value)),
-            ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value)),
-            ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(member)),
-            _ => None,
+    fn known(&self) -> ImmediateValues<'_> {
+        ImmediateValues::new(self.program, &[], &self.bindings)
+    }
+
+    /// CTRL-1, CTRL-13: a known choice composes just that arm. Otherwise
+    /// only sites common to both arms are guaranteed.
+    fn branch(
+        &mut self,
+        condition: &Expr,
+        then: Option<&Expr>,
+        otherwise: Option<&Expr>,
+        sites: &mut Sites,
+    ) {
+        self.expression(condition, sites);
+        if let Some(taken) = self.known().condition(condition) {
+            self.block(&[], if taken { then } else { otherwise }, sites);
+        } else {
+            let then = self.apart(&[], then);
+            let otherwise = self.apart(&[], otherwise);
+            self.selected([then, otherwise], sites);
         }
     }
 
@@ -169,9 +214,11 @@ impl Count<'_> {
         sites: &mut Sites,
     ) {
         self.expression(selector, sites);
-        let known = self.known(selector);
+        let known = self.known().selector(selector);
         if let Some(value) = &known
-            && let Some(case) = cases.iter().find(|case| case.value.as_ref() == Some(value))
+            && let Some(case) = cases
+                .iter()
+                .find(|case| case.resolved_label(self.program).as_ref() == Some(value))
         {
             self.block(&case.body, None, sites);
             return;
@@ -179,47 +226,16 @@ impl Count<'_> {
 
         // CTRL-6: only uncovered values can reach the default or go unmatched.
         let mut branches = Vec::new();
-        if !self.covered(&selector.ty, cases) {
+        if !covers_every_value(self.program, selector, cases, self.declared) {
             branches.push(self.apart(default.unwrap_or_default(), None));
         }
         for case in cases {
             // An unresolved label may still match in an instance (GEN-7).
-            if known.is_none() || case.value.is_none() {
+            if known.is_none() || case.resolved_label(self.program).is_none() {
                 branches.push(self.apart(&case.body, None));
             }
         }
         self.selected(branches, sites);
-    }
-
-    /// CTRL-6: the labels alone cover both booleans or every enum member.
-    fn covered(&self, ty: &Type, cases: &[Case]) -> bool {
-        if *ty == Type::Scalar(Scalar::Bool) {
-            return [true, false].into_iter().all(|side| {
-                cases
-                    .iter()
-                    .any(|case| case.value == Some(LabelValue::Bool(side)))
-            });
-        }
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
-            return false;
-        };
-        let Some(Detail::Enum(read)) = self.program.modules[*module].details.get(*declaration)
-        else {
-            return false;
-        };
-        let covered: BTreeSet<_> = cases
-            .iter()
-            .filter_map(|case| match case.value {
-                Some(LabelValue::Member(member)) if case.label.ty == *ty => Some(member),
-                _ => None,
-            })
-            .collect();
-        covered.len() == read.members.len()
     }
 
     /// The sites of what is composed or not by itself.

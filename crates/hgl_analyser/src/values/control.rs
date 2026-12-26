@@ -2,6 +2,8 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
+use std::collections::HashSet;
+
 use super::SourceUse;
 use crate::body::{
     Slot, Term, TokenSite, Use,
@@ -1760,18 +1762,7 @@ impl<'a> Typer<'a> {
     /// How many members the enum `ty` has; `None` for a type that is no
     /// enum.
     pub(super) fn enum_members(&self, ty: &Type) -> Option<usize> {
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
-            return None;
-        };
-        match self.env.program.modules[*module].details.get(*declaration) {
-            Some(Detail::Enum(read)) => Some(read.members.len()),
-            _ => None,
-        }
+        enum_members(self.env.program, ty)
     }
 
     /// CTRL-12 and CTRL-15: the selector chooses the type of every label.
@@ -2019,15 +2010,14 @@ impl<'a> Typer<'a> {
         // repeats a label has rejected for it: the value that label leaves
         // out is no second error (ERR-9).
         let declared = self.env.instance().is_empty();
-        let settled = if declared {
-            cases
-                .iter()
-                .filter(|case| settled_by_instance(case))
-                .count()
-        } else {
-            repeats
-        };
-        let distinct = !covers && settled > 0 && left_out.is_some_and(|left| settled >= left);
+        let distinct = !covers
+            && left_out.is_some_and(|left| {
+                if declared {
+                    covers_remaining(&cases, left)
+                } else {
+                    repeats >= left
+                }
+            });
         if distinct && declared {
             self.defer_use(node, Entry::ValueCheck, at);
         }
@@ -2299,6 +2289,72 @@ pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagno
     .with_related(first, "first here")
 }
 
+fn enum_members(program: &Program, ty: &Type) -> Option<usize> {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    match program.modules[*module].details.get(*declaration) {
+        Some(Detail::Enum(read)) => Some(read.members.len()),
+        _ => None,
+    }
+}
+
+/// GEN-7 I8: in a declaration, each label settled by an instance must
+/// take a distinct remaining value for that instance to be valid.
+fn covers_remaining(cases: &[hir::Case], left: usize) -> bool {
+    cases
+        .iter()
+        .filter(|case| settled_by_instance(case))
+        .count()
+        >= left
+}
+
+/// CTRL-6: do the labels alone cover the selector? A placed graph must
+/// prove coverage from its resolved values. A declaration may also use
+/// the distinctness required of every valid instance (GEN-7 I8).
+pub(crate) fn covers_every_value(
+    program: &Program,
+    selector: &Expr,
+    cases: &[hir::Case],
+    declared: bool,
+) -> bool {
+    let boolean = selector.ty == Type::Scalar(Scalar::Bool);
+    let size = if boolean {
+        2
+    } else if let Some(members) = enum_members(program, &selector.ty) {
+        members
+    } else {
+        return false;
+    };
+    let covered: HashSet<_> = cases
+        .iter()
+        .filter_map(|case| match case.resolved_label(program) {
+            Some(Label::Bool(side)) if boolean => Some(usize::from(side)),
+            Some(Label::Member(member))
+                if !boolean && case.label.ty == selector.ty && member < size =>
+            {
+                Some(member)
+            }
+            _ => None,
+        })
+        .collect();
+    covered.len() == size || (declared && covers_remaining(cases, size - covered.len()))
+}
+
+impl hir::Case {
+    /// CTRL-6, GEN-13: the declaration's value or one resolved after placement.
+    pub(crate) fn resolved_label(&self, program: &Program) -> Option<hir::LabelValue> {
+        self.value
+            .clone()
+            .or_else(|| placed_label_value(program, &self.label))
+    }
+}
+
 /// CTRL-6 in an instance: every `switch` of the placed body is judged
 /// by its labels' resolved values. The generic pass could not judge a
 /// label that names a generic value parameter (CTRL-12), itself or in
@@ -2320,11 +2376,7 @@ pub(crate) fn check_instance_switch_labels(
             // one it could not, the value the placed label expression
             // comes to in this instance, read as the constant reader
             // reads one.
-            let Some(value) = case
-                .value
-                .clone()
-                .or_else(|| placed_label_value(program, &case.label))
-            else {
+            let Some(value) = case.resolved_label(program) else {
                 continue;
             };
             match seen.iter().find(|(other, _)| *other == value) {
@@ -2363,7 +2415,7 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
 /// expression of those, which the reader's combiners fold. `None` for
 /// one the instance still does not resolve, which stays unjudged
 /// (CTRL-6, "compared by resolved value").
-pub(super) fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
+fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
     placed_label_constant(program, label, 0)
         .and_then(|constant| children::label(program, &constant, &label.ty))
 }

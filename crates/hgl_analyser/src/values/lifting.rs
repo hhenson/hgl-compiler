@@ -22,9 +22,9 @@ use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use crate::{codes, error};
 
-/// The immutable values available when classifying a direct anonymous call.
+/// Immutable values known while checking an immediate call or counting channel sites.
 #[derive(Clone, Copy)]
-pub(super) struct ImmediateValues<'a> {
+pub(crate) struct ImmediateValues<'a> {
     program: &'a Program,
     generics: &'a [(Location, Argument)],
     locals: &'a [(LocalId, Rc<Expr>)],
@@ -88,7 +88,7 @@ impl ReachedLocals {
 
 impl<'a> ImmediateValues<'a> {
     /// Both the written generic arguments and local bindings are lexical.
-    pub(super) fn new(
+    pub(crate) fn new(
         program: &'a Program,
         generics: &'a [(Location, Argument)],
         locals: &'a [(LocalId, Rc<Expr>)],
@@ -124,7 +124,7 @@ impl<'a> ImmediateValues<'a> {
     }
 
     /// A checked ordinary expression reduced by the bounded const reader.
-    pub(super) fn read(self, expression: &Expr) -> Option<Expr> {
+    pub(crate) fn read(self, expression: &Expr) -> Option<Expr> {
         crate::known_constants::immediate_value(
             self.program,
             expression,
@@ -135,7 +135,7 @@ impl<'a> ImmediateValues<'a> {
     }
 
     /// A known selector already in the representation of a `switch` label.
-    pub(super) fn selector(self, expression: &Expr) -> Option<LabelValue> {
+    pub(crate) fn selector(self, expression: &Expr) -> Option<LabelValue> {
         match self.read(expression)?.kind {
             ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(value)),
             ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(value)),
@@ -146,7 +146,7 @@ impl<'a> ImmediateValues<'a> {
     }
 
     /// A known Boolean condition of an immediate call.
-    pub(super) fn condition(self, expression: &Expr) -> Option<bool> {
+    pub(crate) fn condition(self, expression: &Expr) -> Option<bool> {
         if let Some(LabelValue::Bool(value)) = self.selector(expression) {
             return Some(value);
         }

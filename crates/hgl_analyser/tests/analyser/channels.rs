@@ -948,6 +948,116 @@ adaptor missed serves heard {
     );
 }
 
+/// EXPR-6, SVC-13 item 2: an ordinary short circuit can skip a site.
+/// A connection composes both operands (FN-3).
+#[test]
+fn ordinary_short_circuits_skip_only_the_unreached_operand() {
+    channels(
+        r#"adaptor shorted serves heard {
+    heard = quiet<i64>(1)
+    if (true || { sink(1)
+        false }) { sink(2) }
+}
+adaptor skipped serves heard {
+    heard = quiet<i64>(1)
+    if (false && { sink(1)
+        true }) { sink(2) }
+    sink(3)
+}
+adaptor reached serves heard {
+    heard = quiet<i64>(1)
+    if (true && { sink(1)
+        true }) { }
+    sink(2) #! local:type/channel.call SVC-13
+}
+adaptor maybe{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if (fast || { sink(1)
+        false }) { }
+    sink(2)
+}
+adaptor live serves heard {
+    heard = quiet<i64>(1)
+    if (true || { sink(1)
+        open() }) { }
+    sink(2) #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// CTRL-6, GEN-7 I8, SVC-13 item 2: every valid instance covers both
+/// values. A single label of a two-member enum still leaves a choice.
+#[test]
+fn ordinary_switch_excludes_a_default_unreachable_in_every_instance() {
+    channels(
+        r#"feed keyed<const Key: bool>() -> i64
+adaptor choice<const Key: bool>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case Key: sink(1)
+        case !Key: sink(2)
+        default: wire(wire(1))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor single<const Key: bool>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case Key: sink(1)
+        case !Key: sink(2)
+        default: wire(wire(1))
+    }
+}
+enum Side { buy, sell }
+adaptor partial{side: Side} serves heard {
+    heard = quiet<i64>(1)
+    switch side {
+        case .buy: sink(1)
+        default: wire(wire(1)) #! local:type/channel.call SVC-13
+    }
+    sink(3)
+}
+"#,
+    );
+}
+
+/// EXPR-3, CTRL-1, CTRL-15, SVC-13 item 2: a known ordinary let can
+/// select an arm. A configuration input stays unknown and a connection
+/// still composes both arms (SVC-40).
+#[test]
+fn ordinary_choices_follow_known_immutable_bindings() {
+    channels(
+        r#"adaptor dead serves heard {
+    let off = false
+    heard = if off { wire(wire(1)) } else { wire(2) }
+}
+adaptor selected serves heard {
+    heard = quiet<i64>(1)
+    let on = true
+    switch on { case true: sink(1) }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor unknown{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    let on = fast
+    switch on { case true: sink(1) }
+    sink(3)
+}
+adaptor changed serves heard {
+    var on = true
+    on = false
+    heard = if on { wire(1) } else { 2 }
+    let more = wire(3)
+}
+adaptor temporal serves heard {
+    let on = open()
+    heard = if on { wire(1) } else { wire(2) } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
 // ---- The receiving forms (SVC-16) ----
 
 /// The table of SVC-16: `atomic<list<delta<R>>>` for `burst`, and R for

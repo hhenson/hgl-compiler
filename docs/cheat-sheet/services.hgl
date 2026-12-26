@@ -82,6 +82,11 @@ const fn size(arrivals: list<delta<i64>>) -> i64 {
     return number
 }
 
+# SVC-13, CTRL-1. The ordinary option chooses one call as the graph is built.
+adaptor chosen{fast: bool} serves seen {
+    seen = if fast { wire("go") } else { wire("slow") }
+}
+# SVC-40. Both arms of a temporal choice count. Only one may call wire.
 adaptor each serves seen { seen = if later() { wire("go") } }
 adaptor newest serves seen { seen = if later() { conflate(wire("go")) } }
 adaptor all serves seen { seen = if later() { size(burst(wire("go"))) } }
@@ -101,6 +106,12 @@ adaptor recorded serves wire { wire = three() }
 fn reader() -> i64 => seen()
 fn shown() -> str => format("{}", link())
 
+test one_ordinary_choice {
+    bind recorded
+    bind chosen{fast: true}
+    # CSVC-12. Each arrival is taken one step after the source sends it.
+    assert eval reader() == [1us: 1, 2us: 2, 3us: 3]
+}
 test one_a_cycle {
     bind recorded
     bind each
