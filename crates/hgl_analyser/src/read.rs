@@ -244,8 +244,8 @@ fn normalize_read_pack_members(program: &mut Program) {
                 Detail::Enum(_) | Detail::Plain => {}
             }
         }
-        for written in &mut module.written {
-            normalize_type_pack_members(&mut written.ty, &lookup);
+        for ty in module.annotation_types_mut() {
+            normalize_type_pack_members(ty, &lookup);
         }
         for input in &mut module.delta_inputs {
             normalize_type_pack_members(&mut input.payload, &lookup);
@@ -268,10 +268,8 @@ fn normalize_read_pack_members(program: &mut Program) {
                 }
             }
         }
-        for call in &mut module.call_arguments {
-            for (_, argument) in &mut call.arguments {
-                normalize_argument_pack_members(argument, &lookup);
-            }
+        for argument in module.application_arguments_mut() {
+            normalize_argument_pack_members(argument, &lookup);
         }
     }
 }

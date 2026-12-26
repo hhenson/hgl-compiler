@@ -15,21 +15,7 @@ use common::{
     split_lines,
 };
 
-/// The module path and part name on a sample's `module` line.
-fn header(text: &str) -> (String, Option<String>) {
-    let line = split_lines(text.trim_start_matches('\u{feff}').trim_start())
-        .into_iter()
-        .next()
-        .unwrap_or("");
-    let mut words = line.split_whitespace();
-    assert_eq!(words.next(), Some("module"), "{line}");
-    let path = words.next().unwrap_or("").to_string();
-    let part = match (words.next(), words.next()) {
-        (Some("part"), Some(part)) => Some(part.to_string()),
-        _ => None,
-    };
-    (path, part)
-}
+use common::groups::{header, programs};
 
 #[test]
 fn expected_rejections_count_cr_and_crlf_line_breaks() {
@@ -131,30 +117,6 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         ],
     ),
 ];
-
-/// Examples that import another example of their own document: the
-/// document, the importing module and the module it imports.
-const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.rooms",
-        "examples.shapes",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.desk",
-        "examples.orders",
-    ),
-];
-
-/// Examples whose document shows them compiled together with applications:
-/// the document, the module and the applications. UNIT-14's module declares
-/// an operator, and each application gives it its candidate.
-const APPLICATIONS_BESIDE: &[(&str, &str, &[&str])] = &[(
-    "hgl_spec/spec/language/units-and-names.md",
-    "examples.charges",
-    &["examples.charges.retail", "examples.charges.wholesale"],
-)];
 
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
@@ -536,81 +498,18 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         .into_iter()
         .filter(|sample| sample.text.trim_start().starts_with("application "))
         .collect();
-    // The samples of each document's each module, together.
-    let mut groups: BTreeMap<(String, String), Vec<&common::Sample>> = BTreeMap::new();
-    for sample in &samples {
-        // `origin` is `document:line`.
-        let document = sample.origin.rsplit_once(':').unwrap().0.to_string();
-        let (path, _) = header(&sample.text);
-        groups.entry((document, path)).or_default().push(sample);
-    }
-
-    let mut programs: Vec<Vec<&common::Sample>> = Vec::new();
-    for group in groups.into_values() {
-        let parts: Vec<Option<String>> =
-            group.iter().map(|sample| header(&sample.text).1).collect();
-        let named = parts.iter().flatten().count();
-        // Files of one module: at most one unnamed, the rest parts.
-        if group.len() > 1 && named + 1 >= group.len() {
-            programs.push(group);
-        } else {
-            // Separate examples that happen to use one module name.
-            programs.extend(group.into_iter().map(|sample| vec![sample]));
-        }
-    }
-
+    let programs = programs(&samples, &applications);
     let mut failures = Vec::new();
     let mut met = vec![0; PENDING_MODULES.len()];
     let mut assembled = 0;
     let mut rejections = 0;
-    for program in &programs {
-        let mut files: Vec<(&str, &str)> = program
-            .iter()
-            .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
-            .collect();
+    for (parts, files) in &programs {
         let (first_file, first_text) = files[0];
         let path = first_file.rsplit_once(':').expect("example origin").0;
         let (module, _) = header(first_text);
-        // An example that imports another of its document's examples is
-        // analysed beside it (UNIT-3, ERR-16).
-        let imports: Vec<&str> = IMPORTS_BESIDE
-            .iter()
-            .filter(|(file, name, _)| *file == path && *name == module)
-            .map(|(_, _, imported)| *imported)
-            .collect();
-        for name in &imports {
-            let imported = samples
-                .iter()
-                .find(|sample| {
-                    sample
-                        .origin
-                        .rsplit_once(':')
-                        .is_some_and(|(file, _)| file == path)
-                        && header(&sample.text).0 == *name
-                })
-                .unwrap_or_else(|| panic!("{module} imports the example {name}"));
-            files.push((&imported.origin, &imported.text));
-        }
-        let beside = APPLICATIONS_BESIDE
-            .iter()
-            .filter(|(file, name, _)| *file == path && *name == module)
-            .flat_map(|(_, _, names)| names.iter());
-        for name in beside {
-            let application = applications
-                .iter()
-                .find(|sample| {
-                    sample
-                        .origin
-                        .rsplit_once(':')
-                        .is_some_and(|(file, _)| file == path)
-                        && sample.text.split_whitespace().nth(1) == Some(*name)
-                })
-                .unwrap_or_else(|| panic!("{module} is shown with the application {name}"));
-            files.push((&application.origin, &application.text));
-        }
         // The program is one module and each file shown beside it.
-        let modules = 1 + files.len() - program.len();
-        let checked = check_broken(&files);
+        let modules = 1 + files.len() - parts;
+        let checked = check_broken(files);
         // What each file says is rejected, as `file:line category/code`.
         let mut expected: Vec<String> = files
             .iter()
@@ -646,7 +545,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 ("graph_arg", "phase/connection.as_constant", "#2448"),
                 ("held_anonymous", "type/function.value", "#2445"),
             ] {
-                let in_gap = |entry: &String| in_declarations(&files, &[name], entry);
+                let in_gap = |entry: &String| in_declarations(files, &[name], entry);
                 let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
                 assert!(
                     omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
@@ -694,7 +593,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
             ));
         }
         assert_eq!(checked.modules().len(), modules, "{}", files[0].0);
-        assembled += usize::from(program.len() > 1);
+        assembled += usize::from(*parts > 1);
     }
     assert!(
         failures.is_empty(),

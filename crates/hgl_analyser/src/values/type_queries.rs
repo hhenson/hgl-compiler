@@ -451,8 +451,8 @@ fn normalize_requires_fixed_packs(program: &mut Program) -> bool {
                 Detail::Enum(_) | Detail::Plain => {}
             }
         }
-        for written in &mut module.written {
-            crate::pack_types::normalize_type_pack_members(&mut written.ty, &lookup);
+        for ty in module.annotation_types_mut() {
+            crate::pack_types::normalize_type_pack_members(ty, &lookup);
         }
         for input in &mut module.delta_inputs {
             crate::pack_types::normalize_type_pack_members(&mut input.payload, &lookup);

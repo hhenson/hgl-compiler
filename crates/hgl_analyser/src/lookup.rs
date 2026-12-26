@@ -9,7 +9,7 @@ use hgl_source::{FileId, Span};
 
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermKey, Use, walk};
 use crate::program::{Binding, Module, PairedDefaultName, PatternKey, PendingPattern, Program};
-use crate::types::WrittenType;
+use crate::types::{Argument, WrittenType};
 
 /// UNIT-10: the reference use of a reference, specialization, construction
 /// or selection. The latter three own a callee reference.
@@ -468,6 +468,11 @@ impl Module {
         self.written.iter()
     }
 
+    /// GEN-17a: normalize annotation types without changing their sites or slots.
+    pub(crate) fn annotation_types_mut(&mut self) -> impl Iterator<Item = &mut crate::Type> {
+        self.written.iter_mut().map(|record| &mut record.ty)
+    }
+
     /// The types in publication order, each with where it is written.
     pub(crate) fn keyed_annotations(
         &self,
@@ -491,6 +496,15 @@ impl Module {
             .iter()
             .copied()
             .zip(&self.call_arguments)
+    }
+
+    /// GEN-8, GEN-17a: normalize generic arguments while preserving their
+    /// locations and the order of applications.
+    pub(crate) fn application_arguments_mut(&mut self) -> impl Iterator<Item = &mut Argument> {
+        self.call_arguments
+            .iter_mut()
+            .flat_map(|call| &mut call.arguments)
+            .map(|(_, argument)| argument)
     }
 
     /// TYPE-18: replace only the type, keeping its original site and order.
