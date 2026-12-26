@@ -16,7 +16,9 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use super::refs::Leads;
-use super::{Edge, Heard, Hooks, Kind, Kinds, NodeId, Sources, Wire, Wired, Wiring};
+use super::{
+    Edge, Heard, Hooks, HostPlace, Kind, Kinds, NodeId, Sources, Uses, Wire, Wired, Wiring,
+};
 use crate::dict::Dict;
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, find_split};
@@ -29,7 +31,7 @@ use crate::refs::Ref;
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
     /// Only a map member has a key and can subscribe by key.
-    member: bool,
+    pub(super) member: bool,
     /// The number of that wiring's layout.
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
@@ -225,9 +227,7 @@ struct HostsOf<V>(Vec<HostOf<V>>);
 struct HostOf<V> {
     /// Taken when the record is made, as [`Typed::consts`](super::Typed) is.
     map: Cell<Option<Map>>,
-    stops: bool,
-    /// Its place, once it has one.
-    at: Option<Off<Node<Dict<V>, State>>>,
+    place: HostPlace<Dict<V>, State>,
 }
 
 /// A `map` whose members have no plan yet.
@@ -245,25 +245,19 @@ impl<V> Default for HostsOf<V> {
 
 impl<V: Stored> Kind for HostsOf<V> {
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        let host = &mut self.0[node as usize];
-        host.at = Some(layout.place());
-        room.add::<Host<V>>(readers);
-        Hooks {
-            starts: false,
-            stops: host.stops,
-        }
+        self.0[node as usize]
+            .place
+            .reserve::<Host<V>>(readers, layout, room)
     }
 
     fn link(&self, node: u32, into: &mut dyn Any) {
-        if let Some(into) = into.downcast_mut::<Option<Link<Dict<V>>>>() {
-            *into = self.0[node as usize].at.map(Off::link);
-        }
+        self.0[node as usize].place.link(into);
     }
 
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         let host = &self.0[node as usize];
         let map = host.map.take().expect("a node has one record");
-        let at = host.at.expect("every node was placed");
+        let at = host.place.at();
         let (template, result) = map.plan(from);
         let host = Host::new(at, result, readers.splitters, template);
         to.push(host, readers.all);
@@ -374,13 +368,6 @@ struct Reads {
     by_key: bool,
 }
 
-/// What the used nodes of a graph need of the one that holds it: whether one is called
-/// as the graph ends, and whether one reads how long a cycle takes.
-pub(super) struct Uses {
-    pub(super) stops: bool,
-    pub(super) clocked: bool,
-}
-
 impl Wiring {
     /// Adds a `map`: a node that holds one member for each key, a graph of its
     /// own (MAP-5). Its result has the result of each member as an entry.
@@ -415,9 +402,7 @@ impl Wiring {
             "the result of a member is a node of its own graph"
         );
 
-        let sink = !member.sinks.is_empty();
-        let (edges, Uses { stops, clocked }) =
-            member.edges_around(split, |port| self.is_by_key(port));
+        let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
         let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<V>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -426,22 +411,9 @@ impl Wiring {
                 join,
                 inner: member,
             })),
-            stops,
-            at: None,
+            place: HostPlace::new(uses.stops),
         });
-        let wire = self.add(kind, of_kind, [0; 2], |to| {
-            edges.into_iter().for_each(|edge| to.add_edge(edge));
-        });
-        if sink {
-            self.sinks.push(wire.node.index);
-        }
-        if stops {
-            self.stops.push(wire.node.index);
-        }
-        if clocked {
-            self.clocked.push(wire.node.index);
-        }
-        wire
+        self.host(kind, of_kind, edges, uses)
     }
 
     /// Begins a member or a branch. It borrows the outer graph's reference
@@ -602,6 +574,7 @@ impl Wiring {
         let used = plan::used(&self.graph, ends);
         let any = |nodes: &[u32]| nodes.iter().any(|node| used[*node as usize]);
         let uses = Uses {
+            sink: !self.sinks.is_empty(),
             stops: any(&self.stops),
             clocked: any(&self.clocked),
         };

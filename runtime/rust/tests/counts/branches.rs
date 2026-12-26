@@ -2,7 +2,8 @@
 //! Count the retained bytes separately from the allocation-free cycles.
 
 use super::counted;
-use crate::common::branches::{SWITCH, desc};
+use crate::common::branches::{IF, SWITCH, desc};
+use crate::common::keyed::Counted;
 use crate::common::{Alone, START, Ticks};
 use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Wire, Wiring, stored};
 use std::cell::Cell;
@@ -106,6 +107,59 @@ fn flips_ticks_and_quiet_cycles() {
         assert_eq!(cycle(true, false, [0, 1]).allocations, 0);
         assert_eq!(cycle(false, true, [0, 1]).allocations, 0);
         assert_eq!(cycle(false, false, [0, 0]).allocations, 0);
+    }
+    run.stop().unwrap();
+}
+
+/// CTRL-2. The inner selector stays held across A → B → A. The counter
+/// must start over each time A returns, using the same frame storage.
+#[test]
+fn nested_flips_reuse_storage() {
+    let mut w = Wiring::new();
+    let side = w.node::<Toggle>((), ());
+    let key = w.node::<Ticks>(1, ());
+    let x = w.node::<Ticks>(100, ());
+    let result = w.if_else(
+        IF,
+        side,
+        |a| {
+            let key = a.outer(key);
+            let x = a.outer(x);
+            a.switch(SWITCH, key, |cases| {
+                cases.case(1, |b| {
+                    let x = b.outer(x);
+                    b.node::<Counted>((), (x,))
+                });
+            })
+        },
+        |b| b.outer(x),
+    );
+    w.result(result);
+    let plan = Arc::new(w.plan());
+    let mut run = Alone::start(&plan, START).unwrap();
+    let mut now = START;
+    run.wake(key.node());
+    run.wake(x.node());
+    let mut cycle = |node, expected| {
+        now += 1;
+        let ((), made) = counted(|| {
+            run.wake(node);
+            run.cycle(now).unwrap();
+        });
+        assert_eq!(run.result::<i64>().unwrap().value(), Some(&expected));
+        made
+    };
+    let first = cycle(side.node(), 1);
+    assert_eq!(cycle(x.node(), 2).allocations, 0);
+    let second = cycle(side.node(), 2);
+    println!(
+        "nested frame {} bytes, retained at each first selection {first:?} {second:?}",
+        plan.frame_bytes()
+    );
+    for tick in 3..13 {
+        assert_eq!(cycle(side.node(), 1).allocations, 0);
+        assert_eq!(cycle(x.node(), 2).allocations, 0);
+        assert_eq!(cycle(side.node(), tick).allocations, 0);
     }
     run.stop().unwrap();
 }

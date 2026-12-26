@@ -6,9 +6,89 @@ use crate::common::refs::{row, shows};
 use crate::common::waits::ran;
 use crate::nodes::{
     Act::{Lose, Write},
-    Pass, Play, Run, fail, log,
+    Pass, Play, Run, fail, log, say,
 };
-use hgl_engine::{Dict, In, Phase, Wiring};
+use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Wiring, stored};
+
+stored! { struct LossAtStop {} }
+
+impl Piece for LossAtStop {
+    const DESC: &'static NodeDesc = &branches::desc("loss_at_stop", 1);
+    const STOPS: bool = true;
+    type Consts = ();
+    type In = (i64,);
+    type Out = i64;
+
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Self {})
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (x,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if let Some(&value) = x.value() {
+            out.write(value);
+        }
+        Ok(())
+    }
+
+    fn stop(
+        &mut self,
+        _: &(),
+        (x,): (In<'_, i64>,),
+        _: In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        assert!(!x.valid());
+        say("lost", i64::from(x.lost()), "")
+    }
+}
+
+/// CTRL-2, END-4. A loss at entry was never seen by the inner branch.
+/// A loss on the next walk at the same time is visible when it stops.
+#[test]
+fn nested_loss_at_stop() {
+    for later in [false, true] {
+        let mut w = Wiring::new();
+        let outer = w.node::<Play>(1, ());
+        let inner = w.node::<Play>(2, ());
+        let x = w.node::<Play>(3, ());
+        let result = w.switch(SWITCH, outer, |cases| {
+            cases.case(1, |a| {
+                let inner = a.outer(inner);
+                let x = a.outer(x);
+                a.switch(SWITCH, inner, |cases| {
+                    cases.case(1, |b| {
+                        let x = b.outer(x);
+                        b.node::<LossAtStop>((), (x,))
+                    });
+                })
+            });
+        });
+        w.result(result);
+        let mut run = Run::start(w.plan());
+        let (outer, inner, x) = (outer.node(), inner.node(), x.node());
+        run.walk(10, &[inner, x], &[(2, Write(1)), (3, Write(7))]);
+        if later {
+            run.walk(10, &[outer], &[(1, Write(1))]);
+            assert_eq!(run.result(), Some((7, 10)));
+            run.walk(10, &[x], &[(3, Lose)]);
+        } else {
+            run.walk(10, &[outer, x], &[(1, Write(1)), (3, Lose)]);
+            assert_eq!(run.result(), None);
+        }
+        run.0.stop().unwrap();
+        let losses: Vec<_> = log()
+            .into_iter()
+            .filter(|s| s.starts_with("lost "))
+            .collect();
+        assert_eq!(losses, [if later { "lost 1" } else { "lost 0" }]);
+    }
+}
 
 /// CTRL-2, CTRL-3, CTRL-6, CTRL-13. A dash is a loss, an underscore silence.
 #[test]

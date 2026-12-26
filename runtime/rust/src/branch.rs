@@ -7,7 +7,7 @@ use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
-use crate::memory::{Called, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
+use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
 use crate::outer::{MOST_SPLITS, Split, Tell, Up};
 use crate::piece::{Cx, Fault, NodeDesc};
 use crate::plan::Plan;
@@ -23,6 +23,15 @@ pub(crate) struct Branch<K, V> {
     pub(crate) plan: Plan,
     pub(crate) ports: Box<[Tell]>,
     pub(crate) result: Link<V>,
+    pub(crate) nested: Box<[Nested]>,
+}
+
+/// A placed switch in this branch. The closure knows its output type.
+pub(crate) type Nested = Box<dyn Fn(FrameMut<'_>, &mut Storage) + Send + Sync>;
+
+/// Exchange just the storage, leaving the selector and wakes in the frame.
+pub(crate) fn nested<V: Stored>(at: Off<Node<V, State>>) -> Nested {
+    Box::new(move |frame, saved| std::mem::swap(&mut frame.split(at).1.own.storage, saved))
 }
 
 /// The record of a switch. All instances share the plans and their links.
@@ -34,39 +43,80 @@ pub(crate) struct Host<K, V> {
     pub(crate) omitted_else: bool,
 }
 
-/// What one instance keeps. Each slab uses slot zero only. Its image
-/// survives a switch away, but none of the values in the frame does.
+/// Each visited alternative has one slot. While the frame is absent,
+/// keep the storage of its own switches here, recursively (CTRL-2).
+struct Slot {
+    slab: Slab,
+    saved: Box<[Storage]>,
+}
+
+impl Slot {
+    fn exchange(&mut self, nested: &[Nested]) {
+        if nested.is_empty() {
+            return;
+        }
+        let mut frame = self.slab.one(0).0;
+        for (swap, saved) in nested.iter().zip(&mut self.saved) {
+            swap(frame.again(), saved);
+        }
+    }
+}
+
+/// Capacity that survives an enclosing switch away and back.
+pub(crate) struct Storage {
+    slots: Box<[Option<Slot>]>,
+    hints: Hints,
+    publications: Option<Box<Publications>>,
+}
+
+registered! {
+    [] Storage { Self { slots, hints, publications } }
+}
+
+impl Storage {
+    fn new() -> Self {
+        Self {
+            slots: Box::default(),
+            hints: Hints::new(),
+            publications: None,
+        }
+    }
+}
+
+/// What one live switch keeps.
 pub(crate) struct State {
-    slabs: Box<[Option<Slab>]>,
+    storage: Storage,
     /// Selector value and branch index. Two different values can choose
     /// the same default but still require a fresh start (CTRL-2).
     active: Option<(i64, usize)>,
     started_walk: u64,
     walking: bool,
-    hints: Hints,
     wakes: Wakes,
-    publications: Option<Box<Publications>>,
     /// Failure of a stop during rollback of a failed start (ERR-17).
     unstopped: Option<Box<Failure>>,
 }
 
 registered! {
-    [] State { Self { slabs, active, started_walk, walking, hints, wakes, publications, unstopped } }
+    [] State { Self { storage, active, started_walk, walking, wakes, unstopped } }
 }
 
 impl State {
     fn new() -> Self {
         Self {
-            slabs: Box::default(),
+            storage: Storage::new(),
             active: None,
             started_walk: 0,
             walking: false,
-            hints: Hints::new(),
             wakes: Wakes::new(),
-            publications: None,
             unstopped: None,
         }
     }
+}
+
+/// A fresh graph is on walk zero even if its parent has already walked
+/// at this time. Its stops must see the same walk as its runs (END-4).
+fn child_walk(up: &Up<'_>, cx: &Cx<'_>) -> u64 {
+    if up.started == cx.now() { 0 } else { cx.walk }
 }
 
 /// Branch ports are whole inputs. A split further up still follows its
@@ -110,15 +160,31 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         let Some((key, index)) = own.active.take() else {
             return own.unstopped.take().map_or(Ok(()), Err);
         };
-        let plan = &self.branches[index].plan;
-        let slab = own.slabs[index].as_mut().expect("the branch is live");
-        let up = up(host, cx, slab.read(0).started(), own.started_walk, true);
-        let mut frame = slab.one(0).0.inside(&up);
-        let stopped = graph::end(plan, &mut frame, cx.now(), cx.walk, u32::MAX, cx.given());
+        let branch = &self.branches[index];
+        let slot = own.storage.slots[index]
+            .as_mut()
+            .expect("the branch is live");
+        let up = up(
+            host,
+            cx,
+            slot.slab.read(0).started(),
+            own.started_walk,
+            true,
+        );
+        let mut frame = slot.slab.one(0).0.inside(&up);
+        let stopped = graph::end(
+            &branch.plan,
+            &mut frame,
+            cx.now(),
+            child_walk(&up, cx),
+            u32::MAX,
+            cx.given(),
+        );
         // Scalar results were copied. No reader needs the old frame (CTRL-13).
-        slab.clear(0);
-        while own.hints.len() != 0 {
-            own.hints.drop_first();
+        slot.exchange(&branch.nested);
+        slot.slab.clear(0);
+        while own.storage.hints.len() != 0 {
+            own.storage.hints.drop_first();
         }
         stopped.map_err(|failure| self.inside(Box::new(failure), key))
     }
@@ -147,18 +213,24 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             return Err(Box::new(Failure::new(fault, self.desc, Phase::Run)));
         };
         let key = value.into();
-        let plan = &self.branches[index].plan;
-        if own.slabs.is_empty() {
-            own.slabs = self.branches.iter().map(|_| None).collect();
+        let branch = &self.branches[index];
+        let plan = &branch.plan;
+        if own.storage.slots.is_empty() {
+            own.storage.slots = self.branches.iter().map(|_| None).collect();
         }
-        let slab = own.slabs[index].get_or_insert_with(|| Slab::new(Arc::clone(&plan.layout)));
+        let slot = own.storage.slots[index].get_or_insert_with(|| Slot {
+            slab: Slab::new(Arc::clone(&plan.layout)),
+            saved: branch.nested.iter().map(|_| Storage::new()).collect(),
+        });
         graph::make(plan, |inits| {
-            slab.start(0, cx.now(), |start| inits.run(start))
+            slot.slab.start(0, cx.now(), |start| inits.run(start))
         })
         .map_err(|failure| self.inside(failure, key))?;
+        slot.exchange(&branch.nested);
         let up = up(host, cx, cx.now(), cx.walk, false);
-        let mut frame = slab.one(0).0.inside(&up);
-        let mut child = Cx::new(cx.now(), InstanceId(0), &mut own.hints, true).of(plan, cx.given());
+        let mut frame = slot.slab.one(0).0.inside(&up);
+        let mut child =
+            Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
@@ -194,23 +266,23 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             result,
             ..
         } = &self.branches[index];
-        let slab = own.slabs[index].as_mut().expect("the branch is live");
+        let Storage {
+            slots,
+            hints,
+            publications,
+        } = &mut own.storage;
+        let slab = &mut slots[index].as_mut().expect("the branch is live").slab;
         let up = up(host, cx, slab.read(0).started(), own.started_walk, false);
         let first = up.started == now;
         if !own.walking {
-            while let Some(hint) = own
-                .hints
-                .take_due(now, |at, hint| find(plan, slab, at, hint))
-            {
+            while let Some(hint) = hints.take_due(now, |at, hint| find(plan, slab, at, hint)) {
                 plan.levels.add(slab.one(0).0.due(), hint.node);
             }
         }
-        let mut child = Cx::new(now, InstanceId(0), &mut own.hints, true).of(plan, cx.given());
-        // A newly started graph is on its first walk even when the parent
-        // has already completed a walk at this time.
-        if !first && cx.walk != 0 {
-            child.walk = cx.walk;
-            let all = own.publications.get_or_insert_with(Box::default);
+        let mut child = Cx::new(now, InstanceId(0), hints, true).of(plan, cx.given());
+        child.walk = child_walk(&up, cx);
+        if child.walk != 0 {
+            let all = publications.get_or_insert_with(Box::default);
             if !own.walking {
                 all.clear();
             }
@@ -240,8 +312,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
                     None => out.invalidate(),
                 }
             }
-            own.wakes.pending = own
-                .hints
+            own.wakes.pending = hints
                 .first_wake(|at, hint| find(plan, slab, at, hint))
                 .unwrap_or(NEVER);
         }

@@ -2,12 +2,17 @@
 //! but all ports are inputs of one host in the enclosing plan (CTRL-2).
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use super::{Edge, Heard, Hooks, Kind, Sources, Wire, Wiring};
-use crate::branch::{Branch, Host, State};
-use crate::memory::{Layout, Link, Node, Off, Records, Room, Stored};
+use super::{Edge, Heard, Hooks, HostPlace, Kind, Sources, Uses, Wire, Wiring};
+use crate::branch::{Branch, Host, Nested, State, nested};
+use crate::memory::{Layout, Records, Room, Stored};
 use crate::piece::NodeDesc;
+
+/// The enclosing branch collects just the switches placed in its plan
+/// (FN-3). Only the finished list of typed places goes into the plan.
+pub(super) type NestedHosts = Rc<RefCell<Vec<Nested>>>;
 
 /// Results a host can copy directly (CTRL-13). References and collections
 /// need a resolver, so the private supertrait closes this list.
@@ -31,9 +36,7 @@ pub struct Cases<'a, K, V> {
     around: &'a mut Wiring,
     branches: Vec<(Option<K>, Wiring)>,
     edges: Vec<Edge>,
-    sink: bool,
-    stops: bool,
-    clocked: bool,
+    uses: Uses,
     result: std::marker::PhantomData<V>,
 }
 
@@ -59,9 +62,9 @@ impl<K: Eq, V: Stored> Cases<'_, K, V> {
         child.result(result);
         let (edges, uses) = child.edges_around(0, |_| false);
         self.edges.extend(edges);
-        self.sink |= !child.sinks.is_empty();
-        self.stops |= uses.stops;
-        self.clocked |= uses.clocked;
+        self.uses.sink |= uses.sink;
+        self.uses.stops |= uses.stops;
+        self.uses.clocked |= uses.clocked;
         self.branches.push((label, child));
     }
 }
@@ -118,49 +121,37 @@ impl Wiring {
         K: BranchScalar + Eq + Into<i64>,
         V: BranchScalar,
     {
+        // The record reads the selector first, then each child's ports.
+        let selector = Edge::new(selector.node.of(self.layout.id()), 0);
         let mut cases = Cases {
             around: self,
             branches: Vec::new(),
-            edges: Vec::new(),
-            sink: false,
-            stops: false,
-            clocked: false,
+            edges: vec![selector],
+            uses: Uses::default(),
             result: std::marker::PhantomData,
         };
         wire(&mut cases);
         let Cases {
             branches,
             edges,
-            sink,
-            stops,
-            clocked,
+            mut uses,
             ..
         } = cases;
+        if self.outer.as_ref().is_some_and(|outer| !outer.member) {
+            // Even without user hooks, end the live child and drain its
+            // wakes before its enclosing branch saves the storage.
+            uses.stops = true;
+            self.kinds.nested.get_or_insert_with(Default::default);
+        }
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<K, V>>();
         let index = hosts.len() as u32;
         hosts.push(Pending {
             desc,
             branches: Cell::new(branches),
             omitted_else,
-            stops,
-            at: None,
+            place: HostPlace::new(uses.stops),
         });
-        let result = self.add(kind, index, [0; 2], |to| {
-            to.add(selector);
-            edges.into_iter().for_each(|edge| to.add_edge(edge));
-        });
-        // FN-3. A sink in any alternative keeps the whole host.
-        let node = result.node.index;
-        if sink {
-            self.sinks.push(node);
-        }
-        if stops {
-            self.stops.push(node);
-        }
-        if clocked {
-            self.clocked.push(node);
-        }
-        result
+        self.host(kind, index, edges, uses)
     }
 }
 
@@ -169,8 +160,7 @@ struct Pending<K, V> {
     desc: &'static NodeDesc,
     branches: Cell<Vec<(Option<K>, Wiring)>>,
     omitted_else: bool,
-    stops: bool,
-    at: Option<Off<Node<V, State>>>,
+    place: HostPlace<V, State>,
 }
 
 struct Hosts<K, V>(Vec<Pending<K, V>>);
@@ -183,23 +173,21 @@ impl<K, V> Default for Hosts<K, V> {
 
 impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hosts<K, V> {
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        let host = &mut self.0[node as usize];
-        host.at = Some(layout.place());
-        room.add::<Host<K, V>>(readers);
-        Hooks {
-            starts: false,
-            stops: host.stops,
-        }
+        self.0[node as usize]
+            .place
+            .reserve::<Host<K, V>>(readers, layout, room)
     }
 
     fn link(&self, node: u32, into: &mut dyn Any) {
-        if let Some(into) = into.downcast_mut::<Option<Link<V>>>() {
-            *into = self.0[node as usize].at.map(Off::link);
-        }
+        self.0[node as usize].place.link(into);
     }
 
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         let host = &self.0[node as usize];
+        let at = host.place.at();
+        if let Some(hosts) = &from.kinds.nested {
+            hosts.borrow_mut().push(nested(at));
+        }
         let selector = from.next();
         let branches = host
             .branches
@@ -207,6 +195,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
             .into_iter()
             .map(|(key, mut child)| {
                 let ports = child.branch_ports(from);
+                let hosts = child.kinds.nested.clone();
                 let plan = child.plan();
                 let result = plan.result().expect("a branch has a result");
                 Branch {
@@ -214,13 +203,16 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
                     plan,
                     ports,
                     result,
+                    nested: hosts
+                        .map(|h| h.take().into_boxed_slice())
+                        .unwrap_or_default(),
                 }
             })
             .collect();
         to.push(
             Host::<K, V> {
                 desc: host.desc,
-                at: host.at.expect("every node was placed"),
+                at,
                 selector,
                 branches,
                 omitted_else: host.omitted_else,
