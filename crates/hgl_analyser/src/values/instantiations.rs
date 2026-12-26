@@ -80,7 +80,10 @@ fn materialize_module(
     };
     let mut requests = Vec::new();
 
-    for check in &module.instantiation_checks {
+    // FN-4, GEN-8: the reader records the accepting roles of a
+    // paired callable consecutively at the same written request.
+    for checks in module.instantiation_checks.chunk_by(|a, b| a.at == b.at) {
+        let check = &checks[0];
         if has_error_in(diagnostics, check.at) {
             continue;
         }
@@ -106,42 +109,51 @@ fn materialize_module(
         );
         let mut silent = Diagnostics::new();
         let mut typer = Typer::bare(program, module, &stand_in, &empty, found, &mut silent);
-        let callee_module = &program.modules[check.callee.0];
-        let callee_decl = &callee_module.declarations[check.callee.1];
-        let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1) else {
+        // GEN-8, GEN-10b: one request includes every role, candidate
+        // and retry. Do not publish a partial result on exhaustion.
+        let before = faults.len();
+        let selected = typer.with_witness_limit(check.at, |typer| {
+            let mut selected = Vec::new();
+            for check in checks {
+                let callee_module = &program.modules[check.callee.0];
+                let callee_decl = &callee_module.declarations[check.callee.1];
+                let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1)
+                else {
+                    continue;
+                };
+                let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
+                match callee_decl.kind {
+                    DeclarationKind::Function(_) => selected.extend(materialize_function(
+                        typer,
+                        check.at,
+                        check.callee,
+                        signature,
+                        &arguments,
+                        faults,
+                    )),
+                    DeclarationKind::Operator => selected.extend(materialize_operator(
+                        typer,
+                        check.at,
+                        OperatorRef {
+                            module: check.callee.0,
+                            declaration: check.callee.1,
+                        },
+                        signature,
+                        &arguments,
+                        faults,
+                    )),
+                    _ => {}
+                }
+            }
+            selected
+        });
+        let Some(selected) = selected else {
+            faults.truncate(before);
+            faults.extend(silent.as_slice().iter().cloned());
             continue;
         };
-        let arguments = resolve_arguments(&mut typer, check.at, signature, &check.arguments);
-
-        match callee_decl.kind {
-            DeclarationKind::Function(_) => {
-                if let Some(request) = materialize_function(
-                    &mut typer,
-                    check.at,
-                    check.callee,
-                    signature,
-                    &arguments,
-                    faults,
-                ) {
-                    push_unique(&mut requests, request);
-                }
-            }
-            DeclarationKind::Operator => {
-                for request in materialize_operator(
-                    &mut typer,
-                    check.at,
-                    OperatorRef {
-                        module: check.callee.0,
-                        declaration: check.callee.1,
-                    },
-                    signature,
-                    &arguments,
-                    faults,
-                ) {
-                    push_unique(&mut requests, request);
-                }
-            }
-            _ => {}
+        for request in selected {
+            push_unique(&mut requests, request);
         }
     }
     requests

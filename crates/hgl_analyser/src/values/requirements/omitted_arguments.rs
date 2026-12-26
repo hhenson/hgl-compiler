@@ -347,7 +347,7 @@ impl Typer<'_> {
     /// GEN-2d, GEN-3c: reserve a default only for a position that
     /// inference can fill. A computed extent reads its operands, and an
     /// equality that needs the same slot on both sides only tests it.
-    fn witness_can_supply_value(
+    pub(in crate::values) fn witness_can_supply_value(
         &self,
         term: &SourceUse,
         generics: &[GenericParameter],

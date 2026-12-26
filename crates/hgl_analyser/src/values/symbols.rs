@@ -698,7 +698,10 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let mark = self.mark();
-        let (kind, _) = self.call_symbol(boolean_symbol(form, at), identity, given);
+        let Some((kind, _)) = self.try_call_symbol(boolean_symbol(form, at), identity, given)
+        else {
+            return Some((ExprKind::Unread, Type::Unknown));
+        };
         if self.results.diagnostics.len() != mark.results.diagnostics {
             return None;
         }
@@ -1361,6 +1364,22 @@ impl<'a> Typer<'a> {
     /// Select a graph symbol once its operands have settled (GEN-5, GEN-7).
     /// Keep the operand HIR in written order and reuse the source selection.
     pub(super) fn settle_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
+        let (ExprKind::DeferredNegation { at, .. } | ExprKind::DeferredBinary { at, .. }) = kind
+        else {
+            return None;
+        };
+        // GEN-10b: replay includes the pending configuration as well as
+        // selection. The call at this token must keep the same allowance.
+        self.with_witness_limit(*at, |typer| {
+            let outer = typer.replaying_symbol.replace(*at);
+            let selected = typer.read_deferred_symbol(kind);
+            typer.replaying_symbol = outer;
+            selected
+        })
+        .unwrap_or(Some((ExprKind::Unread, Type::Unknown)))
+    }
+
+    fn read_deferred_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
         match kind {
             ExprKind::DeferredNegation {
                 operator,
@@ -1539,7 +1558,9 @@ impl<'a> Typer<'a> {
             .filter(|operand| nullable(operand))
             .map(|operand| operand.value.at)
             .collect();
-        let (kind, ty) = self.call_symbol(symbol.clone(), identity, given);
+        let Some((kind, ty)) = self.try_call_symbol(symbol.clone(), identity, given) else {
+            return Some((ExprKind::Unread, Type::Unknown));
+        };
         // TYPE-14: the candidate takes each nullable operand whole, a
         // `T?` still; one that reads its payload is a payload comparison.
         let selected = matches!(
@@ -2081,6 +2102,34 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-20, GEN-10b: give the whole selection the same allowance as
+    /// the named call, including every candidate, retry and default.
+    fn call_symbol(
+        &mut self,
+        symbol: Symbol,
+        operator: OperatorRef,
+        given: Vec<Given>,
+    ) -> (ExprKind, Type) {
+        self.try_call_symbol(symbol, operator, given)
+            .unwrap_or((ExprKind::Unread, Type::Unknown))
+    }
+
+    // A speculative comparison or Boolean probe must keep exhaustion
+    // instead of rolling it back and falling through to an intrinsic.
+    fn try_call_symbol(
+        &mut self,
+        symbol: Symbol,
+        operator: OperatorRef,
+        given: Vec<Given>,
+    ) -> Option<(ExprKind, Type)> {
+        if self.replaying_symbol == Some(symbol.at) {
+            return Some(self.select_symbol(symbol, operator, given));
+        }
+        self.with_witness_limit(symbol.at, |typer| {
+            typer.select_symbol(symbol, operator, given)
+        })
+    }
+
     /// The call a symbol stands for: of `operator`, with `given`, the
     /// operands in their places and the configuration's entries by
     /// their names.
@@ -2090,7 +2139,7 @@ impl<'a> Typer<'a> {
     /// A symbol's operands select as the arguments of the call do. The
     /// type its place expects is not asked of the candidates: the
     /// result is checked against it where the symbol stands.
-    fn call_symbol(
+    fn select_symbol(
         &mut self,
         symbol: Symbol,
         operator: OperatorRef,

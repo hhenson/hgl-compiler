@@ -688,24 +688,26 @@ impl Witnesses<'_, '_> {
     /// GEN-2d.2, GEN-3c.3–4, UNIT-13: a plain zero equality waits
     /// for a type witness to choose the sign. If the pattern still has
     /// two unknowns, that same equality can supply one before defaults.
-    fn deferred_zero(
+    fn offer_deferred_zeros(
         &self,
         terms: &[SourceUse],
         state: &[Option<Argument>],
-    ) -> Option<(usize, Argument)> {
-        let typer = self.typer?;
-        terms
-            .iter()
-            .filter(|term| term.relation())
-            .find_map(|term| {
-                let (slot, value) =
-                    typer.value_equality(self.declaration, self.generics, term, state, &[])?;
-                let value = value?;
-                (state[slot].is_none()
-                    && !self.held.contains(&self.generics[slot].at)
-                    && matches!(&value, Argument::Constant(c) if contains_float_zero(&c.value)))
-                .then_some((slot, value))
-            })
+        offers: &mut Vec<(usize, Argument)>,
+    ) {
+        let Some(typer) = self.typer else { return };
+        for term in terms.iter().filter(|term| term.relation()) {
+            if let Some((slot, Some(value))) =
+                typer.value_equality(self.declaration, self.generics, term, state, &[])
+                && state[slot].is_none()
+                && !self.held.contains(&self.generics[slot].at)
+                && matches!(&value, Argument::Constant(c) if contains_float_zero(&c.value))
+                && !offers
+                    .iter()
+                    .any(|(i, offered)| *i == slot && *offered == value)
+            {
+                offers.push((slot, value));
+            }
+        }
     }
 
     /// GEN-10b.5: explore in view order and deliver each complete trial
@@ -793,6 +795,13 @@ impl Witnesses<'_, '_> {
                     .condition_term();
                 let open = self.open_slots(&body, &state);
                 let can_bind = |i: usize| {
+                    // GEN-3c.2–3: reading an input to a value expression
+                    // does not let this quantifier supply that input.
+                    if let Some(typer) = self.typer
+                        && matches!(self.generics[i].kind, GenericKind::Value(_))
+                    {
+                        return typer.witness_can_supply_value(any, self.generics, i);
+                    }
                     body.predicate() != Some(Predicate::Membership)
                         || body.predicate_pair().is_some_and(|(_, set)| {
                             every_alternative_names(self.program, &set, self.generics[i].at)
@@ -886,15 +895,13 @@ impl Witnesses<'_, '_> {
                     }
                 }
             }
-            // Retry only a stalled group. A sibling offer may still
-            // make the type pattern bind the zero directly (GEN-10b.1).
-            if strict.is_none()
-                && other.is_empty()
-                && slots.iter().any(|&i| state[i].is_none())
-                && let Some(binding) = self.deferred_zero(terms, &state)
-            {
-                other.push(binding);
-                unchanged = false;
+            // GEN-10b.1,5: a partial sibling list can omit the first
+            // fitting element until a plain equality unlocks it. Search
+            // these offers on the same charged paths as the siblings.
+            if strict.is_none() && slots.iter().any(|&i| state[i].is_none()) {
+                let before = other.len();
+                self.offer_deferred_zeros(terms, &state, &mut other);
+                unchanged &= other.len() == before;
             }
             let visited = strict.is_none() && unchanged;
             if visited {
@@ -1453,12 +1460,22 @@ fn only_one_complete_joint_witness_is_tested() {
 /// GEN-10b, ERR-9: check the single call diagnostic under a small limit.
 #[cfg(test)]
 fn at_two_paths(source: &str, call: &str) -> Program {
+    at_two_paths_with_core(source, call, None)
+}
+
+#[cfg(test)]
+fn at_two_paths_with_core(source: &str, call: &str, core: Option<&str>) -> Program {
     let mut sources = hgl_source::SourceMap::new();
     let file = sources.add("m.hgl", source).unwrap();
+    let mut files = vec![file];
+    if let Some(core) = core {
+        files.push(sources.add("<core>/core.hgl", core).unwrap());
+    }
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let old = TEST_LIMIT.replace(2);
-    let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+    let program = crate::body::tests::analyse_files(&sources, &files, &mut diagnostics);
     TEST_LIMIT.set(old);
+    assert_eq!(program.witness_paths.get(), None);
     let [error] = diagnostics.as_slice() else {
         panic!("{diagnostics:?}")
     };
@@ -1493,6 +1510,11 @@ fn witness_limit_reports_one_call_error() {
         const fn next() -> i64 => single(7, true)
         const fn explicit() -> i64 => pick<i64, i64, i64>(7, true)";
     let program = at_two_paths(source, "pick(7");
+    assert_unread_return(&program);
+}
+
+#[cfg(test)]
+fn assert_unread_return(program: &Program) {
     let module = program.module("m").unwrap();
     let body = module.bodies[module.scope["key"][0]].as_ref().unwrap();
     let [
@@ -1505,6 +1527,101 @@ fn witness_limit_reports_one_call_error() {
     };
     assert_eq!(value.ty, Type::Unknown);
     assert!(matches!(value.kind, crate::hir::ExprKind::Unread));
+}
+
+/// GEN-10b: three groups exceed the test allowance even though
+/// the omitted parameters could all take satisfying defaults.
+#[cfg(test)]
+const FIELD_TRIALS: &str = "requires any X in field_types(Row) { X == Size<a> }
+                                 && any Y in field_types(Row) { Y == Size<b> }
+                                 && any Z in field_types(Row) { Z == Size<c> }";
+#[cfg(test)]
+const ROW: &str = "module m
+        struct Size<const n: i64> { v: i64 }
+        struct Row {
+            x: Size<0>
+            y: Size<1>
+        }";
+
+/// EXPR-20: the public operator of the symbol under test.
+#[cfg(test)]
+const ADD: &str = "module core\nexport operator add_<L, R, O>(lhs: L, rhs: R) -> O\n";
+
+#[cfg(test)]
+fn with_row_addition(body: &str) -> String {
+    format!("{ROW}
+        impl const fn add_<const a: i64 = 1, const b: i64 = 1, const c: i64 = 1>(lhs: Row, rhs: Row) -> Row
+            {FIELD_TRIALS} => lhs
+        {body}")
+}
+
+/// EXPR-20, GEN-10b, ERR-9: a symbol has the same allowance as a
+/// named call, with or without satisfying defaults.
+#[test]
+fn a_symbol_cannot_select_defaults_on_exhaustion() {
+    for (call, location) in [("r + r", "+"), ("add_(r, r)", "add_(r, r)")] {
+        let source = with_row_addition(&format!("const fn key(r: Row) -> Row => {call}"));
+        for program in [&source, &source.replace(" = 1", "")] {
+            let checked = at_two_paths_with_core(program, location, Some(ADD));
+            assert_unread_return(&checked);
+        }
+    }
+}
+
+/// GEN-7, GEN-10b: graph replay selects the symbol only after the
+/// category of the condition settles in the instance.
+#[test]
+fn a_replayed_symbol_cannot_select_defaults_on_exhaustion() {
+    let source = with_row_addition(
+        "operator predicate<T>(input: T) -> bool
+         impl const fn predicate<T>(input: T) -> bool => true
+         impl fn predicate(input: i64) -> bool { when { return true } }
+         fn wrapper<T>(const input: T, const r: Row) -> Row {
+             let chosen = if predicate(input) { r }
+             return chosen + chosen
+         }
+         fn outer(const r: Row) -> Row => wrapper(1, r)",
+    );
+    // GEN-7: a replay error points at the call that made the instance.
+    let program = at_two_paths_with_core(&source, "wrapper(1, r)", Some(ADD));
+    let module = program.module("m").unwrap();
+    let wrapper = module.bodies[module.scope["wrapper"][0]].as_ref().unwrap();
+    let Some(crate::hir::Stmt::Return {
+        value: Some(value), ..
+    }) = wrapper.statements.last()
+    else {
+        panic!("expected the deferred addition");
+    };
+    assert!(
+        matches!(value.kind, crate::hir::ExprKind::DeferredBinary { .. }),
+        "{:?}",
+        value.kind
+    );
+}
+
+/// GEN-8, GEN-10b, ERR-9: discard an exhausted request. A later
+/// explicit request still materializes.
+#[test]
+fn instantiate_cannot_select_defaults_on_exhaustion() {
+    for prefix in [
+        "",
+        "operator pick<T>(x: T) -> T\nimpl ",
+        "fn pick<T>(x: T) -> T => x\n",
+    ] {
+        let source = format!("{ROW}
+            {prefix}const fn pick<T, const a: i64 = 1, const b: i64 = 1, const c: i64 = 1>(x: T) -> T
+                {FIELD_TRIALS} => x
+            const fn later<T>(x: T) -> T => x
+            instantiate pick<i64>
+            instantiate later<str>");
+        let program = at_two_paths(&source, "pick<i64>");
+        let requests = &program.module("m").unwrap().instantiation_requests;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].generics[0],
+            Argument::Type(Type::Scalar(crate::Scalar::Str))
+        );
+    }
 }
 
 /// TST-5, GEN-2d, ERR-9: defaults would satisfy all three tests,

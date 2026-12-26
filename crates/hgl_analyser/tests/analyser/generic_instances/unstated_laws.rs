@@ -1300,6 +1300,85 @@ fn aggregate_witnesses_wait_for_their_elements() {
     }
 }
 
+/// GEN-3c.3, GEN-10b.1: a partial key offer must leave the earlier
+/// key available when a plain equality can settle its condition.
+#[test]
+fn a_partial_key_leaves_the_zero_equality_available() {
+    let tuple = "any T in types(Ts) { T == tuple<A, Scaled<f>> }";
+    let key = "any p in arg_keys(Ts) { accepted == (p == 0 && flag) }";
+    for (a, b) in [(tuple, key), (key, tuple)] {
+        let checked = module(&format!(
+            "struct Scaled<const k: f64> {{ value: f64 }}\n\
+             const fn pick<A, const f: f64, const flag: bool, const accepted: bool, ...Ts>(xs: ...Ts) -> f64 \
+             requires f == 0.0 && flag == (f == 0.0) && {a} && {b} && accepted => f\n\
+             const fn key(y: tuple<i64, Scaled<0.0>>, z: i64) -> f64 => pick(y, z)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let values = constant_arguments(&checked, body(&checked, "key"), "pick");
+        assert!(
+            matches!(
+                values.as_slice(),
+                [
+                    ConstantValue::Float(0.0),
+                    ConstantValue::Bool(true),
+                    ConstantValue::Bool(true)
+                ]
+            ),
+            "{values:?}"
+        );
+    }
+}
+
+/// GEN-3c.3, GEN-10b.1,5: the first tuple wins both rankings even
+/// when the list offers a different size before f is settled.
+#[test]
+fn a_partial_membership_keeps_the_first_tuple() {
+    let tuple = "any T in types(Ts) { T == tuple<Size<n>, Scaled<f>> }";
+    let member = "any U in types(Ts) { U in {list<Size<n>>, tuple<Size<n>, Scaled<f>>} }";
+    for (a, b) in [(tuple, member), (member, tuple)] {
+        let checked = module(&format!(
+            "struct Size<const n: i64> {{ v: i64 }}\n\
+             struct Scaled<const k: f64> {{ value: f64 }}\n\
+             const fn pick<const n: i64, const f: f64, ...Ts>(xs: ...Ts) -> i64 \
+             requires {a} && {b} && f == 0.0 => n\n\
+             const fn both(y: tuple<Size<1>, Scaled<0.0>>, z: list<Size<2>>, w: tuple<Size<2>, Scaled<0.0>>) -> i64 => pick(y, z, w)\n\
+             const fn only(y: tuple<Size<1>, Scaled<0.0>>, z: list<Size<2>>) -> i64 => pick(y, z)\n"
+        ));
+        for name in ["both", "only"] {
+            let values = constant_arguments(&checked, body(&checked, name), "pick");
+            assert!(
+                matches!(
+                    values.as_slice(),
+                    [ConstantValue::Int(1), ConstantValue::Float(0.0)]
+                ),
+                "{values:?}"
+            );
+        }
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// GEN-3c.2–3: a short-circuit read of flag cannot bind it or hide
+/// the complete refutation of the only flag offered by q.
+#[test]
+fn a_quantified_value_read_preserves_a_complete_refutation() {
+    let read = "any p in arg_keys(Ts) { accepted == (p == 0 || flag) }";
+    let bind = "any q in arg_keys(Ts) { flag == (q == 2) }";
+    for (a, b) in [(read, bind), (bind, read)] {
+        let checked = module(&format!(
+            "const fn pick<const accepted: bool, const flag: bool, ...Ts>(xs: ...Ts) -> i64 \
+             requires accepted == true && {a} && {b} && !(flag == false) => 1\n\
+             const fn key() -> i64 => pick(7, 8)\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(
+            checked.findings[0].code, "constraint/requires.unmet",
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-3c.4, UNIT-13: the value predicate accepts both zeros. The
 /// selected type witness keeps the sign of the first constant.
 #[test]
