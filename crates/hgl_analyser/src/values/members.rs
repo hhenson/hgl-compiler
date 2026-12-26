@@ -910,7 +910,7 @@ impl<'a> Typer<'a> {
         if matches!(atomic_payload(collection), Type::Dict { .. })
             && self.modes.graph()
             && self.modes.hook().is_none()
-            && matches!(received.omission_removed(), Type::Atomic(payload)
+            && matches!(self.omission_removed(received), Type::Atomic(payload)
                 if self.admits(expected, payload))
         {
             return self.received(value, |_| false);
