@@ -17,7 +17,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 use crate::body::terms::{IterationKind, Predicate};
 use crate::body::walk::Edge;
 use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
-use crate::hir::{FIELD_LOOP_LOCAL_PREFIX, Local, PackKey, TypePackArgument};
+use crate::hir::{FIELD_LOOP_LOCAL_PREFIX, Local, PackInput, PackKey, TypePackArgument};
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::values::dependent_packs::PackTypes;
@@ -193,14 +193,15 @@ impl InstanceBranches {
             loop_named: Vec::new(),
             left_out: tables::unjudged_branches(program, owner),
         };
-        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+        let Some(Detail::Callable(declared_signature)) = unit.details.get(declaration) else {
             return branches;
         };
         if branches.left_out.is_empty() {
             return branches;
         }
-        let signature = candidates::in_instance(signature, map);
-        let (written, calls) = tables::tables(unit);
+        let signature = candidates::in_instance(declared_signature, map);
+        let projected = projected_body(program, module, owner, map, packs);
+        let (written, calls) = projected.tables();
         let selecting = RefCell::new(Vec::new());
         let found = Tables {
             annotations: &written,
@@ -231,8 +232,9 @@ impl InstanceBranches {
             supplied = PackTypes::new(&signature.generics, &open);
             &supplied
         };
+        let values = pack_values(declared_signature, packs);
         env.inputs.pack_inputs = Some(PackInputs {
-            values: &[],
+            values: &values,
             types: inputs,
         });
         let body = unit.bodies.get(declaration).and_then(Option::as_ref);
@@ -243,6 +245,7 @@ impl InstanceBranches {
             .collect();
         let reader = BranchReader {
             env,
+            module,
             locals,
             map,
             packs,
@@ -275,8 +278,9 @@ impl InstanceBranches {
                     branches.loop_named.extend(arms.map(|(_, branch)| branch));
                     break;
                 }
-                let selects =
-                    reader.read(&pass, |typer, given| typer.selects(&guard, given, packs));
+                let selects = reader.read(&pass, None, |typer, given| {
+                    typer.selects(&guard, given, packs)
+                });
                 for (holds, branch) in arms {
                     if selects.admits(holds) {
                         branches.selected.push((branch, pass.clone()));
@@ -386,10 +390,59 @@ fn with_pass<'a>(
     map.iter().copied().chain(keys).collect()
 }
 
+/// GEN-17: an explicit request has no call expressions. The type pack
+/// gives each captured parameter its keys and entry types. Look up the
+/// parameter's slot before substitution erases the pack name.
+fn pack_values(signature: &crate::Signature, packs: &PackTypes<'_>) -> Vec<PackInput> {
+    let mut values = Vec::new();
+    for (parameter, declared) in signature.parameters.iter().enumerate() {
+        let Some(slot) = declared.type_pack(&signature.generics) else {
+            continue;
+        };
+        let Some((_, pack)) = packs
+            .bindings()
+            .iter()
+            .find(|(_, pack)| pack.parameter == slot)
+        else {
+            continue;
+        };
+        for (key, ty) in pack.keys.iter().zip(&pack.types) {
+            values.push(PackInput {
+                parameter,
+                key: key.clone(),
+                ty: ty.clone(),
+            });
+        }
+    }
+    values
+}
+
+/// GEN-7j, TYPE-18: a cold operand or deferred initializer reads the
+/// annotations and explicit constructor arguments of this instance or pass.
+/// This trial only needs types. The selected branch reports any faults.
+fn projected_body(
+    program: &Program,
+    module: usize,
+    owner: OwnerId,
+    given: &[(Location, &Argument)],
+    packs: &PackTypes<'_>,
+) -> tables::Projected {
+    tables::project_instance(
+        program,
+        module,
+        tables::Projection::Body(owner),
+        given,
+        packs,
+        &[],
+        &|ty| packs.project(ty, given).unwrap_or(Type::Unknown),
+    )
+}
+
 /// The inputs for reading only the domains and conditions that lead to a
 /// type test. Each pass has its own scope for TYPE-18 queries (GEN-7j).
 struct BranchReader<'a> {
     env: Env<'a>,
+    module: usize,
     locals: &'a [Local],
     map: &'a [(Location, &'a Argument)],
     packs: &'a PackTypes<'a>,
@@ -401,15 +454,35 @@ impl BranchReader<'_> {
     fn read<R>(
         &self,
         pass: &Pass,
+        scope: Option<&SourceUse>,
         read: impl FnOnce(&mut Typer<'_>, &[(Location, &Argument)]) -> R,
     ) -> R {
         let given = with_pass(self.map, pass);
         let arguments = given.iter().map(|(at, given)| (*at, (*given).clone()));
-        let env = self.env.clone().with_arguments(arguments.collect());
+        let mut env = self.env.clone().with_arguments(arguments.collect());
+        // GEN-17: a member written as Ts[k] only acquires its type
+        // inside the pass. Only lexical reads need the updated tables.
+        let projected;
+        let tables;
+        if scope.is_some() && !pass.is_empty() && !self.packs.bindings().is_empty() {
+            projected = projected_body(
+                env.program,
+                self.module,
+                env.declaration.typing_owner(),
+                &given,
+                self.packs,
+            );
+            tables = projected.tables();
+            env.annotations = &tables.0;
+            env.applications = &tables.1;
+        }
         let selecting = RefCell::new(Vec::new());
         let mut silent = Diagnostics::new();
         let mut typer = Typer::from_env(env, &selecting, &mut silent);
         let mark = typer.mark();
+        if let Some(node) = scope {
+            self.scope(&mut typer, node, &given);
+        }
         let result = read(&mut typer, &given);
         typer.take_back(mark, false);
         result
@@ -452,12 +525,9 @@ impl BranchReader<'_> {
                         if pass.is_empty() && guard.predicate() != Some(Predicate::Membership) {
                             return true;
                         }
-                        self.read(pass, |typer, given| {
+                        self.read(pass, (!queries.is_empty()).then_some(&guard), |typer, _| {
                             // TYPE-18: a different field may supply the operand
                             // type on every pass, or leave it open (GEN-8).
-                            if !queries.is_empty() {
-                                self.scope(typer, &guard, given);
-                            }
                             let mut open = false;
                             for query in &queries {
                                 let (ty, _) = typer.type_query_operand(query);
@@ -504,7 +574,7 @@ impl BranchReader<'_> {
         };
         let Some(name) = binding(0) else { return };
         if pack_operand(&domain).is_some() {
-            self.read(&pass, |typer, _| {
+            self.read(&pass, None, |typer, _| {
                 if let Some(pack) = typer.iterable_pack(&domain) {
                     for key in pack.keys.iter().filter_map(pack_key_argument) {
                         let mut inner = pass.clone();
@@ -515,17 +585,21 @@ impl BranchReader<'_> {
             });
             return;
         }
-        let ty = self.read(&pass, |typer, given| {
-            // CTRL-17: a field loop already read holds its entire sequence.
-            if let Some(held) = self.locals.iter().find(|local| {
-                local.at == domain.at() && local.name.starts_with(FIELD_LOOP_LOCAL_PREFIX)
-            }) {
-                return self.packs.project(&held.ty, given).ok();
-            }
-            self.scope(typer, &domain, given);
-            let ty = typer.in_type_query(|typer| typer.loop_iterable(&domain).ty);
-            self.packs.project(&ty, given).ok()
-        });
+        // CTRL-17: only reuse a held sequence independent of the
+        // enclosing pass. Nested loops share a source location.
+        let ty = if pass.is_empty()
+            && let Some(held) = self.recorded(domain.at())
+            && held.name.starts_with(FIELD_LOOP_LOCAL_PREFIX)
+            && let Ok(ty) = self.packs.project(&held.ty, self.map)
+            && followed(&ty)
+        {
+            Some(ty)
+        } else {
+            self.read(&pass, Some(&domain), |typer, given| {
+                let ty = typer.in_type_query(|typer| typer.loop_iterable(&domain).ty);
+                self.packs.project(&ty, given).ok()
+            })
+        };
         let Some(ty) = ty else { return };
         // TIME-4: a hook can hold a child endpoint for a one-name loop.
         let ty = match &ty {
@@ -556,10 +630,35 @@ impl BranchReader<'_> {
         }
     }
 
+    /// CTRL-15: the declaration may record several different types at
+    /// one source location. Only a unique record can stand for this read.
+    fn recorded(&self, at: Location) -> Option<&Local> {
+        let mut found = self.locals.iter().filter(|local| local.at == at);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+
     /// Restore the bindings needed by a deferred loop domain or a cold
     /// guard. Replay only the initializers it references, in lexical order.
     fn scope(&self, typer: &mut Typer<'_>, node: &SourceUse, given: &[(Location, &Argument)]) {
         let program = self.env.program;
+        // FN-19: parameter_pack uses the local index as a signature slot.
+        // Install every parameter before declaring any pass bindings.
+        for parameter in &self.env.signature.parameters {
+            let kind = if parameter.var {
+                LocalKind::Var
+            } else {
+                LocalKind::Parameter
+            };
+            let ty = if parameter.pack.is_some() {
+                Type::Unknown
+            } else {
+                self.packs
+                    .project(&parameter.ty, given)
+                    .unwrap_or(Type::Unknown)
+            };
+            typer.declare(&parameter.name, parameter.at, kind, ty, true);
+        }
         let body = node.body();
         let mut needed = HashSet::new();
         let mut references = |used: Use, needed: &mut HashSet<Location>| {
@@ -586,15 +685,10 @@ impl BranchReader<'_> {
                         }
                     })
                     .or_else(|| {
-                        let ty = self
-                            .env
-                            .signature
-                            .parameters
-                            .iter()
-                            .find(|p| p.at == *at)
-                            .map(|p| &p.ty)
-                            .or_else(|| self.locals.iter().find(|l| l.at == *at).map(|l| &l.ty))?;
-                        Some(self.packs.project(ty, given).unwrap_or(Type::Unknown))
+                        // A local whose type was left open, or whose
+                        // declaration ran several times, needs replay.
+                        let local = self.recorded(*at)?;
+                        self.packs.project(&local.ty, given).ok().filter(followed)
                     });
                 if let Some(ty) = ty
                     && let Some(name) = walk::name(body, reference)

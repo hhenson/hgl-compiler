@@ -1,0 +1,136 @@
+module is_tests.branch_inputs
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+struct Wrap { child: Point }
+struct Box<V> { v: V }
+const POINT: Point = Point(x: 1)
+
+# GEN-17: the pack is the second parameter, even if only it is read.
+const fn pos_pack_field<T, ...Ts>(prefix: i64, args: ...Ts) -> i64 {
+    for k in arg_keys(Ts) {
+        for name, value in args[k] {
+            if name == "x" { if T is Shape { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate pos_pack_field<Round, Wrap>
+# expect-error(type, "key.unstable")
+instantiate pos_pack_field<Round, Point>
+
+const fn pos_pack_query<T, ...Ts>(args: ...Ts) -> i64 {
+    for k in arg_keys(Ts) {
+        if type(args[k]) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate pos_pack_query<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate pos_pack_query<Round, str>
+# expect-error(type, "key.unstable")
+instantiate pos_pack_query<Round, i64, str>
+
+# TYPE-18: the application and the resulting type depend on U.
+const fn generic_query<T, U>(x: U) -> i64 {
+    for name, value in POINT {
+        if type(Box<U>(v: x)) == type(Box<str>(v: "")) {
+            if T is Shape { let s: set<T>? = null }
+        }
+    }
+    return 0
+}
+
+instantiate generic_query<Round, _>
+instantiate generic_query<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate generic_query<Round, str>
+
+# GEN-7j: substitute the annotation before reading through its fields.
+const fn typed_local<T, U, const key: str>(w: U) -> i64 {
+    if T is Shape {
+        let b: Box<U> = Box<U>(v: w)
+        for name, value in b.v.child {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate typed_local<Round, _, "x">
+instantiate typed_local<Round, Wrap, "z">
+# expect-error(type, "key.unstable")
+instantiate typed_local<Round, Wrap, "x">
+
+# GEN-17: a call supplies named entries, including an entry read by a
+# literal key. Both the parameter slot and the entry key must match.
+const fn named_query<T, ...Ps>(prefix: i64, args: ...{Ps}) -> i64 {
+    for k in arg_keys(Ps) {
+        if type(args["a"]) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# The body reader checks the false arm for T = Round too (#3493).
+const OTHER: i64 = named_query<i64>(0, b: "", a: 1)
+# expect-error(type, "key.unstable")
+const MATCH: i64 = named_query<Round>(0, b: 1, a: "")
+
+const fn named_field<T, ...Ps>(prefix: i64, args: ...{Ps}) -> i64 {
+    for k in arg_keys(Ps) {
+        for name, value in args[k] {
+            if name == "x" { if T is Shape { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+const WRAP: Wrap = Wrap(child: POINT)
+const NO_X: i64 = named_field<Round>(0, a: WRAP)
+# expect-error(type, "key.unstable")
+const HAS_X: i64 = named_field<Round>(0, a: WRAP, b: POINT)
+
+# GEN-17: a literal key can select a different domain from the current k.
+const fn named_domain<T, ...Ps>(prefix: i64, args: ...{Ps}) -> i64 {
+    for k in arg_keys(Ps) {
+        for name, value in args["a"] {
+            if name == "x" { if T is Shape { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+const WRAPPED: i64 = named_domain<Round>(0, b: POINT, a: WRAP)
+# expect-error(type, "key.unstable")
+const DIRECT: i64 = named_domain<Round>(0, b: WRAP, a: POINT)
+
+# TYPE-18: project the type argument with the current pack key.
+const fn pack_box<T, ...Ts>(args: ...Ts) -> i64 {
+    for k in arg_keys(Ts) {
+        if type(Box<Ts[k]>(v: args[k])) == type(Box<str>(v: "")) {
+            if T is Shape { let s: set<T>? = null }
+        }
+    }
+    return 0
+}
+
+instantiate pack_box<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate pack_box<Round, i64, str>
+
+# GEN-17, TYPE-18: replay the initializer when the declaration could
+# only record an unknown type for the local.
+const fn entry_alias<T, ...Ts{1}>(args: ...Ts) -> i64 {
+    let v = args[0]
+    for name, value in POINT {
+        if type(v) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate entry_alias<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate entry_alias<Round, str>

@@ -177,3 +177,23 @@ fn field_passes_follow_the_instance_domain() {
         include_str!("fixtures/is_tests.field_domains.hgl"),
     );
 }
+
+/// CTRL-15, CTRL-16, TYPE-18: a nested loop and a local alias see the
+/// value of this field, even where the declaration unrolled every pass.
+#[test]
+fn nested_fields_and_aliases_use_the_current_pass() {
+    as_annotated(
+        "is_tests.field_aliases.hgl",
+        include_str!("fixtures/is_tests.field_aliases.hgl"),
+    );
+}
+
+/// GEN-7j, GEN-17, TYPE-18: concrete pack entries and generic arguments
+/// supply the types of operands and annotations in the selected pass.
+#[test]
+fn branch_guards_and_domains_use_the_instance_inputs() {
+    as_annotated(
+        "is_tests.branch_inputs.hgl",
+        include_str!("fixtures/is_tests.branch_inputs.hgl"),
+    );
+}
