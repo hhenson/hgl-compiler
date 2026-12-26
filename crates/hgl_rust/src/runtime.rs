@@ -22,6 +22,8 @@ pub struct Carried {
     pub directory: &'static str,
     /// The packages it depends on, all of them carried too.
     pub uses: &'static [&'static str],
+    /// Opt-in Cargo features with no dependencies or implied features.
+    pub features: &'static [&'static str],
 }
 
 /// The engine.
@@ -29,6 +31,8 @@ pub const ENGINE: Carried = Carried {
     name: "hgl_engine",
     directory: "runtime/engine",
     uses: &[VALUE_RULES.name],
+    // #3580: the table benchmark's counters are off in generated programs.
+    features: &["table-reads"],
 };
 
 /// The host of a program's tests.
@@ -36,6 +40,7 @@ pub const TEST_HOST: Carried = Carried {
     name: "hgl_test_host",
     directory: "runtime/test_host",
     uses: &[ENGINE.name, VALUE_RULES.name],
+    features: &[],
 };
 
 /// The arithmetic of `i64` and `f64`.
@@ -43,6 +48,7 @@ pub const VALUE_RULES: Carried = Carried {
     name: "hgl_value_rules",
     directory: "runtime/value_rules",
     uses: &[],
+    features: &[],
 };
 
 /// Every carried crate.

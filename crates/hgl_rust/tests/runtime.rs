@@ -37,7 +37,15 @@ fn the_carried_crates_have_the_dependencies_their_manifests_name() {
                 .all(|used| CRATES.iter().any(|carried| carried.name == *used)),
             "{manifest}: `hgl` carries no other crate"
         );
-        for table in ["build-dependencies", "target", "features"] {
+        // #3580: allow only the declared, dependency-free switches. A
+        // default feature could change the behaviour of a generated build.
+        let features = read.get("features").map(|value| value.as_table().unwrap());
+        assert_eq!(features.map_or(0, toml::Table::len), carried.features.len());
+        for feature in carried.features {
+            assert_ne!(*feature, "default");
+            assert!(read["features"][*feature].as_array().unwrap().is_empty());
+        }
+        for table in ["build-dependencies", "target"] {
             assert!(!read.contains_key(table), "{manifest} has [{table}]");
         }
         let root = format!("{}/src/lib.rs", carried.directory);
