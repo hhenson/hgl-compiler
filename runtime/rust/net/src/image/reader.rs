@@ -1,5 +1,6 @@
 //! Receive one publisher and optionally relay complete images (#3533.3–5).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::message::{Change, Header, Piece};
@@ -45,6 +46,63 @@ struct Load {
     resets: u32,
     idle: Time,
     end: Time,
+    capacity: Capacity,
+}
+
+// #3533.2. A Put proves that its key occupied one slot at that instant.
+// A key retained between two Puts needs a slot at every intervening Put.
+// Number only Puts, with zero for the book before the first Begin.
+#[derive(Default)]
+struct Capacity {
+    puts: u64,
+    last: BTreeMap<Rc<[u8]>, u64>,
+    all: Slots,
+    unchanged: Slots,
+}
+
+// Each slot records the last Put at which it was occupied by another
+// key. Gaps arrive in order of their end. Assigning the latest available
+// slot leaves earlier slots free for longer gaps (interval scheduling).
+#[derive(Default)]
+struct Slots(BTreeSet<u64>);
+
+impl Slots {
+    fn displaced(&mut self, previous: u64, now: u64, slots: usize) -> u64 {
+        if previous + 1 == now {
+            return 0;
+        }
+        if let Some(&end) = self.0.range(..=previous).next_back() {
+            self.0.remove(&end);
+        } else if self.0.len() >= slots {
+            return 1;
+        }
+        // Only the intervening Puts need a slot. Each gap ends once.
+        self.0.insert(now - 1);
+        0
+    }
+}
+
+impl Capacity {
+    fn put(&mut self, key: Rc<[u8]>, old: Option<&[u8]>, value: &[u8], limit: usize) -> u64 {
+        // Bounded by the consecutive record number, including across resets.
+        self.puts += 1;
+        let previous = self.last.insert(key, self.puts);
+        if previous.is_none() && old.is_none() {
+            return 1;
+        }
+        let previous = previous.unwrap_or(0);
+        let slots = limit.saturating_sub(1);
+        // Every forced displacement costs a removal. A changed value
+        // already pays for a Put. Count unavoidable restorations among
+        // unchanged returns separately, since any key could have left.
+        let removal = self.all.displaced(previous, self.puts, slots);
+        let put = if old == Some(value) {
+            self.unchanged.displaced(previous, self.puts, slots)
+        } else {
+            1
+        };
+        removal + put
+    }
 }
 
 /// Starts connecting. The flags describe the upstream subscription. The
@@ -241,7 +299,7 @@ impl Reader {
                 self.begin(now, stale, header.number, cost)?;
                 Event::Begin
             }
-            Change::Piece(piece) => Event::Change(self.change(now, piece)?),
+            Change::Piece(piece) => Event::Change(self.change(now, piece, None)?),
             Change::End {
                 begin,
                 revision,
@@ -251,18 +309,12 @@ impl Reader {
                 if begin != load.begin || (last.is_none() && load.pieces != 0) {
                     return Err(Error::Unexpected("image end"));
                 }
-                // Every old key still unseen after the final piece was
-                // removed. Prove those edits before exposing the last one.
-                let mut floor = self.minimum_revision;
-                let mut missing = self.unseen.len() as u64;
-                if let Some(piece) = &last {
-                    floor = self.after_piece(piece)?;
-                    missing -= u64::from(self.unseen.contains_key(piece.key));
-                }
-                if revision < floor || revision - floor < missing {
-                    return Err(Error::Unexpected("image end"));
-                }
-                let edit = last.map(|piece| self.change(now, piece)).transpose()?;
+                let edit = if let Some(piece) = last {
+                    Some(self.change(now, piece, Some(revision))?)
+                } else {
+                    self.check_cut(revision)?;
+                    None
+                };
                 self.load = None;
                 self.unseen.clear();
                 self.end_revision = Some(revision);
@@ -284,73 +336,88 @@ impl Reader {
     }
 
     fn begin(&mut self, now: Time, stale: bool, begin: u64, cost: u64) -> Result<(), Error> {
-        let mut idle = now.after(self.settings.idle);
-        let mut end = now.after(self.settings.load_time()?);
-        let mut bytes = self.settings.charge(0, cost)?;
-        let mut resets = 0;
-        if let Some(load) = self.load.take() {
-            resets = load.resets.saturating_add(1);
-            if resets >= self.settings.resets {
+        let load = if let Some(mut load) = self.load.take() {
+            load.resets = load.resets.saturating_add(1);
+            if load.resets >= self.settings.resets {
                 return Err(Error::Unexpected("too many image resets"));
             }
-            idle = load.idle;
-            end = load.end;
-            bytes = load.bytes;
-        }
+            // Keep the first load's deadlines, byte count and capacity evidence.
+            load.begin = begin;
+            load.pieces = 0;
+            load
+        } else {
+            Load {
+                begin,
+                pieces: 0,
+                bytes: self.settings.charge(0, cost)?,
+                idle: now.after(self.settings.idle),
+                end: now.after(self.settings.load_time()?),
+                resets: 0,
+                capacity: Capacity::default(),
+            }
+        };
         let mut previous = self.cache.begin(now, stale)?;
         if self.start == Start::Started {
             self.unseen.append(&mut previous);
         }
         self.start = Start::Started;
-        self.load = Some(Load {
-            begin,
-            pieces: 0,
-            bytes,
-            idle,
-            end,
-            resets,
-        });
+        self.load = Some(load);
         self.stale = stale;
         Ok(())
     }
 
-    fn after_piece(&self, piece: &Piece<&[u8]>) -> Result<u64, Error> {
-        // Each old key may return unchanged once per reload. A live edit,
-        // a correction or a new or different entry always costs a revision.
-        if self.load.is_some()
-            && self
-                .unseen
-                .get(piece.key)
-                .is_some_and(|old| Some(old.as_ref()) == piece.value)
+    fn check_cut(&self, revision: u64) -> Result<(), Error> {
+        // Each old key still unseen at End needs a removal too.
+        if revision < self.minimum_revision
+            || revision - self.minimum_revision < self.unseen.len() as u64
         {
-            return Ok(self.minimum_revision);
+            return Err(Error::Unexpected("image end"));
         }
-        self.minimum_revision
-            .checked_add(1)
-            .ok_or(Error::Unexpected("image revision overflow"))
+        Ok(())
     }
 
-    fn change(&mut self, now: Time, piece: Piece<&[u8]>) -> Result<Edit, Error> {
+    fn change(&mut self, now: Time, piece: Piece<&[u8]>, end: Option<u64>) -> Result<Edit, Error> {
         let Piece { key, value } = piece;
         if self.start != Start::Started {
             return Err(Error::Unexpected("missing image begin"));
         }
-        if value.is_none() && !self.cache.book.contains_key(key) {
+        if value.is_some() {
+            self.settings.check_key(&self.cache.book, key)?;
+        } else if !self.cache.book.contains_key(key) {
             return Err(Error::Unexpected("missing image key"));
         }
-        let floor = self.after_piece(&piece)?;
-        self.cache.change(now, key, value)?;
-        self.minimum_revision = floor;
-        self.unseen.remove(key);
+        // Update private evidence first. A failed check retires this
+        // binding before either the reader or its clients see the edit.
+        let old = self.unseen.remove(key);
+        let key: Rc<[u8]> = key.into();
+        let cost = match (&mut self.load, value) {
+            (Some(load), Some(value)) => {
+                load.capacity
+                    .put(key.clone(), old.as_deref(), value, self.settings.keys)
+            }
+            (Some(load), None) => {
+                load.capacity.last.remove(&key);
+                1
+            }
+            (None, _) => 1,
+        };
+        self.minimum_revision = self
+            .minimum_revision
+            .checked_add(cost)
+            .ok_or(Error::Unexpected("image revision overflow"))?;
+        if let Some(revision) = end {
+            self.check_cut(revision)?;
+        }
+        self.cache.change(now, &key, value)?;
         if let Some(load) = &mut self.load {
             // Bounded by the consecutive message number after Begin.
             load.pieces += 1;
             load.idle = now.after(self.settings.idle);
         }
         Ok(if value.is_some() {
-            Edit::Put(key.into())
+            Edit::Put(key)
         } else {
-            Edit::Remove(key.into())
+            Edit::Remove(key)
         })
     }
 
@@ -389,5 +456,46 @@ impl LastComplete {
             self.0 = Some(book.clone());
         }
         self.0.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Slots;
+
+    // #3533.2. Compare the online lower bound with every possible subset
+    // of retained keys for six Puts. Zero denotes a key in the prior book.
+    #[test]
+    fn displacement_count_matches_the_best_retained_subset() {
+        for mut order in 0..720 {
+            // Put number n can have its previous observation at 0..n.
+            let previous = [1, 2, 3, 4, 5, 6].map(|n| {
+                let start = order % n;
+                order /= n;
+                start
+            });
+            for limit in 0..=3 {
+                let mut slots = Slots::default();
+                let mut displaced = 0;
+                for (i, &start) in previous.iter().enumerate() {
+                    displaced += slots.displaced(start, i as u64 + 1, limit);
+                }
+                let mut best = 0;
+                for subset in 0_u32..64 {
+                    let mut occupied = [0; 6];
+                    for (i, &start) in previous.iter().enumerate() {
+                        if subset & (1 << i) != 0 {
+                            for count in &mut occupied[start as usize..i] {
+                                *count += 1;
+                            }
+                        }
+                    }
+                    if occupied.iter().all(|&count| count <= limit) {
+                        best = best.max(subset.count_ones());
+                    }
+                }
+                assert_eq!(displaced, 6 - u64::from(best), "{previous:?} {limit}");
+            }
+        }
     }
 }

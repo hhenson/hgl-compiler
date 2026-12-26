@@ -27,7 +27,12 @@
 //! the reader will accept at the next End. Across Begin, keep only private
 //! evidence of previously observed entries. Each changed or missing key
 //! costs a revision. An unchanged reload may repeat the same revision.
-//! Evidence is bounded by one prior book plus pieces within the byte cap.
+//! At each Put only `keys - 1` other keys could have remained present.
+//! Across resets count forced removals for returning keys and forced
+//! reinsertions for unchanged returns. A changed return already costs
+//! a Put. These are lower bounds, independent of which key made room.
+//! Evidence is bounded by one prior book, the last Put per observed key
+//! within the byte cap and two sets of at most `keys - 1` positions.
 //!
 //! #3533.3–4, hgl_std#127/183185 and /183119. Begin empties the raw value.
 //! A fresh Begin also clears stale. A relay serves its complete book stale

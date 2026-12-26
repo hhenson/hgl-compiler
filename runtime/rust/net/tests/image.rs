@@ -1434,3 +1434,104 @@ fn relay_revisions_cover_every_key_removed_by_a_reset() {
     assert_eq!(client.end_revision(), Some(before + 3));
     check(&client, &[]);
 }
+
+// #3533.2. At capacity, observing A forces either B or C out. Both
+// returning unchanged costs a removal and a restoration in addition to
+// inserting and removing A. The identity of the displaced key is unknown.
+fn interrupted_swap(keys: usize, restore: bool) -> (Reader, Vec<u8>) {
+    let (mut source, mut reader) = pair(Settings {
+        keys,
+        ..Settings::default()
+    });
+    set(&mut source, 2, 20);
+    set(&mut source, 3, 30);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    assert_eq!(reader.end_revision(), Some(2));
+    if keys == 2 {
+        remove(&mut source, 3);
+    }
+    set(&mut source, 1, 10);
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    if restore {
+        remove(&mut source, 1);
+        if keys == 2 {
+            set(&mut source, 3, 30);
+        }
+    }
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert_eq!(
+        step(&mut source, &mut reader),
+        put(if restore { 2 } else { 1 })
+    );
+    (reader, source.poll(1).unwrap().unwrap())
+}
+
+#[test]
+fn a_reset_cannot_hide_a_forced_eviction_and_restoration() {
+    for revision in [4_u64, 5] {
+        let (mut reader, mut end) = interrupted_swap(2, true);
+        assert_eq!(&end[25..33], &6_u64.to_be_bytes());
+        end[25..33].copy_from_slice(&revision.to_be_bytes());
+        assert_eq!(
+            reader.receive(NOW, &end),
+            Err(Error::Unexpected("image end"))
+        );
+        assert!(reader.stale() && reader.initialising() && !reader.connected());
+        assert_eq!(reader.end_revision(), Some(2));
+        assert_eq!(reader.value().len(), 1);
+        assert_eq!(&*reader.value()[&[2][..]], &[20]);
+    }
+}
+
+#[test]
+fn resets_charge_only_for_necessary_restorations() {
+    for (keys, restore, revision) in [(2, true, 6), (3, true, 4), (2, false, 4)] {
+        let (mut reader, end) = interrupted_swap(keys, restore);
+        let last = if restore { 3 } else { 2 };
+        assert_eq!(reader.receive(NOW, &end), Ok(Some(final_put(last))));
+        assert_eq!(reader.end_revision(), Some(revision));
+        if restore {
+            check(&reader, &[(2, 20), (3, 30)]);
+        } else {
+            check(&reader, &[(1, 10), (2, 20)]);
+        }
+    }
+}
+
+// #3533.2. Two interrupted loads may use the same vacated slot.
+// Restoring a different value still takes just one Put, whichever key left.
+#[test]
+fn two_resets_can_share_one_vacated_slot() {
+    for keys in 2..=4_u8 {
+        for displaced in 3..3 + keys {
+            for replacement in [displaced, 99] {
+                let (mut source, mut reader) = pair(Settings {
+                    keys: keys.into(),
+                    ..Settings::default()
+                });
+                for key in 3..3 + keys {
+                    set(&mut source, key, key);
+                }
+                drain(|| source.poll(1).unwrap(), &mut reader);
+                remove(&mut source, displaced);
+                for temporary in [1, 2] {
+                    set(&mut source, temporary, temporary);
+                    source.reload(NOW);
+                    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+                    assert_eq!(step(&mut source, &mut reader), put(temporary));
+                    remove(&mut source, temporary);
+                }
+                set(&mut source, displaced, replacement);
+                source.reload(NOW);
+                drain(|| source.poll(1).unwrap(), &mut reader);
+                assert_eq!(reader.end_revision(), Some(u64::from(keys) + 6));
+                let book = reader.complete().unwrap();
+                assert_eq!(book.len(), usize::from(keys));
+                assert_eq!(&*book[&[displaced][..]], &[replacement]);
+            }
+        }
+    }
+}
