@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
+use crate::body::operators::UnaryOperator;
 use crate::body::terms::{
-    Aggregate, Binder, Head, Literal, NameKey, Operand, Passing, Phase, Policy, Predicate,
-    Primitive, Role, Term, TypeConstructor,
+    Aggregate, Binder, CoreName, Head, Input, Literal, NameKey, Operand, Passing, Phase, Policy,
+    Predicate, Primitive, Role, Term, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{
@@ -148,8 +149,12 @@ pub(super) struct Evidence {
     as_type: Option<Location>,
     /// Where it is first used as a value.
     as_value: Option<Location>,
+    /// TYPE-18: a default of the form `x: Type = U` can compare U with a type.
+    type_default: Option<Location>,
+    /// A comparison with a literal rules out a Type-valued parameter.
+    compared_with_literal: bool,
     /// True when something this pass does not read may yet say what
-    /// it is: a constraint names it, or it is given to a type whose
+    /// it is: another constraint uses it, or it is given to a type whose
     /// declaration is not known.
     open: bool,
     /// True when it is given to a generic parameter of a struct whose
@@ -395,7 +400,7 @@ impl Reader<'_> {
             let constant = parameter.passing == Passing::Const;
             let has_default = parameter.default.is_some();
             if let Some(default) = default_of(body, parameter) {
-                self.note_values_in(default);
+                self.note_default(default, Some(&ty));
             }
 
             parameters.push(Parameter {
@@ -796,7 +801,7 @@ impl Reader<'_> {
             };
             let default = default_of(body, member);
             if let Some(default) = default {
-                self.note_values_in(default);
+                self.note_default(default, ty.as_ref());
             }
             // The default is the member's child that is no type.
             let written = [member.annotation, member.default]
@@ -821,6 +826,19 @@ impl Reader<'_> {
             parents,
             fields,
             members: Vec::new(),
+        }
+    }
+
+    /// GEN-13a, TYPE-18: only the default itself has the declared type.
+    /// In `x: Type = type(U)`, U can have any ordinary type.
+    fn note_default(&mut self, default: Use, ty: Option<&Type>) {
+        if matches!(ty, Some(Type::TypeValue))
+            && let Some((declared, used)) = self.lone_generic(default)
+            && let Some(evidence) = self.evidence_of(declared)
+        {
+            evidence.type_default.get_or_insert(used);
+        } else {
+            self.note_values_in(default);
         }
     }
 
@@ -954,118 +972,101 @@ impl Reader<'_> {
             }
         }
         self.stated_types(clause);
-        let mut named: Vec<Location> = self.named_generics(clause).collect();
-        // TYPE-18: a value can itself be a type, `U == i64` for the default
-        // `x: Type = U`, so an equality with one does not make a type of what
-        // the signature already has as a value. A list's size is a number.
-        // Read before the relations, whose order says nothing.
-        let values: Vec<Location> = self
-            .generics
-            .iter()
-            .zip(&self.evidence)
-            .filter(|(generic, said)| said.as_value.is_some() && !generic.inferred_list_size)
-            .map(|(generic, _)| generic.at)
+        self.related_kinds(clause, &written);
+        self.in_signature = before;
+    }
+
+    /// GEN-13a: a bare operand of a comparison has no later reading
+    /// that could settle it. Other uses in the same clause still can.
+    fn related_kinds(&mut self, clause: Use, written: &[walk::Written]) {
+        let body = self.body();
+        let mut open: HashMap<_, _> = walk::references(body, clause)
+            .filter_map(|reference| {
+                let (declared, _) = self.lone_generic(reference)?;
+                Some((reference.term, declared))
+            })
             .collect();
-        // A relation can say the kind of a parameter that another, written
-        // before it, compares: `U == T && T in {i64}`.
-        let settled = |reader: &Self| {
-            let types = reader.evidence.iter();
-            types.filter(|said| said.as_type.is_some()).count()
-        };
-        loop {
-            let before = settled(self);
-            for relation in &written {
-                self.related_kinds(relation.term, &values);
+        let mut relations = Vec::new();
+        for relation in written {
+            let Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(predicate)),
+                inputs,
+            } = body.term(relation.term)
+            else {
+                continue;
+            };
+            let [left, right] = inputs.as_slice() else {
+                continue;
+            };
+            match predicate {
+                Predicate::Equal | Predicate::NotEqual => {
+                    // Each side can learn from the other. Borrow a slice
+                    // of one input so a membership can use the same loop.
+                    relations.push((left.value, std::slice::from_ref(right)));
+                    relations.push((right.value, std::slice::from_ref(left)));
+                }
+                Predicate::Membership => {
+                    if let Term::Apply {
+                        head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
+                        inputs,
+                    } = body.term(walk::own(body, right.value).term)
+                    {
+                        relations.push((left.value, inputs.as_slice()));
+                    }
+                }
+                _ => {}
             }
-            if settled(self) == before {
+        }
+        for (operand, others) in &relations {
+            open.remove(&operand.term);
+            for other in *others {
+                open.remove(&other.value.term);
+            }
+        }
+        for declared in open.into_values() {
+            self.note_open(declared);
+        }
+        // A relation can settle a parameter compared earlier: U == T && T in {i64}.
+        loop {
+            let mut changed = false;
+            for (operand, others) in &relations {
+                if let Some((declared, used)) = self.lone_generic(*operand) {
+                    changed |= self.note_related(declared, used, others);
+                }
+            }
+            if !changed {
                 break;
             }
         }
-        for relation in &written {
-            // GEN-13a: `X == X` holds of a type and of a value alike, and
-            // so says nothing of which X is.
-            if let Some(declared) = self.related_kinds(relation.term, &values) {
-                for _ in 0..2 {
-                    if let Some(index) = named.iter().position(|at| *at == declared) {
-                        named.swap_remove(index);
-                    }
-                }
-            }
-        }
-        self.in_signature = before;
-        for declared in named {
-            if let Some(evidence) = self.evidence_of(declared) {
-                evidence.open = true;
-            }
-        }
     }
 
-    /// GEN-13a: notes the kind of a plain generic parameter that stands
-    /// alone on a side of the membership or equality `relation`: `T in {i64,
-    /// f64}` and `T == i64` make T a type, and `N in {1, 2}` makes N a
-    /// value. A set of both says neither. Gives the parameter of a relation
-    /// of one with itself, `X == X`. `values` are the parameters the signature
-    /// has as values.
-    fn related_kinds(&mut self, relation: TermId, values: &[Location]) -> Option<Location> {
-        let body = self.body();
-        let Term::Apply {
-            head: Head::Primitive(Primitive::Predicate(predicate)),
-            inputs,
-        } = body.term(relation)
-        else {
-            return None;
-        };
-        let [left, right] = inputs.as_slice() else {
-            return None;
-        };
-        let (left, right) = (left.value, right.value);
-        let sides = (self.lone_generic(left), self.lone_generic(right));
-        match predicate {
-            Predicate::Equal | Predicate::NotEqual => {
-                if let (Some((one, _)), Some((other, _))) = sides
-                    && one == other
-                {
-                    return Some(one);
-                }
-                self.note_related(sides.0, &[right], values);
-                self.note_related(sides.1, &[left], values);
+    /// GEN-13a: a comparison with types makes the parameter a type,
+    /// one with literals a value. A mixed set says neither. Return whether
+    /// another comparison can now learn a kind from this one.
+    fn note_related(&mut self, declared: Location, used: Location, others: &[Input]) -> bool {
+        let mut types = false;
+        let mut values = false;
+        for other in others {
+            match self.written_kind(other.value) {
+                Kind::Type => types = true,
+                Kind::Value => values = true,
+                _ => {}
             }
-            Predicate::Membership => {
-                if let Term::Apply {
-                    head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
-                    inputs,
-                } = body.term(walk::own(body, right).term)
-                {
-                    let members: Vec<Use> = inputs.iter().map(|input| input.value).collect();
-                    self.note_related(sides.0, &members, values);
-                }
-            }
-            _ => {}
         }
-        None
-    }
-
-    /// Notes that `generic`, where it is one, is of the kind of `others`, but
-    /// not that one of `values` is a type.
-    fn note_related(
-        &mut self,
-        generic: Option<(Location, Location)>,
-        others: &[Use],
-        values: &[Location],
-    ) {
-        let Some((declared, used)) = generic else {
-            return;
+        let Some(evidence) = self.evidence_of(declared) else {
+            return false;
         };
-        let kinds: Vec<Kind> = others
-            .iter()
-            .map(|&other| self.written_kind(other))
-            .collect();
-        match (kinds.contains(&Kind::Type), kinds.contains(&Kind::Value)) {
-            (true, false) if values.contains(&declared) => {}
-            (true, false) => self.note_type(declared, used),
-            (false, true) => self.note_value(declared, used),
-            _ => {}
+        let type_value = evidence.type_default.is_some() && evidence.as_value.is_none();
+        if types && !values && !type_value && evidence.as_type.is_none() {
+            evidence.as_type = Some(used);
+            return true;
         }
+        if values && !types && !evidence.compared_with_literal {
+            evidence.as_value.get_or_insert(used);
+            evidence.compared_with_literal = true;
+            return true;
+        }
+        false
     }
 
     /// The generic parameter that `used` is the lone name of, and where the
@@ -1086,14 +1087,38 @@ impl Reader<'_> {
     }
 
     /// Whether the operand `used` of a constraint is a type or a value, as
-    /// far as what it is written with says. A name of a value, a constant or
-    /// a `const K: Type`, says nothing: that value can be a type (TYPE-18).
+    /// far as what it is written with says. A value can be a type (TYPE-18),
+    /// so carry value evidence only from comparisons with literals.
     fn written_kind(&self, used: Use) -> Kind {
         let body = self.body();
         let used = walk::ungrouped(body, used);
         match body.term(used.term) {
             Term::Atom(Literal::Category(_) | Literal::Absent) => Kind::Unknown,
             Term::Atom(_) => Kind::Value,
+            // EXPR-5 and TYPE-7: a minus and a member selection wrap
+            // their literal in an application. A field can itself hold Type.
+            Term::Apply {
+                head: Head::Identity(operation),
+                inputs,
+            } => match (operation, inputs.as_slice()) {
+                (CoreName::Unary(UnaryOperator::Negate), [input])
+                    if matches!(
+                        body.term(input.value.term),
+                        Term::Atom(Literal::Integer(_) | Literal::Float(_))
+                    ) =>
+                {
+                    Kind::Value
+                }
+                (CoreName::GetAttr, [_]) if self.form(used) == WrittenForm::ImpliedMember => {
+                    Kind::Value
+                }
+                (CoreName::GetAttr, [base, _])
+                    if self.declared_kind(base.value) == Some(DeclarationKind::Enum) =>
+                {
+                    Kind::Value
+                }
+                _ => Kind::Unknown,
+            },
             Term::Ref(NameKey::Lexical(_)) => match self.binding(used) {
                 Some(Binding::Local {
                     at,
@@ -1102,27 +1127,43 @@ impl Reader<'_> {
                     .generics
                     .iter()
                     .zip(&self.evidence)
-                    .find(|(generic, said)| generic.at == *at && said.as_type.is_some())
-                    .map_or(Kind::Unknown, |_| Kind::Type),
-                Some(Binding::Declarations {
-                    module,
-                    declarations,
-                }) => match declarations.as_slice() {
-                    &[declaration] => {
-                        match self.program.modules[*module].declarations[declaration].kind {
-                            DeclarationKind::Struct
-                            | DeclarationKind::Enum
-                            | DeclarationKind::NativeType => Kind::Type,
-                            _ => Kind::Unknown,
+                    .find(|(generic, _)| generic.at == *at)
+                    .map_or(Kind::Unknown, |(_, said)| {
+                        if said.as_type.is_some() {
+                            Kind::Type
+                        } else if said.compared_with_literal {
+                            Kind::Value
+                        } else {
+                            Kind::Unknown
                         }
-                    }
+                    }),
+                _ => match self.declared_kind(used) {
+                    Some(
+                        DeclarationKind::Struct
+                        | DeclarationKind::Enum
+                        | DeclarationKind::NativeType,
+                    ) => Kind::Type,
                     _ => Kind::Unknown,
                 },
-                _ => Kind::Unknown,
             },
             _ if super::type_position(body, used) => Kind::Type,
             _ => Kind::Unknown,
         }
+    }
+
+    /// The kind of the one declaration a name refers to, if unambiguous.
+    fn declared_kind(&self, used: Use) -> Option<DeclarationKind> {
+        let Binding::Declarations {
+            module,
+            declarations,
+        } = self.binding(used)?
+        else {
+            return None;
+        };
+        let &[index] = declarations.as_slice() else {
+            return None;
+        };
+        Some(self.program.modules[*module].declarations[index].kind)
     }
 
     /// GEN-13b: keeps what each term `type(N) == f64` or `type(N) in
@@ -1263,7 +1304,10 @@ impl Reader<'_> {
             {
                 continue;
             }
-            match (evidence.as_type, evidence.as_value) {
+            match (
+                evidence.as_type,
+                evidence.as_value.or(evidence.type_default),
+            ) {
                 (Some(as_type), Some(as_value)) => {
                     // Reported at the later use; the other is shown.
                     let (at, other, other_is) = if as_type.span.start > as_value.span.start {
