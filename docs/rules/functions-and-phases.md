@@ -15,6 +15,14 @@ analyser: partial
 - A constant, generic value parameter, or enclosing `const` parameter can be read by field or at a constant index in a constant expression. An admitted read can serve as the base of the next read.
 - A candidate must keep its operator's `const` parameter mark (`impl.parameter`). Calls in bodies follow FN-3 and FN-4.
 
+lowering: done
+
+- Graph and lifted inputs and the arguments held for a run retain the parameter's `const` mark, including on defaults (FN-6, EXPR-2).
+
+hgraph: done
+
+- A constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). Tested by `bytes_in_blocks` and `constant_arguments`.
+
 ## FN-2
 
 analyser: done

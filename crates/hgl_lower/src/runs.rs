@@ -635,6 +635,9 @@ pub enum Given {
         value: Operand,
         /// The type it is held as.
         ty: Type,
+        /// FN-1, FN-6: whether the parameter is declared `const`. A lifted
+        /// call can also hold an ordinary parameter's default here.
+        constant: bool,
     },
 }
 
@@ -890,7 +893,9 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 })
                 .filter_map(|(index, parameter)| {
                     match left_out(program, callee, index, parameter) {
-                        Some(LeftOut::Default(default)) => Some((index, default)),
+                        Some(LeftOut::Default(default)) => {
+                            Some((index, parameter.constant, default))
+                        }
                         _ => None,
                     }
                 })
@@ -904,7 +909,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     let failing = arguments
         .iter()
         .map(|argument| &argument.value)
-        .chain(left.iter().map(|(_, default)| &**default))
+        .chain(left.iter().map(|(_, _, default)| &**default))
         .chain(entries())
         .filter(|part| may_fail(part))
         .count();
@@ -937,6 +942,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                         value: held(&argument.value),
                     },
                     ty: argument.value.ty.clone(),
+                    constant,
                 });
                 positions.push(position);
                 lifted.push((position, None));
@@ -968,7 +974,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     // binds it where it is wired.
     let mut defaults = Vec::new();
     if sequenced {
-        for (index, default) in left {
+        for (index, constant, default) in left {
             if !temporal && !may_fail(&default) {
                 continue;
             }
@@ -976,6 +982,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             given.push(Given::Held {
                 value: wire::default_operand(index, default),
                 ty,
+                constant,
             });
             defaults.push(index);
         }

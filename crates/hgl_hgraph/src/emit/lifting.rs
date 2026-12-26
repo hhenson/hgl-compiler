@@ -415,6 +415,7 @@ impl Emitter<'_> {
                     parameters.push(format!("::hgraph::Scalar<{label}, {held}> {name}"));
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
+                    let configured = self.input_value(input, configured)?;
                     unique |= super::nodes::opaque_float_configuration(program, ty);
                     labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
