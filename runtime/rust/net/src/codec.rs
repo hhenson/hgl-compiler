@@ -7,7 +7,12 @@
 //! release numbers or nominal struct names. Even an extra optional field
 //! is a difference. A match never waives validation of a message.
 
+mod reader;
+pub use reader::Reader;
 mod schema;
+mod writer;
+
+pub use writer::{Entry, Source, Writer};
 
 pub use schema::{Difference, Schema, Type};
 
@@ -108,8 +113,175 @@ pub trait Target {
     fn event(&mut self, event: Event<'_>) -> Result<(), Error>;
 }
 
-/// One step in a depth-first traversal of the described data.
+/// Kind of a collection entry. A full collection uses only Add.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Change {
+    /// Insert a whole value.
+    Add = 1,
+    /// Apply a nested delta.
+    Change = 2,
+    /// Remove without a payload.
+    Remove = 3,
+}
+
+impl Change {
+    fn mode(self) -> Mode {
+        if self == Self::Change {
+            Mode::Delta
+        } else {
+            Mode::Value
+        }
+    }
+
+    fn check(self, ty: Type<'_>, mode: Mode) -> Result<(), Error> {
+        if (mode == Mode::Value && self != Self::Add)
+            || (matches!(ty, Type::Set(_)) && self == Self::Change)
+        {
+            return Err(Error::Malformed("change"));
+        }
+        Ok(())
+    }
+}
+
+/// A scalar from a source. Text and binary data stay borrowed across copies.
+#[derive(Debug, Clone, Copy)]
+pub enum Scalar<'a> {
+    /// A boolean.
+    Bool(bool),
+    /// A signed integer.
+    I64(i64),
+    /// A binary64 number.
+    F64(f64),
+    /// UTF-8 text.
+    Text(&'a str),
+    /// A binary string.
+    Bytes(&'a [u8]),
+    /// An enum case by declaration index.
+    Case(u32),
+}
+
+/// One step in a depth-first traversal. Each node, including a leaf, has
+/// a Begin and End. Entries contain a key then any payload, slots only a
+/// payload. Absent optionals are empty. String chunks may split UTF-8.
+#[derive(Debug)]
 pub enum Event<'a> {
+    /// Enter a typed node.
+    Begin(Type<'a>, Mode),
+    /// A number, boolean or enum case.
+    Scalar(Scalar<'a>),
+    /// Part of a string. The entire text is valid UTF-8 by End.
+    Chunk(&'a [u8]),
     /// A value supplied by a registered codec.
     Custom(&'a dyn Any),
+    /// A field, list index or optional payload (index zero).
+    Slot(u32, Change),
+    /// A set member or dictionary entry.
+    Entry(Change),
+    /// Leave this node.
+    End,
+}
+
+impl<'a> Type<'a> {
+    fn width(self) -> u32 {
+        match self {
+            Self::Struct(fields) => fields.len() as u32,
+            Self::Optional(_) => 1,
+            Self::List(n, _) => n,
+            _ => 0,
+        }
+    }
+
+    fn slot(self, mode: Mode, next: u32, index: u32) -> Result<Self, Error> {
+        if index < next || index >= self.width() || (mode == Mode::Value && next != index) {
+            return Err(Error::Malformed("field index"));
+        }
+        match self {
+            Self::Struct(fields) => Ok(fields[index as usize].1),
+            Self::List(_, ty) | Self::Optional(ty) => Ok(*ty),
+            _ => Err(Error::Malformed("field")),
+        }
+    }
+
+    fn end_slots(self, mode: Mode, next: u32) -> Result<(), Error> {
+        if mode == Mode::Value && next != self.width() && !matches!(self, Type::Optional(_)) {
+            return Err(Error::Malformed("missing field"));
+        }
+        Ok(())
+    }
+}
+
+// Keep the two encodings needed for strict ordering at each open map.
+// While a key itself contains a map, its bytes count for both.
+#[derive(Default)]
+struct Key {
+    previous: Vec<u8>,
+    current: Vec<u8>,
+    collecting: bool,
+}
+
+impl Key {
+    fn finish(&mut self) -> Result<(), Error> {
+        if self.current <= self.previous {
+            return Err(Error::Malformed("key order"));
+        }
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.current.clear();
+        self.collecting = false;
+        Ok(())
+    }
+}
+
+// The stack and key buffers survive reset. Clearing a Vec keeps its capacity.
+struct Workspace<F> {
+    stack: Vec<F>,
+    keys: Vec<Key>,
+    scratch: Vec<u8>,
+    total: usize,
+}
+
+impl<F> Workspace<F> {
+    fn new(settings: Settings) -> Self {
+        Self {
+            stack: Vec::with_capacity(settings.depth),
+            keys: (0..settings.depth).map(|_| Key::default()).collect(),
+            scratch: vec![0; settings.scratch_bytes],
+            total: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stack.clear();
+        self.total = 0;
+        for key in &mut self.keys {
+            key.previous.clear();
+            key.current.clear();
+            key.collecting = false;
+        }
+    }
+
+    fn record(&mut self, bytes: &[u8], settings: Settings) -> Result<(), Error> {
+        for key in &mut self.keys[..self.stack.len()] {
+            if key.collecting {
+                limit(
+                    key.current.len().saturating_add(bytes.len()),
+                    settings.key_bytes,
+                )?;
+                key.current.extend_from_slice(bytes);
+            }
+        }
+        self.total += bytes.len();
+        Ok(())
+    }
+}
+
+fn extension(n: usize, call: impl FnOnce() -> Result<Progress, Error>) -> Result<Progress, Error> {
+    // A codec indexing beyond its slice can unwind. Both cursors become
+    // unusable on error until reset, including the codec's scratch bytes.
+    let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .map_err(|_| Error::Malformed("codec panic"))??;
+    if step.used == 0 || step.used > n || (!step.done && step.used != n) {
+        return Err(Error::Malformed("codec progress"));
+    }
+    Ok(step)
 }
