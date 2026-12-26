@@ -406,6 +406,9 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         "module  core\n",
         "module core/*note*/\n",
         "/* minimal core */\nmodule core\n",
+        // LEX-5, LEX-21: one break may follow the incomplete keyword.
+        "module\ncore part custom\n",
+        "module/* one\n\nbreak */core part custom\n",
     ] {
         let files = [local, ("core.hgl", header)];
         for (path, checked) in [
@@ -428,9 +431,37 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         }
     }
 
-    let sub = check(&[probe, ("sub.hgl", "module core.sub\n")]);
-    assert!(sub.core_supplied);
-    assert_eq!(sub.summary(), NONE, "{}", sub.report);
+    // LEX-5: a dot continues the path across one break, independently
+    // of the break before the name. A multiline comment counts once (LEX-21).
+    for header in [
+        "module core.sub\n",
+        "module core/*note*/\n.sub\n",
+        "module\ncore/* one\n\nbreak */.sub\n",
+    ] {
+        let files = [probe, ("sub.hgl", header)];
+        for (path, sub) in [
+            ("check", check(&files)),
+            ("isolated", common::check_broken_isolated(&files, &[])),
+        ] {
+            assert!(sub.core_supplied, "{path} {header:?}\n{}", sub.report);
+            assert_eq!(sub.summary(), NONE, "{path} {header:?}\n{}", sub.report);
+        }
+    }
+
+    // LEX-5, LEX-21: two breaks separate tokens even in a rejected file.
+    for (header, supplied) in [
+        ("module/* first\n*/\ncore part custom\n", true),
+        ("module core/** first\n*/\n.sub\n", false),
+    ] {
+        let files = [("broken.hgl", header)];
+        for (path, broken) in [
+            ("check", common::check_broken(&files)),
+            ("isolated", common::check_broken_isolated(&files, &[])),
+        ] {
+            assert!(broken.front_end_errors > 0, "{path} {header:?}");
+            assert_eq!(broken.core_supplied, supplied, "{path} {header:?}");
+        }
+    }
 }
 
 /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,

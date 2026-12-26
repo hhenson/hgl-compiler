@@ -19,22 +19,35 @@ use hgl_parser::{Entry, Limits, parse};
 use hgl_source::{SourceFile, SourceMap, Span};
 
 /// UNIT-11: only the exact module path `core` replaces the bundled core.
-/// The source has already lost its leading BOM (LEX-16). Skip comments
-/// (LEX-21, SDOC-1) and blank lines before the header, keeping its end (LEX-5).
+/// The source has already lost its leading BOM (LEX-16). LEX-5 allows
+/// any leading breaks, then at most one before the name or a continuing dot.
 fn declares_core(source: &SourceFile, tokens: &[Token]) -> bool {
-    let mut header = tokens
-        .iter()
-        .filter(|token| !token.kind.is_trivia())
-        .skip_while(|token| token.kind == TokenKind::Newline);
-    header
-        .next()
-        .is_some_and(|token| token.kind == TokenKind::KwModule)
-        && header.next().is_some_and(|token| {
-            token.kind == TokenKind::Ident && source.slice(token.span) == Program::CORE
+    let mut tokens = tokens.iter();
+    let mut next = || {
+        let mut breaks = 0usize;
+        // Borrow the iterator so the next call resumes after this token.
+        for token in tokens.by_ref() {
+            match token.kind {
+                TokenKind::Newline => breaks += 1,
+                // LEX-21: a multiline comment contributes exactly one break.
+                TokenKind::BlockComment | TokenKind::DocComment => {
+                    if source.slice(token.span).contains(['\n', '\r']) {
+                        breaks += 1;
+                    }
+                }
+                kind if kind.is_trivia() || kind == TokenKind::Unknown => {}
+                _ => return Some((token, breaks)),
+            }
+        }
+        None
+    };
+    next().is_some_and(|(token, _)| token.kind == TokenKind::KwModule)
+        && next().is_some_and(|(token, breaks)| {
+            breaks < 2
+                && token.kind == TokenKind::Ident
+                && source.slice(token.span) == Program::CORE
         })
-        && header
-            .next()
-            .is_none_or(|token| token.kind != TokenKind::Dot)
+        && next().is_none_or(|(token, breaks)| breaks >= 2 || token.kind != TokenKind::Dot)
 }
 
 /// Parse one input as the driver does, leaving source attachment to the caller.
