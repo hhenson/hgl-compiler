@@ -124,6 +124,18 @@ fn a_test_of_one_side_differs_unless_the_other_target_is_not_to_run_it() {
     );
     assert_eq!(found.problems, ["demo::c: only on the right"]);
 
+    // #3047: keep the skipped test in the comparison even though the right
+    // record omits it and the two other tests agree.
+    let found = compared(&not_run, &less, "");
+    assert_eq!(found.compared, 2);
+    assert_eq!(
+        found.problems,
+        [
+            "demo::c: did not run on the left, and hgraph does not list it as not run yet",
+            "demo::c: did not run on the right, and hgraph does not list it as not run yet",
+        ]
+    );
+
     let more = format!("{RECORD}test demo::pending\npassed\n");
     let rust = on_rust(RECORD);
     let not_run = format!("{rust}test demo::pending\nnot run\n");
