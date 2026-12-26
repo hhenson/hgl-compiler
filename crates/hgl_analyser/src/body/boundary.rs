@@ -626,6 +626,7 @@ const PARSING: &[&str] = &[
     "use hgl_parser::{Entry, Limits, parse};",
     ") -> ParsedFile {",
     ") -> Vec<ParsedFile> {",
+    "fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<ParsedFile> {",
     "pub fn clean_file(name: &str, text: &str) -> Option<ParsedFile> {",
     "fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {",
     "pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {",
