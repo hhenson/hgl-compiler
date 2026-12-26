@@ -262,7 +262,7 @@ impl<'a> Typer<'a> {
             self.written_result(result, kind, ty, at)
         };
         if key_first {
-            return self.hold_index(kind, ty, at);
+            return self.hold_index(kind, ty, at, key);
         }
         (kind, ty)
     }
@@ -278,14 +278,26 @@ impl<'a> Typer<'a> {
     /// EXPR-2: the bracket operation evaluates its base first. Bind an
     /// earlier key once before it, leaving a tuple's folded position and
     /// a temporal endpoint path intact for EXPR-7 and TIME-4.
-    fn hold_index(&mut self, mut kind: ExprKind, ty: Type, at: Location) -> (ExprKind, Type) {
+    fn hold_index(
+        &mut self,
+        mut kind: ExprKind,
+        ty: Type,
+        at: Location,
+        key: Written<'_>,
+    ) -> (ExprKind, Type) {
         let ExprKind::Index { base, index } = &mut kind else {
             return (kind, ty);
         };
-        // GEN-21a, IDX-6: a module constant cannot change while the
-        // base runs. Keep its identity for direct child selection.
+        // GEN-21a, IDX-6: keep a known position visible to child
+        // selection. A negation that can overflow is not a proven
+        // integer and must still run before the parent (NUM-2, EXPR-2).
         if matches!(index.kind, ExprKind::Literal(_) | ExprKind::Constant { .. })
             || self.reads_children() && self.input_of(base).is_some()
+            || matches!(base.ty, Type::List { .. })
+                && matches!(
+                    self.constant_index(index, Some(key)),
+                    Ok(ConstantValue::Int(_))
+                )
         {
             return (kind, ty);
         }

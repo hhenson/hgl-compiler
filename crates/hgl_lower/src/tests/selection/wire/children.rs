@@ -145,27 +145,39 @@ fn overflowing_negation_is_not_folded_to_a_position() {
         "module m
 const minimum: i64 = -9223372036854775808
 fn select(xs: list<i64>) -> i64 => xs[-minimum]
+fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: -minimum, container: xs)
 ",
     )]);
     let run = steps(&program, "select");
-    let [Step::Wire(key), selection] = run.as_slice() else {
-        panic!("offset selection")
+    // EXPR-2: the key written first is evaluated before the parent.
+    let reversed = steps(&program, "reversed");
+    let [Step::Block(block)] = reversed.as_slice() else {
+        panic!("a checked key before its parent")
     };
-    assert!(matches!(
-        key.what,
-        Wired::Constant {
-            value: Operand::Value { .. },
-            ..
-        }
-    ));
-    assert!(matches!(
-        child(selection).1,
-        Selector::Followed {
-            by: Follow::Offset(_),
-            key: Ok(Operand::Temp { name: Temp(0) }),
-            ..
-        }
-    ));
+    let [binding, read] = block.body.as_slice() else {
+        panic!("a binding followed by a read")
+    };
+    assert!(matches!(binding.steps.as_slice(), [Step::Evaluate(_)]));
+    for steps in [run.as_slice(), read.steps.as_slice()] {
+        let [Step::Wire(key), selection] = steps else {
+            panic!("offset selection")
+        };
+        assert!(matches!(
+            key.what,
+            Wired::Constant {
+                value: Operand::Value { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            child(selection).1,
+            Selector::Followed {
+                by: Follow::Offset(_),
+                key: Ok(Operand::Temp { name: Temp(0) }),
+                ..
+            }
+        ));
+    }
 }
 
 /// EXPR-2, TIME-9, TIME-10: a live index follows the parent and the
@@ -246,23 +258,32 @@ fn positions_and_keys_have_distinct_selection_rules() {
     ));
 }
 
-/// IDX-6, GEN-21a, EXPR-2: a named constant still denotes a direct
-/// child of a growing list when the key is written before the parent.
+/// IDX-6, GEN-19d, GEN-21a, EXPR-2: a known nonnegative position,
+/// including checked negation, selects one child in either argument order.
 #[test]
 fn written_constant_indices_select_direct_children() {
-    let program = program(&[(
-        "m.hgl",
-        "module m
+    for key in ["ZERO", "-ZERO", "-NEGATIVE"] {
+        let source = format!(
+            "module m
 const ZERO: i64 = 0
-fn brackets(xs: list<i64>) -> i64 => xs[ZERO]
-fn first(xs: list<i64>) -> i64 => getitem_<list<i64>>(container: xs, key: ZERO)
-fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: ZERO, container: xs)
-",
-    )]);
-    for name in ["brackets", "first", "reversed"] {
-        let run = steps(&program, name);
-        assert_eq!(run.len(), 1, "{name}");
-        assert!(matches!(child(&run[0]).1, Selector::At { .. }), "{name}");
+const NEGATIVE: i64 = -1
+fn brackets(xs: list<i64>) -> i64 => xs[{key}]
+fn first(xs: list<i64>) -> i64 => getitem_<list<i64>>(container: xs, key: {key})
+fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: {key}, container: xs)
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        for name in ["brackets", "first", "reversed"] {
+            let run = steps(&program, name);
+            assert!(
+                matches!(
+                    run.as_slice(),
+                    [Step::Wire(Wire { what: Wired::Child { by, .. }, .. })]
+                        if matches!(**by, Selector::At { .. })
+                ),
+                "{name} with {key}: {run:?}"
+            );
+        }
     }
 }
 
