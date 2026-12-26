@@ -108,8 +108,22 @@ struct Offers {
     matches: Vec<AnyOffer>,
     /// Earliest element and alternative that have not been ruled out.
     first_possible: Option<Rank>,
+    /// UNIT-13: a value equality can admit both signed-zero identities.
+    tied_identity: bool,
     complete: bool,
     refuted: bool,
+}
+
+/// UNIT-13, NUM-5: a zero's sign matters to constant identity,
+/// including in the elementwise comparisons of lists and tuples.
+fn contains_float_zero(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Float(f) => *f == 0.0,
+        ConstantValue::List(items) | ConstantValue::Tuple(items) => {
+            items.iter().any(contains_float_zero)
+        }
+        _ => false,
+    }
 }
 
 /// GEN-3c: keep only the new binding from a private unification.
@@ -538,6 +552,7 @@ impl Witnesses<'_, '_> {
         let mut offers = Vec::new();
         let mut refuted = self.typer.is_none() && complete;
         let mut first_possible = None;
+        let mut tied_identity = false;
         for (element, argument) in elements.iter().enumerate() {
             let keys = [(at, argument)];
             let (matches, checked) = if let Some(typer) = self.typer
@@ -564,6 +579,11 @@ impl Witnesses<'_, '_> {
                             continue;
                         }
                     }
+                }
+                // GEN-3c.4, UNIT-13: the comparison also accepts the
+                // other sign, including inside an aggregate.
+                if let Argument::Constant(constant) = &value {
+                    tied_identity |= contains_float_zero(&constant.value);
                 }
                 let binding = (state[index].is_none()
                     && !self.held.contains(&self.generics[index].at))
@@ -614,6 +634,7 @@ impl Witnesses<'_, '_> {
         Some(Offers {
             matches: offers,
             first_possible,
+            tied_identity,
             complete,
             refuted,
         })
@@ -716,6 +737,7 @@ impl Witnesses<'_, '_> {
                 let Some(Offers {
                     matches: mut offers,
                     first_possible,
+                    tied_identity,
                     complete,
                     refuted,
                 }) = self.offers(any, &state)
@@ -764,6 +786,13 @@ impl Witnesses<'_, '_> {
                 if exact.is_none()
                     && let [slot] = open.as_slice()
                     && (complete || sole[*slot])
+                    // GEN-10b: a shorter list of equal numbers must not
+                    // displace a type witness's first fitting identity.
+                    && !(tied_identity && anys.iter().any(|other| {
+                        other.iteration_body().is_some_and(|body| {
+                            body_mentions_generic(self.program, &body, self.generics[*slot].at)
+                        })
+                    }))
                 {
                     // GEN-10b.5: only a complete view can raise its
                     // bound past an unavailable alternative. A sole
