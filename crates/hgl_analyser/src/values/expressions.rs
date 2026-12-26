@@ -1348,6 +1348,7 @@ impl<'a> Typer<'a> {
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
         // commit the complete reads only once both types are available.
+        let mut needs_context = [false; 2];
         let mut read = [Vec::new(), Vec::new()];
         let mut has_null = [false, false];
         let mark = self.mark();
@@ -1355,7 +1356,12 @@ impl<'a> Typer<'a> {
             for (side, part) in pair.entries().into_iter().take(2).enumerate() {
                 has_null[side] |= branch_is_null(&part);
                 if !branch_takes_its_type(&part) {
-                    read[side].push(self.expression(&part, Some(&Type::Unknown)));
+                    let entry = self.expression(&part, Some(&Type::Unknown));
+                    if read[side].is_empty() && !whole(&entry.ty) {
+                        needs_context[side] =
+                            part.operations().any(|op| contextual_leaf(op.view()));
+                    }
+                    read[side].push(entry);
                 }
             }
         }
@@ -1376,10 +1382,11 @@ impl<'a> Typer<'a> {
         let [keys, values] = [0, 1].map(|side: usize| read[side].iter().collect::<Vec<_>>());
         let waits = self.columns_wait([&keys, &values], has_null);
         let [key, value] = std::array::from_fn(|side| {
-            // EXPR-9, TYPE-14: the first complete aggregate supplies
-            // nested places even when an earlier entry is still open.
+            // EXPR-5, EXPR-9, TYPE-14: a sibling can supply a nested
+            // null's place. Otherwise let the first entry settle before
+            // fitting later literals, e.g. [1] after a pending list<f64>.
             let entries = &known[side];
-            let first = if waits[side] {
+            let first = if waits[side] && needs_context[side] {
                 entries.iter().position(|ty| whole(ty)).unwrap_or(0)
             } else {
                 0
