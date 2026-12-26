@@ -1,0 +1,62 @@
+module is_tests.deep_passes
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Wide {
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+    e: i64
+    f: i64
+    g: i64
+    h: i64
+}
+const POINT: Wide = Wide(a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8)
+
+# CTRL-15/16: all eight fields give the same reading in each loop.
+# Multiplying the domains would make 16,777,216 equal trials.
+const fn deep<T>(args: ...Wide) -> i64 {
+    if T is Shape {
+        for n1 in POINT {
+            for n2 in POINT {
+                for n3 in POINT {
+                    for n4 in POINT {
+                        for n5 in POINT {
+                            for n6 in POINT {
+                                for n7 in POINT {
+                                    for n8 in POINT {
+                                        if false { if T is Round { let s: set<T>? = null } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate deep<Round>
+
+# GEN-7j: the outer test and the inner guard must agree on both keys.
+const fn correlated<T, const key: str>(args: ...Wide) -> i64 {
+    for first in POINT {
+        if first == "h" {
+            if T is Shape {
+                for second in POINT {
+                    if first == second && second == key {
+                        if T is Round { let s: set<T>? = null }
+                    }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate correlated<Round, "a">
+# expect-error(type, "key.unstable")
+instantiate correlated<Round, "h">

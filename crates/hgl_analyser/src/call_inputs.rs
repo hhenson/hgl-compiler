@@ -203,10 +203,11 @@ fn deferred_map_splits_dictionary(
     arguments.iter().filter_map(split).reduce(|a, b| a && b) == Some(true)
 }
 
-/// MAP-2: whether a callback's parameter of `ty` takes a `given` as it is: its
-/// own type, or for a `T?` the `T` its call widens (TYPE-14).
+/// MAP-2: whether a callback's parameter takes the given connection.
+/// TYPE-14: remove omission markers before checking for ordinary widening.
 fn takes(ty: &Type, given: &Type) -> bool {
-    ty == given || matches!(ty.omission_removed(), Type::Nullable(payload) if **payload == *given)
+    let (ty, given) = (ty.omission_removed(), given.omission_removed());
+    ty == given || matches!(ty, Type::Nullable(payload) if payload.as_ref() == given)
 }
 
 /// Bind the checked dependent pack to the selected callback's own slots.
@@ -385,7 +386,7 @@ pub fn keyed_map_call<'e>(
     let mut matched = 0;
     let mut splits = 0;
     for (parameter, item, arg_key) in parameters {
-        let ty = item.ty();
+        let ty = item.ty().omission_removed();
         let name = item.name();
         let mut widened = None;
         let (input, expr) = if name == Some(key_name.as_str()) {
@@ -419,9 +420,10 @@ pub fn keyed_map_call<'e>(
                     _ => None,
                 };
                 // MAP-2: "A parameter of `T?` also takes a `T` whole, and
-                // splits a `dict<K, T>`, a `list<T>`". The child reads the
-                // `T`, and its call widens it (TYPE-14).
-                let whole = &arg.value.ty;
+                // splits a `dict<K, T>`, a `list<T>`". A non-ordinary
+                // `T?` binds as `T`; only an ordinary `T` widens (TYPE-14).
+                let whole = arg.value.ty.omission_removed();
+                let member = member.map(Type::omission_removed);
                 if whole == ty {
                     (KeyedMapInput::Whole(source), None)
                 } else if member == Some(ty) {

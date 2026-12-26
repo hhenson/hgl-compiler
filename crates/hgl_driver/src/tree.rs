@@ -60,16 +60,21 @@ impl SourcePath {
 /// The tree of each source file of a program, by its [`FileId`].
 #[derive(Clone, Debug, Default)]
 pub struct SourceTrees {
-    /// Only user files have entries, in discovery order.
-    trees: Vec<Option<Arc<Tree>>>,
+    /// Share the original paths and trees with a build that outlives parsing.
+    files: Arc<[SourcePath]>,
 }
 
 impl SourceTrees {
     /// The trees of `files`, which are in discovery order.
     pub(crate) fn of(files: &[SourcePath]) -> Self {
         Self {
-            trees: files.iter().map(|file| file.tree.clone()).collect(),
+            files: files.into(),
         }
+    }
+
+    /// Discovered inputs in file order, before display names lose non-UTF-8 bytes.
+    pub fn paths(&self) -> &[SourcePath] {
+        &self.files
     }
 
     /// The tree `file` was found in: none for a file under a root given
@@ -78,17 +83,17 @@ impl SourceTrees {
         if file.supplied_index().is_some() {
             return None;
         }
-        self.trees.get(file.index())?.as_deref()
+        self.files.get(file.index())?.tree.as_deref()
     }
 
     /// The tree of each input in order, where it has one.
     pub fn by_file(&self) -> impl Iterator<Item = Option<&Tree>> {
-        self.trees.iter().map(Option::as_deref)
+        self.files.iter().map(|file| file.tree.as_deref())
     }
 
     /// The tree of each file that has one, a tree once for each of its files.
     pub fn all(&self) -> impl Iterator<Item = &Tree> {
-        self.trees.iter().filter_map(Option::as_deref)
+        self.by_file().flatten()
     }
 }
 

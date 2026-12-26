@@ -19,7 +19,8 @@ pub(super) const ANSWER: u8 = 16;
 /// at most usize::MAX bytes, fit in u128 on the supported targets.
 #[derive(Default)]
 pub(super) struct Progress {
-    retired: u128,
+    pub(super) retired: u128,
+    pub(super) writer_busy: bool,
     ordinary: VecDeque<u128>,
     wanted: bool,
     query: Option<(u64, u128)>,
@@ -75,6 +76,22 @@ impl Progress {
 }
 
 impl Mux {
+    /// Report that all submitted records have left the ordered writer. In
+    /// receipt mode this lets the next idle heartbeat take a turn while the
+    /// bytes remain charged until confirmed. Call [Self::cancel_heartbeat]
+    /// on any actual write, including partial progress, before polling again.
+    ///
+    /// # Errors
+    /// Dead session or local-drain mode.
+    pub fn writer_idle(&mut self, _now: Time) -> Result<(), Error> {
+        self.live()?;
+        if self.s.receipt_slots == 0 {
+            return Err(Error::Unexpected("local drain"));
+        }
+        self.progress.writer_busy = false;
+        Ok(())
+    }
+
     /// Ask for a cumulative receipt, including when all ordinary controls
     /// are blocked. Coalesce requests until the peer answers. Call when
     /// stalled or when a final prefix needs confirmation.
@@ -91,10 +108,14 @@ impl Mux {
     }
 
     /// Use the two dedicated slots before visiting possibly blocked offers.
-    pub(super) fn poll_progress(&mut self, out: &mut [u8]) -> Result<Option<usize>, Error> {
+    pub(super) fn poll_progress(
+        &mut self,
+        out: &mut [u8],
+        probe: bool,
+    ) -> Result<Option<usize>, Error> {
         let (kind, refers) = if let Some(q) = self.progress.reply_to {
             (ANSWER, q)
-        } else if self.progress.wanted {
+        } else if self.progress.wanted || (probe && self.progress.query.is_none()) {
             (QUERY, self.progress.last_answer)
         } else {
             return Ok(None);

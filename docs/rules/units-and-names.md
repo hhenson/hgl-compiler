@@ -69,14 +69,14 @@ analyser: partial
 - A parameter that may be omitted follows every one that may not within the parentheses. Configuration parameters in braces can stand in any order. A value function's call may omit a parameter written `T?`.
 - A default is read as a value of its parameter's type (`type.mismatch`) and kept for the stages after, `Module::defaults`
 - A `null` default of a parameter whose type is written with no `?`, `value: T = null` or a window's among them, rejects where it is declared, once (`type.mismatch`, #1294)
-- A `null` written for an optional `signal`, or for a `V?` of a V that is no ordinary value type, is the argument left out: it takes its place and is counted there (EXPR-2), and is then no argument, in a call, in braces, of an operator and in an eval (#1306, #1295). Left: one deeper in the type, `list<rolling_window<i64, 2>>?` (#2064), and for an option only a candidate declares (GEN-6).
+- A `null` written for an optional `signal`, or for an omission-only `V?`, takes its place and counts there before leaving the input out (EXPR-2, #1306, #1295). A bare `null` omits a concrete `list<rolling_window<i64, 2>>?` in calls and evals. A generic function's input shape after substitution distinguishes an omitted argument from an ordinary null. For a reflected window, the input type decides omission before the trace takes the arrival type (GEN-17b, TST-5, TYPE-9, TYPE-12, TYPE-14, #3294). Left: declaration-dependent shapes and composite deltas and trace cells (#2064), and an option only a candidate declares (GEN-6).
 - A native `endpoint<T>` parameter's default is held to the borrowed-binding requirement in its cold defining scope (TIME-9, UNIT-7), including for a generic payload. An ordinary literal, null or module constant is `endpoint.argument`.
 - A bool generic law default is evaluated from the static function supplied at the call; an explicit bool value overrides it (GEN-18).
 - A default on a `ref` parameter is checked against the type after its mode (FN-16).
 - Known required-constant failures reject at the parameter or field default (ERR-9). A window default is checked as an arrival and an atomic default as its whole payload (TYPE-9, TYPE-11).
 - Required-constant failures in parameter and field defaults use `constant.failure` (ERR-9).
 - A default that generic arguments decide is judged where it is left out, with the arguments of that call or construction in place: a field's for its type and its value, a parameter's too. It is reported there, a `constant.failure` at the default. One that is given is not evaluated, so nothing is asked of it or of the calls it would make (TYPE-5). A fault the declaration has, or that no argument of an enclosing generic decides, is told once, where it is written (ERR-9, GEN-7a). Defaults whose instances never end are `generic.instance_limit` (GEN-13). Left: the value of a parameter's default that also makes a call its function's `requires` answers (GEN-16).
-- Omitted parameter defaults are checked against the concrete parameter type after generic selection, including in a call made by a generic body. An ordinary parameter's instance-only type mismatch points at its making call, identifies the concrete instances along the way, and keeps the ill-fitting default as a related location (GEN-7).
+- Omitted parameter defaults are checked against the concrete parameter type after generic selection, including in a call made by a generic body. Each omission resolves the operator requirements of helpers called in that default, including omissions in `expect` conditions (GEN-7r, FN-20). A named callback checks configuration defaults only after final selection. A provisional candidate may gain or lose a default. An inherited default uses the fitted public arguments, including defaulted values (GEN-6g, GEN-7e, FN-17, FN-18). An ordinary parameter's instance-only type mismatch points at its making call, identifies the concrete instances along the way, and keeps the ill-fitting default as a related location (GEN-7).
 - An omitted default with a pack-key guard checks the selected arm using the call's concrete keys (CTRL-16). A standalone pack-key loop in the default is reread with those keys too, composing no passes for an empty pack and one per supplied key otherwise (GEN-7, GEN-17). Cycle checks still read dependencies in both written arms.
 - An aggregate literal default is reread against that concrete context, so its list and tuple elements take their expected types, including under a nullable. A named constant retains its already established type (EXPR-5). Generic field defaults use the applied field type through the same existing contextual read.
 - A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression, also where a module constant reads it (#2799, `constants.rs`). Its dependency path follows checked calls, the `expect` conditions a call checks (FN-20), directly invoked anonymous functions, concrete forwarded packs and the static callables those bodies or conditions invoke (FN-17) (`cycles.rs`, `cycles/callbacks.rs`, tested in `expectations.rs` and `default_callbacks.rs`).
@@ -142,9 +142,15 @@ lowering: partial
 - Choice lowering puts an ordinary switch's case bindings used afterwards in
   the surrounding block, including those read through a later anonymous capture
   (CTRL-6, FN-14, #3444).
+- An ordinary `switch` can bind a local read by a comprehension entry tail. Passing a case binding out of a temporal child graph remains unsupported (`CASE_BINDING`, CTRL-15, EXPR-17, #1042).
 - Left: value code keeps the typed tree for the targets to write.
 
 ## UNIT-13
+
+lowering: partial
+
+- Hook values identify a named constant by its module and declaration (#3556).
+- Left: initializers are still typed. The target supplies storage and evaluates the initializer on first use.
 
 parser: done
 

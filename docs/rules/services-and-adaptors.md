@@ -159,7 +159,7 @@ parser: done
 analyser: partial
 
 - Items 1, 2 and 9: a `bind` stands after an application's declarations and before its run statement (`application.statement`), or in a test. It names an adaptor (local `bind.adaptor`).
-- Item 4: each option once, of its type and value code (`argument.unknown`, `argument.duplicate`, `argument.missing`, `call.role`). The path is a compile-time `str` (local `service.path`).
+- Item 4: each option once, of its type and value code (`argument.unknown`, `argument.duplicate`, `argument.missing`, `call.role`). The path is a compile-time `str` (local `service.path`). An omitted nullable option has the implicit null default (UNIT-8).
 - A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42). An open one is held to them for each set of arguments a run uses, its options too.
 - Left: an instance that a type pack gives.
 
@@ -194,7 +194,11 @@ hgraph: done
 analyser: partial
 
 - Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
-- Item 2: a second site of one channel is rejected, a site in a loop counted once for each pass where the source writes the number of passes, a literal range or a list of a written size.
+- Item 2 rejects a second composed site of one channel. Temporal branches count together (SVC-40). For ordinary choices the bounded constant reader follows known `let` values and short circuits (EXPR-6, CTRL-1, CTRL-15). An exhaustive Boolean or enum switch leaves no default path, including where distinct labels cover every valid instance (CTRL-6, GEN-7).
+- Builtin operators, indexing and field access use selected arm and block results (EXPR-7, CTRL-10). The reader keeps definite `let` bindings from a switch (CTRL-11, UNIT-12).
+- Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
+- For an unknown choice the analyser checks each possible branch and carries forward only calls common to all. Choices that depend on adaptor configuration, mutable locals or expressions beyond the reader can leave a second call to graph construction (RUN-4).
+- A site in a loop counts once for each pass where the source writes the number of passes, a literal range or a list of a written size.
 - A loop whose passes a generic argument of the adaptor gives is counted in the instance.
 
 lowering: done
@@ -310,6 +314,7 @@ lowering: partial
 
 - Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls.
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
+- An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
 - Left: a dependence that only the building of the graph decides (local `services.wired_timing`, #2592).
 
 hgraph: done
@@ -458,6 +463,7 @@ lowering: partial
 
 - Items 1 to 3: a cycle of the connections of a whole run, the entry's and each bound adaptor's, fails admission (local `admission.connection_cycle`). A feedback, an arrival and a status are no steps.
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`.
+- A cycle through an unmade pass-through graph can be certain where known generic arguments or omitted nullable inputs select its branch, as for SVC-23. Tests: `service_timing`.
 - Left: a cycle that only the building of a graph decides (local `services.wired_timing`, #2592), and an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
 hgraph: partial

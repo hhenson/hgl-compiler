@@ -273,7 +273,7 @@ impl Typer<'_> {
         let mut trial = Typer::read(env, &selecting, &mut reports);
         trial.selection.callback_captures = captures;
         if independent {
-            trial.results.share_pack_branches(&self.results);
+            trial.results.share_instance_facts(&self.results);
         }
         let (body, _) = trial.graph();
         let sources = trial.sources;

@@ -19,6 +19,7 @@
 use crate::link::{self, Action, Attempt, Message};
 use crate::{ChannelId, Error, ProcessId, SessionId, Time, frame, mux};
 use std::collections::VecDeque;
+use std::time::Duration;
 
 /// Limits per pair. Frame limits apply per admitted connection. The mux
 /// envelope allowance is set by the session to the frame header length.
@@ -28,7 +29,8 @@ pub struct Settings {
     pub link: link::Settings,
     /// Input assembly and output staging.
     pub frame: frame::Settings,
-    /// Channel, credit and queue bounds.
+    /// Channel, credit and queue bounds. Keep `receipt_slots` at zero
+    /// because [Session::written] reports local completions.
     pub mux: mux::Settings,
 }
 
@@ -119,8 +121,13 @@ impl Session {
     /// Start a pair. Both ends agree on the block and credit limits.
     ///
     /// # Errors
-    /// Incompatible identities, layer settings or frame and turn sizes.
+    /// Receipt mode, incompatible identities, layer settings or frame and turn sizes.
     pub fn new(local: ProcessId, peer: ProcessId, mut settings: Settings) -> Result<Self, Error> {
+        // #3546 uses Mux::drained for each completed write. A receipt-only
+        // carrier needs a different progress path (#3530).
+        if settings.mux.receipt_slots != 0 {
+            return Err(Error::Malformed("session requires local completions"));
+        }
         settings.mux.envelope_bytes = frame::HEADER_LEN;
         let link = link::Link::new(local, peer, settings.link)?;
         mux::Mux::new(settings.mux, SessionId(1), local, peer)?;
@@ -225,7 +232,9 @@ impl Session {
 
     /// Report an authenticated incoming connection or completed dial.
     /// Supply the local accept time before authentication. Link already
-    /// knows the starting time for its own outgoing dial.
+    /// knows the starting time for its own outgoing dial. Even an expired
+    /// retry can retire an earlier choice. Drain the resulting closures
+    /// before using any handle (hgl_std#134 §3).
     ///
     /// # Errors
     /// Discard a refused arrival without affecting any existing handle.
@@ -248,7 +257,8 @@ impl Session {
         Ok(())
     }
 
-    /// Report a failed dial, reset or EOF.
+    /// Report a failed dial, reset or EOF, including an authenticated
+    /// close that arrives before the corresponding open.
     ///
     /// # Errors
     /// Pending events must be drained first.
@@ -327,6 +337,30 @@ impl Session {
     /// Unknown or closing channel, or missing grant.
     pub fn ready(&mut self, now: Time, id: ChannelId) -> Result<(), Error> {
         self.channels()?.ready(now, id)
+    }
+
+    /// Reserve turns for periodic, credited blocks on the current session.
+    /// Call on an empty writer. [mux::UrgentSlots::admit] returns the bound
+    /// from scheduled arrival through the last byte (#3530.3, #3546.3).
+    ///
+    /// # Errors
+    /// No live session, busy writer, invalid limits or insufficient capacity.
+    pub fn admit_urgent(
+        &mut self,
+        slots: mux::UrgentSlots,
+        senders: u32,
+        period: Duration,
+        payload: usize,
+    ) -> Result<Duration, Error> {
+        slots.admit(self.channels()?, senders, period, payload)
+    }
+
+    /// Signal one admitted block in scheduled order. Finish it in one fill.
+    ///
+    /// # Errors
+    /// No reservation, unavailable channel, missing grant or insufficient credit.
+    pub fn ready_urgent(&mut self, now: Time, id: ChannelId) -> Result<(), Error> {
+        self.channels()?.ready_urgent(now, id)
     }
 
     /// Return credit for consumed data.

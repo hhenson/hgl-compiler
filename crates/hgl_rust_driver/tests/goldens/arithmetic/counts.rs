@@ -1,5 +1,5 @@
 //! A `main` in place of the one that hgl writes, over the crates that it wrote for
-//! `hgl/`: the counts of the gate G1 (`docs/design/hgl-rust/PLAN.md`), and the values
+//! `hgl/`: sharing, the counts of gate G1 (`docs/design/hgl-rust/PLAN.md`), and the values
 //! of the calls that give an `f64`, which no test of HGL can record on this target
 //! yet. It ends with a panic where one of them is wrong.
 
@@ -108,8 +108,8 @@ fn construction() {
         (0, 0),
         "allocations in the cycles"
     );
-    // The five lists of the wiring and the plan grow by doubling: at most 7 times for
-    // 100 times as many nodes (`runtime/rust/tests/counts.rs`).
+    // Keep the same allocation budget with the sharing table: at most seven
+    // doublings of five lists for 100 times as many nodes (runtime/rust/tests/counts.rs).
     assert!(
         many.built <= few.built + 5 * 7,
         "{} and {}",
@@ -210,7 +210,45 @@ fn reals() {
     }
 }
 
+/// FN-3, FN-6: both uses of x + y in (x + y) + (x + y) read the same node.
+fn shared() {
+    let mut wiring = Wiring::new();
+    let x = wiring.replay(vec![(0, 1)]);
+    let y = wiring.replay(vec![(0, 1)]);
+    let result = bench_arithmetic::twice(&mut wiring, x, y);
+    wiring.result(result);
+    // Two sources, one x + y, and the sum of its two uses.
+    assert_eq!(wiring.plan().nodes(), 4);
+}
+
+/// FN-3: compare bindings after the call binds them. Distinct endpoints,
+/// argument positions, candidates and configuration values all count.
+fn bindings() {
+    use bench_arithmetic::{floored, left, named, remainder};
+    use bench_reals::{add_rr, shifted, sub_rr};
+
+    let mut wiring = Wiring::new();
+    let x = wiring.replay(vec![(0, 1)]);
+    let y = wiring.replay(vec![(0, 1)]);
+    let first = left(&mut wiring, x, 12).node();
+    assert!(first == named(&mut wiring, x).node());
+    assert!(first != left(&mut wiring, y, 12).node());
+    assert!(first != left(&mut wiring, x, 11).node());
+    assert!(first != floored(&mut wiring, x, 12).node());
+    assert!(first != remainder(&mut wiring, x).node());
+
+    let a = wiring.replay(vec![(0, 1.0)]);
+    let b = wiring.replay(vec![(0, 1.0)]);
+    assert!(sub_rr(&mut wiring, a, b).node() != sub_rr(&mut wiring, b, a).node());
+    assert!(sub_rr(&mut wiring, a, b).node() != add_rr(&mut wiring, a, b).node());
+    assert!(shifted(&mut wiring, a, 0.0).node() != shifted(&mut wiring, a, -0.0).node());
+    let other_nan = f64::from_bits(f64::NAN.to_bits() | 1);
+    assert!(shifted(&mut wiring, a, f64::NAN).node() == shifted(&mut wiring, a, other_nan).node());
+}
+
 fn main() {
+    bindings();
+    shared();
     construction();
     reals();
 }

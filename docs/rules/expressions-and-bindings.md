@@ -18,6 +18,7 @@ analyser: partial
 
 - In a value function, a hook and a graph, the arguments of a value function's call, positional before named, and of a struct's construction, all named; duplicate, unknown, missing, surplus and mistyped arguments rejected
 - A named operator call, and a symbol's configuration, may name an option its candidates declare
+- Written `getitem_` and `getattr_` calls reject a positional argument following a named one at that argument (`argument.order`, #3120). Tested in `element_reads`.
 - Binds, indexes and spreads homogeneous and reflected packs. Ordinary generic
   calls use their fitted parameter types. FN-17 and GEN-7 record remaining callback
   and forwarded type-evidence limits.
@@ -25,6 +26,7 @@ analyser: partial
 lowering: partial
 
 - Graph wiring holds arguments that act or can fail in evaluation order, written arguments before defaults; it names each temporary before its use and holds earlier arguments across a later rebinding, named calls included (`hgl_lower::wire`, #1656).
+- Hook operands use the call ordering rule, including checked reads. Changes include blocks with statements and calls that can assign a place through a `var` argument (FN-15, #3556). Calls themselves remain typed.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -59,6 +61,7 @@ optimiser: done
 
 lowering: partial
 
+- A hook’s value `let` records `Own` or `Refer` in `hgl_lower::code` (#3296).
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -105,6 +108,11 @@ analyser: partial
 - Left: A required-constant call to a `const fn` can pass checking without its
   failure being reported (UNIT-13, ERR-9).
 
+lowering: partial
+
+- Records integer literal widening in hook values as `Convert` (#3556).
+- Left: conversions inside still-typed calls and constructions.
+
 ## EXPR-6
 
 analyser: partial
@@ -119,6 +127,7 @@ analyser: partial
 
 lowering: partial
 
+- Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
 - Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
 - Left: that composed guard.
 
@@ -135,6 +144,9 @@ analyser: partial
 
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length (where a position below zero counts from the end, folded to its non-negative position `0..len` for downstream stages, #2934), read by the one reader (`constant`): a literal, a constant of a module, a field or an entry of one (FN-1), and a constant expression of those. An index that is no constant, or is outside the tuple, is `tuple.index`; one whose evaluation fails, `t[XS[9]]` or `t[1 // 0]`, is `constant.failure` (ERR-9); one that is a connection is `connection.as_constant` (FN-3, #1611)
 - An atomic list, tuple or dictionary is indexed as its payload is: the same index type, tuple bounds and result (TYPE-9, #2067).
+  An outer `?` allows omission. A nullable collection held inside an atomic
+  needs a non-null payload for projection in composition (TYPE-14, ERR-12,
+  GEN-19e, #3120). Tested in `element_reads`.
 - A bracket read or assignment on `list<V, N>` or `atomic<list<V, N>>` checks the same integer constants as a tuple. Positions from `-N` through `N - 1` are in range. Others report `list.index` at the index, including every constant position for an empty fixed list (GEN-21, GEN-33). A generic size or index waits for its instance (GEN-7i).
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15). For a fixed list, reads and assignments check the retained index with the instance's generic arguments (GEN-7i, GEN-7p).
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
@@ -155,7 +167,8 @@ lowering: partial
   index and selects the child directly. For a negative index or one whose sign lowering cannot establish, including
   a `const` parameter, lowering supplies a constant connection (FN-3).
 - A position of an atomic tuple and an ordinary index into an atomic list are a
-  child of the one endpoint, whose form is the position's own (TYPE-9, #1404).
+  child of the one endpoint, including an input or field that may be omitted
+  (TYPE-9, TYPE-14, #1404, #3120).
 - Left: another child of a connection is reported (`WIRE_CHILD`): an atomic list at
   a connection-valued index, and an entry of an atomic dictionary, among them.
 
@@ -358,6 +371,7 @@ lowering: partial
 
 - Where the count is known only when building the graph, the step's entry has none, and gives the connected `list<T>` (#1327).
 - Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
+- Reads in the entry tail and in ordinary branches count when checking whether a binding escapes a temporal `switch`. This includes nested case declarations, captured reduction inputs and store injections (UNIT-12, CTRL-15, FN-14, RED-5, CAP-6). A refused branch keeps its `CASE_BINDING` diagnostic and skips its result expression (CTRL-13, #3489).
 - Left: a composed comprehension without a supported fixed size, and one over a connection without a fixed size, are reported (`COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
 
 hgraph: partial

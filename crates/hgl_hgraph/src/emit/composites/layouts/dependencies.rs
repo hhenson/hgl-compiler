@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
+use hgl_lower::types::structs_in;
 
-use super::{ApplicationEntry, Decl, changes_whole, indirect_payload, structs_in};
+use super::{ApplicationEntry, Decl, changes_whole, indirect_payload};
 
 type Application = (Decl, Vec<Argument>);
 
@@ -96,30 +97,6 @@ fn delta_structs_in(ty: &Type, required: &mut Vec<Application>) {
         }
         _ => {}
     }
-}
-
-/// An abstract class holds a shared pointer. Its descendants and field
-/// accessors don't contribute inline storage. Index parents once instead
-/// of searching the program at each step through a field's layout.
-pub(in crate::emit) fn abstract_structs(program: &Program) -> HashSet<Decl> {
-    let mut parents = HashSet::new();
-    for module in &program.modules {
-        for detail in &module.details {
-            if let Detail::Struct(read) = detail {
-                for parent in &read.parents {
-                    if let Type::Named {
-                        module,
-                        declaration,
-                        ..
-                    } = parent
-                    {
-                        parents.insert((*module, *declaration));
-                    }
-                }
-            }
-        }
-    }
-    parents
 }
 
 /// TYPE-6. An ordinary optional needs its payload complete. Follow stored
