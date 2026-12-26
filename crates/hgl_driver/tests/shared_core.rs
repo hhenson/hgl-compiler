@@ -109,6 +109,12 @@ fn compare(files: &[(String, Vec<u8>)]) {
     assert!(fresh.files.iter().all(|f| !f.shares_core()));
     for (index, file) in shared.files.iter().enumerate() {
         assert_eq!(file.shares_core(), index >= files.len(), "{name}");
+        assert_eq!(file.file, fresh.files[index].file, "{name}");
+        assert_eq!(
+            file.file.supplied_index(),
+            index.checked_sub(files.len()),
+            "{name}"
+        );
     }
     if name == "<core>/core/core.hgl" {
         assert_eq!(shared.supplied, 0);

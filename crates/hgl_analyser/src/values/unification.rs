@@ -417,13 +417,6 @@ fn find(
     {
         return;
     }
-    if let Argument::Constant(constant) = &argument
-        && generics
-            .iter()
-            .any(|generic| constant.value.names_one_of(&[generic.at]))
-    {
-        return;
-    }
     let position = generics.iter().position(|generic| generic.at == at);
     if let Some(position) = position
         && found[position].is_none()

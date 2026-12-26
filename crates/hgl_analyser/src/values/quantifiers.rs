@@ -28,6 +28,14 @@ struct AnyOffer {
     state: Vec<Option<Argument>>,
 }
 
+/// Inference only fills empty slots. Compare those slots because an
+/// unknown constant already present in both states is unequal to itself.
+fn extends(base: &[Option<Argument>], trial: &[Option<Argument>]) -> bool {
+    base.iter()
+        .zip(trial)
+        .any(|(old, new)| old.is_none() && new.is_some())
+}
+
 /// Resolve the single unknown generic of a positive equality or `any`.
 /// Revisit conjuncts to a fixed point, without changing supplied bindings.
 pub(super) fn bind(
@@ -144,6 +152,7 @@ pub(super) fn pending_pack_generics(
                 &[(at, &elem)],
                 found,
             )
+            .0
             .is_empty()
         });
         if already_matched {
@@ -195,20 +204,22 @@ fn offers_for_any(
         condition.iteration_body()?,
         condition.quantifier_name()?,
     );
-    let (elements, domain_complete) =
+    let (elements, mut complete) =
         view_elements_with_completeness(program, view, &name.text, generics, packs, state)?;
     let at = Location::new(declaration.at.file, name.span);
     let types = PackTypes::new(generics, packs);
     let mut offers = Vec::new();
     for argument in &elements {
-        for offer in body_offers(
+        let (matches, all_checked) = body_offers(
             program,
             &body,
             generics,
             (&types, held),
             &[(at, argument)],
             state,
-        ) {
+        );
+        complete &= all_checked;
+        for offer in matches {
             if !offers
                 .iter()
                 .any(|existing: &AnyOffer| existing.state == offer.state)
@@ -217,7 +228,7 @@ fn offers_for_any(
             }
         }
     }
-    Some((offers, domain_complete))
+    Some((offers, complete))
 }
 
 /// The rank `(element_index, alternative_index)` of `state` on a positive
@@ -254,8 +265,11 @@ fn rank_for_any(
             &[(at, argument)],
             state,
         )
-        .first()
+        .0
+        .into_iter()
+        .find(|offer| !extends(state, &offer.state))
         {
+            // GEN-10b.5: rank this binding, never an extension of it.
             return Some((elem_idx, offer.alternative));
         }
     }
@@ -415,8 +429,8 @@ pub(super) fn explore_any_witnesses(
     let mut any_offered = false;
 
     while let Some(state) = worklist.pop() {
-        let mut per_any: Vec<(usize, Vec<AnyOffer>, bool, usize)> = Vec::new();
-        for (idx, any) in anys.iter().enumerate() {
+        let mut per_any = Vec::new();
+        for any in anys {
             let Some((offers, complete)) =
                 offers_for_any(program, declaration, any, generics, (packs, held), &state)
             else {
@@ -426,8 +440,8 @@ pub(super) fn explore_any_witnesses(
             if !complete {
                 exhaustive = false;
             }
-            let has_progress = offers.iter().any(|offer| offer.state != state);
-            let has_unchanged = offers.iter().any(|offer| offer.state == state);
+            let has_progress = offers.iter().any(|offer| extends(&state, &offer.state));
+            let has_unchanged = offers.iter().any(|offer| !extends(&state, &offer.state));
             if has_progress {
                 let first_slot = offers
                     .iter()
@@ -436,7 +450,23 @@ pub(super) fn explore_any_witnesses(
                             .find(|&g| state[g].is_none() && offer.state[g].is_some())
                     })
                     .unwrap_or(generics.len());
-                per_any.push((idx, offers, has_unchanged, first_slot));
+                // GEN-10b: only a fully explored domain can rule out
+                // witnesses offered by a different conjunct.
+                let strict = complete
+                    && !has_unchanged
+                    && any.iteration_body().is_some_and(|body| {
+                        generics
+                            .iter()
+                            .zip(&state)
+                            .filter(|(g, v)| {
+                                v.is_none()
+                                    && !matches!(g.kind, GenericKind::Pack { .. })
+                                    && body_mentions_generic(program, &body, g.at)
+                            })
+                            .count()
+                            <= 1
+                    });
+                per_any.push((strict, offers, has_unchanged, first_slot));
             } else if has_unchanged
                 && state
                     .iter()
@@ -463,24 +493,7 @@ pub(super) fn explore_any_witnesses(
         // Prefer fail-first `any`s that have no 0-unknown bypass and no
         // multi-unknown skipped alternatives, ordered canonically by the
         // generic parameter index they bind (never by `&&` operand order).
-        let strict: Vec<_> = per_any
-            .iter()
-            .filter(|(idx, _, has_unchanged, _)| {
-                !has_unchanged
-                    && anys[*idx].iteration_body().is_some_and(|body| {
-                        let open_in_body = generics
-                            .iter()
-                            .zip(&state)
-                            .filter(|(g, v)| {
-                                v.is_none()
-                                    && !matches!(g.kind, GenericKind::Pack { .. })
-                                    && body_mentions_generic(program, &body, g.at)
-                            })
-                            .count();
-                        open_in_body <= 1
-                    })
-            })
-            .collect();
+        let strict: Vec<_> = per_any.iter().filter(|branch| branch.0).collect();
 
         let next_offers: Vec<Vec<Option<Argument>>> = if let Some(min_key) = strict
             .iter()
@@ -506,7 +519,7 @@ pub(super) fn explore_any_witnesses(
             }
             for (_, offers, _, _) in &per_any {
                 for offer in offers {
-                    if offer.state != state && !union.contains(&offer.state) {
+                    if extends(&state, &offer.state) && !union.contains(&offer.state) {
                         union.push(offer.state.clone());
                     }
                 }
@@ -515,15 +528,13 @@ pub(super) fn explore_any_witnesses(
         };
 
         for mut next in next_offers {
-            if next != state {
-                close(&mut next);
-            }
-            if next == state {
+            if !extends(&state, &next) {
                 if !leaves.contains(&next) {
                     leaves.push(next);
                 }
                 continue;
             }
+            close(&mut next);
             if visited.len() < MAX_WITNESS_STATES && !visited.contains(&next) {
                 visited.push(next.clone());
                 worklist.push(next);
@@ -615,7 +626,8 @@ fn view_elements_with_completeness(
             }))
         })
         .collect();
-    let complete = keys.len() == pack.keys.len();
+    let complete =
+        keys.len() == pack.keys.len() && !pack.infer_from_arguments && pack.types.iter().all(whole);
     Some((keys, complete))
 }
 
@@ -704,6 +716,8 @@ fn equality(
     true
 }
 
+/// Offers in written order and whether every alternative could be
+/// checked. A skipped alternative cannot prove rejection (GEN-3c).
 fn body_offers(
     program: &Program,
     body: &SourceUse,
@@ -711,10 +725,10 @@ fn body_offers(
     (packs, held): (&PackTypes<'_>, &[Location]),
     keys: &[(Location, &Argument)],
     found: &[Option<Argument>],
-) -> Vec<AnyOffer> {
+) -> (Vec<AnyOffer>, bool) {
     let relation = body.condition_term();
     if !relation.relation() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     if relation.predicate() == Some(Predicate::Equal) {
         let mut trial = found.to_vec();
@@ -726,12 +740,15 @@ fn body_offers(
             keys,
             &mut trial,
         ) {
-            return vec![AnyOffer {
-                alternative: 0,
-                state: trial,
-            }];
+            return (
+                vec![AnyOffer {
+                    alternative: 0,
+                    state: trial,
+                }],
+                true,
+            );
         }
-        return Vec::new();
+        return (Vec::new(), true);
     }
     membership_offers(program, &relation, generics, (packs, held), keys, found)
 }
@@ -805,17 +822,17 @@ fn membership_offers(
     (packs, held): (&PackTypes<'_>, &[Location]),
     keys: &[(Location, &Argument)],
     found: &[Option<Argument>],
-) -> Vec<AnyOffer> {
+) -> (Vec<AnyOffer>, bool) {
     let mut offers = Vec::new();
     let relation = &relation.condition_term();
     if !relation.relation() {
-        return offers;
+        return (offers, false);
     }
     let Some((ref left, ref right)) = relation.predicate_pair() else {
-        return offers;
+        return (offers, false);
     };
     if !right.constraint_set() || relation.predicate() != Some(Predicate::Membership) {
-        return offers;
+        return (offers, false);
     }
     let written = |node: &SourceUse, values: &[Option<Argument>]| -> Option<Type> {
         let ty = &program.written_of(node.owner, node.used)?.ty;
@@ -830,10 +847,13 @@ fn membership_offers(
         super::requirements::strip_null(packs.project(ty, &map).ok()?)
     };
     let Some(left) = written(left, found) else {
-        return offers;
+        return (offers, false);
     };
+    let mut complete = true;
     for (index, alternative) in right.parts().enumerate() {
         let Some(alternative) = written(&alternative, found) else {
+            // strip_null(K) may supply a type once K is resolved.
+            complete = false;
             continue;
         };
         // GEN-3 permits one unresolved generic, with the left known. It
@@ -855,7 +875,7 @@ fn membership_offers(
         let known =
             |ty: &Type| !names_parameter(ty) && !super::inference::mentions(ty, &unresolved);
         if !known(&left) {
-            return offers;
+            return (offers, false);
         }
         match unresolved.len() {
             // The alternative is fully resolved: it tests, and binds
@@ -894,8 +914,9 @@ fn membership_offers(
                     state: next,
                 });
             }
-            _ => {}
+            // Another conjunct could resolve one of these parameters.
+            _ => complete = false,
         }
     }
-    offers
+    (offers, complete)
 }

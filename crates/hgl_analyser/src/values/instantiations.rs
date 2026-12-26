@@ -610,6 +610,11 @@ impl<'r> Requested<'r> {
                     {
                         let text = read.constant.text;
                         return Err(Box::new(failing_default(&generic.name, &text, at)));
+                    } else {
+                        // GEN-2d: reserve the failed default before an equality
+                        // can replace it. The matching candidate judges it.
+                        asked[index] = Some(Argument::Constant(unsaid()));
+                        changed = true;
                     }
                 }
                 if !changed {
@@ -705,14 +710,12 @@ impl<'r> Requested<'r> {
                         continue;
                     };
                     let read = typer.read_default(&default, declared, (&theirs, &all));
-                    if !read.fails(&theirs, &all)
-                        && let Some(argument) = defaulted_argument(
-                            typer.env.program,
-                            read.constant,
-                            index,
-                            &theirs,
-                            &all,
-                        )
+                    if read.fails(&theirs, &all) {
+                        // Preserve the failure for judged_defaults (GEN-2d.7).
+                        all[index] = Some(Argument::Constant(unsaid()));
+                        changed = true;
+                    } else if let Some(argument) =
+                        defaulted_argument(typer.env.program, read.constant, index, &theirs, &all)
                     {
                         all[index] = Some(argument);
                         changed = true;

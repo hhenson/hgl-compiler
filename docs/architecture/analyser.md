@@ -95,8 +95,14 @@ that moves changes its row in the same change.
 For UNIT-11 the driver and analyser tests share a process-local
 `Arc<CoreBase>` (#3221). It holds bundled source, tokens and green parses
 under the default limits. Any front-end report disables it. Explicit core
-bypasses it. Each attachment creates fresh syntax roots and file IDs.
-The builder still builds all bodies, and each program runs all passes.
+bypasses it. Each attachment creates fresh syntax roots.
+
+User file IDs start at zero. Supplied IDs start at `1 << 31` in
+`CORE_FILES` order, so diagnostics still sort user files first. Typed and
+lowered dumps write the first supplied file as `s0`. At analysis entry,
+the builder and verifier see supplied files first, keeping their header
+indices and owner IDs fixed across programs. The caller's order stays
+intact. The builder still builds all bodies and each program runs all passes.
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification

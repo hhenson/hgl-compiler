@@ -18,6 +18,7 @@ mod expressions;
 mod statements;
 mod types;
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use std::sync::Arc;
@@ -38,10 +39,10 @@ use crate::ParsedFile;
 
 /// Builds the store for `files`, in their order, each
 /// file's examples after its own owners.
-pub(super) fn build(files: &[ParsedFile]) -> Arc<BodyStore> {
+pub(super) fn build(files: &[impl Borrow<ParsedFile>]) -> Arc<BodyStore> {
     let mut builder = Builder::default();
     for (index, parsed) in files.iter().enumerate() {
-        builder.file(index as u32, parsed);
+        builder.file(index as u32, parsed.borrow());
     }
     Arc::new(BodyStore {
         files: builder.files,

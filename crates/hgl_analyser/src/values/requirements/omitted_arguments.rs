@@ -187,6 +187,42 @@ impl Typer<'_> {
         (packs, held): (&[hir::TypePackArgument], &[Location]),
         found: &mut [Option<Argument>],
     ) {
+        self.bind_witnesses(declaration, generics, (packs, held), packs, found);
+    }
+
+    /// MAP-2, GEN-17: a contextual literal can supply a witness, but its
+    /// provisional type cannot refute an `each` before fit_pack_literals.
+    /// Check all conjuncts with the other entries, then admission checks
+    /// the same condition with the fitted literals.
+    pub(in crate::values) fn bind_before_literal_fit(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        contextual: &[(usize, usize)],
+        found: &mut [Option<Argument>],
+    ) {
+        let mut known = packs.to_vec();
+        for &(parameter, position) in contextual {
+            if let Some(ty) = known
+                .iter_mut()
+                .find(|pack| pack.parameter == parameter)
+                .and_then(|pack| pack.types.get_mut(position))
+            {
+                *ty = Type::Unknown;
+            }
+        }
+        self.bind_witnesses(declaration, generics, (packs, &[]), &known, found);
+    }
+
+    fn bind_witnesses(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        (packs, held): (&[hir::TypePackArgument], &[Location]),
+        known: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+    ) {
         let program = self.env.program;
         let Some(condition) = declaration.written_condition(program) else {
             return;
@@ -220,7 +256,7 @@ impl Typer<'_> {
             .into_iter()
             .filter(|state| {
                 target.is_none_or(|target| {
-                    self.condition_holds_for_binding(target, &condition, generics, packs, state)
+                    self.condition_holds_for_binding(target, &condition, generics, known, state)
                         != Some(false)
                 })
             })

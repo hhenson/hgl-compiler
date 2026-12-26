@@ -952,13 +952,20 @@ impl<'a> Typer<'a> {
     ) {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         let before_reports = self.results.diagnostics.len();
-        // GEN-2d, GEN-13: validate even defaults provisionally used to
-        // place arguments. Later passes only retry unresolved dependencies.
-        let mut first = true;
+        // GEN-2d, GEN-13: a provisional value used to place arguments
+        // may still need conversion (EXPR-5). Rebuild ordinary defaults
+        // from their fitted dependencies, keeping callback laws (GEN-18).
+        for &index in defaulted {
+            if let Some(default) = generic_default(self.env.program, declaration, &generics[index])
+                && crate::laws::predicate(default.body(), default.used).is_none()
+            {
+                found[index] = None;
+            }
+        }
         loop {
             let mut changed = false;
             for &index in defaulted {
-                if !first && found[index].is_some() {
+                if found[index].is_some() {
                     continue;
                 }
                 let generic = &generics[index];
@@ -1029,7 +1036,6 @@ impl<'a> Typer<'a> {
                     None => {}
                 }
             }
-            first = false;
             if !changed || self.results.diagnostics.len() != before_reports {
                 break;
             }
@@ -2239,6 +2245,22 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let generic = &generics[index];
+            // GEN-2, GEN-7: a literal can echo an unresolved size from
+            // its provisional place. A parameter in the caller's scope,
+            // including a recursive call's own N, is genuine evidence.
+            if let Some(Argument::Constant(constant)) = &learned.found[index]
+                && generics.iter().any(|parameter| {
+                    constant.value.names_one_of(&[parameter.at])
+                        && !self
+                            .env
+                            .signature
+                            .generics
+                            .iter()
+                            .any(|caller| caller.at == parameter.at)
+                })
+            {
+                learned.found[index] = None;
+            }
             if learned.late.contains(&generic.at)
                 && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
                 && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at]))

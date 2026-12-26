@@ -146,6 +146,8 @@ name = "test-programs"
 run = '''
 set -eu
 python3 -B scripts/tests/test_run_test_programs.py
+python3 -B scripts/tests/test_check_hgraph_sdk.py
+python3 -B scripts/tests/test_packed_sdk.py
 cp scripts/pack/packed-rustc "$HGL_AI_BUILD_DIR/packed-rustc"
 
 cp scripts/pack/keep-doc-test "$HGL_AI_BUILD_DIR/keep-doc-test"

@@ -940,3 +940,118 @@ fn operator_candidates_and_instantiate_requests_settle_omitted_generics() {
         &["m.hgl:9:26 operator/operator.no_candidate GEN-5"],
     );
 }
+
+/// GEN-2, GEN-7: recursive calls pass the enclosing size on as data,
+/// even when it shares the declaration site of the omitted parameter.
+#[test]
+fn recursive_arguments_supply_their_own_size() {
+    assert_reports(
+        concat!(
+            "const fn count<const N: i64>(xs: list<i64, N>, stop: bool) -> i64 {\n",
+            "    if stop { return N }\n",
+            "    return count(xs, true)\n",
+            "}\n",
+            "const fn size_of<const N: i64 = 3>(xs: Size<N>, stop: bool) -> i64 {\n",
+            "    if stop { return N }\n",
+            "    return size_of(xs, true)\n",
+            "}\n",
+            "const fn run(xs: list<i64, 5>, s: Size<5>) -> i64 => count(xs, false) + size_of(s, false)\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-10b.5: a later alternative that leaves K open cannot claim the
+/// rank of an earlier element that only fits by binding K.
+#[test]
+fn a_witness_is_ranked_without_extending_it() {
+    assert_locals(
+        concat!(
+            "const fn pick<K, ...Ts>(values: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T in {i64, list<K>} } => []\n",
+            "const fn f(names: list<str>) -> i64 {\n",
+            "    let chosen = pick(names, 1)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &["names: list<str>", "chosen: list<str>"],
+    );
+}
+
+/// GEN-2d.2, GEN-2d.7: a failed public default is still required by an
+/// instantiate request when the result and the candidate omit it.
+#[test]
+fn a_public_equality_does_not_replace_a_failed_default() {
+    assert_reports(
+        concat!(
+            "operator choose<T, const a: i64 = 0, const b: i64 = 10 // a>(x: T) -> T requires b == a + 1\n",
+            "impl const fn choose<T>(x: T) -> T => x\n",
+            "instantiate choose<i64>\n",
+        ),
+        &["m.hgl:9:13 type/generic.argument_constant GEN-8"],
+    );
+}
+
+/// GEN-10b, TYPE-10: null leaves the pack incomplete. The field of size
+/// five still gives the dictionary its place before the pack is rejected.
+#[test]
+fn an_incomplete_pack_does_not_prune_a_field_witness() {
+    assert_reports(
+        concat!(
+            "struct Two {\n    a: list<i64, 3>\n    b: list<i64, 5>\n}\n",
+            "const fn take<S, const N: i64 = 3, ...Ts>(s: S, d: dict<str, list<f64, N>>, xs: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T == list<i64, N> }\n",
+            "          && any U in field_types(S) { U == list<i64, N> } && N != 3 => N\n",
+            "const fn bad(s: Two, xs: list<i64, 3>) -> i64 =>\n",
+            "    take(s, {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs, null)\n",
+        ),
+        &["m.hgl:15:5 type/generic.unresolved GEN-8"],
+    );
+}
+
+/// GEN-2d, GEN-13, EXPR-5: both defaults must carry the converted value
+/// in HIR, including the one that reads a later parameter.
+#[test]
+fn a_forward_default_copies_the_fitted_constant() {
+    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
+    use hgl_analyser::{Argument, ConstantValue};
+    let checked = module(concat!(
+        "const fn copy<T, const M: T = N, const N: T = 2>(x: T) -> T => M\n",
+        "const fn caller() -> f64 => copy(1.0)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let mut seen = false;
+    walk_statements(&common::body(&checked, "caller").statements, &mut |expr| {
+        if let ExprKind::Call {
+            callee: Callee::Function { generics, .. },
+            ..
+        } = &expr.kind
+        {
+            let [_, Argument::Constant(m), Argument::Constant(n)] = generics.as_slice() else {
+                panic!("expected two defaults: {generics:?}");
+            };
+            assert!(matches!(m.value, ConstantValue::Float(2.0)));
+            assert!(matches!(n.value, ConstantValue::Float(2.0)));
+            seen = true;
+        }
+    });
+    assert!(seen);
+}
+
+/// GEN-3c, GEN-10b.3: a skipped strip_null alternative could hold if K
+/// were supplied. Refuting the set witness does not refute the requirement.
+#[test]
+fn a_skipped_membership_alternative_leaves_the_generic_open() {
+    assert_reports(
+        concat!(
+            "const fn pick<K, ...Ts>(values: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T in {list<strip_null(K)>, set<K>} } && K in {f64?, bool?} => 1\n",
+            "const fn f(nums: list<f64>, names: set<str>) -> i64 {\n",
+            "    let given = pick<f64?>(nums, names)\n",
+            "    let missing = pick(nums, names)\n",
+            "    return given\n",
+            "}\n",
+        ),
+        &["m.hgl:11:19 type/generic.unresolved GEN-8"],
+    );
+}
