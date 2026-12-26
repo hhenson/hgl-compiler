@@ -69,6 +69,7 @@ impl Typer<'_> {
     pub(in crate::values) fn related_parameters(
         &self,
         condition: &SourceUse,
+        generics: &[GenericParameter],
         seeds: impl IntoIterator<Item = Location>,
     ) -> HashSet<Location> {
         let mut terms = Vec::new();
@@ -88,6 +89,19 @@ impl Typer<'_> {
             for at in reads.filter(|at| *at != first) {
                 links.entry(first).or_default().push(at);
                 links.entry(at).or_default().push(first);
+            }
+        }
+        // GEN-13a, GEN-17a: a key offered for `const n: S` depends
+        // on S even when only n appears in the requirement.
+        for generic in generics {
+            if let GenericKind::Value(ty) = &generic.kind
+                && mentions_any(ty)
+            {
+                let types = generics
+                    .iter()
+                    .map(|g| g.at)
+                    .filter(|at| mentions(ty, &[*at]));
+                links.entry(generic.at).or_default().extend(types);
             }
         }
         let mut pending: Vec<_> = seeds.into_iter().collect();
@@ -413,6 +427,7 @@ impl Typer<'_> {
                 }
             }
         }
+        resolve_nested_shapes(generics, &mut shapes);
         shapes
     }
 
@@ -518,6 +533,48 @@ impl Typer<'_> {
             }
         }
         stated
+    }
+}
+
+/// GEN-3c: substitute inner shapes before their enclosing patterns.
+/// Only a slot with no remaining dependencies enters the queue. A cycle
+/// thus keeps its written outer shapes without expanding recursively.
+fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Argument>]) {
+    let mut uses = vec![Vec::new(); shapes.len()];
+    let mut needs = vec![Vec::new(); shapes.len()];
+    let mut ready = Vec::new();
+    for (slot, shape) in shapes.iter().enumerate() {
+        let Some(Argument::Type(ty)) = shape else {
+            continue;
+        };
+        if mentions_any(ty) {
+            for (inner, generic) in generics.iter().enumerate() {
+                if shapes[inner].is_some() && mentions(ty, &[generic.at]) {
+                    needs[slot].push(inner);
+                    uses[inner].push(slot);
+                }
+            }
+        }
+        if needs[slot].is_empty() {
+            ready.push(slot);
+        }
+    }
+    let mut remaining: Vec<_> = needs.iter().map(Vec::len).collect();
+    while let Some(inner) = ready.pop() {
+        for &slot in &uses[inner] {
+            remaining[slot] -= 1;
+            if remaining[slot] == 0
+                && let Some(Argument::Type(ty)) = &shapes[slot]
+            {
+                let map: Vec<_> = needs[slot]
+                    .iter()
+                    .filter_map(|&i| Some((generics[i].at, shapes[i].as_ref()?)))
+                    .collect();
+                let resolved = strip_null_where_resolved(substitute_within(ty, &map));
+                shapes[slot] = Some(Argument::Type(resolved));
+                ready.push(slot);
+            }
+        }
     }
 }
 

@@ -100,11 +100,20 @@ pub(super) fn types_meet_under(
 ) -> bool {
     let meet = |left: &Type, right: &Type| types_meet_under(left, right, is_pack, unrestricted);
     for (parameter, other) in [(left, right), (right, left)] {
-        if let Type::Parameter { at, .. } = parameter
+        // GEN-3d: stripping null still admits every non-null type of
+        // an unrestricted input. It cannot guarantee a struct either.
+        let mut input = parameter;
+        while let Type::StripNull(inner) = input {
+            input = inner;
+        }
+        if let Type::Parameter { at, .. } = input
             && unrestricted(*at)
         {
+            if parameter == other {
+                return true;
+            }
             return match other {
-                Type::Parameter { at: second, .. } => at == second || !unrestricted(*second),
+                Type::Parameter { at: second, .. } => !unrestricted(*second),
                 Type::Unknown | Type::PackMember { .. } => true,
                 _ => false,
             };

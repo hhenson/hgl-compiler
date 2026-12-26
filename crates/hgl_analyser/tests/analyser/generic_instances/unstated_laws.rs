@@ -572,6 +572,23 @@ fn a_deferred_pack_entry_still_has_a_known_key_type() {
     }
 }
 
+/// GEN-13a, GEN-17a: the declared type of n decides whether the
+/// positional key can bind it, even though only n occurs in requires.
+#[test]
+fn a_graph_key_must_fit_every_admitted_value_type() {
+    let source = format!(
+        "{WAITING}fn g<S, const law: bool = associative(op), const k: bool, const n: S, ...Ts>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S, xs: ...Ts) -> bool \
+            requires law == (n == 0) && any p in arg_keys(Ts) {{ n == p }} => law\n\
+         fn outer<T, A>(op: const fn(i64, i64) -> i64, x: T, z: A) -> bool \
+            requires T in {{i64, str}} && A in {{i64, str}} => g(op, wrap(x), z, wrap(x))\n"
+    );
+    check_unresolved_law(&source);
+    check_unresolved_law(&source.replace("A in {i64, str}", "A in {str}"));
+    let supplied = module(&source.replace("A in {i64, str}", "A in {i64}"));
+    assert!(supplied.findings.is_empty(), "{}", supplied.report);
+}
+
 /// GEN-10f.5: the shape of S is known even while k is pending.
 #[test]
 fn a_field_witness_depends_on_the_equated_shape() {
@@ -603,11 +620,18 @@ fn a_field_witness_depends_on_the_equated_shape() {
 /// already forced by the first, even while k waits.
 #[test]
 fn a_type_pattern_must_match_the_equated_shape() {
-    for pattern in ["S == Box<law>", "Box<law> == S"] {
+    for (parameters, condition) in [
+        ("S", "S == tuple<Box<k>, i64> && S == Box<law>"),
+        ("S", "S == tuple<Box<k>, i64> && Box<law> == S"),
+        (
+            "S, R",
+            "S == tuple<R, i64> && R == tuple<Box<k>, i64> && S == tuple<Box<law>, i64>",
+        ),
+    ] {
         let source = format!(
-            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+            "{WAITING}const fn g<{parameters}, const law: bool = associative(op), const k: bool>(\
                 op: const fn(i64, i64) -> i64, b: Box<k>) -> bool \
-                requires S == tuple<Box<k>, i64> && {pattern} => law\n\
+                requires {condition} => law\n\
              const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
                 requires T in {{i64, str}} => g(op, wrap(x))\n"
         );
@@ -683,14 +707,30 @@ fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
 /// evidence for the same law in the remaining positions.
 #[test]
 fn a_symbolic_first_occurrence_cannot_hide_a_repeated_law_conflict() {
-    check_unresolved_law(&format!(
-        "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool, const m: bool>(\
+    let source = |condition: &str, domain: &str| {
+        format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool, const m: bool>(\
             op: const fn(i64, i64) -> i64, b: Box<k>, c: Box<m>, y: S) -> bool \
-            requires tuple<Box<law>, Box<law>, Box<law>, Box<true>, Box<true>> == \
-                tuple<S, Box<true>, Box<false>, Box<k>, Box<m>> => k\n\
+            requires {condition} => k\n\
          const fn outer<T, const t: bool>(op: const fn(i64, i64) -> i64, x: T, z: Box<t>) -> bool \
-            requires T in {{i64, str}} => g(op, wrap(x), wrap(x), z)\n"
+            requires T in {{i64, str}}{domain} => g(op, wrap(x), wrap(x), z)\n"
+        )
+    };
+    check_unresolved_law(&source(
+        "tuple<Box<law>, Box<law>, Box<law>, Box<true>, Box<true>> == \
+         tuple<S, Box<true>, Box<false>, Box<k>, Box<m>>",
+        "",
     ));
+    // GEN-7c.2: both values of t are admitted unless a condition rules one out.
+    for condition in [
+        "tuple<Box<law>, Box<law>, Box<k>> == tuple<S, Box<true>, Box<m>>",
+        "tuple<S, Box<true>, Box<m>> == tuple<Box<law>, Box<law>, Box<k>>",
+    ] {
+        check_unresolved_law(&source(condition, ""));
+        check_unresolved_law(&source(condition, " && t in {true, false}"));
+        let admitted = module(&source(condition, " && t in {true}"));
+        assert!(admitted.findings.is_empty(), "{}", admitted.report);
+    }
 }
 
 /// GEN-7a, GEN-8d: forwarding T alone does not defer the call.
@@ -724,20 +764,23 @@ fn a_deferred_law_still_checks_the_shape_of_a_forwarded_type() {
 /// admitted A will provide a Box for the law.
 #[test]
 fn an_unrestricted_forwarded_type_cannot_promise_a_box() {
-    let source = format!(
-        "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
-            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires S == Box<law> => law\n\
+    // GEN-3d: stripping null leaves the same range of non-null types.
+    for subject in ["S", "strip_null(S)"] {
+        let source = format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {subject} == Box<law> => law\n\
          const fn outer<T, A>(op: const fn(i64, i64) -> i64, x: T, z: A) -> bool \
             requires T in {{i64, str}} => g(op, wrap(x), z)\n"
-    );
-    check_unresolved_law(&source);
-    let admitted = source.replace("} => g(op,", "} && A in {Box<true>, Box<false>} => g(op,");
-    let checked = module(&format!(
-        "{admitted}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+        );
+        check_unresolved_law(&source);
+        let admitted = source.replace("} => g(op,", "} && A in {Box<true>, Box<false>} => g(op,");
+        let checked = module(&format!(
+            "{admitted}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
          const fn one() -> bool => outer(sub, 1, wrap(1))\n\
          const fn two() -> bool => outer(sub, \"a\", wrap(\"a\"))\n"
-    ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
 }
 
 /// GEN-7c.2: unrelated forwarded parameters do not enlarge the

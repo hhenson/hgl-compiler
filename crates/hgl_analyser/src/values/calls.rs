@@ -38,7 +38,7 @@ use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
-    NamedKind, Parameter, Signature, Type,
+    NamedKind, Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -2814,9 +2814,9 @@ impl<'a> Typer<'a> {
         condition: &SourceUse,
     ) -> Vec<Vec<(Location, Argument)>> {
         let laws = read.unstated.iter().map(|&index| generics[index].at);
-        let reads = self.related_parameters(condition, laws);
+        let reads = self.related_parameters(condition, generics, laws);
         let relevant = |slot: usize| reads.contains(&generics[slot].at);
-        let mut inputs: HashSet<_> = self
+        let forwarded: HashSet<_> = self
             .env
             .generic_locations()
             .into_iter()
@@ -2831,18 +2831,36 @@ impl<'a> Typer<'a> {
                 })
             })
             .collect();
-        if inputs.is_empty() {
+        if forwarded.is_empty() {
             return Vec::new();
         }
-        if let Some(own) = self.env.declaration.written_condition(self.env.program) {
-            inputs = self.related_parameters(&own, inputs);
-        }
+        let caller = &self.env.signature.generics;
+        let inputs = match self.env.declaration.written_condition(self.env.program) {
+            Some(own) => self.related_parameters(&own, caller, forwarded.iter().copied()),
+            None => forwarded.clone(),
+        };
         let domains = self.finite_domains();
-        let choices: Vec<_> = domains
+        let mut choices: Vec<_> = domains
             .memberships()
             .into_iter()
             .filter(|(at, _)| inputs.contains(at))
             .collect();
+        // GEN-7c.2: a forwarded Boolean has two choices even without
+        // a written membership. A narrower stated domain takes priority.
+        for generic in caller {
+            if forwarded.contains(&generic.at)
+                && matches!(generic.kind, GenericKind::Value(Type::Scalar(Scalar::Bool)))
+                && !choices.iter().any(|(at, _)| *at == generic.at)
+            {
+                let both = [false, true].map(|value| {
+                    Argument::Constant(Constant {
+                        text: value.to_string(),
+                        value: ConstantValue::Bool(value),
+                    })
+                });
+                choices.push((generic.at, both.into()));
+            }
+        }
         self.admitted_trials(&domains, &choices)
     }
 
