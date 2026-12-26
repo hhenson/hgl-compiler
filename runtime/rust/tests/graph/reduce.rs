@@ -477,13 +477,45 @@ fn seed_notifications_belong_to_one_walk() {
 }
 
 node! {
-    /// A new backing dictionary with the same position (TYPE-16).
+    /// A fresh dictionary with a given number of unit entries (TYPE-16).
     Replaced, 1, {},
-    (v: i64) -> Dict<i64>,
+    (width: i64) -> Dict<i64>,
     |_own, out, _cx| {
         out.write(Dict::default());
-        out.set(0, *v.value().unwrap());
+        for key in 0..*width.value().unwrap() {
+            out.set(key, 1);
+        }
     }
+}
+
+/// TIME-7, RED-2. Replacing both entries republishes them to the live
+/// pair. Removing one ends the step and restoring it starts a fresh one.
+#[test]
+fn replacing_the_dictionary_keeps_the_tree_step_until_an_input_leaves() {
+    let mut w = Wiring::new();
+    let width = value(&mut w, vec![(1, 2), (2, 2), (3, 1), (4, 2)]);
+    let entries = w.node::<Replaced>((), (width,));
+    let result = w.reduce::<Count, _>(entries, None);
+    w.result(result);
+    let mut got = Vec::new();
+    drive(
+        w,
+        |_| {},
+        |_, result: In<'_, i64>| {
+            got.push((*result.value().unwrap(), counts()));
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        [
+            (3, (1, 0, 1)),
+            (4, (0, 0, 1)),
+            (1, (0, 1, 0)),
+            (3, (1, 0, 1))
+        ]
+    );
+    assert_eq!(counts(), (0, 1, 0));
 }
 
 /// RED-2, RED-5. A position that remains valid keeps its own callback.

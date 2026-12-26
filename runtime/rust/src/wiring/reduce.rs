@@ -361,10 +361,9 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
             .seen
             .get_or_insert_default()
             .gather(&dict.keys, cx.now());
-        if replaced {
-            self.clear();
-        }
         self.grow(dict);
+        // TIME-7, RED-2. Rescan every pair on replacement. Only the
+        // pairs that lose an input stop their steps in Level::pair.
         let all = first || replaced;
         if let Some(bottom) = self.levels.first_mut() {
             if all {
