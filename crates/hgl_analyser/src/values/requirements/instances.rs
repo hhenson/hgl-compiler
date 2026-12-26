@@ -117,6 +117,26 @@ pub(in crate::values) fn check_bind_instances(
     instances_hold(program, given, &source, None, 0, diagnostics);
 }
 
+/// GEN-7, ERR-10: a concrete call that needs no further checking
+/// uses the declaration's body and conditions. Keep the call site so
+/// the warning pass can exclude rejected calls (ERR-9).
+fn declared_call(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    generics: &[Argument],
+    at: Location,
+) {
+    // A required operation has no declaration until its candidate is known.
+    if let Some(unit) = program.modules.get(module)
+        && unit.bodies.get(declaration).is_some_and(Option::is_some)
+        && all_known(generics)
+    {
+        unit.warning_reads
+            .borrow_mut()
+            .push(crate::program::WarningRead::DeclaredCall { declaration, at });
+    }
+}
+
 /// Tells the `requires` of each instance a call makes.
 ///
 /// GEN-3: "A call of a function whose `requires` does not hold with the
@@ -415,23 +435,18 @@ pub(in crate::values) fn instances_hold(
     // instance of it.
     let mut roots: Vec<(Made, Vec<InstanceRoot>)> = Vec::new();
     let mut root_of: HashMap<InstanceKey, usize> = HashMap::new();
-    for mut made in given
-        .into_iter()
-        .filter(|made| checks_instance(made.callee, made.given(), made.test_candidates))
-        // GEN-3: a call whose `requires` does not hold makes no instance,
-        // so its body is not read for it. A second report from that body
-        // would cascade from the first (ERR-9: "Do not demand cascaded
-        // diagnostics").
-        .filter(|made| {
-            made.required.is_some()
-                || !rejected_instance(
-                    program,
-                    (made.callee, made.at),
-                    (&made.generics, &made.type_packs),
-                    diagnostics,
-                )
-        })
-    {
+    for mut made in given {
+        if !checks_instance(made.callee, made.given(), made.test_candidates) {
+            declared_call(program, made.callee, &made.generics, made.at);
+            continue;
+        }
+        // GEN-3, ERR-9: a call whose `requires` does not hold makes no
+        // instance. A report from its body would cascade.
+        if made.required.is_none()
+            && rejected_instance(program, (made.callee, made.at), made.given(), diagnostics)
+        {
+            continue;
+        }
         // A root whose input could not be read can still check the inputs
         // already known. Only exhaustion while following instances is a limit.
         let key = instance_key(program, &made);
@@ -665,6 +680,7 @@ pub(in crate::values) fn instances_hold(
             } else if rechecked || read_for_keys {
                 read_instance(program, &made, &mut body_reports)
             } else {
+                declared_call(program, made.callee, &made.generics, made.at);
                 None
             };
             let instance = made_instance.as_deref().map(|made| &made.checked);
@@ -1115,11 +1131,12 @@ pub(in crate::values) fn instances_hold(
                         continue;
                     }
                 }
+                if !checks_instance(callee, (&generics, &type_packs), test_candidates) {
+                    declared_call(program, callee, &generics, at);
+                    continue;
+                }
                 let child_calls = untold(&told, &key, &making);
-                if checks_instance(callee, (&generics, &type_packs), test_candidates)
-                    && !child_calls.is_empty()
-                    && seen.insert(key)
-                {
+                if !child_calls.is_empty() && seen.insert(key) {
                     let mut caller = *link.get_or_insert_with(|| {
                         let index = parents.len();
                         parents.push((

@@ -81,7 +81,7 @@ impl Rejections {
         // ERR-10: a successful instance can drop a value where another
         // rejects, e.g. indexing a pack of values or one of signals.
         let mut reused = HashSet::new();
-        for declaration in rejected {
+        for &declaration in &rejected {
             for &id in instances.of_declaration(declaration) {
                 let instance = instances.get(id);
                 if instance.state() == crate::InstanceState::Checked {
@@ -92,23 +92,43 @@ impl Rejections {
                 }
             }
         }
-        // GEN-7: a placed body uses the original read, including the
-        // grouping that disappears from the checked expression (EXPR-1).
-        if !reused.is_empty() {
-            for (index, module) in program.modules.iter().enumerate() {
-                for &read in module.warning_reads.borrow().iter() {
-                    if let WarningRead::Dropped { declaration, at } = read
-                        && reused.contains(&(index, declaration))
-                    {
-                        errors.checked.insert(at);
-                    }
-                }
-            }
-        }
         errors.instance_sites = errors.sites.len();
         for report in diagnostics.as_slice() {
             if report.severity == Severity::Error {
                 errors.sites.push(report.primary);
+            }
+        }
+        // GEN-7: a placed instance may reuse the body alone. A call
+        // needing no entry also uses the original conditions (FN-20).
+        if !rejected.is_empty() {
+            for (index, module) in program.modules.iter().enumerate() {
+                let reads = module.warning_reads.borrow();
+                let mut conditions = HashSet::new();
+                for &read in reads.iter() {
+                    if let WarningRead::DeclaredCall { declaration, at } = read
+                        && rejected.contains(&(index, declaration))
+                        && !errors.rejects(at)
+                    {
+                        reused.insert((index, declaration));
+                        conditions.insert(declaration);
+                    }
+                }
+                for &read in reads.iter() {
+                    let at = match read {
+                        WarningRead::Dropped { declaration, at }
+                            if reused.contains(&(index, declaration)) =>
+                        {
+                            at
+                        }
+                        WarningRead::ConditionDrop { declaration, at }
+                            if conditions.contains(&declaration) =>
+                        {
+                            at
+                        }
+                        _ => continue,
+                    };
+                    errors.checked.insert(at);
+                }
             }
         }
         errors

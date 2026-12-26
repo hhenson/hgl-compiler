@@ -536,6 +536,10 @@ impl Program {
 pub(crate) enum WarningRead {
     /// A statement in the original body, for instances that reuse it (GEN-7).
     Dropped { declaration: usize, at: Location },
+    /// A dropped statement in the declaration's own condition (FN-20).
+    ConditionDrop { declaration: usize, at: Location },
+    /// A concrete call that needs no instance table entry (GEN-7).
+    DeclaredCall { declaration: usize, at: Location },
     /// Whether a binding of known type has a function type.
     Binding { at: Location, function: bool },
     /// Whether a checked anonymous function has no result.

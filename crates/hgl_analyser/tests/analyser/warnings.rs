@@ -179,6 +179,43 @@ fn bad(t: signal, n: i64) -> i64 => drop_one<0>(t, n) #! type/type.not_ordinary 
         "type/type.not_ordinary TYPE-12; type/signal.position TYPE-12",
     );
     lines(&explicit);
+
+    // GEN-7, ERR-10: without a generic label the scalar call needs no
+    // instance. Only the signal enters the table and rejects (TYPE-12).
+    let plain = format!(
+        r#"fn drop_one<T>(x: T, n: i64) -> i64{expect}
+{{
+    when {{
+        {body}
+        return n
+    }}
+}}
+fn bad(t: signal, n: i64) -> i64 => drop_one(t, n) #! type/type.not_ordinary TYPE-12
+"#
+    );
+    let rejected = plain.replace(" #! warning/statement.no_effect ERR-10", "");
+    lines(&rejected);
+    // ERR-9: a second, ill-typed call does not validate the dropped value.
+    lines(&format!(
+        "{rejected}fn wrong(v: i64) -> i64 => drop_one(v, true) #! type/type.mismatch EXPR-5\n"
+    ));
+    // GEN-7: a call reached through a relay can reuse the body too.
+    lines(&format!(
+        "{plain}fn relay<T>(v: T, n: i64) -> i64 => drop_one(v, n)\n\
+         fn good(v: i64, n: i64) -> i64 => relay(v, n)\n"
+    ));
+    let checked = lines(&format!(
+        "{plain}fn good(v: i64, n: i64) -> i64 => drop_one(v, n)\n"
+    ));
+    assert_eq!(checked.findings[0].primary, expression);
+    assert_eq!(checked.findings[1].primary, "drop_one(t, n)");
+    let program = &checked.program;
+    let instances = program.instances();
+    let calls = instances.instances().iter().filter(|instance| {
+        let (module, index) = instance.key().declaration;
+        program.modules[module].declarations[index].name == "drop_one"
+    });
+    assert_eq!(calls.count(), 1);
 }
 
 /// ERR-9, ERR-10, EXPR-1: when an instance keeps the declaration body,
@@ -207,6 +244,33 @@ fn an_instance_keeps_the_dropped_expressions_of_its_expectations() {
     }} raises "numeric.out_of_range""#
         );
         check_shared_drop(&expect, "", value);
+    }
+}
+
+/// FN-20, CTRL-16, GEN-7: only the instance checks the binding. UNIT-12
+/// still applies when an unrelated error rejects the condition (ERR-9).
+#[test]
+fn a_rejected_condition_keeps_its_known_binding_types() {
+    for initializer in [
+        "missing",
+        "{ #! warning/name.hides_declaration UNIT-12
+                let bad = missing
+                1
+            }",
+    ] {
+        lines(&format!(
+            r#"const fn helper(x: i64) -> i64 => x
+const fn selected<T>(x: T) -> i64
+    expect {{
+        if T is i64 {{
+            let helper = {initializer}
+        }}
+        true
+    }} raises "numeric.out_of_range"
+=> if T is i64 {{ 1 }} else {{ 0 }}
+const USED: i64 = selected(1) #! name/name.unknown UNIT-10
+"#
+        ));
     }
 }
 

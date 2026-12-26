@@ -517,10 +517,22 @@ pub(crate) fn check(
                     // UNIT-8: a condition's directly invoked anonymous
                     // function keeps its body, as a body's does, so the
                     // cycle check reads the calls in it.
-                    let lines =
+                    let facts = RefCell::new(Vec::new());
+                    let mut typer =
                         Typer::bare(program, module, declaration, signature, found, diagnostics)
-                            .record_direct_anonymous(&direct)
-                            .expectations(module.phases.get(position).copied().flatten());
+                            .record_direct_anonymous(&direct);
+                    typer.results.collect_instance_facts(&facts);
+                    let lines = typer.expectations(module.phases.get(position).copied().flatten());
+                    // FN-20, ERR-10: some calls use these conditions unchanged.
+                    module
+                        .warning_reads
+                        .borrow_mut()
+                        .extend(condition_drops(facts).map(|at| {
+                            crate::program::WarningRead::ConditionDrop {
+                                declaration: position,
+                                at,
+                            }
+                        }));
                     // GEN-7: the candidate a condition's call selects in an
                     // instance is no call of the body's: the lines keep
                     // their own, which each instance selects as it places
@@ -816,6 +828,18 @@ pub(crate) fn reread_instance_body(
     )
 }
 
+/// FN-20, ERR-10: the written statements dropped by a condition, after
+/// tentative reads have been taken back.
+fn condition_drops(facts: RefCell<Vec<InstanceFact>>) -> impl Iterator<Item = Location> {
+    facts
+        .into_inner()
+        .into_iter()
+        .filter_map(|fact| match fact {
+            InstanceFact::Dropped(at) => Some(at),
+            _ => None,
+        })
+}
+
 /// FN-20, GEN-7: the `expect` lines of `declaration` read again with
 /// the concrete types and inputs of an instance, as
 /// [`reread_instance_body`] reads its body: what only the instance
@@ -849,23 +873,22 @@ pub(crate) fn reread_instance_expectations(
             let mut typer = Typer::from_env(env, found.selecting, &mut reports);
             typer.results.collect_instance_facts(&facts);
             let lines = typer.expectations(phase);
-            let failed = reports.has_errors();
+            let failed = typer.results.diagnostics.has_errors();
+            if failed {
+                // ERR-9, UNIT-12: the rejected lines will be discarded, but
+                // another binding can still have a known type.
+                typer.results.record_warning_reads(&lines.locals, |visit| {
+                    for line in &lines.lines {
+                        line.condition.walk(visit);
+                    }
+                });
+            }
             for report in reports.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
                     diagnostics.emit(report.clone());
                 }
             }
-            (!failed).then(|| {
-                let dropped = facts
-                    .into_inner()
-                    .into_iter()
-                    .filter_map(|fact| match fact {
-                        InstanceFact::Dropped(at) => Some(at),
-                        _ => None,
-                    })
-                    .collect();
-                (lines, dropped)
-            })
+            (!failed).then(|| (lines, condition_drops(facts).collect()))
         },
     )
 }
