@@ -97,6 +97,7 @@ mod stored;
 pub mod table;
 #[cfg(test)]
 mod trial;
+pub mod types;
 mod views;
 mod wakes;
 mod wants;

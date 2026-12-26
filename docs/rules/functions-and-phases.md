@@ -356,6 +356,8 @@ lowering: partial
 - Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Computes the same for the inputs of a `capture`, the graph parameters that need both routes, and those a graph may return with their designation through any return, other than through a selection over a connection (`capture_references`, `graph_routes`, #2105).
+- Uses the same expanded passes for reference forwarding, wire demand and returned inputs. Each pass has distinct locals and writes to outer variables. An empty pass sequence contributes no writes or returns to a temporal `if` or `switch` (CTRL-5, CTRL-14, CTRL-15, EXPR-3, EXPR-7, #3465).
+- Matches an instance to its expansion by constant identity for float literals, including NaNs and signed zeros (GEN-13, UNIT-13, #3465).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -494,7 +496,7 @@ analyser: partial
 
 lowering: partial
 
-- A fitted pack supplies separate ports, in argument order, to the passes of a loop with a temporal return (`hgl_lower::each`).
+- A fitted pack supplies separate ports, in argument order, to the passes of a loop with a temporal return (`hgl_lower::each`). Demand for a returned item reaches its fitted input slot for both references and projections (FN-16, EXPR-7, #3465).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

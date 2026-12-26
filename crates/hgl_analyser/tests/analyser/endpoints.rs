@@ -376,6 +376,124 @@ fn the_spelling_is_active_alone_does_not_make_an_endpoint_query() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// UNIT-11: a cached core must not fill gaps in a program's own core.
+/// LEX-16, LEX-21 and SDOC-1 allow these spellings of the same header.
+#[test]
+fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
+    let probe = (
+        "probe.hgl",
+        "module probe\nconst fn read(clock: Clock) -> i64 => 0\n",
+    );
+    let warm = check(&[probe]);
+    assert!(warm.core_supplied);
+    assert!(hgl_driver::source::CoreBase::shared().is_some());
+    assert_eq!(warm.summary(), NONE, "{}", warm.report);
+
+    let local = (
+        "local.hgl",
+        concat!(
+            "module local\n",
+            "const fn is_active(left: i64, right: i64) -> i64 => left\n",
+            "const fn call() -> i64 => is_active(1, 2)\n",
+            "const fn probe(clock: Clock) -> i64 => 0\n",
+        ),
+    );
+    for header in [
+        "/* minimal core */\nmodule core part custom\n",
+        "/** minimal core */\nmodule core part custom\n",
+        "\u{feff}module core part custom\n",
+        "module core\tpart custom\n",
+        "module  core\n",
+        "module core/*note*/\n",
+        "/* minimal core */\nmodule core\n",
+        // LEX-5, LEX-21: one break may follow the incomplete keyword.
+        "module\ncore part custom\n",
+        "module/* one\n\nbreak */core part custom\n",
+        // TST-18: the annotation is a comment when the file stays in the check.
+        "# expect-error(module, \"module.duplicate_unnamed\")\nmodule core\n",
+    ] {
+        let files = [local, ("core.hgl", header)];
+        for (path, checked) in [
+            ("check", check(&files)),
+            ("isolated", common::check_broken_isolated(&files, &[])),
+        ] {
+            assert!(
+                !checked.core_supplied,
+                "{path} {header:?}\n{}",
+                checked.report
+            );
+            // UNIT-10: only Clock is missing. No duplicate unnamed core (UNIT-1).
+            assert_eq!(
+                checked.summary(),
+                ["local.hgl:4:23 name/name.unknown UNIT-10"],
+                "{path} {header:?}\n{}",
+                checked.report
+            );
+            assert_eq!(checked.findings[0].primary, "Clock", "{path} {header:?}");
+        }
+    }
+
+    // LEX-5: a dot continues the path across one break, independently
+    // of the break before the name. A multiline comment counts once (LEX-21).
+    for header in [
+        "module core.sub\n",
+        "module core/*note*/\n.sub\n",
+        "module\ncore/* one\n\nbreak */.sub\n",
+        "module core .\nsub\n",
+    ] {
+        let files = [probe, ("sub.hgl", header)];
+        for (path, sub) in [
+            ("check", check(&files)),
+            ("isolated", common::check_broken_isolated(&files, &[])),
+        ] {
+            assert!(sub.core_supplied, "{path} {header:?}\n{}", sub.report);
+            assert_eq!(sub.summary(), NONE, "{path} {header:?}\n{}", sub.report);
+        }
+    }
+
+    // UNIT-1: a trailing dot adds no name. LEX-5, LEX-21: two breaks
+    // separate tokens on either side of a dot even in a rejected file.
+    for (header, supplied) in [
+        ("module/* first\n*/\ncore part custom\n", true),
+        ("module core/** first\n*/\n.sub\n", false),
+        ("module core .\n", false),
+        // TST-18: both checks keep this file, including its recovered core.
+        (
+            "# expect-error(parse, \"syntax.expected_token\")\nmodule core .",
+            false,
+        ),
+        ("module core ./* first\n*/\nsub\n", false),
+        // UNIT-1: recovery keeps the module even when it comes too late.
+        ("const fn before() -> i64 => 0\nmodule core\n", false),
+    ] {
+        let files = [probe, ("broken.hgl", header)];
+        for (path, broken) in [
+            ("check", common::check_broken(&files)),
+            ("isolated", common::check_broken_isolated(&files, &[])),
+        ] {
+            assert!(broken.front_end_errors > 0, "{path} {header:?}");
+            assert_eq!(broken.core_supplied, supplied, "{path} {header:?}");
+            if supplied {
+                assert_eq!(
+                    broken.summary(),
+                    NONE,
+                    "{path} {header:?}\n{}",
+                    broken.report
+                );
+            } else {
+                // UNIT-10: Clock stays unknown without a duplicate core (UNIT-1).
+                assert_eq!(
+                    broken.summary(),
+                    ["probe.hgl:2:22 name/name.unknown UNIT-10"],
+                    "{path} {header:?}\n{}",
+                    broken.report
+                );
+                assert_eq!(broken.findings[0].primary, "Clock", "{path} {header:?}");
+            }
+        }
+    }
+}
+
 /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
 /// one level deep ... `all_valid` takes only a type with children or a
 /// window; another endpoint, a set's among them, is rejected
