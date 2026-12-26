@@ -97,16 +97,24 @@ fn is_generated_source_name(dir: &str, name: &str) -> bool {
     }
 }
 
-/// Whether `path`, relative to a workspace, is where the driver or a tool
-/// it runs writes. Judged by name: the file need not be there yet.
+/// Identifies a generated source or provider digest by both its name and
+/// the header the compiler writes. A link with a generated name is kept.
+fn owns_generated_source(path: &Path, dir: &str, name: &str) -> io::Result<bool> {
+    Ok(is_generated_source_name(dir, name)
+        && fs::symlink_metadata(path)?.is_file()
+        && has_header(path, hgl_hgraph::GENERATED_HEADER)?)
+}
+
+/// Whether `real`, at `relative` within a locked workspace, is output
+/// that a provider's input scan should skip. Generated sources and provider
+/// digests require the same ownership evidence as cleanup.
 ///
-/// Files under `obj/` are never excluded by name alone: `providers::written_by_hgl`
-/// matches them against the workspace stamps so actual compiler outputs (with
-/// any flag-dependent extension) are excluded while user headers or colliding
-/// names beside them stay provider inputs (#2800).
-pub(super) fn is_output(path: &Path) -> bool {
-    let parts: Option<Vec<&str>> = path.iter().map(|part| part.to_str()).collect();
-    let Some((&name, directories)) = parts.as_deref().and_then(<[_]>::split_last) else {
+/// Compiled, linked and recorded optional files require a matching stamp digest.
+pub(super) fn is_output(real: &Path, relative: &Path, recorded: impl FnOnce(&str) -> bool) -> bool {
+    let Some(parts): Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect() else {
+        return false;
+    };
+    let Some((&name, directories)) = parts.split_last() else {
         return false;
     };
     let dir = directories.join("/");
@@ -118,9 +126,12 @@ pub(super) fn is_output(path: &Path) -> bool {
                 || STAMP_FILES.contains(&name)
                 || NINJA_FILES.contains(&name)
         }
-        "obj" | "obj/modules" | "obj/tests" | "obj/applications" => false,
         "debug-results" => name.ends_with(".txt"),
-        _ => is_generated_source_name(dir, name) || is_recorded_product_name(dir, name),
+        _ => {
+            // If ownership cannot be read, the scan handles the path as an input.
+            (is_recorded_product_name(dir, name) && recorded(&parts.join("/")))
+                || owns_generated_source(real, dir, name).unwrap_or(false)
+        }
     }
 }
 
@@ -251,10 +262,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let path = entry.path();
-            if is_generated_source_name(dir, name)
-                && entry.file_type()?.is_file()
-                && has_header(&path, hgl_hgraph::GENERATED_HEADER)?
-            {
+            if owns_generated_source(&path, dir, name)? {
                 generated_sources.push(path);
             }
         }

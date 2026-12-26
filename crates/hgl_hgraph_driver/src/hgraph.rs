@@ -254,7 +254,9 @@ impl BuildSession {
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
         self.inputs = sources.trees.clone();
-        let key = Files::of(&sources.trees).and_then(|files| {
+        let selected = sdk::toolchain_directory(&self.workspace.cache, &self.toolchain_key);
+        let key = Files::of(&sources.trees, selected).and_then(|files| {
+            self.workspace.inputs.extend(files.input_paths())?;
             self.files = files;
             stamp::key(
                 &sources.files,
@@ -356,6 +358,7 @@ impl BuildSession {
         let description = description?;
         self.workspace.write(
             output,
+            &plan,
             providers,
             &self.files,
             &description,
@@ -383,9 +386,7 @@ impl BuildSession {
         if self.toolchain.key() != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
-        if !self.files.unchanged()? {
-            return Err("a provider's files changed during the build: build again".to_string());
-        }
+        self.files.validate()?;
         let retained = debug_tests.and(previous);
         // Re-read `.hgl-previous-build.json` so compiler side products and
         // debug copies recorded during this build carry into the saved stamp.
