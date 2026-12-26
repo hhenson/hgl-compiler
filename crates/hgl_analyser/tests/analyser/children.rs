@@ -1634,3 +1634,167 @@ fn relay(d: Recent) -> Recent {
 }"#,
     )]);
 }
+
+/// TIME-1, TIME-9, TYPE-9: an atomic payload projection can give a value,
+/// but cannot name an endpoint whose delta is read (#3066).
+#[test]
+fn a_deferred_delta_requires_the_endpoint_itself() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn missing<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0].q) && valid([]) {
+        let c = items[0].q.bid
+        return delta_value(c) #! phase/payload.unguarded TIME-1
+    }
+}
+fn entry<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0]) && valid([]) {
+        let c = items[0].bid
+        return delta_value(c) #! phase/payload.unguarded TIME-1
+    }
+}
+fn direct<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0].q) && valid([]) {
+        return delta_value(items[0].q.bid) #! phase/payload.unguarded TIME-1
+    }
+}
+fn admitted<...Ts>(items: ...Ts) -> i64 {
+    when all_valid(items[0].q) && valid([]) {
+        let c = items[0].q.bid
+        return delta_value(c)
+    }
+}"#,
+    )]);
+}
+
+/// TIME-4, TIME-9: both alternatives prove q has children and admit
+/// bid. Only the first admits ask (#3066).
+#[test]
+fn a_deferred_join_keeps_the_shape_and_common_child() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn missing<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if all_valid(items[0].q) || valid(items[0].q.bid) {
+            return items[0].q.ask #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn admitted<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[0].q.bid) || all_valid(items[0].q) {
+            return items[0].q.bid
+        }
+    }
+}
+struct Quote { bid: i64 }
+struct Book { q: Quote }
+fn wired(book: Book) -> i64 => admitted(book)"#,
+    )]);
+}
+
+/// GEN-7a, TIME-4: the selector can match across the join. The instance
+/// checks both alternatives against its actual entries (#3066).
+#[test]
+fn a_deferred_join_rechecks_the_selector_when_fitted() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn read<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[K].bid) || valid(items[0].bid) { return items[K].bid }
+    }
+}
+fn same(q: Quote) -> i64 => read<0>(q)
+fn other(q: Quote, p: Quote) -> i64 => read<1>(q, p) #! phase/payload.unguarded TIME-1
+"#,
+    )]);
+}
+
+/// GEN-7a, TYPE-9: a guard on another possible entry cannot force a
+/// particular shape on this one (#3066).
+#[test]
+fn a_possible_entry_match_leaves_the_atomic_shape_open() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64
+    ask: i64 }
+struct Snapshot { q: atomic<Quote> }
+struct Book { q: Quote }
+fn read<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0].q) && valid(items[K].q.ask) && valid([]) {
+        return items[0].q.bid
+    }
+}
+fn same_key<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid(items[K].q) && valid(items[K].q.ask) && valid([]) {
+        return items[K].q.bid #! phase/payload.unguarded TIME-1
+    }
+}
+fn different(s: Snapshot, b: Book) -> i64 => read<1>(s, b)
+fn same(b: Book) -> i64 => read<0>(b) #! phase/payload.unguarded TIME-1
+"#,
+    )]);
+}
+
+/// TIME-1, TYPE-9: an admitted child's own payload needs no second
+/// temporal step. An endpoint below it does (#3066).
+#[test]
+fn deferred_all_valid_counts_temporal_steps() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { q: atomic<Quote>
+    marker: i64 }
+fn read<...Ts>(items: ...Ts) -> i64 {
+    when all_valid(items[0]) && valid(items[0].marker) && valid([]) {
+        return items[0].q.bid
+    }
+}
+fn wired(b: Book) -> i64 => read(b)
+fn change<...Ts>(items: ...Ts) -> i64 {
+    when all_valid(items[0]) && valid(items[0].marker) && valid([]) {
+        let c = items[0].q.bid
+        return delta_value(c) #! phase/payload.unguarded TIME-1
+    }
+}"#,
+    )]);
+}
+
+/// ERR-14, TYPE-12: a field or index through a whole-input alias
+/// selects a child of the same input (#3062).
+#[test]
+fn whole_window_input_aliases_keep_their_children() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+struct Outer { r: Recent }
+fn relay(d: Outer) -> Recent {
+    when all_valid(d) && all_valid(d.r) {
+        let v = d
+        let b = v.r
+        return b
+    }
+}
+fn indexed(d: list<Recent, 2>) -> Recent {
+    when all_valid(d) && all_valid(d[0]) {
+        let v = d
+        let b = v[0]
+        return b
+    }
+}
+fn missing(d: Outer) -> Recent {
+    when all_valid(d) {
+        let v = d
+        let b = v.r
+        return b #! phase/payload.unguarded TIME-1
+    }
+}"#,
+    )]);
+}

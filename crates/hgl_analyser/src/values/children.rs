@@ -99,6 +99,14 @@ fn collection(ty: &Type) -> bool {
     )
 }
 
+/// TYPE-9, TIME-9: only an ordinary value read can continue through
+/// the payload of an atomic child.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeferredRead {
+    Value,
+    Delta,
+}
+
 /// True where a value of `ty`, a temporal input or a child of one, is
 /// read whole only where its `all_valid` holds. TIME-1: "A read of a
 /// struct, a tuple or a fixed list whole, `return quote`, requires
@@ -192,20 +200,15 @@ impl<'a> Typer<'a> {
         match &value.kind {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
-            ExprKind::Local(local) | ExprKind::Narrowed(local)
-                if self.is_temporal_input(*local) && collection(&self.flow.locals()[*local].ty) =>
-            {
-                Some((
-                    ChildOrigin {
-                        input: *local,
-                        entry: None,
-                        steps: Some(Vec::new()),
-                        deferred: None,
-                        parent: None,
-                        may_be_absent: false,
-                    },
-                    value.at,
-                ))
+            ExprKind::Local(_) | ExprKind::Narrowed(_) => {
+                // ERR-14: a whole-input alias is a plain local. Start
+                // its fields and indices at the original input too.
+                let origin = self.whole_input_origin(value)?;
+                let ty = match &origin.entry {
+                    Some(EntryKey::Key(key)) => self.packed_input_type(origin.input, Some(key))?,
+                    _ => &self.flow.locals()[origin.input].ty,
+                };
+                collection(ty).then_some((origin, value.at))
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
                 self.packed_child_root(value)
@@ -551,6 +554,18 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-7, GEN-7: read an index from its retained operand, with the
+    /// key type where known. A missing operand gives no evidence about
+    /// the step, unlike a present but nonconstant index checked at runtime.
+    fn child_index(
+        &self,
+        index: &Expr,
+        expected: Option<&Type>,
+    ) -> Option<Result<ConstantValue, Fault>> {
+        let written = self.retained_operand(Read::Key, index.at)?;
+        Some(self.read_value(written, expected))
+    }
+
     /// The step `index` of a collection of type `of` names, where it is
     /// a constant: a literal, a module's constant (UNIT-13), or literals
     /// under a minus or joined by arithmetic, as a tuple's index may be
@@ -564,8 +579,7 @@ impl<'a> Typer<'a> {
             Type::Dict { key, .. } => (**key).clone(),
             _ => Type::Scalar(Scalar::I64),
         };
-        let written = self.retained_operand(Read::Key, index.at)?;
-        let value = self.read_value(written, Some(&key)).ok()?;
+        let value = self.child_index(index, Some(&key))?.ok()?;
         match label(self.env.program, &value, &key)? {
             LabelValue::Int(value) => {
                 // TIME-4, GEN-7a: a position below zero counts from the end
@@ -756,7 +770,7 @@ impl<'a> Typer<'a> {
             path.extend(suffix);
             if self.modes.naming() != Some(node.at())
                 && self.modes.binding_child() != Some(read.at())
-                && !self.admit_deferred_path(pack, key.as_ref(), path, read)
+                && !self.admit_deferred_path(pack, key.as_ref(), path, read, DeferredRead::Value)
             {
                 self.pack_input_read(pack, key, read, false);
             }
@@ -1310,7 +1324,13 @@ impl<'a> Typer<'a> {
                 deferred: Some(path),
                 ..
             }) = self.deferred_child_origin(&child)
-                && !self.admit_deferred_path(input, entry.as_ref(), path, named)
+                && !self.admit_deferred_path(
+                    input,
+                    entry.as_ref(),
+                    path,
+                    named,
+                    DeferredRead::Delta,
+                )
                 && self
                     .named_root(named)
                     .and_then(|root| self.local_use(root))
@@ -1492,6 +1512,7 @@ impl<'a> Typer<'a> {
             facts.push(at(depth + 1, DeferredProof::Valid));
         }
         if operation == EndpointOperation::AllValid {
+            facts.push(at(path.len(), DeferredProof::Collection));
             facts.push(at(path.len(), DeferredProof::AllValid));
         }
         facts
@@ -1556,8 +1577,7 @@ impl<'a> Typer<'a> {
                 }
                 ExprKind::Index { base, index } => {
                     let key = self
-                        .retained_operand(Read::Key, index.at)
-                        .map(|key| self.read_value(key, None))
+                        .child_index(index, None)
                         .map_or(WrittenStep::Constant(ConstantValue::Unknown), written_index);
                     suffix.push(key);
                     root = base;
@@ -1628,7 +1648,7 @@ impl<'a> Typer<'a> {
         let (path, read) = self.projected_path(node);
         // ERR-14: even without an earlier guard the binding reads nothing.
         if self.modes.binding_child() == Some(read.at())
-            || self.admit_deferred_path(pack, key, path, read)
+            || self.admit_deferred_path(pack, key, path, read, DeferredRead::Value)
         {
             return true;
         }
@@ -1649,6 +1669,7 @@ impl<'a> Typer<'a> {
         key: Option<&EntryKey>,
         path: Vec<WrittenStep>,
         read: Written<'_>,
+        kind: DeferredRead,
     ) -> bool {
         let bounds = self.pack_cardinality(pack);
         // GEN-7: a missing key means the instance selects the entry.
@@ -1659,8 +1680,11 @@ impl<'a> Typer<'a> {
                 .is_none_or(|(entry, key)| entry.may_match(key, bounds))
         };
         let mut guarded_entry = false;
-        let mut valid_depth = 0;
-        let mut collection_depth = 0;
+        // TIME-1: track the deepest admitted endpoint separately from
+        // the deepest prefix known to be a collection. An all_valid
+        // admits one temporal step, whatever payload follows it.
+        let mut admitted = 0;
+        let mut collection = 0;
         for fact in self.flow.present() {
             match fact {
                 Fact::DeferredChildGuard {
@@ -1670,43 +1694,59 @@ impl<'a> Typer<'a> {
                     proof,
                 } if *guarded == pack && matches_entry(entry) => {
                     guarded_entry = true;
-                    if path.contains(&WrittenStep::Runtime) {
-                        return true;
-                    }
                     if !may_prefix(guard, &path) {
                         continue;
                     }
                     let depth = guard.len();
                     match proof {
-                        DeferredProof::Valid if depth == path.len() => return true,
-                        DeferredProof::Valid => valid_depth = valid_depth.max(depth),
-                        DeferredProof::AllValid if depth + 1 == path.len() => return true,
-                        DeferredProof::Collection | DeferredProof::AllValid => {
-                            collection_depth = collection_depth.max(depth);
+                        DeferredProof::Valid => admitted = admitted.max(depth),
+                        DeferredProof::AllValid => admitted = admitted.max(depth + 1),
+                        DeferredProof::Collection => {
+                            // GEN-7a: a possible match can supply admission
+                            // but only a definite one rules out an atomic.
+                            if key.is_some() && entry.as_ref() == key && path.starts_with(guard) {
+                                collection = collection.max(depth);
+                            }
                         }
                     }
                 }
                 Fact::AllValid(parent)
-                    if path.len() == 1
-                        && parent.input == pack
+                    if parent.input == pack
                         && parent.steps.is_empty()
                         && matches_entry(&parent.entry) =>
                 {
-                    return true;
+                    admitted = admitted.max(1);
                 }
                 Fact::DeferredPackGuard {
                     pack: guarded,
                     all_valid: true,
-                } if path.len() == 1 && *guarded == pack => return true,
+                } if *guarded == pack => admitted = admitted.max(1),
+                // An entry's validity alone cannot admit a child's delta.
+                Fact::ChildValid(parent)
+                    if kind == DeferredRead::Delta
+                        && parent.input == pack
+                        && parent.steps.is_empty()
+                        && matches_entry(&parent.entry) =>
+                {
+                    guarded_entry = true
+                }
+                Fact::DeferredPackGuard { pack: input, .. } | Fact::Valid(input)
+                    if kind == DeferredRead::Delta && *input == pack =>
+                {
+                    guarded_entry = true
+                }
                 _ => {}
             }
         }
-        if !guarded_entry {
+        if !guarded_entry && admitted == 0 {
             return false;
         }
-        // TYPE-9, GEN-7a: a longer read can project the payload of
-        // an atomic child unless a guard proves it has children itself.
-        if valid_depth > collection_depth {
+        // TYPE-9: an atomic payload may be projected, but cannot be
+        // named as a further endpoint for delta_value (TIME-9).
+        if path.contains(&WrittenStep::Runtime)
+            || admitted >= path.len()
+            || (kind == DeferredRead::Value && admitted > collection)
+        {
             return true;
         }
         self.unadmitted_child(read, read.at());
@@ -2094,6 +2134,11 @@ impl<'a> Typer<'a> {
                 Some(EntryKey::FromEnd(position.unsigned_abs()))
             }
             ConstantValue::Str(name) => Some(EntryKey::Key(PackKey::Name(name))),
+            // GEN-7a: keep the identity of an unresolved selector on a
+            // child path. A bare entry still awaits its fitted key.
+            ConstantValue::Parameter { at, .. } if self.following_read(written).is_some() => {
+                Some(EntryKey::Parameter(at))
+            }
             _ => None,
         }
     }

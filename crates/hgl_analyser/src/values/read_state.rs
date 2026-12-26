@@ -124,6 +124,9 @@ pub(super) struct LiftedChild {
 pub(super) enum EntryKey {
     Key(PackKey),
     FromEnd(u64),
+    /// GEN-7a: two projections using the same constant parameter select
+    /// the same entry, even though only the instance knows its position.
+    Parameter(Location),
 }
 
 impl EntryKey {
@@ -134,6 +137,7 @@ impl EntryKey {
             return true;
         }
         let (pos, from_end) = match (self, other) {
+            (Self::Parameter(_), _) | (_, Self::Parameter(_)) => return true,
             (Self::Key(PackKey::Position(pos)), Self::FromEnd(from_end))
             | (Self::FromEnd(from_end), Self::Key(PackKey::Position(pos))) => {
                 (u64::try_from(*pos).ok(), *from_end)
@@ -534,7 +538,7 @@ impl WrittenStep {
 pub(super) enum DeferredProof {
     /// The endpoint is valid. Its payload might be atomic (TYPE-9).
     Valid,
-    /// A guard below this path proves it has temporal children.
+    /// A guard below this path or its own `all_valid` proves it has children.
     Collection,
     /// Its immediate children are all valid.
     AllValid,
