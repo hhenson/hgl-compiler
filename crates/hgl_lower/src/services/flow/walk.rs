@@ -328,10 +328,12 @@ impl<'a> Flows<'a> {
         }
     }
 
+    /// CTRL-1, CTRL-2, EXPR-6: an absent arm leaves the path as it
+    /// stands after evaluating the condition.
     fn branch(
         &mut self,
         condition: &Expr,
-        then: &Expr,
+        then: Option<&Expr>,
         otherwise: Option<&Expr>,
         path: &mut Path,
     ) -> Shape {
@@ -342,9 +344,9 @@ impl<'a> Flows<'a> {
             None => Shape::default(),
         };
         if let Some(holds) = known {
-            return one(self, if holds { Some(then) } else { otherwise }, path);
+            return one(self, if holds { then } else { otherwise }, path);
         }
-        let arms = [Some(then), otherwise]
+        let arms = [then, otherwise]
             .map(|arm| -> Arm<'_, 'a> { Box::new(move |flows, path| one(flows, arm, path)) });
         if condition.is_connection() {
             self.select(&flow, &Flow::default(), path, arms.into())
@@ -385,7 +387,7 @@ impl<'a> Flows<'a> {
                 then,
                 otherwise,
                 ..
-            } => self.branch(condition, then, otherwise.as_deref(), path),
+            } => self.branch(condition, Some(then), otherwise.as_deref(), path),
             ExprKind::Call { .. } => self.invoke(value, path),
             ExprKind::Capture(call) => self.capture(call, path),
             ExprKind::Captured { capture, error } => {
@@ -438,20 +440,20 @@ impl<'a> Flows<'a> {
                     Passes::Any(entry) => Shape::Leaf(entry.whole()),
                 }
             }
-            // EXPR-6: an ordinary left operand can leave the right one out.
+            // EXPR-6, FN-15: only the arm that evaluates the right
+            // operand can change a place passed to a call there.
             ExprKind::Binary {
-                operator: BinaryOperator::And | BinaryOperator::Or,
+                operator: BinaryOperator::And,
                 left,
                 right,
                 ..
-            } if !value.is_connection() => {
-                self.expression(left, path);
-                let arms: Vec<Arm<'_, 'a>> = vec![
-                    Box::new(|flows, path| flows.expression(right, path)),
-                    Box::new(|_, _| Shape::default()),
-                ];
-                self.choose(path, arms)
-            }
+            } if !value.is_connection() => self.branch(left, Some(right), None, path),
+            ExprKind::Binary {
+                operator: BinaryOperator::Or,
+                left,
+                right,
+                ..
+            } if !value.is_connection() => self.branch(left, None, Some(right), path),
             ExprKind::PresentChild(inner) | ExprKind::ProvedStruct(inner) => {
                 self.expression(inner, path)
             }

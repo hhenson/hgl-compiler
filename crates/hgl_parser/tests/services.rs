@@ -8,51 +8,18 @@
 //! analyser's (hgl-compiler#1995, #1996). These are no conformance claim.
 
 mod common;
+mod expectations;
 
 use common::run;
+use expectations::{accepted, declarations, statements};
 use hgl_parser::Entry;
 
-/// Parses `text`, which the grammar accepts, and gives the outline of what
-/// the root holds.
-fn accepted(entry: Entry, text: &str) -> String {
-    let outcome = run(entry, text);
-    assert_eq!(outcome.findings, [], "`{text}`\n{}", outcome.report);
-    assert!(!outcome.has_error_node(), "`{text}`");
-    let outline = outcome.outline();
-    let inside = outline.find('[').expect("a root") + 1;
-    outline[inside..outline.len() - 1].to_string()
-}
-
-/// [`accepted`] for declarations with no `module` line.
-fn declarations(text: &str) -> String {
-    accepted(Entry::Declarations, text)
-}
-
-/// [`accepted`] for statements.
-fn statements(text: &str) -> String {
-    accepted(Entry::Statements, text)
-}
-
-/// Parses `text`, which the grammar rejects, and gives each diagnostic as
-/// `rule line:column: message`, with `-` where no rule is cited. Every
-/// code is the catalogue's `syntax.expected_token`.
+/// Every rejection here must use the catalogue's `syntax.expected_token`.
 fn rejected(entry: Entry, text: &str) -> Vec<String> {
-    let outcome = run(entry, text);
-    assert!(!outcome.findings.is_empty(), "`{text}` should be rejected");
-    outcome
-        .findings
-        .iter()
-        .map(|finding| {
-            assert_eq!(finding.code, "syntax.expected_token");
-            assert!(finding.catalogued);
-            format!(
-                "{} {}: {}",
-                finding.rule.unwrap_or("-"),
-                finding.at,
-                finding.message
-            )
-        })
-        .collect()
+    expectations::rejected(entry, text, |finding| {
+        assert_eq!(finding.code, "syntax.expected_token");
+        assert!(finding.catalogued);
+    })
 }
 
 // ---- SVC-2: interfaces ----

@@ -441,14 +441,23 @@ impl<T> Summary<T> {
     }
 }
 
+/// Which value TYPE-1 checks for stored floats (TYPE-16a,c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FloatUse {
+    /// The ordinary value itself.
+    Whole,
+    /// What the type publishes in one cycle.
+    Update,
+}
+
 /// Summary of whether a type directly holds `f64`, or depends on generic
 /// parameters / indexed pack members that could supply one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StoredFloats {
     /// The type holds an `f64`.
     pub(crate) has_float: bool,
-    /// The generic parameters that could supply one.
-    pub(crate) parameters: HashSet<Location>,
+    /// The generic parameters that could supply one, and how they are stored.
+    pub(crate) parameters: HashSet<(Location, FloatUse)>,
     /// An indexed pack member could supply one.
     pub(crate) indexed: bool,
     /// The generic parameters the indexing keys read.
@@ -458,8 +467,8 @@ pub(crate) struct StoredFloats {
 /// Cached fixed-point summary of which structs directly or generically hold `f64`.
 #[derive(Debug, Clone)]
 pub(crate) struct FloatStorage {
-    /// Each struct's summary.
-    pub(crate) structs: HashMap<(usize, usize), StoredFloats>,
+    /// Each struct's summary for its ordinary value and for its delta.
+    pub(crate) structs: HashMap<(usize, usize, FloatUse), StoredFloats>,
 }
 
 /// Summary of whether a type directly holds a `Type`, or depends on

@@ -14,6 +14,13 @@ instantiate same<i64>
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
 
+const fn tagged<T, U>(tag: T, value: U) -> tuple<T, U>
+    requires T in {strip_null(U), str} => (tag, value)
+
+# GEN-3d, GEN-7c. Both choices of U admit an integer tag.
+const fn numbered<U>(value: U) -> tuple<i64, U>
+    requires U in {i64, i64?} => tagged(1, value)
+
 const fn counted(values: ...i64) -> i64 {
     var number = 0
     for value in values { number += 1 }
@@ -27,6 +34,7 @@ test operators_and_packs {
     assert combined(1, 2) == 3 && combined("a", "b") == "ab"
     assert regrouped(combined, 1, 2) == 3
     assert same(3) == 3
+    assert numbered(3) == (1, 3)
     assert counted(1, 2, 3) == 3
     assert latest(1, 2, 3) == 3
     assert shown("a", 1) == "a"
@@ -104,6 +112,17 @@ test value_code {
 
 const fn less_one(size: i64, by: i64) -> i64 => size - by
 fn lowered(sizes: dict<str, i64>, by: dict<str, i64>) -> dict<str, i64> => map(sub_, sizes, by)
+
+# OPS-5, OPS-6, FN-6: Boolean operators and infallible numeric conversions lift.
+fn ready(market_open: bool, venue_ready: bool) -> bool => and_(market_open, venue_ready)
+fn closed(market_open: bool) -> bool => not_(market_open)
+fn real_ticks(ticks: i64) -> f64 => convert<f64>(ticks)
+
+test scalar_calls_on_connections {
+    assert eval ready(market_open: [true, false], venue_ready: [true, _]) == [true, false]
+    assert eval closed(market_open: [true, false]) == [false, true]
+    assert eval real_ticks(ticks: [3, 8]) == [3.0, 8.0]
+}
 
 test an_operator_by_name {
     assert eval lowered(sizes: [["a": 5]], by: [["a": 2]]) == [["a": 3]]

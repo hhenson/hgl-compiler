@@ -16,10 +16,7 @@ use crate::common::waits::asks;
 
 #[test]
 fn the_cases_give_their_rows() {
-    for (name, runs) in CASES {
-        println!("{name}");
-        runs();
-    }
+    crate::run_cases(&CASES);
 }
 
 const AT: Place = Place {

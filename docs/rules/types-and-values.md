@@ -7,7 +7,8 @@
 analyser: partial
 
 - Scalar type identities
-- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
+- A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
@@ -140,15 +141,20 @@ hgraph: partial
   payload is `hglrt::recursive<T>`, an indirect value that names the struct
   without needing it complete and copies, compares, hashes and writes as the
   optional it stands for. Its name in a generic application is `T?`.
-  A struct that holds itself has no delta or temporal
-  bundle of its own, which its uses report; it is still named
-  (`hglrt::type_named`), and its nullable form is (`hglrt::nullable_of`,
-  which a result read as its nullable form, ERR-15, goes through).
-- Left: Reports the other recursive struct layouts: an `atomic<Node?>`,
-  `atomic<Node>?` or collection field of one, and a temporal value of one.
-  A struct that holds a recursive struct is reported at the field as the
-  type `delta<Link>`: the field's delta property would need the recursive
-  struct's delta, which does not exist. A generic struct whose field is
+  The library still names the struct (`hglrt::type_named`) and its
+  nullable form (`hglrt::nullable_of`, used by result reads under ERR-15).
+- Writes ordinary values even when a cycle prevents writing a delta
+  (TYPE-16). For example, `struct Link { tail: Link? = null }` would need
+  its own delta as a property. Neither `Link` nor a struct that requires
+  its delta, such as `struct Holder { link: Link }`, gets a delta or
+  temporal bundle. This also applies through a generic field such as
+  `Box<Link>` when `Box<T>` stores a `T`. An ordinary field declared
+  as `delta<Link>?` itself requires the missing delta and is reported.
+  A result publishes whole, and set elements and dictionary keys need
+  only values, so these uses of `Link` preserve the holder's delta.
+- Left: Reports uses of the missing delta or bundle and unsupported
+  recursive layouts such as `atomic<Node?>`, `atomic<Node>?` and
+  `atomic<list<Node>>` fields of `Node`. A generic struct whose field is
   written `T?`, applied to a recursive struct, is reported as that
   application: its template writes the field as an optional of it, where
   the application's is the indirect value.
@@ -519,7 +525,7 @@ parser: done
 analyser: partial
 
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
-- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340)
+- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`

@@ -808,4 +808,204 @@ modulo 1587915 -9751014768909 -9751013180994
 divide -761711964445289298 1536 0xc2fc3062a7e5231e
 floor_divide_f64 0xc61784a81d894d93 0xc49a6cbdac85ad59 0x416c7aecc0000000
 modulo_f64 0xec72765dff5416e4 0x6a8028186acbc735 0x6a765ea0468ff7fc
+# ---- Numeric and Boolean native cases ----
+# The comparison and checked division tests read rows prefixed with
+# `# numbers`. Floats use the same encoding as the arithmetic cases.
+# Equality ends with abs, rel and the expected Boolean or failure.
+# Ordering uses CmpResult's numbers. Checked division gives ok:, err:
+# or raise:, so returning an error and raising a failure are distinct.
+# numbers cmp_if 9007199254740993 0x4340000000000000 2
+# numbers cmp_fi 0x4340000000000000 9007199254740993 0
+# numbers cmp_if 9007199254740993 0x4340000000000001 0
+# numbers cmp_fi 0x4340000000000001 9007199254740993 2
+# numbers cmp_if -9007199254740993 0xc340000000000000 0
+# numbers cmp_fi 0xc340000000000000 -9007199254740993 2
+# numbers cmp_if 9223372036854775807 0x43e0000000000000 0
+# numbers cmp_fi 0x43e0000000000000 9223372036854775807 2
+# numbers cmp_if -9223372036854775808 0xc3e0000000000000 1
+# numbers cmp_fi 0xc3e0000000000000 -9223372036854775808 1
+# numbers cmp_if -9223372036854775808 0xc3e0000000000001 2
+# numbers cmp_fi 0xc3e0000000000001 -9223372036854775808 0
+# numbers cmp_if 0 0x8000000000000000 1
+# numbers cmp_fi 0x8000000000000000 0 1
+# numbers cmp_if 0 0x0000000000000001 0
+# numbers cmp_fi 0x0000000000000001 0 2
+# numbers cmp_if 0 0x8000000000000001 2
+# numbers cmp_fi 0x8000000000000001 0 0
+# numbers cmp_if 1 0x3ff8000000000000 0
+# numbers cmp_fi 0x3ff8000000000000 1 2
+# numbers cmp_if -1 0xbff8000000000000 2
+# numbers cmp_fi 0xbff8000000000000 -1 0
+# numbers cmp_if 0 0x7ff0000000000000 0
+# numbers cmp_fi 0x7ff0000000000000 0 2
+# numbers cmp_if 0 0xfff0000000000000 2
+# numbers cmp_fi 0xfff0000000000000 0 0
+# numbers cmp_if 0 0x7ff8000000000000 3
+# numbers cmp_fi 0x7ff8000000000000 0 3
+# numbers cmp_ii -9223372036854775808 9223372036854775807 0
+# numbers cmp_ii 12 12 1
+# numbers cmp_ii 42 -3 2
+# numbers cmp_ff 0x8000000000000000 0x0000000000000000 1
+# numbers cmp_ff 0x7ff8000000000000 0x7ff8000000000000 3
+# numbers cmp_ff 0x7ff0000000000000 0x7ff0000000000000 1
+# numbers cmp_ff 0xfff0000000000000 0x7ff0000000000000 0
+# numbers cmp_ff 0x7fefffffffffffff 0x0000000000000001 2
+# numbers cmp_bb false false 1
+# numbers and false false false
+# numbers or false false false
+# numbers cmp_bb false true 0
+# numbers and false true false
+# numbers or false true true
+# numbers cmp_bb true false 2
+# numbers and true false false
+# numbers or true false true
+# numbers cmp_bb true true 1
+# numbers and true true true
+# numbers or true true true
+# numbers not false true
+# numbers not true false
+# numbers all true
+# numbers any false
+# numbers all true true
+# numbers any true true
+# numbers all false false
+# numbers any false false
+# numbers all true true true true
+# numbers any true true true true
+# numbers all false false false false
+# numbers any false false false false
+# numbers all true false false false
+# numbers any true false false true
+# numbers outcome less 0
+# numbers outcome equivalent 1
+# numbers outcome greater 2
+# numbers outcome unordered 3
+# numbers eq_ii -9223372036854775808 9223372036854775807 0x0000000000000000 0x4000000000000000 true
+# numbers eq_ii -9223372036854775808 9223372036854775807 0x0000000000000000 0x3ff0000000000000 false
+# numbers eq_ii -9223372036854775808 9223372036854775807 0x43f0000000000000 0x0000000000000000 true
+# numbers eq_ii 9007199254740993 9007199254740992 0x0000000000000000 0x0000000000000000 false
+# numbers eq_ii 9007199254740993 9007199254740992 0x3ff0000000000000 0x0000000000000000 true
+# numbers eq_ii 42 42 0xbff0000000000000 0x0000000000000000 raise:numeric.invalid_tolerance
+# numbers eq_ff 0x7fe1ccf385ebc8a0 0xffe1ccf385ebc8a0 0x0000000000000000 0x3ffe666666666666 false
+# numbers eq_ff 0x7fefffffffffffff 0xffefffffffffffff 0x0000000000000000 0x4000000000000000 true
+# numbers eq_ff 0x7fefffffffffffff 0xffefffffffffffff 0x7fefffffffffffff 0x7fefffffffffffff true
+# numbers eq_ff 0x7ff8000000000000 0x7ff8000000000000 0x0000000000000000 0x0000000000000000 false
+# numbers eq_ff 0x7ff8000000000000 0x0000000000000000 0x0000000000000000 0x7ff8000000000000 raise:numeric.invalid_tolerance
+# numbers eq_ff 0x8000000000000000 0x0000000000000000 0x8000000000000000 0x0000000000000000 true
+# numbers eq_ff 0x7ff0000000000000 0x7ff0000000000000 0x4024000000000000 0x3ff0000000000000 true
+# numbers eq_ff 0x7ff0000000000000 0xfff0000000000000 0x4024000000000000 0x3ff0000000000000 false
+# numbers eq_ff 0x0000000000000001 0x0000000000000000 0x0000000000000000 0x3fe0000000000000 false
+# numbers eq_ff 0x0000000000000001 0x0000000000000000 0x0000000000000001 0x0000000000000000 true
+# numbers eq_ff 0x0000000000000001 0x0000000000000000 0x0000000000000000 0x3ff0000000000000 true
+# numbers eq_ff 0x7fefffffffffffff 0x0000000000000001 0x0000000000000000 0x3fefffffffffffff false
+# numbers eq_if 9007199254740993 0x4340000000000000 0x0000000000000000 0x0000000000000000 false
+# numbers eq_if 9007199254740993 0x4340000000000000 0x3ff0000000000000 0x0000000000000000 true
+# numbers eq_if 9223372036854775807 0x43e0000000000000 0x0000000000000000 0x0000000000000000 false
+# numbers eq_if 9223372036854775807 0x43e0000000000000 0x3ff0000000000000 0x0000000000000000 true
+# numbers eq_if -9223372036854775808 0xc3e0000000000000 0x0000000000000000 0x0000000000000000 true
+# numbers eq_if 0 0x7ff8000000000000 0x3ff0000000000000 0x0000000000000000 false
+# numbers eq_if 0 0x7ff0000000000000 0x7ff0000000000000 0x0000000000000000 raise:numeric.invalid_tolerance
+# numbers div_ii -7 2 ok:0xc00c000000000000
+# numbers div_ii 1 0 err:numeric.division_by_zero
+# numbers floor_ii -7 2 ok:-4
+# numbers floor_ii 1 0 err:numeric.division_by_zero
+# numbers mod_ii -7 2 ok:1
+# numbers mod_ii 1 0 err:numeric.division_by_zero
+# numbers div_ff 0xc01c000000000000 0x4000000000000000 ok:0xc00c000000000000
+# numbers div_ff 0x3ff0000000000000 0x0000000000000000 err:numeric.division_by_zero
+# numbers div_ff 0x3ff0000000000000 0x8000000000000000 err:numeric.division_by_zero
+# numbers div_ff 0x7ff8000000000000 0x3ff0000000000000 ok:nan
+# numbers floor_ff 0xc01c000000000000 0x4000000000000000 ok:0xc010000000000000
+# numbers floor_ff 0x3ff0000000000000 0x0000000000000000 err:numeric.division_by_zero
+# numbers floor_ff 0x3ff0000000000000 0x8000000000000000 err:numeric.division_by_zero
+# numbers floor_ff 0x7ff8000000000000 0x3ff0000000000000 ok:nan
+# numbers mod_ff 0xc01c000000000000 0x4000000000000000 ok:0x3ff0000000000000
+# numbers mod_ff 0x3ff0000000000000 0x0000000000000000 err:numeric.division_by_zero
+# numbers mod_ff 0x3ff0000000000000 0x8000000000000000 err:numeric.division_by_zero
+# numbers mod_ff 0x7ff8000000000000 0x3ff0000000000000 ok:nan
+# numbers div_if -7 0x4000000000000000 ok:0xc00c000000000000
+# numbers div_if 1 0x0000000000000000 err:numeric.division_by_zero
+# numbers div_if 1 0x8000000000000000 err:numeric.division_by_zero
+# numbers floor_if -7 0x4000000000000000 ok:0xc010000000000000
+# numbers floor_if 1 0x0000000000000000 err:numeric.division_by_zero
+# numbers floor_if 1 0x8000000000000000 err:numeric.division_by_zero
+# numbers mod_if -7 0x4000000000000000 ok:0x3ff0000000000000
+# numbers mod_if 1 0x0000000000000000 err:numeric.division_by_zero
+# numbers mod_if 1 0x8000000000000000 err:numeric.division_by_zero
+# numbers div_fi 0xc01c000000000000 2 ok:0xc00c000000000000
+# numbers div_fi 0x3ff0000000000000 0 err:numeric.division_by_zero
+# numbers div_fi 0x7ff8000000000000 1 ok:nan
+# numbers floor_fi 0xc01c000000000000 2 ok:0xc010000000000000
+# numbers floor_fi 0x3ff0000000000000 0 err:numeric.division_by_zero
+# numbers floor_fi 0x7ff8000000000000 1 ok:nan
+# numbers mod_fi 0xc01c000000000000 2 ok:0x3ff0000000000000
+# numbers mod_fi 0x3ff0000000000000 0 err:numeric.division_by_zero
+# numbers mod_fi 0x7ff8000000000000 1 ok:nan
+# numbers floor_ii -9223372036854775808 -1 raise:numeric.out_of_range
+# numbers mod_ii -9223372036854775808 -1 ok:0
+# numbers div_ii 9007199254740993 3 ok:0x4325555555555556
+# numbers div_ff 0x3ff0000000000000 0x7ff0000000000000 ok:0x0000000000000000
+# numbers floor_if -7 0x7ff0000000000000 ok:0x8000000000000000
+# numbers mod_if -7 0x7ff0000000000000 ok:0xc01c000000000000
+# Seeded cases (seed 0x3278, 64-bit LCG). Expected comparisons use exact integers.
+# numbers cmp_if 8944370617983035495 0xb2a81e50500b746a 2
+# numbers eq_if 8944370617983035495 0xb2a81e50500b746a 0x21a1232ef1dd8df1 0x486a28308e0903ac true
+# numbers eq_ff 0xb2a81e50500b746a 0x1f8d90109aeb7a8b 0x21a1232ef1dd8df1 0x486a28308e0903ac true
+# numbers cmp_if -2579395851713642306 0xd178ced9a581e4b5 2
+# numbers eq_if -2579395851713642306 0xd178ced9a581e4b5 0x51c66d2d590b8020 0x0d286eff659ce6ef true
+# numbers eq_ff 0xd178ced9a581e4b5 0x8251ceb107a7aa52 0x51c66d2d590b8020 0x0d286eff659ce6ef true
+# numbers cmp_if -6340796721884749895 0x0ebf1594403bdbd4 0
+# numbers eq_if -6340796721884749895 0x0ebf1594403bdbd4 0x4fcbaec9d65f5193 0x2dabdadc0e2fc526 true
+# numbers eq_ff 0x0ebf1594403bdbd4 0x8a6c6f3a2fb902fd 0x4fcbaec9d65f5193 0x2dabdadc0e2fc526 true
+# numbers cmp_if -2614545806599288120 0xaa51f9bca3761e77 0
+# numbers eq_if -2614545806599288120 0xaa51f9bca3761e77 0x6718f2755b8ae53a 0x7a6b69a0994b9281 true
+# numbers eq_ff 0xaa51f9bca3761e77 0x370615edf87340fc 0x6718f2755b8ae53a 0x7a6b69a0994b9281 true
+# numbers cmp_if -2005558410269757029 0x9e53afa8d14ede8e 0
+# numbers eq_if -2005558410269757029 0x9e53afa8d14ede8e 0x7a2fcff193531245 0x18c643f3313af270 true
+# numbers eq_ff 0x9e53afa8d14ede8e 0x959d97a33839aeff 0x7a2fcff193531245 0x18c643f3313af270 true
+# numbers cmp_if 2972873205863597346 0x7a5f05e46bee0649 0
+# numbers eq_if 2972873205863597346 0x7a5f05e46bee0649 0x6491006d59d9d324 0x7df7321566647aa3 true
+# numbers eq_ff 0x7a5f05e46bee0649 0xf54c3e9894c6ecf6 0x6491006d59d9d324 0x7df7321566647aa3 true
+# numbers cmp_if 800501084519608973 0x9468e932af545718 2
+# numbers eq_if 800501084519608973 0x9468e932af545718 0x0021e38c7167b887 0x22190f52d5c0ea0a false
+# numbers eq_ff 0x9468e932af545718 0x72d79f9e6e3d9b11 0x0021e38c7167b887 0x22190f52d5c0ea0a false
+# numbers cmp_if 3246546581432709708 0xe972508a2c160cab 2
+# numbers eq_if 3246546581432709708 0xe972508a2c160cab 0x46a29a4ecb17905e 0x03cade3249e083d5 false
+# numbers eq_ff 0xe972508a2c160cab 0x0ca0543d4c3e58c0 0x46a29a4ecb17905e 0x03cade3249e083d5 false
+# numbers cmp_if -532779925784732913 0x6fd3050e5eb2f3f2 0
+# numbers eq_if -532779925784732913 0x6fd3050e5eb2f3f2 0x36a3481e37bb70d9 0x61cce632daa2fe74 true
+# numbers eq_ff 0x6fd3050e5eb2f3f2 0x2ba01bb2cbcdc7b3 0x36a3481e37bb70d9 0x61cce632daa2fe74 true
+# numbers cmp_if 981636891358292166 0x275d448752f6261d 2
+# numbers eq_if 981636891358292166 0x275d448752f6261d 0x0c935d1e74759768 0x574e644bc5b7b697 true
+# numbers eq_ff 0x275d448752f6261d 0xb8755693f62a82da 0x0c935d1e74759768 0x574e644bc5b7b697 true
+# numbers cmp_if 2951767097407743905 0x5c71a24d3d9ed79c 0
+# numbers eq_if 2951767097407743905 0x5c71a24d3d9ed79c 0x2b8bf0866715cbbb 0x2ff3f44cfe25162e false
+# numbers eq_ff 0x5c71a24d3d9ed79c 0xee934b5d9ab33965 0x2b8bf0866715cbbb 0x2ff3f44cfe25162e false
+# numbers cmp_if -6710428533028900080 0xe2e42f0ee40deb1f 2
+# numbers eq_if -6710428533028900080 0xe2e42f0ee40deb1f 0x6033e29a028936c2 0x14a4760bf29a5f69 false
+# numbers eq_ff 0xe2e42f0ee40deb1f 0x1cc40a94e5fc5dc4 0x6033e29a028936c2 0x14a4760bf29a5f69 false
+# numbers cmp_if -4437372810698147645 0x0ecb596087453896 0
+# numbers eq_if -4437372810698147645 0x0ecb596087453896 0x750247068cf2ddad 0x6d0736259bc24bb8 true
+# numbers eq_ff 0x0ecb596087453896 0xc6d2ae496e3718a7 0x750247068cf2ddad 0x6d0736259bc24bb8 true
+# numbers cmp_if -2233909854982590550 0x877db7ef7cd1b831 0
+# numbers eq_if -2233909854982590550 0x877db7ef7cd1b831 0x5ebd9cdfb32a30ec 0x53486043ed732ecb true
+# numbers eq_ff 0x877db7ef7cd1b831 0x6d9b35d959046ffe 0x5ebd9cdfb32a30ec 0x53486043ed732ecb true
+# numbers cmp_if -3038049208191667467 0x64023eb216550160 0
+# numbers eq_if -3038049208191667467 0x64023eb216550160 0x036dd3a35ce75f2f 0x793f047c6ea68d92 true
+# numbers eq_ff 0x64023eb216550160 0x6200e3e4c8e3d1f9 0x036dd3a35ce75f2f 0x793f047c6ea68d92 true
+# numbers cmp_if -3819380055016279788 0x90acc7b49410cdd3 0
+# numbers eq_if -3819380055016279788 0x90acc7b49410cdd3 0x446aa0aac4465c66 0x12d707326efa593d true
+# numbers eq_ff 0x90acc7b49410cdd3 0x0d0d8257b82f7408 0x446aa0aac4465c66 0x12d707326efa593d true
+# numbers div_ii 1030 4 ok:0x4070180000000000
+# numbers div_ff 0x408db00000000000 0xc030000000000000 ok:0xc04db00000000000
+# numbers div_if -679 0x4000000000000000 ok:0xc075380000000000
+# numbers div_fi 0x40998c0000000000 -4 ok:0xc0798c0000000000
+# numbers floor_ii -1549 1 ok:-1549
+# numbers floor_ff 0x40a98a0000000000 0xbff0000000000000 ok:0xc0a98a0000000000
+# numbers floor_if -2326 0x4030000000000000 ok:0xc062400000000000
+# numbers floor_fi 0x4080680000000000 -2 ok:0xc070700000000000
+# numbers mod_ii -329 8 ok:7
+# numbers mod_ff 0x4093080000000000 0xc000000000000000 ok:0x8000000000000000
+# numbers mod_if -2333 0x3ff0000000000000 ok:0x0000000000000000
+# numbers mod_fi 0xc083480000000000 -16 ok:0xc022000000000000
 )cases"

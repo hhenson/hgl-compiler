@@ -983,21 +983,24 @@ pub fn validate_literals(
 mod tests {
     use super::*;
 
-    /// The code of an `Invalid` error; panics on success or `Malformed`.
-    fn invalid_code<T: std::fmt::Debug>(result: Result<T, LiteralError>) -> &'static str {
-        match result {
-            Err(LiteralError::Invalid { code, .. }) => code,
-            other => panic!("expected an Invalid error, got {other:?}"),
+    /// Return the code and rule together so both checks use the same decode.
+    /// The lifetime lets the temporal decoder borrow from the input.
+    fn invalid_code_and_rule<'a, T: std::fmt::Debug>(
+        decode: fn(&'a str) -> Result<T, LiteralError>,
+        text: &'a str,
+    ) -> (&'static str, &'static str) {
+        match decode(text) {
+            Err(LiteralError::Invalid { code, rule, .. }) => (code, rule),
+            other => panic!("{text:?}: expected an Invalid error, got {other:?}"),
         }
     }
 
-    /// The rule cited by an `Invalid` error; panics on success or
-    /// `Malformed`.
-    fn invalid_rule<T: std::fmt::Debug>(result: Result<T, LiteralError>) -> &'static str {
-        match result {
-            Err(LiteralError::Invalid { rule, .. }) => rule,
-            other => panic!("expected an Invalid error, got {other:?}"),
-        }
+    /// Return just the code when the test checks no rule.
+    fn invalid_code<'a, T: std::fmt::Debug>(
+        decode: fn(&'a str) -> Result<T, LiteralError>,
+        text: &'a str,
+    ) -> &'static str {
+        invalid_code_and_rule(decode, text).0
     }
 
     #[test]
@@ -1151,14 +1154,13 @@ mod tests {
             Ok(MAX_INTEGER_MAGNITUDE)
         );
         assert_eq!(
-            invalid_code(decode_integer("9223372036854775809")),
-            codes::NUMBER_INTEGER_RANGE
+            invalid_code_and_rule(decode_integer, "9223372036854775809"),
+            (codes::NUMBER_INTEGER_RANGE, "LEX-7")
         );
         assert_eq!(
-            invalid_code(decode_integer("99999999999999999999999999")),
+            invalid_code(decode_integer, "99999999999999999999999999"),
             codes::NUMBER_INTEGER_RANGE
         );
-        assert_eq!(invalid_rule(decode_integer("9223372036854775809")), "LEX-7");
         for text in ["12a", "", "1.5", "1e5", "1h", "-1", "+1", " 1"] {
             assert_eq!(decode_integer(text), Err(LiteralError::Malformed), "{text}");
         }
@@ -1190,15 +1192,14 @@ mod tests {
             "0x1_0000_0000_0000_0000",
         ] {
             assert_eq!(
-                invalid_code(decode_integer(text)),
-                codes::NUMBER_INTEGER_RANGE,
+                invalid_code_and_rule(decode_integer, text),
+                (codes::NUMBER_INTEGER_RANGE, "LEX-23"),
                 "{text}"
             );
-            assert_eq!(invalid_rule(decode_integer(text)), "LEX-23", "{text}");
         }
         let binary_over = format!("0b1{}1", "0".repeat(62));
         assert_eq!(
-            invalid_code(decode_integer(&binary_over)),
+            invalid_code(decode_integer, &binary_over),
             codes::NUMBER_INTEGER_RANGE
         );
 
@@ -1217,7 +1218,7 @@ mod tests {
         assert_eq!(decode_float("2.5E-3"), Ok(0.0025));
         assert_eq!(decode_float("1.7976931348623157e308"), Ok(f64::MAX));
         assert_eq!(
-            invalid_code(decode_float("1e309")),
+            invalid_code(decode_float, "1e309"),
             codes::NUMBER_FLOAT_RANGE
         );
         // LEX-22.
@@ -1243,14 +1244,13 @@ mod tests {
         assert_eq!(decode_float("0.1"), Ok(0.1));
         // Rounding to infinity is rejected.
         assert_eq!(
-            invalid_code(decode_float("1e400")),
-            codes::NUMBER_FLOAT_RANGE
+            invalid_code_and_rule(decode_float, "1e400"),
+            (codes::NUMBER_FLOAT_RANGE, "LEX-20")
         );
-        assert_eq!(invalid_rule(decode_float("1e400")), "LEX-20");
         // The largest f64 is 1.797...e308; halfway to the next power of two
         // rounds up to infinity.
         assert_eq!(
-            invalid_code(decode_float("1.7976931348623159e308")),
+            invalid_code(decode_float, "1.7976931348623159e308"),
             codes::NUMBER_FLOAT_RANGE
         );
         // Rounding to zero or to a subnormal is accepted.
@@ -1297,7 +1297,7 @@ mod tests {
             "9223372036854775808D",
         ] {
             assert_eq!(
-                invalid_code(decode_tenor(text)),
+                invalid_code(decode_tenor, text),
                 codes::TENOR_INVALID,
                 "{text}"
             );
@@ -1347,57 +1347,33 @@ mod tests {
         assert_eq!(decode_duration("1.0us"), Ok(1));
         // 0.25 of a day is six hours exactly.
         assert_eq!(decode_duration("0.25d"), Ok(6 * 3_600_000_000));
-        assert_eq!(
-            invalid_code(decode_duration("0.5us")),
-            codes::DURATION_INVALID
-        );
-        assert_eq!(
-            invalid_code(decode_duration("0.0000001s")),
-            codes::DURATION_INVALID
-        );
-        assert_eq!(
-            invalid_code(decode_duration("0.3333333333333333333333d")),
-            codes::DURATION_INVALID
-        );
+        for text in ["0.5us", "0.0000001s", "0.3333333333333333333333d"] {
+            let code = invalid_code(decode_duration, text);
+            assert_eq!(code, codes::DURATION_INVALID, "{text}");
+        }
     }
 
     #[test]
     fn duration_units_descend_and_do_not_repeat() {
         // LEX-13.
-        assert_eq!(
-            invalid_code(decode_duration("30m1h")),
-            codes::DURATION_INVALID
-        );
-        assert_eq!(
-            invalid_code(decode_duration("1us1ms")),
-            codes::DURATION_INVALID
-        );
-        assert_eq!(
-            invalid_code(decode_duration("1h2h")),
-            codes::DURATION_INVALID
-        );
-        assert_eq!(
-            invalid_code(decode_duration("1.5h30m")),
-            codes::DURATION_INVALID
-        );
+        for text in ["30m1h", "1us1ms", "1h2h", "1.5h30m"] {
+            let code = invalid_code(decode_duration, text);
+            assert_eq!(code, codes::DURATION_INVALID, "{text}");
+        }
     }
 
     #[test]
     fn durations_stay_in_the_signed_64_bit_domain() {
         // TYPE-2: signed 64-bit microseconds.
         assert_eq!(decode_duration("9223372036854775807us"), Ok(i64::MAX));
-        assert_eq!(
-            invalid_code(decode_duration("9223372036854775808us")),
-            codes::DURATION_INVALID
-        );
-        assert_eq!(
-            invalid_code(decode_duration("106751992d")),
-            codes::DURATION_INVALID
-        );
-        assert_eq!(
-            invalid_code(decode_duration("99999999999999999999999999s")),
-            codes::DURATION_INVALID
-        );
+        for text in [
+            "9223372036854775808us",
+            "106751992d",
+            "99999999999999999999999999s",
+        ] {
+            let code = invalid_code(decode_duration, text);
+            assert_eq!(code, codes::DURATION_INVALID, "{text}");
+        }
     }
 
     #[test]
@@ -1438,35 +1414,19 @@ mod tests {
             decode_temporal("@2000-02-29").is_ok(),
             "2000 is a leap year"
         );
-        assert_eq!(
-            invalid_code(decode_temporal("@2026-02-29")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@1900-02-29")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@2026-04-31")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@2026-13-01")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@2026-00-10")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@2026-01-00")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        // TYPE-2: years 1 to 9999.
-        assert_eq!(
-            invalid_code(decode_temporal("@0000-01-01")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
+        for text in [
+            "@2026-02-29",
+            "@1900-02-29",
+            "@2026-04-31",
+            "@2026-13-01",
+            "@2026-00-10",
+            "@2026-01-00",
+            // TYPE-2: years 1 to 9999.
+            "@0000-01-01",
+        ] {
+            let code = invalid_code(decode_temporal, text);
+            assert_eq!(code, codes::DATE_TIME_INVALID_FIELD, "{text}");
+        }
         assert!(decode_temporal("@0001-01-01").is_ok());
         assert!(decode_temporal("@9999-12-31").is_ok());
     }
@@ -1505,22 +1465,10 @@ mod tests {
     #[test]
     fn times_exclude_twenty_four_hundred_and_leap_seconds() {
         // LEX-11.
-        assert_eq!(
-            invalid_code(decode_temporal("@24:00:00")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@24:00")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@23:59:60")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
-        assert_eq!(
-            invalid_code(decode_temporal("@12:60")),
-            codes::DATE_TIME_INVALID_FIELD
-        );
+        for text in ["@24:00:00", "@24:00", "@23:59:60", "@12:60"] {
+            let code = invalid_code(decode_temporal, text);
+            assert_eq!(code, codes::DATE_TIME_INVALID_FIELD, "{text}");
+        }
     }
 
     #[test]
@@ -1559,11 +1507,10 @@ mod tests {
             "@2026-09-03T09:30-99:00",
         ] {
             assert_eq!(
-                invalid_code(decode_temporal(text)),
-                codes::DATE_TIME_INVALID_FIELD,
+                invalid_code_and_rule(decode_temporal, text),
+                (codes::DATE_TIME_INVALID_FIELD, "LEX-19"),
                 "{text}"
             );
-            assert_eq!(invalid_rule(decode_temporal(text)), "LEX-19", "{text}");
         }
         // LEX-11: "A zoned datetime may leave out its offset". A date alone
         // takes no zone.
@@ -1604,11 +1551,10 @@ mod tests {
             "@9999-12-31T23:59:59.999999-01:00",
         ] {
             assert_eq!(
-                invalid_code(decode_temporal(text)),
-                codes::DATE_TIME_INSTANT_RANGE,
+                invalid_code_and_rule(decode_temporal, text),
+                (codes::DATE_TIME_INSTANT_RANGE, "LEX-19"),
                 "{text}"
             );
-            assert_eq!(invalid_rule(decode_temporal(text)), "LEX-19", "{text}");
         }
     }
 
@@ -1624,11 +1570,11 @@ mod tests {
         );
 
         assert_eq!(
-            invalid_code(decode_temporal("@[Europe/..]")),
+            invalid_code(decode_temporal, "@[Europe/..]"),
             codes::DATE_TIME_INVALID_ZONE
         );
         assert_eq!(
-            invalid_code(decode_temporal("@[./London]")),
+            invalid_code(decode_temporal, "@[./London]"),
             codes::DATE_TIME_INVALID_ZONE
         );
         assert!(
@@ -1640,7 +1586,7 @@ mod tests {
         assert!(decode_temporal(&longest).is_ok());
         let too_long = format!("@[{}]", "a".repeat(256));
         assert_eq!(
-            invalid_code(decode_temporal(&too_long)),
+            invalid_code(decode_temporal, &too_long),
             codes::DATE_TIME_INVALID_ZONE
         );
 
@@ -1656,11 +1602,10 @@ mod tests {
             "@2026-09-03T09:30[Europe//London]",
         ] {
             assert_eq!(
-                invalid_code(decode_temporal(text)),
-                codes::DATE_TIME_INVALID_ZONE,
+                invalid_code_and_rule(decode_temporal, text),
+                (codes::DATE_TIME_INVALID_ZONE, "LEX-12"),
                 "{text}"
             );
-            assert_eq!(invalid_rule(decode_temporal(text)), "LEX-12", "{text}");
         }
 
         // A character outside the zone alphabet, or no closing bracket, is

@@ -15,6 +15,7 @@
 
 use crate::numbers::ByNumber;
 use crate::piece::Cx;
+use crate::stored::registered;
 
 /// The end of a list.
 const NONE: u32 = u32::MAX;
@@ -22,6 +23,10 @@ const NONE: u32 = u32::MAX;
 /// What one who asked keeps of it: the place of its want, or nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Want(u32);
+
+registered! {
+    [] Want { Self(at) }
+}
 
 impl Want {
     /// It wants no key.
@@ -85,6 +90,10 @@ pub(crate) struct Wants {
     /// The keys that got their first want or lost their last one since
     /// [`settle`](Self::settle).
     changed: Vec<u32>,
+}
+
+registered! {
+    [] Wants { Self { dicts, heads, free_heads, entries, free, members, changed } }
 }
 
 impl Wants {
