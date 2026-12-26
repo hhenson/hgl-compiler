@@ -2,7 +2,7 @@
 mod network;
 
 use hgl_net::{
-    ChannelId, ProcessId, Time, frame, link, mux,
+    ChannelId, ProcessId, SessionId, Time, frame, link, mux,
     session::{Event, Reason, Session, Settings},
 };
 use network::Network;
@@ -470,6 +470,146 @@ fn periodic(seed: u64) {
 #[test]
 fn admitted_turns_meet_the_scheduled_bound() {
     replay(periodic);
+}
+
+fn dial(session: &mut Session) -> link::Attempt {
+    session.tick(Time::default(), 0).unwrap();
+    let Some(Event::Dial(a)) = session.poll() else {
+        panic!("missing initial dial")
+    };
+    a
+}
+
+fn handshake(session: &mut Session, now: Time, a: link::Attempt) -> Vec<u8> {
+    let mut buf = [0; BLOCK];
+    let n = session.write(now, a, &mut buf, |_, _| panic!()).unwrap();
+    assert!(n > frame::HEADER_LEN);
+    buf[..n].to_vec()
+}
+
+// A repeated link message still needs a fresh frame sequence (#3529).
+fn repeat(
+    session: &mut Session,
+    now: Time,
+    a: link::Attempt,
+    sequence: u64,
+    message: link::Message,
+) {
+    let mut writer = frame::Writer::new(settings().frame).unwrap();
+    let mut buf = [0; BLOCK];
+    let bytes = message.encode();
+    let head = frame::MessageHead {
+        kind: frame::Kind::Control,
+        session: SessionId(0),
+        channel: ChannelId(0),
+        sequence,
+    };
+    writer
+        .start(now, head, 0, bytes.len() as u32, &bytes)
+        .unwrap();
+    let n = writer.write(now, &mut buf);
+    assert_eq!(session.read(now, a, &buf[..n], |_| panic!()), Ok(n));
+}
+
+// #3528.2, #3546.1, #3642. The first close is still in flight when H
+// receives both choices. Its single reply slot must follow the winner.
+#[test]
+fn crossed_choices_replace_the_unsent_accept() {
+    let (l, h) = (ProcessId(1), ProcessId(2));
+    let mut low = Session::new(l, h, settings()).unwrap();
+    let mut high = Session::new(h, l, settings()).unwrap();
+    let (first, winner) = (dial(&mut low), dial(&mut high));
+    let opened = Time(MS);
+    low.opened(opened, first, opened).unwrap();
+    let old = handshake(&mut low, opened, first);
+    low.broken(opened, first).unwrap();
+    assert_eq!(low.poll(), Some(Event::Close(first)));
+    low.opened(opened, winner, opened).unwrap();
+    let new = handshake(&mut low, opened, winner);
+
+    let now = Time(2 * MS);
+    high.opened(now, first, opened).unwrap();
+    high.opened(now, winner, opened).unwrap();
+    assert_eq!(high.read(now, first, &old, |_| panic!()), Ok(old.len()));
+    assert_eq!(high.read(now, winner, &new, |_| panic!()), Ok(new.len()));
+    assert_eq!(high.poll(), Some(Event::Close(first)));
+    let accept = handshake(&mut high, now, winner);
+    low.read(now, winner, &accept, |_| panic!()).unwrap();
+    let confirm = handshake(&mut low, now, winner);
+    high.read(now, winner, &confirm, |_| panic!()).unwrap();
+    // An earlier step repeated now cannot displace the final Confirmed.
+    repeat(
+        &mut high,
+        now,
+        winner,
+        2,
+        link::Message::Choose(SessionId(2)),
+    );
+    let confirmed = handshake(&mut high, now, winner);
+    low.read(now, winner, &confirmed, |_| panic!()).unwrap();
+    for session in [&mut low, &mut high] {
+        assert_eq!(session.poll(), Some(Event::Live(winner, SessionId(2))));
+    }
+}
+
+// #3546.3–4, #3642. Repeat a valid handshake record with fresh frame
+// numbers. Even a continuous stream must leave the admitted turn available.
+#[test]
+fn live_replies_yield_to_admitted_turns() {
+    use link::Message::{Accept, Choose, Confirm, Confirmed};
+    for (side, repeats) in [(0, 1), (1, 1), (0, 87), (1, 87)] {
+        let mut pair = Pair::new(
+            0,
+            network::Settings {
+                spread: 0,
+                ..carrier()
+            },
+        );
+        pair.run(16);
+        let a = pair.connected();
+        let id = pair.peers[side].open(pair.net.now());
+        pair.run(10);
+        let now = pair.net.now();
+        assert!(pair.peers[side].streams[&id].accepted);
+        let session = &mut pair.peers[side].session;
+        let (_, s) = session.live().unwrap();
+        let period = MS * 24;
+        session
+            .admit_urgent(mux::UrgentSlots::default(), 1, period, URGENT)
+            .unwrap();
+        session.ready_urgent(now, id).unwrap();
+
+        // Two incoming handshake frames, then the mux ACCEPT.
+        for sequence in 3..3 + repeats {
+            let message = match (side, sequence % 2) {
+                (0, _) => Accept(s),
+                (_, 0) => Choose(s),
+                _ => Confirm(s),
+            };
+            repeat(session, now, a, sequence, message);
+        }
+        let mut buf = [0; BLOCK];
+        let n = session
+            .write(now, a, &mut buf, |channel, out| {
+                assert_eq!(channel, id);
+                out[..URGENT].fill(1);
+                mux::Fill {
+                    written: URGENT,
+                    more: false,
+                }
+            })
+            .unwrap();
+        assert_eq!(n, HEADER + URGENT);
+        assert_eq!(mux::record_channel(&buf[frame::HEADER_LEN..n]), Ok(id));
+        // hgl_std#134 §3. Answer duplicates once the writer is idle.
+        let reply = handshake(session, now, a);
+        let expected = if side == 0 { Confirm(s) } else { Confirmed(s) };
+        assert_eq!(
+            link::Message::decode(&reply[frame::HEADER_LEN..]),
+            Ok(expected)
+        );
+        assert_eq!(session.write(now, a, &mut buf, |_, _| panic!()), Ok(0));
+    }
 }
 
 // #3528.4, #3546.1, hgl_std#134 §3. The higher peer missed choice 2.
