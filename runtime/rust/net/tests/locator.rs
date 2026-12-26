@@ -2070,6 +2070,12 @@ fn polling_between_two_inputs_at_d_keeps_both_sessions() {
 // the retry and the answer deadline. The same check must still get out.
 #[test]
 fn a_challenge_retry_crosses_an_unrelated_save() {
+    for tick_first in [false, true] {
+        retry_during_save(tick_first);
+    }
+}
+
+fn retry_during_save(tick_first: bool) {
     let mut w = World::new(settings());
     let first = w.grant_a();
     w.claim(B);
@@ -2090,8 +2096,13 @@ fn a_challenge_retry_crosses_an_unrelated_save() {
     assert_eq!(retry, lost);
     assert_eq!(w.locator.deadline(), Some(at(1000)));
     let reply = w.clients[A].answer(w.now, &retry.1).unwrap();
-    w.locator.answer(at(1000), process(A), &reply).unwrap();
-    w.tick(1000);
+    if tick_first {
+        w.tick(1000);
+        assert!(w.locator.answer(w.now, process(A), &reply).is_err());
+    } else {
+        w.locator.answer(at(1000), process(A), &reply).unwrap();
+        w.tick(1000);
+    }
     assert_eq!(w.locator.poll(w.now).unwrap(), None);
     w.tick(1100);
     save.clone()
@@ -2100,6 +2111,23 @@ fn a_challenge_retry_crosses_an_unrelated_save() {
     w.locator
         .persisted(w.now, save.high, save.revision)
         .unwrap();
+    if tick_first {
+        let successor = w.locator.owner(NAME).unwrap().clone();
+        assert_eq!(successor.process, process(B));
+        assert_eq!(
+            w.notice(A),
+            Some(Notice::Retired(NAME.into(), successor.clone()))
+        );
+        assert_eq!(
+            w.after_check(B),
+            Some(Notice::Granted(NAME.into(), successor.grant))
+        );
+        assert_eq!(
+            w.disk.as_ref().unwrap().current[NAME].as_ref(),
+            Some(&successor)
+        );
+        return;
+    }
     assert_eq!(
         w.notice(B),
         Some(Notice::Rejected(NAME.into(), first.clone()))
@@ -2151,4 +2179,139 @@ fn takeover_commit_checks_the_attempt_nonce_and_durable_holder() {
         w.disk.unwrap().current[NAME].as_ref().unwrap().process,
         process(B)
     );
+}
+
+// #3534.3,5 and #127/186949. After a lost refusal the first replay
+// admits "a" ahead of "z". A refusal says nothing about the live grant.
+#[test]
+fn watch_full_keeps_live_traffic_and_replays_the_refused_watch() {
+    for window in [1, 2] {
+        let mut w = World::new(Settings {
+            names: 2,
+            window,
+            ..settings()
+        });
+        w.locator = Locator::new(
+            w.now,
+            w.reserved.unwrap(),
+            Settings {
+                names: 1,
+                ..settings()
+            },
+        )
+        .unwrap();
+        for i in [A, CALLER] {
+            w.locator.connect(w.now, peer(i)).unwrap();
+        }
+        w.clients[A].register(w.now, "z", "host").unwrap();
+        w.deliver(A);
+        let z = w.locator.owner("z").unwrap().clone();
+        assert_eq!(w.notice(A), Some(Notice::Granted("z".into(), z.grant)));
+        w.deliver(A);
+        w.clients[CALLER].watch(w.now, "z").unwrap();
+        w.deliver(CALLER);
+        let snapshot = Notice::Current("z".into(), Some(z.clone()));
+        assert_eq!(w.notice(CALLER), Some(snapshot.clone()));
+        w.clients[CALLER]
+            .enqueue(w.now, "z", &z, Delivery::Reply(7))
+            .unwrap();
+        w.clients[CALLER].watch(w.now, "a").unwrap();
+        w.deliver(CALLER);
+        let lost = w.response(CALLER);
+        w.locator.disconnect(w.now, peer(CALLER)).unwrap();
+        w.clients[CALLER].disconnect(w.now, peer(CALLER)).unwrap();
+        let p = rejoin(&mut w, CALLER, 0);
+        assert!(w.clients[CALLER].receive(w.now, p, &lost).is_err());
+        for expected in [
+            Notice::Current("a".into(), None),
+            Notice::WatchFull("z".into()),
+        ] {
+            let request = w.request(CALLER);
+            w.locator.receive(w.now, p, &request, |_, _| false).unwrap();
+            let response = w.response_from(p);
+            let c = &mut w.clients[CALLER];
+            assert_eq!(c.receive(w.now, p, &response), Ok(Some(expected)));
+            assert_eq!(c.receive(w.now, p, &response), Ok(None));
+        }
+        let c = &mut w.clients[CALLER];
+        assert_eq!(c.known("z"), Some(&z));
+        c.enqueue(w.now, "z", &z, Delivery::Update(8)).unwrap();
+        assert_eq!(c.take(w.now, "z"), Some(Delivery::Reply(7)));
+        let ack = w.request(CALLER);
+        w.locator.receive(w.now, p, &ack, |_, _| false).unwrap();
+        assert_eq!(w.poll(), None);
+        assert_eq!(w.clients[CALLER].poll(w.now), None);
+
+        w.locator.disconnect(w.now, p).unwrap();
+        w.clients[CALLER].disconnect(w.now, p).unwrap();
+        let fresh = Peer {
+            session: SessionId(99),
+            ..p
+        };
+        w.locator.connect(w.now, fresh).unwrap();
+        w.clients[CALLER]
+            .connect(w.now, fresh.session, w.locator.epoch(), Duration::ZERO)
+            .unwrap();
+        for expected in [snapshot, Notice::WatchFull("a".into())] {
+            let request = w.request(CALLER);
+            w.locator
+                .receive(w.now, fresh, &request, |_, _| false)
+                .unwrap();
+            assert_eq!(w.notice_from(fresh), Some(expected));
+        }
+        assert_eq!(
+            w.clients[CALLER].take(w.now, "z"),
+            Some(Delivery::Update(8))
+        );
+    }
+}
+
+// #134 §§3,8. A's inbound deadline and the contest end coincide.
+// C either disconnects explicitly or is one millisecond overdue in poll.
+#[test]
+fn disconnect_at_d_cannot_expire_another_peer_or_its_graph_answer() {
+    for explicit in [true, false] {
+        for close_first in [true, false] {
+            let mut w = World::new(settings());
+            let owner = w.grant_a();
+            w.locator.activity(at(1), peer(A), true).unwrap();
+            if explicit {
+                w.locator.activity(at(1), peer(CALLER), true).unwrap();
+            }
+            w.tick(5251);
+            for i in [A, CALLER] {
+                w.locator.activity(w.now, peer(i), false).unwrap();
+            }
+            w.claim(B);
+            let check = w.challenge().1;
+            assert_eq!(w.notice(B), None);
+            w.tick(5751);
+            assert_eq!(w.challenge().1, check);
+            let reply = w.clients[A].answer(w.now, &check).unwrap();
+            w.now = at(6251);
+            for closing in [close_first, !close_first] {
+                if closing {
+                    if explicit {
+                        w.locator.disconnect(w.now, peer(CALLER)).unwrap();
+                    } else {
+                        assert_eq!(
+                            w.poll(),
+                            Some(Action::Session(Traffic::Close(peer(CALLER))))
+                        );
+                    }
+                } else {
+                    w.locator.activity(w.now, peer(A), true).unwrap();
+                    w.locator.answer(w.now, process(A), &reply).unwrap();
+                    assert_eq!(
+                        w.notice(B),
+                        Some(Notice::Rejected(NAME.into(), owner.clone()))
+                    );
+                }
+            }
+            w.tick(6251);
+            assert_eq!(w.poll(), None);
+            assert_eq!(w.locator.owner(NAME), Some(&owner));
+            w.locator.activity(w.now, peer(A), true).unwrap();
+        }
+    }
 }

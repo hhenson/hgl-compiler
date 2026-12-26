@@ -4,6 +4,7 @@ use super::{
     Error, Fence, Grant, Holder, Owner, Peer, ProcessId, SessionId, Settings, Time, Traffic, full,
 };
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::time::Duration;
 
 /// A local result of handling a locator message.
@@ -19,7 +20,8 @@ pub enum Notice {
     Full(String),
     /// The attempt's epoch ended. Only an explicit new claim can compete.
     Expired(String),
-    /// No capacity for this watch.
+    /// No capacity for this watch on this session. Keep the live binding
+    /// and retry the watch on reconnect.
     WatchFull(String),
     /// The saved registration has been withdrawn. Stop this service.
     Withdrawn(String),
@@ -81,6 +83,7 @@ pub struct Client {
     epoch: u32,
     settings: Settings,
     names: BTreeMap<String, Interest>,
+    replay_from: String,
     session: Option<Session>,
     resume: Option<Time>,
 }
@@ -93,6 +96,7 @@ impl Client {
             epoch: 0,
             settings: settings.validate()?,
             names: BTreeMap::new(),
+            replay_from: String::new(),
             session: None,
             resume: None,
         })
@@ -180,6 +184,8 @@ impl Client {
     }
 
     /// Lookup and keep watching. Watch and snapshot are one operation.
+    /// A full session reports [`Notice::WatchFull`]. The next session
+    /// replays all interests, starting at the last refused name.
     pub fn watch(&mut self, _now: Time, name: &str) -> Result<(), Error> {
         let entry = self.interest(name)?;
         if !entry.watch {
@@ -260,9 +266,10 @@ impl Client {
         let expired = matches!(message, Message::Expired(..));
         let notice = match message {
             Message::WatchFull(name) => {
-                let i = self.interest_mut(&name)?;
-                i.watch = false;
-                i.install(None);
+                self.watched(&name)?;
+                // The session's watch slots stay full until disconnect.
+                // Rotate replay so a full prefix cannot starve this name.
+                self.replay_from.clone_from(&name);
                 Notice::WatchFull(name)
             }
             Message::Withdrawn(name, start)
@@ -407,26 +414,31 @@ impl Client {
     pub fn poll(&mut self, now: Time) -> Option<Traffic> {
         let session = self.session.as_mut()?;
         if self.resume.is_none() && !session.expired(now) {
-            for (name, i) in &mut self.names {
-                if !session.room() {
-                    break;
-                }
-                if let Some(r) = &mut i.registration
-                    && r.pending
-                {
-                    session.send(Message::Register(
-                        name.clone(),
-                        r.address.clone(),
-                        i.start,
-                        *r.epoch.get_or_insert(self.epoch),
-                        r.grant,
-                    ));
-                    r.sent = Some(now);
-                    r.pending = false;
-                }
-                if session.room() && i.pending {
-                    session.send(Message::Watch(name.clone()));
-                    i.pending = false;
+            // Walk from the last refusal to the end, then wrap once.
+            // The empty initial cursor sorts before every valid name.
+            let start = self.replay_from.as_str();
+            'replay: for range in [(Included(start), Unbounded), (Unbounded, Excluded(start))] {
+                for (name, i) in self.names.range_mut::<str, _>(range) {
+                    if !session.room() {
+                        break 'replay;
+                    }
+                    if let Some(r) = &mut i.registration
+                        && r.pending
+                    {
+                        session.send(Message::Register(
+                            name.clone(),
+                            r.address.clone(),
+                            i.start,
+                            *r.epoch.get_or_insert(self.epoch),
+                            r.grant,
+                        ));
+                        r.sent = Some(now);
+                        r.pending = false;
+                    }
+                    if session.room() && i.pending {
+                        session.send(Message::Watch(name.clone()));
+                        i.pending = false;
+                    }
                 }
             }
         }
