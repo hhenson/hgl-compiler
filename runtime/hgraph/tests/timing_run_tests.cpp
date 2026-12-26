@@ -9,6 +9,8 @@
 #include <hgraph/types/generated.h>
 
 #include <chrono>
+#include <optional>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -19,6 +21,7 @@ using namespace std::chrono_literals;
 
 using hglrt_test::Commands;
 using hglrt_test::Later;
+using hglrt_test::replayed;
 using hglrt_test::start;
 
 /// Publishes a dictionary for each command but 0, and loses it at a 0.
@@ -94,6 +97,87 @@ TEST_CASE("a collection's loss is a wake, once (TIME-3, TIME-11, END-4, hgl-comp
 TEST_CASE("a node that starts as its input's producer clears lost nothing (CTRL-2, END-4)") {
     CHECK(watched(start + 1us, false) ==
           std::vector<Loss>{{start, true, true}, {start + 1us, false, false}, {start + 2us, false, false}});
+}
+
+using Growing = hgraph::TSL<hgraph::TS<i64>>;
+using WithList = hgraph::UnNamedTSB<hgraph::Field<"items", Growing>>;
+
+enum class BeforeGrowth { Held, Arrived, Vacant, Cleared };
+
+/// Publishes [] at step 0 or 1 if called for, then grows to vacant slots.
+template <class S>
+struct GrowVacant {
+    static constexpr auto name = "test::grow_vacant";
+    static inline BeforeGrowth before;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<S> out) {
+        const auto list = [&] {
+            if constexpr (std::is_same_v<S, Growing>) {
+                return out;
+            } else {
+                return hglrt::child<0>(out);
+            }
+        }();
+        if ((step.value() == 0 && (before == BeforeGrowth::Held || before == BeforeGrowth::Cleared)) ||
+            (step.value() == 1 && before == BeforeGrowth::Arrived)) {
+            hglrt::publish(list, hglrt::list<i64>{});
+        }
+        if (step.value() == 2) {
+            if (before == BeforeGrowth::Cleared) {
+                hglrt::fn_invalidate(out);
+            }
+            hglrt::publish(list, hglrt::list_delta<hglrt::list<i64>>{.size_modified = 2});
+        }
+    }
+};
+
+/// Separates a skipped reader evaluation from a capture's lifetime (ERR-8).
+template <class S>
+struct WatchGrowth {
+    static constexpr auto name = "test::watch_growth";
+    static inline hglrt::InputRecord record;
+    static inline std::optional<bool> lost_at_growth;
+
+    static void eval(hgraph::In<"items", S, hgraph::InputValidity::Unchecked> items,
+                     hgraph::In<"step", hgraph::TS<i64>> step) {
+        if (step.value() == 1 && GrowVacant<S>::before != BeforeGrowth::Cleared) {
+            // Model a pass cut short by a failure before the watch was updated.
+            hglrt::count_failure();
+            return;
+        }
+        const hglrt::LossWatch loss{items, record, start};
+        if (step.value() == 2) {
+            lost_at_growth = loss.lost();
+        }
+    }
+};
+
+template <class S>
+std::optional<bool> loss_at_growth(BeforeGrowth before) {
+    GrowVacant<S>::before = before;
+    WatchGrowth<S>::record = {};
+    WatchGrowth<S>::lost_at_growth.reset();
+    (void)hglrt::testing::run(
+        [](hgraph::Wiring& wiring, datetime) {
+            const auto step = replayed(wiring, hglrt::testing::Dense<i64>{0, 1, 2});
+            const auto items = hgraph::wire<GrowVacant<S>>(wiring, step);
+            hgraph::wire<WatchGrowth<S>>(wiring, items, step);
+        },
+        {});
+    return WatchGrowth<S>::lost_at_growth;
+}
+
+TEST_CASE("vacant growth loses an empty publication across a skipped evaluation (TIME-3, END-7, ERR-8)") {
+    CHECK(loss_at_growth<Growing>(BeforeGrowth::Held) == true);
+    CHECK(loss_at_growth<Growing>(BeforeGrowth::Arrived) == true);
+    CHECK(loss_at_growth<Growing>(BeforeGrowth::Vacant) == false);
+    CHECK(loss_at_growth<WithList>(BeforeGrowth::Arrived) == true);
+    CHECK(loss_at_growth<WithList>(BeforeGrowth::Vacant) == false);
+}
+
+TEST_CASE("clearing an empty list before vacant growth still loses a value (TIME-3, TIME-7, END-7)") {
+    CHECK(loss_at_growth<Growing>(BeforeGrowth::Cleared) == true);
+    CHECK(loss_at_growth<WithList>(BeforeGrowth::Cleared) == true);
 }
 
 /// A tuple of no position, hgraph's bundle of no field as a struct with no

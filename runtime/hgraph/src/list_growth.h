@@ -1,5 +1,5 @@
-// The previous validity of a zero-length list that grew in the current cycle.
-// The HGL publisher sees it before the resize overwrites hgraph's evidence.
+// The previous validity of a list that grew from zero in the current cycle.
+// The HGL writer records it before growing the list or clearing its storage.
 #pragma once
 
 #include <hgraph/types/time_series/ts_data/base_view.h>
@@ -18,10 +18,10 @@ class ListGrowth {
     ListGrowth(const ListGrowth&) = delete;
     ListGrowth& operator=(const ListGrowth&) = delete;
 
-    /// Records the validity an owned list had before its first resize.
+    /// Records an owned list's validity before a clear or growth from zero.
     static void record(const hgraph::TSDataView& list, hgraph::DateTime now);
     /// Reads that evidence for the same list in the same cycle, when known.
-    [[nodiscard]] static std::optional<bool> was_empty(const hgraph::TSDataView& list, hgraph::DateTime now);
+    [[nodiscard]] static std::optional<bool> was_valid(const hgraph::TSDataView& list, hgraph::DateTime now);
 
   private:
     ListGrowth* previous_;

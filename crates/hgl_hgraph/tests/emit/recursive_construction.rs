@@ -14,10 +14,10 @@ struct Pair {
     a: i64
     b: i64
 }
-struct Wrap<T>: Base requires T != bool { item: Base? = null }
-struct OptAny<T> requires T != bool { item: any? = null }
-struct BoxAny<T> requires T != bool { item: any }
-struct DefaultAny<T> requires T != bool { item: any = DefaultAny<Pair>(item: 1) }
+struct Wrap<T>: Base requires list<T> == list<T> { item: Base? = null }
+struct OptAny<T> requires list<T> == list<T> { item: any? = null }
+struct BoxAny<T> requires list<T> == list<T> { item: any }
+struct DefaultAny<T> requires list<T> == list<T> { item: any = DefaultAny<Pair>(item: 1) }
 
 fn inherited() -> bool => Wrap<atomic<Pair>>(item: Wrap<Pair>()).item != null
 fn optional() -> bool => OptAny<atomic<Pair>>(item: OptAny<Pair>()).item != null

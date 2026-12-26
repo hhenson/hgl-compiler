@@ -563,8 +563,8 @@ void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::
 /// without that.
 void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
 
-/// TIME-3, END-7, ERR-8: saves whether a list held [] before growth.
-void remember_empty_list(const hgraph::TSOutputView& list);
+/// TIME-3, END-7, ERR-8: saves what was valid before changing a list.
+void remember_list_value(const hgraph::TSOutputView& list);
 
 /// Tells the enclosing list that `part`, a position dropped and given again in
 /// one evaluation, lost its earlier value when `withdraw_tail` cleared it
@@ -683,7 +683,7 @@ template <class O>
 void resized(const O& out, std::size_t size) {
     const std::size_t held = out.size();
     if (held == 0 && size != 0) {
-        remember_empty_list(out.base());
+        remember_list_value(out.base());
     }
     withdraw_tail(out.base(), size);
     out.resize(size);

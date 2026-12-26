@@ -233,7 +233,7 @@ const ONE_FIELD_ANY_SOURCE: &str = concat!(
     "struct OptAny { item: any? = null }\n",
     "struct Box<T> { item: T }\n",
     "struct Payload { n: i64 }\n",
-    "struct DefaultAny<T> requires T != bool { item: any = DefaultAny<Payload>(item: 1) }\n",
+    "struct DefaultAny<T> requires list<T> == list<T> { item: any = DefaultAny<Payload>(item: 1) }\n",
     "fn given() -> bool => DefaultAny<atomic<Payload>>(item: DefaultAny<Payload>(item: 2)).item == DefaultAny<Payload>(item: 2)\n",
     "fn defaulted() -> bool => DefaultAny<atomic<Payload>>().item == DefaultAny<Payload>(item: 1)\n",
     "fn distinct() -> bool => DefaultAny<atomic<Payload>>(item: DefaultAny<str>(item: 3)).item == DefaultAny<str>(item: 3)\n",
