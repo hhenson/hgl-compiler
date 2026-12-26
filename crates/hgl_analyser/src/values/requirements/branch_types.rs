@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::terms::{IterationKind, Operand, Predicate};
+use crate::body::terms::{IterationKind, Predicate};
 use crate::body::walk::Edge;
 use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
 use crate::hir::{FIELD_LOOP_LOCAL_PREFIX, Local, PackInput, PackKey, TypePackArgument};
@@ -131,12 +131,28 @@ pub(in crate::values) fn branches_left_out(
     map: &[(Location, &Argument)],
     packs: &PackTypes<'_>,
 ) -> Vec<Site> {
+    // GEN-8: only a single trailing positional pack can be given by
+    // a request. Omission or a lone hole retains that slot. A call
+    // supplying an empty pack goes directly to InstanceBranches::of.
+    let none = PackTypes::new(&[], &[]);
+    let packs = match packs.bindings() {
+        [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown]) => &none,
+        _ => packs,
+    };
     InstanceBranches::of(program, callee, map, packs).left_out
 }
 
 /// The pack keys, field names and field value types in one pass, outermost
 /// first, each with where the loop declares it (CTRL-16, GEN-17).
-type Pass = Vec<(Location, Argument)>;
+type Pass = Vec<PassBinding>;
+
+/// CTRL-15: a field name also participates in the lexical reading of
+/// a key. A pack key or a field value is an ordinary substitution here.
+#[derive(Clone, PartialEq)]
+enum PassBinding {
+    FieldName(Location, Argument),
+    Substitution(Location, Argument),
+}
 
 /// The branches that tests of a type select in one instance, as its arguments
 /// alone tell (CTRL-16, GEN-7j condition 2).
@@ -199,7 +215,14 @@ impl InstanceBranches {
         if branches.left_out.is_empty() {
             return branches;
         }
-        let signature = candidates::in_instance(declared_signature, map);
+        let mut signature = candidates::in_instance(declared_signature, map);
+        // FN-19, GEN-17: a homogeneous element may itself be a pack
+        // member. Resolve it before TYPE-18 remembers the operand type.
+        for parameter in &mut signature.parameters {
+            if parameter.pack.is_some() {
+                parameter.ty = packs.project(&parameter.ty, map).unwrap_or(Type::Unknown);
+            }
+        }
         let projected = projected_body(program, module, owner, map, packs);
         let (written, calls) = projected.tables();
         let selecting = RefCell::new(Vec::new());
@@ -210,6 +233,7 @@ impl InstanceBranches {
         };
         let mut env = Env::new(program, unit, declared, &signature, found);
         env.inputs.type_packs = Some(packs);
+        env.inputs.partial_pack_entries = true;
         // GEN-8, GEN-17: the constant reader needs an entry even for a
         // pack left open by a request. Its membership is then symbolic
         // inside a larger condition, while a runtime operand still fails
@@ -386,7 +410,11 @@ fn with_pass<'a>(
     map: &[(Location, &'a Argument)],
     pass: &'a Pass,
 ) -> Vec<(Location, &'a Argument)> {
-    let keys = pass.iter().map(|(at, key)| (*at, key));
+    let keys = pass.iter().map(|binding| match binding {
+        PassBinding::FieldName(at, argument) | PassBinding::Substitution(at, argument) => {
+            (*at, argument)
+        }
+    });
     map.iter().copied().chain(keys).collect()
 }
 
@@ -480,6 +508,13 @@ impl BranchReader<'_> {
         let mut silent = Diagnostics::new();
         let mut typer = Typer::from_env(env, &selecting, &mut silent);
         let mark = typer.mark();
+        // CTRL-15: typed_written_value reads field names from the flow.
+        // Taking back the trial also leaves every field pass entered here.
+        for binding in pass {
+            if let PassBinding::FieldName(at, name) = binding {
+                typer.flow.enter_field_pass(*at, name.clone());
+            }
+        }
         if let Some(node) = scope {
             self.scope(&mut typer, node, &given);
         }
@@ -530,10 +565,8 @@ impl BranchReader<'_> {
                             // type on every pass, or leave it open (GEN-8).
                             let mut open = false;
                             for query in &queries {
-                                let (ty, _) = typer.with_entry_types(query, |typer| {
-                                    typer.type_query_operand(query)
-                                });
-                                open |= !followed(&ty);
+                                let (ty, _) = typer.type_query_operand(query);
+                                open |= !super::type_tests::closed(&ty);
                             }
                             typer.pass_selects(&guard, open).admits(holds)
                         })
@@ -580,7 +613,7 @@ impl BranchReader<'_> {
                 if let Some(pack) = typer.iterable_pack(&domain) {
                     for key in pack.keys.iter().filter_map(pack_key_argument) {
                         let mut inner = pass.clone();
-                        inner.push((name, key));
+                        inner.push(PassBinding::Substitution(name, key));
                         next.push(inner);
                     }
                 }
@@ -598,9 +631,7 @@ impl BranchReader<'_> {
             Some(ty)
         } else {
             self.read(&pass, Some(&domain), |typer, given| {
-                let ty = typer.with_entry_types(&domain, |typer| {
-                    typer.in_type_query(|typer| typer.loop_iterable(&domain).ty)
-                });
+                let ty = typer.in_type_query(|typer| typer.loop_iterable(&domain).ty);
                 self.packs.project(&ty, given).ok()
             })
         };
@@ -626,9 +657,9 @@ impl BranchReader<'_> {
                 continue;
             };
             let mut inner = pass.clone();
-            inner.push((name, key));
+            inner.push(PassBinding::FieldName(name, key));
             if let Some(value) = binding(1) {
-                inner.push((value, Argument::Type(ty)));
+                inner.push(PassBinding::Substitution(value, Argument::Type(ty)));
             }
             next.push(inner);
         }
@@ -729,9 +760,8 @@ impl BranchReader<'_> {
             }
         }
         for local in replay.iter().rev() {
-            typer.with_entry_types(local, |typer| {
-                typer.in_type_query(|typer| typer.local(local))
-            });
+            // FN-19: a let can alias a pack, including through another alias.
+            typer.in_type_query(|typer| typer.append_statement(local, &mut Vec::new()));
         }
     }
 }
@@ -742,38 +772,6 @@ fn followed(ty: &Type) -> bool {
 }
 
 impl Typer<'_> {
-    /// FN-19, GEN-8: without a supplied entry or a settled key, read
-    /// brackets as in the declaration. That leaves a type-pack member
-    /// open but preserves the element type of a homogeneous pack.
-    /// Keep the pack inputs for folding the surrounding guard (GEN-17).
-    fn with_entry_types<R>(&mut self, node: &SourceUse, read: impl FnOnce(&mut Self) -> R) -> R {
-        let Some(inputs) = self.env.inputs.pack_inputs else {
-            return read(self);
-        };
-        let deferred = node.operations().any(|part| {
-            let (Some(base), Some(key)) = (part.operand(Operand::Base), part.operand(Operand::Key))
-            else {
-                return false;
-            };
-            let Some(local) = self.source_local(&base.ungrouped()) else {
-                return false;
-            };
-            let pack = self.pack_origin(local);
-            self.parameter_pack(pack).is_some()
-                && (!inputs.values.iter().any(|entry| entry.parameter == pack)
-                    || self
-                        .typed_value(key.view(), None)
-                        .is_ok_and(|key| key.value.names_one_of(&self.env.generic_locations())))
-        });
-        if deferred {
-            let mut env = (*self.env).clone();
-            env.inputs.pack_inputs = None;
-            self.with_env(env, read)
-        } else {
-            read(self)
-        }
-    }
-
     /// CTRL-16, GEN-7j: a symbolic constant waits for an instance. An
     /// ordinary runtime value requires both branches even beside an open pack.
     fn pass_selects(&self, guard: &SourceUse, open_query: bool) -> Selects {

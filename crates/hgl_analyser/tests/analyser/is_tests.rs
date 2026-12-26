@@ -207,3 +207,23 @@ fn pack_entries_defer_open_keys_and_keep_homogeneous_types() {
         include_str!("fixtures/is_tests.partial_packs.hgl"),
     );
 }
+
+/// FN-19, CTRL-16: replay aliases and retain known inputs around an
+/// individual deferred entry, including inside a cold query.
+#[test]
+fn pack_aliases_and_membership_keep_their_own_inputs() {
+    as_annotated(
+        "is_tests.pack_aliases.hgl",
+        include_str!("fixtures/is_tests.pack_aliases.hgl"),
+    );
+}
+
+/// GEN-8, GEN-17, TYPE-18: a field name supplies its key in this pass.
+/// A retained pack or element type still leaves the selection open.
+#[test]
+fn field_keys_and_projected_pack_entries_select_only_known_arms() {
+    as_annotated(
+        "is_tests.pack_fields.hgl",
+        include_str!("fixtures/is_tests.pack_fields.hgl"),
+    );
+}
