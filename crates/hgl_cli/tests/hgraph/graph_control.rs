@@ -453,7 +453,7 @@ fn switch_reference_designations_run_on_the_sdk() {
             "\n",
             "fn widen_i64(x: i64) -> i64? => x\n",
             "\n",
-            include_str!("../../../hgl_hgraph/tests/fixtures/switch_references.inc"),
+            include_str!("../../../hgl_hgraph/tests/switch_references.inc"),
             "fn read_visits(tick: i64) -> i64 {\n",
             "    inject global_state\n",
             "    when modified(tick) { return get<i64>(global_state, \"visits\") }\n",

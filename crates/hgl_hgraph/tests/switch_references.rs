@@ -186,7 +186,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "\n",
         "fn widen_i64(x: i64) -> i64? => x\n",
         "\n",
-        include_str!("fixtures/switch_references.inc"),
+        include_str!("switch_references.inc"),
         "fn route2_visit_branch(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {\n",
         "    inject global_state\n",
         "    put(global_state, \"visits\", 0)\n",
