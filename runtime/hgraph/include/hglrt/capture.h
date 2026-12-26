@@ -202,7 +202,11 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
         }
     };
 
-    struct Live : named<G> {
+    struct Live {
+        // nested_ requires a C string for its host. The captured Part
+        // keeps G's own name, which may be a std::string (ERR-4).
+        static constexpr auto name = "hgl.capture_live";
+
         static auto compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
             // RUN-4: both wrappers bind their own ports to a single
             // compilation of the call, including service composition.
