@@ -17,6 +17,7 @@ use std::sync::Barrier;
 
 use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
+use hgl_driver::record::TestRecord;
 use hgl_driver::target::LimitArgs;
 use hgl_parser::Limits;
 use hgl_rust::{Crate, File, Test};
@@ -133,29 +134,41 @@ impl Checked {
     /// Builds `output` and runs its tests: how many crates were compiled, and
     /// the outcome and record of each test. The error is that of the build.
     fn run(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, String)>), String> {
-        let workspace = Workspace::open(self.arguments.keep.as_deref(), &self.arguments.roots)?;
-        let built = workspace.build(output, self.arguments.jobs)?;
         let cases = self.report.cases.iter();
         let cases: Vec<_> = cases
             .map(|case| test_case(case, output, &self.sources))
             .collect();
-        let host = Host {
-            directory: &workspace.directory,
-            executable: &|_| built.executable.clone(),
-            libraries: None,
-            jobs: None,
-            written: &|_| {},
-        };
-        let ran = run_cases(&cases.iter().collect::<Vec<_>>(), Ok(&host), true);
+        let chosen: Vec<_> = cases.iter().collect();
+        let (compiled, ran) = build_and_run(&self.arguments, output, &chosen, true)?;
         let ran = ran.into_iter();
         let ran = ran.map(|(outcome, record)| (outcome, record.ending()));
-        Ok((built.compiled, ran.collect()))
+        Ok((compiled, ran.collect()))
     }
 
     /// The place of the only statement of test `index`, as a report has it.
     fn place(&self, index: usize) -> String {
         place(&self.sources, self.output.tests[index].statements[0])
     }
+}
+
+/// Build once and hold the workspace lock until all selected cases finish.
+/// Return the number of crates compiled and each outcome in selection order.
+fn build_and_run(
+    args: &TestArgs,
+    output: &Output,
+    chosen: &[&TestCase],
+    recording: bool,
+) -> Result<(usize, Vec<(CaseOutcome, TestRecord)>), String> {
+    let workspace = Workspace::open(args.keep.as_deref(), &args.roots)?;
+    let built = workspace.build(output, args.jobs)?;
+    let host = Host {
+        directory: &workspace.directory,
+        executable: &|_| built.executable.clone(),
+        libraries: None,
+        jobs: None,
+        written: &|_| {},
+    };
+    Ok((built.compiled, run_cases(chosen, Ok(&host), recording)))
 }
 
 /// The arguments of `hgl test ROOT --keep KEEP`.

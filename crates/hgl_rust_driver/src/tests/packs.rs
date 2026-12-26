@@ -40,16 +40,8 @@ fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
         .iter()
         .any(|case| matches!(case.action, Action::Run(_)))
     {
-        let workspace = Workspace::open(args.keep.as_deref(), &args.roots).unwrap();
-        let built = workspace.build(&output, args.jobs).unwrap();
-        let host = Host {
-            directory: &workspace.directory,
-            executable: &|_| built.executable.clone(),
-            libraries: None,
-            jobs: None,
-            written: &|_| {},
-        };
-        run_cases(&chosen, Ok(&host), false)
+        let (_, outcomes) = build_and_run(&args, &output, &chosen, false).unwrap();
+        outcomes
     } else {
         run_cases(&chosen, Err("no runnable tests"), false)
     };
