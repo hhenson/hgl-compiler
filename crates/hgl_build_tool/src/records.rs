@@ -115,6 +115,7 @@ fn parse(text: &str) -> std::result::Result<Record<'_>, String> {
     }
     match open {
         Some((name, _)) => Err(format!("it ends within the test {name}")),
+        None if tests.is_empty() => Err("it contains no tests".into()),
         None => Ok(Record { target, tests }),
     }
 }
@@ -180,7 +181,7 @@ struct Comparison {
     different: usize,
     only_left: usize,
     only_right: usize,
-    /// Tests of one side that the other's list names.
+    /// Tests that every side which skipped them lists as pending.
     pending: usize,
     accepted: usize,
 }
@@ -245,63 +246,64 @@ fn compare(
         .chain(right.tests.keys())
         .copied()
         .collect();
-    let mut unused: BTreeMap<&str, &Accepted> = accepted
-        .iter()
-        .map(|entry| (entry.test.as_str(), entry))
-        .collect();
+    let mut unused: BTreeSet<&str> = accepted.iter().map(|entry| entry.test.as_str()).collect();
     let mut found = Comparison::default();
     for &name in &names {
-        for (side, record, listed) in [
-            ("left", left, &pending_left),
-            ("right", right, &pending_right),
+        let (ran_left, ran_right) = (ran(left, name), ran(right, name));
+        let (listed_left, listed_right) =
+            (pending_left.contains(name), pending_right.contains(name));
+        for (side, target, ran_here, listed) in [
+            ("left", left.target, ran_left, listed_left),
+            ("right", right.target, ran_right, listed_right),
         ] {
-            if listed.contains(name) && ran(record, name) {
+            if ran_here && listed {
                 found.problems.push(format!(
                     "{name}: ran on the {side}, and {} lists it as not run yet: \
                      take it off the list",
-                    record.target.word()
+                    target.word()
+                ));
+            } else if !ran_left && !ran_right && !listed {
+                found.problems.push(format!(
+                    "{name}: did not run on the {side}, and {} does not list it as not run yet",
+                    target.word()
                 ));
             }
         }
-        let difference = match (ran(left, name), ran(right, name)) {
-            (false, false) => continue,
+        match (ran_left, ran_right) {
             (true, true) => {
                 found.compared += 1;
-                let difference = first_difference(&left.tests[name], &right.tests[name]);
-                found.different += usize::from(difference.is_some());
-                difference
+                if let Some(difference) = first_difference(&left.tests[name], &right.tests[name]) {
+                    found.different += 1;
+                    if unused.remove(name) {
+                        found.accepted += 1;
+                    } else {
+                        found.problems.push(format!("{name}: {difference}"));
+                    }
+                }
             }
-            (true, false) if pending_right.contains(name) => {
-                found.pending += 1;
-                None
-            }
-            (false, true) if pending_left.contains(name) => {
-                found.pending += 1;
-                None
-            }
-            (true, false) => {
+            (true, false) if !listed_right => {
                 found.only_left += 1;
-                Some("only on the left".into())
+                found.problems.push(format!("{name}: only on the left"));
             }
-            (false, true) => {
+            (false, true) if !listed_left => {
                 found.only_right += 1;
-                Some("only on the right".into())
+                found.problems.push(format!("{name}: only on the right"));
             }
-        };
-        if let Some(difference) = difference {
-            if unused.remove(name).is_some() {
-                found.accepted += 1;
-            } else {
-                found.problems.push(format!("{name}: {difference}"));
+            (false, false) if !listed_left || !listed_right => {
+                // The unlisted skips were reported above.
             }
+            _ => found.pending += 1,
         }
     }
     // A record of one suite says nothing of an entry for another's test.
     let modules: BTreeSet<&str> = names.iter().map(|name| module(name)).collect();
-    for name in unused.keys().filter(|name| modules.contains(module(name))) {
+    for name in unused.iter().filter(|name| modules.contains(module(name))) {
         found.problems.push(format!(
             "{name}: accepted as a difference, and is none: take it off the list"
         ));
+    }
+    if found.compared == 0 && found.problems.is_empty() {
+        found.problems.push("no tests ran on both sides".into());
     }
     Ok(found)
 }
@@ -312,7 +314,8 @@ fn read(path: &Path) -> Result<String> {
 }
 
 /// Compares the records `left` and `right`, prints each test that differs and
-/// the counts, and gives whether none does but those that `accepted` lists.
+/// the counts, and gives whether any tests were compared with no unaccepted
+/// problems.
 pub(crate) fn check(left: &Path, right: &Path, accepted: Option<&Path>) -> Result<bool> {
     let unreadable =
         |path: &Path, reason: String| Unreadable(format!("{}: {reason}", path.display()));
