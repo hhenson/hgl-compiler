@@ -92,6 +92,43 @@ fn a_graph_is_lowered_whole_within_the_pass_budget() {
     ));
 }
 
+/// CTRL-5, GEN-13, UNIT-13: copies find the same expansion, but signed
+/// zeros placed at the same location keep their own literal in the pass.
+#[test]
+fn expanded_instances_keep_float_identity() {
+    let source = r"module m
+fn tagged<const k: f64>(p: f64, q: bool) -> f64 {
+    for i in 0..<1 {
+        let _tag = k
+        if q { return p }
+    }
+    return 0.0
+}
+fn positive(p: f64, q: bool) -> f64 => tagged<0.0>(p, q)
+fn negative(p: f64, q: bool) -> f64 => tagged<-0.0>(p, q)
+fn nan(p: f64, q: bool) -> f64 => tagged<0.0 / 0.0>(p, q)
+";
+    let program = program(&[("m.hgl", source)]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let tagged = declaration(&program.modules[module], "tagged");
+    let instances = lowered.instances.declared(module, tagged);
+    assert_eq!(instances.len(), 3);
+    let expansions = lowered.instances.expansions.borrow();
+    let mut found = Vec::new();
+    for instance in instances {
+        let id = BodyId::Instance(instance.position());
+        let graph = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+        let expanded = graph.expanded.as_deref().unwrap();
+        assert!(std::ptr::eq(
+            expansions.get(&instance.body.clone()),
+            expanded
+        ));
+        assert!(!found.iter().any(|&other| std::ptr::eq(other, expanded)));
+        found.push(expanded);
+    }
+}
+
 /// EXPR-3, GEN-21c: no part of a connection of a `T?` is rebound.
 #[test]
 fn a_place_in_a_nullable_connection_is_refused() {

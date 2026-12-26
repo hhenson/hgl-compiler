@@ -39,7 +39,9 @@ impl Form {
     }
 }
 
-fn take_floats(statements: &mut [Stmt], floats: &mut Vec<Constant>) {
+/// Move float literals from a copy of the HIR into its constant identity
+/// in traversal order, leaving their positions in the shape (GEN-13, UNIT-13).
+pub(crate) fn take_floats(statements: &mut [Stmt], floats: &mut Vec<Constant>) {
     walk_statement_nodes_mut(statements, &mut |node| {
         let NodeMut::Expression(expression) = node else {
             return;

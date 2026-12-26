@@ -407,6 +407,28 @@ fn choose_after(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
 }
 fn chosen_after(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_after(probe, yes, p, q))
 
+# GEN-13, UNIT-13, CTRL-5, FN-16: the erased pass may contain a substituted NaN.
+fn choose_tagged<const k: f64>(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if probe == 1 {
+        for i in 0..<0 {
+            let _tag = k
+            if probe == 2 { return b }
+        }
+    }
+    let _x = if probe == 1 { a.left } else { b.left }
+    return if yes { a } else { b }
+}
+fn chosen_finite(probe: i64, p: Pair, q: Pair) -> i64 => unpack(probe, choose_tagged<1.0>(probe, true, p, q))
+fn chosen_nan(probe: i64, p: Pair, q: Pair) -> i64 => unpack(probe, choose_tagged<0.0 / 0.0>(probe, true, p, q))
+fn c_finite(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_finite, probe, pick_pair(sel, raw), raw)
+    return seen.value
+}
+fn c_nan(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_nan, probe, pick_pair(sel, raw), raw)
+    return seen.value
+}
+
 fn c_guarded(sel: i64, raw: Pair, probe: i64) -> i64 {
     let seen = capture(after_guarded, probe, pick_pair(sel, raw))
     return seen.value
@@ -487,7 +509,11 @@ fn s_after(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
     let x = pick_pair(sel, raw)
     return if open { chosen_after(probe, x, raw, true) } else { 0 }
 }
-test forward_after_start { assert eval c_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_after_start {
+    assert eval c_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+    assert eval c_finite([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+    assert eval c_nan([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
 test forward_after_late { assert eval c_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
 test forward_after_switch { assert eval s_after([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
 

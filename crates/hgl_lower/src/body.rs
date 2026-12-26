@@ -11,14 +11,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Body, ValueCategory};
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Signature};
+use hgl_analyser::{Constant, DeclarationKind, Detail, LocalKind, Phase, Program, Signature};
 
 use crate::each::expand_returning_loops;
 use crate::instances::Instances;
 use crate::selection::{Captures, Graph, Output, Site, Unwritten};
 use crate::services::{AdaptorBody, BodyId, Services};
 use crate::statement;
-use crate::wire::readers::Readers;
+use crate::wire::readers::{Readers, take_floats};
 
 /// A graph's body, whole, or the loop that the target's pass budget does
 /// not admit (CTRL-5), which a target reports where it writes the graph.
@@ -30,28 +30,60 @@ pub type Lowering = Result<GraphBody, Unwritten>;
 pub(crate) struct Expansions {
     // GEN-2: several instances can have the same source location. Compare
     // their typed bodies too, including copies of anonymous functions.
-    bodies: HashMap<hgl_diagnostics::Location, Vec<(Body, Rc<Body>)>>,
+    bodies: HashMap<hgl_diagnostics::Location, Vec<(WrittenBody, Rc<Body>)>>,
+}
+
+/// GEN-13, UNIT-13: a placed NaN must match its copy, while positive
+/// and negative zero must select distinct expansions.
+#[derive(PartialEq)]
+struct WrittenBody {
+    shape: Body,
+    floats: Vec<Constant>,
+}
+
+impl WrittenBody {
+    fn of(written: &Body) -> Self {
+        let mut shape = written.clone();
+        let mut floats = Vec::new();
+        take_floats(&mut shape.statements, &mut floats);
+        Self { shape, floats }
+    }
 }
 
 impl Expansions {
     fn record(&mut self, written: &Body, expanded: Body) -> Rc<Body> {
         // An expanded loop always has at least its iteration local.
         let bodies = self.bodies.entry(written.locals[0].at).or_default();
-        if let Some((_, body)) = bodies.iter().find(|(original, _)| original == written) {
+        let key = WrittenBody::of(written);
+        if let Some((_, body)) = bodies.iter().find(|(original, _)| *original == key) {
             return Rc::clone(body);
         }
         let body = Rc::new(expanded);
-        bodies.push((written.clone(), Rc::clone(&body)));
+        bodies.push((key, Rc::clone(&body)));
         body
     }
 
     /// The body that selection lowering used, with pass-local bindings.
     pub(crate) fn get<'a>(&'a self, written: &'a Body) -> &'a Body {
-        written
+        let Some(bodies) = written
             .locals
             .first()
             .and_then(|first| self.bodies.get(&first.at))
-            .and_then(|bodies| bodies.iter().find(|(original, _)| original == written))
+        else {
+            return written;
+        };
+        // Only copy the query for a candidate with float literals,
+        // and reuse that key across instances at this location.
+        let mut key = None;
+        bodies
+            .iter()
+            .find(|(original, _)| {
+                if original.floats.is_empty() {
+                    &original.shape == written
+                } else {
+                    original == key.get_or_insert_with(|| WrittenBody::of(written))
+                }
+            })
             .map_or(written, |(_, expanded)| expanded.as_ref())
     }
 }

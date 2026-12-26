@@ -1209,6 +1209,25 @@ fn check_expanded_demands(lowered: &hgl_lower::Lowered) {
     assert_eq!(routes.forwarded, [2, 3].into());
     assert_eq!(caller.forwarded, routes.forwarded);
     assert_eq!(routes.uses.for_wire(saved), Demand::Projected);
+    // GEN-13, UNIT-13, CTRL-5, FN-16: both specializations must find
+    // their own expansion even when the erased pass contains a NaN.
+    for caller in ["chosen_finite", "chosen_nan"] {
+        let (_, call) = call_in(caller, "choose_tagged");
+        let instance = lowered.instances.at(call.instance.unwrap()).unwrap();
+        let routes = graph_routes(
+            program,
+            &lowered.instances,
+            &instance.signature,
+            &instance.body,
+            false,
+        );
+        let arguments = call_references(program, &lowered.instances, call, Demand::Reference);
+        assert_eq!(
+            (routes.forwarded, arguments.forwarded),
+            ([2, 3].into(), [2, 3].into()),
+            "{caller}"
+        );
+    }
     // CTRL-15, EXPR-3: each pass overwrites x. Only the last item reaches unpack.
     for (caller, last) in [("chosen_pack", 2), ("chosen_pack_two", 3)] {
         let (_, pack) = call_in(caller, "via_pack");
@@ -1279,6 +1298,8 @@ fn capture_keeps_both_routes_of_a_projected_reference() {
         ("wrapped", "wrap"),
         ("c_saved", "chosen_saved"),
         ("c_pack", "chosen_pack"),
+        ("c_finite", "chosen_finite"),
+        ("c_nan", "chosen_nan"),
     ] {
         let child = captured_compose(name);
         assert!(
