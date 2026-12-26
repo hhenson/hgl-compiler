@@ -1,7 +1,8 @@
 //! The lock `hgl.lock` (LIB-10): its types, its text, and whether it is in
 //! step with the manifest.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -91,7 +92,7 @@ impl Lock {
             match key.as_str() {
                 "project" => read_project(&mut reader, value, &mut lock)?,
                 "library" => lock.libraries = read_libraries(&mut reader, value)?,
-                _ => reader.unknown(key.clone()),
+                _ => reader.unknown(toml_key(key).into_owned()),
             }
         }
         Ok((lock, reader.warnings))
@@ -150,13 +151,19 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// A TOML key, bare where it may be.
-fn key(name: &str) -> String {
+/// One TOML key component. Quote literal dots in diagnostic paths (LIB-6)
+/// just as in the written lock (LIB-10).
+pub(crate) fn toml_key(name: &str) -> Cow<'_, str> {
     let bare = !name.is_empty()
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if bare { name.to_owned() } else { quoted(name) }
+    // Cow borrows a bare key and owns only the escaped spelling.
+    if bare {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(quoted(name))
+    }
 }
 
 /// A table's entries, one line each, in name order, in the forms of LIB-7.
@@ -179,7 +186,7 @@ pub(crate) fn write_entries(out: &mut String, entries: &Entries) {
                 format!("{{ path = {} }}", quoted(&path.to_string_lossy()))
             }
         };
-        let _ = writeln!(out, "{} = {value}", key(name));
+        let _ = writeln!(out, "{} = {value}", toml_key(name));
     }
 }
 
@@ -222,7 +229,7 @@ fn read_project(reader: &mut Reader, value: &Value, lock: &mut Lock) -> Result<(
         return Err(reader.refuse("project", "must be a table"));
     };
     for (name, value) in table {
-        let full = format!("project.{name}");
+        let full = format!("project.{}", toml_key(name));
         match name.as_str() {
             "dependencies" => lock.dependencies = entries(reader, &full, value)?,
             "test-dependencies" => lock.test_dependencies = entries(reader, &full, value)?,
@@ -260,7 +267,7 @@ fn read_library(reader: &mut Reader, at: &str, value: &Value) -> Result<Library,
     let mut test = false;
     let mut dependencies = None;
     for (name, value) in table {
-        let full = format!("{at}.{name}");
+        let full = format!("{at}.{}", toml_key(name));
         match (name.as_str(), value) {
             ("name" | "release" | "rev" | "git" | "commit" | "path", Value::String(s)) => {
                 text.insert(name, s);
@@ -362,7 +369,7 @@ pub enum OutOfStep {
         /// The library's name.
         name: String,
     },
-    /// A library's `[[library]]` is not what the project's entry for it
+    /// A library has multiple rows, or its `[[library]]` is not what the project's entry
     /// resolves to: another kind, release, `rev`, address or `path`, or a
     /// wrong `test` mark.
     Library {
@@ -420,7 +427,7 @@ impl fmt::Display for OutOfStep {
 /// Whether the lock is in step with the manifests as they are now (LIB-10).
 ///
 /// It is when its `[project]` tables have the same entries as `project` has,
-/// compared as values; each library the project names has a `[[library]]`
+/// compared as values; each library the project names has exactly one `[[library]]`
 /// that its entry resolves to, and the lock has no other (until libraries may
 /// use libraries); and each `path` library's `dependencies` are
 /// the same as that library's manifest has. `paths` holds the manifest of each
@@ -451,34 +458,49 @@ pub fn check_in_step(
             return Err(OutOfStep::Entry { table, name });
         }
     }
-    for (name, wanted) in project.requirements() {
-        let Some(row) = lock.libraries.iter().find(|row| row.name == name) else {
-            return Err(OutOfStep::NoLibrary { name });
+    let requirements = project.requirements();
+    for (name, wanted) in &requirements {
+        let Some(row) = lock.libraries.iter().find(|row| &row.name == name) else {
+            return Err(OutOfStep::NoLibrary { name: name.clone() });
         };
-        if row.test != wanted.test_only || !resolves_to(&name, &wanted.requirement, &row.source) {
-            return Err(OutOfStep::Library { name });
+        if row.test != wanted.test_only || !resolves_to(name, &wanted.requirement, &row.source) {
+            return Err(OutOfStep::Library { name: name.clone() });
         }
     }
-    let wanted = project.requirements();
     if let Some(row) = lock
         .libraries
         .iter()
-        .find(|row| !wanted.contains_key(&row.name))
+        .find(|row| !requirements.contains_key(&row.name))
     {
         return Err(OutOfStep::Orphan {
             name: row.name.clone(),
         });
     }
+    // LIB-10: with missing and orphan rows ruled out, only a duplicate
+    // can leave extra rows. A lock built in memory can bypass the reader.
+    if lock.libraries.len() > requirements.len() {
+        let mut seen = BTreeSet::new();
+        for row in &lock.libraries {
+            if !seen.insert(&row.name) {
+                return Err(OutOfStep::Library {
+                    name: row.name.clone(),
+                });
+            }
+        }
+    }
     for library in &lock.libraries {
         let Source::Path { dependencies, .. } = &library.source else {
             continue;
         };
-        let name = library.name.clone();
-        let Some(manifest) = paths.get(&name) else {
-            return Err(OutOfStep::PathManifestMissing { name });
+        let Some(manifest) = paths.get(&library.name) else {
+            return Err(OutOfStep::PathManifestMissing {
+                name: library.name.clone(),
+            });
         };
         if *dependencies != manifest.dependencies {
-            return Err(OutOfStep::PathDependencies { name });
+            return Err(OutOfStep::PathDependencies {
+                name: library.name.clone(),
+            });
         }
     }
     Ok(())
