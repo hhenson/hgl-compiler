@@ -28,3 +28,11 @@ test inherited_factors {
     assert eval measured(reading: [2.5]) == [2.5]
     assert calibrated(2.5, [2.0]) == 5.0
 }
+
+# GEN-10d, UNIT-8: the point supplies the types of the omitted coordinates.
+const fn origin<...Ts>(point: tuple<...Ts>, const offset: tuple<...Ts> = (0, 0)) -> tuple<...Ts> => offset
+fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
+
+test default_coordinates {
+    assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
+}

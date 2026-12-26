@@ -552,7 +552,7 @@ fn check_inherited_defaults<'a>(
 /// UNIT-8, GEN-10: `parameter` with the type a call gives it: the call's
 /// generic arguments in place, and the types of its packs, whose slots
 /// among those arguments are placeholders.
-fn applied_parameter(
+pub(crate) fn applied_parameter(
     program: &Program,
     parameter: &Parameter,
     map: &[(Location, &Argument)],
