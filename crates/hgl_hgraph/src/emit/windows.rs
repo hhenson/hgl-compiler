@@ -239,7 +239,7 @@ impl Emitter<'_> {
 /// True where the header of `handler` names `out`, the local of the
 /// node's result: it requires it or tests it.
 fn selects(handler: &When, out: usize) -> bool {
-    if handler.header.required.contains(&out) {
+    if handler.header.required().any(|id| id == out) {
         return true;
     }
     let tested: Vec<Stmt> = handler
@@ -247,20 +247,7 @@ fn selects(handler: &When, out: usize) -> bool {
         .iter()
         .map(|condition| Stmt::Expr((*condition).clone()))
         .collect();
-    let mut found = false;
-    hgl_analyser::hir::walk_statements(&tested, &mut |value| {
-        found |= match &value.kind {
-            ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local) => {
-                *local == out
-            }
-            ExprKind::Endpoint {
-                inputs: Some(inputs),
-                ..
-            } => inputs.contains(&out),
-            _ => false,
-        };
-    });
-    found
+    super::nodes::reads_out(&tested, |id| id == out)
 }
 
 /// True where `ty` is a struct, whose delta is no whole struct (TYPE-16).
@@ -347,7 +334,7 @@ impl Family for Windows {
             for handler in selected {
                 if selects(handler, out) {
                     emitter.unsupported(
-                        handler.header.body.at,
+                        handler.header.body.source.at,
                         "a handler that selects on a node's own window result",
                     );
                 }

@@ -33,6 +33,7 @@
 //! * [`statement`]: what each statement of a graph's body is (FN-3, CTRL-1);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
 //! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
+//! * [`code`]: value bindings, branches and hook exits (EXPR-3, CTRL-10, FN-7);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`references`]: which captured inputs of a runtime selection may flow
@@ -66,6 +67,7 @@ pub mod calls;
 pub mod canonical;
 pub mod check;
 pub mod choice;
+pub mod code;
 pub mod codes;
 pub mod copies;
 pub mod each;

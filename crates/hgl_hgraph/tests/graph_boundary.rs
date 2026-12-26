@@ -26,17 +26,29 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 86),
-    ("nodes.rs", 17, 16),
-    ("scheduling.rs", 6, 6),
+    ("nodes.rs", 17, 14),
+    ("scheduling.rs", 6, 4),
+    // N2 starts at 64ef43f29 (#3296).
+    ("statements.rs", 24, 19),
+    ("statements/hooks.rs", 0, 0),
+    ("calls.rs", 27, 25),
+    ("expressions.rs", 77, 75),
+    ("windows.rs", 25, 21),
+    ("types.rs", 0, 0),
+    ("composites.rs", 0, 0),
     ("store.rs", 32, 2),
 ];
 
-fn reads(stream: TokenStream) -> usize {
+// The two files that classified small values and borrowed fields had
+// no expression reads. Track their type matches as well (#3296).
+const TYPE_FORMS: &[(&str, usize, usize)] = &[("types.rs", 42, 37), ("composites.rs", 60, 48)];
+
+fn reads(stream: TokenStream, names: &[&str]) -> usize {
     let tokens: Vec<_> = stream.into_iter().collect();
     let nested: usize = tokens
         .iter()
         .map(|tree| match tree {
-            TokenTree::Group(group) => reads(group.stream()),
+            TokenTree::Group(group) => reads(group.stream(), names),
             _ => 0,
         })
         .sum();
@@ -46,7 +58,7 @@ fn reads(stream: TokenStream) -> usize {
             .filter(|path| {
                 matches!(path,
                     [TokenTree::Ident(name), TokenTree::Punct(first), TokenTree::Punct(second)]
-                        if (name == "ExprKind" || name == "Callee")
+                        if names.iter().any(|&kind| name == kind)
                             && first.as_char() == ':' && first.spacing() == Spacing::Joint
                             && second.as_char() == ':'
                 )
@@ -57,13 +69,18 @@ fn reads(stream: TokenStream) -> usize {
 #[test]
 fn graph_form_reads_match_the_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit");
-    for &(file, baseline, expected) in GRAPH_FORMS {
-        let source = std::fs::read_to_string(root.join(file)).unwrap();
-        assert_eq!(
-            reads(source.parse().unwrap()),
-            expected,
-            "{file} (started at {baseline})"
-        );
+    for (forms, names) in [
+        (GRAPH_FORMS, &["ExprKind", "Callee"][..]),
+        (TYPE_FORMS, &["Type", "NamedKind", "DeclarationKind"][..]),
+    ] {
+        for &(file, baseline, expected) in forms {
+            let source = std::fs::read_to_string(root.join(file)).unwrap();
+            assert_eq!(
+                reads(source.parse().unwrap(), names),
+                expected,
+                "{file} (started at {baseline})"
+            );
+        }
     }
 }
 
@@ -76,5 +93,5 @@ fn paths_in_groups_count_but_prose_and_single_colons_do_not() {
             let message = "ExprKind::Local";
         }
     "#;
-    assert_eq!(reads(source.parse().unwrap()), 2);
+    assert_eq!(reads(source.parse().unwrap(), &["ExprKind", "Callee"]), 2);
 }

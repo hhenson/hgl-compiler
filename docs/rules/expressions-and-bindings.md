@@ -59,6 +59,7 @@ optimiser: done
 
 lowering: partial
 
+- A hook’s value `let` records `Own` or `Refer` in `hgl_lower::code` (#3296).
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
 - Left: the forms the `hgraph` entry lists.
 

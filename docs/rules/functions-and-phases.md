@@ -136,6 +136,7 @@ analyser: partial
 
 lowering: partial
 
+- A written handler leaves after a publishing return. A bare return leaves without publishing (#3296).
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 - Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
 

@@ -784,7 +784,7 @@ fn outputs(step: &Step) -> &[Output] {
 /// Check the identities, local roles and admission of written nodes
 /// (FN-2, TIME-3, TIME-4, FN-20). The index identifies the offending node.
 pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> {
-    use crate::nodes::{Demand, Role, Selects, Work};
+    use crate::nodes::{Demand, Guard, Role, Selects, Wake, Work};
     let mut seen = std::collections::BTreeSet::new();
     for (index, node) in nodes.iter().enumerate() {
         if !seen.insert(&node.of) {
@@ -826,6 +826,9 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             return Err((index, "missing timer injection"));
         }
         let input = |local: &usize| node.inputs.iter().any(|item| item.local == *local);
+        for hook in node.start.iter().chain(&node.stop) {
+            block(node, &hook.code, false).map_err(|reason| (index, reason))?;
+        }
         let Work::Handlers(handlers) = &node.work;
         for handler in handlers {
             if let Selects::Named(named) = &handler.selects
@@ -834,18 +837,48 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
                 return Err((index, "selector names a non-input"));
             }
             // valid(out) is a condition on the result (TIME-7).
-            if handler.required.iter().any(|local| {
-                !input(local)
+            if handler.required().any(|local| {
+                !input(&local)
                     && node
                         .locals
-                        .get(*local)
+                        .get(local)
                         .is_none_or(|binding| binding.role != Role::Out)
             }) {
                 return Err((index, "invalid validity requirement"));
             }
-            if node.timer.is_none() && handler.needs_timer(!node.inputs.is_empty()) {
+            let timer = handler.needs_timer(!node.inputs.is_empty());
+            if node.timer.is_none() && timer {
                 return Err((index, "handler cannot run"));
             }
+            let mut wake = node
+                .timer
+                .map(|_| if timer { Wake::Timer } else { Wake::Input });
+            let mut conditions = 0;
+            for (position, guard) in handler.guards.iter().enumerate() {
+                match guard {
+                    Guard::Woken(cause) if position == 0 && wake.take() == Some(*cause) => {}
+                    Guard::Woken(_) => return Err((index, "wrong wake guard")),
+                    Guard::Valid(_) if conditions == 0 => {}
+                    Guard::Valid(_) => return Err((index, "late validity guard")),
+                    Guard::Modified(named) if !named.iter().all(input) => {
+                        return Err((index, "modification names a non-input"));
+                    }
+                    Guard::Holds(value)
+                        if value.typed().ty
+                            != hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool) =>
+                    {
+                        return Err((index, "non-boolean guard"));
+                    }
+                    Guard::Modified(_) | Guard::Holds(_) => conditions += 1,
+                }
+            }
+            if wake.is_some() {
+                return Err((index, "missing wake guard"));
+            }
+            if conditions != handler.conditions.len() {
+                return Err((index, "wrong condition count"));
+            }
+            block(node, &handler.body.code, true).map_err(|reason| (index, reason))?;
         }
         for check in &node.checks {
             if !check.reads.iter().all(input) {
@@ -863,7 +896,7 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             let required = !handlers.is_empty()
                 && handlers
                     .iter()
-                    .all(|handler| handler.required.contains(&input.local))
+                    .all(|handler| handler.required().any(|required| required == input.local))
                 && node
                     .checks
                     .iter()
@@ -877,7 +910,70 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
     Ok(())
 }
 
-/// N1 verifies each program's node table only in debug builds.
+// EXPR-3, CTRL-10, TIME-7, FN-7. Check every nested branch and the
+// adjacency of the two actions contributed by a publishing return.
+fn block(
+    node: &crate::nodes::Node,
+    block_code: &crate::code::Block,
+    evaluating: bool,
+) -> Result<(), &'static str> {
+    use crate::code::StatementKind;
+    use crate::nodes::Role;
+    for (index, statement) in block_code.statements.iter().enumerate() {
+        match &statement.kind {
+            StatementKind::Let { local, .. } => {
+                if node
+                    .locals
+                    .get(*local)
+                    .is_none_or(|binding| binding.role != Role::Plain)
+                {
+                    return Err("invalid let local");
+                }
+            }
+            StatementKind::If(choice) => {
+                if choice.cond.typed().ty != hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool)
+                {
+                    return Err("non-boolean if");
+                }
+                if choice.chained
+                    && !choice.otherwise.as_ref().is_some_and(|arm| {
+                        arm.statements.len() == 1
+                            && matches!(arm.statements[0].kind, StatementKind::If(_))
+                    })
+                {
+                    return Err("invalid else if");
+                }
+                block(node, &choice.then, evaluating)?;
+                if let Some(arm) = &choice.otherwise {
+                    block(node, arm, evaluating)?;
+                }
+            }
+            StatementKind::Publish { to, .. } => {
+                if !evaluating
+                    || node.output.as_ref().is_none_or(|out| out.reference)
+                    || to.root.is_some_and(|id| {
+                        node.locals
+                            .get(id)
+                            .is_none_or(|local| local.role != Role::Out)
+                    })
+                {
+                    return Err("invalid publication");
+                }
+                if to.root.is_none()
+                    && !block_code.statements.get(index + 1).is_some_and(|next| {
+                        next.at == statement.at && matches!(next.kind, StatementKind::Leave)
+                    })
+                {
+                    return Err("return missing leave");
+                }
+            }
+            StatementKind::Typed(_) | StatementKind::Leave => {}
+        }
+    }
+    Ok(())
+}
+
+/// Lowering verifies each program's node table only in debug builds.
 pub(crate) fn debug_nodes(values: &[crate::nodes::Node]) {
     if cfg!(debug_assertions)
         && let Err((index, rule)) = nodes(values)

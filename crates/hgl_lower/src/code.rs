@@ -1,0 +1,239 @@
+//! Value code between analysis and the targets. Written node hooks use
+//! this tree first (#3296). Typed leaves keep the concrete instance's
+//! expressions and the statements that have no lowered form yet.
+
+mod bind;
+pub use bind::{Bind, Reads, by_value};
+
+use crate::copies::Copies;
+use crate::nodes::{is_input, is_out};
+use crate::wire::Reading;
+use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::{LocalKind, Program, Signature, Type};
+use hgl_diagnostics::Location;
+
+/// A run of statements in source order (CTRL-5).
+#[derive(Debug, Clone, Default)]
+pub struct Block {
+    /// A return with a value contributes two adjacent statements.
+    pub statements: Vec<Statement>,
+}
+
+/// One action, with the place of the original statement (ERR-17).
+#[derive(Debug, Clone)]
+pub struct Statement {
+    /// Both parts of a return have the same location.
+    pub at: Location,
+    /// The action at this point in the block.
+    pub kind: StatementKind,
+}
+
+/// Statements common to written hooks (TIME-5, TIME-7).
+#[derive(Debug, Clone)]
+pub enum StatementKind {
+    /// EXPR-3. Bind an immutable local.
+    Let {
+        /// Body-local index.
+        local: LocalId,
+        /// Whether to keep a snapshot.
+        bind: Bind,
+        /// Initial value.
+        value: Value,
+    },
+    /// CTRL-10. Only the selected arm runs.
+    If(Box<Choice>),
+    /// TIME-7. Evaluate the change before publishing it.
+    Publish {
+        /// The endpoint being written.
+        to: Place,
+        /// The value it receives.
+        change: Change,
+    },
+    /// FN-7. Leave the hook, skipping later handlers.
+    Leave,
+    /// The remaining forms, including loops and endpoint bindings.
+    Typed(Box<Stmt>),
+}
+
+/// A conditional statement (CTRL-10).
+#[derive(Debug, Clone)]
+pub struct Choice {
+    /// Evaluated once when the choice is reached.
+    pub cond: Value,
+    /// The branch for true.
+    pub then: Block,
+    /// The branch for false, if present.
+    pub otherwise: Option<Block>,
+    /// The alternative is a direct else-if, without an intervening block.
+    pub chained: bool,
+}
+
+/// An expression of the concrete typed body.
+#[derive(Debug, Clone)]
+pub enum Value {
+    /// Not yet lowered.
+    Typed(Box<Expr>),
+}
+
+impl Value {
+    /// Keep a typed leaf until expression lowering.
+    pub(crate) fn of(value: &Expr) -> Self {
+        Self::Typed(Box::new(value.clone()))
+    }
+
+    /// Borrow the expression for typed emission.
+    pub fn typed(&self) -> &Expr {
+        let Self::Typed(value) = self;
+        value
+    }
+}
+
+/// An output place (TIME-7). A return can publish without injecting out.
+#[derive(Debug, Clone)]
+pub struct Place {
+    /// None means the implicit result, Some names the explicit out local.
+    pub root: Option<LocalId>,
+    /// Empty for a whole publication.
+    pub path: Vec<Part>,
+}
+
+/// A path step. Partial writes still use typed statements.
+#[derive(Debug, Clone)]
+pub enum Part {}
+
+/// What a publication writes (TIME-7).
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// A value for the whole output.
+    Whole(Value),
+}
+
+/// The context shared by a concrete node's hooks.
+pub(crate) struct Lower<'a> {
+    /// Declarations used by the copy rule.
+    pub(crate) program: &'a Program,
+    /// Inputs and output of this instance.
+    pub(crate) signature: &'a Signature,
+    /// Typed owner of the hook locals.
+    pub(crate) body: &'a Body,
+    /// Copy analysis shared by reader variants.
+    pub(crate) copies: &'a Copies,
+    /// Contextual reads of this variant (ERR-15).
+    pub(crate) reads: &'a [Reading],
+}
+
+impl Reads for Lower<'_> {
+    fn input(&self, local: LocalId) -> bool {
+        is_input(&self.body.locals, Some(self.signature), local)
+    }
+
+    fn checked(&self, local: LocalId) -> bool {
+        is_out(&self.body.locals, local) || self.reads.iter().any(|read| read.parameter == local)
+    }
+}
+
+/// TIME-7, FN-7. The actions of a whole-output statement, also used
+/// in still-typed loops and lifted nodes. Only a return ends evaluation.
+pub fn publication(
+    statement: &Stmt,
+    out: &dyn Fn(LocalId) -> bool,
+    // `use<>` promises the iterator owns its actions and borrows neither argument.
+) -> Option<impl Iterator<Item = Statement> + use<>> {
+    let (at, root, value) = match statement {
+        Stmt::Return { value, at } => (*at, None, value.as_ref()),
+        Stmt::Assign {
+            local,
+            operator: None,
+            value,
+            at,
+        } if out(*local) => (*at, Some(*local), Some(value)),
+        _ => return None,
+    };
+    let publish = value.map(|value| Statement {
+        at,
+        kind: StatementKind::Publish {
+            to: Place {
+                root,
+                path: Vec::new(),
+            },
+            change: Change::Whole(Value::of(value)),
+        },
+    });
+    let leave = root.is_none().then_some(Statement {
+        at,
+        kind: StatementKind::Leave,
+    });
+    // Each Option contributes zero or one action, always in this order.
+    Some(publish.into_iter().chain(leave))
+}
+
+impl Lower<'_> {
+    /// Lower the statements of a hook in execution order.
+    pub(crate) fn block(&self, statements: &[Stmt]) -> Block {
+        let mut block = Block::default();
+        for statement in statements {
+            // FN-16. A designation remains typed until Change can express it.
+            if !self.signature.reference
+                && let Some(actions) = publication(statement, &|id| is_out(&self.body.locals, id))
+            {
+                block.statements.extend(actions);
+                continue;
+            }
+            let kind = match statement {
+                // ERR-14. Holding a child endpoint needs its own binding form.
+                Stmt::Declare {
+                    local,
+                    value: Some(value),
+                } if self.body.locals[*local].kind == LocalKind::Let
+                    && !matches!(self.body.locals[*local].ty, Type::Endpoint(_)) =>
+                {
+                    let ty = &self.body.locals[*local].ty;
+                    StatementKind::Let {
+                        local: *local,
+                        bind: self.bind(self.program, self.copies, *local, ty, value),
+                        value: Value::of(value),
+                    }
+                }
+                Stmt::Expr(expr) => self.dropped(expr),
+                Stmt::Return { value: None, .. } => StatementKind::Leave,
+                _ => StatementKind::Typed(Box::new(statement.clone())),
+            };
+            let at = crate::statement::statement_at(statement, &self.body.locals);
+            block.statements.push(Statement { at, kind });
+        }
+        block
+    }
+
+    // CTRL-10. A branch's tail, including an else-if, runs in statement
+    // position. Borrow each arm so nested choices are traversed just once.
+    fn dropped(&self, expr: &Expr) -> StatementKind {
+        let ExprKind::If {
+            condition,
+            then,
+            otherwise,
+            ..
+        } = &expr.kind
+        else {
+            return StatementKind::Typed(Box::new(Stmt::Expr(expr.clone())));
+        };
+        let arm = |expr| {
+            let (statements, tail) = crate::graphs::parts(expr);
+            let mut block = self.block(statements);
+            if let Some(value) = tail {
+                block.statements.push(Statement {
+                    at: value.at,
+                    kind: self.dropped(value),
+                });
+            }
+            block
+        };
+        StatementKind::If(Box::new(Choice {
+            cond: Value::of(condition),
+            then: arm(then),
+            otherwise: otherwise.as_deref().map(arm),
+            chained: otherwise
+                .as_ref()
+                .is_some_and(|arm| matches!(arm.kind, ExprKind::If { .. })),
+        }))
+    }
+}

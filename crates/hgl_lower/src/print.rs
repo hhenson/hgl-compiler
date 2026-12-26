@@ -70,6 +70,8 @@ use crate::wire::{
 mod nodes;
 mod services;
 
+#[cfg(test)]
+pub(crate) use nodes::node_headers;
 pub use nodes::nodes;
 
 /// The spaces each level of a child graph adds.

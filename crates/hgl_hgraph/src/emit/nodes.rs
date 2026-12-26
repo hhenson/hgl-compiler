@@ -640,8 +640,8 @@ impl Emitter<'_> {
             .iter()
             .map(|cell| (cell.local, cell.first.map(|first| first.value(body))))
             .collect();
-        let start = node.start.map(|hook| hook.block(body));
-        let stop = node.stop.map(|hook| hook.block(body));
+        let start = node.start.as_ref().map(|hook| hook.source.block(body));
+        let stop = node.stop.as_ref().map(|hook| hook.source.block(body));
         let Work::Handlers(handlers) = &node.work;
         let running: Vec<_> = handlers.iter().map(|handler| handler.typed(body)).collect();
         let expectations = self.expectations_of(index, instance);
@@ -679,9 +679,13 @@ impl Emitter<'_> {
         // value given for another (TIME-10). A line that reads an input, and
         // a handler that asks for no publication, would run for it.
         let runs_unasked = !evaluated.is_empty()
-            || running
-                .iter()
-                .any(|handler| !asks_publication(&handler.conditions));
+            || running.iter().any(|handler| {
+                !handler
+                    .header
+                    .guards
+                    .iter()
+                    .any(|guard| matches!(guard, nodes::Guard::Modified(_)))
+            });
         // The inputs that can wake it, now or once a hook activates them.
         let waking: Vec<_> = node
             .inputs
@@ -940,7 +944,9 @@ impl Emitter<'_> {
                 self.node_guards(&context, expectations, &local_names, &guards, &mut written);
             }
             self.in_context(&mut context, |emitter| {
-                emitter.statements(&mut scope, statements, 2, &mut written);
+                if let Some(hook) = &node.start {
+                    emitter.hook_block(&mut scope, &hook.code, 2, &mut written);
+                }
             });
             let closing = self.debug_end(at, at.span.end, format!("{INDENT}}}\n"));
             text.push_str(&format!(
@@ -1161,7 +1167,7 @@ impl Emitter<'_> {
         }
         let mut handlers = String::new();
         for handler in &running {
-            if !self.handler(&mut context, body, &inputs, &valid, handler, &mut handlers) {
+            if !self.handler(&mut context, body, &valid, handler, &mut handlers) {
                 return;
             }
         }
@@ -1213,7 +1219,8 @@ impl Emitter<'_> {
             if stop.is_some() && user_state {
                 hook.push(state_parameter.clone());
             }
-            let reads_output = reads_out(&context, statements);
+            let reads_output =
+                reads_out(statements, |id| context.roles.get(id) == Some(&Role::Out));
             if let Some(output) = &output
                 && reads_output
             {
@@ -1262,7 +1269,9 @@ impl Emitter<'_> {
             }
             let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
-                emitter.statements(&mut scope, statements, 2, &mut written);
+                if let Some(hook) = &node.stop {
+                    emitter.hook_block(&mut scope, &hook.code, 2, &mut written);
+                }
             });
             let mut closing = format!("{INDENT}}}\n");
             if let Some((_, at)) = stop {
@@ -1470,72 +1479,62 @@ impl Emitter<'_> {
         &mut self,
         context: &mut Context,
         body: &Body,
-        inputs: &[usize],
         valid: &[usize],
         handler: &When,
         text: &mut String,
     ) -> bool {
         let indent = INDENT.repeat(2);
-        let at = handler.header.body.at;
+        let at = handler.header.body.source.at;
         let mut guards: Vec<String> = Vec::new();
-        // TIME-3: in a node with a scheduler or an alarm, what woke the
-        // node decides which handlers it runs (`scheduling`).
-        guards.extend(super::scheduling::wake_guard(
-            context.timer.map(|(timer, _)| timer),
-            handler,
-            !inputs.is_empty(),
-        ));
         let mut scope = Scope::with_names(self.program, body, context.local_names.clone());
         let mut written = String::new();
         let mut broken = false;
         self.in_context(context, |emitter| {
-            // What the handler requires that the node does not: each is
-            // tested as the handler is reached.
-            for &local in &handler.header.required {
-                if valid.contains(&local) {
-                    continue;
-                }
-                match emitter.view(&body.locals, local) {
-                    Some(view) => {
-                        guards.push(format!("::{}::fn_valid({view})", runtime::NAMESPACE))
+            // TIME-3, TIME-4. Only elide validity already tested by hgraph.
+            for guard in &handler.header.guards {
+                match guard {
+                    nodes::Guard::Woken(wake) => {
+                        guards.push(super::scheduling::wake_guard(*wake).to_string())
                     }
-                    None => {
-                        emitter.unsupported(at, "a handler that requires this valid");
-                        broken = true;
+                    nodes::Guard::Valid(local) => {
+                        if valid.contains(local) {
+                            continue;
+                        }
+                        match emitter.view(&body.locals, *local) {
+                            Some(view) => {
+                                guards.push(format!("::{}::fn_valid({view})", runtime::NAMESPACE))
+                            }
+                            None => {
+                                emitter.unsupported(at, "a handler that requires this valid");
+                                broken = true;
+                            }
+                        }
                     }
-                }
-            }
-            for condition in &handler.conditions {
-                // TIME-3: "`modified(a, b)` subscribes to the named inputs
-                // and requires a publication on at least one of them", and
-                // "Invalidation ... never satisfies a modification test".
-                if let ExprKind::Endpoint {
-                    operation: hgl_analyser::hir::EndpointOperation::Modified,
-                    inputs: selected,
-                } = &condition.kind
-                {
-                    let named: Vec<usize> = selected.clone().unwrap_or_else(|| inputs.to_vec());
-                    let publications: Vec<String> = named
-                        .iter()
-                        .filter_map(|&local| Some((local, emitter.view(&body.locals, local)?)))
-                        .map(|(local, view)| emitter.modified_test(local, &view))
-                        .collect();
-                    guards.push(match publications.as_slice() {
-                        [] => "false".to_string(),
-                        [one] => one.clone(),
-                        several => format!("({})", several.join(" || ")),
-                    });
-                } else {
-                    let before = scope.before.len();
-                    let guard = emitter.expression(&mut scope, condition);
-                    if scope.before.len() != before {
-                        emitter.unsupported(
-                            condition.at,
-                            "a handler's condition that runs statements before it",
-                        );
-                        broken = true;
+                    nodes::Guard::Modified(named) => {
+                        let publications: Vec<String> = named
+                            .iter()
+                            .filter_map(|&local| Some((local, emitter.view(&body.locals, local)?)))
+                            .map(|(local, view)| emitter.modified_test(local, &view))
+                            .collect();
+                        guards.push(match publications.as_slice() {
+                            [] => "false".to_string(),
+                            [one] => one.clone(),
+                            several => format!("({})", several.join(" || ")),
+                        });
                     }
-                    guards.push(guard);
+                    nodes::Guard::Holds(value) => {
+                        let condition = value.typed();
+                        let before = scope.before.len();
+                        let guard = emitter.expression(&mut scope, condition);
+                        if scope.before.len() != before {
+                            emitter.unsupported(
+                                condition.at,
+                                "a handler's condition that runs statements before it",
+                            );
+                            broken = true;
+                        }
+                        guards.push(guard);
+                    }
                 }
             }
             // TIME-3: "In that handler's body `modified([])`, as a bool, is
@@ -1543,7 +1542,7 @@ impl Emitter<'_> {
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = matches!(handler.header.selects, Selects::None);
             }
-            emitter.statements(&mut scope, handler.body, 3, &mut written);
+            emitter.hook_block(&mut scope, &handler.header.body.code, 3, &mut written);
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = false;
             }
@@ -2231,17 +2230,6 @@ fn observed_woke(context: &Context, body: &Body, local: usize) -> String {
     format!("(::{library}::fn_is_active({name}) && {woke})")
 }
 
-/// True where a handler's `conditions` have a `modified` selector that asks
-/// for a publication (TIME-3), so that it runs in no evaluation without one.
-fn asks_publication(conditions: &[&Expr]) -> bool {
-    conditions.iter().any(|condition| {
-        matches!(&condition.kind, ExprKind::Endpoint {
-            operation: EndpointOperation::Modified,
-            inputs,
-        } if inputs.as_ref().is_none_or(|named| !named.is_empty()))
-    })
-}
-
 /// The declarations, as `eval` is entered, that say which of the inputs
 /// `context.loses` lost its value in it (TIME-3, END-4).
 fn loss_watches(context: &Context, body: &Body) -> String {
@@ -2458,19 +2446,17 @@ pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
 }
 
 /// True where `statements` name the node's `out`.
-fn reads_out(context: &Context, statements: &[Stmt]) -> bool {
+pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
         found |= match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local) => {
-                context.roles.get(*local) == Some(&Role::Out)
+                is_out(*local)
             }
             ExprKind::Endpoint {
                 inputs: Some(inputs),
                 ..
-            } => inputs
-                .iter()
-                .any(|local| context.roles.get(*local) == Some(&Role::Out)),
+            } => inputs.iter().any(|local| is_out(*local)),
             _ => false,
         };
     });
@@ -2749,52 +2735,23 @@ impl Family for Nodes {
         // `conditional` marks it.
         let publishing = matches!(emitter.kind(), Some(Kind::Hook(Hook::When) | Kind::Lifted))
             && scope.conditional == 0;
-        let indent = INDENT.repeat(depth);
-        match statement {
-            // FN-7: "a runtime return publishes and exits the function's
-            // current evaluation, including any later `when` handlers".
-            Stmt::Return {
-                value: Some(value),
-                at,
-            } if publishing => {
-                let Some(result) = emitter.temporal.as_ref().and_then(|c| c.result.clone()) else {
-                    emitter.unsupported(*at, "a `return` with a value here");
-                    return true;
-                };
-                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
-                    || super::losses::refuses_lost_field(emitter, &result, value)
-                    || super::windows::refuses_whole(emitter, value)
-                {
-                    return true;
+        // FN-7. Typed containers and lifted calls use exactly the same
+        // publication and leave actions as an already lowered hook.
+        if publishing
+            && let Some(actions) =
+                hgl_lower::code::publication(statement, &|id| emitter.role(id) == Role::Out)
+        {
+            let indent = INDENT.repeat(depth);
+            for action in actions {
+                if !emitter.hook_action(scope, &action, depth, &indent, text) {
+                    break;
                 }
-                let written = emitter.expression(scope, value);
-                text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
-                text.push_str(&format!("{indent}return;\n"));
-                true
             }
-            // TIME-7: `out = value` publishes, and the evaluation goes on.
-            Stmt::Assign {
-                local,
-                value,
-                at,
-                operator,
-            } if emitter.role(*local) == Role::Out => {
-                if operator.is_some() || !publishing {
-                    emitter.unsupported(*at, "this assignment to `out`");
-                    return true;
-                }
-                let Some(result) = emitter.temporal.as_ref().and_then(|c| c.result.clone()) else {
-                    emitter.unsupported(*at, "this assignment to `out`");
-                    return true;
-                };
-                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at)
-                    || super::losses::refuses_lost_field(emitter, &result, value)
-                    || super::windows::refuses_whole(emitter, value)
-                {
-                    return true;
-                }
-                let written = emitter.expression(scope, value);
-                text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
+            return true;
+        }
+        match statement {
+            Stmt::Assign { local, at, .. } if emitter.role(*local) == Role::Out => {
+                emitter.unsupported(*at, "this assignment to `out`");
                 true
             }
             // TIME-7: "admitted piecewise mutation" of `out`, by an index or
