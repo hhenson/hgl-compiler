@@ -111,14 +111,15 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         &mut warnings,
     )
     .map_err(failure)?;
+    // LIB-6: report unknown keys even if a selected directory fails to resolve.
+    for warning in warnings {
+        eprintln!("hgl: {warning}");
+    }
     // Resolve directories only after lock, cache and compiler checks (LIB-10 to LIB-13).
     for root in &args.roots {
         check_manifest_root(root).map_err(failure)?;
     }
     args.directory = Some(project.directory().to_path_buf());
-    for warning in warnings {
-        eprintln!("hgl: {warning}");
-    }
     if !project.dependencies.contains_key("std") && !project.test_dependencies.contains_key("std") {
         hgl_driver::report::install_hint(missing_std);
     }

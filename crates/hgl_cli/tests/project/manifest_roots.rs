@@ -1,23 +1,10 @@
 //! LIB-6 and LIB-12 at the CLI boundary, before source discovery.
 
-mod common;
-
 use std::path::Path;
-use std::process::Command;
 
-use common::{text, write};
 use tempfile::tempdir;
 
-fn run(dir: &Path, args: &[&str], status: i32) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
-        .current_dir(dir)
-        .env("HGL_PROGRESS", "off")
-        .args(args)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(status), "{args:?}: {output:?}");
-    text(&output.stderr)
-}
+use super::{run, text, write};
 
 /// LIB-6: exercise the same root in each list alongside a good source.
 /// LIB-12: only `test` selects the project's test directories.
@@ -33,7 +20,7 @@ fn refused(dir: &Path, root: &str, reason: &str) {
         if key == "tests" {
             run(dir, &["check"], 0);
         }
-        let error = run(dir, &[command], 2);
+        let error = text(&run(dir, &[command], 2).stderr);
         for expected in [&format!("hgl.toml: `{key}`"), root, reason] {
             assert!(error.contains(expected), "{error}");
         }
@@ -55,6 +42,29 @@ fn files_are_only_explicit_roots() {
 fn missing_directories_are_reported_at_the_key() {
     let dir = tempdir().unwrap();
     refused(dir.path(), "absent", "cannot resolve");
+}
+
+/// LIB-6: report unknown keys even when a selected directory is missing.
+#[test]
+fn unknown_key_warning_precedes_root_failure() {
+    let dir = tempdir().unwrap();
+    write(
+        dir.path(),
+        "hgl.toml",
+        "source = ['absent']\nfuture = true\n",
+    );
+    let stderr = text(&run(dir.path(), &["check"], 2).stderr);
+    let (warning, error) = stderr
+        .split_once('\n')
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        warning.contains("warning: unknown key `future` is ignored"),
+        "{stderr}"
+    );
+    assert!(
+        error.contains("hgl.toml: `source`: cannot resolve") && error.contains("absent"),
+        "{stderr}"
+    );
 }
 
 /// LIB-6: follow links in any component and compare whole path components.
@@ -88,25 +98,10 @@ fn linked_roots_must_stay_in_the_tree() {
 fn a_library_cannot_use_the_projects_source_as_its_root() {
     let dir = tempdir().unwrap();
     let project = dir.path();
-    let entry = "local = { path = 'local' }";
+    super::local(project, "");
     write(project, "src/app.hgl", "module app\n");
-    write(
-        project,
-        "hgl.toml",
-        &format!("source = ['src']\n[dependencies]\n{entry}\n"),
-    );
-    write(
-        project,
-        "hgl.lock",
-        &format!("[project.dependencies]\n{entry}\n[[library]]\nname = 'local'\npath = 'local'\n"),
-    );
-    write(
-        project,
-        "local/hgl.toml",
-        "source = ['lib']\n[library]\nname = 'local'\n",
-    );
     std::os::unix::fs::symlink("../src", project.join("local/lib")).unwrap();
-    let error = run(project, &["check"], 2);
+    let error = text(&run(project, &["check"], 2).stderr);
     assert!(
         error.contains("local/hgl.toml: `source`") && error.contains("leaves"),
         "{error}"
