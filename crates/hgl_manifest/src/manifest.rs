@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
+use crate::lock::toml_key;
 use crate::release::Release;
 
 /// The manifest's file name (LIB-2).
@@ -148,7 +149,7 @@ impl Manifest {
                 "test-dependencies" => {
                     manifest.test_dependencies = entries(&mut reader, key, value)?;
                 }
-                _ => reader.unknown(key.clone()),
+                _ => reader.unknown(toml_key(key).into_owned()),
             }
         }
         Ok(Parsed {
@@ -356,7 +357,7 @@ fn library_table(reader: &mut Reader, value: &Value) -> Result<LibraryTable, Err
     let mut name = None;
     let mut compiler = None;
     for (key, value) in table {
-        let full = format!("library.{key}");
+        let full = format!("library.{}", toml_key(key));
         match (key.as_str(), value) {
             ("name", Value::String(text)) if !text.is_empty() => name = Some(text.clone()),
             ("name", _) => return Err(reader.refuse(&full, "must be a non-empty string")),
@@ -379,7 +380,7 @@ pub(crate) fn entries(reader: &mut Reader, table: &str, value: &Value) -> Result
     };
     let mut found = Entries::new();
     for (name, value) in items {
-        let key = format!("{table}.{name}");
+        let key = format!("{table}.{}", toml_key(name));
         found.insert(name.clone(), entry(reader, &key, name, value)?);
     }
     Ok(found)
@@ -413,7 +414,7 @@ pub(crate) fn entry(
     let mut rev = None;
     let mut path = None;
     for (field, value) in fields {
-        let full = format!("{key}.{field}");
+        let full = format!("{key}.{}", toml_key(field));
         let slot = match field.as_str() {
             "git" => &mut git,
             "release" => &mut release,

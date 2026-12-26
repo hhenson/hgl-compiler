@@ -265,6 +265,43 @@ b = { path = "../b" }
 }
 
 #[test]
+fn a_literal_dot_in_a_warning_is_distinct_from_a_table_separator() {
+    // LIB-6: the root key "library.name" is ignored, the nested name is used.
+    let file = Path::new("/p/hgl.toml");
+    let parsed = Manifest::parse_project(
+        file,
+        r#"
+"library.name" = "ignored"
+"library.extra" = 1
+[library]
+name = "pricing"
+extra = 2
+[dependencies]
+"a.b" = { path = "../lib", "x.y" = true }
+"#,
+    )
+    .expect("reads");
+    assert_eq!(parsed.manifest.library.unwrap().name, "pricing");
+    let keys: Vec<_> = parsed
+        .warnings
+        .iter()
+        .map(|warning| {
+            assert_eq!(warning.file, file);
+            warning.key.as_str()
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            r#"dependencies."a.b"."x.y""#,
+            "library.extra",
+            r#""library.extra""#,
+            r#""library.name""#,
+        ]
+    );
+}
+
+#[test]
 fn an_unknown_key_in_an_entry_is_used_with_a_warning() {
     // LIB-7
     let parsed =
