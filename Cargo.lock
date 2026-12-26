@@ -424,6 +424,7 @@ dependencies = [
  "hgl_runner",
  "hgl_source",
  "hgl_targets",
+ "nix",
  "pulldown-cmark",
  "serde_json",
  "shlex",

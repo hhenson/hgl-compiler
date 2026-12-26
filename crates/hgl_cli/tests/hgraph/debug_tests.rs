@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{FLAGS, argument, common::hgl, scratch, sdk_named, text, write};
 
-const ALPHA: &str = concat!(
+pub(super) const ALPHA: &str = concat!(
     "module debug.alpha\n",
     "test first {\n",
     "    assert true\n",
