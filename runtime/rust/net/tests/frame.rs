@@ -230,14 +230,20 @@ fn every_frame_cut_loss_repeat_and_arrival_after_eof() {
             }
             assert!(reader.read(time(101), frame).is_err());
             assert!(reader.poll().is_none());
-            assert!(
-                decode(
-                    frames[..=index]
-                        .iter()
-                        .map(Vec::as_slice)
-                        .chain([frame.as_slice()])
-                )
-                .is_err(),
+
+            let mut reader = Reader::new(SETTINGS).unwrap();
+            seen.clear();
+            for (step, bytes) in frames[..=index].iter().enumerate() {
+                arrived(&mut reader, time(step), bytes, &mut seen).unwrap();
+            }
+            let error = if piece.offset == 0 {
+                Error::Malformed("message sequence")
+            } else {
+                Error::Malformed("fragment continuation")
+            };
+            assert_eq!(
+                reader.read(time(index + 1), &frame[..HEADER_LEN]),
+                Err(error),
                 "repeated {piece:?} in {pieces:?}"
             );
             assert!(decode(frames.iter().map(Vec::as_slice).chain([frame.as_slice()])).is_err());
@@ -291,6 +297,136 @@ fn writer_finishes_a_partial_frame_before_accepting_another() {
 }
 
 #[test]
+fn idle_writer_rejects_invalid_lengths_and_ranges_and_can_start_again() {
+    let mut writer = Writer::new(SETTINGS).unwrap();
+    let message = head(0, 11);
+    let bad = [
+        (
+            0,
+            5,
+            &b"abcde"[..],
+            Error::TooLong {
+                asked: HEADER_LEN as u64 + 5,
+                limit: SETTINGS.max_frame_bytes.into(),
+            },
+        ),
+        (0, 9, &b"a"[..], Error::TooLong { asked: 9, limit: 8 }),
+        (u32::MAX, 8, &b"a"[..], Error::Malformed("fragment range")),
+        (7, 8, &b"ab"[..], Error::Malformed("fragment range")),
+        (0, 1, &b""[..], Error::Malformed("fragment range")),
+    ];
+    for (offset, total, bytes, error) in bad {
+        assert_eq!(
+            writer.start(time(0), message, offset, total, bytes),
+            Err(error)
+        );
+        assert_eq!(writer.pending_bytes(), 0);
+    }
+
+    let valid = Piece {
+        message,
+        offset: 0,
+        total: 4,
+        bytes: b"abcd",
+    };
+    writer
+        .start(time(1), message, valid.offset, valid.total, valid.bytes)
+        .unwrap();
+    let mut out = [0; HEADER_LEN + 4];
+    assert_eq!(writer.write(time(2), &mut out), out.len());
+    assert_eq!(out.as_slice(), valid.wire());
+    assert_eq!(writer.pending_bytes(), 0);
+}
+
+#[test]
+fn two_channels_replenish_credit_before_either_message_completes() {
+    const WINDOW: usize = 64 * 1024;
+    const MESSAGE: usize = 1024 * 1024;
+    const BLOCK: usize = 16 * 1024 - HEADER_LEN;
+    static PAYLOADS: [[u8; BLOCK]; 2] = [[b'a'; BLOCK], [b'b'; BLOCK]];
+
+    let heads = [head(0, 11), head(1, 7)];
+    let mut reader = Reader::new(Settings::default()).unwrap();
+    let mut credit = [WINDOW; 2];
+    let mut delivered = Vec::new();
+
+    for start in (0..MESSAGE).step_by(WINDOW) {
+        let mut input = Vec::new();
+        let mut expected = vec![(heads[0], 1)];
+        for pos in (0..WINDOW).step_by(BLOCK) {
+            for (channel, message) in heads.into_iter().enumerate() {
+                let count = credit[channel].min(BLOCK);
+                assert!(count > 0);
+                credit[channel] -= count;
+                input.extend(
+                    Piece {
+                        message,
+                        offset: (start + pos) as u32,
+                        total: MESSAGE as u32,
+                        bytes: &PAYLOADS[channel][..count],
+                    }
+                    .wire(),
+                );
+                expected.push((message, count - usize::from(pos == 0 && channel == 0)));
+            }
+        }
+        assert_eq!(credit, [0; 2]);
+
+        let now = time(start / WINDOW);
+        assert_eq!(
+            reader.read_with_progress(now, &input[..HEADER_LEN], |_, _| {
+                panic!("header credited as payload");
+            }),
+            Ok(HEADER_LEN)
+        );
+        assert!(reader.poll().is_none());
+        let mut observed = Vec::new();
+        assert_eq!(
+            reader.read_with_progress(now, &input[HEADER_LEN..HEADER_LEN + 1], |head, count| {
+                observed.push((head, count));
+            }),
+            Ok(1)
+        );
+        assert_eq!(observed, [(heads[0], 1)]);
+        assert!(reader.poll().is_none());
+
+        let mut suffix = &input[HEADER_LEN + 1..];
+        while !suffix.is_empty() {
+            let used = reader
+                .read_with_progress(now, suffix, |head, count| {
+                    observed.push((head, count));
+                })
+                .unwrap();
+            assert!(used > 0);
+            suffix = &suffix[used..];
+            if let Some(message) = reader.poll() {
+                let channel = delivered.len();
+                assert_eq!(message.head, heads[channel]);
+                assert_eq!(message.bytes.len(), MESSAGE);
+                assert!(
+                    message
+                        .bytes
+                        .iter()
+                        .all(|&byte| byte == PAYLOADS[channel][0])
+                );
+                delivered.push(message.head);
+            }
+        }
+        assert_eq!(observed, expected);
+        for (head, count) in observed {
+            let index = usize::from(head == heads[1]);
+            credit[index] += count;
+        }
+        assert_eq!(credit, [WINDOW; 2]);
+        if start + WINDOW < MESSAGE {
+            assert!(delivered.is_empty());
+        }
+    }
+    assert_eq!(delivered, heads);
+    assert_eq!(reader.finish(time(MESSAGE / WINDOW)), Ok(()));
+}
+
+#[test]
 fn malformed_headers_are_refused_before_the_payload() {
     let piece = Piece {
         message: head(0, 11),
@@ -337,7 +473,9 @@ fn malformed_headers_are_refused_before_the_payload() {
             Ok(HEADER_LEN - 1)
         );
         assert_eq!(
-            reader.read(time(1), &invalid[HEADER_LEN - 1..]),
+            reader.read_with_progress(time(1), &invalid[HEADER_LEN - 1..], |_, _| {
+                panic!("invalid header credited as payload");
+            }),
             Err(error.clone())
         );
         assert_eq!(reader.read(time(2), &piece.wire()), Err(error.clone()));
@@ -477,11 +615,20 @@ fn both_directions_reuse_storage_even_when_assembly_compacts() {
             for (head, offset, total, bytes, expected) in turns {
                 let now = time(turn as usize);
                 writer.start(now, head, offset, total, bytes).unwrap();
+                let mut payload = 0;
                 while writer.pending_bytes() != 0 {
                     let mut out = [0; 3];
                     let written = writer.write(now, &mut out);
-                    assert_eq!(reader.read(now, &out[..written]), Ok(written));
+                    assert_eq!(
+                        reader.read_with_progress(now, &out[..written], |reported, count| {
+                            assert_eq!(reported, head);
+                            assert!(count > 0);
+                            payload += count;
+                        }),
+                        Ok(written)
+                    );
                 }
+                assert_eq!(payload, bytes.len());
                 assert_eq!(
                     reader.poll().map(|msg| (msg.head, msg.bytes)),
                     expected.map(|body| (head, body))

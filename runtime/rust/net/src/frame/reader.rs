@@ -67,14 +67,33 @@ impl Reader {
     /// # Errors
     /// A malformed frame, size or slot limit, invalid sequence or range
     /// ends the stream. After EOF, further input is refused.
-    pub fn read(&mut self, _now: Time, input: &[u8]) -> Result<usize, Error> {
+    pub fn read(&mut self, now: Time, input: &[u8]) -> Result<usize, Error> {
+        self.read_with_progress(now, input, |_, _| {})
+    }
+
+    /// Consumes input like [`Self::read`] and reports each positive payload
+    /// copy with its validated message head and byte count. A partial body
+    /// reports progress before the fragment or message completes, so the
+    /// caller can return channel byte credit as the assembly fills. Header
+    /// bytes and empty payloads do not report progress.
+    ///
+    /// # Errors
+    /// The same errors as [`Self::read`]. A later header in the same input can
+    /// fail after earlier progress was reported. Discard any pending credit
+    /// from that call when it returns an error ending the stream.
+    pub fn read_with_progress(
+        &mut self,
+        _now: Time,
+        input: &[u8],
+        progress: impl FnMut(MessageHead, usize),
+    ) -> Result<usize, Error> {
         if let Some(eof) = &self.eof {
             return Err(eof
                 .clone()
                 .err()
                 .unwrap_or(Error::Unexpected("input after EOF")));
         }
-        match self.consume(input) {
+        match self.consume(input, progress) {
             Ok(used) => Ok(used),
             Err(error) => self.end(Err(error)).map(|()| 0),
         }
@@ -119,7 +138,11 @@ impl Reader {
         result
     }
 
-    fn consume(&mut self, mut input: &[u8]) -> Result<usize, Error> {
+    fn consume(
+        &mut self,
+        mut input: &[u8],
+        mut progress: impl FnMut(MessageHead, usize),
+    ) -> Result<usize, Error> {
         let len = input.len();
         while self.ready.is_none() && !input.is_empty() {
             if self.body.is_none() {
@@ -150,6 +173,9 @@ impl Reader {
                     if msg.received == msg.total {
                         self.ready = Some(body.slot);
                     }
+                }
+                if take != 0 {
+                    progress(msg.head, take);
                 }
             }
         }

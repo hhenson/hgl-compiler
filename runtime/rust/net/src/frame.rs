@@ -1,6 +1,7 @@
 //! Stream framing (hgl-compiler#3529, hgl_std#134). A writer takes one
 //! fragment at a time so its caller can give other messages a turn between
-//! fragments. A reader hands out whole messages in completion order.
+//! fragments. A reader reports checked payload copies as they happen and
+//! hands out whole messages in completion order.
 //!
 //! Version 1 has a fixed big-endian header: version and kind (one byte each),
 //! session, channel and sequence (eight each), payload length, offset and
