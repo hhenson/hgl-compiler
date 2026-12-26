@@ -1,7 +1,7 @@
 //! Matches a type against a pattern that names generic parameters, and binds them (GEN-2, GEN-10).
 
 use super::Typer;
-use super::fit::whole;
+use super::fit::{not_null, whole};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
 use crate::types::{
@@ -23,6 +23,44 @@ pub(super) fn infer(
     found: &mut [Option<Argument>],
 ) {
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
+}
+
+/// What a requested output decides about the result's type (GEN-2).
+/// A nullable place alone leaves a bare type parameter open. An
+/// explicit type argument decides it whole. A requested payload of a
+/// fallible result can also be read from a nullable success (ERR-12,
+/// ERR-15). In that case a bare success parameter can be decided by
+/// the inputs first, such as a dictionary's value type in `get`.
+/// The returned pair preserves that argument context during inference.
+pub(super) fn infer_from_place<'r, 'p>(
+    result: &'r Type,
+    requested: &'p Type,
+    written: bool,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) -> Option<(&'r Type, &'p Type)> {
+    let (result, fallible) = if let Type::Result { value, error } = result
+        && !matches!(not_null(Some(requested)), Some(Type::Result { .. }))
+    {
+        (value.as_ref(), **error == Type::Error)
+    } else {
+        (result, false)
+    };
+    if !written && matches!(result, Type::Parameter { .. }) {
+        if fallible {
+            return Some((result, requested));
+        }
+        if matches!(requested, Type::Nullable(_)) {
+            return None;
+        }
+    }
+    let place = if written || matches!(result, Type::Nullable(_)) {
+        requested
+    } else {
+        not_null(Some(requested)).unwrap_or(requested)
+    };
+    infer(result, place, generics, found);
+    None
 }
 
 /// GEN-2, FN-17d: a partial type never decides an argument. A callback
