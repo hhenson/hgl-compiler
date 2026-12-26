@@ -937,6 +937,12 @@ TEST_CASE("recursive<Parent> widens subtypes, recursive<S>, optional<S>, and sub
     CHECK_FALSE(mid_val != from_mid);
     CHECK(from_null != mid_val);
     CHECK(mid_val != from_null);
+    CHECK(rec_mid == mid_val);
+    CHECK(mid_val == rec_mid);
+    CHECK_FALSE(rec_mid != mid_val);
+    CHECK_FALSE(mid_val != rec_mid);
+    CHECK(rec_mid_null != mid_val);
+    CHECK(mid_val != rec_mid_null);
     CHECK(from_rvalue == rec_ended);
     CHECK(rec_ended == from_rvalue);
     CHECK_FALSE(from_rvalue != rec_ended);
@@ -968,6 +974,15 @@ TEST_CASE("recursive<Parent> widens subtypes, recursive<S>, optional<S>, and sub
     CHECK(from_rec_null == from_null);
     CHECK(from_opt_null == from_null);
     CHECK(from_opt_null == opt_leaf_null);
+
+    // Broadened outbound conversion from recursive<Mid> to std::optional<Chain>
+    // (sub-abstract widening via detail::widens_to, not only hglrt::inherits).
+    const std::optional<Chain> opt_from_mid = rec_mid;
+    REQUIRE(opt_from_mid.has_value());
+    CHECK(*opt_from_mid == Chain{Sub{std::nullopt, 7}});
+    CHECK(std::optional<Chain>(rec_mid) == opt_from_mid);
+    const std::optional<Chain> opt_from_mid_null = rec_mid_null;
+    CHECK_FALSE(opt_from_mid_null.has_value());
 
     // Assignments, field assignments, containers, and ternary branches.
     ChainOpt slot = std::nullopt;

@@ -278,10 +278,11 @@ fn zero_field_abstract_parent_keeps_optional_and_wraps_one_field_construction() 
 }
 
 /// TYPE-4, TYPE-5, TYPE-8 (#3172): non-recursive one-field `any` and `any?`
-/// structs (including generic `Box<any>` / `Box<any?>` and hoisted
-/// `made_in_order` arguments) wrap arguments of their own struct type in the
-/// field's C++ type so C++ `[dcl.init.list]/3.2` does not hijack to copy/move
-/// construction, while non-self arguments stay unwrapped.
+/// structs (including generic `Box<any>` / `Box<any?>`, omitted self-typed
+/// defaults, and hoisted `made_in_order` arguments) wrap arguments of their
+/// own struct type in the field's C++ type so C++ `[dcl.init.list]/3.2` does
+/// not hijack to copy/move construction, while non-self arguments stay
+/// unwrapped.
 #[test]
 fn one_field_any_structs_wrap_self_typed_arguments_explicitly() {
     let cpp = sources(concat!(
@@ -289,6 +290,7 @@ fn one_field_any_structs_wrap_self_typed_arguments_explicitly() {
         "struct BoxAny { item: any }\n",
         "struct OptAny { item: any? = null }\n",
         "struct Box<T> { item: T }\n",
+        "struct DefaultAny { item: any = DefaultAny(item: 1) }\n",
         "const fn nested_box() -> BoxAny => BoxAny(item: BoxAny(item: 1))\n",
         "const fn via_let_box() -> BoxAny {\n",
         "    let b = BoxAny(item: 1)\n",
@@ -306,6 +308,8 @@ fn one_field_any_structs_wrap_self_typed_arguments_explicitly() {
         "}\n",
         "const fn explicit_null_opt() -> OptAny => OptAny(item: null)\n",
         "const fn nested_generic() -> Box<any> => Box<any>(item: Box<any>(item: 1))\n",
+        "const fn nested_generic_opt() -> Box<any?> => Box<any?>(item: Box<any?>(item: null))\n",
+        "const fn default_self_any() -> DefaultAny => DefaultAny()\n",
         "test t {\n",
         "    assert nested_box().item == BoxAny(item: 1)\n",
         "    assert via_let_box().item == BoxAny(item: 1)\n",
@@ -314,11 +318,15 @@ fn one_field_any_structs_wrap_self_typed_arguments_explicitly() {
         "    assert via_let_opt().item != null\n",
         "    assert explicit_null_opt().item == null\n",
         "    assert nested_generic().item == Box<any>(item: 1)\n",
+        "    assert nested_generic_opt().item != null\n",
+        "    assert default_self_any().item == DefaultAny(item: 1)\n",
         "}\n",
     ));
     let box_any = "::hgl::m_hgl::m_::BoxAny_hgl";
     let opt_any = "::hgl::m_hgl::m_::OptAny_hgl";
     let gen_box = "::hgl::m_hgl::m_::Box_hgl<::hglrt::any>";
+    let gen_opt_box = "::hgl::m_hgl::m_::Box_hgl<::std::optional<::hglrt::any>>";
+    let default_any = "::hgl::m_hgl::m_::DefaultAny_hgl";
     let nested_box = format!("{box_any}{{::hglrt::any{{{box_any}{{1}}}}}}");
     assert!(cpp.contains(&nested_box), "missing {nested_box} in:\n{cpp}");
     let via_let_box = format!("{box_any}{{::hglrt::any{{b_hgl}}}}");
@@ -340,6 +348,18 @@ fn one_field_any_structs_wrap_self_typed_arguments_explicitly() {
     assert!(cpp.contains(&null_opt), "missing {null_opt} in:\n{cpp}");
     let nested_gen = format!("{gen_box}{{::hglrt::any{{{gen_box}{{1}}}}}}");
     assert!(cpp.contains(&nested_gen), "missing {nested_gen} in:\n{cpp}");
+    let nested_gen_opt = format!(
+        "{gen_opt_box}{{::std::optional<::hglrt::any>{{{gen_opt_box}{{::std::nullopt}}}}}}"
+    );
+    assert!(
+        cpp.contains(&nested_gen_opt),
+        "missing {nested_gen_opt} in:\n{cpp}"
+    );
+    let default_self = format!("{default_any}{{::hglrt::any{{{default_any}{{1}}}}}}");
+    assert!(
+        cpp.contains(&default_self),
+        "missing {default_self} in:\n{cpp}"
+    );
 }
 
 /// TYPE-3, TYPE-6, TYPE-14, OPS-2 (#3172): non-field, non-call conversions of
