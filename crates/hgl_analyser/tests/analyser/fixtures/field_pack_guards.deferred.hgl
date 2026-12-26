@@ -49,6 +49,17 @@ const NEGATED_PRESENT: i64 = negated(a: 1)
 # expect-error(type, "type.mismatch")
 const NEGATED_ABSENT: i64 = negated(b: 1)
 
+const fn negated_text<...Ps>(text: str, args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { let bad = -text }
+    }
+    return 0
+}
+
+const NEGATED_TEXT_PRESENT: i64 = negated_text("s", a: 1)
+# expect-error(operator, "operator.no_candidate")
+const NEGATED_TEXT_ABSENT: i64 = negated_text("s", b: 1)
+
 const GENERIC_PRESENT: i64 = generic_fields<Point>(POINT, a: 1)
 # expect-error(type, "type.mismatch")
 const GENERIC_ABSENT: i64 = generic_fields<Point>(POINT, b: 1)
@@ -120,6 +131,58 @@ const fn declared_checks<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requir
             let less = v < v
             # expect-error(constraint, "requires.unmet")
             let needed = needs_integer(v)
+        }
+    }
+    return 0
+}
+
+const fn nested_declared_checks<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) {
+            if name == "x" {
+                # expect-error(operator, "operator.no_candidate")
+                let less = v < v
+                # expect-error(constraint, "requires.unmet")
+                let needed = needs_integer(v)
+            }
+        }
+    }
+    return 0
+}
+
+const fn declared_conversion<N, ...Ps>(args: ...{Ps}) -> i64 requires type(N) in {i64, str} {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(type, "type.mismatch")
+            let n: i64 = N
+        }
+    }
+    return 0
+}
+
+const fn apply_callback<T>(v: T, f: const fn(T) -> i64) -> i64 => f(v)
+const fn integer_callback(value: i64) -> i64 => value
+
+const fn declared_callback<T, ...Ps>(v: T, args: ...{Ps}) -> i64 requires T in {i64, str} {
+    for name in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(type, "type.mismatch")
+            let n = apply_callback<T>(v, integer_callback)
+        }
+    }
+    return 0
+}
+
+const fn type_test_exemption<S, T, N, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64
+    requires S in struct && type(N) in {i64, str} {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) {
+            if T is Point {
+                let less = v < v
+                let needed = needs_integer(v)
+                let n: i64 = N
+                if v is Point { }
+            }
         }
     }
     return 0

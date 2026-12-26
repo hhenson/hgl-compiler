@@ -111,6 +111,8 @@ pub(super) struct Results<'a> {
     reports: Option<&'a Reports>,
     /// The source region currently being typed.
     part: crate::selections::Part,
+    /// Reports made by D2–D4 during an arm trial (GEN-7j).
+    branch_admissions: Vec<Diagnostic>,
     changes: RefCell<Vec<Change>>,
     /// The operator of each selection recorded, those a reading took
     /// back among them: a directly invoked anonymous function's are
@@ -141,6 +143,7 @@ enum Change {
     DirectAnonymous,
     DefaultName,
     CaptureKey,
+    BranchAdmission,
     ListSize,
     NestedQuerySelects(bool),
 }
@@ -170,6 +173,7 @@ pub(super) struct ResultsMark {
     changes: usize,
     /// Number of ordered diagnostic reports before the read.
     pub(super) diagnostics: usize,
+    admissions: usize,
     warnings: usize,
 }
 
@@ -194,6 +198,7 @@ impl<'a> Results<'a> {
             nested_query_selects: false,
             reports: None,
             part: crate::selections::Part::Body,
+            branch_admissions: Vec::new(),
             changes: RefCell::new(Vec::new()),
             recorded: Vec::new(),
         }
@@ -314,12 +319,29 @@ impl<'a> Results<'a> {
         self.diagnostics.remove(index)
     }
 
+    /// Remembers a declaration check that should survive an arm trial.
+    pub(super) fn record_branch_admission(&mut self, report: &Diagnostic) {
+        self.branch_admissions.push(report.clone());
+        self.changes.get_mut().push(Change::BranchAdmission);
+    }
+
+    /// The declaration checks the trial still reports, in diagnostic order.
+    pub(super) fn branch_admissions_since(&self, mark: &ResultsMark) -> Vec<Diagnostic> {
+        let admitted = &self.branch_admissions[mark.admissions..];
+        self.diagnostics.as_slice()[mark.diagnostics..]
+            .iter()
+            .filter(|report| admitted.contains(report))
+            .cloned()
+            .collect()
+    }
+
     /// Saves one position in the results journal and the diagnostic sink.
     pub(super) fn mark(&self) -> ResultsMark {
         ResultsMark {
             reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
             diagnostics: self.diagnostics.len(),
+            admissions: self.branch_admissions.len(),
             warnings: self.diagnostics.warning_mark(),
         }
     }
@@ -436,6 +458,9 @@ impl<'a> Results<'a> {
             }
             Change::CaptureKey => {
                 self.capture_key_reads.as_mut().unwrap().pop();
+            }
+            Change::BranchAdmission => {
+                self.branch_admissions.pop();
             }
             Change::ListSize => self.unsettled_list_size = false,
             Change::NestedQuerySelects(previous) => self.nested_query_selects = previous,
@@ -630,6 +655,7 @@ pub(super) struct ResultsState {
     selecting: Vec<Selecting>,
     default_name_visits: Option<Vec<TermKey>>,
     capture_key_reads: Option<Vec<(Location, bool)>>,
+    branch_admissions: Vec<Diagnostic>,
     diagnostics: Diagnostics,
 }
 
@@ -655,6 +681,7 @@ impl Results<'_> {
             selecting: self.selections().to_vec(),
             default_name_visits: self.default_name_visits.clone(),
             capture_key_reads: self.capture_key_reads.clone(),
+            branch_admissions: self.branch_admissions.clone(),
             diagnostics: self.diagnostics.clone(),
         }
     }
@@ -691,6 +718,7 @@ impl ResultsState {
             selecting,
             default_name_visits,
             capture_key_reads,
+            branch_admissions,
         );
         // EXPR-5's reading.limit report deliberately survives its rollback.
         let mut expected_diagnostics = self.diagnostics.clone();

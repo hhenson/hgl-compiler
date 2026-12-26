@@ -1161,7 +1161,7 @@ impl<'a> Typer<'a> {
         if report.code.as_str() != crate::codes::REQUIRES_CYCLE
             || !cycle_reported(self.results.diagnostics, report.primary)
         {
-            self.results.diagnostics.emit(report);
+            self.report_branch_admission(report);
         }
     }
 

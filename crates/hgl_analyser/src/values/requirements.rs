@@ -935,7 +935,11 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
     ) {
         self.record_rejected(report.primary, callee, generics, type_packs);
-        self.results.diagnostics.emit(report);
+        if report.code == Code::Catalogued(codes::REQUIRES_UNMET) {
+            self.report_branch_admission(report);
+        } else {
+            self.results.diagnostics.emit(report);
+        }
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -1318,11 +1322,11 @@ impl<'a> Typer<'a> {
                      asked of the function it gives (GEN-18)"
                 ));
             }
-            self.results.diagnostics.emit(report);
+            self.report_branch_admission(report);
             return !reflected;
         }
         if !combinations.is_empty() && remaining == crate::INSTANCES {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,

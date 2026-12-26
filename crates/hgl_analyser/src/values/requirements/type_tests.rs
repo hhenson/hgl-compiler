@@ -16,7 +16,7 @@ use crate::values::fit::{is_or_inherits, whole};
 use crate::values::modes::Modes;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 impl Typer<'_> {
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
@@ -237,14 +237,26 @@ impl Typer<'_> {
         parts: impl IntoIterator<Item = SourceUse>,
         read: impl Fn(&mut Self, &SourceUse),
     ) {
+        self.read_deferred_arms(parts, false, read);
+    }
+
+    /// Read an arm once for its value-test names and, where D2–D4 still
+    /// apply, its declaration admission (EXPR-34, GEN-7j).
+    pub(in crate::values) fn read_deferred_arms(
+        &mut self,
+        parts: impl IntoIterator<Item = SourceUse>,
+        admit: bool,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
         if !self.env.instance().is_empty() {
             return;
         }
+        let admit = admit && self.env.inputs.arguments.is_none();
         for part in parts {
             let tests_value = |inner: SourceUse| {
                 inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
             };
-            if !part.operations().any(tests_value) {
+            if !admit && !part.operations().any(tests_value) {
                 continue;
             }
             let program = self.env.program;
@@ -252,13 +264,31 @@ impl Typer<'_> {
             let reports = self.results.diagnostics.len();
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
-            self.with_position(Modes::NAMING_TESTS, true, |typer| read(typer, &part));
+            self.with_position(Modes::NAMING_TESTS, true, |typer| {
+                typer.with_position(Modes::ADMITTING_BRANCH, admit, |typer| read(typer, &part));
+            });
+            let kept = self.results.branch_admissions_since(&mark.results);
             self.take_back(mark, false);
-            // The allowance that it spent is not the program's (EXPR-5).
-            (self.rereads, self.spent) = allowance;
-            self.results.drop_diagnostics(reports);
+            if !admit {
+                // A read for test names does not spend the program's allowance (EXPR-5).
+                (self.rereads, self.spent) = allowance;
+                self.results.drop_diagnostics(reports);
+            }
             program.rejected_instances.borrow_mut().truncate(rejected);
+            for report in kept {
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.report_branch_admission(report);
+                }
+            }
         }
+    }
+
+    /// Report a declaration check and keep it across a deferred-arm read.
+    pub(in crate::values) fn report_branch_admission(&mut self, report: Diagnostic) {
+        if self.modes.admitting_branch() {
+            self.results.record_branch_admission(&report);
+        }
+        self.results.diagnostics.emit(report);
     }
 
     /// [`Typer::name_tests`] of a whole body whose declaration takes a type

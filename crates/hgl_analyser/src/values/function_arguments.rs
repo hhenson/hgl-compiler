@@ -238,7 +238,7 @@ impl<'a> Typer<'a> {
             {
                 self.results.drop_diagnostics(reported);
                 for report in refused {
-                    self.results.diagnostics.emit(report);
+                    self.report_branch_admission(report);
                 }
                 return None;
             }

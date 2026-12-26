@@ -220,7 +220,9 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .find(|ty| !self.admits(expected, ty))
         {
-            self.conforms(&outside, expected, value.at, what);
+            if let Some(report) = self.conformance_fault(&outside, expected, value.at, what) {
+                self.report_branch_admission(report);
+            }
             return value;
         }
         // TYPE-9: an ordinary value is held to the V of each atomic in the
@@ -498,8 +500,39 @@ impl<'a> Typer<'a> {
     /// Reports a value of type `ty` in a place that expects `expected`
     /// when it is no value of that type.
     pub(super) fn conforms(&mut self, ty: &Type, expected: &Type, at: Location, what: &str) {
-        if self.admits(expected, ty) {
+        let Some(report) = self.conformance_fault(ty, expected, at, what) else {
             return;
+        };
+        self.report_conversion_failure(report, [ty, expected]);
+    }
+
+    /// GEN-7d: a conversion must fit each type a membership admits.
+    fn report_conversion_failure<'t>(
+        &mut self,
+        report: Diagnostic,
+        types: impl IntoIterator<Item = &'t Type>,
+    ) {
+        if self.modes.admitting_branch() && {
+            let memberships = self.finite_domains().memberships();
+            types
+                .into_iter()
+                .any(|ty| memberships.iter().any(|(at, _)| names_one_of(ty, &[*at])))
+        } {
+            self.report_branch_admission(report);
+        } else {
+            self.results.diagnostics.emit(report);
+        }
+    }
+
+    fn conformance_fault(
+        &self,
+        ty: &Type,
+        expected: &Type,
+        at: Location,
+        what: &str,
+    ) -> Option<Diagnostic> {
+        if self.admits(expected, ty) {
+            return None;
         }
         let shown_actual = display_sized_type(ty);
         let shown_expected = display_sized_type(expected);
@@ -510,7 +543,7 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        self.results.diagnostics.emit(diagnostic);
+        Some(diagnostic)
     }
 
     /// True when an argument of type `later` widens a generic parameter
@@ -1769,7 +1802,7 @@ impl<'a> Typer<'a> {
         expected: &FunctionType,
         actual: &FunctionType,
     ) {
-        self.results.diagnostics.emit(error(
+        let report = error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
@@ -1779,6 +1812,7 @@ impl<'a> Typer<'a> {
                 Type::Function(Box::new(expected.clone())),
             ),
             "FN-17",
-        ));
+        );
+        self.report_conversion_failure(report, expected.types().chain(actual.types()));
     }
 }

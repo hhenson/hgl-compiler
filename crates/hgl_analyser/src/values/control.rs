@@ -7,7 +7,7 @@ use crate::body::{
     Slot, Term, TokenSite, Use,
     terms::{Head, Match, Operand, Predicate, Primitive},
 };
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::expressions::ExpressionFit;
@@ -464,6 +464,7 @@ impl<'a> Typer<'a> {
                         branches,
                         (expected, value_use, fit),
                         node,
+                        self.modes.admitting_branch(),
                     );
                 }
             }
@@ -471,7 +472,13 @@ impl<'a> Typer<'a> {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
                 let branches = (&then, otherwise.as_ref());
-                return self.instance_branches(kind, branches, (expected, value_use, fit), node);
+                return self.instance_branches(
+                    kind,
+                    branches,
+                    (expected, value_use, fit),
+                    node,
+                    false,
+                );
             };
             Some(selected)
         } else if self.instance_field_condition(&guard) {
@@ -483,6 +490,7 @@ impl<'a> Typer<'a> {
                 branches,
                 (expected, value_use, fit),
                 node,
+                self.modes.admitting_branch(),
             );
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -524,12 +532,13 @@ impl<'a> Typer<'a> {
                     if self.condition_needs_instance(&guard) {
                         let branches = (&then, otherwise.as_ref());
                         let place = (expected, value_use, fit);
-                        self.check_field_pack_admission(branches, place);
+                        let admit = !self.modes.naming_tests() || self.modes.admitting_branch();
                         return self.instance_branches(
                             ExprKind::DeferredPackCondition,
                             branches,
                             place,
                             node,
+                            admit,
                         );
                     }
                 }
@@ -807,45 +816,6 @@ impl<'a> Typer<'a> {
             outcome,
             node.used,
         )
-    }
-
-    /// GEN-7b.3, GEN-7c.4–5: a membership guard leaves arm selection to the
-    /// instance. The declaration still admits the operators and calls in
-    /// each arm. Keep those diagnostics from a trial of the written arm.
-    fn check_field_pack_admission(
-        &mut self,
-        (then, otherwise): (&SourceUse, Option<&SourceUse>),
-        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
-    ) {
-        if self.env.inputs.arguments.is_some() {
-            return;
-        }
-        for branch in [Some(then), otherwise].into_iter().flatten() {
-            let mark = self.mark();
-            let first = self.results.diagnostics.len();
-            let program = self.env.program;
-            let rejected = program.rejected_instances.borrow().len();
-            self.with_position(Modes::NAMING_TESTS, true, |typer| {
-                typer.flow_with_fit(branch, expected, value_use, fit);
-            });
-            let reports: Vec<_> = self.results.diagnostics.as_slice()[first..]
-                .iter()
-                .filter(|report| {
-                    matches!(
-                        report.code,
-                        Code::Catalogued(codes::OPERATOR_NO_CANDIDATE | codes::REQUIRES_UNMET)
-                    )
-                })
-                .cloned()
-                .collect();
-            self.take_back(mark, false);
-            program.rejected_instances.borrow_mut().truncate(rejected);
-            for report in reports {
-                if !self.results.diagnostics.as_slice().contains(&report) {
-                    self.results.diagnostics.emit(report);
-                }
-            }
-        }
     }
 
     /// The body of a loop. CTRL-11: a `var` is "never [assigned] by a
@@ -1206,19 +1176,20 @@ impl<'a> Typer<'a> {
         pass_block(statements, at)
     }
 
-    /// An `if` whose branch only an instance selects: neither branch is
-    /// judged here ([`Typer::name_tests`] reads them for their tests alone),
-    /// and a `var` either assigns is taken as assigned, for the instance to
-    /// check again with the branch it selects (CTRL-11, CTRL-16).
+    /// An `if` whose branch only an instance selects. Read its arms for
+    /// value-test names and any remaining declaration checks (GEN-7j).
+    /// A `var` either assigns is taken as assigned until selection
+    /// (CTRL-11, CTRL-16).
     fn instance_branches(
         &mut self,
         kind: ExprKind,
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
         (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
+        admit: bool,
     ) -> (Expr, Outcome, Use) {
         let branches = [Some(then), otherwise].into_iter().flatten().cloned();
-        self.name_tests(branches, |typer, branch| {
+        self.read_deferred_arms(branches, admit, |typer, branch| {
             typer.flow_with_fit(branch, expected, value_use, fit);
         });
         self.flow.record_unread();
