@@ -2,7 +2,7 @@
 //! finds it, what the checker holds of it, and the printed form of a
 //! refused one.
 
-use hgl_analyser::hir::{ExprKind, walk_statements};
+use hgl_analyser::hir::{ExprKind, Stmt, walk_statements};
 use hgl_diagnostics::{Diagnostics, Location};
 
 use super::{PASSES, program};
@@ -11,7 +11,7 @@ use crate::instances::CallableLimits;
 use crate::instances::Instances;
 use crate::print::Printer;
 use crate::reasons;
-use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement};
+use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, TraceKind};
 use crate::selection::Step;
 use crate::wire::readers::Readers;
 use crate::wire::{Operand, Unwritten, Wire, Wired};
@@ -451,6 +451,54 @@ integration_test nested {
     ] if local == read));
 }
 
+/// TST-14, TST-16: an alias needs the recording's result and diagnostic
+/// place. As in a_refused_run_prints_its_reason, simulate a refused eval
+/// and check that neither binding asks the target to write a trace type.
+#[test]
+fn trace_aliases_follow_the_run_even_when_refused() {
+    let source = "module m
+fn pass(x: i64) -> i64 => x
+test copied {
+    let seen = eval pass([1])
+    let saved = seen
+    assert saved == seen
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "copied");
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let mut diagnostics = Diagnostics::new();
+    let mut lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let runs = &mut lowered.runs;
+    let plan = runs.test(module, test).unwrap();
+    let at = evals(&program, test)[0];
+    let run = runs.eval(module, test, at).unwrap().as_ref().unwrap();
+    let [
+        Stmt::Declare { local: seen, .. },
+        Stmt::Declare { local: saved, .. },
+        ..,
+    ] = body.statements.as_slice()
+    else {
+        panic!("expected a binding and its alias");
+    };
+    for &local in [seen, saved] {
+        let origin = plan.trace_origin(local, &body.locals).unwrap();
+        assert_eq!(origin.kind, TraceKind::Recording);
+        assert_eq!(origin.at, run.call_at);
+        assert_eq!(origin.ty, &run.record.as_ref().unwrap().ty);
+    }
+    *runs.plans_mut().next().unwrap() = Err(Unwritten {
+        at,
+        reason: &reasons::EVAL_TARGET,
+        parameter: None,
+        instance: None,
+    });
+    let plan = runs.test(module, test).unwrap();
+    for &local in [seen, saved] {
+        assert!(plan.trace_origin(local, &body.locals).is_none());
+    }
+}
+
 /// CTRL-10, TST-3, TST-8, TST-17: a discarded block tail becomes a
 /// statement when its enclosing branch or block is emitted. An expression
 /// used to initialise a binding is not a discarded tail.
@@ -459,7 +507,7 @@ fn discarded_tails_have_actions_without_becoming_top_level_runs() {
     let source = "module m
 fn pass(x: i64) -> i64 => x
 integration_test tails {
-    if true { run pass([1]) } else { eval pass([2]) }
+    if true { run pass([1]) } else if false { eval pass([2]) } else { eval pass([0]) }
     { eval pass([3]) }
     let seen = { eval pass([4]) }
     assert { seen } == eval pass([4])
@@ -470,20 +518,32 @@ integration_test tails {
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let plan = lowered.runs.test(module, test).unwrap();
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let Stmt::Expr(branch) = &body.statements[0] else {
+        panic!("expected the outer if");
+    };
+    let ExprKind::If { otherwise, .. } = &branch.kind else {
+        panic!("expected the outer if");
+    };
+    let alternative = crate::graphs::alternative_statements(otherwise.as_deref());
+    assert!(matches!(
+        plan.statement_for(&alternative[0], &body.locals),
+        Some(TestStatement::Other(Other::Value))
+    ));
     let places = evals(&program, test);
-    assert_eq!(places.len(), 5);
-    for &at in &places[..3] {
+    assert_eq!(places.len(), 6);
+    for &at in &places[..4] {
         assert!(matches!(plan.statement(at), Some(TestStatement::Bare)));
     }
-    assert!(plan.statement(places[3]).is_none());
+    assert!(plan.statement(places[4]).is_none());
     let &[_, _, binding, comparison] = plan.statements.as_slice() else {
         panic!("only the four outer statements");
     };
     // TST-4, TST-16: the empty blocks keep the trace and comparison.
     assert!(
-        matches!(plan.statement(binding), Some(TestStatement::Let { value: Side::Eval(at), .. }) if *at == places[3])
+        matches!(plan.statement(binding), Some(TestStatement::Let { value: Side::Eval(at), .. }) if *at == places[4])
     );
     assert!(
-        matches!(plan.statement(comparison), Some(TestStatement::Compare { left: Side::Local(_), right: Side::Eval(at), .. }) if *at == places[4])
+        matches!(plan.statement(comparison), Some(TestStatement::Compare { left: Side::Local(_), right: Side::Eval(at), .. }) if *at == places[5])
     );
 }

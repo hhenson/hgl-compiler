@@ -34,7 +34,7 @@ use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
-use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, Trace};
+use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, Trace, TraceKind};
 use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
@@ -401,7 +401,7 @@ impl Emitter<'_> {
             return "0".to_string();
         };
         // TST-6: a dense trace; TST-7: a timed one, each cell with its key.
-        if cells.iter().all(|cell| cell.time.is_none()) {
+        if TraceKind::of_cells(cells) == TraceKind::Dense {
             let mut written_cells = Vec::new();
             for Cell {
                 value: cell,
@@ -552,6 +552,27 @@ impl Family for Tests {
             return false;
         };
         let indent = INDENT.repeat(depth);
+        // UNIT-12: the synthetic declaration only provides storage. If
+        // lowering has no trace to store, let the initializer in the case
+        // report its own refusal (TST-14), even through an alias.
+        if let Stmt::Declare { local, value: None } = statement
+            && matches!(locals[*local].ty, Type::Trace { .. })
+        {
+            if let Some(origin) = plan.trace_origin(*local, locals)
+                && let Some((_, types)) = emitter.trace_types(origin.ty, origin.at)
+            {
+                let storage = names::testing(match origin.kind {
+                    TraceKind::Recording => "Recording",
+                    TraceKind::Dense => "Dense",
+                    TraceKind::Timed => "Timed",
+                });
+                let name = scope.local(*local);
+                text.push_str(&format!(
+                    "{indent}[[maybe_unused]] {storage}<{types}> {name}{{}};\n"
+                ));
+            }
+            return true;
+        }
         let (left, right, negated) = match action {
             TestStatement::Bare => {
                 scope.acted = true;
@@ -565,32 +586,11 @@ impl Family for Tests {
             }
             // TST-16: keep the recording or cells as the test host has them.
             TestStatement::Let { local, value } => {
-                let name = scope.local(*local);
-                // UNIT-12: a case binding read after its switch has storage
-                // outside it. Only the assignment inside the case runs the
-                // initializer. The two synthetic statements share a place.
-                match statement {
-                    Stmt::Declare { value: None, .. } => {
-                        let Some((ty, cells)) = plan.trace_origin(*local, locals) else {
-                            return false;
-                        };
-                        let kind = match cells {
-                            None => "Recording",
-                            Some(cells) if cells.iter().any(|cell| cell.time.is_some()) => "Timed",
-                            Some(_) => "Dense",
-                        };
-                        if let Some((_, types)) = emitter.trace_types(ty, locals[*local].at) {
-                            let storage = names::testing(kind);
-                            text.push_str(&format!(
-                                "{indent}[[maybe_unused]] {storage}<{types}> {name}{{}};\n"
-                            ));
-                        }
-                        return true;
-                    }
-                    Stmt::Declare { value: Some(_), .. } => {}
-                    // statements.rs writes the assignment in the case.
-                    _ => return false,
+                // statements.rs writes the assignment inside a switch case.
+                if !matches!(statement, Stmt::Declare { value: Some(_), .. }) {
+                    return false;
                 }
+                let name = scope.local(*local);
                 scope.acted = matches!(value, Side::Eval(_));
                 let written = emitter.compared(scope, value, statement);
                 text.push_str(&format!(
@@ -633,7 +633,7 @@ mod regression {
     use hgl_parser::{Entry, Limits, parse};
     use hgl_source::SourceMap;
 
-    fn written(test: &str) -> String {
+    fn emitted(test: &str) -> (crate::Output, Diagnostics, SourceMap) {
         let source = format!("module m\nfn pass(x: i64) -> i64 => x\n{test}\n");
         let mut sources = SourceMap::new();
         let mut diagnostics = Diagnostics::new();
@@ -664,8 +664,18 @@ mod regression {
             crate::RETURNING_PASSES,
             &mut diagnostics,
         );
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
         let output =
             crate::transpile_for(&lowered, &crate::runtime::provides, None, &mut diagnostics);
+        (output, diagnostics, sources)
+    }
+
+    fn written(test: &str) -> String {
+        let (output, diagnostics, sources) = emitted(test);
         assert!(
             !diagnostics.has_errors(),
             "{}",
@@ -748,6 +758,41 @@ test fields {
             "{case}"
         );
         assert!(case.contains("::testing::expect_same("));
+    }
+
+    /// UNIT-12, TST-14: for both an unsupported recording type and an
+    /// ordinary value expression, only the initializer blocks the test.
+    /// Neither hoisted declaration should add a diagnostic.
+    #[test]
+    fn hoisted_traces_are_refused_once_at_the_origin() {
+        for initializer in [
+            "eval maker([1])",
+            "if true { eval pass([1]) } else { eval pass([2]) }",
+        ] {
+            let (output, diagnostics, sources) = emitted(&format!(
+                "fn maker(x: i64) -> rolling_window<i64?, 3> {{ when {{ return x }} }}
+test switched {{
+    switch true {{
+        default:
+            let seen = {initializer}
+            let saved = seen
+    }}
+    assert saved == seen
+}}"
+            ));
+            let blocked = output.tests[0].blocked.as_ref().unwrap();
+            let at = blocked.primary;
+            let file = sources.file(at.file);
+            assert_eq!(file.slice(at.span), initializer, "{diagnostics:?}");
+            // The target can also refuse the window in maker's declaration.
+            let start = file.text().find("test switched").unwrap();
+            let in_test: Vec<_> = diagnostics
+                .as_slice()
+                .iter()
+                .filter(|d| d.primary.file == at.file && d.primary.span.start as usize >= start)
+                .collect();
+            assert_eq!(in_test, [blocked], "{diagnostics:?}");
+        }
     }
 
     /// CTRL-10, TST-4, TST-16: a block with just a tail preserves the

@@ -59,6 +59,39 @@ pub struct TestPlan {
     evals: Vec<Planned>,
 }
 
+/// The trace a binding keeps, even through aliases (TST-16).
+#[derive(Debug)]
+pub struct TraceOrigin<'a> {
+    /// Where the result call or the literal is written (TST-14).
+    pub at: Location,
+    /// The recorded result or the literal's payload, before taking its delta.
+    pub ty: &'a Type,
+    /// How the trace was produced.
+    pub kind: TraceKind,
+}
+
+/// The forms of a test trace (TST-5 to TST-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceKind {
+    /// An eval's recorded publications.
+    Recording,
+    /// A cell per step, including gaps.
+    Dense,
+    /// Each publication carries its own key.
+    Timed,
+}
+
+impl TraceKind {
+    /// TST-6, TST-7: a literal without keys is dense.
+    pub fn of_cells(cells: &[Cell]) -> Self {
+        if cells.iter().any(|cell| cell.time.is_some()) {
+            Self::Timed
+        } else {
+            Self::Dense
+        }
+    }
+}
+
 impl TestPlan {
     /// What the test does at `at`, including inside a nested block.
     /// For a repeated place this gives the first pass. Use [`Self::statement_for`]
@@ -87,14 +120,11 @@ impl TestPlan {
             })
     }
 
-    /// Follow trace bindings to the payload type and any literal cells
-    /// (TST-16). A recording has no literal cells. A window's trace names
-    /// only its arrivals, so read the result type from the run (TYPE-11).
-    pub fn trace_origin(
-        &self,
-        mut local: LocalId,
-        locals: &[Local],
-    ) -> Option<(&Type, Option<&[Cell]>)> {
+    /// Follow bindings to a literal or a recording (TST-16). A window's
+    /// trace names only its arrivals, so take the result type from the run
+    /// (TYPE-11). For a refused run or other value expression, leave the
+    /// diagnostic to the initializer at its own place (TST-14).
+    pub fn trace_origin(&self, mut local: LocalId, locals: &[Local]) -> Option<TraceOrigin<'_>> {
         loop {
             let at = locals.get(local)?.at;
             let declaration = Stmt::Declare { local, value: None };
@@ -107,13 +137,25 @@ impl TestPlan {
             };
             match value {
                 Side::Local(earlier) => local = *earlier,
-                Side::Cells { ty, cells, .. } => return Some((ty, Some(cells))),
+                Side::Cells { at, ty, cells } => {
+                    return Some(TraceOrigin {
+                        at: *at,
+                        ty,
+                        kind: TraceKind::of_cells(cells),
+                    });
+                }
                 Side::Eval(place) => {
                     let run = self
                         .eval_in(*place, Node::Statement(source))?
                         .as_ref()
                         .ok()?;
-                    return Some((&run.record.as_ref()?.ty, None));
+                    let record = run.record.as_ref()?;
+                    record.record.as_ref().ok()?;
+                    return Some(TraceOrigin {
+                        at: run.call_at,
+                        ty: &record.ty,
+                        kind: TraceKind::Recording,
+                    });
                 }
             }
         }
@@ -150,29 +192,32 @@ impl TestPlan {
         found.or_else(|| self.eval(at))
     }
 
-    /// CTRL-10: a block used as a statement drops its tail. Its writer
-    /// reaches the tail as a statement, though the typed walk sees only
-    /// an expression. A block used as a value keeps its tail as a value.
+    /// CTRL-10: like graphs::alternative_statements, count a discarded
+    /// block's tail and a non-block `else if` as statements. The typed
+    /// walk sees only expressions here. Value blocks keep their tails.
     fn discarded(&mut self, value: &Expr) {
         match &value.kind {
             ExprKind::Block {
                 value: Some(tail), ..
-            } => {
-                self.by_place
-                    .entry(tail.at)
-                    .or_insert_with(|| TestStatement::expression(tail));
-                self.discarded(tail);
-            }
+            } => self.discarded_statement(tail),
             ExprKind::If {
                 then, otherwise, ..
             } => {
-                self.discarded(then);
-                if let Some(otherwise) = otherwise {
-                    self.discarded(otherwise);
+                for arm in std::iter::once(then.as_ref()).chain(otherwise.as_deref()) {
+                    if let Some(tail) = crate::graphs::parts(arm).1 {
+                        self.discarded_statement(tail);
+                    }
                 }
             }
             _ => {}
         }
+    }
+
+    fn discarded_statement(&mut self, value: &Expr) {
+        self.by_place
+            .entry(value.at)
+            .or_insert_with(|| TestStatement::expression(value));
+        self.discarded(value);
     }
 
     fn insert(&mut self, statement: &Stmt, locals: &[Local]) {
