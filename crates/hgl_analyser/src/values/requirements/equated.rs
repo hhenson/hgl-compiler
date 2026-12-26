@@ -196,7 +196,7 @@ impl Typer<'_> {
                     })
                     .collect::<Vec<_>>()
             });
-            let consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
+            let consider = |view: Option<usize>, substitutions: &[(Location, &Argument)]| {
                 let equal = relation.predicate() == Some(Predicate::Equal);
                 if !equal && !membership {
                     return;
@@ -211,7 +211,7 @@ impl Typer<'_> {
                                     other,
                                     &generics[index],
                                     &known,
-                                    &bindings[known.len()..],
+                                    &substitutions[known.len()..],
                                 )
                             {
                                 let mut inputs: Vec<_> = view.into_iter().collect();
@@ -233,7 +233,7 @@ impl Typer<'_> {
                             (&pattern.ty, &actual.ty),
                             view,
                             (generics, fixed),
-                            (&types, bindings),
+                            (&types, substitutions),
                             (&blanks, &caller),
                             offered.as_deref(),
                             &mut sources,
@@ -334,11 +334,11 @@ impl Typer<'_> {
             elements
         };
         let at = Location::new(declaration.at.file, name.span);
-        let mut bindings = known.to_vec();
+        let mut substitutions = known.to_vec();
         for element in &elements {
-            bindings.push((at, element));
-            consider(pending, &bindings);
-            bindings.pop();
+            substitutions.push((at, element));
+            consider(pending, &substitutions);
+            substitutions.pop();
         }
     }
 
@@ -540,7 +540,7 @@ impl Typer<'_> {
 /// Only a slot with no remaining dependencies enters the queue. A cycle
 /// thus keeps its written outer shapes without expanding recursively.
 fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Argument>]) {
-    let mut uses = vec![Vec::new(); shapes.len()];
+    let mut dependents = vec![Vec::new(); shapes.len()];
     let mut needs = vec![Vec::new(); shapes.len()];
     let mut ready = Vec::new();
     for (slot, shape) in shapes.iter().enumerate() {
@@ -551,7 +551,7 @@ fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Arg
             for (inner, generic) in generics.iter().enumerate() {
                 if shapes[inner].is_some() && mentions(ty, &[generic.at]) {
                     needs[slot].push(inner);
-                    uses[inner].push(slot);
+                    dependents[inner].push(slot);
                 }
             }
         }
@@ -561,7 +561,7 @@ fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Arg
     }
     let mut remaining: Vec<_> = needs.iter().map(Vec::len).collect();
     while let Some(inner) = ready.pop() {
-        for &slot in &uses[inner] {
+        for &slot in &dependents[inner] {
             remaining[slot] -= 1;
             if remaining[slot] == 0
                 && let Some(Argument::Type(ty)) = &shapes[slot]
