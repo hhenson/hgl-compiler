@@ -87,12 +87,24 @@ hgraph: done
 - The runtime raises `numeric.invalid_tolerance` for a negative or non-finite
   tolerance on `==` or `!=`.
 
+hgl-rust: partial
+
+- The shared value rules implement exact and configured equality for numeric
+  pairs and report invalid tolerances. The emitter still needs to bind the
+  options and report the fault (#3274, R2.5).
+
 ## NUM-5
 
 hgraph: done
 
 - Numeric equality uses the native's special-value comparisons and overflow-safe finite
   tolerance test.
+
+hgl-rust: partial
+
+- The numeric equality operand table tests signed zero, NaN, infinities and
+  exact finite distances and thresholds. Emission still needs NUM-4's
+  configuration binding.
 
 ## NUM-6
 
@@ -104,6 +116,11 @@ hgraph: done
 
 - Routes numeric full comparison to the selected candidate and preserves the distinct
   `CmpResult` enum, including unordered.
+
+hgl-rust: partial
+
+- Implements the four numeric outcomes, including exact mixed comparison and
+  unordered. The transpiler still needs enum values and generic dispatch.
 
 ## NUM-7
 
@@ -141,12 +158,22 @@ hgraph: done
 - Specializes division by its zero policy and retains the selected numeric or tagged
   result type and error code.
 
+hgl-rust: partial
+
+- The native table names all numeric `.error` bodies. The transpiler still
+  declines the result type.
+
 ## NUM-10
 
 hgraph: done
 
 - Keeps an error from checked division as tagged data. A lifted division publishes that
   data whole, and an explicit result read propagates the error in its own phase.
+
+hgl-rust: partial
+
+- Checked division value rules distinguish a returned zero-divisor error from
+  escaping integer overflow. Whole-result publication and reading still wait.
 
 ## NUM-11
 
@@ -239,6 +266,11 @@ analyser: done
 
 - `a <=> b` and `compare_(a, b)` give the selected candidate's `CmpResult` in value functions, node hooks and graph composition.
 
+hgl-rust: partial
+
+- The shared numeric and Boolean cases verify the four outcome values and their
+  numbers. The emitter still needs the HGL enum representation.
+
 ## OPS-4
 
 analyser: partial
@@ -263,6 +295,12 @@ hgraph: done
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
 
+hgl-rust: partial
+
+- Writes lifted `and_`, `or_` and `not_`. The value rules also test `all_`
+  and `any_`; their lifted argument packs and short-circuiting in value code
+  still wait.
+
 ## OPS-6
 
 analyser: done
@@ -274,6 +312,12 @@ hgraph: done
 - Uses the runtime conversion natives and the generated conversion of a list of concrete
   structs to a list of their abstract parent.
 - The enum natives use the member's HGL name and number, including explicit and sparse numbers.
+
+hgl-rust: partial
+
+- Writes the five infallible lifted conversions between `i64`, `f64` and
+  `bool`. The numeric conversion table also tests the string and rounded
+  conversions, whose operand or result types the transpiler still declines.
 
 ## OPS-7
 
@@ -288,6 +332,14 @@ hgraph: done
 - Proposed: an integer without a member gives `convert.invalid` in the
   checked result or raises it under `.fail`.
 
+hgl-rust: partial
+
+- The value rules round `f64` to `i64`, apply the NaN sentinel, and report
+  `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
+  text. The shared conversion cases exercise these failures. Emission still
+  needs rounding, nullable, string and result types. Byte and enum
+  conversions remain outside this implementation.
+
 ## OPS-8
 
 analyser: done
@@ -298,6 +350,12 @@ hgraph: done
 
 - Passes `rounding` and `nan` as arguments and instantiates the selected native using
   the analysed `invalid` policy.
+
+hgl-rust: partial
+
+- The numeric table distinguishes `.error` bodies that carry a conversion
+  failure as result data from `.fail` bodies that raise it. Rounding, nullable
+  NaN sentinels, strings and tagged result types still need emission support.
 
 ## OPS-9
 
