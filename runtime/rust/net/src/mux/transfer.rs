@@ -115,6 +115,11 @@ impl Slot {
         }
     }
 
+    /// The owner still holds the completed delivery, even after peer close.
+    pub(super) fn complete(&self) -> bool {
+        self.phase == Phase::Complete
+    }
+
     fn allows(&self, offer: Offer, direction: Phase) -> bool {
         self.pending.is_none()
             && (self.phase == Phase::Idle
@@ -122,7 +127,7 @@ impl Slot {
                     && !self.replying
                     && self.current.is_some_and(|old| {
                         old.reply == offer.reply
-                            && old.size.fits(offer.size)
+                            && (self.used == 0 || old.size.fits(offer.size))
                             && self.used < offer.size.encoded
                     })))
     }
@@ -241,6 +246,8 @@ impl Mux {
     /// Propose a whole transfer or renew its upper bounds between turns.
     /// Wait for [Event::Granted] before signalling readiness again. If the
     /// source grows while blocked, renew before encoding beyond either bound.
+    /// Before the first byte a new offer can replace either bound. With a
+    /// committed prefix both bounds can only grow. The reply cap is fixed.
     ///
     /// # Errors
     /// Inactive channel, invalid size or state, or unavailable reply space.
@@ -302,21 +309,28 @@ impl Mux {
     }
 
     /// Release the complete assembly after the owner consumes it. A promised
-    /// reply becomes sendable when this control is submitted.
+    /// reply becomes sendable when this control is submitted. On a closing
+    /// channel release is local and never queues a reply after close.
     ///
     /// # Errors
-    /// Missing or unfinished transfer, unconsumed data or closing channel.
+    /// Missing or unfinished transfer, or unconsumed data.
     pub fn release(&mut self, _now: Time, id: ChannelId) -> Result<(), Error> {
         let c = self.channel(id)?;
-        if c.closing || c.pending != c.received {
+        if c.pending != c.received {
             return Err(Error::Unexpected("busy slot"));
         }
-        let slot = c.slot_mut()?;
-        if slot.phase != Phase::Complete {
+        if !c.holds_delivery() {
             return Err(Error::Unexpected("incomplete transfer"));
         }
-        slot.phase = Phase::Releasing;
-        self.controls.push_back((RELEASE, id));
+        if c.closing {
+            *c.slot_mut()? = Slot::default();
+            if c.sent_close && c.peer_closed {
+                self.channels.remove(&id);
+            }
+        } else {
+            c.slot_mut()?.phase = Phase::Releasing;
+            self.controls.push_back((RELEASE, id));
+        }
         Ok(())
     }
 }

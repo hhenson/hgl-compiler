@@ -18,6 +18,7 @@
 //! [Mux::release] returns the slot and enables any pre-reserved reply.
 //! [Mux::abort] ends the channel and discards incomplete assembly. The
 //! owner keeps completed deliveries and enforces the decoded size limit.
+//! A completed slot remains charged until release even after both closes.
 //!
 //! Call [Mux::ready] when work arrives. Only a credited channel with room for
 //! its turn sees a buffer. A short fill still costs a turn. Close cancels
@@ -241,6 +242,10 @@ impl Channel {
         }
     }
 
+    fn holds_delivery(&self) -> bool {
+        self.slot.as_ref().is_some_and(Slot::complete)
+    }
+
     fn eligible(&self) -> bool {
         self.wants && self.opening == Opening::Open && self.send > 0
     }
@@ -316,7 +321,7 @@ impl Mux {
     pub fn reserved(&self) -> u64 {
         self.channels
             .values()
-            .filter(|c| !c.peer_closed)
+            .filter(|c| !c.peer_closed || c.holds_delivery())
             .map(|c| {
                 c.slot
                     .as_ref()
@@ -497,6 +502,7 @@ impl Mux {
     }
 
     /// Queue one idle heartbeat when requested by the connection owner.
+    /// It stays retractable until the ordered writer has no earlier bytes.
     ///
     /// # Errors
     /// The session has ended.
@@ -565,7 +571,7 @@ impl Mux {
                     out[HEADER..HEADER + ABORT_BYTES].copy_from_slice(&payload);
                 }
                 c.sent_close = true;
-                if c.peer_closed {
+                if c.peer_closed && !c.holds_delivery() {
                     self.channels.remove(&id);
                 }
                 return Ok(control_extra(kind) as u32);
@@ -601,7 +607,13 @@ impl Mux {
             if out.len() < HEADER {
                 return Err(Error::Short);
             }
+            // #3546.5. An older write can still reset the silence timer.
+            // Pass the single pending beat so it never blocks other controls.
+            if self.queued != 0 && self.controls.front() == Some(&(BEAT, ChannelId(0))) {
+                self.controls.rotate_left(1);
+            }
             if let Some(&(kind, id)) = self.controls.front()
+                && (kind != BEAT || self.queued == 0)
                 && (self.ready.is_empty() || self.streak < self.s.control_burst)
             {
                 let extra = control_extra(kind);
@@ -727,7 +739,8 @@ impl Mux {
             };
             self.peer_channel(id)?.peer_closed = true;
             self.close(now, id)?;
-            if self.channel(id)?.sent_close {
+            let c = self.channel(id)?;
+            if c.sent_close && !c.holds_delivery() {
                 self.channels.remove(&id);
             }
             end
