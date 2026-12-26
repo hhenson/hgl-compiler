@@ -168,19 +168,22 @@ impl<'c> Lower<'c> {
     fn outer<T: Stored>(&self, link: Link<T>, now: Time) -> In<'c, T> {
         const NO_HOST: &str = "there is no host so many levels up";
         let mut up = self.up.expect(NO_HOST);
-        // It is the reader's own graph that counts, however far out this leads.
-        // CTRL-2, END-4. A loss stamped at entry stays invisible on later
-        // walks, including stop, until this reader sees a valid value.
-        let started = if up.started == -now
-            && up
-                .parent
-                .is_some_and(|p| p.unseen.contains(&Some(Source::of(link))))
-        {
-            now
-        } else {
-            up.started
-        };
-        for _ in 1..link.levels() {
+        // CTRL-2, END-4. Keep the reader's start, but a loss unseen by
+        // an enclosing branch is unseen by its members too. Each branch
+        // names the same source relative to its own frame.
+        let mut started = up.started;
+        let mut source = Source::of(link);
+        loop {
+            if started == -now
+                && up.started.abs() == now
+                && up.parent.is_some_and(|p| p.unseen.contains(&Some(source)))
+            {
+                started = now;
+            }
+            if source.levels == 1 {
+                break;
+            }
+            source.levels -= 1;
             up = up.host.up.expect(NO_HOST);
         }
         let place = if let Some(split) = link.split() {

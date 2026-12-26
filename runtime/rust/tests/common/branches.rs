@@ -123,6 +123,27 @@ pub fn in_map(w: &mut Wiring) -> Wire<Dict<i64>> {
 }
 
 node! {
+    /// A selector that changes at every wake.
+    Toggle, 1, { side: bool = false }, () -> bool,
+    |own, out, _cx| {
+        own.side = !own.side;
+        out.write(own.side);
+    }
+}
+
+node! {
+    /// Count valid inputs and require a stop even without a nested host.
+    StoppingCounter, 44, { count: i64 = 0 }, (x: i64) -> i64,
+    |own, out, _cx| {
+        if x.valid() {
+            own.count += 1;
+            out.write(own.count);
+        }
+    }
+    const STOPS: bool = true;
+}
+
+node! {
     /// Sum of the counters of the live keys.
     Total, 43, {}, (d: Dict<i64>) -> i64,
     |_own,out,_cx| {
@@ -132,11 +153,15 @@ node! {
 
 /// CTRL-2, MAP-7. A new map sees every held key.
 pub fn in_branch(w: &mut Wiring) -> Wire<i64> {
-    map_in_branch(w, None)
+    map_in_branch(w, None, |m, x| m.node::<Counted>((), (x,)))
 }
 
 /// The held-key replay, optionally with a second arm to measure warm flips.
-pub fn map_in_branch(w: &mut Wiring, other: Option<i64>) -> Wire<i64> {
+pub fn map_in_branch(
+    w: &mut Wiring,
+    other: Option<i64>,
+    member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
+) -> Wire<i64> {
     let side = w.replay(vec![(0, false), (1, true), (3, false), (4, true)]);
     let d = dict(
         w,
@@ -144,9 +169,7 @@ pub fn map_in_branch(w: &mut Wiring, other: Option<i64>) -> Wire<i64> {
     );
     let counts = |b: &mut Wiring| {
         let d = b.outer(d);
-        let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| {
-            m.node::<Counted>((), (x,))
-        });
+        let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| member(m, x));
         b.node::<Total>((), (counts,))
     };
     if let Some(value) = other {

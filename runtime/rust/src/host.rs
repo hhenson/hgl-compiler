@@ -22,6 +22,7 @@
 
 use std::sync::Arc;
 
+use crate::branch::{Nested, Saved};
 use crate::dict::{Dict, Entries, Fate, Keys, Seen, last_generation};
 use crate::due::Due;
 use crate::failure::{Failure, Phase, Step};
@@ -96,6 +97,8 @@ pub(crate) struct State {
     /// Scratch shared by the members on repeated walks only.
     publications: Option<Box<Publications>>,
     members: Vec<Member>,
+    /// Only for hosts inside a branch. Slot buffers outlive the members.
+    member_hosts: Vec<Option<Saved>>,
     /// For each member, the slot of its key in each dictionary, or [`ABSENT`],
     /// [`GONE`] or [`LEFT`].
     slots: Vec<u32>,
@@ -125,7 +128,7 @@ registered! {
     [] State {
         Self {
             turn, gathered, walking, changed, begun, there, splits, by_key,
-            publications, members, slots, gone, due, look, ended, raised,
+            publications, members, member_hosts, slots, gone, due, look, ended, raised,
             hints, wakes, wants, failed, unstopped,
         }
     }
@@ -145,6 +148,7 @@ impl State {
             by_key: Vec::new(),
             publications: None,
             members: Vec::new(),
+            member_hosts: Vec::new(),
             slots: Vec::new(),
             gone: Vec::new(),
             due: Due::new(),
@@ -179,6 +183,14 @@ impl State {
             self.failed = Some(failure);
         }
         Ok(())
+    }
+
+    /// Save nested capacity only when the member's values can be dropped.
+    fn clear_member(&mut self, slab: &mut Slab, slot: u32) {
+        if let Some(Some(saved)) = self.member_hosts.get_mut(slot as usize) {
+            saved.exchange(slab, slot);
+        }
+        slab.clear(slot);
     }
 
     /// Gives the slots that ended their next generation.
@@ -241,6 +253,8 @@ pub(crate) struct Template {
     /// The graph of a member. Its ports are first the splits, then what the
     /// members read as a whole.
     pub(crate) plan: Arc<Plan>,
+    /// Hosts in each member whose storage survives a branch flip.
+    pub(crate) nested: Box<[Nested]>,
     /// How to find each split dictionary.
     pub(crate) splits: Box<[Find]>,
     /// What is new at each port that is no split, as the host sees it.
@@ -336,7 +350,7 @@ impl Template {
             while let Some(slot) = own.ended.pop() {
                 // Unless the slot has a member again, or its values are gone.
                 if !own.members[slot as usize].live && turn.slab.holds(slot) {
-                    turn.slab.clear(slot);
+                    own.clear_member(turn.slab, slot);
                 }
             }
             own.raised = 0;
@@ -588,6 +602,8 @@ impl Template {
             member.looked_at = false;
             if member.live && !self.wants(member.sources) {
                 turn.own.changed = true;
+                // Only removals need to keep values until the next turn.
+                turn.own.ended.push(slot);
                 let stopped = self.stop_member(turn, slot);
                 turn.keys.leave(slot);
                 stopped.or_else(|failure| turn.own.fail(failure))?;
@@ -658,6 +674,15 @@ impl Template {
         made.map_err(|failure| self.of_member(*failure, key))?;
 
         let own = &mut *turn.own;
+        if !self.nested.is_empty() {
+            let index = slot as usize;
+            if own.member_hosts.len() <= index {
+                own.member_hosts.resize_with(index + 1, || None);
+            }
+            own.member_hosts[index]
+                .get_or_insert_with(|| Saved::new(&self.nested))
+                .exchange(turn.slab, slot);
+        }
         let (frame, others) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
@@ -712,7 +737,6 @@ impl Template {
         own.due.remove(slot);
         own.wants.leave(slot);
         own.members[slot as usize].live = false;
-        own.ended.push(slot);
         let (frame, _) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
@@ -945,7 +969,7 @@ impl<V: Stored> Host<V> {
         for slot in 0..own.members.len() as u32 {
             if slab.holds(slot) {
                 own.wants.leave(slot);
-                slab.clear(slot);
+                own.clear_member(slab, slot);
             }
         }
         if own.turn != NEVER {
@@ -953,7 +977,7 @@ impl<V: Stored> Host<V> {
             if let Some(all) = &mut own.publications {
                 all.clear();
             }
-            // A direct child of a branch has no enclosing map subscription.
+            // The enclosing member, if any, already left its subscriptions.
             // Forget which dictionaries were present and retire the last wants.
             if !own.by_key.is_empty() {
                 for dict in 0..own.by_key.len() {
@@ -974,6 +998,7 @@ impl<V: Stored> Host<V> {
             own.hints.drop_first();
         }
         swap(&mut own.members, &mut saved.members);
+        swap(&mut own.member_hosts, &mut saved.member_hosts);
         swap(&mut own.slots, &mut saved.slots);
         swap(&mut own.by_key, &mut saved.by_key);
         swap(&mut own.gone, &mut saved.gone);
