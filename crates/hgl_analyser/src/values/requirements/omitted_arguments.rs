@@ -6,7 +6,7 @@
 use crate::body::terms::Predicate;
 use crate::declared::substitute_within;
 use crate::hir;
-use crate::program::{Binding, Declaration};
+use crate::program::Declaration;
 use crate::types::{Argument, Constant, GenericKind, GenericParameter, Type};
 use crate::values::inference::defaulted_argument;
 use crate::values::{SourceUse, Typer, quantifiers};
@@ -23,6 +23,33 @@ pub(in crate::values) struct Omitted {
     pub(in crate::values) fallback: Vec<bool>,
     /// It is the parameter's own default.
     pub(in crate::values) defaulted: Vec<bool>,
+}
+
+/// GEN-2d.3,5: a default can name a later parameter. Resolve each
+/// available default once. A cycle leaves its slots unresolved.
+/// Returns whether any slot was filled.
+pub(in crate::values) fn resolve_option_defaults(
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    mut resolve: impl FnMut(usize, &GenericParameter, &[Option<Argument>]) -> Option<Argument>,
+) -> bool {
+    let mut taken = false;
+    loop {
+        let mut changed = false;
+        for (index, generic) in generics.iter().enumerate() {
+            if found[index].is_none()
+                && matches!(generic.kind, GenericKind::Value(_))
+                && let Some(value) = resolve(index, generic, found)
+            {
+                found[index] = Some(value);
+                changed = true;
+            }
+        }
+        if !changed {
+            return taken;
+        }
+        taken = true;
+    }
 }
 
 impl Omitted {
@@ -81,34 +108,14 @@ impl Typer<'_> {
         let mut defaulted = vec![false; generics.len()];
         // A default may name one declared later, so all that can be worked
         // out are taken before the `requires` reads any.
-        let mut take_defaults = |found: &mut [Option<Argument>]| {
-            let mut taken = false;
-            loop {
-                let mut changed = false;
-                for (index, default) in defaults.iter().enumerate() {
-                    if found[index].is_none()
-                        && let Some(default) = default
-                        && let Some(argument) = defaulted_argument(
-                            self.env.program,
-                            default.clone(),
-                            index,
-                            &own,
-                            found,
-                        )
-                    {
-                        found[index] = Some(argument);
-                        defaulted[index] = true;
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    return taken;
-                }
-                taken = true;
-            }
-        };
-        // What the `requires` then binds may be what another default names.
-        while take_defaults(found) {
+        while resolve_option_defaults(generics, found, |index, _, found| {
+            let default = defaults.get(index)?.as_ref()?;
+            let argument =
+                defaulted_argument(self.env.program, default.clone(), index, &own, found)?;
+            defaulted[index] = true;
+            Some(argument)
+        }) {
+            // GEN-3c: an equality may in turn unlock another default.
             bind(found);
         }
         let resolved = (known.iter().zip(&*found))
@@ -155,7 +162,7 @@ impl Typer<'_> {
                 break;
             }
             quantifiers::bind_except(self.env.program, declaration, generics, packs, held, found);
-            self.generic_value_equalities(declaration, generics, found);
+            self.generic_value_equalities(declaration, generics, packs, found);
             if unresolved(found) == before {
                 break;
             }
@@ -169,29 +176,43 @@ impl Typer<'_> {
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) {
+        self.bind_value_conjuncts(declaration, generics, packs, found, true);
+    }
+
+    /// GEN-3c.3: return whether a nonempty view offered only refuted
+    /// bindings. This distinguishes an unmet requirement from a missing
+    /// input without leaving a failed trial in the call.
+    pub(super) fn bind_value_conjuncts(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+        witnesses: bool,
+    ) -> bool {
         let Some(condition) = declaration.written_condition(self.env.program) else {
-            return;
+            return false;
         };
         let mut conjuncts = Vec::new();
         quantifiers::positive(&condition, &mut conjuncts);
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        let parameter = |operand: &SourceUse| {
-            let Binding::Local { at, .. } = operand
-                .named_type()
-                .then(|| self.binding(operand))
-                .flatten()?
-            else {
-                return None;
-            };
-            generics.iter().position(|generic| {
-                generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
-            })
-        };
+        let target =
+            std::cell::LazyCell::new(|| super::declaration_index(self.env.program, declaration));
+        let has_plain = conjuncts.iter().any(|part| part.relation());
+        let compound = condition.condition_term().predicate() == Some(Predicate::And);
+        let parameter = |operand: &SourceUse| self.value_parameter_slot(generics, operand);
         loop {
             let mut changed = false;
-            for relation in &conjuncts {
+            let mut exhausted = false;
+            for conjunct in &conjuncts {
+                let body = conjunct.iteration_body();
+                if !witnesses && body.is_some() {
+                    continue;
+                }
+                let relation = body.as_ref().unwrap_or(conjunct).condition_term();
                 if relation.predicate() != Some(Predicate::Equal) {
                     continue;
                 }
@@ -214,22 +235,81 @@ impl Typer<'_> {
                     .collect();
                 let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
                 let expected = substitute_within(ty, &map);
-                let Ok(value) =
-                    self.instance_default_value(constant.view(), &expected, (generics, &resolved))
-                else {
+                // GEN-10b.1, GEN-15a: each key offers a value in view order.
+                // The rest of the condition can still rule that value out.
+                let evaluate = |keys: &[(Location, &Argument)]| {
+                    self.instance_value_with_keys(
+                        constant.view(),
+                        &expected,
+                        (generics, &resolved),
+                        keys,
+                    )
+                    .ok()
+                    .filter(|value| crate::constant::worked_out(value) && !value.names_one_of(&own))
+                    .map(|value| {
+                        Argument::Constant(Constant {
+                            text: constant.text().trim().to_string(),
+                            value,
+                        })
+                    })
+                };
+                let value = if let Some(domain) = conjunct.iteration_domain() {
+                    let Some(name) = conjunct.quantifier_name() else {
+                        continue;
+                    };
+                    let at = Location::new(declaration.at.file, name.span);
+                    let Some(elements) = quantifiers::view_elements(
+                        self.env.program,
+                        domain,
+                        &name.text,
+                        generics,
+                        packs,
+                        found,
+                    ) else {
+                        continue;
+                    };
+                    let mut all_refuted = !elements.is_empty();
+                    let chosen = elements.iter().find_map(|element| {
+                        let Some(offer) = evaluate(&[(at, element)]) else {
+                            all_refuted = false;
+                            return None;
+                        };
+                        if compound && let Some(callee) = *target {
+                            let mut trial = found.to_vec();
+                            trial[index] = Some(offer.clone());
+                            // A plain equality may depend on this key. Close
+                            // those alone so the trial never tries itself.
+                            if has_plain {
+                                self.bind_value_conjuncts(
+                                    declaration,
+                                    generics,
+                                    packs,
+                                    &mut trial,
+                                    false,
+                                );
+                            }
+                            if self.condition_holds_for_binding(
+                                callee, &condition, generics, packs, &trial,
+                            ) == Some(false)
+                            {
+                                return None;
+                            }
+                        }
+                        Some(offer)
+                    });
+                    exhausted |= chosen.is_none() && all_refuted;
+                    chosen
+                } else {
+                    evaluate(&[])
+                };
+                let Some(value) = value else {
                     continue;
                 };
-                if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
-                    continue;
-                }
-                found[index] = Some(Argument::Constant(Constant {
-                    text: constant.text().trim().to_string(),
-                    value,
-                }));
+                found[index] = Some(value);
                 changed = true;
             }
             if !changed {
-                break;
+                return exhausted;
             }
         }
     }

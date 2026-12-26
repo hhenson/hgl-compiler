@@ -78,6 +78,10 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
+The Rust test host compares literal scalar traces and checks escaping
+execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
+supported forms and [Core](rules/core.md) for simulation bounds.
+
 The Rust target tests sharing of lifted scalar natives and the first call's
 failure location in generated graphs (FN-3, FN-6, ERR-17).
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
@@ -85,12 +89,15 @@ graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
 entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
 at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
-(ERR-8). Full capture and references to collections remain open.
+(ERR-8). It also tests tree and ordered reduction (RED-1 to RED-7) over
+dictionary entries and list positions by hand. Full capture, references to
+collections and reduction emission remain open.
 The hand-wired `Quote` and split-input stop tests check scalar validity before
 the cycle across repeated walks (CTRL-2, CTRL-13, #3615). Composite deltas
 on a change of endpoint remain open (4e).
 The hand-wired window ring covers storage and cycle changes (TYPE-11,
 TYPE-16, TIME-7, TIME-9, END-3, END-5, END-6, END-9, CRUN-3). Window nodes remain open.
+Section 14 covers the hand-wired real-time loop and socket inputs (CRUN-5, CSVC-1).
 
 ## Grammar
 

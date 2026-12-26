@@ -724,7 +724,6 @@ fn up(host: Lower<'_>) -> Up<'_> {
         splits: &NO_SPLITS,
         slots: &[],
         valid: 0,
-        before: 0,
         started: 5,
         stops: false,
         others: None,

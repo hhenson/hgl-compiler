@@ -10,4 +10,8 @@ passing = [
     "conformance.language.accepted::node_only_constructs_make_a_node",
     "conformance.language.accepted::nullable_parameter_resultless_map_forms_are_accepted",
     "conformance.language.accepted::positional_resultless_map_forms_are_accepted",
+    "conformance.runtime::a_graph_var_reassigned_from_itself_keeps_no_history",
+    "conformance.runtime::a_symbol_in_a_graph_is_the_lifted_call_of_its_identity",
+    "conformance.runtime::eval_wires_each_temporal_input_to_a_replay",
+    "conformance.runtime::reassigning_a_graph_var_leaves_an_earlier_alias_on_its_connection",
 ]

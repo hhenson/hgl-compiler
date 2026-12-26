@@ -179,7 +179,13 @@ const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
 const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 
+/** Read a number using the same conversion policy for every input type. */
+const STRICT: InvalidPolicy = .fail
+const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
+    convert<f64>{invalid: STRICT}(value)
+
 test movement_from_the_first_reading {
+    assert reading_change<0>([reading("3.0"), reading("5.0")]) == 2.0
     assert reading_change<0>([3.0, 5.0]) == 2.0
 }
 
