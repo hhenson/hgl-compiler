@@ -2,7 +2,7 @@
 //! the middle, how much work a change is, and which keys are wanted. What a
 //! program sees is in `tests/graph/refs.rs`.
 
-use super::{counted, with_waits};
+use super::{counted, named_cases, random_cases, with_waits};
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{Act, INNER, MAP, OUTER, Pair, Row, Silent, Size, dict, drive, value};
 use crate::common::refs::{
@@ -15,42 +15,27 @@ use crate::{Dict, In, Join, Stored, Wiring};
 
 #[test]
 fn waits_do_not_change_the_cases() {
-    let seeds = if cfg!(miri) { 1 } else { 50 };
-    for seed in 0..seeds {
-        for (name, runs) in CASES {
-            println!("{name} with seed {seed}");
-            with_waits(seed, runs);
-        }
-    }
-}
-
-/// How many seeds each of four tests has, and how many cycles.
-const RUNS: (u64, i64) = if cfg!(miri) { (1, 15) } else { (5, 1500) };
-
-fn random(part: u64) {
-    let (seeds, steps) = RUNS;
-    let seeds = 100 + part * seeds..100 + (part + 1) * seeds;
-    seeds.for_each(|seed| with_waits(seed, || random_refs(seed, steps)));
+    named_cases(&CASES);
 }
 
 #[test]
 fn waits_do_not_change_random_references_0() {
-    random(0);
+    random_cases(0, random_refs);
 }
 
 #[test]
 fn waits_do_not_change_random_references_1() {
-    random(1);
+    random_cases(1, random_refs);
 }
 
 #[test]
 fn waits_do_not_change_random_references_2() {
-    random(2);
+    random_cases(2, random_refs);
 }
 
 #[test]
 fn waits_do_not_change_random_references_3() {
-    random(3);
+    random_cases(3, random_refs);
 }
 
 #[test]

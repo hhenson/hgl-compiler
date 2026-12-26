@@ -429,7 +429,7 @@ fn a_local_with_glued_type_close_does_not_resolve_to_itself() {
 
     // Neither spelling publishes a self-binding for any of the five RHS names;
     // the published uses match line-for-line and target-for-target.
-    let resolved = |checked: &Checked| -> Vec<(u32, String, String)> {
+    let resolved = |checked: &Checked| -> Vec<(u64, String, String)> {
         let m = checked.program.module("m").expect("the module exists");
         m.uses
             .iter()
@@ -1170,7 +1170,7 @@ fn a_generic_types_name_decides_an_undecided_constructor() {
             "m.hgl:9:19 type/generic.invalid_application GEN-14",
         ]
     );
-    let decisions: Vec<(u32, Option<bool>)> = checked
+    let decisions: Vec<(u64, Option<bool>)> = checked
         .program
         .module("m")
         .unwrap()

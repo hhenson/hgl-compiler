@@ -105,7 +105,8 @@ line `- ...` for each fact of what the stage does. Two changes to one
 rule, made apart, then merge as long as they change different lines.
 
 The units and names chapter records nearest lexical binding and callable
-shadowing (UNIT-10, UNIT-12).
+shadowing (UNIT-10, UNIT-12), including switch bindings read by a later
+anonymous capture (CTRL-6, FN-14).
 
 - [Source text](rules/source-text.md)
 - [Units and names](rules/units-and-names.md)

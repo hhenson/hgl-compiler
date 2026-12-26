@@ -83,8 +83,10 @@ export fn describe(status: Status, filled: i64) -> str {
 
 /** A line of text once an order closes; publishes nothing while it is still open. */
 export fn closing_note(status: Status, filled: i64) -> str {
-    if !is_closed(status) { return }
-    return describe(status, filled)
+    switch status {
+        case .open: return case .part_filled: return
+        default: return describe(status, filled)
+    }
 }
 
 /** One order's events, each `after` the one before it, the first after the start. */
