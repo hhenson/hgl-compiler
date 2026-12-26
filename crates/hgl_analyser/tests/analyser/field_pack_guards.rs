@@ -49,6 +49,37 @@ const PRESENT: i64 = read_second(7, 8)
     );
 }
 
+/// GEN-7b, GEN-17: a compound guard establishes the key. Arithmetic on
+/// parameters of the reflected type still needs a stated type bound.
+#[test]
+fn compound_field_pack_guards_check_reflected_operands() {
+    for (bound, diagnostic) in [
+        (
+            "",
+            "# expect-error(operator, \"operator.no_candidate\")\n            ",
+        ),
+        (" requires Ps[key] == i64", ""),
+    ] {
+        let text = format!(
+            r#"module field_pack_guards.reflected
+struct Point {{ x: i64 }}
+const POINT: Point = Point(x: 1)
+const key: str = "item"
+
+const fn total<...Ps>(f: const fn(...{{Ps}}) -> i64, a: Ps[key], b: Ps[key]) -> i64{bound} {{
+    for name in POINT {{
+        if (key in arg_keys(Ps)) == true {{
+            {diagnostic}let n = a + b
+        }}
+    }}
+    return 0
+}}
+"#,
+        );
+        crate::common::as_annotated("field_pack_guards.reflected.hgl", &text);
+    }
+}
+
 /// CTRL-16 and EXPR-34: naming a value test inside deferred arms preserves
 /// its narrowing even through a deep chain of pack guards.
 #[test]
