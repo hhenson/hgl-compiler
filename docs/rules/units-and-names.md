@@ -10,7 +10,7 @@ parser: done
 
 analyser: done
 
-- Assembles a module's files: one scope, one unnamed file, unique part names
+- Assembles a module's files with one scope, at most one unnamed file and unique part names. A path ending in a dot during parser recovery contributes no file to its prefix.
 
 hgraph: done
 
@@ -198,7 +198,7 @@ analyser: done
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
 - Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`).
 - Limit: a module's constant or default has one value for the whole program. One that selects otherwise in two applications is `application.value`, a local code; check and build those applications one at a time (#2458).
-- Its path is no other file's: the first file of the path is the unit and each later one is reported (`application.duplicate_path`)
+- Its path is no other file's. The first file of the path is the unit and each later one is reported (`application.duplicate_path`). As in UNIT-1, an unfinished path claims no prefix.
 
 docs: done
 

@@ -68,7 +68,14 @@ pub(super) fn header(header: &mut FileHeader, nodes: &[SyntaxNode], omit: &[Span
         let application = node.kind() == SyntaxKind::ApplicationDecl;
         let path = node
             .children()
-            .find(|kid| kid.kind() == SyntaxKind::ModulePath);
+            .find(|kid| kid.kind() == SyntaxKind::ModulePath)
+            // UNIT-1, UNIT-14: recovery can leave a final dot in the path.
+            // Check before dropping dots so the prefix claims no files.
+            .filter(|path| {
+                tokens(path)
+                    .last()
+                    .is_some_and(|token| token.kind() == SyntaxKind::Ident)
+            });
         let part = ModuleDecl::cast(node.clone())
             .and_then(|module| module.part())
             .filter(|_| !application)
