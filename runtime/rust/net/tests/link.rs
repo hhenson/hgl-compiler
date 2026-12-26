@@ -25,6 +25,18 @@ struct Flight {
     action: Action,
 }
 
+// The trace checks every control against the peer's retirement notices,
+// independently of whether the part still has a choice for that session.
+fn session(m: Message) -> SessionId {
+    match m {
+        Message::Choose(s)
+        | Message::Accept(s)
+        | Message::Confirm(s)
+        | Message::Confirmed(s)
+        | Message::Heartbeat(s) => s,
+    }
+}
+
 fn check_record<T: Eq + std::fmt::Debug>(
     value: T,
     mut bytes: Vec<u8>,
@@ -117,6 +129,7 @@ impl World {
                 }
                 Action::Send(a, m) => {
                     assert!(self.opened[i].contains(&a));
+                    assert!(!self.retired(i, session(m)), "send after retirement");
                     match m {
                         Message::Choose(_) => assert!(lower, "only the lower identity decides"),
                         Message::Accept(s) => {
@@ -181,10 +194,15 @@ impl World {
         self.check();
     }
 
+    fn retired(&self, i: usize, s: SessionId) -> bool {
+        self.abandoned[i].iter().any(|&old| s <= old)
+    }
+
     fn check(&self) {
         for i in 0..2 {
             assert_eq!(self.sides[i].as_ref().and_then(Link::live), self.using[i]);
-            if let Some((a, _)) = self.using[i] {
+            if let Some((a, s)) = self.using[i] {
+                assert!(!self.retired(i, s), "still using a retired session");
                 assert!(self.ids.contains(&a.from) && self.ids.contains(&a.to));
                 assert!(self.opened[i].contains(&a));
             }
@@ -298,9 +316,24 @@ impl World {
         let Action::Send(a, m) = f.action else {
             unreachable!()
         };
+        let stale = self.closed[i].contains(&a)
+            || (self.ids.contains(&a.from)
+                && self.ids.contains(&a.to)
+                && self.retired(i, session(m)));
         let Some(link) = &mut self.sides[i] else {
             return;
         };
+        if stale {
+            let before = (link.live(), link.deadline());
+            assert!(!link.heartbeat_due(now, a));
+            assert!(link.sent(now, a).is_err());
+            if let Message::Confirmed(s) = m {
+                assert!(link.confirmed_written(now, a, s).is_err());
+            }
+            assert_eq!((link.live(), link.deadline()), before);
+            assert_eq!(link.poll(), None);
+            return;
+        }
         if let Message::Confirmed(s) = m
             && self.using[i] != Some((a, s))
         {
@@ -375,7 +408,7 @@ impl World {
                 self.prefix(f);
                 let stale = !self.opened[i].contains(&a)
                     || self.closed[i].contains(&a)
-                    || matches!(m, Message::Choose(s) if self.abandoned[i].iter().any(|&old| s <= old));
+                    || self.retired(i, session(m));
                 let link = self.part(i);
                 let before = (link.live(), link.deadline());
                 let result = link.receive(now, a, m);
@@ -395,6 +428,12 @@ impl World {
         let now = self.now;
         if !self.opened[i].contains(&a) && self.dialing[i] != Some(a) {
             self.closed[i].push(a);
+            if a.from == self.ids[1 - i]
+                && a.to == self.ids[i]
+                && let Some(s) = a.replaces
+            {
+                self.abandoned[i].push(s);
+            }
         }
         self.part(i).broken(now, a).unwrap();
         self.drain(i);
@@ -587,6 +626,16 @@ fn every_prefix_is_safe_and_recovers() {
     states += edge.explore(3);
     edge.prefix(edge.pending[0]);
     states += edge.explore(3);
+    // Race the skipped session's successor against the delayed Confirm and
+    // against an outstanding write. Keep the earlier closes in flight.
+    let (mut delayed, x, confirm) = pending_confirm();
+    let mut writing = delayed.clone();
+    delayed.pending.push(confirm);
+    writing.deliver(confirm);
+    for mut race in [delayed, writing] {
+        skip_choice(&mut race, x);
+        states += race.explore(3);
+    }
     eprintln!("{states} prefixes");
 }
 
@@ -1197,4 +1246,129 @@ fn written_live_replies_postpone_or_cancel_the_heartbeat() {
             assert_eq!(w.writes[0].action, Action::Send(a, Message::Heartbeat(s)));
         }
     }
+}
+
+// #3528 promise 4. H still knows only session 1. L loses that connection,
+// chooses 2 locally, then loses 2 before H sees its dial or choice. Hold
+// both closes. The next authenticated attempt tells H that 2 is over.
+fn skip_choice(w: &mut World, first: Attempt) -> Attempt {
+    let mut path = first;
+    for n in 1..=2 {
+        w.cut(0, path);
+        w.timer(0);
+        w.now = ms(n);
+        w.timer(0);
+        let local = w.opens.remove(w.opens.len() - 2);
+        w.open(local);
+        path = local.1;
+        assert_eq!(path.replaces, Some(SessionId(n)));
+    }
+    path
+}
+
+fn pending_confirm() -> (World, Attempt, Flight) {
+    let mut w = World::new();
+    w.timer(0);
+    let x = w.open_pair(0);
+    w.control();
+    w.control();
+    let confirm = w.pending.remove(0);
+    assert_eq!(
+        confirm.action,
+        Action::Send(x, Message::Confirm(SessionId(1)))
+    );
+    (w, x, confirm)
+}
+
+// Deliver the old completion, choice and closes only after session 3 wins.
+fn finish_after_skip(mut w: World, z: Attempt) {
+    let i = w
+        .pending
+        .iter()
+        .position(|f| f.action == Action::Send(z, Message::Choose(SessionId(3))))
+        .unwrap();
+    w.pending.swap(0, i);
+    let old = w.pending.split_off(1);
+    w.handshake();
+    let live = [Some((z, SessionId(3))); 2];
+    assert_eq!(w.using, live);
+    while let Some(event) = w.opens.pop() {
+        w.open(event);
+    }
+    for f in old {
+        w.deliver(f);
+    }
+    assert_eq!(w.using, live);
+    w.heal(false);
+}
+
+#[test]
+fn delayed_confirm_cannot_displace_a_retry_across_skipped_choices() {
+    let (mut w, x, confirm) = pending_confirm();
+    let z = skip_choice(&mut w, x);
+    let retry = w.opens.pop().unwrap();
+    w.open(retry);
+    w.deliver(confirm);
+    assert_eq!(w.part(1).deadline(), Some(ms(7)));
+    assert!(w.writes.is_empty());
+    finish_after_skip(w, z);
+}
+
+#[test]
+fn skipped_choice_invalidates_outstanding_confirmation_writes() {
+    let (mut w, x, confirm) = pending_confirm();
+    w.deliver(confirm);
+    w.part(1).sent(ms(0), x).unwrap(); // Only a prefix was written.
+    let z = skip_choice(&mut w, x);
+    let retry = w.opens.pop().unwrap();
+    w.open(retry);
+    let deadline = w.part(1).deadline();
+    assert!(w.part(1).sent(ms(2), x).is_err());
+    w.write(0);
+    assert_eq!(w.using, [None; 2]);
+    assert_eq!(w.part(1).deadline(), deadline);
+    assert_eq!(w.part(1).poll(), None);
+    finish_after_skip(w, z);
+}
+
+#[test]
+fn skipped_choice_stops_live_traffic_before_late_writes() {
+    let (mut w, x, confirm) = pending_confirm();
+    w.deliver(confirm);
+    w.write(0);
+    // Leave a duplicate reply in the writer and Confirmed in flight.
+    w.deliver(confirm);
+    let z = skip_choice(&mut w, x);
+    w.timer(1);
+    assert_eq!(w.writes.len(), 2); // reply and idle heartbeat
+    let retry = w.opens.pop().unwrap();
+    w.open(retry);
+    assert_eq!(w.using, [None; 2]);
+    assert!(w.saw(Action::Stop(x, SessionId(1))));
+    let count = w.pending.len();
+    while !w.writes.is_empty() {
+        w.write(0);
+    }
+    assert_eq!(w.pending.len(), count);
+    assert!(w.part(1).received(ms(2), x).is_err());
+    finish_after_skip(w, z);
+}
+
+// #3528 promise 4. Even if the authenticated retry is already closed,
+// its retirement notice arrives before the old confirmation.
+#[test]
+fn skipped_choice_close_before_open_also_retires_the_old_path() {
+    let (mut w, x, confirm) = pending_confirm();
+    let z = skip_choice(&mut w, x);
+    w.cut(0, z);
+    let close = w.pending.pop().unwrap();
+    assert_eq!(close.action, Action::Close(z));
+    w.deliver(close);
+    let before = w.part(1).deadline();
+    w.deliver(confirm);
+    let late = w.opens.pop().unwrap();
+    w.open(late);
+    assert_eq!(w.part(1).deadline(), before);
+    assert!(w.writes.is_empty());
+    w.heal(true);
 }

@@ -24,7 +24,9 @@
 //! Only [Link::live] authorises data. A later choice is proof that the lower
 //! side retired its predecessor. The higher side retires it before accepting.
 //! Thus the lower side cannot start a second session while the higher still
-//! uses the first. A fresh dial naming a lost session retires only that session.
+//! uses the first. A retry naming a lost session proves that every earlier
+//! choice has also ended, even if some choices never reached this side.
+//! A retry cannot retire a newer choice.
 //! The lower side closes competing dials. The higher waits for closure, a
 //! confirmation or the fixed handshake timeout. Repeat answers on the same
 //! attempt without extending that timeout. Silence ends a half-open winner.
@@ -285,22 +287,8 @@ impl Link {
             if accepted_at > now || now > expires {
                 return Err(Error::Unexpected("accept time"));
             }
-            // Option orders None before Some. Only the lower identity can
-            // have issued a number this side hasn't seen yet.
-            if a.from != self.peer
-                || a.to != self.local
-                || a.number <= self.incoming
-                || a.replaces < self.peer_session
-                || (self.local < self.peer && a.replaces > Some(self.session))
-            {
+            if !self.observe_dial(now, a) {
                 return Err(Error::Unexpected("dial"));
-            }
-            self.incoming = a.number;
-            // An authenticated retry can retire an unseen choice, even
-            // when we have no room to keep the new connection.
-            self.peer_session = a.replaces;
-            if a.replaces == Some(self.session) {
-                self.retire(now);
             }
             if self.waiting.len() + usize::from(self.choice.is_some())
                 >= self.settings.max_connections
@@ -329,6 +317,30 @@ impl Link {
             self.exhausted();
         }
         Ok(())
+    }
+
+    // Learn the peer's retirement even if the authenticated connection
+    // closes before admission or there is no room to keep it.
+    fn observe_dial(&mut self, now: Time, a: Attempt) -> bool {
+        // Option orders None before Some. Only the lower identity can
+        // have issued a number this side hasn't seen yet.
+        if a.from != self.peer
+            || a.to != self.local
+            || a.number <= self.incoming
+            || a.replaces < self.peer_session
+            || (self.local < self.peer && a.replaces > Some(self.session))
+        {
+            return false;
+        }
+        self.incoming = a.number;
+        self.peer_session = a.replaces;
+        // hgl_std#134 §3. L retires each choice before issuing the next.
+        // Drop the choice itself so neither a delayed Confirm nor a final
+        // byte completion can activate it or close the successor.
+        if a.replaces >= Some(self.session) {
+            self.retire(now);
+        }
+        true
     }
 
     fn select(&mut self, now: Time, path: Candidate, s: SessionId) {
@@ -504,9 +516,7 @@ impl Link {
     /// Rejects undrained actions.
     pub fn broken(&mut self, now: Time, a: Attempt) -> Result<(), Error> {
         self.ready()?;
-        if a.from == self.peer && a.to == self.local {
-            self.incoming = self.incoming.max(a.number);
-        }
+        self.observe_dial(now, a);
         if self.choice.is_some_and(|c| c.path.attempt == a) {
             self.retire(now);
         } else if let Some(i) = self.waiting.iter().position(|p| p.attempt == a) {
