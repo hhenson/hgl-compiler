@@ -144,15 +144,8 @@ fn say(text: &str) {
 /// What a person reads a phase as.
 fn label(phase: Phase) -> &'static str {
     match phase {
-        Phase::Reading => "reading",
-        Phase::Checking => "checking",
-        Phase::Lowering => "lowering",
         Phase::Runtime => "preparing the runtime library",
-        Phase::Generating => "generating",
-        Phase::Compiling => "compiling",
-        Phase::Linking => "linking",
-        Phase::Running => "running",
-        Phase::Testing => "testing",
+        _ => phase.name(),
     }
 }
 
@@ -402,6 +395,10 @@ mod tests {
             "hgl: checking (3.20s)"
         );
         assert_eq!(
+            line(&status(Phase::Runtime, Step::End, 0, None)),
+            "hgl: preparing the runtime library (3.20s)"
+        );
+        assert_eq!(
             line(&status(Phase::Compiling, Step::Advance, 4, Some(9))),
             "hgl: compiling... 4 of 9 units, 2 running (3.20s)"
         );
@@ -468,14 +465,15 @@ mod tests {
             build_reused: false,
             phases: vec![
                 (Phase::Reading, Duration::from_millis(10)),
+                (Phase::Runtime, Duration::from_millis(20)),
                 (Phase::Compiling, Duration::from_secs(2)),
             ],
-            elapsed: Duration::from_millis(2_010),
+            elapsed: Duration::from_millis(2_030),
         };
         assert_eq!(
             summary_line(&summary),
             "hgl: done: 3 files, 2 modules, 1 diagnostic, 4 units compiled, 1 reused; \
-             reading 0.01s, compiling 2.00s; 2.01s in all"
+             reading 0.01s, runtime 0.02s, compiling 2.00s; 2.03s in all"
         );
     }
 

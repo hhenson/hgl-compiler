@@ -73,13 +73,10 @@ pub(super) fn listed<'r>(
         packs,
         given,
     };
-    let mut verdicts = Vec::new();
-    reader.quantifiers(condition, false, &mut verdicts)?;
-    if verdicts.contains(&Verdict::Never) {
-        return Some(Some(false));
-    }
-    if !verdicts.contains(&Verdict::Sometimes) {
-        return Some(Some(true));
+    match reader.verdict(condition, None, false)? {
+        Verdict::Never => return Some(Some(false)),
+        Verdict::Always => return Some(Some(true)),
+        Verdict::Sometimes => {}
     }
     // The bounds say which instances there are only where the caller's
     // `requires` says nothing of its packs.
@@ -112,16 +109,35 @@ struct Reader<'r> {
 }
 
 impl<'r> Reader<'r> {
-    /// The verdict on each part of `node`, quantifiers joined by `&&`. `None`
-    /// where it is anything else. A part `stated` by the caller holds, but has
-    /// to be listed all the same.
-    fn quantifiers(&self, node: &SourceUse, stated: bool, out: &mut Vec<Verdict>) -> Option<()> {
+    /// GEN-7c: outside an `each` only quantifiers are listed, inside it
+    /// only parts over its bound key. Even a stated part must be listed.
+    fn verdict(
+        &self,
+        node: &SourceUse,
+        binding: Option<(Location, &'r TypePackArgument)>,
+        stated: bool,
+    ) -> Option<Verdict> {
         let node = &node.condition_term();
         let stated = stated || self.stated.contains(&node.site());
         if node.predicate() == Some(Predicate::And) {
             let (left, right) = node.predicate_pair()?;
-            self.quantifiers(&left, stated, out)?;
-            return self.quantifiers(&right, stated, out);
+            // Even after Never, an unlisted right side gives the whole
+            // condition back to the general reader.
+            let left = self.verdict(&left, binding, stated)?;
+            let right = self.verdict(&right, binding, stated)?;
+            return Some(match (left, right) {
+                (Verdict::Never, _) | (_, Verdict::Never) => Verdict::Never,
+                (Verdict::Sometimes, _) | (_, Verdict::Sometimes) => Verdict::Sometimes,
+                _ => Verdict::Always,
+            });
+        }
+        if let Some((bound, over)) = binding {
+            let part = self.part(node, bound)?;
+            return if stated {
+                Some(Verdict::Always)
+            } else {
+                self.judge(&part, over)
+            };
         }
         if node.quantifier() != Some(CollectionMode::All) {
             return None;
@@ -129,29 +145,7 @@ impl<'r> Reader<'r> {
         let over = self.keys_of(&node.iteration_domain()?)?;
         let name = node.quantifier_name()?;
         let bound = Location::new(node.view().at().file, name.span);
-        self.parts(&node.iteration_body()?, (bound, over), stated, out)
-    }
-
-    /// The same of the body of a quantifier that binds `bound` to each key of
-    /// `over`.
-    fn parts(
-        &self,
-        node: &SourceUse,
-        (bound, over): (Location, &'r TypePackArgument),
-        stated: bool,
-        out: &mut Vec<Verdict>,
-    ) -> Option<()> {
-        let node = &node.condition_term();
-        let stated = stated || self.stated.contains(&node.site());
-        if node.predicate() == Some(Predicate::And) {
-            let (left, right) = node.predicate_pair()?;
-            self.parts(&left, (bound, over), stated, out)?;
-            return self.parts(&right, (bound, over), stated, out);
-        }
-        let part = self.part(node, bound)?;
-        let verdict = self.judge(&part, over);
-        out.push(if stated { Verdict::Always } else { verdict? });
-        Some(())
+        self.verdict(&node.iteration_body()?, Some((bound, over)), stated)
     }
 
     /// `node` as one of the listed parts over the key bound at `bound`.

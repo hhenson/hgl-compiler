@@ -172,6 +172,30 @@ const fn use_grow() {
     }
 }
 
+/// Compiler #3437, EXPR-3, CTRL-10: a write in a block's final expression
+/// forces a copy of the list read by a `let` in that block.
+#[test]
+fn a_let_copies_a_place_changed_by_its_blocks_final_expression() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn before(flag: bool) -> i64 {
+    var xs = [1]
+    let answer = {
+        let view = xs
+        if flag {
+            xs[0] = 9
+            view[0]
+        } else { view[0] }
+    }
+    return answer
+}
+"#,
+    )]);
+    let body = body(&program, "m", "before");
+    assert!(Copies::of(&program, body).copied(local(body, "view")));
+}
+
 /// Compiler #151, EXPR-3: mutation after a block does not force a copy
 /// of a `let` whose scope ended with that block.
 #[test]

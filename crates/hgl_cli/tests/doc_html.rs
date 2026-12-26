@@ -591,12 +591,19 @@ fn long_module_paths_survive_unrelated_modules() {
     internal_link_targets_exist(&expanded, &snapshot(&expanded));
 }
 
+/// SDOC-10, TST-1: test-local candidates have their own private articles.
+/// A module candidate shares its operator's search result in both modes.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn the_offline_search_index_matches_the_pages_and_visibility() {
     let root = tempdir().unwrap();
     let source = root.path().join("source");
     input(&source, "\n");
+    fs::write(
+        source.join("test_local_declarations.hgl"),
+        include_str!("fixtures/test_local_declarations.hgl"),
+    )
+    .unwrap();
     let public = write_site(root.path(), &source, &[]);
     write_site(root.path(), &source, &["--out", "private", "--private"]);
     for (site, private) in [(public, false), (root.path().join("private"), true)] {
@@ -608,6 +615,8 @@ fn the_offline_search_index_matches_the_pages_and_visibility() {
         let entries: Vec<serde_json::Value> = serde_json::from_str(payload).unwrap();
         let mut has_private = false;
         let mut operators = 0;
+        let mut classify = 0;
+        let mut local = 0;
         for entry in entries {
             let name = entry["canonicalName"].as_str().unwrap();
             has_private |= name == "guide.api::private_marker";
@@ -617,9 +626,25 @@ fn the_offline_search_index_matches_the_pages_and_visibility() {
             assert!(file.starts_with("modules/") && !file.contains(':'));
             let page = fs::read_to_string(site.join(file)).unwrap();
             assert!(page.contains(&format!("id=\"{anchor}\"")), "{href}");
+            if name == "demo.test_local_declarations::classify" {
+                classify += 1;
+            }
+            if name == "demo.test_local_declarations::local_candidate::classify" {
+                local += 1;
+                let (_, article) = page
+                    .split_once(&format!("<article id=\"{anchor}\">"))
+                    .unwrap();
+                let (article, _) = article.split_once("</article>").unwrap();
+                assert!(
+                    article.contains("test_local_declarations.hgl:81</p>"),
+                    "{article}"
+                );
+            }
         }
         assert_eq!(has_private, private);
         assert_eq!(operators, 1, "candidates use the operator's search result");
+        assert_eq!(classify, 1);
+        assert_eq!(local, usize::from(private));
     }
 }
 
