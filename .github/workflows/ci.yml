@@ -126,7 +126,7 @@ jobs:
           set --
           case "$SHARDS" in 2|3) set -- --archive programs.tar ;; esac
           python3 scripts/run-test-programs --locked "$@"
-      - if: ${{ !cancelled() && (vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3') }}
+      - if: ${{ vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: programs-${{ matrix.os }}
@@ -161,7 +161,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   test-shards:
-    if: ${{ !cancelled() && (vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3') }}
+    if: ${{ vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3' }}
     needs: test
     strategy:
       fail-fast: false

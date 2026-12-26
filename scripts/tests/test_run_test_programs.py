@@ -7,7 +7,8 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
-from subprocess import CompletedProcess, STDOUT
+import signal
+from subprocess import STDOUT
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
@@ -21,6 +22,15 @@ loader.exec_module(runner)
 
 def harness(name):
     return runner.Program("crates/a", "test", name, f"tests/{name}.rs", f"target/{name}")
+
+
+def write_output(popen, log):
+    """Make the stub child write to the same file descriptor as a real one."""
+    def finish():
+        popen.call_args.kwargs["stdout"].write(log)
+        return 0
+
+    popen.return_value.__enter__.return_value.wait.side_effect = finish
 
 
 class Programs(unittest.TestCase):
@@ -99,12 +109,13 @@ class Programs(unittest.TestCase):
         p = harness("check")
         log = b"\nrunning 1 test\ntest x ... ok\n\ntest result: ok. 1 passed; 0 failed\n\n"
         with patch.object(runner, "monotonic", side_effect=[10, 15]), \
-                patch.object(runner.subprocess, "run", return_value=CompletedProcess([], 0, log)) as run:
-            key, code, output, elapsed = runner.run(p, 3, [])
+                patch.object(runner.subprocess, "Popen") as popen:
+            write_output(popen, log)
+            key, code, output, elapsed = runner.run(p, 3, [], runner.Children())
         self.assertEqual((key, code, elapsed), (p.key, 0, 5))
         self.assertEqual(output, b"     Running tests/check.rs (target/check)\n" + log)
-        self.assertEqual(run.call_args.args[0], [os.path.abspath(p.program)])
-        options = run.call_args.kwargs
+        self.assertEqual(popen.call_args.args[0], [os.path.abspath(p.program)])
+        options = popen.call_args.kwargs
         self.assertEqual(options["cwd"], "crates/a")
         self.assertEqual(options["stderr"], STDOUT)
         for name in ("RUST_TEST_THREADS", "CARGO_BUILD_JOBS"):
@@ -116,16 +127,73 @@ class Programs(unittest.TestCase):
         kept = runner.Program("crates/a", "doc", "1", "Doc-tests a", "target/a-doc-123")
         log = b"   Doc-tests a\ntest example ... ok\n"
         with patch.object(runner, "monotonic", return_value=0), \
-                patch.object(runner.subprocess, "run") as run:
-            run.return_value = CompletedProcess([], 0, log)
-            self.assertEqual(runner.run(docs, 2, cargo)[2], log)
-            self.assertEqual(run.call_args.args[0], cargo + ["--doc"])
-            run.return_value = CompletedProcess([], -9, b"")
-            _, code, output, _ = runner.run(kept, 2, [])
+                patch.object(runner.subprocess, "Popen") as popen:
+            write_output(popen, log)
+            child = popen.return_value.__enter__.return_value
+            children = runner.Children()
+            self.assertEqual(runner.run(docs, 2, cargo, children)[2], log)
+            self.assertEqual(popen.call_args.args[0], cargo + ["--doc"])
+            child.wait.side_effect = [-9]
+            _, code, output, _ = runner.run(kept, 2, [], children)
             self.assertEqual(code, 137)
             self.assertTrue(output.startswith(b"   Doc-tests a\n"))
-            env = run.call_args.kwargs["env"]
+            env = popen.call_args.kwargs["env"]
             self.assertEqual(env["RUSTDOC_DOCTEST_BIN_PATH"], os.path.abspath(kept.program))
+
+    def test_sigterm_flushes_in_flight_output_and_skips_queued_and_exclusive_tests(self):
+        partial = b"test done ... ok\ntest stuck has been running for over 60 seconds\n"
+        previous = signal.getsignal(signal.SIGTERM)
+        with TemporaryDirectory() as tmp, patch("sys.stdout") as stdout, \
+                patch.object(runner, "monotonic", return_value=0), \
+                patch.object(runner.subprocess, "Popen") as popen:
+            manifest = Path(tmp) / "programs.json"
+            programs = [asdict(harness(name)) for name in ("a", "b", "c")]
+            manifest.write_text(json.dumps({"programs": programs}), encoding="utf-8")
+            timings = Path(tmp) / "times"
+            times = {harness(name).key: 1 for name in ("a", "b", "c")}
+            timings.write_text(json.dumps(times), encoding="utf-8")
+            child = popen.return_value.__enter__.return_value
+
+            def interrupt():
+                # Deliver the installed handler exactly after the child's first write.
+                popen.call_args.kwargs["stdout"].write(partial)
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+                child.kill.assert_called_once_with()
+                return -signal.SIGKILL
+
+            child.wait.side_effect = interrupt
+            argv = ["runner", "--packed", str(manifest), "--timings", str(timings),
+                    "--programs", "1", "--serial", "c"]
+            with patch("sys.argv", argv):
+                self.assertEqual(runner.main(), 143)
+            popen.assert_called_once()
+            stdout.buffer.write.assert_called_once_with(
+                b"     Running tests/a.rs (target/a)\n" + partial +
+                b"\nerror: crates/a/test/a interrupted by SIGTERM\n"
+            )
+            stdout.buffer.flush.assert_called_once_with()
+            self.assertEqual(runner.read_times(timings), times)
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+
+    def test_sigterm_during_launch_stops_cargo_before_its_first_doc_header(self):
+        children = runner.Children()
+        docs = runner.Program(".", "doc", "workspace", "Doc-tests", "")
+        with patch.object(runner, "monotonic", return_value=0), \
+                patch.object(runner.subprocess, "Popen") as popen:
+            child = popen.return_value.__enter__.return_value
+
+            def launch():
+                children.interrupt(signal.SIGTERM, None)
+                return child
+
+            popen.return_value.__enter__.side_effect = launch
+            child.wait.return_value = -signal.SIGKILL
+            _, code, output, _ = runner.run(docs, 2, ["cargo", "test"], children)
+            child.kill.assert_called_once_with()
+            self.assertEqual(code, 143)
+            self.assertTrue(output.startswith(b"   Doc-tests workspace\n"))
+            self.assertIn(b"interrupted by SIGTERM", output)
+            self.assertFalse(children.active)
 
     def test_job_budget_and_options(self):
         for jobs in range(1, 65):

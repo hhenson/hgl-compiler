@@ -8,11 +8,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tarfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
+from tempfile import TemporaryFile
 from time import monotonic
 
 
@@ -119,8 +121,42 @@ def order(programs, times):
     return sorted(programs, key=priority)
 
 
-def run(program, threads, cargo):
+class Children:
+    """Track live test processes so SIGTERM can stop all workers together."""
+
+    def __init__(self):
+        self.active = set()
+        self.interrupted = False
+
+    def interrupt(self, signum, frame):
+        # The step is already out of time. Even a test ignoring SIGTERM must
+        # release its worker before the supervisor kills the runner.
+        self.interrupted = True
+        for child in self.active.copy():
+            child.kill()
+
+    def capture(self, command, cwd, env):
+        # A descendant can hold a pipe open after the test dies. A file lets
+        # us read the output already written without waiting for pipe EOF.
+        with TemporaryFile() as log:
+            with subprocess.Popen(
+                command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT
+            ) as child:
+                self.active.add(child)
+                try:
+                    if self.interrupted:  # SIGTERM during Popen or registration
+                        child.kill()
+                    code = child.wait()
+                finally:
+                    self.active.remove(child)
+            log.seek(0)
+            return status(code), log.read()
+
+
+def run(program, threads, cargo, children):
     """Collect both streams together. Cargo itself prints the doc-test headers."""
+    if children.interrupted:
+        return None
     env = dict(os.environ, RUST_TEST_THREADS=str(threads), CARGO_BUILD_JOBS=str(threads))
     if program.program:
         path = os.path.abspath(program.program)
@@ -133,13 +169,15 @@ def run(program, threads, cargo):
         header = b""
     start = monotonic()
     try:
-        child = subprocess.run(
-            command, cwd=program.crate, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
-        code, output = status(child.returncode), child.stdout
+        code, output = children.capture(command, program.crate, env)
     except OSError as error:
         code, output = 1, os.fsencode(f"error: {error}\n")
-    if code:
+    if children.interrupted:
+        code = status(-signal.SIGTERM)
+        if not program.program and b"Doc-tests " not in output:
+            header = b"   Doc-tests workspace\n"
+        output += os.fsencode(f"\nerror: {program.key} interrupted by SIGTERM\n")
+    elif code:
         output += os.fsencode(f"\nerror: {program.key} failed (exit status: {code})\n")
     return program.key, code, header + output, monotonic() - start
 
@@ -148,8 +186,11 @@ def schedule(programs, serial, slots, threads, exclusive_threads, execute, out):
     """Only the main thread prints. Drain the pool before any exclusive run."""
     times, result = {}, 0
 
-    def report(key, code, output, elapsed):
+    def report(completed):
         nonlocal result
+        if completed is None:  # queued when SIGTERM arrived
+            return
+        key, code, output, elapsed = completed
         out.write(output)
         out.flush()
         result = result or code
@@ -158,10 +199,10 @@ def schedule(programs, serial, slots, threads, exclusive_threads, execute, out):
     with ThreadPoolExecutor(max_workers=slots) as pool:
         shared = (p for p in programs if p.name not in serial)
         for future in as_completed(pool.submit(execute, p, threads) for p in shared):
-            report(*future.result())
+            report(future.result())
     for program in programs:
         if program.name in serial:
-            report(*execute(program, exclusive_threads))
+            report(execute(program, exclusive_threads))
     return result, times
 
 
@@ -258,10 +299,17 @@ def main():
 
     programs = order(programs, times)
     sys.stdout.flush()
-    result, elapsed = schedule(
-        programs, set(args.serial.split(",")), args.slots, args.threads,
-        args.test_threads or args.jobs, lambda p, n: run(p, n, cargo), sys.stdout.buffer,
-    )
+    children = Children()
+    previous = signal.signal(signal.SIGTERM, children.interrupt)
+    try:
+        result, elapsed = schedule(
+            programs, set(args.serial.split(",")), args.slots, args.threads,
+            args.test_threads or args.jobs, lambda p, n: run(p, n, cargo, children), sys.stdout.buffer,
+        )
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    if children.interrupted:
+        return status(-signal.SIGTERM)
     try:
         path.write_text(json.dumps({**times, **elapsed}, sort_keys=True) + "\n", encoding="utf-8")
     except OSError as error:
