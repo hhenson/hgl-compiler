@@ -61,7 +61,7 @@ impl Copies {
     /// each other name refers into.
     pub fn of(program: &Program, body: &Body) -> Copies {
         let mut copies = Copies::default();
-        copies.block(program, &body.locals, &body.statements, &[]);
+        copies.block(program, &body.locals, &body.statements, None, &[]);
         copies
     }
 
@@ -263,13 +263,14 @@ impl Copies {
         places
     }
 
-    /// Reads the statements of one block. `loops` is the bodies of the
-    /// loops the block is inside, the innermost last.
+    /// Reads a block's statements and optional final expression. `loops`
+    /// contains the enclosing loop bodies, the innermost last.
     fn block(
         &mut self,
         program: &Program,
         locals: &[Local],
         statements: &[Stmt],
+        tail: Option<&Expr>,
         loops: &[&[Stmt]],
     ) {
         for (position, statement) in statements.iter().enumerate() {
@@ -290,14 +291,15 @@ impl Copies {
                         }
                         continue;
                     }
-                    // The name is in scope to the end of its block,
-                    // and again each time a loop it is inside comes
-                    // round: a change anywhere in such a loop comes
+                    // EXPR-3, CTRL-10: the name is in scope through the
+                    // final expression, and again each time an enclosing
+                    // loop comes round. A change anywhere in such a loop comes
                     // before a later read of the name's earlier
                     // binding only where the name is rebound first,
                     // which this does not follow.
                     let changed = places.iter().any(|&place| {
                         changes(program, locals, rest, place)
+                            || tail.is_some_and(|tail| changes_in(program, locals, tail, place))
                             || loops
                                 .iter()
                                 .any(|body| changes(program, locals, body, place))
@@ -340,7 +342,7 @@ impl Copies {
                     }
                     let mut inside = loops.to_vec();
                     inside.push(body);
-                    self.block(program, locals, body, &inside);
+                    self.block(program, locals, body, None, &inside);
                 }
                 Stmt::While {
                     condition, body, ..
@@ -350,7 +352,7 @@ impl Copies {
                     }
                     let mut inside = loops.to_vec();
                     inside.push(body);
-                    self.block(program, locals, body, &inside);
+                    self.block(program, locals, body, None, &inside);
                 }
                 // A hook is evaluated on its own: a name of one is out
                 // of scope before another runs.
@@ -360,9 +362,9 @@ impl Copies {
                     if let Some(condition) = condition {
                         self.nested(program, locals, condition, &[]);
                     }
-                    self.block(program, locals, body, &[]);
+                    self.block(program, locals, body, None, &[]);
                 }
-                Stmt::AssertRaises { body, .. } => self.block(program, locals, body, loops),
+                Stmt::AssertRaises { body, .. } => self.block(program, locals, body, None, loops),
                 Stmt::Switch {
                     selector,
                     cases,
@@ -372,10 +374,10 @@ impl Copies {
                     self.nested(program, locals, selector, loops);
                     for case in cases {
                         self.nested(program, locals, &case.label, loops);
-                        self.block(program, locals, &case.body, loops);
+                        self.block(program, locals, &case.body, None, loops);
                     }
                     if let Some(default) = default {
-                        self.block(program, locals, default, loops);
+                        self.block(program, locals, default, None, loops);
                     }
                 }
                 Stmt::Declare { value: None, .. } | Stmt::Unread { .. } => {}
@@ -413,6 +415,9 @@ impl Copies {
                 }
             }
         }
+        if let Some(tail) = tail {
+            self.nested(program, locals, tail, loops);
+        }
     }
 
     /// Reads the blocks inside `value`: a block's statements are a
@@ -440,12 +445,7 @@ impl Copies {
             ExprKind::Block {
                 statements,
                 value: last,
-            } => {
-                self.block(program, locals, statements, loops);
-                if let Some(last) = last {
-                    self.nested(program, locals, last, loops);
-                }
-            }
+            } => self.block(program, locals, statements, last.as_deref(), loops),
             _ => {
                 // Every other expression: the blocks directly inside
                 // it, each read once.

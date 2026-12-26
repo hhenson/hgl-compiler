@@ -368,43 +368,19 @@ pub(crate) fn verify_debug(
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/sdk_stamps.rs"]
+mod sdk_stamps;
+
+#[cfg(test)]
 mod tests {
-    use super::{HGRAPH_COMMIT, HGRAPH_TAG, pinned_stamp};
-
-    /// The commit of hgraph's release before, which the tag never names.
-    const OTHER_COMMIT: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
-
-    /// The cases of `scripts/tests/sdk-stamps.txt`, which every reader of a
-    /// stamp shares: what each breaks, the build it is checked as, its name
-    /// and the stamp's text.
-    fn stamp_cases() -> Vec<(&'static str, &'static str, &'static str, String)> {
-        include_str!("../../../../scripts/tests/sdk-stamps.txt")
-            .lines()
-            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-            .map(|line| {
-                let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
-                let [broken, build, name, stamp] = parts[..] else {
-                    panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
-                };
-                let stamp = stamp
-                    .replace("{long}", &"x".repeat(100_000))
-                    .replace("{tag-dashed}", &HGRAPH_TAG.replace('.', "-"))
-                    .replace("{tag}", HGRAPH_TAG)
-                    .replace("{commit}", HGRAPH_COMMIT)
-                    .replace("{other}", OTHER_COMMIT)
-                    .replace("\\n", "\n")
-                    .replace("\\r", "\r")
-                    .replace("\\0", "\0");
-                (broken, build, name, stamp)
-            })
-            .collect()
-    }
+    use super::{HGRAPH_COMMIT, HGRAPH_TAG, pinned_stamp, sdk_stamps::stamp_cases};
 
     /// The audit checks every field and the bytes: it takes only the cases
     /// that break nothing, and says what it wanted of those it refuses.
     #[test]
     fn the_audit_takes_only_the_stamps_that_break_nothing() {
-        let cases = stamp_cases();
+        let fixture = include_str!("../../../../scripts/tests/sdk-stamps.txt");
+        let cases = stamp_cases(fixture, HGRAPH_TAG, HGRAPH_COMMIT);
         assert!(cases.len() > 30, "{} cases", cases.len());
         for (broken, build, name, stamp) in cases {
             let taken = pinned_stamp(&stamp, build, "the SDK");

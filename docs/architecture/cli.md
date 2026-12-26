@@ -3,8 +3,10 @@
 ## Project roots
 
 With no roots, `check`, `test`, `build`, `run`, `doc` and `emit` search upward
-for the nearest `hgl.toml`. Giving a file or directory bypasses the search
-and all manifest checks (LIB-12). See the [generic stats example](../../examples/generic-stats/README.md).
+for the nearest `hgl.toml`. The search skips a missing file. If lookup fails,
+the command names the path and exits 2 before reaching an outer project.
+Giving a file or directory bypasses the search and all manifest checks (LIB-12).
+See the [generic stats example](../../examples/generic-stats/README.md).
 
 - Each manifest supplies its own `source` directories (LIB-6). Only `test`
   adds the project's `tests` and libraries marked `test` in the lock.
@@ -470,7 +472,7 @@ wrote hgl.lock
 | --- | --- |
 | 0 | Every library is in the cache and the lock is written or in step |
 | 1 | A manifest, a library's tree or the lock is refused |
-| 2 | No `hgl.toml` was found, git failed, `--offline` would fetch, or a file could not be written |
+| 2 | No `hgl.toml` was found, manifest lookup failed, git failed, `--offline` would fetch, or a file could not be written |
 
 ## Native application debug launch
 
