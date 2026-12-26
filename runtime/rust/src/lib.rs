@@ -101,6 +101,7 @@ pub mod types;
 mod views;
 mod wakes;
 mod wants;
+pub mod window;
 mod wiring;
 
 pub use activity::Activity;

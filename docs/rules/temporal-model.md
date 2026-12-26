@@ -252,6 +252,11 @@ hgraph: partial
   Unsupported reads and writes of `out` and its children are reported.
   Other publication forms are under TYPE-9 and window observation limits are under END-9.
 
+hgl-rust: partial
+
+- A window exposes the latest arrival during the cycle, including a null.
+  Emitted publications and pass-through remain open.
+
 ## TIME-8
 
 analyser: partial
@@ -321,6 +326,11 @@ hgraph: partial
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
+
+hgl-rust: partial
+
+- The window ring reports validity and readiness by count or span.
+  Emitted endpoint queries remain open.
 
 ## TIME-10
 

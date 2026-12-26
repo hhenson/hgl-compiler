@@ -70,7 +70,7 @@ impl Typer<'_> {
     ///
     /// The reader is a bare one: the body's reading has already checked
     /// what the declaration's header applies, and reports it once.
-    pub(super) fn expectations(mut self, phase: Option<Phase>) -> Expectations {
+    pub(super) fn expectations(&mut self, phase: Option<Phase>) -> Expectations {
         let lines = line_roots(self.env.program, self.env.declaration);
         if lines.is_empty() {
             return Expectations::default();

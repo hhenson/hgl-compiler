@@ -132,7 +132,8 @@ pub fn preserved_inputs(
     selection: &Selection,
 ) -> SwitchReferences {
     let locals = &body.locals;
-    let mut analysis = RefUseAnalysis::new(program, instances);
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     let mut plan = SwitchReferences::default();
     for branch in &selection.branches {
         let uses = analysis.analyse_branch(body, branch);
@@ -238,7 +239,8 @@ fn child_references<'t>(
     child: &crate::selection::Graph,
     inputs: impl Iterator<Item = Option<&'t Type>>,
 ) -> CaptureReferences {
-    let mut analysis = RefUseAnalysis::new(program, instances);
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     let mut demand = DemandGraph::for_body(body);
     let inputs: Vec<_> = inputs.map(|ty| (ty, demand.fresh_node())).collect();
     let nodes: Vec<_> = inputs.iter().map(|(_, node)| Some(*node)).collect();
@@ -288,7 +290,8 @@ pub fn call_references(
     call: &Call,
     demand: Demand,
 ) -> CallReferences {
-    let mut summary = RefUseAnalysis::new(program, instances).lowered_callee_summary(call);
+    let mut summary = RefUseAnalysis::new(program, instances, &instances.expansions.borrow())
+        .lowered_callee_summary(call);
     let unchanged = unchanged_return_param(program, instances, call, &summary);
     // CTRL-1, CTRL-13, EXPR-7: a call may choose among several parameters.
     // Pass demand back along the same return edges as for a named local,
@@ -369,7 +372,8 @@ pub fn map_split_references(
         .map(|input| matches!(input.source, MapSource::Split(_)).then(|| demand.fresh_node()))
         .collect();
     let scope = demand.fresh_scope();
-    let mut analysis = RefUseAnalysis::new(program, instances);
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     analysis.split_entries = true;
     analysis.collect_call(&map.child, scope, &body.locals, &inputs, &mut demand);
     let refs = DemandGraph::solve_from(
@@ -446,17 +450,9 @@ pub fn graph_routes(
     body: &Body,
     guarded: bool,
 ) -> GraphRoutes {
-    let mut analysis = RefUseAnalysis::new(program, instances);
-    let mut demand = DemandGraph::for_body(body);
-    analysis.collect_hir_stmts(
-        &body.statements,
-        &body.locals,
-        signature.result.as_ref(),
-        true,
-        &mut demand,
-    );
-    // The same computation as a caller's summary of this graph.
-    let summary = analysis.compute_callable(signature, Some(Phase::Graph), Some(body));
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
+    let (summary, mut demand) = analysis.graph_summary(signature, body);
     // FN-20: a guarded graph returns no parameter unchanged to its caller.
     let unchanged = if guarded {
         None
@@ -605,8 +601,8 @@ struct DemandGraph<'body> {
     body: Option<&'body Body>,
     /// OnceCell shares one lookup table across all bounds in this graph.
     known: OnceCell<Vec<(usize, Rc<Expr>)>>,
-    /// A write site stays the same when a HIR statement becomes a wire.
-    writes: HashMap<(usize, Location), DemandNode>,
+    /// Expanded passes can write one source site with different inputs.
+    writes: Vec<((usize, Location), DemandNode)>,
     /// Edges `(src, dst)` along which reference demand flows backward.
     ref_edges: Vec<(DemandNode, DemandNode)>,
     /// Edges `(src, dst)` along which projection and return demand flow backward.
@@ -699,11 +695,12 @@ impl<'body> DemandGraph<'body> {
     /// Allocate the target before visiting the RHS, but install it only
     /// afterwards so that x = f(x) reads the previous x (EXPR-3).
     fn write(&mut self, local: usize, at: Location) -> DemandNode {
-        if let Some(node) = self.writes.get(&(local, at)) {
-            return *node;
-        }
+        // CTRL-15, EXPR-3, FN-16: each expanded assignment has a distinct
+        // reaching value, even when its source location repeats.
         let node = self.fresh_node();
-        self.writes.insert((local, at), node);
+        if !self.forwarding {
+            self.writes.push(((local, at), node));
+        }
         node
     }
 
@@ -811,14 +808,16 @@ impl<'body> DemandGraph<'body> {
                 })
                 .collect()
         };
-        let writes = self
-            .writes
-            .iter()
-            .map(|(&site, node)| {
-                let demand = Demand::from_uses(refs.contains(node), projected.contains(node));
-                (site, demand)
-            })
-            .collect();
+        // EXPR-7: only combine demands for the wire lookup after solving
+        // the edges, so a later read never reaches an overwritten input.
+        let mut writes = HashMap::new();
+        for &(site, node) in &self.writes {
+            let usage = writes.entry(site).or_insert(Demand::Ordinary);
+            *usage = Demand::from_uses(
+                *usage == Demand::Reference || refs.contains(&node),
+                *usage == Demand::Projected || projected.contains(&node),
+            );
+        }
         RouteDemands {
             references: locals(&refs),
             projected: locals(&projected),
@@ -988,6 +987,8 @@ impl<'a, 's> Taking<'a, 's> {
 struct RefUseAnalysis<'a> {
     program: &'a Program,
     instances: &'a Instances,
+    // CTRL-5: share the bodies expanded for selection lowering.
+    expanded: &'a crate::body::Expansions,
     // MAP-2: a split can restore its original endpoint inside the child.
     // A projection of that endpoint does not preclude a reference reader.
     split_entries: bool,
@@ -1000,10 +1001,15 @@ struct RefUseAnalysis<'a> {
 }
 
 impl<'a> RefUseAnalysis<'a> {
-    fn new(program: &'a Program, instances: &'a Instances) -> Self {
+    fn new(
+        program: &'a Program,
+        instances: &'a Instances,
+        expanded: &'a crate::body::Expansions,
+    ) -> Self {
         Self {
             program,
             instances,
+            expanded,
             split_entries: false,
             memo: HashMap::new(),
             stable: BTreeSet::new(),
@@ -1283,50 +1289,63 @@ impl<'a> RefUseAnalysis<'a> {
             .collect()
     }
 
+    /// CTRL-5, CTRL-14, CTRL-15, FN-16: use the same expanded passes for
+    /// wire demand, returned inputs and forwarding. The wires name fresh
+    /// locals, including the held inputs of a fitted pack (EXPR-7, FN-19).
+    fn graph_summary(
+        &mut self,
+        signature: &Signature,
+        body: &'a Body,
+    ) -> (CalleeRefSummary, DemandGraph<'a>) {
+        let body = self.expanded.get(body);
+        let mut summary = CalleeRefSummary::default();
+        let mut demand = DemandGraph::for_body(body);
+        self.collect_hir_stmts(
+            &body.statements,
+            &body.locals,
+            signature.result.as_ref(),
+            true,
+            &mut demand,
+        );
+        let uses = demand.solve_uses();
+        let returned_ref_locals = demand.solve_return_ref();
+        let returned_val_locals = demand.solve_return_value();
+        for (index, param) in signature.parameters.iter().enumerate() {
+            if param.constant {
+                continue;
+            }
+            if can_wrap_ref(&param.ty) {
+                if uses.references.contains(&index) {
+                    summary.ref_params.insert(index);
+                }
+                if returned_ref_locals.contains(&index) {
+                    summary.returned_ref_params.insert(index);
+                }
+                if returned_val_locals.contains(&index) {
+                    summary.returned_value_params.insert(index);
+                }
+            }
+            if uses.projected.contains(&index) {
+                summary.projected_params.insert(index);
+            }
+        }
+        summary.split_ref_params = graph_split(signature, &uses);
+        summary.forwarded_params = self.graph_forwarded(signature, body);
+        (summary, demand)
+    }
+
     fn compute_callable(
         &mut self,
         signature: &Signature,
         phase: Option<Phase>,
         body: Option<&'a Body>,
     ) -> CalleeRefSummary {
-        let mut summary = CalleeRefSummary::default();
         if phase == Some(Phase::Graph) {
-            if let Some(body) = body {
-                let mut demand = DemandGraph::for_body(body);
-                self.collect_hir_stmts(
-                    &body.statements,
-                    &body.locals,
-                    signature.result.as_ref(),
-                    true,
-                    &mut demand,
-                );
-                let uses = demand.solve_uses();
-                let returned_ref_locals = demand.solve_return_ref();
-                let returned_val_locals = demand.solve_return_value();
-                for (index, param) in signature.parameters.iter().enumerate() {
-                    if param.constant {
-                        continue;
-                    }
-                    if can_wrap_ref(&param.ty) {
-                        if uses.references.contains(&index) {
-                            summary.ref_params.insert(index);
-                        }
-                        if returned_ref_locals.contains(&index) {
-                            summary.returned_ref_params.insert(index);
-                        }
-                        if returned_val_locals.contains(&index) {
-                            summary.returned_value_params.insert(index);
-                        }
-                    }
-                    if uses.projected.contains(&index) {
-                        summary.projected_params.insert(index);
-                    }
-                }
-                summary.split_ref_params = graph_split(signature, &uses);
-                summary.forwarded_params = self.graph_forwarded(signature, body);
-            }
-            return summary;
+            return body.map_or_else(CalleeRefSummary::default, |body| {
+                self.graph_summary(signature, body).0
+            });
         }
+        let mut summary = CalleeRefSummary::default();
         for (index, param) in signature.parameters.iter().enumerate() {
             if !param.constant && param.reference {
                 summary.ref_params.insert(index);
@@ -3022,13 +3041,8 @@ const fn local_count(a: i64, b: i64) -> i64 {
         let body = body(&program, "review.extent", "local_count");
         let instances = Instances::default();
         let mut demand = DemandGraph::for_body(body);
-        RefUseAnalysis::new(&program, &instances).collect_hir_stmts(
-            &body.statements,
-            &body.locals,
-            None,
-            true,
-            &mut demand,
-        );
+        RefUseAnalysis::new(&program, &instances, &instances.expansions.borrow())
+            .collect_hir_stmts(&body.statements, &body.locals, None, true, &mut demand);
         let returned = demand.solve_return_value();
         assert!(
             !returned.contains(&0) && returned.contains(&1),
@@ -3070,13 +3084,8 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
             let body = body(&program, "review.extent", "shift");
             let instances = Instances::default();
             let mut demand = DemandGraph::for_body(body);
-            RefUseAnalysis::new(&program, &instances).collect_hir_stmts(
-                &body.statements,
-                &body.locals,
-                None,
-                true,
-                &mut demand,
-            );
+            RefUseAnalysis::new(&program, &instances, &instances.expansions.borrow())
+                .collect_hir_stmts(&body.statements, &body.locals, None, true, &mut demand);
             let returned = demand.solve_return_value();
             let reached: Vec<_> = (0..5).filter(|id| returned.contains(id)).collect();
             assert_eq!(reached, expected, "{iteration}");
@@ -3120,7 +3129,8 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
         let program = program(&[("review.loops.hgl", &src)]);
         let body = body(&program, "review.loops", "many");
         let instances = Instances::default();
-        let mut analysis = RefUseAnalysis::new(&program, &instances);
+        let expanded = instances.expansions.borrow();
+        let mut analysis = RefUseAnalysis::new(&program, &instances, &expanded);
         let mut demand = DemandGraph::for_body(body);
         analysis.collect_hir_stmts(&body.statements, &body.locals, None, false, &mut demand);
         assert_eq!(demand.writes.len(), loops);

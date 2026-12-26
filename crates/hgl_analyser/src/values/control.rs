@@ -186,6 +186,9 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Outcome, Use) {
+        // ERR-10: the warning names the written expression. Grouping
+        // (EXPR-1) and a folded conditional (CTRL-16) lose that span.
+        let dropped = (value_use == ValueUse::Discarded).then(|| node.at());
         // "Parentheses select grouping" (EXPR-1).
         let node = &ungrouped(node.clone());
         // SOURCE-4: a block or an `if` whose value is used is a value
@@ -227,6 +230,13 @@ impl<'a> Typer<'a> {
         } else {
             read(self)
         };
+        // CTRL-10, CTRL-16: a selected arm ending in a declaration
+        // has no value, whatever the unselected arm would give.
+        if let Some(at) = dropped
+            && matches!(outcome, Outcome::Value(_) | Outcome::Null)
+        {
+            self.results.record_dropped(at);
+        }
         // A block or conditional tail does not pass through expression reading.
         self.record_leaf(node.view().to(source), &value);
         (value, outcome, source)

@@ -182,6 +182,7 @@ hgraph: partial
 analyser: partial
 
 - A type that is not known is reported once, and nothing is reported of its uses
+- An initializer error that leaves a local's type unknown does not add `name.hides_declaration` (UNIT-12). A known type from a direct call, query operand or generic instance still counts, including a binding in a rejected `expect` condition (FN-20). Both hiding and dropped-value checks use the original error site when an instance reports at the call (GEN-7). Each dropped expression is checked against errors in its own reading. A later error in the body or an `expect` condition leaves earlier drops intact. A rejected outer call can still contain a valid call, even when the result mismatch (EXPR-5) labels that inner call.
 - A fixed-arity type constructor keeps one edge for each grammar slot: an operand the parser found missing is an empty gap in its slot, so one written after it is not read as it (`dict<, V>`, `rolling_window<T, , minimum>`); a node that fills no slot stays outside the edges
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
 - Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
@@ -204,13 +205,17 @@ parser: done
 
 - `@suppress_warning("...")` before a named function
 
-analyser: done
+analyser: partial
 
 - `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit. It shows a typed binding for each and can be acknowledged on the declaration.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
 - A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
-- An expression statement that holds no call, assignment or `return` is `statement.no_effect`, at the outermost such expression, in functions and tests. A block's result is no dropped value (FN-7), nor is the last expression of an `assert raises` block, which is evaluated for its error (TST-10). An expression an error is reported in has no warning (ERR-9)
+- A dropped expression with no call, assignment or `return` gets `statement.no_effect` at the outermost such expression. The check covers functions, adaptors, tests and application statements. A call inside `type(e)` does not count (TYPE-18). An expression with an error (ERR-9) and the last expression of an `assert raises` block (TST-10) are exempt. Independent dropped statements inside a rejected expression still warn.
+- Calls that need no instance entry keep the dropped statements of the declaration and its `expect` conditions (GEN-7, FN-20). An instance can reuse the body and check the conditions separately.
+- When one instance rejects a statement, another can support a warning if its caller's arguments fit (EXPR-5). This includes qualified calls (UNIT-10). The result of a block argument must fit, even when the analyser recovers the expected type after a mismatch (CTRL-10). One fitting caller suffices, including when a later branch reveals a rejected caller (GEN-7, CTRL-16).
+- For a folded conditional, the selected arm must give a value to support the warning. The warning covers the written conditional, including parentheses (CTRL-10, CTRL-16, EXPR-1).
+- A named or anonymous function with no result drops its last expression in both block and arrow bodies (FN-7, FN-17), including callbacks inside `type(e)`. The check still misses callbacks found only in the retained body of a generic instance (#3146).
 - `@suppress_warning("statement.no_effect")` and `@suppress_warning("name.hides_declaration")` before a function acknowledge those warnings in it
 
 ## ERR-11
@@ -332,3 +337,9 @@ analyser: done
 hgraph: planned
 
 - The first failure of a run, its file and its line, the same on every target.
+
+hgl-rust: partial
+
+- A shared lifted scalar native reports the first call in wiring, even when
+  only a later result is read (ERR-17.5).
+- Left: locations for other native nodes, adaptors and lifted HGL bodies.

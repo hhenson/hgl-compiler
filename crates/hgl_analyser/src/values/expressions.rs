@@ -503,8 +503,12 @@ impl<'a> Typer<'a> {
             widened: false,
         };
         // TIME-1: a read in a hook of a temporal input's child, by the dot,
-        // by brackets or by the written call (GEN-19b).
-        if node.projection() || self.reads_children() && self.member_call(node.view()).is_some() {
+        // by brackets or by a written call (GEN-19b, GEN-19d).
+        if node.projection()
+            || self.reads_children()
+                && (matches!(value.kind, ExprKind::Index { .. })
+                    || self.member_call(node.view()).is_some())
+        {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)

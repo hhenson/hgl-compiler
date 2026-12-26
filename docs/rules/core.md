@@ -535,19 +535,31 @@ hgraph: done
 
 ## IDX-1
 
-analyser: unscheduled
+analyser: partial
+
+- The written `getitem_` and constant-name `getattr_` calls use the same reads as brackets and dots on built-in collections and structs. The owner gives a literal its schema (GEN-19, #3120). Tested in `element_reads` and `value_code`.
+- Binding bracket and dot syntax to program candidates remains open (#1283).
 
 hgraph: unscheduled
 
 ## IDX-2
 
-analyser: unscheduled
+analyser: partial
 
-hgraph: unscheduled
+- Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
+- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+
+hgraph: partial
+
+- A hook evaluates nested selectors in written order, both at a read and when binding a child (EXPR-2, TIME-9, #3120). Tested in `emit/elements.rs`.
+- Collection entries of `out` and the remaining capability and property forms still need support.
 
 ## IDX-3
 
-analyser: unscheduled
+analyser: partial
+
+- Checks list indices, fixed bounds and constant tuple positions. The written container type supplies tuple element types, and a fixed list keeps its bounds when passed as an unsized list (EXPR-7, EXPR-8, #3120). Tested in `element_reads` and `negative_indices`.
+- List and tuple indexing still uses the language read directly. Binding the corresponding core candidates remains open (#1283).
 
 hgraph: unscheduled
 
@@ -574,7 +586,10 @@ hgraph: unscheduled
 
 ## IDX-6
 
-analyser: unscheduled
+analyser: partial
+
+- A written `getitem_` can select a program candidate for a struct. Built-in collections keep their own reads. Graph instances check the settled owner, key and result types (GEN-7, GEN-19, #3120). Tested in `element_reads` and `generic_instances`.
+- Candidate binding for bracket and dot syntax remains open (#1283), including selection between temporal and lifted value candidates.
 
 hgraph: partial
 
@@ -786,6 +801,11 @@ hgraph: partial
   cleared in one evaluation can be named (#2026). Reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
+hgl-rust: partial
+
+- A window lends its arrival even below the minimum. An exit alone has no delta.
+  Reader sampling and checked reads remain open.
+
 ## END-4
 
 analyser: partial
@@ -823,6 +843,11 @@ hgraph: partial
   the parent delta's `removed` set (#2161).
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
+hgl-rust: partial
+
+- Repeated writes to a window at one time retain the last arrival and displace
+  at most one value by count. Subscriber notification remains open.
+
 ## END-6
 
 analyser: done
@@ -835,6 +860,11 @@ hgraph: done
   publications retain a timestamp, invalidated endpoints do not.
 - `last_modified(out)` in a handler is read once, before any handler runs, so
   that the node's own writes do not move it (TIME-9).
+
+hgl-rust: partial
+
+- Window storage retains the time of the latest arrival or exit across silence.
+  Samples and reads of the pre-evaluation time of a window output remain open.
 
 ## END-7
 
@@ -896,6 +926,12 @@ hgraph: partial
 - Left: Reports a handler selecting on its own window result, a native
   call borrowing that result in its `when`, and unsupported window reads
   and operations.
+
+hgl-rust: partial
+
+- The ring retains arrivals in order, lends departures and tracks validity,
+  minimum span or count, last change and next exit. The caller requests exits.
+  Reader samples, wakes and checked reads remain open.
 
 ## END-10
 
@@ -1271,6 +1307,11 @@ hgraph: done
 runner: planned
 
 - Evaluation time constant in a cycle and later in each by a microsecond or more; the earliest start
+
+hgl-rust: partial
+
+- Window exits use the microsecond step and exclude deadlines at or beyond
+  `forever`. Scheduling those exits remains open.
 
 ## CRUN-4
 

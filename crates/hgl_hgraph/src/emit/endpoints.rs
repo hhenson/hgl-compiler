@@ -143,6 +143,13 @@ pub(super) fn constant_path(place: &Expr) -> Option<Vec<usize>> {
         .collect()
 }
 
+/// EXPR-2, IDX-2: a written getitem_ can give the key before the
+/// parent. Endpoint paths keep both operands in their original spans
+/// so that a binding can capture each selector in written order.
+pub(super) fn key_before_parent(base: &Expr, index: &Expr) -> bool {
+    base.at.file == index.at.file && index.at.span.end <= base.at.span.start
+}
+
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a
     /// bound child (ERR-14, FN-14). A copy still refers to the same endpoint.
@@ -229,22 +236,39 @@ impl Emitter<'_> {
                 Some(format!("::{lib}::child<{member}>({parent})"))
             }
             ExprKind::Index { base, index } => {
-                let parent = self.endpoint_view(scope, base, captures, where_)?;
                 if matches!(base.ty, Type::Tuple(_)) {
+                    let parent = self.endpoint_view(scope, base, captures, where_)?;
                     let ExprKind::Literal(Value::Int(position)) = index.kind else {
                         return None;
                     };
                     return Some(format!("::{lib}::child<{position}>({parent})"));
                 }
-                let index_code = match base.ty {
-                    Type::List { .. } | Type::Dict { .. } => self.expression(scope, index),
-                    _ => return None,
-                };
+                if !matches!(base.ty, Type::List { .. } | Type::Dict { .. }) {
+                    return None;
+                }
                 let path = |parent: &str, position: &str| match base.ty {
                     Type::List { .. } => format!("::{lib}::child({parent}, {position}, {where_})"),
                     Type::Dict { .. } => format!("::{lib}::keyed_child({parent}, {position})"),
                     _ => unreachable!("an index into a list or dictionary"),
                 };
+                // TIME-9, EXPR-2: a binding captures selectors now, while
+                // a direct read evaluates them in its own expression.
+                if key_before_parent(base, index) {
+                    let selected = temporary("selector", self.temporary());
+                    let key = self.expression(scope, index);
+                    let declaration = format!("const auto {selected} = {key};");
+                    if let Some(names) = captures {
+                        scope.before.push(declaration);
+                        names.push(selected.clone());
+                        let parent = self.endpoint_view(scope, base, captures, where_)?;
+                        return Some(path(&parent, &selected));
+                    }
+                    let parent = self.endpoint_view(scope, base, captures, where_)?;
+                    let view = path(&parent, &selected);
+                    return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
+                }
+                let parent = self.endpoint_view(scope, base, captures, where_)?;
+                let index_code = self.expression(scope, index);
                 if let Some(captures) = captures {
                     let held = temporary("selector", self.temporary());
                     scope
@@ -253,8 +277,7 @@ impl Emitter<'_> {
                     captures.push(held.clone());
                     return Some(path(&parent, &held));
                 }
-                // EXPR-2: choose the parent before the next index when
-                // evaluation order is observable.
+                // EXPR-2: the parent is written first here.
                 if self.held_read(base, index) {
                     let held = temporary("parent", self.temporary());
                     let selected = temporary("selector", self.temporary());

@@ -175,8 +175,8 @@ fn a_capability_type_is_a_value_functions_parameter() {
         "    if flag { clock }\n",
         "    return 0\n",
         "}\n",
-        // FN-7: "In a function that declares no result the expression
-        // is a statement": nothing is returned, and so nothing kept.
+        // FN-7, ERR-10: both forms drop the capability and warn. Neither
+        // returns or retains it.
         "const fn discarded(clock: Clock) {\n",
         "    clock\n",
         "}\n",
@@ -205,6 +205,7 @@ fn a_capability_type_is_a_value_functions_parameter() {
             "m.hgl:24:43 injectable/capability.as_value TIME-8",
             "m.hgl:26:5 warning/statement.no_effect ERR-10",
             "m.hgl:30:5 warning/statement.no_effect ERR-10",
+            "m.hgl:32:35 warning/statement.no_effect ERR-10",
             "m.hgl:34:26 injectable/capability.as_value TIME-8",
         ]
     );
