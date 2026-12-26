@@ -532,6 +532,52 @@ test a_position_or_an_entry_of_a_field_fails_where_the_field_was_invalidated {
     assert raises("value.write_after_invalidate") { eval wide(step: [5], i: [0]) }
     assert raises("value.write_after_invalidate") { eval wide(step: [6], i: [0]) }
 }
+
+# TIME-7, END-11: growing-list Reach::Known and Reach::Entry check invalidation
+# before extending the list or adding an entry (hgl-compiler#3183).
+struct RowBooks {
+    rows: list<dict<str, i64>>
+    ask: i64
+}
+
+fn growing_known(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 0 { out = [1] }
+        if step == 1 { invalidate(out) }
+        if step == 2 { invalidate(out[2]) }
+        if step == 3 { invalidate(out[0]) }
+        if step > 0 { out[2] = 5 }
+    }
+}
+
+test a_growing_known_position_fails_before_resizing {
+    assert eval growing_known(step: [0, 3]) == [[1], delta<list<i64>>(updated: [2: 5], removed: [0], size_modified: 3)]
+    assert raises("value.write_after_invalidate") { eval growing_known(step: [1]) }
+    assert raises("value.write_after_invalidate") { eval growing_known(step: [0, 1]) }
+    assert raises("value.write_after_invalidate") { eval growing_known(step: [0, 2]) }
+}
+
+fn growing_entry(step: i64) -> RowBooks {
+    inject out
+    when {
+        if step == 1 { invalidate(out.ask) }
+        if step == 2 { invalidate(out.rows[0]) }
+        if step == 3 { invalidate(out) }
+        if step == 4 { invalidate(out.rows) }
+        if step == 5 { invalidate(out.rows[2]) }
+        if step > 0 { out.rows[2]["a"] = 5 }
+    }
+}
+
+test an_entry_below_a_growing_list_fails_before_resizing {
+    let entered = delta<RowBooks>(rows: delta<list<dict<str, i64>>>(updated: [2: delta<dict<str, i64>>(updated: ["a": 5])], size_modified: 3))
+    assert eval growing_entry(step: [1]) == [entered]
+    assert eval growing_entry(step: [2]) == [entered]
+    assert raises("value.write_after_invalidate") { eval growing_entry(step: [3]) }
+    assert raises("value.write_after_invalidate") { eval growing_entry(step: [4]) }
+    assert raises("value.write_after_invalidate") { eval growing_entry(step: [5]) }
+}
 "#;
 
 /// TIME-7: "Any other violation fails at the write as the program runs".
@@ -547,7 +593,7 @@ fn a_write_after_an_invalidate_fails_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 24 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 26 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

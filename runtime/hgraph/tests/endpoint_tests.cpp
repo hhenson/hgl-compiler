@@ -360,6 +360,17 @@ struct FadingView {
     [[nodiscard]] bool modified() const { return true; }
 };
 
+/// The schema of a form whose `gives_value` inspects the held size, as a
+/// growing list's does: a write of `0` gives a value only when empty or not
+/// held yet.
+struct Sized {};
+
+/// A view of a `Sized` endpoint holding `count` positions.
+struct SizedView {
+    using schema = Sized;
+    std::size_t count;
+};
+
 } // namespace
 
 /// How a `Fading` endpoint is read: its delta is what it holds, where one
@@ -372,6 +383,18 @@ struct hglrt::endpoint_read<Fading> {
     static bool has_delta(const FadingView& view) { return view.arrived; }
 };
 
+template <>
+struct hglrt::gives_value<Sized> {
+    template <class E>
+    static bool of(const E& endpoint, i64 value) {
+        std::size_t size = 0;
+        if constexpr (!std::is_same_v<E, hglrt::not_held>) {
+            size = endpoint.count;
+        }
+        return value != 0 || size == 0;
+    }
+};
+
 namespace {
 
 TEST_CASE("a form says where its endpoint ticks with no delta, which both reads see (ERR-14)") {
@@ -381,6 +404,23 @@ TEST_CASE("a form says where its endpoint ticks with no delta, which both reads 
     REQUIRE_FALSE(none.has_value());
     CHECK(none.error().code == "value.unset_read");
     CHECK(code_raised([] { (void)hglrt::fn_delta_value(FadingView{5, false}); }) == "value.unset_read");
+}
+
+TEST_CASE("Invalidation::admit checks a present or absent Child without resizing (TIME-7, END-11)") {
+    hglrt::Invalidation clean;
+    CHECK(clean.admit<2>(hglrt::Child<SizedView>{}, i64{7}) == 7);
+
+    hglrt::Invalidation invalidated;
+    invalidated.mark();
+    // An absent Child below an unextended growing list is checked as `not_held`.
+    CHECK(code_raised([&] { (void)invalidated.admit<2>(hglrt::Child<SizedView>{}, i64{0}); }) ==
+          hglrt::codes::write_after_invalidate);
+    // A present Child unwraps to its live view so `gives_value` sees its size.
+    CHECK(invalidated.admit<2>(hglrt::Child<SizedView>{SizedView{2}}, i64{0}) == 0);
+    CHECK(code_raised([&] { (void)invalidated.admit<2>(hglrt::Child<SizedView>{SizedView{2}}, i64{5}); }) ==
+          hglrt::codes::write_after_invalidate);
+    CHECK(code_raised([&] { (void)invalidated.admit<2>(hglrt::Child<SizedView>{SizedView{0}}, i64{0}); }) ==
+          hglrt::codes::write_after_invalidate);
 }
 
 } // namespace
