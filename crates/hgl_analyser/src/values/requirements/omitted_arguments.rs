@@ -402,6 +402,14 @@ impl Typer<'_> {
                 // GEN-10b.1, GEN-15a: use the first witness that can
                 // supply a value. An empty view cannot offer a binding.
                 let evaluate = |keys: &[(Location, &Argument)]| {
+                    // GEN-7c.2, GEN-17a: even a pending pack has keys.
+                    // Wait for the declared value type before binding one.
+                    if let [(_, Argument::Constant(_))] = keys
+                        && (!crate::values::fit::whole(&expected)
+                            || crate::type_facts::mentions_any(&expected))
+                    {
+                        return None;
+                    }
                     self.instance_value_with_keys(
                         constant.view(),
                         &expected,
