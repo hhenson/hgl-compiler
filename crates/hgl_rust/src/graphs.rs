@@ -36,7 +36,7 @@ use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
 use crate::names::{self, ProgramNames};
-use crate::natives::{self, Node};
+use crate::natives::{self, Node, Policy};
 use crate::program::place;
 use crate::{TARGET, codes};
 
@@ -515,29 +515,47 @@ impl<'a> Writer<'a> {
         at: Location,
     ) -> String {
         let call = &lifted.call;
-        let types = signature.parameters.iter().map(|parameter| &parameter.ty);
-        let Some(native) = natives::find(name, types) else {
+        let mut candidates = natives::candidates(name, signature).peekable();
+        if candidates.peek().is_none() {
             self.decline(at, format!("the lifted call of `{name}`"));
             return String::new();
-        };
-        // NUM-3, NUM-12: an argument of the candidate, and no parameter. One that is
-        // another member, or is not known here, never runs with the entry's.
-        let zero = signature.generics.iter().position(|it| it.name == "zero");
-        let zero = zero.map(|index| match call.callee.generics().get(index) {
-            Some(Argument::Constant(constant)) => match &constant.value {
-                ConstantValue::Member(member) => Some(&*member.name),
-                _ => None,
-            },
-            _ => None,
-        });
-        if zero != native.zero.map(Some) {
-            let zero = match zero.flatten() {
-                Some(policy) => format!("`zero: .{policy}`"),
-                None => "a `zero` that is not known".to_string(),
-            };
-            self.decline(at, format!("the lifted call of `{name}` with {zero}"));
-            return String::new();
         }
+        // NUM-3, NUM-12, OPS-7, OPS-8: only the supplied member selects a body.
+        let policy = signature
+            .generics
+            .iter()
+            .zip(call.callee.generics())
+            .find_map(|(generic, argument)| {
+                let member = match argument {
+                    Argument::Constant(constant) => match &constant.value {
+                        ConstantValue::Member(member) => Some(&*member.name),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match generic.name.as_str() {
+                    "zero" => Some(("zero", member, Policy::Zero(member))),
+                    "invalid" => Some(("invalid", member, Policy::Invalid(member))),
+                    _ => None,
+                }
+            });
+        let selected = policy.map_or(Policy::None, |(_, _, selected)| selected);
+        let result = signature.result.as_ref().map(Type::to_string);
+        let Some(native) = candidates
+            .find(|native| native.policy == selected && Some(native.result) == result.as_deref())
+        else {
+            if let Some((option, member, _)) = policy {
+                let option = match member {
+                    Some(member) => format!("`{option}: .{member}`"),
+                    None => format!("a `{option}` that is not known"),
+                };
+                self.decline(at, format!("the lifted call of `{name}` with {option}"));
+            } else {
+                self.decline(at, format!("the lifted call of `{name}`"));
+            }
+            return String::new();
+        };
+        let result = self.scalar(signature.result.as_ref().unwrap(), at);
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
             self.decline(
@@ -588,10 +606,10 @@ impl<'a> Writer<'a> {
         self.node_count += 1;
         self.piece.engine.extend(natives::ENGINE);
         self.piece.rules |= native.uses_rules();
-        self.piece.fails |= native.fails();
+        self.piece.fails |= native.fails;
         // ERR-17.3, ERR-17.5: the native node fails at the lifted operation.
         let place = place(self.lowered, self.module, lifted.at);
-        self.nodes.push_str(&node.text(native, &ty, &place));
+        self.nodes.push_str(&node.text(native, result, &ty, &place));
         node.wired(&ty)
     }
 
