@@ -1,7 +1,7 @@
 //! Process-local interests survive discovery loss, including the last route.
 use super::messages::{Check, Message, Session};
 use super::{
-    Error, Fence, Grant, Owner, Peer, ProcessId, SessionId, Settings, Time, Traffic, full,
+    Error, Fence, Grant, Holder, Owner, Peer, ProcessId, SessionId, Settings, Time, Traffic, full,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -17,12 +17,19 @@ pub enum Notice {
     Retired(String, Owner),
     /// No capacity for this registration. Other requests continue.
     Full(String),
+    /// The attempt's epoch ended. Only an explicit new claim can compete.
+    Expired(String),
     /// No capacity for this watch.
     WatchFull(String),
     /// The saved registration has been withdrawn. Stop this service.
     Withdrawn(String),
-    /// Initial lookup or watch snapshot. On change this is the break before
-    /// any delivery from the new owner. Discard the old binding's payloads.
+    /// The holder has not reported a route. Continue a matching binding.
+    /// A different holder breaks the old binding even before a route arrives.
+    Waiting(String, Holder),
+    /// The watched name was explicitly withdrawn. Its old binding is gone.
+    WatchWithdrawn(String),
+    /// Reported route, or None for a name never granted. A change breaks
+    /// the old binding and discards its payloads before any new delivery.
     Current(String, Option<Owner>),
     /// Only an older grant has reported since restart. Keep watching.
     Stale(String),
@@ -39,6 +46,7 @@ pub enum Delivery {
 
 #[derive(Debug)]
 struct Registration {
+    epoch: Option<u32>,
     address: String,
     grant: Option<Grant>,
     pending: bool,
@@ -70,6 +78,7 @@ impl Interest {
 #[derive(Debug)]
 pub struct Client {
     process: ProcessId,
+    epoch: u32,
     settings: Settings,
     names: BTreeMap<String, Interest>,
     session: Option<Session>,
@@ -81,6 +90,7 @@ impl Client {
     pub fn new(process: ProcessId, settings: Settings) -> Result<Self, Error> {
         Ok(Self {
             process,
+            epoch: 0,
             settings: settings.validate()?,
             names: BTreeMap::new(),
             session: None,
@@ -88,8 +98,14 @@ impl Client {
         })
     }
 
-    /// Use a fresh session. Supply a random delay sampled by the engine.
-    pub fn connect(&mut self, now: Time, session: SessionId, delay: Duration) -> Result<(), Error> {
+    /// Use a fresh session, its authenticated locator epoch and a random delay.
+    pub fn connect(
+        &mut self,
+        now: Time,
+        session: SessionId,
+        epoch: u32,
+        delay: Duration,
+    ) -> Result<(), Error> {
         if self.session.is_some() || delay > self.settings.spread {
             return Err(Error::Unexpected("discovery reconnect"));
         }
@@ -98,6 +114,7 @@ impl Client {
             session,
         };
         self.session = Some(Session::new(now, peer, self.settings));
+        self.epoch = epoch;
         self.resume = (!delay.is_zero()).then(|| now.after(delay));
         for interest in self.names.values_mut() {
             interest.pending = interest.watch;
@@ -153,6 +170,7 @@ impl Client {
             .checked_add(1)
             .ok_or(Error::Unexpected("renew process start"))?;
         entry.registration = Some(Registration {
+            epoch: None,
             address: address.to_owned(),
             grant: None,
             pending: true,
@@ -239,6 +257,7 @@ impl Client {
 
     fn apply(&mut self, now: Time, message: Message) -> Result<Option<Notice>, Error> {
         let withdrawn = matches!(message, Message::Withdrawn(..));
+        let expired = matches!(message, Message::Expired(..));
         let notice = match message {
             Message::WatchFull(name) => {
                 let i = self.interest_mut(&name)?;
@@ -246,7 +265,9 @@ impl Client {
                 i.install(None);
                 Notice::WatchFull(name)
             }
-            Message::Withdrawn(name, start) | Message::Full(name, start) => {
+            Message::Withdrawn(name, start)
+            | Message::Full(name, start)
+            | Message::Expired(name, start) => {
                 let i = self.interest_mut(&name)?;
                 if i.start != start || i.registration.is_none() {
                     return Ok(None);
@@ -260,7 +281,11 @@ impl Client {
                         return Err(Error::Unexpected("refusal of running service"));
                     }
                     i.registration = None;
-                    Notice::Full(name)
+                    if expired {
+                        Notice::Expired(name)
+                    } else {
+                        Notice::Full(name)
+                    }
                 }
             }
             Message::Decision(name, start, owner, valid) => {
@@ -285,7 +310,7 @@ impl Client {
                         r.pending = true;
                         return Ok(None);
                     }
-                    if !i.fence.accept(owner.process, owner.grant) {
+                    if !i.fence.accepts_holder(owner.holder()) {
                         return Err(Error::Unexpected("obsolete grant"));
                     }
                     r.grant = Some(owner.grant);
@@ -298,7 +323,7 @@ impl Client {
                         return Err(Error::Unexpected("retirement"));
                     }
                     let serving = r.grant.is_some();
-                    if !i.fence.accept(owner.process, owner.grant) {
+                    if !i.fence.accepts_holder(owner.holder()) {
                         return Err(Error::Unexpected("obsolete decision"));
                     }
                     i.registration = None;
@@ -314,13 +339,26 @@ impl Client {
                     }
                 }
             }
-            Message::Current(name, owner) => {
-                let i = self.interest_mut(&name)?;
-                if !i.watch {
-                    return Err(Error::Unexpected("unwatched name"));
+            Message::WatchWithdrawn(name) => {
+                self.watched(&name)?.install(None);
+                Notice::WatchWithdrawn(name)
+            }
+            Message::Waiting(name, holder) => {
+                let i = self.watched(&name)?;
+                if !i.fence.accepts_holder(holder) {
+                    i.install(None);
+                    Notice::Stale(name)
+                } else {
+                    if i.known.as_ref().is_some_and(|o| o.holder() != holder) {
+                        i.install(None);
+                    }
+                    Notice::Waiting(name, holder)
                 }
+            }
+            Message::Current(name, owner) => {
+                let i = self.watched(&name)?;
                 if let Some(o) = &owner
-                    && !i.fence.accept(o.process, o.grant)
+                    && !i.fence.accepts_holder(o.holder())
                 {
                     i.install(None);
                     Notice::Stale(name)
@@ -334,6 +372,13 @@ impl Client {
         Ok(Some(notice))
     }
 
+    fn watched(&mut self, name: &str) -> Result<&mut Interest, Error> {
+        self.names
+            .get_mut(name)
+            .filter(|i| i.watch)
+            .ok_or(Error::Unexpected("unwatched name"))
+    }
+
     fn interest_mut(&mut self, name: &str) -> Result<&mut Interest, Error> {
         self.names
             .get_mut(name)
@@ -344,12 +389,15 @@ impl Client {
     pub fn deadline(&self) -> Option<Time> {
         self.resume
             .into_iter()
-            .chain(self.session.as_ref().map(Session::deadline))
+            .chain(self.session.as_ref().and_then(|s| s.deadline(false)))
             .min()
     }
 
     /// End the random delay. Drain poll for retries and expiry.
     pub fn tick(&mut self, now: Time) {
+        if let Some(session) = &mut self.session {
+            session.tick(now);
+        }
         if self.resume.is_some_and(|due| now >= due) {
             self.resume = None;
         }
@@ -370,6 +418,7 @@ impl Client {
                         name.clone(),
                         r.address.clone(),
                         i.start,
+                        *r.epoch.get_or_insert(self.epoch),
                         r.grant,
                     ));
                     r.sent = Some(now);

@@ -1,6 +1,7 @@
 //! Virtual time and complete discovery messages only (hgl-compiler#3534).
 use hgl_net::locator::{
-    Action, Client, Delivery, Fence, History, Locator, Notice, Owner, Peer, Settings, Traffic,
+    Action, Client, Delivery, Epoch, Fence, History, Locator, Notice, Owner, Peer, Settings,
+    Traffic,
 };
 use hgl_net::{ProcessId, SessionId, Time};
 use std::time::Duration;
@@ -29,6 +30,7 @@ fn settings() -> Settings {
 }
 
 struct World {
+    reserved: Option<Epoch>,
     disk: Option<History>,
     locator: Locator,
     clients: [Client; 3],
@@ -37,14 +39,18 @@ struct World {
 
 impl World {
     fn new(s: Settings) -> Self {
-        let mut locator = Locator::new(at(0), 1, s).unwrap();
+        let mut reserved = None;
+        let epoch = Epoch::reserve(at(0), 1, s, &mut reserved).unwrap();
+        let mut locator = Locator::new(at(0), epoch, s).unwrap();
         let clients = std::array::from_fn(|i| {
             locator.connect(at(0), peer(i)).unwrap();
             let mut c = Client::new(process(i), s).unwrap();
-            c.connect(at(0), peer(i).session, Duration::ZERO).unwrap();
+            c.connect(at(0), peer(i).session, locator.epoch(), Duration::ZERO)
+                .unwrap();
             c
         });
         Self {
+            reserved,
             disk: None,
             locator,
             clients,
@@ -64,7 +70,9 @@ impl World {
         loop {
             match self.locator.poll(self.now).unwrap() {
                 Some(Action::Persist(h)) => {
-                    self.disk = Some(h.clone());
+                    h.clone()
+                        .commit(self.now, self.reserved.unwrap(), &mut self.disk)
+                        .unwrap();
                     self.locator
                         .persisted(self.now, h.high, h.revision)
                         .unwrap();
@@ -75,6 +83,7 @@ impl World {
     }
 
     fn restart(&mut self, epoch: u32, s: Settings) {
+        let epoch = Epoch::reserve(self.now, epoch, s, &mut self.reserved).unwrap();
         self.locator = match self.disk.clone() {
             Some(h) => Locator::recover(self.now, epoch, s, h).unwrap(),
             None => Locator::new(self.now, epoch, s).unwrap(),
@@ -101,12 +110,16 @@ impl World {
             .unwrap();
     }
 
-    fn response(&mut self, i: usize) -> Vec<u8> {
+    fn response_from(&mut self, p: Peer) -> Vec<u8> {
         let Some(Action::Session(Traffic::Send(to, bytes))) = self.poll() else {
             panic!("expected reply")
         };
-        assert_eq!(to, peer(i));
+        assert_eq!(to, p);
         bytes
+    }
+
+    fn response(&mut self, i: usize) -> Vec<u8> {
+        self.response_from(peer(i))
     }
 
     fn notice(&mut self, i: usize) -> Option<Notice> {
@@ -124,6 +137,16 @@ impl World {
     fn claim(&mut self, i: usize) {
         self.clients[i].register(self.now, NAME, "host:42").unwrap();
         self.deliver(i);
+    }
+
+    fn fresh_b(&mut self) {
+        self.clients[B].disconnect(self.now, peer(B)).unwrap();
+        let p = rejoin(self, B, 0);
+        self.clients[B].register(self.now, NAME, "host:42").unwrap();
+        let bytes = self.request(B);
+        self.locator
+            .receive(self.now, p, &bytes, |_, _| false)
+            .unwrap();
     }
 
     fn grant_a(&mut self) -> Owner {
@@ -185,7 +208,12 @@ fn rejoin(w: &mut World, i: usize, delay: u64) -> Peer {
         ..peer(i)
     };
     w.clients[i]
-        .connect(w.now, fresh.session, Duration::from_millis(delay))
+        .connect(
+            w.now,
+            fresh.session,
+            w.locator.epoch(),
+            Duration::from_millis(delay),
+        )
         .unwrap();
     w.locator.connect(w.now, fresh).unwrap();
     fresh
@@ -274,10 +302,7 @@ fn recovery_collects_both_orders_and_preserves_unrelated_service() {
 
 impl World {
     fn notice_from(&mut self, p: Peer) -> Option<Notice> {
-        let Some(Action::Session(Traffic::Send(to, bytes))) = self.poll() else {
-            panic!("expected reply")
-        };
-        assert_eq!(to, p);
+        let bytes = self.response_from(p);
         self.clients[p.process.0 as usize - 1]
             .receive(self.now, p, &bytes)
             .unwrap()
@@ -371,9 +396,10 @@ struct Model {
     serial: u64,
     packets: Vec<Packet>,
     issued: Vec<Owner>,
-    seen: Vec<Option<Owner>>,
+    seen: Vec<Notice>,
     highest: Option<hgl_net::Grant>,
-    expected: Vec<Option<Owner>>,
+    expected: Vec<Notice>,
+    expected_route: Option<Owner>,
     subscribed: bool,
     collect_until: Time,
     s: Settings,
@@ -403,6 +429,7 @@ impl Model {
             seen: vec![],
             highest: None,
             expected: vec![],
+            expected_route: None,
             subscribed: false,
             collect_until: at(0).after(s.collect),
             s,
@@ -441,9 +468,19 @@ impl Model {
 
     // Oracle records the snapshot and EVERY transition in a continuous
     // session, independently of outgoing packets and retransmission.
+    fn snapshot(&self) -> Notice {
+        if let Some(o) = self.w.locator.owner(NAME) {
+            Notice::Current(NAME.into(), Some(o.clone()))
+        } else if let Some(Some(o)) = self.w.disk.as_ref().and_then(|h| h.current.get(NAME)) {
+            Notice::Waiting(NAME.into(), o.holder())
+        } else {
+            Notice::Current(NAME.into(), None)
+        }
+    }
+
     fn observe(&mut self) {
         if self.subscribed && self.w.now >= self.collect_until {
-            let owner = self.w.locator.owner(NAME).cloned();
+            let owner = self.snapshot();
             if self.expected.last() != Some(&owner) {
                 self.expected.push(owner);
             }
@@ -478,7 +515,8 @@ impl Model {
                 }
                 match result.unwrap() {
                     Some(Notice::Current(_, current)) => {
-                        assert_eq!(self.expected.get(self.seen.len()), Some(&current));
+                        let notice = Notice::Current(NAME.into(), current.clone());
+                        assert_eq!(self.expected.get(self.seen.len()), Some(&notice));
                         assert_eq!(i, CALLER);
                         if let Some(o) = &current {
                             assert!(self.issued.contains(o));
@@ -487,29 +525,44 @@ impl Model {
                             assert!(
                                 self.seen
                                     .last()
-                                    .and_then(Option::as_ref)
-                                    .is_none_or(|prev| prev.grant < o.grant)
+                                    .is_none_or(|prev| !matches!(prev,Notice::Current(_,Some(old)) if old.grant>=o.grant))
                             );
                         } else {
                             assert!(self.seen.is_empty());
                         }
-                        self.seen.push(current);
+                        self.expected_route = current;
+                        self.seen.push(notice);
+                    }
+                    Some(Notice::Waiting(name, holder)) => {
+                        assert_eq!(i, CALLER);
+                        let notice = Notice::Waiting(name, holder);
+                        assert_eq!(self.expected.get(self.seen.len()), Some(&notice));
+                        assert!(self.highest.is_none_or(|g| g <= holder.grant));
+                        self.highest = Some(holder.grant);
+                        self.expected_route =
+                            self.expected_route.take().filter(|o| o.holder() == holder);
+                        self.seen.push(notice);
                     }
                     Some(
                         Notice::Stale(_)
                         | Notice::Withdrawn(_)
                         | Notice::Full(_)
+                        | Notice::WatchWithdrawn(_)
                         | Notice::WatchFull(_),
                     ) => panic!("unexpected outcome"),
                     Some(Notice::Granted(_, g)) => {
                         let current = self.w.locator.owner(NAME).unwrap();
                         assert_eq!((current.process, current.grant), (p.process, g));
                     }
-                    Some(Notice::Retired(..) | Notice::Rejected(..)) => {
+                    Some(Notice::Retired(..) | Notice::Rejected(..) | Notice::Expired(..)) => {
                         assert_eq!(self.w.clients[i].serving(NAME), None)
                     }
                     None => {}
                 }
+                assert_eq!(
+                    self.w.clients[CALLER].known(NAME),
+                    self.expected_route.as_ref()
+                );
             }
             Packet::Check(id, b) => {
                 if let Some(i) = self.peers.iter().position(|p| p.process == id)
@@ -548,13 +601,19 @@ impl Model {
             if i == CALLER {
                 self.w.clients[i].watch(now, NAME).unwrap();
                 self.highest = None;
+                self.expected_route = None;
             } else {
                 self.w.clients[i].register(now, NAME, "same").unwrap();
             }
         }
         self.w.locator.connect(now, *p).unwrap();
         self.w.clients[i]
-            .connect(now, p.session, Duration::from_millis(delay))
+            .connect(
+                now,
+                p.session,
+                self.w.locator.epoch(),
+                Duration::from_millis(delay),
+            )
             .unwrap();
         if i == CALLER {
             self.seen.clear();
@@ -606,7 +665,7 @@ impl Model {
     fn timer(&mut self, next: Time) {
         // Collection publishes its snapshot just before admitting any claims.
         if self.subscribed && self.w.now < self.collect_until && next >= self.collect_until {
-            self.expected.push(self.w.locator.owner(NAME).cloned());
+            self.expected.push(self.snapshot());
         }
         self.w.tick(next.0.as_millis() as u64);
     }
@@ -622,8 +681,14 @@ impl Model {
         }
         let current = self.w.locator.owner(NAME);
         assert_eq!(self.seen, self.expected);
-        assert_eq!(self.seen.last().map(Option::as_ref), Some(current));
-        assert_eq!(self.w.clients[CALLER].known(NAME), current);
+        assert_eq!(self.seen.last(), Some(&self.snapshot()));
+        assert_eq!(
+            self.w.clients[CALLER].known(NAME),
+            self.expected_route.as_ref()
+        );
+        if current.is_some() {
+            assert_eq!(self.expected_route.as_ref(), current);
+        }
         for i in [A, B] {
             if let Some(grant) = self.w.clients[i].serving(NAME) {
                 assert_eq!(
@@ -732,7 +797,7 @@ fn heartbeats_only_fill_silence_and_silence_never_revokes() {
     assert_eq!(w.poll(), Some(Action::Session(Traffic::Close(p))));
     assert!(w.locator.receive(w.now, p, &beat, |_, _| true).is_err());
     assert_eq!(w.locator.owner(NAME), Some(&first));
-    assert_eq!(w.locator.deadline(), None);
+    assert_eq!(w.locator.deadline(), Some(w.reserved.unwrap().until));
 }
 
 // #3534.2. No late result can settle a second claim on the same grant.
@@ -912,8 +977,7 @@ fn unverified_reports_and_old_epochs_cannot_displace_new_grants() {
     let report = w.request(A);
     assert!(w.locator.receive(w.now, p, &report, |_, _| false).is_err());
     assert_eq!(w.locator.owner(NAME), None);
-    w.locator.connect(w.now, peer(B)).unwrap();
-    w.claim(B);
+    w.fresh_b();
     assert_eq!(w.challenge().0, first);
     w.tick(1000);
     let current = w.locator.owner(NAME).unwrap().clone();
@@ -958,8 +1022,7 @@ fn caller_reserves_a_higher_range_and_unissued_numbers_are_errors() {
         );
         assert_eq!(w.locator.owner(NAME), None);
     }
-    w.locator.connect(w.now, peer(B)).unwrap();
-    w.claim(B);
+    w.fresh_b();
     assert_eq!(w.challenge().0, first);
     w.tick(1000);
     assert_eq!(w.locator.owner(NAME).unwrap().grant, Grant(base + 1));
@@ -1156,13 +1219,21 @@ fn save_before_publication_and_reject_a_lone_retired_or_withdrawn_report() {
             Some(if withdrawn {
                 Notice::Withdrawn(NAME.into())
             } else {
-                Notice::Retired(NAME.into(), winner)
+                Notice::Retired(NAME.into(), winner.clone())
             })
         );
         assert_eq!(w.clients[A].serving(NAME), None);
         assert_eq!(w.notice_from(p), None);
         w.tick(1100);
-        assert_eq!(w.notice_from(p), Some(Notice::Current(NAME.into(), None)));
+        assert_eq!(
+            w.notice_from(p),
+            Some(if withdrawn {
+                Notice::WatchWithdrawn(NAME.into())
+            } else {
+                Notice::Waiting(NAME.into(), winner.holder())
+            })
+        );
+        assert_eq!(w.clients[CALLER].known(NAME), None);
     }
 }
 
@@ -1275,6 +1346,8 @@ fn storage_receipt_only_releases_the_saved_revision() {
     w.clients[B].register(w.now, "other", "host").unwrap();
     w.deliver(B);
     assert_eq!(w.locator.poll(w.now).unwrap(), None);
+    let epoch = w.reserved.unwrap();
+    first.clone().commit(w.now, epoch, &mut w.disk).unwrap();
     w.locator
         .persisted(w.now, first.high, first.revision)
         .unwrap();
@@ -1293,6 +1366,13 @@ fn storage_receipt_only_releases_the_saved_revision() {
         second.attempts[&("other".into(), o.process, o.start)].grant,
         Some(o.grant)
     );
+    second.clone().commit(w.now, epoch, &mut w.disk).unwrap();
+    second.clone().commit(w.now, epoch, &mut w.disk).unwrap();
+    assert!(first.clone().commit(w.now, epoch, &mut w.disk).is_err());
+    let mut conflict = first;
+    conflict.revision = second.revision;
+    assert!(conflict.commit(w.now, epoch, &mut w.disk).is_err());
+    assert_eq!(w.disk.as_ref(), Some(&second));
     w.locator
         .persisted(w.now, second.high, second.revision)
         .unwrap();
@@ -1388,4 +1468,489 @@ fn activation_recheck_cannot_outlive_an_in_progress_challenge() {
     assert_eq!(w.locator.owner(NAME).unwrap().process, process(B));
     assert_eq!(w.clients[A].receive(w.now, peer(A), &retry), Ok(None));
     assert_eq!(w.clients[A].serving(NAME), None);
+}
+
+// #3534.2, #3541 review. The storage barrier delays the first dispatch.
+// Neither an unrelated write nor the previous rejection may spend A's time.
+#[test]
+fn a_blocked_challenge_cannot_expire_before_dispatch() {
+    for queued in [false, true] {
+        let mut w = World::new(settings());
+        let first = w.grant_a();
+        if queued {
+            w.claim(B);
+            let check = w.challenge().1;
+            w.claim(CALLER);
+            let answer = w.clients[A].answer(w.now, &check).unwrap();
+            w.locator.answer(w.now, process(A), &answer).unwrap();
+        } else {
+            w.clients[CALLER]
+                .register(w.now, "other", "elsewhere")
+                .unwrap();
+            w.deliver(CALLER);
+        }
+        let Some(Action::Persist(save)) = w.locator.poll(w.now).unwrap() else {
+            panic!("expected outstanding storage")
+        };
+        if !queued {
+            w.claim(B);
+        }
+        assert_eq!(w.locator.poll(w.now).unwrap(), None);
+        w.tick(1100);
+        assert_eq!(w.locator.owner(NAME), Some(&first));
+        assert!(w.locator.deadline().is_none_or(|t| t > w.now));
+        save.clone()
+            .commit(w.now, w.reserved.unwrap(), &mut w.disk)
+            .unwrap();
+        w.locator
+            .persisted(w.now, save.high, save.revision)
+            .unwrap();
+        let (target, check) = w.challenge();
+        assert_eq!(target, first);
+        w.tick(1600);
+        assert_eq!(w.challenge().1, check);
+        let answer = w.clients[A].answer(w.now, &check).unwrap();
+        w.locator.answer(w.now, process(A), &answer).unwrap();
+        assert_eq!(w.locator.owner(NAME), Some(&first));
+        assert_eq!(
+            w.notice(B),
+            Some(Notice::Rejected(NAME.into(), first.clone()))
+        );
+        if queued {
+            assert_eq!(w.notice(CALLER), Some(Notice::Rejected(NAME.into(), first)));
+        }
+    }
+}
+
+// #3534.3–5, #127/186949. Caller returns before any provider, just
+// before or just after collection. Lose no live traffic on the same grant.
+// Replacement and withdrawal cut the suffix even with no route to offer.
+#[test]
+fn an_unreported_current_holder_keeps_the_live_binding_and_queue() {
+    for early in [true, false] {
+        for returning in [Some(A), Some(B), None] {
+            let mut w = World::new(settings());
+            let old = w.grant_a();
+            w.clients[CALLER].watch(w.now, NAME).unwrap();
+            w.deliver(CALLER);
+            w.notice(CALLER);
+            w.clients[CALLER]
+                .enqueue(w.now, NAME, &old, Delivery::Reply(1))
+                .unwrap();
+            w.clients[CALLER].disconnect(w.now, peer(CALLER)).unwrap();
+            w.clients[A].disconnect(w.now, peer(A)).unwrap();
+            w.locator.disconnect(w.now, peer(A)).unwrap();
+            if returning == Some(B) {
+                w.claim(B);
+                w.challenge();
+                w.tick(1000);
+                assert!(matches!(w.after_check(B), Some(Notice::Granted(..))));
+                w.clients[B].disconnect(w.now, peer(B)).unwrap();
+            } else if returning.is_none() {
+                w.disk.as_mut().unwrap().withdraw(NAME, &old).unwrap();
+            }
+            let durable = w.disk.as_ref().unwrap().current[NAME].clone();
+            let end = w.now.0.as_millis() as u64 + 100;
+            w.restart(
+                2,
+                Settings {
+                    collect: Duration::from_millis(100),
+                    ..settings()
+                },
+            );
+            if !early {
+                w.tick(end);
+            }
+            let p = rejoin(&mut w, CALLER, 0);
+            let bytes = w.request(CALLER);
+            w.locator.receive(w.now, p, &bytes, |_, _| false).unwrap();
+            if early {
+                assert_eq!(w.notice_from(p), None);
+                w.tick(end);
+            }
+            let snapshot = w.response_from(p);
+            let expected = durable.as_ref().map_or_else(
+                || Notice::WatchWithdrawn(NAME.into()),
+                |o| Notice::Waiting(NAME.into(), o.holder()),
+            );
+            let c = &mut w.clients[CALLER];
+            assert_eq!(c.receive(w.now, p, &snapshot), Ok(Some(expected)));
+            let same = returning == Some(A);
+            assert_eq!(c.known(NAME), same.then_some(&old));
+            assert_eq!(
+                c.enqueue(w.now, NAME, &old, Delivery::Update(2)).is_ok(),
+                same
+            );
+            assert_eq!(c.receive(w.now, p, &snapshot), Ok(None));
+            assert_eq!(c.take(w.now, NAME), same.then_some(Delivery::Reply(1)));
+            assert_eq!(w.locator.owner(NAME), None);
+
+            // A late matching report supplies the route. A late withdrawn
+            // report is explicitly refused. Neither can replay the snapshot.
+            let i = returning.unwrap_or(A);
+            let provider = rejoin(&mut w, i, 0);
+            let report = w.request(i);
+            w.locator
+                .receive(w.now, provider, &report, |_, _| true)
+                .unwrap();
+            if returning.is_some() {
+                assert_eq!(w.notice_from(provider), None);
+                assert_eq!(
+                    w.notice_from(p),
+                    Some(Notice::Current(NAME.into(), durable.clone()))
+                );
+            } else {
+                assert_eq!(
+                    w.notice_from(provider),
+                    Some(Notice::Withdrawn(NAME.into()))
+                );
+                assert_eq!(w.poll(), None);
+            }
+            let c = &mut w.clients[CALLER];
+            assert_eq!(c.receive(w.now, p, &snapshot), Ok(None));
+            assert_eq!(c.known(NAME), durable.as_ref());
+            assert_eq!(c.take(w.now, NAME), same.then_some(Delivery::Update(2)));
+        }
+    }
+}
+
+// #134 §§3,8. Through expiry when input runs first. Tick first is final.
+#[test]
+fn inbound_progress_and_graph_answer_count_through_expiry() {
+    for tick_first in [false, true] {
+        let mut w = World::new(settings());
+        w.grant_a();
+        w.claim(B);
+        let check = w.challenge().1;
+        let answer = w.clients[A].answer(at(1000), &check).unwrap();
+        if tick_first {
+            w.tick(1000);
+        }
+        assert_eq!(
+            w.locator.answer(at(1000), process(A), &answer).is_ok(),
+            !tick_first
+        );
+        let mut w = World::new(settings());
+        if tick_first {
+            w.tick(6250);
+        }
+        assert_eq!(
+            w.clients[A].activity(at(6250), peer(A), true).is_ok(),
+            !tick_first
+        );
+        assert_eq!(
+            w.locator.activity(at(6250), peer(A), true).is_ok(),
+            !tick_first
+        );
+    }
+}
+
+// #3534 fault matrix for infrequent outcomes outside the three-party
+// schedule. Drop the original, cut each prefix, deliver the retry twice,
+// then deliver the original late both before and after a new session.
+#[test]
+fn full_watch_full_withdrawn_and_waiting_survive_message_faults() {
+    for expected in [
+        Notice::Full(NAME.into()),
+        Notice::WatchFull(NAME.into()),
+        Notice::Expired(NAME.into()),
+        Notice::WatchWithdrawn(NAME.into()),
+        Notice::Withdrawn(NAME.into()),
+        Notice::Waiting(
+            NAME.into(),
+            hgl_net::locator::Holder {
+                process: process(A),
+                start: 1,
+                grant: hgl_net::Grant((1 << 32) + 1),
+            },
+        ),
+    ] {
+        let mut w = World::new(settings());
+        let i = if matches!(expected, Notice::Waiting(..) | Notice::WatchWithdrawn(_)) {
+            CALLER
+        } else {
+            A
+        };
+        let p = if matches!(expected, Notice::Full(_) | Notice::WatchFull(_)) {
+            w.locator = Locator::new(
+                w.now,
+                w.reserved.unwrap(),
+                Settings {
+                    names: 0,
+                    ..settings()
+                },
+            )
+            .unwrap();
+            w.locator.connect(w.now, peer(i)).unwrap();
+            peer(i)
+        } else if matches!(expected, Notice::Expired(_)) {
+            w.clients[i].register(w.now, NAME, "host").unwrap();
+            let _lost = w.request(i);
+            w.clients[i].disconnect(w.now, peer(i)).unwrap();
+            w.restart(2, settings());
+            rejoin(&mut w, i, 0)
+        } else {
+            let first = w.grant_a();
+            if matches!(expected, Notice::Withdrawn(_) | Notice::WatchWithdrawn(_)) {
+                w.disk.as_mut().unwrap().withdraw(NAME, &first).unwrap();
+            }
+            w.clients[i].disconnect(w.now, peer(i)).unwrap();
+            w.restart(2, settings());
+            rejoin(&mut w, i, 0)
+        };
+        match expected {
+            Notice::Full(_) => w.clients[i].register(w.now, NAME, "host").unwrap(),
+            Notice::Withdrawn(_) | Notice::Expired(_) => {}
+            _ => w.clients[i].watch(w.now, NAME).unwrap(),
+        }
+        let request = w.request(i);
+        w.locator.receive(w.now, p, &request, |_, _| true).unwrap();
+        let original = w.response_from(p);
+        for end in 0..original.len() {
+            assert!(w.clients[i].receive(w.now, p, &original[..end]).is_err());
+        }
+        assert_eq!(w.clients[i].known(NAME), None);
+        w.tick(500);
+        let retry = w.response_from(p);
+        assert_eq!(w.clients[i].receive(w.now, p, &retry), Ok(Some(expected)));
+        assert_eq!(w.clients[i].receive(w.now, p, &retry), Ok(None));
+        assert_eq!(w.clients[i].known(NAME), None);
+        assert_eq!(w.clients[i].serving(NAME), None);
+        w.tick(501);
+        assert_eq!(w.clients[i].receive(w.now, p, &original), Ok(None));
+        w.clients[i].disconnect(w.now, p).unwrap();
+        let fresh = Peer {
+            session: SessionId(99),
+            ..p
+        };
+        w.clients[i]
+            .connect(w.now, fresh.session, w.locator.epoch(), Duration::ZERO)
+            .unwrap();
+        assert!(w.clients[i].receive(w.now, fresh, &original).is_err());
+    }
+}
+
+// #3534.1. Inject a well-formed Current from an authority that rolled
+// back its history. Even a fresh session must not admit the older route.
+#[test]
+fn a_regressing_current_snapshot_exposes_no_route() {
+    let mut w = World::new(settings());
+    let higher = w.grant_a();
+    w.clients[CALLER].watch(w.now, NAME).unwrap();
+    w.deliver(CALLER);
+    w.notice(CALLER);
+    w.clients[CALLER]
+        .enqueue(w.now, NAME, &higher, Delivery::Reply(9))
+        .unwrap();
+    w.clients[CALLER].disconnect(w.now, peer(CALLER)).unwrap();
+    w.reserved = None;
+    w.disk = None;
+    let epoch = Epoch::reserve(w.now, 0, settings(), &mut w.reserved).unwrap();
+    w.locator = Locator::new(w.now, epoch, settings()).unwrap();
+    w.fresh_b();
+    let lower = w.locator.owner(NAME).unwrap().clone();
+    assert!(lower.grant < higher.grant);
+    w.notice_from(Peer {
+        process: process(B),
+        session: SessionId(11),
+    });
+    let p = rejoin(&mut w, CALLER, 0);
+    let request = w.request(CALLER);
+    w.locator.receive(w.now, p, &request, |_, _| false).unwrap();
+    assert_eq!(w.notice_from(p), Some(Notice::Stale(NAME.into())));
+    let c = &mut w.clients[CALLER];
+    assert_eq!(c.known(NAME), None);
+    assert_eq!(c.take(w.now, NAME), None);
+    assert!(
+        c.enqueue(w.now, NAME, &lower, Delivery::Update(10))
+            .is_err()
+    );
+}
+
+// #134 §8. A route arriving after an acknowledged snapshot is a new
+// change even when neither the grant nor either start changes.
+#[test]
+fn a_late_report_advances_an_acknowledged_watch_once() {
+    for bound in [false, true] {
+        let mut w = World::new(settings());
+        let old = w.grant_a();
+        if bound {
+            w.clients[CALLER].watch(w.now, NAME).unwrap();
+            w.deliver(CALLER);
+            w.notice(CALLER);
+            w.clients[CALLER]
+                .enqueue(w.now, NAME, &old, Delivery::Reply(7))
+                .unwrap();
+        }
+        for i in [A, CALLER] {
+            w.clients[i].disconnect(w.now, peer(i)).unwrap();
+        }
+        w.restart(2, settings());
+        let p = rejoin(&mut w, CALLER, 0);
+        w.clients[CALLER].watch(w.now, NAME).unwrap();
+        let request = w.request(CALLER);
+        w.locator.receive(w.now, p, &request, |_, _| false).unwrap();
+        let one = w.response_from(p);
+        assert_eq!(
+            w.clients[CALLER].receive(w.now, p, &one),
+            Ok(Some(Notice::Waiting(NAME.into(), old.holder())))
+        );
+        assert_eq!(w.clients[CALLER].known(NAME), bound.then_some(&old));
+        let ack = w.request(CALLER);
+        w.locator.receive(w.now, p, &ack, |_, _| false).unwrap();
+
+        let a = rejoin(&mut w, A, 0);
+        let report = w.request(A);
+        w.locator.receive(w.now, a, &report, |_, _| true).unwrap();
+        assert_eq!(w.notice_from(a), None);
+        let lost = w.response_from(p);
+        assert_eq!(w.poll(), None);
+        w.tick(500);
+        w.locator.receive(w.now, p, &ack, |_, _| false).unwrap();
+        let two = w.response_from(p);
+        assert_eq!(lost, two);
+        assert_eq!(
+            w.clients[CALLER].receive(w.now, p, &two),
+            Ok(Some(Notice::Current(NAME.into(), Some(old.clone()))))
+        );
+        let _lost_ack = w.request(CALLER);
+        assert_eq!(w.clients[CALLER].receive(w.now, p, &one), Ok(None));
+        assert_eq!(w.clients[CALLER].known(NAME), Some(&old));
+        w.tick(1000);
+        assert_eq!(w.notice_from(p), None);
+        let final_ack = w.request(CALLER);
+        w.locator
+            .receive(w.now, p, &final_ack, |_, _| false)
+            .unwrap();
+        w.tick(1500);
+        assert_eq!(w.poll(), None);
+        assert_eq!(w.clients[CALLER].known(NAME), Some(&old));
+        assert_eq!(
+            w.clients[CALLER].take(w.now, NAME),
+            bound.then_some(Delivery::Reply(7))
+        );
+    }
+}
+
+fn short_epoch() -> Settings {
+    Settings {
+        attempt_lifetime: Duration::from_millis(750),
+        ..settings()
+    }
+}
+
+// #134 §8. A revoked attempt cannot inherit the time already spent
+// waiting for a graph answer. Only a fresh claim starts another check.
+#[test]
+fn expiry_cancels_the_contest_and_replay_cannot_restart_it() {
+    let mut w = World::new(short_epoch());
+    let first = w.grant_a();
+    w.claim(B);
+    let check = w.challenge().1;
+    let answer = w.clients[A].answer(w.now, &check).unwrap();
+    w.tick(750);
+    assert_eq!(w.poll(), Some(Action::Renew));
+    assert_eq!(w.locator.deadline(), None);
+    assert!(w.locator.answer(w.now, process(A), &answer).is_err());
+    w.tick(1000);
+    assert_eq!(w.poll(), None);
+    assert_eq!(
+        w.disk.as_ref().unwrap().current[NAME].as_ref(),
+        Some(&first)
+    );
+    assert!(Epoch::reserve(w.now, 1, settings(), &mut w.reserved).is_err());
+
+    w.clients[B].disconnect(w.now, peer(B)).unwrap();
+    w.restart(2, settings());
+    let b = rejoin(&mut w, B, 0);
+    let replay = w.request(B);
+    w.locator.receive(w.now, b, &replay, |_, _| false).unwrap();
+    assert_eq!(
+        w.notice_from(b),
+        Some(Notice::Rejected(NAME.into(), first.clone()))
+    );
+    assert_eq!(w.poll(), None);
+    w.clients[B].register(w.now, NAME, "host:42").unwrap();
+    let fresh = w.request(B);
+    w.locator.receive(w.now, b, &fresh, |_, _| false).unwrap();
+    let (challenged, next) = w.challenge();
+    assert_eq!(challenged, first);
+    assert_ne!(next, check);
+    assert_eq!(w.notice_from(b), None); // Receipt of the fresh claim.
+    assert!(w.locator.answer(w.now, process(A), &answer).is_err());
+    w.tick(1999);
+    assert_eq!(w.challenge().1, next);
+    assert_eq!(w.poll(), None);
+    assert_eq!(
+        w.disk.as_ref().unwrap().current[NAME].as_ref(),
+        Some(&first)
+    );
+    w.tick(2000);
+    assert_eq!(w.notice_from(b), None);
+    let winner = w.disk.as_ref().unwrap().current[NAME].as_ref().unwrap();
+    assert_eq!((winner.process, winner.start), (process(B), 2));
+    assert!(winner.grant > first.grant);
+}
+
+// #3534.4, #134 §8. Simulate a storage delay across the fixed cutoff,
+// and an early restart that revokes the writer before that cutoff.
+#[test]
+fn a_delayed_commit_cannot_install_an_expired_winner() {
+    for cutoff in [false, true] {
+        let s = Settings {
+            check: Duration::from_millis(500),
+            ..short_epoch()
+        };
+        let mut w = World::new(s);
+        let first = w.grant_a();
+        w.claim(B);
+        w.challenge();
+        w.tick(500);
+        let Some(Action::Persist(late)) = w.locator.poll(w.now).unwrap() else {
+            panic!("expected provisional winner")
+        };
+        assert_eq!(late.current[NAME].as_ref().unwrap().process, process(B));
+        if cutoff {
+            w.tick(750);
+            assert_eq!(w.poll(), Some(Action::Renew));
+            assert!(
+                w.locator
+                    .persisted(w.now, late.high, late.revision)
+                    .is_err()
+            );
+        } else {
+            w.restart(2, s);
+        }
+        assert!(
+            late.commit(w.now, w.reserved.unwrap(), &mut w.disk)
+                .is_err()
+        );
+        assert_eq!(
+            w.disk.as_ref().unwrap().current[NAME].as_ref(),
+            Some(&first)
+        );
+    }
+}
+
+// A committed grant survives revocation even if its holder never saw it.
+#[test]
+fn an_unacknowledged_current_grant_recovers_after_epoch_expiry() {
+    let mut w = World::new(short_epoch());
+    w.claim(A);
+    let _lost = w.response(A);
+    let first = w.disk.as_ref().unwrap().current[NAME].clone().unwrap();
+    assert_eq!(w.clients[A].serving(NAME), None);
+    w.tick(750);
+    assert_eq!(w.poll(), Some(Action::Renew));
+    w.restart(2, settings());
+    w.clients[A].disconnect(w.now, peer(A)).unwrap();
+    let a = rejoin(&mut w, A, 0);
+    let replay = w.request(A);
+    w.locator.receive(w.now, a, &replay, |_, _| false).unwrap();
+    assert_eq!(
+        w.notice_from(a),
+        Some(Notice::Granted(NAME.into(), first.grant))
+    );
+    assert_eq!(w.locator.owner(NAME), Some(&first));
+    assert_eq!(w.poll(), None);
 }

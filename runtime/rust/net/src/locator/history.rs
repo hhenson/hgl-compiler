@@ -1,8 +1,45 @@
 //! The part of discovery that survives loss of the locator. The engine
 //! stores this bounded snapshot atomically, outside the deciding layer.
-use super::{Error, Grant, Owner, ProcessId, Settings};
+use super::{Error, Grant, Owner, ProcessId, Settings, Time};
 use std::collections::BTreeMap;
 use std::time::Duration;
+
+/// The single writer's durable reservation, also used for claim attempts.
+/// The deadline is on that writer's monotonic clock. Each restart fences
+/// the old writer by reserving a higher number, regardless of time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Epoch {
+    /// Upper 32 bits of every new grant.
+    pub number: u32,
+    /// Exclusive storage cutoff, fixed at reservation.
+    pub until: Time,
+}
+
+impl Epoch {
+    /// Replace the reservation atomically in the engine's durable store.
+    /// Reserve before admitting sessions or reclaiming old attempts.
+    pub fn reserve(
+        now: Time,
+        number: u32,
+        settings: Settings,
+        slot: &mut Option<Self>,
+    ) -> Result<Self, Error> {
+        let until = now.after(settings.attempt_lifetime);
+        if slot.is_some_and(|previous| number <= previous.number) || until <= now {
+            return Err(Error::Unexpected("locator epoch reservation"));
+        }
+        let next = Self { number, until };
+        *slot = Some(next);
+        Ok(next)
+    }
+
+    pub(super) fn valid(self, now: Time) -> Result<(), Error> {
+        if now >= self.until {
+            return Err(Error::Unexpected("expired locator epoch"));
+        }
+        Ok(())
+    }
+}
 
 /// A completed attempt. Its key binds the name and both starts across sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,11 +51,12 @@ pub struct Attempt {
 }
 
 /// Single-writer record saved before publishing decisions (#3534.4).
-/// Retain all outcomes while the corresponding process can reconnect.
-/// At capacity refuse fresh attempts. Reclaim entries only after permanently
-/// fencing that process start and retaining any current grant.
+/// Retain all outcomes through the epoch. Only the durable holders need
+/// their attempts after its revocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct History {
+    /// Reservation required at the instant the storage write commits.
+    pub epoch: Epoch,
     /// Highest allocated number, or the reserved base of this run.
     pub high: Grant,
     /// This run's commit number, paired with the epoch in `high`.
@@ -32,6 +70,23 @@ pub struct History {
 }
 
 impl History {
+    /// Apply a Persist inside the same transaction as reading the current
+    /// reservation and the commit time. A delayed write cannot outlive
+    /// either the fixed cutoff or revocation by a newer writer.
+    pub fn commit(self, now: Time, reserved: Epoch, slot: &mut Option<Self>) -> Result<(), Error> {
+        reserved.valid(now)?;
+        if self.epoch != reserved
+            || slot.as_ref().is_some_and(|old| {
+                old != &self
+                    && (old.epoch.number, old.revision) >= (self.epoch.number, self.revision)
+            })
+        {
+            return Err(Error::Unexpected("superseded locator write"));
+        }
+        *slot = Some(self);
+        Ok(())
+    }
+
     /// Mark a fenced implementation withdrawn in offline storage. The engine
     /// must exclude the old writer and outstanding starts, then atomically
     /// save this record before recovery. Keep the original attempt result.
@@ -49,9 +104,10 @@ impl History {
         Ok(())
     }
 
-    pub(super) fn empty(epoch: u32, s: Settings) -> Self {
+    pub(super) fn empty(epoch: Epoch, s: Settings) -> Self {
         Self {
-            high: Grant(u64::from(epoch) << 32),
+            epoch,
+            high: Grant(u64::from(epoch.number) << 32),
             revision: 0,
             check: s.check,
             current: BTreeMap::new(),
@@ -60,7 +116,8 @@ impl History {
     }
 
     pub(super) fn validate(&self, epoch: u32, s: Settings) -> Result<(), Error> {
-        if self.high.0 >> 32 >= u64::from(epoch)
+        if self.high.0 >> 32 != u64::from(self.epoch.number)
+            || self.epoch.number >= epoch
             || self.check != s.check
             || self.current.len() > s.names
             || self.attempts.len() > s.attempts

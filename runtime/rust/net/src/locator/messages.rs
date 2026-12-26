@@ -1,18 +1,21 @@
 //! Bounded discovery messages and the two ends' common session state.
-use super::{Error, Grant, Owner, Peer, ProcessId, Settings, Time, Traffic};
+use super::{Error, Grant, Holder, Owner, Peer, ProcessId, Settings, Time, Traffic};
 use crate::wire::{Reader, Writer};
 use std::collections::VecDeque;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
-    Register(String, String, u64, Option<Grant>),
+    Register(String, String, u64, u32, Option<Grant>),
     Watch(String),
     Decision(String, u64, Owner, Duration),
     Current(String, Option<Owner>),
+    Waiting(String, Holder),
     Full(String, u64),
     Withdrawn(String, u64),
     WatchFull(String),
+    WatchWithdrawn(String),
+    Expired(String, u64),
 }
 
 fn text(r: &mut Reader<'_>, s: Settings) -> Result<String, Error> {
@@ -21,13 +24,26 @@ fn text(r: &mut Reader<'_>, s: Settings) -> Result<String, Error> {
     Ok(value.to_owned())
 }
 
-fn owner(r: &mut Reader<'_>, s: Settings) -> Result<Owner, Error> {
+fn holder(r: &mut Reader<'_>) -> Result<Holder, Error> {
     let process = ProcessId(r.u128()?);
     let start = r.u64()?;
     let grant = Grant(r.u64()?);
     if grant.0 as u32 == 0 || start == 0 {
         return Err(Error::Malformed("grant"));
     }
+    Ok(Holder {
+        process,
+        start,
+        grant,
+    })
+}
+
+fn owner(r: &mut Reader<'_>, s: Settings) -> Result<Owner, Error> {
+    let Holder {
+        process,
+        start,
+        grant,
+    } = holder(r)?;
     Ok(Owner {
         process,
         start,
@@ -47,16 +63,27 @@ impl Message {
             Self::Full(n, _) => (9, n),
             Self::Withdrawn(n, _) => (10, n),
             Self::WatchFull(n) => (11, n),
+            Self::Waiting(n, _) => (12, n),
+            Self::Expired(n, _) => (13, n),
+            Self::WatchWithdrawn(n) => (14, n),
         };
         w.u8(tag);
         w.bytes(name.as_bytes());
         match self {
-            Self::Register(_, address, start, grant) => {
+            Self::Register(_, address, start, epoch, grant) => {
                 w.bytes(address.as_bytes());
                 w.u64(*start);
+                w.u32(*epoch);
                 w.u64(grant.map_or(0, |g| g.0));
             }
-            Self::Full(_, start) | Self::Withdrawn(_, start) => w.u64(*start),
+            Self::Full(_, start) | Self::Withdrawn(_, start) | Self::Expired(_, start) => {
+                w.u64(*start)
+            }
+            Self::Waiting(_, h) => {
+                w.u128(h.process.0);
+                w.u64(h.start);
+                w.u64(h.grant.0);
+            }
             Self::Decision(_, _, o, _) | Self::Current(_, Some(o)) => {
                 w.u128(o.process.0);
                 w.u64(o.start);
@@ -81,8 +108,15 @@ impl Message {
                 if start == 0 {
                     return Err(Error::Malformed("implementation start"));
                 }
+                let epoch = r.u32()?;
                 let grant = r.u64()?;
-                Self::Register(name, address, start, (grant != 0).then_some(Grant(grant)))
+                Self::Register(
+                    name,
+                    address,
+                    start,
+                    epoch,
+                    (grant != 0).then_some(Grant(grant)),
+                )
             }
             3 => Self::Watch(name),
             4 => {
@@ -100,6 +134,9 @@ impl Message {
             9 => Self::Full(name, r.u64()?),
             10 => Self::Withdrawn(name, r.u64()?),
             11 => Self::WatchFull(name),
+            12 => Self::Waiting(name, holder(r)?),
+            13 => Self::Expired(name, r.u64()?),
+            14 => Self::WatchWithdrawn(name),
             _ => return Err(Error::Malformed("locator message")),
         })
     }
@@ -183,18 +220,25 @@ impl Session {
         }
     }
 
+    fn expiry(&self) -> Time {
+        self.queue
+            .front()
+            .and_then(|p| p.break_at)
+            .map_or(self.dead, |end| end.min(self.dead))
+    }
+
     pub fn expired(&self, now: Time) -> bool {
-        self.closing
-            || now >= self.dead
-            || self
-                .queue
-                .front()
-                .and_then(|p| p.break_at)
-                .is_some_and(|end| now >= end)
+        self.closing || now >= self.expiry()
+    }
+
+    pub fn tick(&mut self, now: Time) {
+        self.closing = self.expired(now);
     }
 
     pub fn activity(&mut self, now: Time, inbound: bool) -> Result<(), Error> {
-        if self.expired(now) {
+        // #134 §3. At equality inbound progress counts until tick retires
+        // the session. Sending alone must never extend the receive deadline.
+        if self.closing || now > self.expiry() || (!inbound && now == self.expiry()) {
             return Err(Error::Unexpected("closed discovery session"));
         }
         if inbound {
@@ -223,12 +267,19 @@ impl Session {
         });
     }
 
-    pub fn deadline(&self) -> Time {
-        self.queue
-            .iter()
-            .flat_map(|p| [p.retry, p.break_at])
-            .flatten()
-            .fold(self.dead.min(self.beat), Time::min)
+    pub fn deadline(&self, blocked: bool) -> Option<Time> {
+        if self.closing {
+            return None;
+        }
+        if blocked {
+            return Some(self.expiry());
+        }
+        Some(
+            self.queue
+                .iter()
+                .filter_map(|p| p.retry)
+                .fold(self.expiry().min(self.beat), Time::min),
+        )
     }
 
     pub fn poll(&mut self, now: Time) -> Option<Traffic> {

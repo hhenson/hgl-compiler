@@ -11,18 +11,29 @@
 //! increasing epoch. This keeps even a grant issued after recovery
 //! above a missing owner's number. During collection we reconcile verified
 //! reports against [`History`] first and hold fresh claims and watch snapshots.
-//! The engine atomically saves each [`Action::Persist`] before acknowledging
-//! it. On restart pass the last committed history to [`Locator::recover`].
+//! The engine reserves [`Epoch`] in durable storage and passes its number
+//! to clients at session setup. Apply [`Action::Persist`] via [`History::commit`]
+//! before acknowledging it. At [`Action::Renew`] or restart reserve a higher
+//! epoch, recover from the last commit and reconnect discovery. This revokes
+//! abandoned attempts. An unacknowledged current grant is still recoverable
+//! by both starts. A retired attempt cannot open a new contest.
 //! No decision or watch change escapes ahead of its durable record. A partitioned
 //! owner can still serve old callers until they learn of a higher grant.
 //! A retired report alone never supplies a route, even during collection.
-//! The engine owns authentication, durable epoch
-//! reservation, prior-grant verification and transport of direct checks.
+//! [`Notice::Waiting`] identifies a durable holder that has yet to report.
+//! Only a binding matching both starts and grant keeps its route and queue.
+//! [`Notice::WatchWithdrawn`] breaks a binding. A name never granted has
+//! an empty [`Notice::Current`]. A report after a snapshot advances the
+//! same watch sequence even if the durable identity did not change.
+//! The engine owns authentication, prior-grant verification and transport
+//! of direct checks.
 //! Use [`Fence`] at receivers. This alone cannot serialise external effects.
 //!
 //! The liveness check goes directly to the advertised serving graph, including
 //! when its discovery session is down. A heartbeat cannot answer it. Only a
-//! matched answer strictly before expiry wins. Competing claims queue in
+//! matched answer through expiry wins. The check starts on first dispatch.
+//! At equal times pass incoming progress and answers before tick. Once tick
+//! expires a check or a session, late input cannot revive it. Claims queue in
 //! arrival order and each gets its own check. Losing the locator never stops
 //! a service (owner, hgl_std#127, 26 Dec).
 //!
@@ -50,7 +61,7 @@ mod messages;
 use crate::{Error, Grant, ProcessId, SessionId, Time};
 pub use client::{Client, Delivery, Notice};
 pub use directory::{Action, Locator};
-pub use history::{Attempt, History};
+pub use history::{Attempt, Epoch, History};
 use std::time::Duration;
 
 /// Limits and timings for both ends of discovery.
@@ -61,7 +72,10 @@ pub struct Settings {
     /// Concurrent processes, also bounding claimants per name.
     pub peers: usize,
     /// Retained attempt outcomes across all names and process starts.
+    /// At capacity refuse new outcomes until the next epoch reclaims them.
     pub attempts: usize,
+    /// Duration of the locator writer's fixed attempt epoch.
+    pub attempt_lifetime: Duration,
     /// Unacknowledged messages per direction and session.
     pub window: usize,
     /// Local deliveries waiting for core per watched name.
@@ -88,6 +102,7 @@ impl Default for Settings {
             names: 256,
             peers: 32,
             attempts: 16384,
+            attempt_lifetime: Duration::from_secs(86400),
             window: 512,
             deliveries: 64,
             text: 512,
@@ -104,6 +119,7 @@ impl Default for Settings {
 impl Settings {
     fn validate(self) -> Result<Self, Error> {
         if self.window == 0
+            || self.attempt_lifetime.is_zero()
             || self.retry.is_zero()
             || self.check.is_zero()
             || self.heartbeat.is_zero()
@@ -141,6 +157,17 @@ pub struct Peer {
     pub session: SessionId,
 }
 
+/// Durable identity of one service, independent of discovery of its route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Holder {
+    /// Serving process start.
+    pub process: ProcessId,
+    /// Implementation start within the process and name.
+    pub start: u64,
+    /// Number assigned to that implementation.
+    pub grant: Grant,
+}
+
 /// One service instance. The address is a direct route to that process.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Owner {
@@ -154,21 +181,48 @@ pub struct Owner {
     pub address: String,
 }
 
+impl Owner {
+    /// Match a binding without disclosing its route to a new caller.
+    pub fn holder(&self) -> Holder {
+        Holder {
+            process: self.process,
+            start: self.start,
+            grant: self.grant,
+        }
+    }
+}
+
 /// Highest verified grant and process for one name. Keep across reconnects.
 #[derive(Clone, Debug, Default)]
-pub struct Fence(Option<(Grant, ProcessId)>);
+pub struct Fence {
+    highest: Option<(Grant, ProcessId)>,
+    start: Option<u64>,
+}
 
 impl Fence {
     /// Observe an authenticated binding. Reject regressions and impostors.
     pub fn accept(&mut self, process: ProcessId, grant: Grant) -> bool {
         if grant.0 == 0
             || self
-                .0
+                .highest
                 .is_some_and(|(g, p)| grant < g || (grant == g && process != p))
         {
             return false;
         }
-        self.0 = Some((grant, process));
+        if self.highest != Some((grant, process)) {
+            self.start = None;
+        }
+        self.highest = Some((grant, process));
+        true
+    }
+
+    fn accepts_holder(&mut self, holder: Holder) -> bool {
+        if !self.accept(holder.process, holder.grant)
+            || self.start.is_some_and(|start| start != holder.start)
+        {
+            return false;
+        }
+        self.start = Some(holder.start);
         true
     }
 }
