@@ -453,6 +453,7 @@ if(BUILD_TESTING)
         tests/timing_tests.cpp
         tests/traces_tests.cpp
         tests/traces_window_tests.cpp
+        tests/value_cases_tests.cpp
         tests/window_tests.cpp
     )
     # A copy of Abseil of its own, as the library shows none of its names: so it also is the program that brings one.
