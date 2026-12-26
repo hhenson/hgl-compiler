@@ -38,3 +38,25 @@ pub(super) const WRITTEN: &[Native] = &[
 /// shared generic `compare_` declaration in the numbers inventory.
 #[cfg(test)]
 pub(super) const DEFERRED: &[super::Deferred] = &[];
+
+#[cfg(test)]
+mod tests {
+    use super::{Invalid, WRITTEN};
+
+    /// OPS-7, OPS-8: only `.fail` lets a UTF-8 decoding error escape.
+    #[test]
+    fn bytes_to_text_keeps_the_two_error_policies_distinct() {
+        let outcomes = ["error", "fail"].map(|member| {
+            let body = WRITTEN
+                .iter()
+                .find(|body| {
+                    body.name == "convert"
+                        && body.parameters == ["bytes"]
+                        && body.policy == Invalid(Some(member))
+                })
+                .unwrap_or_else(|| panic!("missing bytes to text body for .{member}"));
+            (body.result, body.fails)
+        });
+        assert_eq!(outcomes, [("result<str, error>", false), ("str", true)]);
+    }
+}

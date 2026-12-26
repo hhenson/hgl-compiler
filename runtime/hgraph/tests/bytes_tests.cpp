@@ -1,6 +1,7 @@
 // Unit tests of `bytes` (bytes.h, TYPE-1, hgl-compiler#2823): that equal octets are one value however they are cut into
 // blocks, what its copies and parts share, and how hgraph holds, writes and reads one.
 #include "case_numbers.h"
+#include "operand_rows.h"
 
 #include <hglrt/collections.h>
 #include <hglrt/hglrt.h>
@@ -225,20 +226,7 @@ void count_octets(std::string_view block) { octets_read += block.size(); }
 
 TEST_CASE("shared text and byte operands (COLL-1, TYPE-1, TYPE-24, OPS-1 to OPS-3, OPS-6 to OPS-8, OPS-12, OPS-16)") {
     std::istringstream lines{shared_cases};
-    int rows = 0;
-    for (std::string line; std::getline(lines, line);) {
-        std::istringstream words{line};
-        std::vector<std::string> row;
-        for (std::string word; words >> word;) {
-            row.push_back(std::move(word));
-        }
-        if (row.empty() || row.front().starts_with('#')) {
-            continue;
-        }
-        INFO(line);
-        check_shared_case(row);
-        ++rows;
-    }
+    const auto rows = hglrt::testing::for_operand_rows(lines, check_shared_case);
     CHECK(rows > 0);
 }
 
