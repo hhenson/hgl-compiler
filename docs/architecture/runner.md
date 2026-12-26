@@ -114,8 +114,11 @@ tests and their rejection cases. It excludes standalone rejection cases
 and cannot be combined with `--integration`.
 
 Repeat `--test-path PATH` to select cases in several files or directories.
-A directory includes its subdirectories. Each path must exist within the
-source roots. The path and name filters combine when both are supplied.
+A directory includes its subdirectories and sources reached through links
+within it, including when the selector uses an alias for a source root.
+A source reached through several paths contributes its cases once.
+Each path must exist within the source roots. The path and name filters
+combine when both are supplied.
 Declaration- and import-owned cases are independent of the name filter
 and are subject to the path filter. `--rejections-only` checks the
 rejection cases selected by the other filters.
@@ -160,6 +163,11 @@ printed and the exit status are those without it. `FILE` is made, or
 emptied, before anything is read, and written once the outcomes are known: a
 command that ends before then leaves it empty, which is no record. A record
 that cannot be written makes the status 1.
+
+The driver keeps complete lines from the host's results file after an
+interrupted run. Before clearing old results, it compares the results file
+with the open record by file identity. If they are the same file, the driver
+reports that host's cases as `not run` and writes the record.
 
 The first line is `target NAME`, the word `--target` takes. Each executable
 case follows, in the order `hgl test` prints them. Each line ends with a line

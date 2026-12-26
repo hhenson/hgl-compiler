@@ -3,7 +3,8 @@
 
 use super::{real, whole, written, written_f64};
 use crate::Fault;
-use crate::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+use crate::compare::CmpResult;
+use crate::temporal::{CivilDateTime, Date, DateTime, Duration, Time, zero_as_error};
 
 /// The cases shared with `runtime/hgraph/tests/temporal_tests.cpp`. The file
 /// says what a row is.
@@ -31,6 +32,28 @@ fn local(text: &str) -> CivilDateTime {
     CivilDateTime::from_micros(whole(text)).unwrap_or_else(|| panic!("`{text}` is no local time"))
 }
 
+/// NUM-9, NUM-10: distinguish the result value from a failure of the call.
+fn checked<T>(result: Result<Result<T, Fault>, Fault>, value: impl FnOnce(T) -> String) -> String {
+    match result {
+        Ok(Ok(result)) => format!("ok:{}", value(result)),
+        Ok(Err(error)) => format!("err:{}", error.code()),
+        Err(fault) => format!("{fault:?}"),
+    }
+}
+
+/// OPS-2, OPS-3, OPS-12: equality is the equivalent outcome of temporal order.
+fn order<T: PartialOrd>(left: T, right: T) -> String {
+    let order = CmpResult::from_order(left.partial_cmp(&right));
+    assert_eq!(left == right, order == CmpResult::Equivalent);
+    match order {
+        CmpResult::Less => "less",
+        CmpResult::Equivalent => "equivalent",
+        CmpResult::Greater => "greater",
+        CmpResult::Unordered => "unordered",
+    }
+    .to_owned()
+}
+
 /// The result of a row's operation, as a row writes it. The right operand is
 /// empty where there is none.
 fn result_of(operation: &str, left: &str, right: &str) -> String {
@@ -45,9 +68,33 @@ fn result_of(operation: &str, left: &str, right: &str) -> String {
         "multiply_f64" => micros(duration(left).times_f64(real(right))),
         "divide" => micros(duration(left).divided_by(whole(right))),
         "divide_f64" => micros(duration(left).divided_by_f64(real(right))),
+        "divide_error" => checked(
+            zero_as_error(duration(left).divided_by(whole(right))),
+            |value| value.micros().to_string(),
+        ),
+        "divide_f64_error" => checked(
+            zero_as_error(duration(left).divided_by_f64(real(right))),
+            |value| value.micros().to_string(),
+        ),
         "ratio" => written_f64(duration(left).ratio(duration(right))),
+        "ratio_nan" => written_f64(duration(left).ratio_or_nan(duration(right))),
+        "ratio_fail" => match duration(left).checked_ratio(duration(right)) {
+            Ok(ratio) => written_f64(ratio),
+            Err(fault) => format!("{fault:?}"),
+        },
+        "ratio_error" => checked(
+            Ok(duration(left).checked_ratio(duration(right))),
+            written_f64,
+        ),
         "floor_divide" => written(duration(left).floor_divided_by(duration(right))),
+        "floor_divide_error" => checked(
+            zero_as_error(duration(left).floor_divided_by(duration(right))),
+            |value| value.to_string(),
+        ),
         "modulo" => micros(duration(left).modulo(duration(right))),
+        "modulo_error" => checked(Ok(duration(left).modulo(duration(right))), |value| {
+            value.micros().to_string()
+        }),
         "datetime_add" => instants(instant(left).plus(duration(right))),
         "datetime_subtract" => instants(instant(left).minus(duration(right))),
         "datetime_since" => micros(Ok(instant(left).since(instant(right)))),
@@ -60,11 +107,17 @@ fn result_of(operation: &str, left: &str, right: &str) -> String {
         "date_at" => locals(Ok(date(left).at(time(right)))),
         "date_in_utc" => instants(Ok(date(left).in_utc())),
         "datetime_date" => instant(left).date().days().to_string(),
+        "duration_compare" => order(duration(left), duration(right)),
+        "date_compare" => order(date(left), date(right)),
+        "time_compare" => order(time(left), time(right)),
+        "datetime_compare" => order(instant(left), instant(right)),
+        "civil_compare" => order(local(left), local(right)),
         _ => panic!("no operation `{operation}`"),
     }
 }
 
-/// OPS-1, OPS-4, OPS-10, OPS-13: every row of the shared table.
+/// OPS-1 to OPS-4, OPS-10, OPS-12, OPS-13, NUM-3, NUM-9, NUM-10, NUM-12:
+/// every row of the shared table.
 #[test]
 fn the_shared_cases_hold() {
     let rows = super::check_operand_cases(

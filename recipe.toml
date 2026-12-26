@@ -84,6 +84,7 @@ parser = "cargo"
 name = "hgl-rust-cargo"
 paths = [
     "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**", "runtime/rust/**",
+    "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_rust*/**", "crates/hgl_driver/**", "crates/hgl_runner/**",
     "crates/hgl_lower/**", "crates/hgl_analyser/**", "crates/hgl_parser/**",
     "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",

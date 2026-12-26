@@ -33,7 +33,7 @@ use hgl_source::{FileId, Span};
 use crate::angles::{RangeKey, Split, Trial};
 use crate::codes;
 use crate::event::Event;
-use crate::grammar::{can_begin, is_reserved_word};
+use crate::grammar::{can_begin, is_list_recovery_keyword, is_reserved_word};
 use crate::input::Input;
 use crate::kind::SyntaxKind;
 
@@ -166,6 +166,8 @@ pub(crate) enum Choice {
     Relation,
     /// A statement that starts with a name is an assignment.
     Assignment,
+    /// A contextual `case` starts a complete switch label (LEX-10).
+    CaseLabel,
     /// A brace and `for` start a pack comprehension instead of a block (FN-19).
     PackComprehension,
     /// A braced operand contains comma- or colon-delimited entries (EXPR-9).
@@ -1284,9 +1286,8 @@ impl<'a> Parser<'a> {
     /// matches the list the cursor is in.
     ///
     /// Stops early at the end of the input, at a closing token that
-    /// belongs to an enclosing construct, and at a line that starts with a
-    /// word no entry of a list can start with: the list was most likely
-    /// never closed, and the next statement should be read as one.
+    /// belongs to an enclosing construct, and at a keyword after a line
+    /// break that suggests the next statement or declaration has begun.
     pub(crate) fn recover_to(&mut self, close: SyntaxKind) {
         let mut depth = 0usize;
         let mut open = false;
@@ -1298,7 +1299,7 @@ impl<'a> Parser<'a> {
             if depth == 0 && (kind == close || is_closer(kind)) {
                 break;
             }
-            if self.input.line_break_before(self.position) && starts_a_line(kind) {
+            if self.input.line_break_before(self.position) && is_list_recovery_keyword(kind) {
                 break;
             }
             if is_opener(kind) {
@@ -1445,38 +1446,6 @@ fn is_closer(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::RParen | SyntaxKind::RBracket | SyntaxKind::RBrace
-    )
-}
-
-/// True for a reserved word that starts a statement or declaration and can
-/// start nothing inside a list.
-fn starts_a_line(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::KwLet
-            | SyntaxKind::KwVar
-            | SyntaxKind::KwReturn
-            | SyntaxKind::KwState
-            | SyntaxKind::KwCache
-            | SyntaxKind::KwInject
-            | SyntaxKind::KwStart
-            | SyntaxKind::KwStop
-            | SyntaxKind::KwWhen
-            | SyntaxKind::KwFor
-            | SyntaxKind::KwWhile
-            | SyntaxKind::KwYield
-            | SyntaxKind::KwSwitch
-            | SyntaxKind::KwAssert
-            | SyntaxKind::KwTest
-            | SyntaxKind::KwUse
-            | SyntaxKind::KwExport
-            | SyntaxKind::KwImpl
-            | SyntaxKind::KwStruct
-            | SyntaxKind::KwEnum
-            | SyntaxKind::KwOperator
-            | SyntaxKind::KwInstantiate
-            | SyntaxKind::KwModule
-            | SyntaxKind::KwAbstract
     )
 }
 

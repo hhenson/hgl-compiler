@@ -92,6 +92,27 @@ std::string written(f64 value) {
     return std::isnan(value) ? "nan" : std::format("0x{:016x}", std::bit_cast<std::uint64_t>(value));
 }
 
+/// NUM-9, NUM-10: the result value records an error separately from a raised failure.
+template <class T>
+std::string written(const hglrt::result<T>& value) {
+    return value ? "ok:" + written(*value) : "err:" + value.error().code.value_or("(no code)");
+}
+
+/// OPS-2, OPS-3, OPS-12: temporals are ordered and equality is equivalence.
+template <class T>
+std::string written_order(const T& left, const T& right) {
+    using hglrt::CmpResult;
+    const auto order = hglrt::compare__T_T(left, right);
+    CHECK((left == right) == (order == CmpResult::equivalent));
+    switch (order) {
+        case CmpResult::less: return "less";
+        case CmpResult::equivalent: return "equivalent";
+        case CmpResult::greater: return "greater";
+        case CmpResult::unordered: return "unordered";
+    }
+    throw std::invalid_argument("unknown comparison outcome");
+}
+
 /// The result of a row's operation on its operands, or the name that the table
 /// gives its failure.
 std::string result_of(const std::string& operation, const std::string& left, const std::string& right) {
@@ -113,11 +134,32 @@ std::string result_of(const std::string& operation, const std::string& left, con
         if (operation == "multiply_f64") return written(hglrt::mul__duration_f64(time(left), real(right)));
         if (operation == "divide") return written(hglrt::div__duration_i64(time(left), count(right)));
         if (operation == "divide_f64") return written(hglrt::div__duration_f64(time(left), real(right)));
+        if (operation == "divide_error") {
+            return written(hglrt::div__duration_i64<ZeroPolicy::error>(time(left), count(right)));
+        }
+        if (operation == "divide_f64_error") {
+            return written(hglrt::div__duration_f64<ZeroPolicy::error>(time(left), real(right)));
+        }
         if (operation == "ratio") return written(hglrt::div__duration_duration(time(left), time(right)));
+        if (operation == "ratio_nan") {
+            return written(hglrt::div__duration_duration<ZeroPolicy::nan>(time(left), time(right)));
+        }
+        if (operation == "ratio_fail") {
+            return written(hglrt::div__duration_duration<ZeroPolicy::fail>(time(left), time(right)));
+        }
+        if (operation == "ratio_error") {
+            return written(hglrt::div__duration_duration<ZeroPolicy::error>(time(left), time(right)));
+        }
         if (operation == "floor_divide") {
             return written(hglrt::floordiv__duration_duration(time(left), time(right)));
         }
+        if (operation == "floor_divide_error") {
+            return written(hglrt::floordiv__duration_duration<ZeroPolicy::error>(time(left), time(right)));
+        }
         if (operation == "modulo") return written(hglrt::mod__duration_duration(time(left), time(right)));
+        if (operation == "modulo_error") {
+            return written(hglrt::mod__duration_duration<ZeroPolicy::error>(time(left), time(right)));
+        }
         if (operation == "datetime_add") {
             return written(hglrt::add__datetime_duration(instant(left), time(right)));
         }
@@ -146,6 +188,13 @@ std::string result_of(const std::string& operation, const std::string& left, con
         if (operation == "datetime_date") {
             return written(hglrt::convert_datetime<hglrt::date>(instant(left)));
         }
+        if (operation == "duration_compare") return written_order(time(left), time(right));
+        if (operation == "date_compare") return written_order(date(left), date(right));
+        if (operation == "time_compare") {
+            return written_order(hglrt::time{count(left)}, hglrt::time{count(right)});
+        }
+        if (operation == "datetime_compare") return written_order(instant(left), instant(right));
+        if (operation == "civil_compare") return written_order(local(left), local(right));
         throw std::invalid_argument("no operation of a row: " + operation);
     };
     std::string found;
@@ -161,7 +210,7 @@ std::string result_of(const std::string& operation, const std::string& left, con
 
 } // namespace
 
-TEST_CASE("the shared cases hold (OPS-1, OPS-4, OPS-10, OPS-13)") {
+TEST_CASE("the shared cases hold (OPS-1 to OPS-4, OPS-10, OPS-12, OPS-13, NUM-3, NUM-9, NUM-10, NUM-12)") {
     hglrt::testing::check_operand_cases(shared_cases, {"negate", "date_in_utc", "datetime_date"}, result_of);
 }
 
