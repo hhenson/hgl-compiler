@@ -238,7 +238,7 @@ impl Typer<'_> {
         found: &mut [Option<Argument>],
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
-        while super::requirements::resolve_option_defaults(
+        while crate::values::requirements::resolve_option_defaults(
             generics,
             found,
             |index, generic, found| {
