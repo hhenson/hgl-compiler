@@ -233,3 +233,18 @@ The program of the first three is `bill` of `examples.captured_lifetimes` (ERR-8
 
 hgraph is not changed. For the hgraph target the compiler declines `restart: false` with a clear message; a plain `capture`
 there keeps today's behaviour until the compiler follows. The text has landed (hgl_spec#645).
+
+### Scheduling in hgraph 0.9.41 and the Rust engine (#3210)
+
+The hgraph and hglrt observations come from the source audit on hgl-compiler#2930 (comment 179704).
+The Rust checks use hand-wired graphs and scripted clocks. No hgraph rerun or new baseline record.
+All six comparisons await validation under C13.
+
+| Probe | hgraph or hglrt | Rust engine and evidence |
+| --- | --- | --- |
+| Schedule a tagged wake at +2us and an untagged one at +5us, then call `un_schedule(scheduler)` | Wakes at +5us (#2145) | Wakes at +2us. Only the untagged wake is cancelled (CAP-4, CAP-8). See also [book](../../../runtime/rust/tests/common/waits.rs) with inputs `1 _ 4`. |
+| Read `clock.cycle_time` in a late cycle or after UTC jumps | Wall time minus evaluation time, floored at zero | Elapsed steady time since the cycle began (CAP-8). See [a_clock_tells_the_time_of_its_run](../../../runtime/rust/tests/graph/given.rs). |
+| Omit the end and request a first tick at `start = latest_end`, then try `start = forever` | Neither run has a cycle | [RunConfig::bounds](../../../runtime/rust/src/config.rs) uses exclusive `FOREVER` for an omitted end, allowing the first tick. A start at `forever` fails with `run.bounds` (CRUN-2, CRUN-3). The [test host](../../../runtime/rust/test_host/src/lib.rs) uses exclusive `latest_end` (#3205). |
+| Ask for 0s in `start`. Read `is_scheduled_now` there and in `stop` after a failed scheduled evaluation or a run with no cycles | True in these hooks | [Wakes](../../../runtime/rust/src/wakes.rs) reports false outside delivery to the body (CAP-4). With no cycles the wake remains pending. |
+| Request a valid wall-clock duration in real time. Separately, make the logger panic on the final count of dropped wakes | Two clock reads. The drop logger swallows the exception. | One UTC read, zero for a rejected delay (CAP-4, TIME-8). A logger panic after a successful stop gives `engine.panic` (CRUN-6). See the [clock and log tests](../../../runtime/rust/tests/graph/given.rs). |
+| Run at 149us with the clock at 149us and exclusive end 150us, then ask for the next cycle | Waits for the end unless stopped or woken | Returns `Next::End` immediately (CRUN-2, CRUN-3). See [a_wake_at_the_end_does_not_run](../../../runtime/rust/tests/graph/drivers.rs). |

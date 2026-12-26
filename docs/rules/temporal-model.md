@@ -40,6 +40,10 @@ hgraph: partial
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
 
+hgl-rust: partial
+
+- A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
+
 ## TIME-2
 
 analyser: partial
@@ -256,6 +260,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
   Emitted publications and pass-through remain open.
 
@@ -315,6 +320,9 @@ lowering: partial
 
 - `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
+  distinguish endpoints from payloads, and identifies optional reads under admission
+  and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -332,6 +340,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
 - The window ring reports validity and readiness by count or span.
   Emitted endpoint queries remain open.
 

@@ -216,7 +216,7 @@ pub(crate) struct Typed {
     open: Open,
     /// Of a list or a tuple read with no type expected of its elements:
     /// each element as it was read, for its place to give a type later.
-    parts: Vec<Typed>,
+    pub(crate) parts: Vec<Typed>,
     /// True where its evaluation fails ([`fails`]): it has no value, and
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).

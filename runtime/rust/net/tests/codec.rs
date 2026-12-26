@@ -119,6 +119,29 @@ fn qualified_identity_is_checked_at_open_only() {
 }
 
 #[test]
+fn optional_mismatch_survives_an_incomplete_payload_row() {
+    // hgl_std#134 §5, #3634. The item supplies the name, not the path.
+    use Type::*;
+    let required = schema(I64);
+    let optional = schema(Optional(&QualifiedStruct {
+        module: "shop.fx",
+        name: "Price",
+        fields: &[],
+    }));
+    let bytes = optional.descriptor(required.fingerprint()).unwrap();
+    let diff = required.compare(bytes).unwrap().unwrap();
+    assert_eq!(diff.path, "$");
+    assert!(diff.remote.contains("shop.fx.Price"));
+
+    // Cut inside the qualified name, after the complete optional row.
+    let cut = bytes.windows(5).position(|s| s == b"Price").unwrap();
+    let partial = required.compare(&bytes[..cut]).unwrap().unwrap();
+    assert_eq!(partial.path, diff.path);
+    assert_eq!(partial.local, diff.local);
+    assert_eq!(partial.remote, "$ optional() [hgl/2]");
+}
+
+#[test]
 fn canonical_fingerprints_and_bounded_fallback() {
     for (ty, expected) in [
         (Type::Bool, 0x7543_44f8_f6f4_b7ec_u64),

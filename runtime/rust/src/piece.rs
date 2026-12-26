@@ -17,6 +17,7 @@ use crate::publications::{Publications, Report};
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
 use crate::store::Store;
+use crate::stored::registered;
 use crate::views::News;
 use crate::wakes::Timer;
 use crate::wants::{Want, Wanted, Wants};
@@ -29,6 +30,10 @@ pub struct Place {
     pub file: &'static str,
     /// The line, from 1.
     pub line: u32,
+}
+
+registered! {
+    [] Place { Self { file, line } }
 }
 
 /// The failure of one operation in a node. The engine adds the node and what
@@ -354,10 +359,15 @@ pub trait Inputs: sealed::Sealed {
     /// Makes the views of one evaluation.
     #[doc(hidden)]
     fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c>;
-    /// Whether one of the inputs in `active`, a bit for each, ticked or lost its
-    /// value, so that it wakes the node (TIME-3).
+    /// Whether an active input published or lost a value on this walk
+    /// (TIME-3, TIME-11). The views themselves describe the whole cycle.
     #[doc(hidden)]
-    fn woke(views: &Self::Views<'_>, active: u16) -> bool;
+    fn woke(
+        links: &Self::Links,
+        views: &Self::Views<'_>,
+        reader: Reader<'_, '_>,
+        active: u16,
+    ) -> bool;
 }
 
 /// What a node may read in one evaluation, and when that is.
@@ -367,11 +377,25 @@ pub trait Inputs: sealed::Sealed {
 pub struct Reader<'a, 'c> {
     lower: &'a Lower<'c>,
     now: Time,
+    report: Option<Report<'a>>,
 }
 
 impl<'a, 'c> Reader<'a, 'c> {
-    pub(crate) fn new(lower: &'a Lower<'c>, now: Time) -> Self {
-        Reader { lower, now }
+    pub(crate) fn new(lower: &'a Lower<'c>, cx: &'a Cx<'_>) -> Self {
+        let now = cx.now();
+        // CTRL-2, TIME-10. A member entering on a later walk still sees
+        // held ports and direct names for the first time.
+        let report = cx
+            .report()
+            .filter(|_| lower.up.is_none_or(|up| up.started != now));
+        Reader { lower, now, report }
+    }
+
+    fn woke<T: Stored>(self, link: Link<T>, view: In<'_, T>) -> bool {
+        match self.report {
+            Some(report) => self.lower.publication(link, report) == News::Value,
+            None => view.modified() || view.lost(),
+        }
     }
 
     fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
@@ -401,7 +425,7 @@ mod sealed {
         fn link(from: &mut Sources<'_>) -> Self::Links;
         fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c>;
         /// Whether it wakes a node in which it is active.
-        fn woke(view: &Self::View<'_>) -> bool;
+        fn woke(links: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool;
     }
 
     impl<T: Stored> Input for T {
@@ -421,8 +445,8 @@ mod sealed {
             reader.view(*link)
         }
 
-        fn woke(view: &In<'_, T>) -> bool {
-            view.modified() || view.lost()
+        fn woke(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(*link, *view)
         }
     }
 
@@ -445,8 +469,11 @@ mod sealed {
             links.map(|link| reader.view(link))
         }
 
-        fn woke(views: &[In<'_, T>; N]) -> bool {
-            views.iter().any(T::woke)
+        fn woke(links: &[Link<T>; N], views: &[In<'_, T>; N], reader: Reader<'_, '_>) -> bool {
+            links
+                .iter()
+                .zip(views)
+                .any(|(link, view)| reader.woke(*link, *view))
         }
     }
 
@@ -467,8 +494,16 @@ mod sealed {
             link.view(reader.lower, reader.now)
         }
 
-        fn woke(view: &Named<T>) -> bool {
-            view.modified() || view.lost()
+        fn woke(link: &NamedLink<T>, view: &Named<T>, reader: Reader<'_, '_>) -> bool {
+            // TIME-10. A direct name is given once. A forwarded name
+            // listens to the designation cell, never its target's value.
+            match (reader.report, link) {
+                (None, _) => view.modified() || view.lost(),
+                (Some(_), NamedLink::Direct(_)) => false,
+                (Some(report), NamedLink::Forward { cell, .. }) => {
+                    reader.lower.publication(*cell, report) == super::News::Value
+                }
+            }
         }
     }
 
@@ -489,15 +524,16 @@ mod sealed {
             link.view(reader.lower, reader.now)
         }
 
-        fn woke(view: &KeyedIn<'_, T>) -> bool {
-            Dict::<T>::woke(&view.dict)
+        fn woke(link: &KeyedLink<T>, view: &KeyedIn<'_, T>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(link.dict, view.dict)
         }
     }
 }
 
-/// Writes [`Inputs`] for the tuple of these names, and for each shorter one.
+/// Writes [`Inputs`] for this tuple and every shorter one. Each pair
+/// names the type (also the view binding) and the corresponding link.
 macro_rules! inputs {
-    ($($first:ident $($rest:ident)*)?) => {
+    ($($first:ident:$link:ident $($rest:ident:$other:ident)*)?) => {
         impl<$($first: sealed::Input, $($rest: sealed::Input),*)?> sealed::Sealed
             for ($($first, $($rest,)*)?) {}
 
@@ -528,19 +564,25 @@ macro_rules! inputs {
                 ($($first::view($first, reader), $($rest::view($rest, reader),)*)?)
             }
 
-            fn woke(views: &Self::Views<'_>, mut active: u16) -> bool {
+            fn woke(
+                links: &Self::Links,
+                views: &Self::Views<'_>,
+                reader: Reader<'_, '_>,
+                mut active: u16,
+            ) -> bool {
+                let ($($link, $($other,)*)?) = links;
                 let ($($first, $($rest,)*)?) = views;
                 false $(
-                    || (active & 1 != 0 && $first::woke($first))
+                    || (active & 1 != 0 && $first::woke($link, $first, reader))
                     $(|| {
                         active >>= 1;
-                        active & 1 != 0 && $rest::woke($rest)
+                        active & 1 != 0 && $rest::woke($other, $rest, reader)
                     })*
                 )?
             }
         }
 
-        $(inputs! { $($rest)* })?
+        $(inputs! { $($rest:$other)* })?
     };
 }
-inputs! { A B C D E F G H I J K L }
+inputs! { A:a B:b C:c D:d E:e F:f G:g H:h I:i J:j K:k L:l }
