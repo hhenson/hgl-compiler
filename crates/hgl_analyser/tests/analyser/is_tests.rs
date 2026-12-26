@@ -227,3 +227,23 @@ fn field_keys_and_projected_pack_entries_select_only_known_arms() {
         include_str!("fixtures/is_tests.pack_fields.hgl"),
     );
 }
+
+/// CTRL-12/15/16, GEN-17, TYPE-9: a query sees the active pack key,
+/// ordinary iteration bindings and the held type of an atomic field.
+#[test]
+fn loop_passes_restore_keys_and_iteration_types() {
+    as_annotated(
+        "is_tests.loop_passes.hgl",
+        include_str!("fixtures/is_tests.loop_passes.hgl"),
+    );
+}
+
+/// ERR-12, GEN-7e/8, TYPE-18: restore non-null proofs and select each
+/// initializer with this instance's arguments, including retained keys.
+#[test]
+fn query_replay_preserves_proofs_and_open_results() {
+    as_annotated(
+        "is_tests.query_replay.hgl",
+        include_str!("fixtures/is_tests.query_replay.hgl"),
+    );
+}
