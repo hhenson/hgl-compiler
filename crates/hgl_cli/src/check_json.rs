@@ -54,13 +54,12 @@ pub(super) fn write(
     // A stable sort, on the key `Diagnostics::sort_by_location` sorts by:
     // each run keeps its order, and the two are merged.
     entries.sort_by_key(|(at, _)| (at.file, at.span.start));
-    let entries: Vec<Value> = entries.into_iter().map(|(_, entry)| entry).collect();
-    // `json!` builds a JSON value from text written as JSON, each value
-    // in it a Rust expression.
-    serde_json::to_writer(
-        &mut writer,
-        &json!({ "version": 1, "diagnostics": entries }),
-    )?;
+    let entries = entries.into_iter().map(|(_, entry)| entry).collect();
+    // Assignment moves the finished values into the report. Interpolating
+    // them through `json!` would serialize them back into new values.
+    let mut report = json!({ "version": 1 });
+    report["diagnostics"] = Value::Array(entries);
+    serde_json::to_writer(&mut writer, &report)?;
     writer.flush()
 }
 
