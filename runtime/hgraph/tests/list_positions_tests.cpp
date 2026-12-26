@@ -318,6 +318,65 @@ TEST_CASE("a child of a fixed list at a live index is not valid where the index 
     CHECK(hglrt::testing::same(recorded, Dense<i64>{4, std::nullopt, 5}));
 }
 
+enum class Designation { empty, child };
+using Designations = std::vector<std::pair<datetime, Designation>>;
+using Wakes = std::vector<std::pair<datetime, std::optional<i64>>>;
+
+/// TIME-10: the startup visit alone proves nothing. Even an empty
+/// designation must be present and modified for the follower.
+struct ElementFollower {
+    static constexpr auto name = "test::element_follower";
+    static inline Designations designations;
+
+    static void eval(hgraph::In<"item", hgraph::REF<hgraph::TS<i64>>, hgraph::InputValidity::Unchecked> item,
+                     hgraph::DateTime now) {
+        CHECK(hglrt::fn_valid(item));
+        CHECK(hglrt::fn_modified(item));
+        if (hglrt::fn_valid(item)) {
+            designations.emplace_back(now, item.value().is_empty() ? Designation::empty : Designation::child);
+        }
+    }
+};
+
+/// Record every ordinary wake, including loss of the selected child (TIME-10, TIME-1).
+struct ElementReader {
+    static constexpr auto name = "test::element_reader";
+    static inline Wakes wakes;
+
+    static void eval(hgraph::In<"item", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> item,
+                     hgraph::DateTime now) {
+        CHECK(hglrt::fn_modified(item) == hglrt::fn_valid(item));
+        wakes.emplace_back(now, hglrt::fn_valid(item) ? std::optional{item.value()} : std::nullopt);
+    }
+};
+
+TEST_CASE("a fixed list at a live index has its first designation at graph start (TIME-10)") {
+    ElementFollower::designations.clear();
+    ElementReader::wakes.clear();
+    const auto observe = [](const Dense<i64>& pairs, const Dense<i64>& indices) {
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto values = hgraph::wire<WritePair>(wiring, replayed(wiring, pairs));
+            const auto index = hgraph::wire<MaybeIndex>(wiring, replayed(wiring, indices));
+            const auto item = hglrt::element_port(values, index);
+            hgraph::wire<ElementFollower>(wiring, item);
+            hgraph::wire<ElementReader>(wiring, item);
+        });
+    };
+
+    SUBCASE("both inputs start silent and the list arrives first") {
+        observe({std::nullopt, 0}, {std::nullopt, std::nullopt, 0});
+        CHECK(ElementFollower::designations ==
+              Designations{{start, Designation::empty}, {start + 2us, Designation::child}});
+        CHECK(ElementReader::wakes == Wakes{{start + 2us, 4}});
+    }
+    SUBCASE("both inputs start ready and the index is lost before the next list publication") {
+        observe({0, std::nullopt, 1}, {0, 1});
+        CHECK(ElementFollower::designations ==
+              Designations{{start, Designation::child}, {start + 1us, Designation::empty}});
+        CHECK(ElementReader::wakes == Wakes{{start, 4}, {start + 1us, std::nullopt}});
+    }
+}
+
 /// What a reader of a growing list's position saw: each publication of it.
 std::vector<std::pair<datetime, i64>> positions_seen;
 
