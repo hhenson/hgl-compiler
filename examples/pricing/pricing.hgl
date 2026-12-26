@@ -21,6 +21,8 @@ Examples:
     assert shifted(100.0, bps: 50.0) == 100.5
     ~~~
 
+Supply the latest midpoint to adjust a live quote.
+
 ~~~hgl
 shifted(latest_mid, bps: 50.0)
 ~~~

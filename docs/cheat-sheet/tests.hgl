@@ -27,6 +27,8 @@ Examples:
     assert lots(7) == 3
     ~~~
 
+Use the order's item count when pricing a lot.
+
 ~~~hgl
 lots(items_in_order)
 ~~~

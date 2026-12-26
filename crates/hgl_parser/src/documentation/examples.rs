@@ -60,7 +60,23 @@ pub fn parse_examples(
         if !token.text().contains("Examples:") {
             continue;
         }
-        for example in Comment::read(&token).examples() {
+        let comment = Comment::read(&token);
+        // SDOC-3, SDOC-9: an outdented `hgl` fence that ends Examples
+        // is displayed as prose. Point to the opener so the author can
+        // restore the section margin if the example was meant to run.
+        for &opener in &comment.outdented_examples {
+            diagnostics.emit(
+                Diagnostic::warning(
+                    Category::Parse,
+                    Code::Local("doc.example_indent"),
+                    Location::new(file, opener),
+                    "this `hgl` fence is outside `Examples:` and will only be displayed",
+                )
+                .with_rule("SDOC-3")
+                .with_note("indent the whole fence four spaces under `Examples:` to run it"),
+            );
+        }
+        for example in comment.examples() {
             if !example.runnable {
                 continue;
             }

@@ -24,6 +24,11 @@ docs: done
 
 ## SDOC-3
 
+parser: done
+
+- A fence opening outside the section's four-space margin starts unheaded prose. The parser keeps its body and closing line with that prose (#2302).
+- An outdented `hgl` opener that ends `Examples:` emits the local warning `doc.example_indent` (#2233, #2373).
+
 analyser: partial
 
 - A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation (SDOC-1)
@@ -35,7 +40,6 @@ docs: partial
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
 - Fenced Markdown preserves literal text in headings and entries
-- A fence opening at the heading's margin starts unheaded prose. Its body and closing line stay with that prose (#2302)
 - Left: key spelling of Requires, Properties and a struct’s Args
 
 ## SDOC-4

@@ -169,7 +169,7 @@ test a_value_function_is_called_with_values {
 In private HTML documentation, the test's comment links to `expected_mid`
 inside that test ([SDOC-8][source-docs]). The comment on `shifted` has a
 runnable fence indented under `Examples:` and a display-only fence at the
-heading's margin ([SDOC-3][source-docs], [SDOC-9][source-docs]).
+heading's margin after a prose paragraph ([SDOC-3][source-docs], [SDOC-9][source-docs]).
 
 `assert eval` runs a graph over traces written out: one cell a cycle, `_`
 where an input does not tick ([TST-5][tests], [TST-6][tests]). There is no

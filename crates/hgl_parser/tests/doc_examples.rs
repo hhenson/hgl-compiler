@@ -1,7 +1,7 @@
 //! SDOC-9: documentation examples use ordinary test syntax at the source
 //! bytes of their comments, including in nested Markdown.
 
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Category, Code, Diagnostics, Severity};
 use hgl_lexer::{lex, literal::decode_string};
 use hgl_parser::documentation::{Comment, attached, parse_examples};
 use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode, parse};
@@ -109,18 +109,26 @@ export const marker: i64 = 1
 }
 
 /// SDOC-3, SDOC-9: outdented fences are prose, even right after a
-/// runnable fence. A heading in the outdented fence is literal (SDOC-7).
+/// runnable fence. Warn at an `hgl` opener that ends `Examples:`. A
+/// heading in the outdented fence is literal (SDOC-7).
 #[test]
 fn outdented_fences_end_the_examples_section() {
-    for (between, prefix, expected_heading) in [
-        ("", "", None),
-        ("", "> ", None),
-        ("", "  ", None),
-        ("Some prose.\n\n", "", None),
-        ("Returns:\n    A marker.\n\n", "", Some("Returns:")),
+    for (between, prefix, info, expected_heading, warns) in [
+        ("", "", "hgl", None, true),
+        ("", "> ", "hgl", None, true),
+        ("", "  ", "hgl", None, true),
+        ("", "", "hgl no-run", None, false),
+        ("Some prose.\n\n", "", "hgl", None, false),
+        (
+            "Returns:\n    A marker.\n\n",
+            "",
+            "hgl",
+            Some("Returns:"),
+            false,
+        ),
     ] {
         let input = format!(
-            "module demo.docs\n\n/**\nA marker.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n\n{between}{prefix}~~~hgl\n{prefix}Notes:\n{prefix}assert )\n{prefix}~~~\n\nStatus:\n    Current.\n*/\nconst marker: i64 = 1\n"
+            "module demo.docs\n\n/**\nA marker.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n\n{between}{prefix}~~~{info}\n{prefix}Notes:\n{prefix}assert )\n{prefix}~~~\n\nStatus:\n    Current.\n*/\nconst marker: i64 = 1\n"
         );
         let (sources, file, root, mut diagnostics) = parse_file("docs.hgl", input);
         let owner = root
@@ -145,7 +153,20 @@ fn outdented_fences_end_the_examples_section() {
         assert_eq!(fences[1].position, None);
         assert!(!fences[1].runnable);
         let parsed = parse_examples(&sources, file, &root, Limits::DEFAULT, &mut diagnostics);
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(
+            diagnostics.as_slice().len(),
+            usize::from(warns),
+            "{diagnostics:?}"
+        );
+        if let [warning] = diagnostics.as_slice() {
+            assert_eq!(warning.severity, Severity::Warning);
+            assert_eq!(warning.category, Category::Parse);
+            assert_eq!(warning.code, Code::Local("doc.example_indent"));
+            assert_eq!(warning.rule, Some("SDOC-3"));
+            assert_eq!(warning.primary.file, file);
+            assert_eq!(warning.primary.span.start, fences[1].fence.start);
+            assert_eq!(sources.file(file).slice(warning.primary.span), "~~~hgl");
+        }
         assert_eq!(parsed.len(), 1);
     }
 }

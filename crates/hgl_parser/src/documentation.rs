@@ -140,6 +140,7 @@ impl Line<'_> {
 pub struct Comment<'a> {
     lines: Vec<Line<'a>>,
     sections: Vec<Section<'a>>,
+    outdented_examples: Vec<Span>,
 }
 
 impl<'a> Comment<'a> {
@@ -179,13 +180,14 @@ impl<'a> Comment<'a> {
             heading: None,
             lines: vec![lines[0]],
         }];
+        let mut outdented_examples = Vec::new();
         for (&line, fence) in lines[1..].iter().zip(fence_lines(&normalized).skip(1)) {
             let current = sections.last_mut().expect("a comment has a summary");
             // SDOC-3, SDOC-9: a fence needs the section's four-space
             // margin to belong to it. Only its opener can end a section.
             let at_boundary = match fence {
                 None => !line.blank() && indent(line.text) == 0,
-                Some(FenceLine::Opening) => indent(line.text) < 4,
+                Some(FenceLine::Opening { .. }) => indent(line.text) < 4,
                 Some(FenceLine::Continuation) => false,
             };
             if at_boundary {
@@ -202,6 +204,14 @@ impl<'a> Comment<'a> {
                     continue;
                 }
                 if current.heading.is_some() {
+                    if current.heading == Some("Examples:")
+                        && let Some(FenceLine::Opening { offset, hgl: true }) = fence
+                    {
+                        outdented_examples.push(Span::new(
+                            line.start + offset as u32,
+                            line.start + line.text.len() as u32,
+                        ));
+                    }
                     sections.push(Section {
                         heading: None,
                         lines: vec![line],
@@ -211,7 +221,11 @@ impl<'a> Comment<'a> {
             }
             current.lines.push(line);
         }
-        Comment { lines, sections }
+        Comment {
+            lines,
+            sections,
+            outdented_examples,
+        }
     }
 
     /// All text in source order, including headings, after SDOC-2 normalization.
@@ -543,35 +557,37 @@ pub fn fenced_lines(text: &str) -> impl Iterator<Item = bool> {
 }
 
 enum FenceLine {
-    Opening,
+    Opening { offset: usize, hgl: bool },
     Continuation,
 }
 
 fn fence_lines(text: &str) -> impl Iterator<Item = Option<FenceLine>> {
     let mut fences = Parser::new_ext(text, Options::ENABLE_TABLES)
         .into_offset_iter()
-        .filter_map(|(event, range)| {
-            matches!(
-                event,
-                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
-            )
-            .then_some(range)
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                Some((range, info.as_ref() == "hgl"))
+            }
+            _ => None,
         })
         .peekable();
     let mut start = 0;
     text.split('\n').map(move |line| {
         let end = start + line.len();
-        while fences.peek().is_some_and(|fence| fence.end <= start) {
+        while fences.peek().is_some_and(|(range, _)| range.end <= start) {
             fences.next();
         }
         // The range starts on the opener. Blank lines through the
         // closing delimiter also belong to the block.
         let fenced = fences
             .peek()
-            .filter(|fence| fence.start <= end)
-            .map(|fence| {
-                if fence.start >= start {
-                    FenceLine::Opening
+            .filter(|(range, _)| range.start <= end)
+            .map(|(range, hgl)| {
+                if range.start >= start {
+                    FenceLine::Opening {
+                        offset: range.start - start,
+                        hgl: *hgl,
+                    }
                 } else {
                     FenceLine::Continuation
                 }

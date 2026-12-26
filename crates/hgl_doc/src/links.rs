@@ -125,13 +125,7 @@ fn lookup<'a>(
         return public(target, name).map(|item| (target, item));
     }
     if let Some(owner) = test_owner {
-        let mut declarations = module
-            .declarations
-            .iter()
-            .filter(|item| {
-                item.test_owner == Some(owner) && item.name == name && item.kind.binds_name()
-            })
-            .peekable();
+        let mut declarations = module.lookup_in_test(owner, name).peekable();
         if declarations.peek().is_some() {
             return unique(declarations).map(|item| (module, item));
         }

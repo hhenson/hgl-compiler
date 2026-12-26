@@ -261,7 +261,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 
 | Write | Get | Rule |
 | --- | --- | --- |
-| `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. A fence at the heading's margin is displayed only. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
+| `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented `hgl` fence that ends the section is display-only and warns at its opener. Start a prose paragraph first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
 | `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
 
 ## In a node
