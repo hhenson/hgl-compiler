@@ -41,6 +41,10 @@ name = "analyser_generics"
 path = "tests/analyser/analyser_generics.rs"
 
 [[test]]
+name = "analyser_generic_instances"
+path = "tests/analyser/analyser_generic_instances.rs"
+
+[[test]]
 name = "analyser_calls"
 path = "tests/analyser/analyser_calls.rs"
 

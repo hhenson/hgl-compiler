@@ -63,7 +63,8 @@ pub struct In<'c, T> {
     now: Time,
     /// Where the place lies outside the reader's graph, the time when that graph
     /// started: the first that it saw of a value from before (CTRL-2). `NEVER`
-    /// for a place in the reader's own graph.
+    /// for a place in the reader's own graph. Negated when an earlier
+    /// walk at the start time could already have given it a value.
     started: Time,
 }
 
@@ -136,7 +137,7 @@ impl<'c, T> In<'c, T> {
     /// Whether it lost its value in this cycle, which wakes a reader (END-4).
     pub fn lost(self) -> bool {
         let lost = |place: &Stamped<T>| place.stamp == -self.now;
-        self.now > NEVER && !self.first_seen() && self.place.is_none_or(lost)
+        self.now > NEVER && self.started != self.now && self.place.is_none_or(lost)
     }
 
     /// When it was last published, or `None` where it is not valid (END-6). What
@@ -144,12 +145,12 @@ impl<'c, T> In<'c, T> {
     /// start on, in later cycles too (CTRL-2).
     pub fn last_modified(self) -> Option<Time> {
         let place = self.place.filter(|place| place.stamp > NEVER)?;
-        Some(place.stamp.max(self.started))
+        Some(place.stamp.max(self.started.abs()))
     }
 
     /// Whether this is outside, and the reader's graph started in this cycle.
     pub(crate) fn first_seen(self) -> bool {
-        self.started == self.now
+        self.started.abs() == self.now
     }
 
     /// What lies there, valid or not. Only the engine sees it.
@@ -216,6 +217,8 @@ pub struct Out<'c, T> {
     now: Time,
     entry: Time,
     changed: bool,
+    /// Whether this evaluation has begun editing a dictionary.
+    pub(crate) begun: bool,
     /// What a reference named before the evaluation, once it was given a name in
     /// it. Of any other value nothing is kept.
     pub(crate) named: Option<To>,
@@ -231,6 +234,7 @@ impl<'c, T> Out<'c, T> {
             now,
             entry,
             changed: false,
+            begun: false,
             named: None,
         }
     }

@@ -1,10 +1,6 @@
 //! What a node has in a frame, and how others find the output in it.
-//!
-//! An [`Off`] names a whole placed value: it makes the value and gives it to its
-//! owner. A [`Link`] names the output inside a node and can only be read
-//! ([`Lower::input`](super::Lower::input)). It may lead out of the reader's
-//! graph: so many hosts up, and there to an output, or through a dictionary that
-//! the host splits to the entry of the member's key.
+//! An `Off` owns a placed value. A `Link` reads a node output through
+//! [`Lower::input`](super::Lower::input), here or in an enclosing graph.
 
 use std::marker::PhantomData;
 use std::mem::offset_of;
@@ -44,6 +40,11 @@ impl<T: Stored> Link<T> {
             split,
             of: PhantomData,
         }
+    }
+
+    /// Identifies an output within its frame, for recording notifications.
+    pub(crate) fn offset(self) -> u32 {
+        self.at
     }
 
     /// How many hosts up it leads, 0 for an output of the reader's own graph.

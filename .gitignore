@@ -1,4 +1,5 @@
 /target/
+/target.test-times.json
 /.idea/
 /.vscode/
 .DS_Store

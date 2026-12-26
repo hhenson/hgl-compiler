@@ -720,6 +720,7 @@ const NO_SPLITS: Splits<'static> = [Split::NONE; MOST_SPLITS];
 fn up(host: Lower<'_>) -> Up<'_> {
     Up {
         host,
+        parent: None,
         splits: &NO_SPLITS,
         slots: &[],
         valid: 0,
@@ -890,7 +891,7 @@ fn a_node_reads_the_entry_of_its_key() {
             up: Some(&in_root),
             ..lower
         };
-        tell(dict.link().entry(0))(&lower, 12)
+        tell(dict.link().entry(0))(&lower, 12, None)
     };
     assert_eq!(news(LEFT, 5), (News::Keys, false));
     assert_eq!(news(LEFT, 12), (News::None, false));
@@ -1222,6 +1223,12 @@ fn registrations_are_at_most_150_lines() {
 fn unsafe_stays_in_memory_and_stored() {
     use std::path::Path;
 
+    // Miri's isolation does not allow this source audit to read the filesystem.
+    if cfg!(miri) {
+        return;
+    }
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let allowed = [
         "src/memory.rs",
         "src/memory/link.rs",
@@ -1230,12 +1237,13 @@ fn unsafe_stays_in_memory_and_stored() {
         "src/memory/tests.rs",
         "src/stored.rs",
     ];
-    let mut directories = vec![Path::new("src").to_path_buf()];
+    let mut directories = vec![manifest.join("src")];
     while let Some(directory) = directories.pop() {
         for entry in directory.read_dir().unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
-            if allowed.iter().any(|file| path == Path::new(file)) {
+            let relative = path.strip_prefix(manifest).unwrap();
+            if allowed.iter().any(|file| relative == Path::new(file)) {
                 continue;
             }
             if entry.file_type().unwrap().is_dir() {

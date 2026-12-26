@@ -17,12 +17,12 @@
 //!
 //! A node in a member may have to wait for a member of a graph around (#3022).
 //! Then the whole walk is left in the middle, and the host is entered again at
-//! the same time. So 1 and 2 run once at one time and 4 when no member is due,
+//! the same time. So 1 and 2 run once per turn and 4 when no member is due,
 //! and what a later step needs of an earlier one is kept in [`State`].
 
 use std::sync::Arc;
 
-use crate::dict::{Dict, Entries, Fate, Keys, last_generation};
+use crate::dict::{Dict, Entries, Fate, Keys, Seen, last_generation};
 use crate::due::Due;
 use crate::failure::{Failure, Step};
 use crate::flow::{Flow, Job};
@@ -33,6 +33,7 @@ use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped
 use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Split, Splits, Tell, Up, is_slot};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
+use crate::publications::{Publications, Report};
 use crate::sched::InstanceId;
 use crate::stored::registered;
 use crate::views::{NEVER, News, Time};
@@ -75,6 +76,11 @@ struct Member {
 pub(crate) struct State {
     /// The time of the last turn whose steps 1 and 2 have run.
     turn: Time,
+    /// Which walk gathered the marks of that turn.
+    gathered: u64,
+    /// A walk left in step 3 resumes there. After step 4 even a walk at
+    /// the same time gathers new inputs (TIME-2).
+    walking: bool,
     /// Whether the result may have changed since step 4 ran.
     changed: bool,
     /// Whether a dictionary ever had a value or a key. Before that the result
@@ -82,6 +88,11 @@ pub(crate) struct State {
     begun: bool,
     /// Which dictionaries were there at the last turn.
     there: [bool; MOST_SPLITS],
+    /// The dictionaries and whole inputs already seen by this host.
+    splits: [Seen; MOST_SPLITS],
+    by_key: Vec<Seen>,
+    /// Scratch shared by the members on repeated walks only.
+    publications: Option<Box<Publications>>,
     members: Vec<Member>,
     /// For each member, the slot of its key in each dictionary, or [`ABSENT`],
     /// [`GONE`] or [`LEFT`].
@@ -122,9 +133,14 @@ impl State {
     fn new() -> Self {
         State {
             turn: NEVER,
+            gathered: 0,
+            walking: false,
             changed: false,
             begun: false,
             there: [false; MOST_SPLITS],
+            splits: [Seen::default(); MOST_SPLITS],
+            by_key: Vec::new(),
+            publications: None,
             members: Vec::new(),
             slots: Vec::new(),
             gone: Vec::new(),
@@ -234,6 +250,8 @@ pub(crate) struct Template {
 
 /// What the steps of a turn work on.
 struct Turn<'t> {
+    /// The walk of the enclosing instance at this time.
+    walk: u64,
     now: Time,
     host: Lower<'t>,
     splits: Splits<'t>,
@@ -243,6 +261,23 @@ struct Turn<'t> {
     own: &'t mut State,
     /// What the run is given, for the members.
     given: &'t Given,
+}
+
+impl Turn<'_> {
+    /// CTRL-2, END-4. A member started on an earlier walk can already
+    /// lose an input. On failure before gather, the entry marks still
+    /// belong to that earlier walk (ERR-8).
+    fn started(&self, slot: u32) -> Time {
+        let start = self.slab.read(slot).started();
+        if start == self.now
+            && self.walk != 0
+            && (self.own.gathered != self.walk || !self.keys.entered(slot))
+        {
+            -start
+        } else {
+            start
+        }
+    }
 }
 
 /// Makes the readers of a port due that hear such news. Gives whether there is
@@ -289,18 +324,19 @@ impl Template {
         splits
     }
 
-    /// Step 1. Finds who has which key, and makes due what reads something new
-    /// or whose wake has come. It runs once at one time.
-    fn gather(&self, turn: &mut Turn<'_>) {
+    /// A new turn begins a new evaluation, even at the same time.
+    fn begin(&self, turn: &mut Turn<'_>) {
         let Turn { now, own, .. } = turn;
-        while let Some(slot) = own.ended.pop() {
-            // Unless the slot has a member again, or its values are gone.
-            if !own.members[slot as usize].live && turn.slab.holds(slot) {
-                turn.slab.clear(slot);
+        if own.turn != *now {
+            while let Some(slot) = own.ended.pop() {
+                // Unless the slot has a member again, or its values are gone.
+                if !own.members[slot as usize].live && turn.slab.holds(slot) {
+                    turn.slab.clear(slot);
+                }
             }
+            own.raised = 0;
+            own.forget_gone();
         }
-        own.raised = 0;
-        own.forget_gone();
         let members = &own.members;
         turn.keys.begin(*now, |slot| {
             let member = &members[slot as usize];
@@ -312,12 +348,28 @@ impl Template {
                 Fate::Free
             }
         });
+
+        own.by_key.resize(self.by_key.len(), Seen::default());
+    }
+
+    /// Step 1. Finds who has which key, and makes due what reads something new
+    /// or whose wake has come.
+    fn gather(&self, turn: &mut Turn<'_>, parent: Option<Report<'_>>) {
+        self.begin(turn);
+        if parent.is_some() {
+            turn.own
+                .publications
+                .get_or_insert_with(Box::default)
+                .clear();
+        }
         for split in 0..self.splits.len() {
             self.gather_split(turn, split);
         }
-        self.gather_wholes(turn);
+        self.gather_wholes(turn, parent);
         self.gather_wants(turn);
         self.gather_wakes(turn);
+        turn.own.turn = turn.now;
+        turn.own.gathered = turn.walk;
     }
 
     /// What one split dictionary touched.
@@ -329,17 +381,27 @@ impl Template {
         }
         let from = turn.splits[split].keys();
         let was_there = std::mem::replace(&mut turn.own.there[split], from.is_some());
-        if let Some(from) = from {
-            // Of one that is new to the host, all keys are.
-            for at in from.looked_at(turn.now, !was_there) {
-                self.gather_key(turn, split, from, at);
-            }
-        } else if was_there {
-            // It was an entry itself, and has left with all its keys.
+        let (replaced, touched) = from.map_or((false, &[][..]), |keys| {
+            turn.own.splits[split].gather(keys, turn.now)
+        });
+        if was_there && (from.is_none() || replaced) {
+            // Lose the old slots before taking the new ones. Step 2 sees
+            // the net membership, so a key present in both stays (MAP-7).
             for slot in 0..turn.own.members.len() as u32 {
                 let place = slot as usize * self.splits.len() + split;
                 if is_slot(turn.own.slots[place]) {
                     self.lose_key(turn, split, slot);
+                }
+            }
+        }
+        if let Some(from) = from {
+            if !was_there || replaced {
+                for at in from.looked_at(turn.now, true) {
+                    self.gather_key(turn, split, from, at);
+                }
+            } else {
+                for &at in touched {
+                    self.gather_key(turn, split, from, at);
                 }
             }
         }
@@ -376,7 +438,13 @@ impl Template {
             look_at(&mut own.look, member, slot);
         }
         if member.live {
-            self.wake_member(turn.slab, &mut own.due, slot, split, from.news(at));
+            let news = from.news(at);
+            if turn.walk != 0
+                && let Some(all) = &mut own.publications
+            {
+                all.split(slot, split, news);
+            }
+            self.wake_member(turn.slab, &mut own.due, slot, split, news);
         }
     }
 
@@ -398,6 +466,11 @@ impl Template {
         member.sources -= 1;
         look_at(&mut own.look, member, slot);
         if member.live {
+            if turn.walk != 0
+                && let Some(all) = &mut own.publications
+            {
+                all.split(slot, split, news);
+            }
             self.wake_member(turn.slab, &mut own.due, slot, split, news);
         }
     }
@@ -413,9 +486,10 @@ impl Template {
     }
 
     /// What the members read as a whole.
-    fn gather_wholes(&self, turn: &mut Turn<'_>) {
-        for (tell, port) in self.wholes.iter().zip(self.splits.len()..) {
-            let (news, _) = tell(&turn.host, turn.now);
+    fn gather_wholes(&self, turn: &mut Turn<'_>, parent: Option<Report<'_>>) {
+        for (nth, tell) in self.wholes.iter().enumerate() {
+            let port = self.splits.len() + nth;
+            let (news, _) = tell(&turn.host, turn.now, parent);
             // Where only passive inputs read it, no member is looked at (TIME-3).
             if self.plan.ports[port].hearing(news).is_empty() {
                 continue;
@@ -440,20 +514,26 @@ impl Template {
             own,
             ..
         } = turn;
-        let State { wants, due, .. } = &mut **own;
+        let State {
+            wants,
+            due,
+            by_key: seen,
+            ..
+        } = &mut **own;
         for (nth, by_key) in self.by_key.iter().enumerate() {
             let split = (by_key.find)(host, *now);
             let keys = split.keys();
             let same = wants.there(nth, keys.is_some());
+            let (replaced, touched) =
+                keys.map_or((false, &[][..]), |keys| seen[nth].gather(keys, *now));
             let wants = &*wants;
             let mut wake = |key| self.wake_wanting(slab, due, wants, nth, key);
             match keys {
-                // It was an entry itself, and came or left with all its keys.
-                _ if !same => wants.each_key(nth, wake),
+                // The old entries expire on replacement too (END-10).
+                _ if !same || replaced => wants.each_key(nth, wake),
                 None => {}
-                Some(keys) if keys.touched(*now).len() <= wants.keys(nth) => {
-                    let touched = keys.touched(*now).iter();
-                    let news = touched.filter(|at| keys.is_news(**at, *now));
+                Some(keys) if touched.len() <= wants.keys(nth) => {
+                    let news = touched.iter().filter(|at| keys.is_news(**at, *now));
                     news.for_each(|at| wake(keys.key(*at)));
                 }
                 Some(keys) => wants.each_key(nth, |key| {
@@ -494,7 +574,7 @@ impl Template {
     }
 
     /// Step 2. Stops the members whose key left, then starts those whose key
-    /// came. It runs once at one time, after step 1. Only a panic keeps the
+    /// came. It runs once per turn, after step 1. Only a panic keeps the
     /// others from their stop or start.
     fn replace(&self, turn: &mut Turn<'_>) -> Result<(), Box<Failure>> {
         for nth in 0..turn.own.look.len() {
@@ -576,6 +656,7 @@ impl Template {
         let (frame, others) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
+            parent: None,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
@@ -587,6 +668,11 @@ impl Template {
         if let Some(of_member) = &plan.key {
             let node = frame.again().split(of_member.at).1;
             Out::new(&mut node.out, now).write(key);
+            if turn.walk != 0
+                && let Some(all) = &mut own.publications
+            {
+                all.record(slot, of_member.at.link(), News::Value);
+            }
             for &reader in &of_member.readers {
                 plan.levels.add(frame.due(), reader);
             }
@@ -596,6 +682,7 @@ impl Template {
         #[cfg(test)]
         crate::trial::starts(number);
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
+        cx.walk = turn.walk;
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
@@ -605,7 +692,7 @@ impl Template {
         }
         // It sees each valid input now for the first time (CTRL-2).
         for (port, tell) in self.ports.iter().enumerate() {
-            let (news, _) = tell(&frame.read(), now);
+            let (news, _) = tell(&frame.read(), now, None);
             wake(plan, &mut frame, port, news);
         }
         member.live = true;
@@ -615,6 +702,7 @@ impl Template {
 
     /// Stops the member of a slot. Its values stay until the next turn.
     fn stop_member(&self, turn: &mut Turn<'_>, slot: u32) -> Result<(), Box<Failure>> {
+        let started = turn.started(slot);
         let own = &mut *turn.own;
         own.due.remove(slot);
         own.wants.leave(slot);
@@ -623,16 +711,23 @@ impl Template {
         let (frame, _) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
+            parent: None,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
-            // That may be this cycle, where the graph around ends or fails.
-            started: frame.read().started(),
+            started,
             stops: true,
             others: None,
         };
         let mut frame = frame.inside(&up);
-        let ended = graph::end(&self.plan, &mut frame, turn.now, u32::MAX, turn.given);
+        let ended = graph::end(
+            &self.plan,
+            &mut frame,
+            turn.now,
+            turn.walk,
+            u32::MAX,
+            turn.given,
+        );
         ended.map_err(|failure| self.of_member(failure, turn.keys.key(slot)))
     }
 
@@ -640,21 +735,26 @@ impl Template {
     ///
     /// It holds nothing from one member to the next: neither their number nor
     /// a view of the slab. Either may change in between.
-    fn walk_next(&self, turn: &mut Turn<'_>) -> Option<Result<Walked, Box<Failure>>> {
+    fn walk_next(
+        &self,
+        turn: &mut Turn<'_>,
+        parent: Option<Report<'_>>,
+    ) -> Option<Result<Walked, Box<Failure>>> {
         #[cfg(test)]
         self.disturb_for_trial(turn);
+        let slot = turn.own.due.take()?;
+        let started = turn.started(slot);
         let own = &mut *turn.own;
-        let slot = own.due.take()?;
         #[cfg(test)]
         crate::trial::count(|counts| counts.members += 1);
         let (frame, others) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
+            parent,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
-            // Not "it was never walked": it may have waited in the middle.
-            started: frame.read().started(),
+            started,
             stops: false,
             others: Some(others),
         };
@@ -664,12 +764,16 @@ impl Template {
         let mut cx = Cx::new(turn.now, number, &mut own.hints, true)
             .of(&self.plan, turn.given)
             .wanting(slot, &mut own.wants);
+        cx.walk = turn.walk;
+        if parent.is_some() {
+            cx.publications = own.publications.as_deref_mut();
+        }
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
         if matches!(walked, Ok(Walked::Waits)) {
             own.due.add(slot);
         }
         // Also where it waits or failed: what it wrote stands (ERR-8).
-        let (news, valid) = (self.result)(&frame.read(), turn.now);
+        let (news, valid) = (self.result)(&frame.read(), turn.now, cx.report());
         if news != News::None && turn.keys.held(slot) {
             turn.keys.note(slot, news, valid);
             own.changed = true;
@@ -694,19 +798,20 @@ impl Template {
     }
 
     /// The whole turn, or as much of it as there can be now.
-    fn run(&self, turn: &mut Turn<'_>) -> Result<Walked, Box<Failure>> {
-        if turn.own.turn != turn.now {
-            turn.own.turn = turn.now;
-            self.gather(turn);
+    fn run(&self, turn: &mut Turn<'_>, parent: Option<Report<'_>>) -> Result<Walked, Box<Failure>> {
+        if !turn.own.walking {
+            self.gather(turn, parent);
             self.replace(turn)?;
+            turn.own.walking = true;
         }
-        while let Some(walked) = self.walk_next(turn) {
+        while let Some(walked) = self.walk_next(turn, parent) {
             match walked {
                 Ok(Walked::Done) => {}
                 Ok(Walked::Waits) => return Ok(Walked::Waits),
                 Err(failure) => turn.own.fail(failure)?,
             }
         }
+        turn.own.walking = false;
         turn.own.failed.take().map_or(Ok(Walked::Done), Err)
     }
 
@@ -739,6 +844,23 @@ impl Template {
         }
         turn.own.wakes = Wakes::new();
         let mut first = turn.own.unstopped.take().map_or(Ok(()), Err);
+        // Normally a stop can use the old slots, even for keys that left.
+        // A replacement before gather can have a different slot layout (MAP-7).
+        for split in 0..self.splits.len() {
+            let from = turn.splits[split];
+            if from
+                .keys()
+                .is_some_and(|keys| turn.own.splits[split].replaced(keys))
+            {
+                for (slot, member) in turn.own.members.iter().enumerate() {
+                    let at = &mut turn.own.slots[slot * self.splits.len() + split];
+                    if member.live && is_slot(*at) {
+                        let key = turn.keys.key(slot as u32);
+                        *at = from.slot_at_stop(key, member.valid & 1 << split != 0);
+                    }
+                }
+            }
+        }
         for slot in 0..turn.own.members.len() as u32 {
             if turn.own.members[slot as usize].live {
                 first = first.and(self.stop_member(turn, slot));
@@ -807,6 +929,7 @@ impl<V: Stored> Host<V> {
             unreachable!("nothing replaces the result of a `map`");
         };
         Turn {
+            walk: cx.walk,
             now,
             host,
             splits: self.template.splits(&host, now),
@@ -824,7 +947,7 @@ impl<V: Stored> Host<V> {
         own.wakes.before(now);
         let mut out = Out::new(out, now);
         let mut turn = self.turn(host, out.inside(), own, cx);
-        let failed = match self.template.run(&mut turn) {
+        let failed = match self.template.run(&mut turn, cx.report()) {
             Ok(Walked::Done) => None,
             Ok(Walked::Waits) => return Flow::Waits,
             Err(failure) => Some(failure),
@@ -841,6 +964,9 @@ impl<V: Stored> Host<V> {
         } else {
             News::None
         };
+        if news != News::None {
+            cx.record(self.at.link(), news);
+        }
         // What the other members wrote stands (MAP-12, ERR-8), and the result
         // says so. But it wakes nobody.
         if let Some(failure) = failed {

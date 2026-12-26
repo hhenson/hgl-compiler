@@ -589,7 +589,8 @@ impl<'a> Writer<'a> {
         self.piece.engine.extend(natives::ENGINE);
         self.piece.rules |= native.uses_rules();
         self.piece.fails |= native.fails();
-        let place = place(self.lowered, self.module, at);
+        // ERR-17.3, ERR-17.5: the native node fails at the lifted operation.
+        let place = place(self.lowered, self.module, lifted.at);
         self.nodes.push_str(&node.text(native, &ty, &place));
         node.wired(&ty)
     }
