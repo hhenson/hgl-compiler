@@ -352,6 +352,14 @@ impl Typer<'_> {
         base: Written<'_>,
         hint: Option<&Type>,
     ) -> Expr {
+        // GEN-2b, EXPR-5/8/9: a literal or block tail takes its
+        // parameter's context. A named operand keeps its actual type.
+        let hint = hint.filter(|_| {
+            let node = base.ungrouped();
+            node.aggregate().is_some()
+                || node.contextual_values().next().is_some()
+                || super::inference::contains_contextual_leaf(self.env.program, &node.retain())
+        });
         let (value, source) = self.expression_with_fit(
             &base.retain(),
             hint,

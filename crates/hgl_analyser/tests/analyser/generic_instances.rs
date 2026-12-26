@@ -1116,32 +1116,42 @@ fn graph_instances_propagate_settled_atomic_wrappers() {
 /// deferred call. The member keeps the implicit success read.
 #[test]
 fn graph_instances_read_members_of_settled_results() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-        "struct Item { text: str }\n",
-        "const fn boxed<U>(value: U) -> result<U, error> => ok(value)\n",
-        "fn wrapper<T>(const input: T) -> str {\n",
-        "    let chosen = if predicate(input) { Item(text: \"text\") }\n",
-        "    let outcome = boxed(chosen)\n",
-        "    return outcome.text\n",
-        "}\n",
-        "fn admitted() -> str => wrapper(1)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let instance = instance_called_by(&checked, body(&checked, "admitted"));
-    let Some(Stmt::Return {
-        value: Some(value), ..
-    }) = instance.statements.last()
-    else {
-        panic!("the graph returns the projected field");
-    };
-    let ExprKind::Field { base, .. } = &value.kind else {
-        panic!("the projection survives settlement: {:?}", value.kind);
-    };
-    assert!(matches!(&base.kind, ExprKind::Raised { .. }));
-    assert_eq!(value.ty.to_string(), "str");
+    // IDX-1, GEN-19b/e: all three spellings read Item.text.
+    for read in [
+        "outcome.text",
+        r#"getattr_(outcome, "text")"#,
+        r#"getattr_<Item, str>(outcome, "text")"#,
+    ] {
+        let checked = module(
+            &concat!(
+                "operator predicate<T>(input: T) -> bool\n",
+                "impl const fn predicate<T>(input: T) -> bool => true\n",
+                "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+                "struct Item { text: str }\n",
+                "const fn boxed<U>(value: U) -> result<U, error> => ok(value)\n",
+                "fn wrapper<T>(const input: T) -> str {\n",
+                "    let chosen = if predicate(input) { Item(text: \"text\") }\n",
+                "    let outcome = boxed(chosen)\n",
+                "    return READ\n",
+                "}\n",
+                "fn admitted() -> str => wrapper(1)\n",
+            )
+            .replace("READ", read),
+        );
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let instance = instance_called_by(&checked, body(&checked, "admitted"));
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = instance.statements.last()
+        else {
+            panic!("the graph returns the projected field");
+        };
+        let ExprKind::Field { base, .. } = &value.kind else {
+            panic!("the projection survives settlement: {:?}", value.kind);
+        };
+        assert!(matches!(&base.kind, ExprKind::Raised { .. }));
+        assert_eq!(value.ty.to_string(), "str");
+    }
 }
 
 /// TYPE-9 and EXPR-7: a field uses its atomic base's settled type.

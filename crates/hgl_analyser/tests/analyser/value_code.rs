@@ -1106,3 +1106,36 @@ fn used(p: atomic<Quote>) -> i64 => bad(p) #! name/member.unknown EXPR-7
 "#,
     )]);
 }
+
+/// IDX-2, ERR-3, TYPE-14, GEN-8: omission leaves the published
+/// atomic intact. A result owns its two payload names.
+#[test]
+fn written_projection_owners() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn bid(q: atomic<Quote>?) -> i64 => getattr_<atomic<Quote>, i64>(q, "bid")
+const fn read(r: result<i64, error>) -> i64 {
+    if is_ok(r) { return getattr_<result<i64, error>, i64>(r, "value") }
+    return 0
+}
+const fn wrong(r: result<i64, error>) -> i64 {
+    if is_ok(r) { return getattr_<i64, i64>(r, "value") } #! type/type.mismatch EXPR-5
+    return 0
+}
+const fn narrowed(r: result<i64, error>?) -> i64 {
+    if r != null && is_ok(r) { return getattr_<result<i64, error>, i64>(r, "value") }
+    return 0
+}
+const fn wrapped(r: result<i64, error>?) -> i64 {
+    if r != null && is_ok(r) { return getattr_<i64, i64>(r, "value") } #! type/type.mismatch EXPR-5
+    return 0
+}
+const fn failure(r: result<i64, error>) -> error {
+    if is_err(r) { return getattr_<i64, error>(r, "error") } #! type/type.mismatch EXPR-5
+    return error(message: "absent")
+}
+"#,
+    )]);
+}

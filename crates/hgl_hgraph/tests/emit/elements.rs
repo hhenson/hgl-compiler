@@ -77,3 +77,31 @@ const fn read() -> i64 {
         .1;
     assert!(after_key.contains("{n_hgl}"), "{unit}");
 }
+
+/// IDX-2, EXPR-2, TIME-9: the key changes the row selected by the
+/// parent. A child binding captures the two selectors in the same order.
+#[test]
+fn key_before_parent_selector() {
+    let read = "getitem_(key: { set_key(n)\n 0 }, container: rows[n])";
+    for body in [
+        format!("return {read}"),
+        format!("let child = {read}\n        return child"),
+        format!("return if valid({read}) {{ 1 }} else {{ 0 }}"),
+    ] {
+        let unit = module(&format!(
+            r#"module m
+const fn set_key(var n: i64) {{ n = 1 }}
+fn read(rows: list<list<i64, 2>, 2>) -> i64 {{
+    when all_valid(rows) {{
+        var n = 0
+        {body}
+    }}
+}}
+"#
+        ));
+        let call = "set_key_hgl(n_hgl)";
+        assert_eq!(unit.matches(call).count(), 1, "{unit}");
+        let (_, after) = unit.split_once(call).unwrap();
+        assert!(after.contains("n_hgl"), "{unit}");
+    }
+}

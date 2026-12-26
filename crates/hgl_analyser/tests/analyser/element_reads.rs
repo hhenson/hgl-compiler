@@ -355,21 +355,34 @@ const fn partial(xs: list<i64>?) -> bool => getitem_<list<i64>?>(xs, 0) #! type/
 /// GEN-7, GEN-8: the same checks apply after a graph's arguments settle.
 #[test]
 fn settled_written_index_types() {
-    for (types, finding) in [
-        ("list<i64>, T, i64", ""),
-        ("list<i64>, str, i64", "#! type/type.mismatch EXPR-5"),
-        ("list<i64>, T, bool", "#! type/type.mismatch EXPR-5"),
+    for (rows, types, finding) in [
+        ("list<i64>", "list<i64>, T, i64", ""),
+        (
+            "list<i64>",
+            "list<i64>, str, i64",
+            "#! type/type.mismatch EXPR-5",
+        ),
+        (
+            "list<i64>",
+            "list<i64>, T, bool",
+            "#! type/type.mismatch EXPR-5",
+        ),
+        (
+            "result<list<i64>, error>",
+            "result<list<i64>, error>, i64, i64",
+            "",
+        ),
     ] {
         let source = format!(
             r#"module m
 operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => true
 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
-fn read<T>(const input: T, const rows: list<i64>) -> i64 {{
+fn read<T>(const input: T, const rows: {rows}) -> i64 {{
     let chosen = if predicate(input) {{ rows }}
     return getitem_<{types}>(chosen, 0)
 }}
-fn used(const rows: list<i64>) -> i64 => read(1, rows) {finding}
+fn used(const rows: {rows}) -> i64 => read(1, rows) {finding}
 "#
         );
         marked(&[("m.hgl", &source)]);
@@ -484,4 +497,72 @@ const fn inferred() -> i64 {
         });
         assert_eq!(order, ["key", "list"], "{name}");
     }
+}
+
+/// IDX-1, IDX-3, GEN-2b, EXPR-5/8/9: the written type reaches
+/// aggregate entries and the value at the end of a block.
+#[test]
+fn contextual_projection_literals() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn pair() -> f64 => getitem_<tuple<f64, i64>, i64, f64>((1, 2), 0)
+const fn braces() -> f64 => getitem_<dict<str, f64>>({"x": 1}, "x")
+const fn tail() -> f64 => getitem_<tuple<f64, i64>>({ let n = 2
+    (1, n)
+}, 0)
+const fn wrong(n: str) -> f64 => getitem_<tuple<f64, i64>>((n, 2), 0) #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}
+
+/// IDX-1, IDX-6, TYPE-5, GEN-8/19d: the schema decides whether the
+/// braces denote a struct even where the field name also denotes a key.
+#[test]
+fn contextual_projection_schema() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Track { x: i64 }
+impl const fn getitem_(container: Track, key: i64) -> i64 => container.x
+const fn item(x: str) -> i64 => getitem_<Track>({x: 1}, 0)
+const fn field(x: str) -> i64 => getattr_<Track, i64>({x: 1}, "x")
+const fn dictionary(x: str) -> i64 => getitem_<dict<str, i64>>({x: 1}, x)
+"#,
+    )]);
+    assert_eq!(
+        super::common::selected(&checked, "item"),
+        ["getitem_(Track, i64)"]
+    );
+    assert_eq!(reads(&checked, "dictionary").len(), 1);
+}
+
+/// GEN-7/8, TYPE-3, ERR-3: the owner and the result are separate
+/// constraints on a projection whose type or category settles later.
+#[test]
+fn settled_projection_constraints() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Box<U> { item: U }
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn read<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { 1 }
+    let b = Box(item: chosen)
+    return getattr_<Box<str>, i64>(b, "item")
+}
+fn used() -> i64 => read(1) #! type/type.mismatch EXPR-5
+operator probe<T>(input: T) -> result<i64, error>
+impl const fn probe<T>(input: T) -> result<i64, error> => ok(7)
+impl fn probe(input: i64) -> result<i64, error> { when { return ok(input) } }
+fn guarded<T>(const input: T) -> i64 {
+    let outcome = probe(input)
+    if is_ok(outcome) { return getattr_<result<i64, error>, bool>(outcome, "value") }
+    return 0
+}
+fn ordinary() -> i64 => guarded("s") #! type/type.mismatch EXPR-5
+"#,
+    )]);
 }

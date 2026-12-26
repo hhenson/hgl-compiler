@@ -1533,11 +1533,11 @@ impl<'a> Typer<'a> {
                 .collect(),
             declined: given.declined.clone(),
         });
-        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
-        // be a list, a dictionary or a tuple.
+        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
+        // this call a member or index read before candidate selection.
         if callable.is_none()
             && let Some(read) =
-                self.settled_index_read(deferred, list.view(), &name, written.as_ref(), arguments)
+                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
         {
             return Some(read);
         }

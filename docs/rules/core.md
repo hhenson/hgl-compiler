@@ -514,19 +514,31 @@ hgraph: done
 
 ## IDX-1
 
-analyser: unscheduled
+analyser: partial
+
+- The written `getitem_` and constant-name `getattr_` calls use the same reads as brackets and dots on built-in collections and structs. The owner gives a literal its schema (GEN-19, #3120). Tested in `element_reads` and `value_code`.
+- Binding bracket and dot syntax to program candidates remains open (#1283).
 
 hgraph: unscheduled
 
 ## IDX-2
 
-analyser: unscheduled
+analyser: partial
 
-hgraph: unscheduled
+- Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
+- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+
+hgraph: partial
+
+- A hook evaluates nested selectors in written order, both at a read and when binding a child (EXPR-2, TIME-9, #3120). Tested in `emit/elements.rs`.
+- Collection entries of `out` and the remaining capability and property forms still need support.
 
 ## IDX-3
 
-analyser: unscheduled
+analyser: partial
+
+- Checks list indices, fixed bounds and constant tuple positions. The written container type supplies tuple element types, and a fixed list keeps its bounds when passed as an unsized list (EXPR-7, EXPR-8, #3120). Tested in `element_reads` and `negative_indices`.
+- List and tuple indexing still uses the language read directly. Binding the corresponding core candidates remains open (#1283).
 
 hgraph: unscheduled
 
@@ -553,7 +565,10 @@ hgraph: unscheduled
 
 ## IDX-6
 
-analyser: unscheduled
+analyser: partial
+
+- A written `getitem_` can select a program candidate for a struct. Built-in collections keep their own reads. Graph instances check the settled owner, key and result types (GEN-7, GEN-19, #3120). Tested in `element_reads` and `generic_instances`.
+- Candidate binding for bracket and dot syntax remains open (#1283), including selection between temporal and lifted value candidates.
 
 hgraph: partial
 

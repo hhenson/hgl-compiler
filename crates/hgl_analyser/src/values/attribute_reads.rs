@@ -46,7 +46,11 @@ impl<'a> Typer<'a> {
             // The value is read once to learn its type. The read is
             // taken back when the language has no member of it to read.
             let mark = self.mark();
-            let base = self.projection_base(value);
+            // TYPE-5, GEN-8: a written schema decides whether braces
+            // construct the owner or form a dictionary.
+            let types = self.written_types(call, callee, public, generics);
+            let hint = types.as_ref().and_then(|[owner, _]| owner.as_ref());
+            let base = self.projection_base_with_hint(value, hint);
             if !language_member(&base.ty, &read)
                 && !self.generic_struct(owner_shape(&base.ty), &read)
             {
@@ -59,26 +63,7 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-            // GEN-7: each instance reads the body again, where the name is
-            // its value. The read of a generic struct's field is left to the
-            // instances by `member_of`.
-            if matches!(read, MemberName::Instance(_)) {
-                self.results.defer_field_loop();
-            }
-            let Some([owner, field_type]) = self.written_types(call, callee, public, generics)
-            else {
-                return Some((ExprKind::Unread, Type::Unknown));
-            };
-            if !self.owner_as_written(&base, owner.as_ref(), &read, at) {
-                return Some((ExprKind::Unread, Type::Unknown));
-            }
-            let MemberName::Field(field) = read else {
-                return Some(self.awaited_member(base, name, at));
-            };
-            let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
-            // GEN-8: V is the type of the field. The read stays as the dot
-            // gives it, for its own checks in a hook (TIME-1, FN-16).
-            return Some(self.written_result(field_type, kind, ty, call.at()));
+            return Some(self.projected_member(call, base, name, read, types));
         }
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
@@ -106,12 +91,44 @@ impl<'a> Typer<'a> {
         Some((ExprKind::Unread, ty))
     }
 
-    /// GEN-19d condition 1, GEN-19e condition 5: `getitem_(x, k)` of a list,
+    /// IDX-1, GEN-7/8: apply the same owner and result checks at
+    /// the written read and when a graph discovers a struct later.
+    fn projected_member(
+        &mut self,
+        call: Written<'_>,
+        base: Expr,
+        name: Written<'_>,
+        read: MemberName,
+        types: Option<[Option<Type>; 2]>,
+    ) -> (ExprKind, Type) {
+        let at = name.at();
+        // GEN-7: each instance reads the body again, where the name is
+        // its value. The read of a generic struct's field is left to the
+        // instances by `member_of`.
+        if matches!(read, MemberName::Instance(_)) {
+            self.results.defer_field_loop();
+        }
+        let Some([owner, field_type]) = types else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        if !self.owner_as_written(&base, owner.as_ref(), &read, at) {
+            return (ExprKind::Unread, Type::Unknown);
+        }
+        let MemberName::Field(field) = read else {
+            return self.awaited_member(base, name, at);
+        };
+        let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
+        // GEN-8: V is the type of the field. The read stays as the dot
+        // gives it, for its own checks in a hook (TIME-1, FN-16).
+        self.written_result(field_type, kind, ty, call.at())
+    }
+
+    /// IDX-3, IDX-6, GEN-19d condition 1, GEN-19e condition 5: `getitem_(x, k)` of a list,
     /// a dictionary or a tuple, or of the `T?` or the `result` of one, "binds
     /// as `x[k]` does", whatever candidates are declared. `None` leaves the
     /// call to the operator's candidates (GEN-5): a container of another
     /// type, and one whose type is known only later
-    /// ([`Typer::settled_index_read`]).
+    /// ([`Typer::settled_projection`]).
     pub(super) fn written_index_read(
         &mut self,
         call: Written<'a>,
@@ -124,14 +141,7 @@ impl<'a> Typer<'a> {
         // pairs. Give it C before deciding which read the call denotes.
         let mark = self.mark();
         let types = self.written_types(call, callee, public, generics);
-        let owner = types
-            .as_ref()
-            .and_then(|[c, _, _]| c.as_ref())
-            .filter(|ty| indexes(ty));
-        let hint = owner.filter(|_| {
-            container.ungrouped().retain().sequence()
-                || super::inference::contains_contextual_leaf(self.env.program, &container.retain())
-        });
+        let owner = types.as_ref().and_then(|[c, _, _]| c.as_ref());
         // EXPR-2: a key written first can assign a place the container
         // reads. Without C, probe for the key's context and undo the probe.
         let key_first = self.key_first(call, key);
@@ -151,7 +161,7 @@ impl<'a> Typer<'a> {
         } else {
             (key, None)
         };
-        let base = self.projection_base_with_hint(container, hint);
+        let base = self.projection_base_with_hint(container, owner);
         if !indexes(&base.ty) {
             self.take_back(mark, false);
             return None;
@@ -159,13 +169,13 @@ impl<'a> Typer<'a> {
         Some(self.projected_index(base, key, first, types, call.at(), key_first))
     }
 
-    /// [`Typer::written_index_read`] of a call `deferred` in a graph, whose
-    /// arguments, `arguments`, gained their types in its instance (GEN-7).
+    /// GEN-7, GEN-19b/d/e: classify a written projection again with
+    /// its settled operands before looking for a program candidate.
     ///
     /// A key that takes its type from its place, `.buy` or `[]`, is read here
     /// as what the container's key is (EXPR-5, EXPR-9). Any other has been
     /// read, and is not read twice.
-    pub(super) fn settled_index_read(
+    pub(super) fn settled_projection(
         &mut self,
         deferred: &DeferredOperator,
         call: Written<'_>,
@@ -175,8 +185,6 @@ impl<'a> Typer<'a> {
     ) -> Option<(ExprKind, Type)> {
         let operator = deferred.identity;
         let named = [operator.declaration];
-        let (public, container, key) =
-            self.projection_operands(call, CoreName::GetItem, (operator.module, &named))?;
         let read = |node: Written<'_>| {
             let at = node.at();
             arguments
@@ -184,6 +192,19 @@ impl<'a> Typer<'a> {
                 .zip(&deferred.contextual)
                 .find(|(given, _)| given.value.at == at)
         };
+        let found = (operator.module, named.as_slice());
+        if let Some((public, value, name)) =
+            self.projection_operands(call, CoreName::GetAttr, found)
+        {
+            let member = self.member_name(name)?;
+            let base = &read(value)?.0.value;
+            if !language_member(&base.ty, &member) {
+                return None;
+            }
+            let types = self.written_types(call, callee, public, generics);
+            return Some(self.projected_member(call, base.clone(), name, member, types));
+        }
+        let (public, container, key) = self.projection_operands(call, CoreName::GetItem, found)?;
         let base = read(container)?.0.value.clone();
         if !indexes(&base.ty) {
             return None;
@@ -223,7 +244,11 @@ impl<'a> Typer<'a> {
             return unread;
         }
         let (kind, ty) = self.index_of(base, key, value);
-        let (kind, ty) = self.written_result(result, kind, ty, at);
+        let (kind, ty) = if self.modes.graph() && pending_tuple_entry(&kind) {
+            (kind, ty)
+        } else {
+            self.written_result(result, kind, ty, at)
+        };
         if key_first {
             return self.hold_index(kind, ty, at);
         }
@@ -299,10 +324,10 @@ impl<'a> Typer<'a> {
     /// after operator selection. Check the written arguments independently
     /// of the destination of the read.
     pub(super) fn check_settled_projection(&mut self, value: &Expr) {
-        let Some(given) = self
-            .retained_operand(super::Read::Generics, value.at)
-            .and_then(|call| self.env.call_of(call.owner, call.used))
-        else {
+        let Some(call) = self.retained_operand(super::Read::Generics, value.at) else {
+            return;
+        };
+        let Some(given) = self.env.call_of(call.owner, call.used) else {
             return;
         };
         let map: Vec<_> = self
@@ -317,13 +342,32 @@ impl<'a> Typer<'a> {
         });
         // Both calls write C first and V last. Only getitem_ has K.
         let [owner, second, third] = std::array::from_fn(|_| types.next().flatten());
-        let result = if let ExprKind::Index { base, index } = &value.kind {
-            if !self.check_index_types(base, owner.as_ref(), second.as_ref(), index.at) {
-                return;
+        let result = match &value.kind {
+            ExprKind::Index { base, index } => {
+                if !self.check_index_types(
+                    original_operand(base),
+                    owner.as_ref(),
+                    second.as_ref(),
+                    index.at,
+                ) {
+                    return;
+                }
+                third
             }
-            third
-        } else {
-            second
+            ExprKind::Field { base, .. } | ExprKind::Payload { result: base, .. } => {
+                if let Some((_, name)) = self.member_call(call)
+                    && !self.owner_as_written(
+                        original_operand(base),
+                        owner.as_ref(),
+                        &name,
+                        value.at,
+                    )
+                {
+                    return;
+                }
+                second
+            }
+            _ => return,
         };
         self.check_written(result.as_ref(), value.ty.omission_removed(), value.at);
     }
@@ -366,8 +410,17 @@ impl<'a> Typer<'a> {
         let Some(written) = written else {
             return true;
         };
-        let read = owner_shape(&base.ty);
-        if !self.admits(written, &base.ty) && !self.admits(written, read) {
+        // IDX-2, ERR-3: value and error belong to the result itself.
+        // TYPE-14: the optional input publishes its atomic without the ?.
+        let published = base.ty.omission_removed();
+        let read = if matches!(name, MemberName::Field(field) if matches!(field.as_str(), "value" | "error"))
+            && matches!(published, Type::Result { .. })
+        {
+            published
+        } else {
+            owner_shape(published)
+        };
+        if !self.admits(written, published) && !self.admits(written, read) {
             self.written_mismatch(written, &base.ty, base.at);
             return false;
         }
@@ -489,6 +542,36 @@ impl<'a> Typer<'a> {
                     })
             })
     }
+}
+
+/// GEN-7/8, EXPR-8: C gives a tuple literal its target types before
+/// every element has settled. Check V when the instance fits the
+/// selected element to its target. Tuple positions are normalised.
+pub(super) fn pending_tuple_entry(kind: &ExprKind) -> bool {
+    let ExprKind::Index { base, index } = kind else {
+        return false;
+    };
+    let (ExprKind::Tuple(items), ExprKind::Literal(hir::Value::Int(position))) =
+        (&super::lifting::block_tail(base).kind, &index.kind)
+    else {
+        return false;
+    };
+    usize::try_from(*position)
+        .ok()
+        .and_then(|position| items.get(position))
+        .is_some_and(|entry| !super::fit::whole(&entry.ty))
+}
+
+/// ERR-12/15: a settled read can already carry the implicit reads
+/// introduced by the projection. Its written owner constrains the operand
+/// before those reads, just as it did at the original call.
+fn original_operand(mut base: &Expr) -> &Expr {
+    while let ExprKind::Raised { result: inner, .. } | ExprKind::NullRead { value: inner, .. } =
+        &base.kind
+    {
+        base = inner;
+    }
+    base
 }
 
 /// True when brackets of a value of `ty` are the language's own (GEN-19,
