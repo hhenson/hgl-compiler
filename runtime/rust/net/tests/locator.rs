@@ -865,6 +865,53 @@ fn unverified_reports_and_old_epochs_cannot_displace_new_grants() {
     assert_eq!(w.locator.owner(NAME), Some(&current));
 }
 
+// #3534.4. The caller can skip entire ranges. A gap in the previous
+// range needs the issuance record. Future numbers fail even without it.
+#[test]
+fn caller_reserves_a_higher_range_and_unissued_numbers_are_errors() {
+    use hgl_net::{Error, Grant};
+    let mut w = World::new(settings());
+    let first = w.grant_a();
+    w.clients[A].disconnect(w.now, peer(A)).unwrap();
+    w.locator = Locator::new(w.now, 9, settings()).unwrap();
+    let p = rejoin(&mut w, A, 0);
+    let report = w.request(A);
+    let with_number = |number: u64| {
+        let mut bytes = report.clone();
+        let start = bytes.len() - size_of::<u64>();
+        bytes[start..].copy_from_slice(&number.to_be_bytes());
+        bytes
+    };
+    let base = 9_u64 << 32;
+    let gap = with_number(first.grant.0 + 1);
+    assert_eq!(
+        w.locator
+            .receive(w.now, p, &gap, |_, owner| owner == &first),
+        Err(Error::Unexpected("unverified grant"))
+    );
+    for number in [1 << 32, base, base + 1, u64::MAX] {
+        assert_eq!(
+            w.locator
+                .receive(w.now, p, &with_number(number), |_, _| true),
+            Err(Error::Unexpected("unissued grant"))
+        );
+        assert_eq!(w.locator.owner(NAME), None);
+    }
+    w.locator.connect(w.now, peer(B)).unwrap();
+    w.claim(B);
+    assert_eq!(w.locator.owner(NAME).unwrap().grant, Grant(base + 1));
+    assert_eq!(
+        w.locator
+            .receive(w.now, p, &with_number(base + 2), |_, _| true),
+        Err(Error::Unexpected("unissued grant"))
+    );
+    w.locator
+        .receive(w.now, p, &report, |_, owner| owner == &first)
+        .unwrap();
+    assert_eq!(w.locator.owner(NAME).unwrap().process, process(B));
+    assert!(matches!(w.notice_from(p), Some(Notice::Retired(..))));
+}
+
 // #3534.1,2. Distinguish a lost grant from a lost acknowledgement.
 // After replacement the retry must never start the former owner.
 #[test]

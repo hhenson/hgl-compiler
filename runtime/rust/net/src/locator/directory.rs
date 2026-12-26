@@ -50,6 +50,8 @@ pub struct Locator {
 
 impl Locator {
     /// Start empty in a fresh, externally reserved, strictly increasing epoch.
+    /// The caller reserves the upper 32 bits for this start (#3534.4).
+    /// The lower 32 bits run from one through `u32::MAX`, without wrapping.
     pub fn new(now: Time, epoch: u32, settings: Settings) -> Result<Self, Error> {
         Ok(Self {
             settings: settings.validate()?,
@@ -115,8 +117,8 @@ impl Locator {
     }
 
     /// Process discovery bytes on the authenticated session. The engine
-    /// verifies a previous epoch's grant against the identity, name and
-    /// address before it can change the recovered directory.
+    /// verifies that a previous epoch actually issued the grant for this
+    /// identity, name and address. A reserved range may have unused numbers.
     pub fn receive(
         &mut self,
         now: Time,
@@ -147,6 +149,11 @@ impl Locator {
                 }
                 let current = self.owner(&name).cloned();
                 if let Some(grant) = grant {
+                    // #3534.4. No range issues its zero counter. Neither a
+                    // report nor its verifier may advance our own counter.
+                    if grant.0 as u32 == 0 || grant > self.high_water() {
+                        return Err(Error::Unexpected("unissued grant"));
+                    }
                     let report = Owner {
                         process,
                         grant,
@@ -158,7 +165,7 @@ impl Locator {
                             Some(peer.session);
                     } else if current.as_ref().is_some_and(|o| o.grant > grant) {
                         self.decision(process, &name);
-                    } else if grant.0 >> 32 >= u64::from(self.epoch)
+                    } else if grant.0 >> 32 == u64::from(self.epoch)
                         || current.as_ref().is_some_and(|o| o.grant == grant)
                         || !verify(&name, &report)
                     {
@@ -184,6 +191,10 @@ impl Locator {
         }
         self.connection(peer)?.session.commit();
         Ok(())
+    }
+
+    fn high_water(&self) -> Grant {
+        Grant((u64::from(self.epoch) << 32) | u64::from(self.counter))
     }
 
     fn decision(&mut self, process: ProcessId, name: &str) {
@@ -266,11 +277,10 @@ impl Locator {
                 .counter
                 .checked_add(1)
                 .ok_or(Error::Unexpected("renew locator epoch"))?;
-            let grant = Grant((u64::from(self.epoch) << 32) | u64::from(self.counter));
             let owner = Owner {
                 process: *process,
-                grant,
                 address: address.clone(),
+                grant: self.high_water(),
             };
             self.install(name, owner.clone());
             self.decision(owner.process, name);
