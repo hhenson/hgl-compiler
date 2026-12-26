@@ -26,7 +26,7 @@ use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
-use crate::declared::{same_type, substitute_within};
+use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
 use crate::program::{Declaration, OperatorRef, REQUEST_TIMEOUT, Role};
 use crate::types::{
@@ -278,11 +278,13 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        // GEN-6d, GEN-7b.4: an unarrowed requirement leaves the public
-        // result intact. Only a genuinely open result can wait.
+        // FN-17b, GEN-6d.4: a fixed result must agree with the template.
+        // A candidate can also give the plain value of a nullable or result.
         if let Some(expected) = &template.result
             && let Some(fixed) = super::requirements::determined_public_result(public)
-            && !self.admits(expected, &fixed)
+            && !agree(expected, &fixed)
+            && !matches!(&fixed, Type::Nullable(value) | Type::Result { value, .. }
+                if agree(expected, value))
         {
             return false;
         }

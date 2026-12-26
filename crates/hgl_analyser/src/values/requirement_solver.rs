@@ -84,7 +84,7 @@ impl RequiredOption {
 
 /// What a requirement asks for beside its types and its result. It is part
 /// of what makes two requirements the same one (GEN-16d).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Asking {
     /// The options named, in the order of their names.
     pub(super) options: Vec<RequiredOption>,
@@ -93,6 +93,21 @@ pub(super) struct Asking {
     /// FN-17c: a void callback requires no result. An omitted requirement
     /// arrow alone leaves the result unconstrained.
     pub(super) void_callback: bool,
+}
+
+/// GEN-16d.2: two constants with the same first reading may reach
+/// different candidates. Compare every viable context for a repeat.
+impl PartialEq for Asking {
+    fn eq(&self, other: &Self) -> bool {
+        self.temporal == other.temporal
+            && self.void_callback == other.void_callback
+            && self.options == other.options
+            && self
+                .options
+                .iter()
+                .zip(&other.options)
+                .all(|(a, b)| a.same_readings(b))
+    }
 }
 
 /// A requirement under test: its operator, the types it is supplied
@@ -1478,17 +1493,7 @@ impl Solver {
             && let Some((index, answer)) = self
                 .admission_answered
                 .as_ref()
-                .and_then(|cache| {
-                    cache.iter().position(|(tested, _)| {
-                        tested == key
-                            && tested
-                                .3
-                                .options
-                                .iter()
-                                .zip(&key.3.options)
-                                .all(|(a, b)| a.same_readings(b))
-                    })
-                })
+                .and_then(|cache| cache.iter().position(|(tested, _)| tested == key))
                 .map(|index| {
                     (
                         index,

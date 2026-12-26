@@ -278,14 +278,10 @@ impl Typer<'_> {
         expected: &RequiredOption,
         given: &[Given],
     ) -> bool {
-        if let (Argument::Constant(_), Argument::Constant(wanted)) =
-            (&supplied.given, &expected.given)
-        {
-            // EXPR-5, GEN-16i: the stated constant supplies the context,
-            // regardless of the order of candidates.
-            return self
-                .given_constant(&supplied.node, Some(&expected.ty))
-                .is_ok_and(|value| value.same(&wanted.value) == Some(true));
+        if let (Some(actual), Some(stated)) = (&supplied.readings, &expected.readings) {
+            // GEN-16i, EXPR-5: the two expressions can share any stated
+            // context, regardless of the order of candidates.
+            return stated.fits.iter().any(|fit| actual.fits.contains(fit));
         }
         supplied == expected
             || matches!(
@@ -323,9 +319,14 @@ impl Typer<'_> {
         let text = constant_text(node);
         let read =
             |expected: Option<&Type>| self.typed_in_scope(node.view(), expected, &parameter, bound);
-        let original = read(None).ok().map(|value| Constant {
-            text: text.clone(),
-            value: value.value,
+        let original = read(None).ok().and_then(|value| {
+            Some((
+                value.ty()?.clone(),
+                Constant {
+                    text: text.clone(),
+                    value: value.value,
+                },
+            ))
         });
         let mut fits = Vec::with_capacity(types.len());
         for ty in types {
@@ -390,7 +391,9 @@ impl Typer<'_> {
                             .required_option_readings(&node, types, parameters, bound)
                             .inspect_err(|why| unvalued.set(Some(*why)))
                             .ok()?;
-                        let (ty, constant) = read.fits.first()?.clone();
+                        // GEN-15: even an empty fit set is evidence when the
+                        // expression is known. Every candidate will reject it.
+                        let (ty, constant) = read.fits.first().or(read.original.as_ref())?.clone();
                         readings = Some(std::sync::Arc::new(read));
                         (Argument::Constant(constant), ty)
                     }
@@ -434,7 +437,14 @@ impl Typer<'_> {
             .map(|option| {
                 let value = crate::hir::Expr {
                     kind: crate::hir::ExprKind::Unread,
-                    ty: option.ty.clone(),
+                    // GEN-2b, GEN-12: infer an open slot from the expression,
+                    // independent of the first candidate's declared type.
+                    ty: option
+                        .readings
+                        .as_ref()
+                        .and_then(|read| read.original.as_ref())
+                        .map_or(&option.ty, |(ty, _)| ty)
+                        .clone(),
                     at: option.node.at(),
                     category: match option.given {
                         Argument::Constant(_) => crate::hir::ValueCategory::Value,
@@ -445,6 +455,36 @@ impl Typer<'_> {
                 option.argument(known.name_key(&option.name, true), value)
             })
             .collect()
+    }
+
+    /// GEN-16d: a call can also start a repeat. Keep the same contextual
+    /// readings as for a requirement, using the call's own bindings.
+    fn call_option_readings(
+        &self,
+        given: &Given,
+        types: Vec<Type>,
+        text: &str,
+    ) -> std::sync::Arc<OptionReadings> {
+        let read = |expected: Option<&Type>| {
+            let value = self.option_constant(given, expected)?.ok()?;
+            Some(Constant {
+                text: text.into(),
+                value,
+            })
+        };
+        let original = read(None).map(|value| (given.ty().clone(), value));
+        let fits = types
+            .into_iter()
+            .filter_map(|ty| {
+                let value = read(Some(&ty))?;
+                Some((ty, value))
+            })
+            .collect();
+        std::sync::Arc::new(OptionReadings {
+            fits,
+            original,
+            scope: None,
+        })
     }
 
     /// What a call of the operator `public` with the arguments `given` asks
@@ -464,17 +504,26 @@ impl Typer<'_> {
             .filter_map(|given| {
                 let name = given.key.name()?.to_string();
                 let node = given.node.clone()?;
+                let mut readings = None;
                 let (given, ty) =
                     match declared(self.env.program, self.env.test_candidates, operator, &name) {
                         Declared::Constant(types) => {
-                            let read = types.into_iter().find_map(|ty| {
-                                let value = self.option_constant(given, Some(&ty))?.ok()?;
-                                Some((value, ty))
-                            });
-                            let (value, ty) = read
-                                .unwrap_or_else(|| (ConstantValue::Unknown, given.ty().clone()));
                             let text = constant_text(&node);
-                            (Argument::Constant(Constant { text, value }), ty)
+                            let read = given
+                                .constant
+                                .clone()
+                                .unwrap_or_else(|| self.call_option_readings(given, types, &text));
+                            let (ty, value) = read.fits.first().cloned().unwrap_or_else(|| {
+                                (
+                                    given.ty().clone(),
+                                    Constant {
+                                        text,
+                                        value: ConstantValue::Unknown,
+                                    },
+                                )
+                            });
+                            readings = Some(read);
+                            (Argument::Constant(value), ty)
                         }
                         _ => {
                             // EXPR-5: an integer literal is an `f64` where the
@@ -486,7 +535,7 @@ impl Typer<'_> {
                         }
                     };
                 Some(RequiredOption {
-                    readings: None,
+                    readings,
                     name,
                     node,
                     given,

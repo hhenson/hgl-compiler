@@ -1102,3 +1102,170 @@ fn a_stated_constant_fits_literals_in_both_candidate_orders() {
         );
     }
 }
+
+/// GEN-6d.4, GEN-7b.4: an arrow can state the plain result of a candidate.
+#[test]
+fn an_arrow_can_select_the_plain_callback_result() {
+    for result in ["i64?", "result<i64, error>"] {
+        assert_found(
+            &[
+                &format!("operator measure<T>(x: T) -> {result}"),
+                "impl const fn measure(x: i64) -> i64 => x",
+                "const fn run_val<T>(f: const fn(T) -> i64, x: T) -> i64 => f(x)",
+                "const fn good<T>(x: T) -> i64 requires measure(T) -> i64 => run_val(measure, x)",
+                "const GOOD: i64 = good(1)",
+            ],
+            &[],
+        );
+    }
+}
+
+/// FN-17b.1, GEN-7b: callback results must agree before instantiation.
+#[test]
+fn a_fixed_callback_result_does_not_widen() {
+    assert_found(
+        &[
+            "operator measure<T>(x: T) -> i64",
+            "impl const fn measure(x: i64) -> i64 => x",
+            "const fn run_val<T>(f: const fn(T) -> i64?, x: T) -> i64? => f(x)",
+            "const fn bad<T>(x: T) -> i64? requires measure(T) => run_val(measure, x)",
+            "const fn exact<T>(f: const fn(T) -> i64, x: T) -> i64 => f(x)",
+            "const fn good<T>(x: T) -> i64 requires measure(T) => exact(measure, x)",
+            "const GOOD: i64 = good(1)",
+        ],
+        &["m.hgl:5:62 type/type.mismatch FN-17"],
+    );
+}
+
+/// GEN-15, GEN-16h.3: a known incompatible option makes the call false.
+#[test]
+fn negation_accepts_an_option_with_no_viable_reading() {
+    assert_found(
+        &[
+            "operator paced<T>(v: T) -> T",
+            "impl const fn paced<const step: bool>(v: str) -> str => v",
+            "const fn skip<T, const N: T>() -> bool requires !(paced{step: N}(str) -> str) => true",
+            "const GOOD: bool = skip<i64, 1>()",
+            "const BAD: bool = skip<bool, true>()",
+        ],
+        &["m.hgl:6:19 constraint/requires.unmet GEN-3"],
+    );
+}
+
+/// GEN-2b, GEN-12, GEN-16h.3: infer U from the first declared option.
+#[test]
+fn two_dependent_options_infer_a_shared_type() {
+    for (good, bad) in [
+        ("first: 1, second: 2", "first: 1, second: \"x\""),
+        ("second: 2, first: 1", "second: \"x\", first: 1"),
+    ] {
+        assert_found(
+            &[
+                "operator both<V>(v: V) -> i64",
+                "impl const fn both<U, const first: U, const second: U>(v: i64) -> i64 => v",
+                &format!("const fn good<T>(v: T) -> i64 requires both{{{good}}}(T) -> i64 => 1"),
+                &format!("const fn bad<T>(v: T) -> i64 requires both{{{bad}}}(T) -> i64 => 1"),
+                "const GOOD: i64 = good(1)",
+                "const BAD: i64 = bad(1)",
+            ],
+            &[
+                "m.hgl:4:40 warning/requires.unused GEN-16i",
+                "m.hgl:5:39 warning/requires.unused GEN-16i",
+                "m.hgl:7:18 constraint/requires.unmet GEN-3",
+            ],
+        );
+    }
+}
+
+/// EXPR-5, GEN-6f, GEN-16h.3: the guard sees the rounded f64 value.
+#[test]
+fn a_guard_reads_the_fitted_dependent_option() {
+    assert_found(
+        &[
+            "operator pick<T>(v: T) -> T",
+            "impl const fn pick<U, const fallback: U>(v: U) -> U requires fallback == 9007199254740992.0 => v",
+            "const fn take<T>(v: T) -> T requires pick{fallback: 9007199254740993}(T) -> T => v",
+            "const fn real<T>(v: T) -> T requires pick{fallback: 9007199254740992.0}(T) -> T => v",
+            "const GOOD: f64 = take(1.0)",
+            "const EXACT: f64 = real(1.0)",
+            "const BAD: i64 = take(1)",
+        ],
+        &[
+            "m.hgl:4:38 warning/requires.unused GEN-16i",
+            "m.hgl:5:38 warning/requires.unused GEN-16i",
+            "m.hgl:8:18 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-16d.2, GEN-16e: only a repeat with the same viable readings cycles.
+#[test]
+fn active_requirements_separate_literal_and_typed_options() {
+    for step in ["STEP", "1"] {
+        let guarded = format!(
+            "impl const fn paced<const step: f64>(v: str) -> str requires !(paced{{step: {step}}}(str) -> str) => v"
+        );
+        for (first, second) in [
+            (INTEGER_STEP, guarded.as_str()),
+            (guarded.as_str(), INTEGER_STEP),
+        ] {
+            let expected = if step == "1" {
+                "m.hgl:6:43 constraint/requires.cycle GEN-16"
+            } else {
+                "m.hgl:6:43 warning/requires.unused GEN-16i"
+            };
+            assert_found(
+                &[
+                    "const STEP: i64 = 1",
+                    "operator paced<T>(v: T) -> T",
+                    first,
+                    second,
+                    "const fn check_it(v: str) -> str requires paced{step: 1}(str) -> str => v",
+                    "const OUT: str = check_it(\"x\")",
+                ],
+                &[expected],
+            );
+        }
+    }
+}
+
+/// GEN-16i.2: the stated literal can match the typed use as i64.
+#[test]
+fn a_stated_literal_fits_typed_uses_in_both_candidate_orders() {
+    for (first, second) in [(INTEGER_STEP, FLOAT_STEP), (FLOAT_STEP, INTEGER_STEP)] {
+        assert_found(
+            &[
+                "const STEP: i64 = 1",
+                "operator paced<T>(v: T) -> T",
+                first,
+                second,
+                "const fn typed<T>(v: T) -> T requires paced{step: 1}(T) -> T => paced{step: STEP}(v)",
+            ],
+            &[],
+        );
+    }
+}
+
+/// GEN-16d.2, GEN-13: a dependent slot can also exclude a typed constant.
+#[test]
+fn a_dependent_option_can_rule_out_a_repeat() {
+    for step in ["STEP", "1"] {
+        let expected = if step == "1" {
+            "m.hgl:5:43 constraint/requires.cycle GEN-16"
+        } else {
+            "m.hgl:5:43 warning/requires.unused GEN-16i"
+        };
+        assert_found(
+            &[
+                "const STEP: i64 = 1",
+                "operator paced<T>(v: T) -> T",
+                &format!(
+                    "impl const fn paced<U, const step: U>(v: U) -> U requires !(paced{{step: {step}}}(f64) -> f64) => v"
+                ),
+                "const fn check_it(v: f64) -> f64 requires paced{step: 1}(f64) -> f64 => v",
+                "const OUT: f64 = check_it(0.5)",
+            ],
+            &[expected],
+        );
+    }
+}

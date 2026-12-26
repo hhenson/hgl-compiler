@@ -2834,7 +2834,7 @@ impl<'a> Typer<'a> {
             requirement.operator == operator
                 && requirement.operands.iter().eq(operands.iter().copied())
                 && match (&requirement.result, result) {
-                    (Some(stated), Some(result)) => self.admits(result, stated),
+                    (Some(stated), Some(result)) => crate::declared::agree(result, stated),
                     (Some(_), None) => false,
                     // GEN-16c: states_callback checked the public result.
                     (None, _) => true,

@@ -2985,7 +2985,7 @@ impl<'a> Typer<'a> {
             // GEN-5h, GEN-5i: only the second pass admits an integer
             // literal widened to float, even if the exact fit failed A6.
             return widening
-                || readings.original.as_ref().is_none_or(|raw| {
+                || readings.original.as_ref().is_none_or(|(_, raw)| {
                     raw.value.same(&value) == Some(true)
                         || !widens_default_literals(&raw.value, &value)
                 });
@@ -4662,8 +4662,15 @@ fn instance<'s>(
         }
     }
     let mut resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
-    if let Some(callback) = &wanted.callback {
-        fit_callback_values(typer, generics, &own, callback, &mut resolved)?;
+    if wanted.callback.is_some() || given.iter().any(|arg| arg.constant.is_some()) {
+        fit_option_values(
+            typer,
+            generics,
+            &own,
+            wanted.callback.as_ref(),
+            (given, bound),
+            &mut resolved,
+        )?;
     }
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -4727,14 +4734,14 @@ fn instance<'s>(
     ))
 }
 
-/// Puts the value a callback request names for a generic value parameter in
-/// its place, fitted against the type the candidate gives that parameter.
-/// `None` when one does not fit.
-fn fit_callback_values(
+/// GEN-6f, GEN-16h: bind the fitted value before testing the guard.
+/// The type of a dependent option is known only after inference.
+fn fit_option_values(
     typer: &Typer<'_>,
     generics: &[GenericParameter],
     own: &[Location],
-    callback: &CallbackRequest<'_>,
+    callback: Option<&CallbackRequest<'_>>,
+    (given, bound): (&[Given], &[Place]),
     resolved: &mut [Argument],
 ) -> Option<()> {
     let map: Vec<_> = own.iter().copied().zip(&*resolved).collect();
@@ -4743,25 +4750,33 @@ fn fit_callback_values(
         let GenericKind::Value(ty) = &generic.kind else {
             continue;
         };
-        let Some(option) = callback
-            .values
-            .iter()
-            .find(|option| option.name == generic.name)
-        else {
+        let expected = || placed(substitute_within(ty, &map), own);
+        let value = if let Some(option) = callback.and_then(|request| {
+            request
+                .values
+                .iter()
+                .find(|option| option.name == generic.name)
+        }) {
+            option.fit(typer, &expected()).ok()?
+        } else if names_parameter(ty)
+            && let Some(position) = bound
+                .iter()
+                .position(|place| *place == Place::Generic(index))
+            && given[position].constant.is_some()
+        {
+            typer
+                .option_constant(&given[position], Some(&expected()))?
+                .ok()?
+        } else {
             continue;
         };
-        let expected = placed(substitute_within(ty, &map), own);
-        let value = option.fit(typer, &expected).ok()?;
-        fitted.push((
-            index,
-            Constant {
-                text: option.value.text.clone(),
-                value,
-            },
-        ));
+        fitted.push((index, value));
     }
     for (index, value) in fitted {
-        resolved[index] = Argument::Constant(value);
+        let Argument::Constant(option) = &mut resolved[index] else {
+            return None;
+        };
+        option.value = value;
     }
     Some(())
 }
