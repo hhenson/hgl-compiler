@@ -2,14 +2,14 @@
 //! time (SVC-12 to SVC-20, SVC-30, SVC-32, SVC-33, SVC-40, SVC-47, hgl-compiler#2001):
 //! the emitted calls, runs and conversions beside the library's own tests of
 //! the connector, and what crosses at any depth (TYPE-16, #2483), a request's key among it
-//! (CSVC-6, #2832). In the
+//! (CSVC-6, #2832), and the offers of deltas that join (CSVC-20, #2483). In the
 //! integration tier.
 
 use std::process::Command;
 
 use super::{scratch, sdk_named, text, write};
 
-const FIXTURE: [(&str, &str); 7] = [
+const FIXTURE: [(&str, &str); 8] = [
     (
         "src/channels.hgl",
         include_str!("../fixtures/demo.channels/channels.hgl"),
@@ -38,10 +38,14 @@ const FIXTURE: [(&str, &str); 7] = [
         "src/keys.hgl",
         include_str!("../fixtures/demo.channels/keys.hgl"),
     ),
+    (
+        "src/streams.hgl",
+        include_str!("../fixtures/demo.channels/streams.hgl"),
+    ),
 ];
 
 /// The providers, each written over the source that `hgl prepare` creates.
-const PROVIDERS: [(&str, &str); 3] = [
+const PROVIDERS: [(&str, &str); 4] = [
     (
         "native/hgraph/demo/channels.cpp",
         include_str!("../fixtures/demo.channels/channels.cpp"),
@@ -53,6 +57,10 @@ const PROVIDERS: [(&str, &str); 3] = [
     (
         "native/hgraph/demo/channels/keys.cpp",
         include_str!("../fixtures/demo.channels/keys.cpp"),
+    ),
+    (
+        "native/hgraph/demo/channels/streams.cpp",
+        include_str!("../fixtures/demo.channels/streams.cpp"),
     ),
 ];
 
@@ -88,7 +96,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     let (status, said) = hgl(&["test", "--integration", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
     for wanted in [
-        "executable cases: 45 passed, 6 failed, 0 not run",
+        "executable cases: 54 passed, 6 failed, 0 not run",
         // SVC-13 item 2, RUN-4.
         "failing.hgl:14:9: a graph has a second call of the channel demo.channels::wire",
         // SVC-20 item 1.

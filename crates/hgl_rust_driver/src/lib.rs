@@ -6,9 +6,9 @@
 //! no network (`cargo`), and has the shared runner launch the tests
 //! (`hgl_driver::launch`). The other commands are not there yet, and say so.
 //!
-//! The transpiler writes no module yet, so every test is reported as not run
-//! and Cargo is not started. What follows it is tested on a program written by
-//! hand (`tests`).
+//! The transpiler writes no node of HGL yet, so a test that reaches one is reported as
+//! not run, and Cargo is not started where no other is selected. What follows it
+//! is tested on a program whose nodes are written by hand too (`tests`).
 
 #![forbid(unsafe_code)]
 

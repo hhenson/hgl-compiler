@@ -1,0 +1,33 @@
+module examples.venue_book
+
+# What crosses to the venue and back: the symbols asked for, and a price for
+# each, of which the venue sends only what changes.
+channel book(symbols: atomic<set<str>>) -> dict<str, f64>
+
+# In C++: native/hgraph/examples/venue_book.cpp.
+export native adaptor simulated_book{first: f64} serves book
+
+export feed total() -> f64
+
+fn sum_of(prices: dict<str, f64>) -> f64 {
+    when modified(prices) {
+        var sum = 0.0
+        for symbol, price in prices { sum += price }
+        return sum
+    }
+}
+
+export adaptor summed{symbols: set<str>} serves total { total = sum_of(book(symbols)) }
+
+export fn totals() -> f64 => total()
+
+const fn values(seen: list<tuple<datetime, f64>>) -> list<f64> => [for cell in seen: cell[1]]
+
+# Four changes in two arrivals: a price for each of two symbols, and then one
+# price moved and the other withdrawn.
+integration_test changes_of_different_symbols_arrive_together {
+    bind summed{symbols: {"BT.L", "VOD.L"}}
+    bind simulated_book{first: 100.0}
+    let seen = run{length: 500ms} totals()
+    assert values(seen) == [200.0, 101.0]
+}

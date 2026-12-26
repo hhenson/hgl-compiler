@@ -431,10 +431,9 @@ those above:
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
 as a key, the delta of a tuple, a native type that a module declares, `any` and a
-window are reported (#2483).
+window are reported (#2106).
 
-A run that calls a channel whose result has a delta of its own is reported at
-the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
+A run that binds an adaptor and calls nothing of its channel drops what is
 offered.
 
 **Memory for what an adaptor offers** (TIME-13, core's CAP-9). A `bytes` can be
@@ -455,7 +454,6 @@ const ::std::size_t size = receive(open.data(), open.capacity());   // the autho
 - A copy of a `BufferPool` is the same pool, which lives until its last buffer is
   back, also where the run has ended.
 - A pool never refuses memory. A throw of `std::bad_alloc` says that the system has none.
-- Until core declares `BufferPool` (hgl_core#825), no program has such an option.
 
 **In a build** (LIB-15). A call of a native function is a call of its provider's, as a
 value or lifted onto a connection (FN-6). The provider of every module the

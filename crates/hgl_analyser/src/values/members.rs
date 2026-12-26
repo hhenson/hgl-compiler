@@ -1,7 +1,7 @@
 //! `base.member`, `.member` and `base[index]`: a member of an enum, a
 //! field of a struct, a part of a value, and an element of a list, a
-//! tuple or a dictionary (TYPE-7, EXPR-7, ERR-6, ERR-12). Part of the
-//! typing pass ([`super`]).
+//! tuple, a `str`, a `bytes`, a window or a dictionary (TYPE-7, EXPR-7,
+//! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
 use std::collections::HashSet;
 
@@ -26,12 +26,13 @@ use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::null_tests::proof_binding;
+use super::read_state::EntryKey;
 use super::{Read, Typer};
 use crate::constant::Fault;
-use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, ValueCategory};
+use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
 
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Pack, Scalar, Type};
 use crate::{codes, error};
 
 enum PackEntryKey {
@@ -71,6 +72,12 @@ pub(crate) fn has_dependent_index(
             } = shape
             {
                 dependent = size.value.names_one_of(&own) || index_uses_generic_value(index);
+            } else if matches!(shape, Type::Tuple(_)) {
+                // EXPR-7: a negative index on a tuple with a variable-length
+                // pack cannot fold to its concrete non-negative position until
+                // the instance supplies the pack's length.
+                dependent =
+                    matches!(index.kind, ExprKind::Literal(Value::Int(position)) if position < 0);
             } else {
                 dependent = matches!(shape, Type::Parameter { .. } | Type::PackMember { .. });
             }
@@ -753,8 +760,8 @@ impl<'a> Typer<'a> {
         is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
     }
 
-    /// `base[index]`: an element of a list or a tuple, or the value a
-    /// dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
+    /// `base[index]`: an element of a list, a tuple, a `str`, a `bytes` or
+    /// a window, or the value a dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
     /// pack entry under a constant key (FN-19).
     pub(super) fn index(&mut self, node: Written<'_>) -> (ExprKind, Type) {
@@ -782,9 +789,10 @@ impl<'a> Typer<'a> {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
                 // TIME-4, TIME-5) as a non-packed input.
+                // Before fitting, a position from the pack's end stays so.
                 let key = match &kind {
-                    ExprKind::PackEntry { key, .. } => Some(key.clone()),
-                    _ => self.endpoint_key(node),
+                    ExprKind::PackEntry { key, .. } => Some(EntryKey::Key(key.clone())),
+                    _ => self.entry_key(pack, node),
                 };
                 // Check entry admission even when the shape is unfitted. A
                 // guard on a child of that entry decides the projection's
@@ -832,9 +840,10 @@ impl<'a> Typer<'a> {
         read: Option<Expr>,
     ) -> (ExprKind, Type) {
         // ERR-15, ERR-12: what an index is read from expects the T: a
-        // result's, and a nullable list's, tuple's or dictionary's.
+        // result's, and a nullable's of a type that brackets read.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
+        self.check_element_read(&base);
         let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
         let (mut value, source) = match read {
             Some(value) => (value, index.used),
@@ -904,6 +913,26 @@ impl<'a> Typer<'a> {
         let unread = (ExprKind::Unread, Type::Unknown);
         let Some(inputs) = &self.env.inputs.pack_inputs else {
             return self.deferred_pack_entry(pack);
+        };
+        // GEN-17a, condition 5, FN-19, condition 1: in a pack declared by
+        // position (`...T` or `...Ts`), a position below zero counts from the
+        // end; in a pack declared with braces (`...{...}`), a key stays a key.
+        let positional = self
+            .env
+            .signature
+            .parameters
+            .get(pack)
+            .is_some_and(|parameter| parameter.pack == Some(Pack::Positional));
+        let wanted = match (&wanted, &key.value) {
+            (None, ConstantValue::Int(position)) if positional && *position < 0 => {
+                let count = inputs
+                    .values
+                    .iter()
+                    .filter(|input| input.parameter == pack)
+                    .count();
+                crate::hir::resolve_index(*position, count).map(PackKey::Position)
+            }
+            _ => wanted,
         };
         let entry = wanted.as_ref().and_then(|key| {
             inputs
@@ -1068,6 +1097,7 @@ impl<'a> Typer<'a> {
                 text: index.text().trim().to_owned(),
                 value: ConstantValue::Unknown,
             },
+            by_position: false,
         };
         (ExprKind::DeferredPackRead, member)
     }
@@ -1083,8 +1113,8 @@ impl<'a> Typer<'a> {
         (ExprKind::DeferredPackRead, ty)
     }
 
-    /// EXPR-7: brackets read a list, tuple or dictionary. A base whose
-    /// payload shape is known must be one of those collections.
+    /// EXPR-7: brackets read a type whose elements stand in an order, or a
+    /// dictionary. A base whose payload shape is known must be one of them.
     pub(super) fn check_index_base(&mut self, ty: &Type, at: Location) {
         let shape = index_base_shape(ty);
         if open(shape)
@@ -1095,11 +1125,11 @@ impl<'a> Typer<'a> {
         }
         let message = if matches!(shape, Type::Set(_)) {
             format!(
-                "this is `{shape}`, and a set has no element at an index: brackets read a \
-                 list, a tuple, or a dictionary"
+                "this is `{shape}`, and a set has no element at an index: brackets read \
+                 {BRACKETS_READ}"
             )
         } else {
-            format!("this is `{shape}`. Brackets read a list, a tuple, or a dictionary")
+            format!("this is `{shape}`. Brackets read {BRACKETS_READ}")
         };
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -1107,6 +1137,45 @@ impl<'a> Typer<'a> {
             at,
             message,
             "EXPR-7",
+        ));
+    }
+
+    /// GEN-19e, condition 3: "In composition, a read ... of an element of a
+    /// `str`, a `bytes` or a window, from a connection of the `T?` or the
+    /// `result<T, error>` of one of these types rejects (`type.mismatch`,
+    /// ERR-15), but where a null test has proved the binding a T (ERR-12)."
+    /// None of the three has a child for the graph to select instead. A
+    /// proved binding is a T already, so `base` holds no such read of it.
+    pub(super) fn check_element_read(&mut self, base: &Expr) {
+        let given = match &base.kind {
+            ExprKind::NullRead { value, .. } => value,
+            ExprKind::Raised { result, .. } => result,
+            _ => return,
+        };
+        // A nullable success is read in two steps, the result's first.
+        let given = match &given.kind {
+            ExprKind::Raised { result, .. } => result,
+            _ => given,
+        };
+        let element_of_a_value = matches!(
+            atomic_payload(&base.ty),
+            Type::Scalar(Scalar::Str | Scalar::Bytes) | Type::RollingWindow { .. }
+        );
+        // ERR-5: a result of another E has its own report.
+        let reported = matches!(&given.ty, Type::Result { error, .. } if **error != Type::Error);
+        if !element_of_a_value || reported || !self.composes(base) {
+            return;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            base.at,
+            format!(
+                "this is a connection of `{}`, and an element is read from a `{}`: \
+                 read it in a node, which says what a null or a failure does",
+                given.ty, base.ty
+            ),
+            "GEN-19",
         ));
     }
 
@@ -1150,12 +1219,18 @@ fn named_key(value: &ConstantValue) -> bool {
     }
 }
 
+/// GEN-19, condition 7: the types that brackets read, for a report.
+const BRACKETS_READ: &str = "a list, a tuple, a `str`, a `bytes`, a window, or a dictionary";
+
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
     match atomic_payload(ty) {
         Type::List { .. } => Some((INTEGER, "the index of a list")),
         Type::Tuple(_) => Some((INTEGER, "the index of a tuple")),
         Type::Dict { key, .. } => Some((key, "the key of the dictionary")),
+        Type::RollingWindow { .. } => Some((INTEGER, "the index of a window")),
+        Type::Scalar(Scalar::Str) => Some((INTEGER, "the index of a `str`")),
+        Type::Scalar(Scalar::Bytes) => Some((INTEGER, "the index of a `bytes`")),
         _ => None,
     }
 }

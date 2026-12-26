@@ -127,6 +127,7 @@ impl Hints {
 
     /// Takes a hint whose node wakes at `now` or before, or gives `None` where
     /// no more do.
+    #[inline]
     pub(crate) fn take_due(
         &mut self,
         now: Time,
@@ -146,6 +147,7 @@ impl Hints {
     }
 
     /// Takes away the hint that [`first`](Self::first) gives.
+    #[inline]
     pub(crate) fn drop_first(&mut self) {
         let Some(&Reverse(at)) = self.times.peek() else {
             return;

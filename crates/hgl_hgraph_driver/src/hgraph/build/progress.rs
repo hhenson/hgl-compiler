@@ -397,11 +397,24 @@ mod tests {
 
     #[test]
     fn a_failed_dry_run_leaves_the_totals_unknown() {
-        let failed = Command::new("false").output();
-        let Ok(output) = &failed else {
-            return;
+        #[cfg(unix)]
+        let status = {
+            use std::os::unix::process::ExitStatusExt as _;
+            // Unix wait status stores the exit code in bits 8..16.
+            std::process::ExitStatus::from_raw(1 << 8)
         };
-        assert!(!output.status.success());
+        #[cfg(windows)]
+        let status = {
+            use std::os::windows::process::ExitStatusExt as _;
+            std::process::ExitStatus::from_raw(1)
+        };
+        assert_eq!(status.code(), Some(1));
+        assert!(!status.success());
+        let failed = Ok(Output {
+            status,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        });
         let steps = Steps::planned(&failed, 3);
         assert_eq!(steps.planned, None);
         let not_started = Steps::planned(&Err(io::Error::other("no ninja")), 3);

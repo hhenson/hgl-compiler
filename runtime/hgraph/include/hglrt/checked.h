@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <expected>
+#include <optional>
 #include <source_location>
 #include <string>
 #include <type_traits>
@@ -41,6 +42,10 @@ auto checked_value(const Input& input, std::source_location where = std::source_
 namespace detail {
 /// The error of an unset read in a place that takes a result (ERR-14).
 std::unexpected<error> unset_result(std::string message);
+
+/// The position that `index` names of `size` elements (EXPR-7): `-1` is the last
+/// and `-size` the first. None where it is outside them.
+std::optional<std::size_t> position_in(i64 index, std::size_t size) noexcept;
 
 /// Resolves a list subscript against `size`: `-1` is the last position and
 /// `-size` is the first. An index outside the list fails with

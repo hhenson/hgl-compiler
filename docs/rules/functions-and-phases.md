@@ -39,6 +39,7 @@ analyser: partial
 lowering: partial
 
 - Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
+- Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016).
 - Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
 
 hgraph: partial
@@ -62,6 +63,10 @@ hgraph: partial
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
   and again at the start of a nested graph's body (#2538). The pinned catalogue has no row for
   the code yet.
+- A result-bearing child-hosting operator (`if`, `switch`, `capture`, `map`, `reduce`) whose
+  child has `holds_sink` receives one passive no-output reader (`hglrt::keep`) in its
+  enclosing graph so its sinks and kept child results run even when nothing reads the host's
+  result; a host whose children hold no sink gets nothing (hgl_spec#643, #3016).
 - Left: `atomic<V>?` is not written as a temporal value, constant or not, and a tuple's
   connection is not widened to a `T?` parameter (#2501).
 
@@ -456,7 +461,7 @@ analyser: partial
 
 - In a node hook a whole temporal pack forwards borrowed views to endpoint parameters. A matched ordinary value slot requires the corresponding input read guard, and takes the entry's payload, a window's list and an atomic's value, as an index of the pack does, in a function's and an operator's call. Each entry is read by its own key and the input's own type, which the spread carries, so a guard on one entry proves only that entry (FN-12, TIME-4, TYPE-9, TYPE-11; `values/pack_entries.rs`, tested in `tests/analyser/temporal_bodies.rs`).
 
-- Reads a parameter pack entry by a constant name or position. The instance supplies the entry type. A missing key reports `pack.name` using its written spelling, with an instantiated generic parameter shown as the value supplied (GEN-17, UNIT-13).
+- Reads a parameter pack entry by a constant name or position. In a pack declared by position (`...T` or `...Ts`), a position below zero counts from the end; braced (`...{...}`) and loop-constructed packs take keys as written (GEN-17a, #2934). The instance supplies the entry type. A missing key reports `pack.name` using its written spelling, with an instantiated generic parameter shown as the value supplied (GEN-17, UNIT-13).
 - A selected pack-key branch can read the entry's value and its member type. A projection in an untaken branch does not ask for the key (CTRL-16, GEN-17).
 - In a hook, the entry follows ordinary input admission and lifecycle rules (TIME-1, TIME-4, TIME-5) and reads the whole payload of an atomic or the list held by a window (TYPE-9, TYPE-11).
 - A direct temporal entry is named by its constant key in `valid`, `modified`, `all_valid` and `is_active`. A guard on one entry admits that entry (TIME-4, TIME-9).

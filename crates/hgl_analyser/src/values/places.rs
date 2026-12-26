@@ -38,6 +38,18 @@ impl Typer<'_> {
                     };
                 }
                 ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
+                    // GEN-20b: an element of a `str` or a `bytes`, and in
+                    // composition one of a window, is read-only. A hook has
+                    // a window as the list it holds (TYPE-11).
+                    if matches!(at.kind, ExprKind::Index { .. })
+                        && matches!(
+                            base.ty,
+                            Type::Scalar(Scalar::Str | Scalar::Bytes) | Type::RollingWindow { .. }
+                        )
+                    {
+                        let what = format!("`{}`, whose elements are read-only", base.ty);
+                        return Some((what, "GEN-20"));
+                    }
                     match &base.ty {
                         Type::Named {
                             kind: NamedKind::Native,

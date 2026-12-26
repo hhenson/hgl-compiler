@@ -105,7 +105,7 @@ hgraph: partial
 analyser: partial
 
 - In a `when`, a payload read of an input its header does not admit needs a `valid(input)` that holds where it stands: in the branch it holds for, in the right operand of the `&&` it guards, after a branch that returns (`payload.unguarded`)
-- A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; a child's `valid` in a header names no input, and the default admission stands with it
+- A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; for a tuple or a fixed-length list `list<T, N>`, a negative constant position counts from the end so `xs[2]` and `xs[-1]` of length 3 share one guard key, while an unsized list keeps the written index (#2934); a child's `valid` in a header names no input, and the default admission stands with it
 - A direct pack entry has its own guards, such as `valid(items[0])` and `all_valid(items["prior"])` (FN-19). Its validity does not admit another entry.
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
 - A guard on a child of a heterogeneous pack entry, such as `valid(items[0][0])`, checks the child against the fitted shape and admits that child only (FN-19, GEN-7, TIME-1). Where the entry has no shape yet, a read that begins with the guarded child's written path is left to the instance, and one of another named child rejects where it is declared (`payload.unguarded`, #806).
@@ -254,7 +254,6 @@ analyser: partial
 - A capability alias assigned by a discarded reading is restored through `Mark`, including where the assigned `var` predates that reading; a clean by-place reading keeps the alias with its other flow (EXPR-3, GEN-5).
 - A capture by an anonymous function is reported: of the injected name by the resolver (`name.captured`, FN-14), and of a `let` it is bound to or a parameter of its type here
 - A wake asked of the scheduler or the alarm, a call of core's `schedule`, with a duration the compiler sees, a literal, a constant or a constant expression of them, that is not more than zero rejects (`schedule.duration_bounds`): in `start` a negative one, and in a `when` or `stop` zero too; in a value function given the capability a negative one, and a zero is left to the target, since the rule does not say whether a call there is in `start`
-- Pending the pins: a buffer pool (TIME-13), which takes `buffer_pool` into the list above. A constant or an adaptor's option of the type `BufferPool`, or an option of the type `BufferPool?`, is given a call of core's `make_buffer_pool`, the name of a constant that is a pool, or a `null`. A node reads a pool in its hooks: for a property, for a `let`, or for a parameter of its type. Every other use of a pool, its type or `make_buffer_pool` rejects with `capability.as_value` (`pools`): a pool given to a place of the type `any`, `make_buffer_pool` given as a function, a pool in the size of a type or in a `requires`, and in the operand of a `type(...)` what would reject around it. A call whose known settings core's CAP-9 fails is `constant.failure` (UNIT-13). Core declares no `BufferPool` yet (hgl_core#825), so a program has none, and `inject buffer_pool` rejects as an unknown capability; the tests read core with it put in (#2825).
 
 hgraph: partial
 
@@ -266,10 +265,6 @@ hgraph: partial
   number of further drops.
 - Selected branches and live mapping children compose on the run store
   when activated (FN-9, MAP-7, CRUN-7).
-- Pending the pins: a pool is each run's own (TIME-13). A constant that is one is
-  made at its first read in a run, and no `static` holds it. A `bind` gives a native
-  adaptor the pool itself, or the run's own for a `null`. The blocks of `+=` come from
-  the run's own pool; a short value has memory of its own (TYPE-24, core's CAP-9, #2825).
 
 ## TIME-9
 
@@ -443,3 +438,16 @@ analyser: done
   rejection cases of `store.key_type` cite TIME-12 in
   `crates/hgl_cli/tests/rejection_owners.rs`; the hgraph target still cites
   TIME-8 for its checks).
+
+## TIME-13
+
+analyser: done
+
+- `buffer_pool` is one of the capabilities that `inject` names (TIME-8). A constant or an adaptor's option of the type `BufferPool`, or an option of the type `BufferPool?`, is given a call of core's `make_buffer_pool`, the name of a constant that is a pool, or a `null`. A node reads a pool in its hooks: for a property, for a `let`, or for a parameter of its type. Every other use of a pool, its type or `make_buffer_pool` rejects with `capability.as_value` (`pools`): a pool given to a place of the type `any`, `make_buffer_pool` given as a function, a pool in the size of a type or in a `requires`, and in the operand of a `type(...)` what would reject around it. A call whose known settings core's CAP-9 fails is `constant.failure` (UNIT-13).
+
+hgraph: done
+
+- A pool is each run's own. A constant that is one is
+  made at its first read in a run, and no `static` holds it. A `bind` gives a native
+  adaptor the pool itself, or the run's own for a `null`. The blocks of `+=` come from
+  the run's own pool; a short value has memory of its own (TYPE-24, core's CAP-9, #2825).

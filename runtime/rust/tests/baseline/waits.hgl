@@ -1,0 +1,100 @@
+/** Schedulers and alarms: in a graph, in the members of a `map`, and behind a reference. */
+module bench.waits
+
+/** Two tags and an untagged wake: moved, cancelled, reset. */
+fn book(x: i64) -> i64 {
+    inject scheduler
+    when scheduled() && valid([]) {
+        return (if scheduler.is_scheduled { 1 } else { 0 }) + (if modified(x) { 10 } else { 0 })
+    }
+    when modified(x) {
+        if x == 1 { schedule(scheduler, 3us, tag: "a")
+                    schedule(scheduler, 5us, tag: "b")
+                    schedule(scheduler, 5us) }
+        if x == 2 { schedule(scheduler, 1us, tag: "a") }
+        if x == 3 { un_schedule(scheduler, tag: "b") }
+        if x == 4 { un_schedule(scheduler) }
+        if x == 5 { reset(scheduler) }
+        return x * 100
+    }
+}
+
+/** A time that has passed leaves the pending wake of its tag in place. */
+fn past(x: i64) -> i64 {
+    inject scheduler, clock
+    when scheduled() { return -1 }
+    when modified(x) {
+        if x > 0 { schedule(scheduler, clock.evaluation_time + 4us, tag: "t") }
+        else { schedule(scheduler, clock.evaluation_time + 1us * x, tag: "t") }
+        return x
+    }
+}
+fn past_alarm(x: i64) -> i64 {
+    inject alarm, clock
+    when scheduled() { return -1 }
+    when modified(x) {
+        if x > 0 { schedule(alarm, clock.evaluation_time + 4us) }
+        else { schedule(alarm, clock.evaluation_time + 1us * x) }
+        return x
+    }
+}
+
+/** The earliest stays; an input that ticks with it takes the evaluation. */
+fn earliest(x: i64) -> i64 {
+    inject alarm
+    when scheduled() { return -1 }
+    when modified(x) { schedule(alarm, 1us * x)
+        return x }
+}
+
+/** No value for 3us: says so once. Each value starts the wait again. */
+fn quiet(v: i64) -> i64 {
+    inject scheduler
+    when scheduled() && valid([]) { return if valid(v) { -v } else { 0 } }
+    when valid([]) {
+        schedule(scheduler, 3us, tag: "quiet")
+        return if valid(v) { v } else { -100 }
+    }
+}
+export fn quiet_each(d: dict<str, i64>) -> dict<str, i64> => map(quiet, d)
+
+fn quiet_of(key: str, d: dict<str, i64>) -> i64 => quiet(d[key])
+export fn quiet_keys(who: dict<i64, str>, d: dict<str, i64>) -> dict<i64, i64> =>
+    map(fn(k: str) => quiet_of(k, d), who)
+
+/** Reads what a reference leads to at its own times only. */
+fn polled(ref target: i64) -> i64 {
+    inject scheduler
+    start { schedule(scheduler, 2us) }
+    when scheduled() && valid([]) {
+        schedule(scheduler, 2us)
+        return if valid(target) { 1 } else { 0 }
+    }
+}
+fn polled_of(key: str, d: dict<str, i64>) -> i64 => polled(d[key])
+export fn polled_keys(who: dict<i64, str>, d: dict<str, i64>) -> dict<i64, i64> =>
+    map(fn(k: str) => polled_of(k, d), who)
+
+fn alarmed_of(v: i64) -> i64 {
+    inject alarm
+    start { schedule(alarm, 3us) }
+    when scheduled() { return -1 }
+    when valid([]) { return if valid(v) { v } else { 0 } }
+}
+fn alarmed_key(key: str, d: dict<str, i64>) -> i64 => alarmed_of(d[key])
+export fn alarmed_keys(who: dict<i64, str>, d: dict<str, i64>) -> dict<i64, i64> =>
+    map(fn(k: str) => alarmed_key(k, d), who)
+
+test book_moved { eval book(x: [1, 2]) }
+test book_tag_cancelled { eval book(x: [1, _, 3]) }
+test book_reset { eval book(x: [1, _, 5]) }
+test book_with_input { eval book(x: [1, _, _, 7]) }
+test past_scheduler { eval past(x: [1, -1, _, _, _, _]) }
+test present_scheduler { eval past(x: [1, 0, _, _, _, _]) }
+test past_of_alarm { eval past_alarm(x: [1, -1, _, _, _, _]) }
+test earliest_stays { eval earliest(x: [5, 1, _, 9]) }
+test earliest_with_input { eval earliest(x: [3, _, _, 4]) }
+test quiet_in_members { eval quiet_each(d: [{"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"a": 3}), delta<dict<str, i64>>(removed: {"b",}), _, _, delta<dict<str, i64>>(updated: {"b": 5})]) }
+test quiet_by_key { eval quiet_keys(who: [{1: "a", 2: "b", 3: "a"}, _, _, delta<dict<i64, str>>(updated: {2: "a"}), delta<dict<i64, str>>(removed: {1,})], d: [{"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"a": 3}), _, _, delta<dict<str, i64>>(updated: {"b": 4}), _, delta<dict<str, i64>>(removed: {"a",}), _, _, _, delta<dict<str, i64>>(updated: {"a": 9})]) }
+test polled_by_key { eval{length: 10us} polled_keys(who: [{1: "a"}, delta<dict<i64, str>>(updated: {2: "b"})], d: [{"a": 1}, _, delta<dict<str, i64>>(updated: {"b": 3}), delta<dict<str, i64>>(updated: {"a": 4}), delta<dict<str, i64>>(removed: {"a",}), _, _, delta<dict<str, i64>>(updated: {"a": 5})]) }
+test alarm_by_key { eval alarmed_keys(who: [{1: "a", 2: "b"}], d: [{"a": 1, "b": 2}, _, _, delta<dict<str, i64>>(removed: {"a",})]) }

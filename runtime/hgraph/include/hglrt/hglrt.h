@@ -3,7 +3,7 @@
 //
 // The library holds what the generated code calls and hgraph does not have:
 // core's native declarations written in C++ (scalar.h, temporal.h, text.h,
-// conversions.h, tenors.h, lists.h, collection_operations.h, endpoints.h, capabilities.h, output.h), HGL's failures
+// conversions.h, tenors.h, lists.h, collection_operations.h, slices.h, endpoints.h, capabilities.h, output.h), HGL's failures
 // (failure.h), the bound on graph calls wired one inside another
 // (composing.h), a child graph given a connection assembled from others
 // (boundary.h), a capture and the temporal values of errors and results
@@ -57,6 +57,7 @@
 #include <hglrt/run_pools.h>
 #include <hglrt/scalar.h>
 #include <hglrt/service_ids.h>
+#include <hglrt/slices.h>
 #include <hglrt/sources.h>
 #include <hglrt/structs.h>
 #include <hglrt/temporal.h>

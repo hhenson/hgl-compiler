@@ -439,6 +439,7 @@ impl Builder<'_, '_> {
                     ends: false,
                 }],
                 gives: returned.into_iter().collect(),
+                holds_sink: false,
             },
             captures,
         ))

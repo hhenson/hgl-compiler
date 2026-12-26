@@ -353,6 +353,14 @@ impl Emitter<'_> {
                 .before
                 .push(format!("{};", holds.named(children.clone())));
         }
+        // FN-3: keep a map whose child holds a sink with one passive
+        // no-output reader in the enclosing graph.
+        if map.child.holds_sink {
+            scope.before.push(format!(
+                "::{}::keep({WIRING}, {children});",
+                crate::runtime::NAMESPACE
+            ));
+        }
         // MAP-6, MAP-10: hgraph's list map publishes each position's child
         // as a list element, with no key set for SET-1 to read.
         match map.positional {

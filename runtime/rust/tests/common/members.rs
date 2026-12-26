@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Cx, Dict, Driver, FOREVER, Failure, Failures, Fault, In, Instance, Join, Next, NodeDesc, Out,
-    Piece, Place, Sched, Stored, Time, Wakes, Wire, Wiring, stored,
+    Bounds, Cx, Dict, Driver, FOREVER, Failure, Failures, Fault, Given, In, Instance, Join, Next,
+    NodeDesc, Out, Piece, Place, Sched, Stored, Time, Wakes, Wire, Wiring, stored,
 };
 
 use super::START;
@@ -266,29 +266,56 @@ impl<V: Shown> Shown for Dict<V> {
 /// waits is walked again at the same time. A run that does not end panics.
 pub fn drive<T: Stored>(
     wiring: Wiring,
+    before: impl FnMut(Time),
+    after: impl FnMut(Time, In<'_, T>),
+) -> Result<(), Failures> {
+    drive_to(FOREVER, wiring, before, after)
+}
+
+/// The same for a run that ends before `end`, whatever is due then.
+pub fn drive_to<T: Stored>(
+    end: Time,
+    wiring: Wiring,
+    before: impl FnMut(Time),
+    after: impl FnMut(Time, In<'_, T>),
+) -> Result<(), Failures> {
+    let bounds = Bounds { start: START, end };
+    let given = Given::simulation();
+    drive_given(bounds, Driver::Simulation, given, wiring, before, after)
+}
+
+/// The same for a run that is given its bounds and all else. `driver` is what makes its
+/// cycles, each time.
+pub fn drive_given<T: Stored>(
+    bounds: Bounds,
+    driver: Driver,
+    given: Given,
+    wiring: Wiring,
     mut before: impl FnMut(Time),
     mut after: impl FnMut(Time, In<'_, T>),
 ) -> Result<(), Failures> {
+    let Bounds { start, end } = bounds;
     let plan = Arc::new(wiring.plan());
-    let mut sched = Sched::new(START, FOREVER);
-    let mut run = Instance::start(&plan, START, &mut sched)?;
-    while let Next::Cycle(now) = sched.next(&mut run, Driver::Simulation) {
-        assert!(now < START + 1_000_000, "a wake follows each wake");
-        before(now - START);
-        sched.begin(&mut run, now);
+    let mut sched = Sched::with(start, end, given.stored(&plan));
+    let mut run = Instance::start(&plan, start, &mut sched)?;
+    while let Next::Cycle(now) = sched.next(&mut run, driver) {
+        assert!(now < start + 1_000_000, "a wake follows each wake");
+        before(now - start);
+        sched.begin(&mut run, now).expect("the clock is right");
         for walk in 0.. {
             assert!(walk < 100_000, "the cycle does not end");
             if let Err(first) = run.cycle(now, &mut sched) {
-                let stop = run.end().err().map(Box::new);
+                let stop = run.end(sched.given()).err().map(Box::new);
                 return Err(Failures { first, stop });
             }
             if !run.is_due() {
                 break;
             }
         }
-        after(now - START, run.result().expect("it has a result"));
+        after(now - start, run.result().expect("it has a result"));
     }
-    run.end().map_err(|first| Failures { first, stop: None })
+    let ended = run.end(sched.given());
+    ended.map_err(|first| Failures { first, stop: None })
 }
 
 /// Runs a graph to its end, and gives a text for each cell of its result, with

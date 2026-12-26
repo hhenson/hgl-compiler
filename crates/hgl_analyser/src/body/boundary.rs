@@ -229,6 +229,8 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// reads with them: six into `resolve.rs`, five out of `laws.rs` and one
 /// out of `read.rs`, so the rows hold their total. #1996 raised that of
 /// `resolve.rs` by one for the adaptor a `bind` names (SVC-11 item 9).
+/// #2936 raised that of `forms.rs` by two for a slice, which no pass reads
+/// yet (EXPR-35).
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
     ("assemble.rs", 1),
@@ -237,7 +239,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("documentation.rs", 1),
     ("resolve.rs", 30),
     // Slice 3 (#1439).
-    ("forms.rs", 1),
+    ("forms.rs", 3),
     ("phases.rs", 3),
     ("laws.rs", 0),
     ("signatures.rs", 3),

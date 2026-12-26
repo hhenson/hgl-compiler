@@ -108,7 +108,11 @@ std::string detail::scalar_text(const civil_datetime& value) {
 }
 
 std::string detail::scalar_text(const zoned_datetime& value) {
-    return "@" + hgraph::format_zoned_datetime(value);
+    // TYPE-2, LEX-12: hgraph's `format_zoned_datetime` drops non-zero offset
+    // seconds, so write the offset here: `±HH:MM:SS` when seconds are non-zero
+    // (such as early local mean time, `-04:56:02`) and `±HH:MM` otherwise.
+    return "@" + hgraph::format_civil_datetime(value.civil()) +
+           hglrt::detail::offset_text(value.offset_seconds()) + "[" + std::string{value.zone().name()} + "]";
 }
 
 std::string detail::scalar_text(const timezone& value) {

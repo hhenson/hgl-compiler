@@ -21,9 +21,19 @@
 //! each key in the first cycle: once with the `map`, and once without it, for
 //! what the source, the check and a tick take in both.
 //!
-//! Last the members that select from a dictionary around them, `d[k]`, with the
+//! Then the members that select from a dictionary around them, `d[k]`, with the
 //! nanoseconds of a cycle: with the `map` and without it, and the difference for
 //! each member that has something to do. `--keys N` is the most members and keys.
+//!
+//! Then the nodes that wait: the nanoseconds of a cycle in which one member of
+//! 100,000, or of `--keys N`, is woken and waits again, and of a call that moves a
+//! wake with a tag where so many are pending.
+//!
+//! Then the nodes that passivated their input: the nanoseconds that a tick of it takes
+//! for each, in one graph and in the members of a `map`, 10,000 or `--keys N`.
+//!
+//! Last what a run is given: the nanoseconds of a `get` and of a `put` of an `i64`, among
+//! 10 keys of its store, and of a cycle of one node, with and without a read of the clock.
 
 #![forbid(unsafe_code)]
 
@@ -31,11 +41,15 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
 
+use common::activity::Once;
 use common::keyed::{Changes, CheckDict, Load, every_key, mapped, moving, one_key};
+use common::members::{Act, dict, value};
 use common::selects::{Turn, chosen, churn};
-use common::{Alone, Every, START, Ticking, Ticks};
+use common::waiting::{Alarmed, MOVES, Wait, Waiter, Waiting, waiting};
+use common::{Alone, Every, START, Ticking, Ticks, every};
 use hgl_engine::{
-    Cx, Driver, FOREVER, Fault, In, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring, stored,
+    Cx, Driver, FOREVER, Fault, In, Join, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring,
+    stored,
 };
 
 #[path = "../tests/common/mod.rs"]
@@ -355,6 +369,213 @@ fn selects(keys: Option<i64>, rounds: i64) {
     row("one goes, one comes", (many, Turn::Moves), (many, quiet), 1);
 }
 
+/// The nanoseconds of a cycle in which one of so many members is woken.
+fn woken<P>(members: i64, wait: Wait) -> f64
+where
+    P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
+{
+    let mut wiring = Wiring::new();
+    let acts = (0..members).map(|key| Act::Set(key, key)).collect();
+    let d = dict(&mut wiring, vec![(0, acts)]);
+    let made = waiting::<P>(&mut wiring, d, Waiting::new(wait, members, 0));
+    wiring.result(made);
+    // Once around, so that each has its room.
+    after(wiring, 1 + members, 200_000)
+}
+
+/// The nanoseconds of a call that moves one of so many wakes: those of a cycle with
+/// [`MOVES`] of them, less those of a cycle with none.
+fn moved(pending: i64) -> f64 {
+    let [with, without] = [Wait::Moves, Wait::Untagged].map(|wait| {
+        let mut wiring = Wiring::new();
+        let first = value(&mut wiring, vec![(0, 0)]);
+        let made = wiring.node::<Waiter>(Waiting::new(wait, 1, pending), (first,));
+        wiring.result(made);
+        after(wiring, 1000, 10_000)
+    });
+    (with - without) / MOVES as f64
+}
+
+/// The nanoseconds of each of `cycles`, after `before` others.
+fn after(wiring: Wiring, before: i64, cycles: i64) -> f64 {
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts");
+    let mut walk = |cycles| {
+        let begin = Instant::now();
+        for _ in 0..cycles {
+            let Next::Cycle(now) = run.next(Driver::Simulation) else {
+                unreachable!("they wait again");
+            };
+            run.cycle(now).expect("no node fails");
+        }
+        begin.elapsed().as_nanos() as f64 / cycles as f64
+    };
+    walk(before);
+    let time = walk(cycles);
+    run.end().expect("it stops");
+    time
+}
+
+/// The nanoseconds of a cycle in which a value ticks that `readers` have passivated.
+fn passive(readers: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    let tick = wiring.node::<Ticking>(every(1, i64::MAX), ());
+    wiring.node::<Uses>(Uses::NOTHING, (tick,));
+    for _ in 0..readers {
+        let made = wiring.node::<Once>((), (tick,));
+        wiring.node::<Sink>((), (made,));
+    }
+    after(wiring, 1000, 20_000)
+}
+
+/// The same for the members of a `map`, each with a reader of one value from around.
+fn passive_members(members: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    let who = (0..members).map(|key| Act::Set(key, 1)).collect();
+    let who = dict(&mut wiring, vec![(0, who)]);
+    let tick = wiring.node::<Ticking>(every(1, i64::MAX), ());
+    wiring.node::<Uses>(Uses::NOTHING, (tick,));
+    let made = wiring.map(Sink::DESC, Join::Inner, (who,), |inner, _| {
+        let tick = inner.outer(tick);
+        inner.node::<Once>((), (tick,))
+    });
+    wiring.result(made);
+    after(wiring, 10, 2_000_000 / members.max(1000))
+}
+
+/// Prints the rows of the nodes that passivated their input.
+fn passives(keys: Option<i64>, rounds: i64) {
+    let least = |time: &dyn Fn() -> f64| (0..rounds).map(|_| time()).fold(f64::INFINITY, f64::min);
+    let nobody = least(&|| passive(0));
+    println!("\na passive reader\treaders\tns/tick");
+    for readers in [1, 10, 100] {
+        let time = least(&|| passive(readers)) - nobody;
+        println!("in a graph\t{readers}\t{:.1}", time / readers as f64);
+    }
+    let members = keys.unwrap_or(10_000);
+    let time = least(&|| passive_members(members)) - nobody;
+    println!("in members\t{members}\t{:.1}", time / members as f64);
+}
+
+/// The keys of the store, and so how often a node uses it in an evaluation.
+const NAMES: [&str; 10] = [
+    "orders",
+    "last price",
+    "limits by account",
+    "seen",
+    "a",
+    "b",
+    "session",
+    "count",
+    "previous",
+    "the name of a key that is longer than most",
+];
+
+stored! {
+    /// Uses the store, or does nothing: see its `const`.
+    struct Uses {}
+}
+impl Uses {
+    const NOTHING: i64 = 0;
+    const GET: i64 = 1;
+    const PUT: i64 = 2;
+}
+
+stored! {
+    /// Reads how long the cycle takes.
+    struct Clocked {}
+}
+
+/// Writes a sink with one input.
+macro_rules! sink {
+    ($name:ident, $line:literal, $clocked:literal, |$what:ident, $x:ident, $cx:ident| $body:block) => {
+        impl Piece for $name {
+            const DESC: &'static NodeDesc = &NodeDesc {
+                name: stringify!($name),
+                at: Place { file: "bench.hgl", line: $line },
+            };
+            const SINK: bool = true;
+            const CLOCKED: bool = $clocked;
+            type Consts = i64;
+            type In = (i64,);
+            type Out = ();
+
+            fn init(_: &i64) -> Result<Self, Fault> {
+                Ok($name {})
+            }
+
+            fn run(
+                &mut self,
+                $what: &i64,
+                ($x,): (In<'_, i64>,),
+                _: &mut Out<'_, ()>,
+                $cx: &mut Cx<'_>,
+            ) -> Result<(), Fault> {
+                $body
+                Ok(())
+            }
+        }
+    };
+}
+sink!(Uses, 80, false, |what, x, cx| {
+    let (store, at) = (cx.global_state(), Self::DESC.at);
+    let x = *x.value().expect("it ticks");
+    for key in NAMES {
+        match *what {
+            Uses::GET => {
+                black_box(store.get::<i64>(key, at)?);
+            }
+            Uses::PUT => store.put(key, x, at)?,
+            _ => {}
+        }
+    }
+});
+sink!(Clocked, 81, true, |_what, _x, cx| {
+    black_box(cx.clock().cycle_time());
+});
+
+/// The nanoseconds of a cycle with a source and this sink.
+fn cycle_of<P: Piece<Consts = i64, In = (i64,), Out = ()>>(what: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    for key in NAMES {
+        let put = wiring.global_state().put(key, 0_i64, Uses::DESC.at);
+        put.expect("no key has a type yet");
+    }
+    let tick = wiring.node::<Ticking>(every(1, i64::MAX), ());
+    wiring.node::<P>(what, (tick,));
+    after(wiring, 1000, 20_000)
+}
+
+/// Prints the rows of what a run is given.
+fn given(rounds: i64) {
+    let least = |time: &dyn Fn() -> f64| (0..rounds).map(|_| time()).fold(f64::INFINITY, f64::min);
+    let nothing = least(&|| cycle_of::<Uses>(Uses::NOTHING));
+    println!("\nthe store\tns/call");
+    for (name, what) in [("get", Uses::GET), ("put", Uses::PUT)] {
+        let time = least(&|| cycle_of::<Uses>(what)) - nothing;
+        println!("{name}\t{:.1}", time / NAMES.len() as f64);
+    }
+    println!("\nthe clock\tns/cycle");
+    println!("not read\t{nothing:.0}");
+    println!("read once\t{:.0}", least(&|| cycle_of::<Clocked>(0)));
+}
+
+/// Prints the rows of the nodes that wait.
+fn waits(keys: Option<i64>, rounds: i64) {
+    let least = |time: &dyn Fn() -> f64| (0..rounds).map(|_| time()).fold(f64::INFINITY, f64::min);
+    let members = keys.unwrap_or(100_000);
+    println!("\none is woken\tmembers\tns/cycle");
+    for wait in [Wait::Untagged, Wait::Tag] {
+        let time = least(&|| woken::<Waiter>(members, wait));
+        println!("scheduler, {wait:?}\t{members}\t{time:.0}");
+    }
+    let time = least(&|| woken::<Alarmed>(members, Wait::Untagged));
+    println!("alarm\t{members}\t{time:.0}");
+    println!("\na tag moves\tpending\tns/call");
+    for pending in [1, 10, 10_000] {
+        println!("scheduler\t{pending}\t{:.1}", least(&|| moved(pending)));
+    }
+}
+
 fn main() {
     let mut rounds = 7;
     let mut timers = 100_000;
@@ -399,4 +620,7 @@ fn main() {
     }
     maps(keys, rounds);
     selects(keys, rounds);
+    waits(keys, rounds);
+    passives(keys, rounds);
+    given(rounds);
 }

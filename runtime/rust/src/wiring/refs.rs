@@ -82,7 +82,9 @@ impl Edges<'_> {
         } else {
             // An ordinary connection. The reference to it is there from the
             // start, and its ticks do not wake the node (TIME-10). If the
-            // parameter is passive, the start does not either (TIME-3).
+            // parameter is passive by declaration, the start does not either
+            // (TIME-3), also where the node may switch it: it cannot do that before
+            // its first evaluation (TIME-5).
             self.candidates.push(Some(Candidate::new::<T>(node, false)));
             self.begins |= self.passive & 1 == 0;
             self.add_edge(Edge::new(node, Edge::PASSIVE));
@@ -258,7 +260,7 @@ impl Wiring {
         let (kind, ResolversOf(resolvers)) = self.kinds.of::<ResolversOf<T>>();
         let of_kind = resolvers.len() as u32;
         resolvers.push(ResolverOf { selects, at: None });
-        let wire = self.add(kind, of_kind, 0, |to| {
+        let wire = self.add(kind, of_kind, [0; 2], |to| {
             edges.into_iter().for_each(|edge| to.add_edge(edge));
         });
         self.graph.refs.leads.insert(wire.node.index, candidates);

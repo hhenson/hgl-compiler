@@ -25,7 +25,6 @@ hgraph: partial
 - `data += piece` of a `bytes` writes to the place where it is. A short piece is copied into its last block, which starts small and grows; a long one shares its blocks; a value taken before is unchanged (EXPR-3, #2824).
 - The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). So it is of a constant expression that value code or a hook gives to a `const` parameter (FN-1). Tests: `bytes_in_blocks`, `demo.octets`.
 - The full blocks of `+=` are buffers of the run's own pool, and a value shorter than a buffer has memory of its own; a constant's come from no pool (TIME-13, core's CAP-9, #2825).
-- Pending the pins: TYPE-24 itself, core's `+` of two `bytes` (OPS-1) and `contiguous` (OPS-16). The runtime library has `add__bytes_bytes` and `fn_contiguous`; until core declares them a program has no `+` or `+=` of `bytes` (#2824).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
@@ -49,6 +48,8 @@ hgraph: partial
 - Writes temporal scalar domains as distinct SDK value types, including civil time and
   zoned values, with provider-backed zone lookup. A supplied `timezone` or
   `zoned_time` connection replays and records as the value it is (#957).
+- A `zoned_datetime`'s text keeps non-zero offset seconds (`-04:56:02`) and writes
+  whole-minute offsets as `±HH:MM` (#2563).
 - Left: Unsupported
   literal forms and types are reported.
 
@@ -339,12 +340,14 @@ hgraph: partial
   dictionary (#2351, #2587), nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
-  structs, and a nonempty tuple whose positions (at any depth) are scalars other
-  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums,
-  such bundled structs, or tuples of these (TYPE-14, #965, #1234, #1777); a
+  structs, and a tuple (including `tuple<>` and nested empty tuple positions)
+  whose positions (at any depth) are scalars other than `timezone`,
+  `zoned_time` and `any`, enums, optional scalars or enums, such bundled
+  structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994); a
   nullable tuple with a collection or an atomic position is reported, and so is
-  a delta published to one, a key that is a set, a dictionary, a fixed list or
-  a nullable, or a tuple or list of one. The family dispatch
+  a delta published to a nonempty nullable tuple (`tuple<>?` publishes whole,
+  since `delta<tuple<>>` is `tuple<>`), a key that is a set, a dictionary, a
+  fixed list or a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10
@@ -477,6 +480,7 @@ analyser: partial
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
+- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. An input of a function type may be one (FN-17, #3113). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
 - Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
@@ -548,21 +552,24 @@ hgraph: partial
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
   The two are compared as the delta's nullable, on either side: a null `i64?` is no published null (OPS-2).
-- Writes a nullable tuple whose positions (at any depth) are scalars other
-  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums
-  other than those three,
-  bundled structs a nullable struct may hold, or tuples of these as one
-  endpoint, `TS<Optional<std::tuple<...>>>`, that replays, records, tests
-  against null in a graph, compares two whole by each position's selected
-  `==` with the test candidates in view (OPS-2), and refines in a graph and a
-  hook, and replays a recording kept in a `let`. It is published whole or
-  null: a delta a declaration or a user's generic instance publishes, or
-  writes as a trace cell, to it or to a value that holds one at any depth (a
+- Writes a nullable tuple — including `tuple<>?` and nested empty tuple
+  positions such as `tuple<tuple<>, i64>?` (#2994) — whose positions (at any
+  depth) are scalars other than `timezone`, `zoned_time` and `any`, enums,
+  optional scalars or enums other than those three, bundled structs a nullable
+  struct may hold, or tuples of these as one endpoint,
+  `TS<Optional<std::tuple<...>>>`, that replays, records, tests against null in
+  a graph, compares two whole by each position's selected `==` with the test
+  candidates in view (OPS-2), and refines in a graph and a hook, and replays a
+  recording kept in a `let`. Because `delta<tuple<>>` is `tuple<>` (TYPE-16),
+  `tuple<>?` publishes whole and accepts `delta<tuple<>?>` as a publication and
+  a trace cell. A nonempty nullable tuple is published whole or null: a delta a
+  declaration or a user's generic instance publishes, or writes as a trace cell,
+  to a nonempty nullable tuple or to a value that holds one at any depth (a
   tuple position, a list element, a dictionary value, a struct field), is
-  reported; core's `replay` yields a test's cells, each whole or null, and
-  the library publishes a delta that gives
-  every position as the whole value, one that gives none as no tick, and
-  fails on one that gives some (TYPE-16, #1777).
+  reported; core's `replay` yields a test's cells, each whole or null, and the
+  library publishes a delta that gives every position as the whole value, one
+  that gives none as no tick, and fails on one that gives some (TYPE-16,
+  #1777).
 - A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
   is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
   validity, so an optional field with no value could not be told from a null one. The library fails
@@ -573,12 +580,12 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected. A nullable of an empty tuple or of one with a collection
-  or an atomic position, a delta published to one or to a value that holds
-  one, or written as a trace cell, even one that leaves the nullable tuple
-  unchanged, and its `timezone`, `zoned_time` and `any` positions, optional
-  or not, are declined. Lifting T to `T?` is for a scalar and an
-  enum. See TYPE-3 for generic applications that would nest nullability.
+  `T?` is expected. A nullable of a tuple with a collection or an atomic
+  position, a delta published to a nonempty nullable tuple or to a value that
+  holds one, or written as a trace cell, even one that leaves the nonempty
+  nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
+  positions, optional or not, are declined. Lifting T to `T?` is for a scalar
+  and an enum. See TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15
 
@@ -731,3 +738,18 @@ analyser: unscheduled
 analyser: unscheduled
 
 - Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+
+## TYPE-24
+
+analyser: done
+
+- `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned (#2824). Tests: `bytes_members`.
+
+optimiser: done
+
+- Plans `+=` of a `bytes` in place, and says which constant expressions may make a `bytes` (#2824).
+
+hgraph: done
+
+- One type of the runtime library in one block or several, compared and hashed by its octets (#2823).
+- A constant, and each `bytes` made while its expression is evaluated, is one block. Tests: `bytes_in_blocks`, `demo.octets`.

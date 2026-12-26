@@ -14,16 +14,19 @@
 //! the `map`. What such a graph reads of those around comes in at its ports.
 
 use std::any::Any;
+use std::panic::resume_unwind;
 use std::sync::Arc;
 
 use crate::due::Levels;
-use crate::failure::{Failure, Phase};
+use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
 use crate::memory::{
-    Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time, Wakes,
+    Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time,
 };
-use crate::piece::{Cx, Fault, Inputs, Piece, Reader};
-use crate::views::News;
+use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
+use crate::store::Entries;
+use crate::views::{NEVER, News};
+use crate::wakes::Timer;
 use crate::wiring::{AnyLink, Edge, Graph, Heard, NodeId, Storage, Wiring};
 
 /// The `seq` of a node that the plan leaves out.
@@ -39,7 +42,8 @@ pub struct Plan {
     /// The nodes whose value owns memory, by their place in memory. A frame
     /// that is a copy of another has these alone made anew.
     pub(crate) owners: Box<[u32]>,
-    /// The nodes with a `start` and those with a `stop`, by `seq`, rising.
+    /// The nodes with a `start`, and those that are called as the graph ends: they have a
+    /// `stop`, or may tell of wakes that were dropped. By `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
     /// The nodes that are due when an instance starts, by `seq`, rising.
@@ -51,6 +55,11 @@ pub struct Plan {
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
     pub(crate) key: Option<KeyNode>,
+    /// Whether a node of it, or of a graph in it, reads how long a cycle takes.
+    pub(crate) clocked: bool,
+    /// What the wiring put in the store, that of the graphs in it too (FN-9). Each run
+    /// begins with a copy.
+    pub(crate) globals: Entries,
 }
 
 /// The nodes that hear what happens at one port, by `seq`.
@@ -131,7 +140,15 @@ impl<P: Piece> Called for Record<P> {
         let done = match job {
             Job::Init(start) => {
                 phase = Phase::Init;
-                P::init(consts).map(|own| {
+                P::init(consts).map(|mut own| {
+                    let activity = own.activity();
+                    assert!(
+                        P::SWITCHED == 0 || activity.is_some(),
+                        "a node with a `Piece::SWITCHED` gives its `Piece::activity`"
+                    );
+                    if let Some(activity) = activity {
+                        activity.starts(P::PASSIVE, P::SWITCHED);
+                    }
                     let out = Stamped::never(P::Out::default());
                     start.make(*at, Node { out, own });
                 })
@@ -139,13 +156,16 @@ impl<P: Piece> Called for Record<P> {
             Job::Start(frame, cx) => {
                 let own = &mut frame.split(*at).1.own;
                 phase = Phase::Start;
+                cx.says = Says::of::<P>();
+                let now = cx.now();
+                if let Some(timer) = own.timer() {
+                    timer.wakes().starts(now);
+                }
                 let done = own.start(consts, cx);
                 // The start itself is a time to wake at (CAP-4). In the cycle
                 // that is under way it needs no hint: the node is due.
-                let now = cx.now();
-                let wakes = own.wakes();
-                cx.woken =
-                    done.is_ok() && cx.in_cycle && wakes.is_some_and(|wakes| wakes.pending == now);
+                let first = own.timer().map_or(NEVER, |timer| timer.wakes().pending);
+                cx.woken = done.is_ok() && cx.in_cycle && first == now;
                 if !cx.woken {
                     after(own, &done, now, cx);
                 }
@@ -154,12 +174,29 @@ impl<P: Piece> Called for Record<P> {
             Job::Run(frame, cx) => {
                 // All that the node reads lies below it, and only its own
                 // struct is exclusive.
+                cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
-                let mut out = Out::new(out, cx.now());
-                if let Some(wakes) = own.wakes() {
-                    wakes.before(cx.now());
+                if let Some(timer) = own.timer() {
+                    timer.before(cx.now());
                 }
+                #[cfg(test)]
+                crate::trial::was_woken(P::DESC, own.activity().is_some(), || {
+                    let active = !crate::activity::bits(P::PASSIVE);
+                    P::In::woke(&inputs, active) || is_due(own)
+                });
+                if let Some(activity) = own.activity() {
+                    let input_woke = P::In::woke(&inputs, activity.active());
+                    activity.before(input_woke);
+                    // A tick of a passive input alone (TIME-3). Nothing has changed: a
+                    // wake that is pending has its hint still.
+                    if !input_woke && !is_due(own) {
+                        #[cfg(test)]
+                        crate::trial::count(|counts| counts.filtered += 1);
+                        return Flow::Idle;
+                    }
+                }
+                let mut out = Out::new(out, cx.now());
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
                 after(own, &done, cx.now() + 1, cx);
@@ -167,17 +204,34 @@ impl<P: Piece> Called for Record<P> {
             }
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
+                cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
-                let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
-                if let Some(wakes) = own.wakes() {
-                    // A panic may have left the mark of a delivery.
-                    *wakes = Wakes::new();
+                if let Some(timer) = own.timer() {
+                    timer.wakes().stops(cx.now());
                 }
-                own.stop(consts, inputs, In::new(out, cx.now()), cx)
+                if let Some(activity) = own.activity() {
+                    activity.stops();
+                }
+                let stopped = caught(|| {
+                    if !P::STOPS {
+                        return Ok(());
+                    }
+                    let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
+                    own.stop(consts, inputs, In::new(out, cx.now()), cx)
+                });
+                // Also where that failed or panicked. What the log does then does not
+                // hide it: the first failure is the one to report.
+                let drops = own.timer().and_then(Timer::drops);
+                let told = drops.map_or(Ok(()), |drops| caught(|| drops.tell(cx)));
+                let done = stopped.unwrap_or_else(|said| resume_unwind(said));
+                if done.is_ok() {
+                    told.unwrap_or_else(|said| resume_unwind(said));
+                }
+                done
             }
             Job::Find(frame, hint, found) => {
-                if let Some(wakes) = frame.split(*at).1.own.wakes() {
-                    *found = wakes.find(hint);
+                if let Some(timer) = frame.split(*at).1.own.timer() {
+                    *found = timer.wakes().find(hint);
                 }
                 Ok(())
             }
@@ -194,15 +248,20 @@ impl<P: Piece> Called for Record<P> {
     }
 }
 
-/// Settles the wake of a node after its body. One before `earliest` is
-/// dropped, and so is any after a failure, which ends the instance.
+/// Whether a wake of the node's timer is due in the evaluation that runs.
+fn is_due<P: Piece>(own: &mut P) -> bool {
+    let timer = own.timer();
+    timer.is_some_and(|timer| timer.wakes().delivered())
+}
+
+/// Settles the wakes of a node after its body: asks for a hint of the first one,
+/// at `earliest` or later, where there is none. After a failure, which ends the
+/// instance, no wake comes.
 fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &mut Cx<'_>) {
-    let Some(wakes) = own.wakes() else {
-        return;
-    };
-    if done.is_err() {
-        *wakes = Wakes::new();
-    } else if let Some(at) = wakes.after(earliest) {
+    if done.is_ok()
+        && let Some(timer) = own.timer()
+        && let Some(at) = timer.wakes().after(earliest)
+    {
         cx.hint(at);
     }
 }
@@ -218,6 +277,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         storage,
         outer,
         begins,
+        clocked,
+        globals,
         ..
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
@@ -227,6 +288,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     for port in ports {
         used[port.node as usize] = false;
     }
+    let clocked = clocked.iter().any(|node| used[*node as usize]);
     let (seqs, count) = by_rank(&graph, &used);
     let readers = Readers::new(&graph, &used);
     let order = match storage {
@@ -296,6 +358,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         result,
         ports,
         key,
+        clocked,
+        globals: globals.into_entries(),
     }
 }
 

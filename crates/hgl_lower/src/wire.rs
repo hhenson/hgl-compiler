@@ -19,7 +19,7 @@ pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, S
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
-pub(crate) use reads::property;
+pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};

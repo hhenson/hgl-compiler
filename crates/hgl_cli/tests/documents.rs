@@ -234,7 +234,7 @@ fn a_wrong_status_fails() {
     let document = case("wrong-status", &LISTED.replace("? 2\n", ""));
     assert_one(
         run_commands(&document, &scratch("wrong-status-run")),
-        "exited with exit status: 2, and the document shows 0",
+        "exited with status 2, and the document shows 0",
     );
 }
 

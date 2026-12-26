@@ -57,3 +57,27 @@ integration_test the_link_says_how_it_is {
     let seen = run{length: 500ms} links()
     assert texts(seen) == ["not_connected", "connecting", "connected"]
 }
+
+integration_test max_ahead_of_zero_fails_at_start {
+    bind quoted{symbols: {"VOD.L",}}
+    bind simulated_venue{first: 100.0, max_ahead: 0}
+    assert raises("numeric.out_of_range") {
+        run{length: 0s} mids()
+    }
+}
+
+integration_test negative_max_ahead_fails_at_start {
+    bind quoted{symbols: {"VOD.L",}}
+    bind simulated_venue{first: 100.0, max_ahead: -1}
+    assert raises("numeric.out_of_range") {
+        run{length: 0s} mids()
+    }
+}
+
+integration_test max_ahead_past_the_limit_fails_at_start {
+    bind quoted{symbols: {"VOD.L",}}
+    bind simulated_venue{first: 100.0, max_ahead: 9223372036854775807}
+    assert raises("numeric.out_of_range") {
+        run{length: 0s} mids()
+    }
+}

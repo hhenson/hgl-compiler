@@ -111,8 +111,8 @@ const fn bad_default(book: dict<str, i64>) { let wrong = get(book, "a", "bad") }
 fn private_calls_bind_the_value_providers() {
     let (sources, program, mut diagnostics) = read(
         r#"module core part private_checks
-export const fn members<K, V>(book: dict<K, V>) -> set<K> => _dict_keys(book)
-export const fn number(rule: Rolling) -> i64 => rolling_number(rule)
+export const fn keys_held<K, V>(book: dict<K, V>) -> set<K> => _dict_keys(book)
+export const fn rolling_code(rule: Rolling) -> i64 => rolling_number(rule)
 export fn saved(input: i64) -> i64 {
     inject global_state
     when {
@@ -128,8 +128,8 @@ test providers {
     let fallback: i64? = 7
     assert get(book, "held", fallback) == null
     let expected: set<str> = ["held"]
-    assert members(book) == expected
-    assert number(Rolling.preceding) == 2
+    assert keys_held(book) == expected
+    assert rolling_code(Rolling.preceding) == 2
     debug_print("{:x} {label}", 15, label: "hex")
     assert eval saved(input: [1]) == [1]
 }

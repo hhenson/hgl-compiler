@@ -1,0 +1,108 @@
+target hgraph
+test bench.arithmetic::scaled_all
+eval 40
+cell 0 4
+cell 2 7
+ended
+passed
+test bench.arithmetic::scaled_over
+eval 41
+cell 0 4
+broke numeric.out_of_range
+failed 41
+test bench.arithmetic::divided_all
+eval 42
+cell 0 13
+cell 1 4
+cell 2 2
+ended
+passed
+test bench.arithmetic::divided_by_zero
+eval 43
+cell 0 7
+broke numeric.division_by_zero
+failed 43
+test bench.arithmetic::less_all
+eval 44
+cell 0 2
+cell 2 4
+ended
+passed
+test bench.arithmetic::twice_all
+eval 45
+cell 1 10
+ended
+passed
+test bench.arithmetic::chained_3
+eval 46
+cell 0 4
+cell 2 5
+ended
+passed
+test bench.arithmetic::chained_100
+eval 47
+cell 0 4951
+cell 2 4952
+ended
+passed
+test bench.arithmetic::unread_all
+eval 48
+cell 0 1
+cell 1 0
+ended
+passed
+test bench.arithmetic::equal_again
+eval 49
+cell 0 7
+cell 1 7
+cell 2 7
+ended
+passed
+test bench.arithmetic::floored_all
+eval 50
+cell 0 -4
+cell 1 3
+cell 2 0
+cell 3 4611686018427387904
+ended
+passed
+test bench.arithmetic::floored_over
+eval 51
+cell 0 -1
+broke numeric.out_of_range
+failed 51
+test bench.arithmetic::rest_all
+eval 52
+cell 0 -2
+cell 1 -1
+cell 2 0
+cell 3 -2
+ended
+passed
+test bench.arithmetic::rest_by_zero
+eval 53
+broke numeric.division_by_zero
+failed 53
+test bench.arithmetic::from_all
+eval 54
+cell 0 9
+cell 2 13
+ended
+passed
+test bench.arithmetic::turned_over
+eval 55
+cell 0 -5
+broke numeric.out_of_range
+failed 55
+test bench.arithmetic::paired_3
+eval 56
+cell 0 16
+cell 2 0
+ended
+passed
+test bench.arithmetic::halves_all
+eval 57
+cell 0 2
+cell 1 1
+ended
+passed

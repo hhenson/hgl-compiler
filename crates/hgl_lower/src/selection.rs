@@ -170,6 +170,10 @@ pub struct Graph {
     pub body: Vec<Statement>,
     /// Connections the graph gives (CTRL-4).
     pub gives: Vec<Output>,
+    /// FN-3: true where this graph holds a sink — calls a node with no result,
+    /// makes a call that sends to a service or an adaptor, or holds a child or
+    /// calls a graph for which `holds_sink` is true.
+    pub holds_sink: bool,
 }
 
 impl Graph {
@@ -1233,6 +1237,7 @@ fn selection(
                     captures: Rc::clone(&captures),
                     body,
                     gives: gives.clone(),
+                    holds_sink: false,
                 },
             }
         })

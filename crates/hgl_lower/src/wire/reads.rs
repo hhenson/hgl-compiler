@@ -247,9 +247,16 @@ impl Builder<'_, '_> {
     }
 }
 
-/// The native value whose property `value` reads (NATIVE-6), where it does.
-pub(crate) fn property(value: &Expr) -> Option<&Expr> {
+/// The value that `value` reads a part of which is no child of it, where it
+/// does: a property of a native value (NATIVE-6) or of a `bytes` (TYPE-24), and
+/// an element of a `str` or a `bytes` (EXPR-7).
+pub fn property(value: &Expr) -> Option<&Expr> {
     match &value.kind {
+        ExprKind::Index { base, .. }
+            if matches!(base.ty, Type::Scalar(Scalar::Str | Scalar::Bytes)) =>
+        {
+            Some(base)
+        }
         ExprKind::Field { base, .. }
             if matches!(
                 base.ty,

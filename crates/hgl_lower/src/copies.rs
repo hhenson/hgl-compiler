@@ -90,7 +90,11 @@ impl Copies {
                 }
             }
             // NATIVE-6: a property is what a function gives, no part of its value.
-            ExprKind::Field { .. } if crate::wire::property(value).is_some() => Vec::new(),
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if crate::wire::property(value).is_some() =>
+            {
+                Vec::new()
+            }
             ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }
             | ExprKind::Widen(inner)
@@ -194,7 +198,11 @@ impl Copies {
                 }
             }
             ExprKind::Literal(_) | ExprKind::EnumMember { .. } => false,
-            ExprKind::Field { .. } if crate::wire::property(value).is_some() => false,
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if crate::wire::property(value).is_some() =>
+            {
+                false
+            }
             ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }
             | ExprKind::Widen(inner)

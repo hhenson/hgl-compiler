@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -121,18 +120,6 @@ hgraph::ZoneId catalogued(std::string_view name, std::source_location where) {
     return zone;
 }
 
-/// An offset from UTC as a literal writes it, `+01:00`. One with seconds, a
-/// zone's early local mean time, keeps them: `-04:56:02`, which no literal
-/// can write (LEX-19).
-std::string offset_text(std::int32_t seconds) {
-    const std::int32_t size = std::abs(seconds);
-    std::string text = std::format("{}{:02}:{:02}", seconds < 0 ? '-' : '+', size / 3600, size / 60 % 60);
-    if (size % 60 != 0) {
-        text += std::format(":{:02}", size % 60);
-    }
-    return text;
-}
-
 /// A wall clock, counted from the epoch, as a literal writes it.
 std::string local_text(i64 local) {
     return detail::instant_text(datetime{duration{local}}, detail::InstantFormat::compact);
@@ -148,13 +135,13 @@ std::string offset_choice(i64 local, std::string_view name, const hgraph::LocalR
         const std::int32_t offset = taken.offset_seconds();
         const i64 moved_to = taken.instant().time_since_epoch().count() + i64{offset} * 1'000'000;
         return std::format("`{}` does not occur in `{}`: the clocks go forward. `{}{}` is taken",
-                           local_text(local), name, local_text(moved_to), offset_text(offset));
+                           local_text(local), name, local_text(moved_to), detail::offset_text(offset));
     }
     std::string text = std::format("`{}` occurs twice in `{}`. The first is taken, `{}`.", local_text(local),
-                                   name, offset_text(first));
+                                   name, detail::offset_text(first));
     if (first % 60 == 0 && second % 60 == 0) {
-        text += std::format(" Write `{}` or `{}` after the time to say which", offset_text(first),
-                            offset_text(second));
+        text += std::format(" Write `{}` or `{}` after the time to say which", detail::offset_text(first),
+                            detail::offset_text(second));
     }
     return text;
 }

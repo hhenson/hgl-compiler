@@ -12,10 +12,42 @@ fn priced(price: i64) -> i64 {
     told(price)
     return price
 }
+fn checked_price(price: i64) -> i64 {
+    when { return 100 // price }
+}
+fn billed(price: i64) -> i64 {
+    told(price)
+    return checked_price(price)
+}
+fn unread_direct(price: i64) -> i64 {
+    let ignored = billed(price)
+    return price
+}
+fn unread_branch(price: i64) -> i64 {
+    let ignored = if price >= 0 { billed(price) } else { price }
+    return price
+}
+fn unread_branch_no_sink(price: i64) -> i64 {
+    let ignored = if price >= 0 { checked_price(price) } else { price }
+    return price
+}
+fn unread_capture(price: i64) -> i64 {
+    let ignored = capture(billed, price)
+    return price
+}
 
 test wakes {
     assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
     assert eval priced(price: [2]) == [2]
+}
+
+test sink_retention {
+    assert eval unread_direct(price: [2, 0]) == [2, 0]
+    assert eval unread_branch_no_sink(price: [2, 0]) == [2, 0]
+    assert raises("numeric.division_by_zero") {
+        eval unread_branch(price: [2, 0])
+    }
+    assert eval unread_capture(price: [2, 0]) == [2, 0]
 }
 
 /** The longest list so far: a `cache` is worked out again on a restart. */
@@ -84,6 +116,29 @@ test references_and_signals {
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)
 
+fn hold_book(poke: i64, ref book: dict<str, i64>) -> ref dict<str, i64> {
+    when modified(poke) { return book }
+}
+fn book_live(book: dict<str, i64>) -> bool {
+    when valid([]) { return valid(book) }
+}
+fn keys_live(ks: set<str>) -> bool {
+    when valid([]) { return valid(ks) }
+}
+fn ref_wakes(ref book: dict<str, i64>) -> i64 {
+    state count: i64 = 0
+    when {
+        count += 1
+        return count
+    }
+}
+fn saved_book_live(poke: i64, books: list<dict<str, i64>>) -> bool => book_live(hold_book(poke, books[0]))
+fn saved_keys_live(poke: i64, books: list<dict<str, i64>>) -> bool => keys_live(keys(hold_book(poke, books[0])))
+fn saved_ref_wakes(poke: i64, books: list<dict<str, i64>>) -> i64 => ref_wakes(hold_book(poke, books[0]))
+
 test the_keys {
     assert eval names(book: [["a": 1], ["a": 2]]) == [["a"], _]
+    assert eval saved_book_live(poke: [1], books: [[["a": 1]], []]) == [true, false]
+    assert eval saved_keys_live(poke: [1], books: [[["a": 1]], []]) == [true, false]
+    assert eval saved_ref_wakes(poke: [1], books: [[["a": 1]], []]) == [1, _]
 }

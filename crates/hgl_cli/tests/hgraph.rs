@@ -39,6 +39,8 @@ mod captured_lists;
 mod channels;
 #[path = "hgraph/checked_calls.rs"]
 mod checked_calls;
+#[path = "hgraph/child_sinks.rs"]
+mod child_sinks;
 #[path = "hgraph/collection_operations.rs"]
 mod collection_operations;
 #[path = "hgraph/collection_out_reads.rs"]
@@ -58,6 +60,8 @@ mod dictionary_selection;
 mod direct_calls;
 #[path = "hgraph/documents.rs"]
 mod documents;
+#[path = "hgraph/elements.rs"]
+mod elements;
 #[path = "hgraph/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]
@@ -1383,7 +1387,7 @@ fn generic_instance_literals_run_on_the_sdk() {
 }
 
 /// GEN-2, GEN-6 and UNIT-8: concrete operator calls read literals at
-/// each candidate; generic-body calls retain main's existing behavior.
+/// each candidate, inside a generic body as outside.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn direct_operator_literal_options_run_on_the_sdk() {
@@ -1405,11 +1409,11 @@ fn direct_operator_literal_options_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("rejection cases: 17 passed, 0 failed\n"),
+        stdout.contains("rejection cases: 16 passed, 0 failed\n"),
         "{stdout}"
     );
     assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

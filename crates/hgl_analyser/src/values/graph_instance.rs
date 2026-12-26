@@ -44,7 +44,7 @@ pub(crate) struct GraphDestinations {
     unsettled_arguments: HashSet<Location>,
     index_bases: HashSet<Location>,
     /// A known tuple's index whose category awaited selection (FN-3).
-    unsettled_tuple_indices: HashSet<Location>,
+    unsettled_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
     /// The dictionaries whose key type the source did not know (EXPR-9).
     unsettled_keys: HashSet<Location>,
@@ -62,7 +62,7 @@ impl GraphDestinations {
         let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut index_bases = HashSet::new();
-        let mut unsettled_tuple_indices = HashSet::new();
+        let mut unsettled_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
         let mut unsettled_keys = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
@@ -133,10 +133,11 @@ impl GraphDestinations {
                 replay_source |= index_uses_generic_value(index);
             }
             if let ExprKind::Index { base, index } = &value.kind
-                && matches!(atomic_payload(indexed_payload(&base.ty)), Type::Tuple(_))
-                && index.category == ValueCategory::Unsettled
+                && (matches!(atomic_payload(indexed_payload(&base.ty)), Type::Tuple(_))
+                    && index.category == ValueCategory::Unsettled
+                    || base.category == ValueCategory::Unsettled)
             {
-                unsettled_tuple_indices.insert(value.at);
+                unsettled_indices.insert(value.at);
             }
             if let ExprKind::Capture(call) = &value.kind
                 && call.category == ValueCategory::Unsettled
@@ -173,7 +174,7 @@ impl GraphDestinations {
             captures,
             unsettled_arguments,
             index_bases,
-            unsettled_tuple_indices,
+            unsettled_indices,
             list_assignments,
             unsettled_keys,
             unsettled_iterations,
@@ -681,7 +682,7 @@ impl GraphDestinations {
             }) => {
                 let pending = (
                     self.index_bases.contains(at),
-                    self.unsettled_tuple_indices.contains(at),
+                    self.unsettled_indices.contains(at),
                 );
                 self.fit_index(typer, base, index, pending);
                 return;
@@ -808,6 +809,9 @@ impl GraphDestinations {
         }
         if base_settled && received != &base.ty && index_collection(received) {
             *base = typer.received(base.clone(), index_collection);
+        }
+        if base_kind_pending || category_pending {
+            typer.check_element_read(base);
         }
         if let Some((expected, _)) = index_operand(&base.ty)
             && whole(&index.ty)

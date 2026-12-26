@@ -60,7 +60,7 @@ pub struct Failure {
     pub code: &'static str,
     /// The operation that failed. After a panic it is the node's own place.
     pub at: Place,
-    /// The node.
+    /// The node. Where the clock of the run panicked outside any, it is named `clock`.
     pub node: &'static NodeDesc,
     /// What it was doing.
     pub phase: Phase,

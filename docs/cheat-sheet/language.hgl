@@ -19,6 +19,7 @@ const fn counted(values: ...i64) -> i64 {
     for value in values { number += 1 }
     return number
 }
+const fn latest(values: ...i64) -> i64 => values[-1]
 const fn shown<...As{1:*}>(values: ...As) -> str
     requires each arg in arg_keys(As) { As[arg] in {i64, str} } => format("{}", values[0])
 
@@ -27,6 +28,7 @@ test operators_and_packs {
     assert regrouped(combined, 1, 2) == 3
     assert same(3) == 3
     assert counted(1, 2, 3) == 3
+    assert latest(1, 2, 3) == 3
     assert shown("a", 1) == "a"
 }
 

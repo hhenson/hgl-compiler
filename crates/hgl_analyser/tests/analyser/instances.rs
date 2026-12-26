@@ -1566,8 +1566,9 @@ fn a_graphs_instance_reaches_the_value_candidate() {
 }
 
 /// TYPE-9 and core's OPS-9: `atomic<f64>` normalizes to `f64`, so a pair
-/// of an `f64` takes core's candidate for an `atomic<L>`. That is a node,
-/// and it reaches `add_(f64, f64)` through core's `sum_unless_null`.
+/// of an `f64` takes core's candidate for an `atomic<T>` whose type a
+/// literal may take. It calls a node, which reaches `add_(f64, f64)`
+/// through core's `sum_unless_null`.
 #[test]
 fn a_scalar_pair_takes_the_atomic_candidate() {
     let checked = module(concat!(
@@ -1580,13 +1581,20 @@ fn a_scalar_pair_takes_the_atomic_candidate() {
     assert_eq!(signature(&taken), "(lhs: f64, rhs: f64) -> f64");
     assert_eq!(
         called(&checked, &graph),
-        ["add_(atomic<L>, atomic<R>) <f64, f64, .identity>"]
+        ["add_(atomic<T>, atomic<T>) <f64, .identity>"]
     );
-    let node = first_called(&checked, &graph);
+    let candidate = first_called(&checked, &graph);
+    assert_eq!(
+        called(&checked, &candidate),
+        ["sum_of_atomic(atomic<L>, atomic<R>) <f64, f64, f64>"]
+    );
+    let node = first_called(&checked, &candidate);
     assert_eq!(
         called(&checked, &node),
         [
             "sum_unless_null(T, T) <f64>",
+            "same_operand(T) <f64>",
+            "same_operand(T) <f64>",
             "same_operand(T) <f64>",
             "same_operand(T) <f64>",
         ]

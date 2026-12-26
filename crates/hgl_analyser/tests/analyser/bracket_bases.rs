@@ -4,8 +4,9 @@ use crate::common;
 
 use common::{check, module};
 
-/// EXPR-7 admits an element of a list or tuple and a dictionary value.
-/// The base of each other read below is known where the body is checked.
+/// EXPR-7 admits an element of a list, a tuple or a `str` and a dictionary
+/// value. The base of each other read below is known where the body is
+/// checked. An element of a `str` is a `str`, and no `i64` (EXPR-5).
 #[test]
 fn known_noncollections_reject_bracket_reads() {
     let checked = module(concat!(
@@ -27,7 +28,7 @@ fn known_noncollections_reject_bracket_reads() {
             "m.hgl:3:41 type/type.mismatch EXPR-7",
             "m.hgl:4:39 type/type.mismatch EXPR-7",
             "m.hgl:5:41 type/type.mismatch EXPR-7",
-            "m.hgl:6:40 type/type.mismatch EXPR-7",
+            "m.hgl:6:40 type/type.mismatch EXPR-5",
             "m.hgl:7:44 type/type.mismatch EXPR-7",
             "m.hgl:8:44 type/type.mismatch EXPR-7",
             "m.hgl:9:49 type/type.mismatch EXPR-7",
@@ -66,7 +67,8 @@ fn generic_bracket_bases_check_direct_and_forwarded_instances() {
             "m.hgl:8:5 type/type.mismatch EXPR-7",
             "m.hgl:9:5 type/type.mismatch EXPR-7",
             "m.hgl:10:5 type/type.mismatch EXPR-7",
-            "m.hgl:11:5 type/type.mismatch EXPR-7",
+            // An element of a `str` is a `str` (EXPR-5).
+            "m.hgl:11:5 type/type.mismatch EXPR-5",
             "m.hgl:12:5 type/type.mismatch EXPR-7",
             "m.hgl:14:5 type/type.mismatch EXPR-7",
             "m.hgl:15:5 type/type.mismatch EXPR-7",
@@ -820,6 +822,7 @@ fn an_atomic_is_indexed_as_its_payload() {
         "fn field(pair: atomic<tuple<i64, str>>) -> i64 => pair[1]\n",
         "fn position(pair: atomic<tuple<i64, str>>) -> i64 => pair[2]\n",
         "fn below(pair: atomic<tuple<i64, str>>) -> i64 => pair[-1]\n",
+        "fn too_low(pair: atomic<tuple<i64, str>>) -> i64 => pair[-3]\n",
         "fn live(pair: atomic<tuple<i64, str>>, i: i64) -> i64 => pair[i]\n",
         "fn wrong_fixed(xs: atomic<list<i64, 2>>) -> str => xs[0]\n",
         "fn wrong_index(xs: atomic<list<i64, 2>>) -> i64 => xs[\"a\"]\n",
@@ -833,13 +836,14 @@ fn an_atomic_is_indexed_as_its_payload() {
             "m.hgl:2:52 type/type.mismatch EXPR-5",
             "m.hgl:3:51 type/type.mismatch EXPR-5",
             "m.hgl:4:59 type/tuple.index EXPR-7",
-            "m.hgl:5:56 type/tuple.index EXPR-7",
-            "m.hgl:6:63 phase/connection.as_constant FN-3",
-            "m.hgl:7:52 type/type.mismatch EXPR-5",
-            "m.hgl:8:55 type/type.mismatch EXPR-5",
-            "m.hgl:9:53 type/type.mismatch EXPR-5",
-            "m.hgl:10:55 type/type.mismatch EXPR-5",
-            "m.hgl:11:48 type/list.index EXPR-7",
+            "m.hgl:5:51 type/type.mismatch EXPR-5",
+            "m.hgl:6:58 type/tuple.index EXPR-7",
+            "m.hgl:7:63 phase/connection.as_constant FN-3",
+            "m.hgl:8:52 type/type.mismatch EXPR-5",
+            "m.hgl:9:55 type/type.mismatch EXPR-5",
+            "m.hgl:10:53 type/type.mismatch EXPR-5",
+            "m.hgl:11:55 type/type.mismatch EXPR-5",
+            "m.hgl:12:48 type/list.index EXPR-7",
         ],
         "{}",
         rejected.report
@@ -848,6 +852,8 @@ fn an_atomic_is_indexed_as_its_payload() {
         "fn price(pair: atomic<tuple<i64, str>>) -> i64 => pair[0]\n",
         "fn field(pair: atomic<tuple<i64, str>>) -> str => pair[1]\n",
         "fn plus(pair: atomic<tuple<i64, str>>) -> str => pair[0 + 1]\n",
+        "fn from_end(pair: atomic<tuple<i64, str>>) -> str => pair[-1]\n",
+        "fn first_from_end(pair: atomic<tuple<i64, str>>) -> i64 => pair[-2]\n",
         "fn last(xs: atomic<list<i64, 2>>) -> i64 => xs[-1]\n",
         "fn first(xs: atomic<list<i64, 2>>) -> i64 => xs[-2]\n",
         "fn live(xs: atomic<list<i64, 2>>, i: i64) -> i64 => xs[i]\n",

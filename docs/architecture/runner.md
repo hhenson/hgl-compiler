@@ -245,7 +245,33 @@ line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
-lines are those of the HGL source, and it writes cells of `i64` results only.
+lines are those of the HGL source, and it writes cells of `i64` and `bool` results
+only. A test with a result of another type is `not run`.
+
+### A trace on the hgl-rust target
+
+A trace written out is given to an input by the engine's own `replay`
+(`Wiring::replay`, `runtime/rust/src/replay.rs`), not by core's, which needs
+`yield`. The generated code gives it a list of times since the run's start, in
+microseconds, and values:
+
+| Trace | List |
+| --- | --- |
+| `[1, _, 2]` (TST-6) | `(0, 1), (2, 2)` |
+| `[2us: 5, 7us: 6]` (TST-7) | `(2, 5), (7, 6)` |
+| `[]`, `[_, _]` | empty |
+
+- It is a source that wakes itself for one value after another and publishes each as
+  it is, an equal one too (CEVAL-3). An empty list makes no cycle.
+- Two traces with a value at one time make one cycle.
+- No cycle runs at the run's end or after it, so the values from there on are not
+  published (CRUN-2).
+- Declined, so that the test is `not run`: a trace held by a `let` or taken from
+  another `eval`; a cell that is a delta, `null` or no literal; a time that is no
+  `duration` literal, or is past the year 9999.
+
+`crates/hgl_rust_driver/tests/goldens/traces` has a program of such traces and
+hgraph's record of it. A test that needs Cargo compares the two targets.
 
 `hgl_build_tool compare-records LEFT RIGHT [--accepted FILE]` compares two:
 
@@ -273,15 +299,16 @@ test of the same module.
 
 ### The baseline programs
 
-The Rust engine (`hgl_engine`) runs no HGL yet. Its record is made from graphs
-wired by hand, and compared with hgraph's in every `cargo test`:
+The Rust target writes no node of HGL yet. So the record of its engine
+(`hgl_engine`) for these programs is made from graphs wired by hand, and compared
+with hgraph's in every `cargo test`:
 
 | File | Holds |
 | --- | --- |
 | `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
 | `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
 | `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
-| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, writes the record `target hgl-rust` and runs `compare-records` |
+| `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, or with the `start`, `end` and `length` in its `eval` and a clock that is a script, writes the record `target hgl-rust` and runs `compare-records` |
 | `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing. It is empty |
 
 `check-core --target` does not offer `hgl-rust`: no suite runs on it.

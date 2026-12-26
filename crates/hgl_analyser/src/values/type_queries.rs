@@ -982,7 +982,12 @@ fn resolve_type_declared(
                 }
             }),
         },
-        Type::PackMember { pack, name, key } => Type::PackMember {
+        Type::PackMember {
+            pack,
+            name,
+            key,
+            by_position,
+        } => Type::PackMember {
             pack: *pack,
             name: name.clone(),
             key: if has_deferred_type_query(&key.value) {
@@ -1000,6 +1005,7 @@ fn resolve_type_declared(
             } else {
                 key.clone()
             },
+            by_position: *by_position,
         },
         Type::Tuple(elements) => Type::Tuple(
             elements

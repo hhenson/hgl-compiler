@@ -48,6 +48,8 @@
 //!   run what serves each, or why the run is not admitted (SVC-3, SVC-11
 //!   to SVC-13), and which connections reach which in a graph that calls
 //!   or serves them (SVC-23, SVC-25, SVC-39);
+//! * [`simple`]: an ordinary value that is a literal or a local, for the
+//!   hgl-rust target until the node IR has every value;
 //! * [`types`]: what a type of the program holds: a struct's fields and
 //!   descendants, and whether a value of it is read whole only where it
 //!   is all valid (TYPE-3, TYPE-4, TIME-1).
@@ -79,6 +81,8 @@ pub mod references;
 pub mod runs;
 pub mod selection;
 pub mod services;
+pub mod simple;
+mod sinks;
 pub mod statement;
 pub mod types;
 pub mod wire;
@@ -152,8 +156,9 @@ pub fn lower<'a>(
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
-    let runs = Runs::of(program, &instances, &readers, passes);
+    let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
+    graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,
         instances,

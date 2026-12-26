@@ -168,4 +168,80 @@ TEST_CASE("a child said to hold a channel's call before its graph says how it re
                       doctest::Contains("before its graph says how it receives"));
 }
 
+/// Structural bundle with two fields wired from separate sources (SVC-51, EXPR-9).
+using PairBundle = hgraph::UnNamedTSB<hgraph::Field<"n", TS<i64>>, hgraph::Field<"m", TS<i64>>>;
+
+/// Reads a `publish` dictionary of `PairBundle` entries as each client ticks.
+struct PairJournal {
+    static constexpr auto name = "test::pair_journal";
+
+    static void eval(hgraph::In<"entries", services::detail::DictionarySchema<PairBundle>> entries,
+                     hgraph::DateTime now) {
+        std::map<std::uint64_t, std::string> written;
+        for (const auto& [key, entry] : entries.modified_items()) {
+            const auto n = hglrt::child<0>(entry);
+            const auto m = hglrt::child<1>(entry);
+            if (hglrt::fn_valid(n) && hglrt::fn_valid(m)) {
+                written.emplace(hglrt::keyed_detail::key_of<hglrt::requestor_id>(key).number,
+                                std::to_string(n.value()) + "/" + std::to_string(m.value()));
+            }
+        }
+        std::string line;
+        for (const auto& [id, text] : written) {
+            if (!line.empty()) {
+                line += ' ';
+            }
+            line += std::to_string(id) + ":" + text;
+        }
+        said(now, line);
+    }
+};
+
+Port<PairBundle> pair_literal(Wiring& wiring, const Port<TS<i64>>& n, const Port<TS<i64>>& m) {
+    return Port<PairBundle>{
+        wiring, hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<PairBundle>::ts_meta(),
+                                                         {n.erased(), m.erased()})};
+}
+
+Ran pair_journal(bool fed_back, const std::function<void(Wiring&)>& clients) {
+    return ran([&](Wiring& wiring) {
+        hgraph::wire<PairJournal>(wiring, services::open_publish<PairBundle>(wiring, audit, fed_back));
+        clients(wiring);
+        services::close(wiring, audit);
+    });
+}
+
+TEST_CASE("a publish of a structural bundle constructed at the call site wires its field endpoints (SVC-51, EXPR-9)") {
+    const auto direct = [](Wiring& wiring) {
+        services::Publish<PairBundle>{audit}(
+            wiring, pair_literal(wiring, replayed(wiring, Dense<i64>{1}),
+                                 replayed(wiring, Dense<i64>{10, _, _, _, _, 20})));
+    };
+    CHECK(pair_journal(false, direct) == Ran{{"0: 1:1/10", "5: 1:1/20"}, 2});
+    CHECK(pair_journal(true, direct) == Ran{{"0: ", "1: 1:1/10", "6: 1:1/20"}, 4});
+
+    const auto with_constant = [](Wiring& wiring) {
+        services::Publish<PairBundle>{audit}(
+            wiring, pair_literal(wiring, replayed(wiring, Dense<i64>{1, _, 2}),
+                                 hglrt::constant<i64>(wiring, 99)));
+    };
+    CHECK(pair_journal(false, with_constant) == Ran{{"0: 1:1/99", "2: 1:2/99"}, 2});
+    CHECK(pair_journal(true, with_constant) == Ran{{"0: ", "1: 1:1/99", "3: 1:2/99"}, 4});
+
+    const auto n_later = [](Wiring& wiring) {
+        services::Publish<PairBundle>{audit}(
+            wiring, pair_literal(wiring, replayed(wiring, Dense<i64>{1, _, 2}),
+                                 replayed(wiring, Dense<i64>{10})));
+    };
+    CHECK(pair_journal(true, n_later) == Ran{{"0: ", "1: 1:1/10", "3: 1:2/10"}, 4});
+
+    const auto m_arrives_later = [](Wiring& wiring) {
+        services::Publish<PairBundle>{audit}(
+            wiring, pair_literal(wiring, replayed(wiring, Dense<i64>{1}),
+                                 replayed(wiring, Dense<i64>{_, _, 10})));
+    };
+    CHECK(pair_journal(false, m_arrives_later) == Ran{{"0: ", "2: 1:1/10"}, 2});
+    CHECK(pair_journal(true, m_arrives_later) == Ran{{"0: ", "1: ", "3: 1:1/10"}, 4});
+}
+
 } // namespace

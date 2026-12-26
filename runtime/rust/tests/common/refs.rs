@@ -252,7 +252,7 @@ node! {
 // --- Rows ---
 
 /// The words of a row, each with its cycle.
-fn words(row: &str) -> impl Iterator<Item = (Time, &str)> {
+pub fn words(row: &str) -> impl Iterator<Item = (Time, &str)> {
     (0..).zip(row.split_whitespace())
 }
 

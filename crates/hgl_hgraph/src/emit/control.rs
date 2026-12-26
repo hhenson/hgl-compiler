@@ -873,15 +873,32 @@ impl Emitter<'_> {
             1 => "selected_result",
             _ => "selected_results",
         };
+        // FN-3: keep a result-bearing selection whose children hold a sink
+        // with one passive no-output reader in the enclosing graph.
+        let holds_sink = selection
+            .branches
+            .iter()
+            .any(|branch| branch.body.holds_sink);
         match &output {
             // CTRL-13: a reader outside samples the result as a branch is
             // selected, also where the next branch gives the same endpoint.
-            Some(schema) => wiring.push_str(&format!(
-                "{deeper}const auto selected_ = {};\n\
-                 {deeper}return ::{}::{sampled}({WIRING}, key_, selected_);\n",
-                holds.named(selected(schema)),
-                runtime::NAMESPACE
-            )),
+            Some(schema) => {
+                let keep = if holds_sink {
+                    format!(
+                        "{deeper}::{}::keep({WIRING}, selected_);\n",
+                        runtime::NAMESPACE
+                    )
+                } else {
+                    String::new()
+                };
+                wiring.push_str(&format!(
+                    "{deeper}const auto selected_ = {};\n\
+                     {keep}\
+                     {deeper}return ::{}::{sampled}({WIRING}, key_, selected_);\n",
+                    holds.named(selected(schema)),
+                    runtime::NAMESPACE
+                ));
+            }
             None if holds.any() => {
                 let nothing = format!("{}::Nothing", super::services::LIBRARY);
                 let sink = holds.sink(&selected(&nothing), &nothing);

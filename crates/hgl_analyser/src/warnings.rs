@@ -7,19 +7,21 @@
 //! that is found: `name.hides_declaration` and `name.hides_function` in
 //! [`crate::resolve`], `node.no_activation` in the typing pass.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity, catalogue};
 use hgl_source::FileId;
 
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
-use crate::body::walk::{Edge, own, reached};
+use crate::body::walk::{Edge, own};
 use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use, WrittenForm};
-use crate::program::Program;
+use crate::hir::{self, Callee, ExprKind};
+use crate::program::{Module, Program};
 use crate::resolve::{suppresses_warning, warning_strings};
 use crate::{codes, error, warning};
 
-/// Checks each function and test of the program.
+/// Checks each function, adaptor and test of the program, and each statement
+/// of an application (UNIT-14).
 pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         let functions = module
@@ -27,12 +29,25 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             .iter()
             .filter_map(|declaration| Some((declaration.file, declaration.owner?)));
         let tests = module.tests.iter().map(|test| (test.file, test.owner));
-        for (file, owner) in functions.chain(tests) {
+        // A block among the values these are given can drop one of its own.
+        let store_statements = module
+            .store
+            .iter()
+            .map(|statement| (statement.file, statement.owner));
+        let binds = module.binds.iter().map(|bind| (bind.file, bind.owner));
+        let run = module.run.iter().map(|run| (run.file, run.owner));
+        let void = void_functions(module);
+        let owners = functions
+            .chain(tests)
+            .chain(store_statements)
+            .chain(binds)
+            .chain(run);
+        for (file, owner) in owners {
             let file = module.files[file].file;
             let body = store.owner(owner);
             unknown_strings(body, file, diagnostics);
             if !suppresses_warning(body, codes::STATEMENT_NO_EFFECT) {
-                no_effect(body, file, diagnostics);
+                no_effect(body, file, &void, diagnostics);
             }
         }
     }
@@ -61,11 +76,68 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
     }
 }
 
+/// The anonymous functions of a module that the typing pass read, by where
+/// each is written, with whether each gives no result (FN-7, FN-17): the
+/// parameter one is given to says so, and not its text. One read more than
+/// once gives none only where no reading has a result.
+fn void_functions(module: &Module) -> HashMap<Location, bool> {
+    let mut void = HashMap::new();
+    let mut read = |expr: &hir::Expr| note_anonymous(expr, &mut void);
+    for body in module
+        .bodies
+        .iter()
+        .flatten()
+        .chain(module.statement_bodies())
+    {
+        hir::walk_statements(&body.statements, &mut read);
+    }
+    for expected in &module.expectations {
+        for line in &expected.lines {
+            line.condition.walk(&mut read);
+        }
+    }
+    let defaults = module.defaults.iter().flatten().flatten();
+    for written in defaults.chain(module.constants.iter().flatten()) {
+        written.value.walk(&mut read);
+    }
+    for direct in &module.direct_anonymous {
+        hir::walk_statements(&direct.statements, &mut read);
+    }
+    if let Some(run) = &module.run_body {
+        run.call.walk(&mut read);
+    }
+    void
+}
+
+/// Adds the anonymous function `expr` calls or gives, and those its body
+/// holds, to [`void_functions`]: a walk of an expression leaves a callee's
+/// body out.
+fn note_anonymous(expr: &hir::Expr, void: &mut HashMap<Location, bool>) {
+    let callee = match &expr.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
+        hir::walk_statements(&function.body.statements, &mut |inner| {
+            note_anonymous(inner, void);
+        });
+    }
+}
+
 /// ERR-10: "An expression statement that holds no call, assignment, or
 /// `return` at any depth has no effect, and its dropped value is a warning,
 /// `statement.no_effect` ... A call is not reported, nor is a block or an
 /// `if` that assigns." The outermost such expression is reported, once.
-fn no_effect(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
+///
+/// `void` says which anonymous functions give no result ([`void_functions`]).
+fn no_effect(
+    body: &OwnerBody,
+    file: FileId,
+    void: &HashMap<Location, bool>,
+    diagnostics: &mut Diagnostics,
+) {
     // ERR-9: in a body the parser could not read whole, `let half = sum //`
     // and `1` on the next line, a statement may be the rest of another.
     if body
@@ -76,10 +148,14 @@ fn no_effect(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
         return;
     }
     // FN-7: the expression a body ends in is a statement where the
-    // declaration gives no result, and what it returns where it does.
+    // declaration gives no result, and what it returns where it does. An
+    // adaptor returns nothing (SVC-10, item 2).
     let unread_tail = match body.declaration.role {
         OwnerRole::Function => body.root(Slot::Result).is_none(),
-        role => matches!(role, OwnerRole::Test | OwnerRole::Example),
+        role => matches!(
+            role,
+            OwnerRole::Adaptor | OwnerRole::Test | OwnerRole::Example
+        ),
     };
     let mut seen = HashSet::new();
     let mut found = Vec::new();
@@ -89,9 +165,10 @@ fn no_effect(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
         .roots
         .iter()
         .map(|&(slot, root)| {
-            let block = matches!(body.term(own(body, root).term), Term::Region { .. })
-                && body.origin(own(body, root).at).form == WrittenForm::Block;
-            (root, slot == Slot::Body && block && unread_tail)
+            (
+                root,
+                slot == Slot::Body && unread_tail && written_block(body, root),
+            )
         })
         .collect();
     while let Some((used, dropped)) = stack.pop() {
@@ -109,18 +186,24 @@ fn no_effect(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
         for (edge, inner) in term.edges() {
             let drops = match (term, edge) {
                 (Term::Region { .. }, Edge::Step(_)) => true,
-                (Term::Region { .. }, Edge::Tail)
-                // A `switch` is a statement, and so is what its cases hold
-                // (CTRL-6). An `if` that is not reported holds a call, an
-                // assignment or a `return`, and the value of its branch is
-                // part of it.
-                | (
+                (Term::Region { .. }, Edge::Tail) => dropped,
+                // A `switch` is a statement wherever it stands, and so is
+                // what its cases hold (CTRL-6). An `if` that is not reported
+                // holds a call, an assignment or a `return`, and the value of
+                // its branch is part of it.
+                (
                     Term::Select {
                         subject: Some(_), ..
                     },
                     Edge::ArmBody(_),
-                ) => dropped,
+                ) => true,
                 (Term::Iterate { collect, .. }, Edge::Body) => *collect == CollectionMode::Nothing,
+                // FN-7: the body of an anonymous function that gives no
+                // result ends in a statement, as a declared one's does.
+                (Term::Lambda { result: None, .. }, Edge::Body) => {
+                    let at = Location::new(file, body.origin(body.term_site(used.term)).span);
+                    void.get(&at) == Some(&true) && written_block(body, inner)
+                }
                 // `assert raises("...") { 7 // 0 }` (TST-10) evaluates the last
                 // expression of its block for the error it raises, and that is
                 // no value dropped.
@@ -161,6 +244,14 @@ fn no_effect(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
     }
 }
 
+/// True where `used` is a body written as a block, `{ ... }`, and not the
+/// expression after `=>`.
+fn written_block(body: &OwnerBody, used: Use) -> bool {
+    let used = own(body, used);
+    matches!(body.term(used.term), Term::Region { .. })
+        && body.origin(used.at).form == WrittenForm::Block
+}
+
 /// True where the term is an expression that has a value: no declaration,
 /// loop or other statement, and no block whose branches all end in one.
 fn gives_value(body: &OwnerBody, used: Use) -> bool {
@@ -186,10 +277,20 @@ fn gives_value(body: &OwnerBody, used: Use) -> bool {
 /// True where a call, an assignment or a `return` stands in the term at any
 /// depth, or something the parser could not read, which may be one.
 /// `type(e)` calls nothing (UNIT-12) and evaluates nothing of `e` (TYPE-18).
+///
+/// Nor does an anonymous function that is written and not called: its `return`
+/// is its own (CTRL-5), and no statement of its body runs. One that is called
+/// or given to a call stands in a call, which is the effect.
 fn has_effect(body: &OwnerBody, used: Use) -> bool {
-    reached(body, [used])
-        .into_iter()
-        .any(|reached| match body.term(reached.term) {
+    let mut seen = HashSet::new();
+    let mut pending = vec![used.term];
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let term = body.term(id);
+        let effect = match term {
+            Term::Lambda { .. } => continue,
             Term::Leave { .. } | Term::Gap { .. } => true,
             Term::Apply {
                 head: Head::Callable(_),
@@ -216,5 +317,11 @@ fn has_effect(body: &OwnerBody, used: Use) -> bool {
                 arms.iter().any(|arm| matches!(arm.test, Match::Static(_)))
             }
             _ => false,
-        })
+        };
+        if effect {
+            return true;
+        }
+        pending.extend(term.uses().into_iter().map(|inner| inner.term));
+    }
+    false
 }
