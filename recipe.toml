@@ -90,7 +90,9 @@ paths = [
     "crates/hgl_value_rules/**",
 ]
 env = { RUST_TEST_THREADS = "1" }
-run = "cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+# The first build in a new Cargo home has nothing to read offline. On macOS the builder has
+# fetched already, and Cargo needs no network to see that.
+run = "cargo fetch --locked && cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
 memory_per_job_mib = 512
@@ -107,11 +109,13 @@ name = "analyser-layers-base"
 on = ["pull-request"]
 paths = ["crates/hgl_analyser/**"]
 # Only the base's layers.toml is read, so a pass follows the base's tree (hgl-ai#2932).
-env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
+# v3's Ready has no base yet (hgl-ai#5687). It compares the head with itself then, which
+# checks the head's own table. The gate has the base and makes the comparison.
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
 ref=${HGL_AI_BASE_SHA:-none}
-[ "$ref" != none ] || { echo 'check-analyser-layers requires a build base' >&2; exit 1; }
+[ "$ref" != none ] || { echo 'no build base: the head is compared with itself'; ref=HEAD; }
 base=$(git merge-base HEAD "$ref")
 git show "$base:crates/hgl_analyser/layers.toml" > "$HGL_AI_BUILD_DIR/base-layers.toml"
 '''
@@ -482,7 +486,7 @@ export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
 [ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-plain"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca"
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-plain
 '''
@@ -516,7 +520,7 @@ export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
 [ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-sanitize"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca" -DHGLRT_SANITIZE=ON
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca" -DHGLRT_SANITIZE=ON
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-sanitize
 '''
@@ -541,7 +545,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-plain"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-plain
@@ -574,7 +578,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-sanitize"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-sanitize

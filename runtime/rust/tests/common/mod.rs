@@ -18,6 +18,7 @@ pub mod members;
 pub mod given;
 pub mod refs;
 pub mod refs_model;
+pub mod refs_ways;
 pub mod said;
 pub mod selects;
 pub mod timed;
