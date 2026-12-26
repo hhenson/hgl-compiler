@@ -11,6 +11,9 @@
 //! - `k == n`, `n` an integer as it is written,
 //! - `Qs[k] == Rs[k]`, the two types bare.
 //!
+//! A true equality of an integer parameter with a literal leaves the list
+//! unchanged, inside or outside an `each` (GEN-2d, GEN-7c).
+//!
 //! [`listed`] gives no answer for a condition with any other part, however
 //! little of it that is, and none where one of the packs is not plain
 //! ([`Reader::plain`]), a member may be missing, or two types are not the same
@@ -22,7 +25,7 @@ use crate::body::Site;
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, Program};
-use crate::types::{Constant, ConstantValue, Type};
+use crate::types::{Argument, Constant, ConstantValue, Type};
 use crate::values::SourceUse;
 use crate::values::fit::whole;
 use crate::values::pack_lengths::{keyed_by_name, only_bounded, pack_lengths};
@@ -62,6 +65,7 @@ pub(super) fn listed<'r>(
     condition: &SourceUse,
     stated: &'r [Site],
     (packs, given): (&'r [(Location, &'r TypePackArgument)], &'r Given<'r>),
+    arguments: &'r [(Location, &'r Argument)],
 ) -> Option<Option<bool>> {
     // With no pack of a caller's, each key and each type is the instance's.
     if !packs.iter().any(|(_, pack)| forwards(pack)) {
@@ -72,6 +76,7 @@ pub(super) fn listed<'r>(
         stated,
         packs,
         given,
+        arguments,
     };
     match reader.verdict(condition, None, false)? {
         Verdict::Never => return Some(Some(false)),
@@ -106,11 +111,13 @@ struct Reader<'r> {
     stated: &'r [Site],
     packs: &'r [(Location, &'r TypePackArgument)],
     given: &'r Given<'r>,
+    arguments: &'r [(Location, &'r Argument)],
 }
 
 impl<'r> Reader<'r> {
-    /// GEN-7c: outside an `each` only quantifiers are listed, inside it
-    /// only parts over its bound key. Even a stated part must be listed.
+    /// GEN-7c: apart from known true integer equalities, only quantifiers
+    /// are listed outside an `each`, and only parts over its key inside it.
+    /// Even a stated part must be listed.
     fn verdict(
         &self,
         node: &SourceUse,
@@ -131,6 +138,13 @@ impl<'r> Reader<'r> {
                 _ => Verdict::Always,
             });
         }
+        if node.predicate() == Some(Predicate::Equal) {
+            let (left, right) = node.predicate_pair()?;
+            let (left, right) = (left.ungrouped(), right.ungrouped());
+            if self.matches_integer(&left, &right) || self.matches_integer(&right, &left) {
+                return Some(Verdict::Always);
+            }
+        }
         if let Some((bound, over)) = binding {
             let part = self.part(node, bound)?;
             return if stated {
@@ -146,6 +160,25 @@ impl<'r> Reader<'r> {
         let name = node.quantifier_name()?;
         let bound = Location::new(node.view().at().file, name.span);
         self.verdict(&node.iteration_body()?, Some((bound, over)), stated)
+    }
+
+    /// GEN-2d: use the argument at this call, including a default. Look it
+    /// up by declaration so a key with the same name cannot stand for it.
+    fn matches_integer(&self, name: &SourceUse, literal: &SourceUse) -> bool {
+        let Some(number) = literal.whole_number() else {
+            return false;
+        };
+        let Some(at) = self.local(name) else {
+            return false;
+        };
+        let Some((_, Argument::Constant(argument))) = self
+            .arguments
+            .iter()
+            .find(|(parameter, _)| *parameter == at)
+        else {
+            return false;
+        };
+        matches!(argument.value, ConstantValue::Int(value) if u64::try_from(value) == Ok(number))
     }
 
     /// `node` as one of the listed parts over the key bound at `bound`.

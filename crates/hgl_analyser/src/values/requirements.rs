@@ -4213,7 +4213,7 @@ fn requires_holds(
     // GEN-7c: a few forms are read by every instance. Any other condition is
     // read below, all of it.
     let packs = (pack_types.bindings(), &pack as &_);
-    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs) {
+    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map) {
         return held;
     }
     holds_with_packs(
