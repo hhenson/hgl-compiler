@@ -7,8 +7,8 @@
 //! (TIME-3, TIME-4, TIME-9, FN-16, FN-20).
 
 use hgl_analyser::hir::{
-    Body, Callee, EndpointOperation, Expr, ExprKind, Header, Local, Node, Stmt, Value,
-    walk_statement_nodes, walk_statements,
+    Body, Callee, EndpointOperation, Expr, ExprKind, Local as HirLocal, Node as HirNode, Stmt,
+    Value, walk_statement_nodes, walk_statements,
 };
 use hgl_analyser::{ConstantValue, Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
@@ -17,7 +17,7 @@ use crate::types::fixed_list_size;
 
 /// What wakes a node beside its inputs (TIME-9): the scheduler or the
 /// alarm it injects.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timer {
     /// `inject scheduler`: `scheduled()` is due where a wake it was
     /// asked for is due.
@@ -40,94 +40,8 @@ impl Timer {
     }
 }
 
-/// One `when` of a node: what its header asks, and its body.
-pub struct Handler<'a> {
-    /// The inputs whose tick wakes it (TIME-3), as local positions.
-    pub subscribed: Vec<usize>,
-    /// The inputs it requires to be valid.
-    pub required: Vec<usize>,
-    /// Predicates checked when the node runs, including explicit modification guards.
-    pub conditions: Vec<&'a Expr>,
-    /// True where its header has `scheduled()`, alone or as a top-level
-    /// conjunct: a wake by the node's scheduler or alarm runs it
-    /// (TIME-3).
-    pub scheduled: bool,
-    /// Where its header has `modified([])` beside a `modified` selector
-    /// that names inputs, each a top-level conjunct: the specification
-    /// does not say what the two ask together, and a target reports it.
-    pub beside: Option<Location>,
-    /// True where its header has `modified([])` alone or as a top-level
-    /// conjunct: the selector, which a wake of the scheduler or the
-    /// alarm runs, and in its body `modified([])` is true (TIME-3).
-    pub empty: bool,
-    /// True where its header has a validity selector that sets its
-    /// admission (`Header::asks_valid`): `valid(a)`, `valid()` or
-    /// `valid([])`, alone or as a top-level conjunct. With none,
-    /// "Omitting the validity selector requires all temporal inputs to be
-    /// valid" (TIME-3).
-    pub asks_valid: bool,
-    /// Its statements.
-    pub body: &'a [Stmt],
-}
-
-impl<'a> Handler<'a> {
-    /// A handler as the analyser read its header (`hir::Header`):
-    /// what it subscribes to and requires, and the conjuncts of its
-    /// condition that are checked when it runs.
-    pub fn of(header: &'a Header, condition: Option<&'a Expr>, body: &'a [Stmt]) -> Handler<'a> {
-        let conjuncts = condition.map(Expr::conjuncts).unwrap_or_default();
-        let empty = conjuncts.iter().any(|conjunct| {
-            matches!(&conjunct.kind, ExprKind::Endpoint {
-                operation: EndpointOperation::Modified,
-                inputs: Some(inputs),
-            } if inputs.is_empty())
-        });
-        Handler {
-            subscribed: header.subscribed.clone(),
-            required: header.required.clone(),
-            conditions: header
-                .conditions
-                .iter()
-                .filter_map(|&position| conjuncts.get(position).copied())
-                .collect(),
-            scheduled: header.scheduled,
-            beside: header.beside,
-            empty,
-            asks_valid: header.asks_valid,
-            body,
-        }
-    }
-}
-
-/// The inputs among `inputs` that a handler among `handlers` subscribes
-/// to. TIME-4: "Aggregate subscriptions cover every handler."
-pub fn subscribed_inputs(inputs: &[usize], handlers: &[Handler]) -> Vec<usize> {
-    inputs
-        .iter()
-        .copied()
-        .filter(|input| {
-            handlers
-                .iter()
-                .any(|handler| handler.subscribed.contains(input))
-        })
-        .collect()
-}
-
-/// The inputs among `inputs` that every handler among `handlers`
-/// requires to be valid. TIME-4: "Node-wide validity includes only
-/// requirements common to executable handlers; other guards stay
-/// per-handler."
-pub fn required_inputs(inputs: &[usize], handlers: &[Handler]) -> Vec<usize> {
-    inputs
-        .iter()
-        .copied()
-        .filter(|input| {
-            handlers
-                .iter()
-                .all(|handler| handler.required.contains(input))
-        })
-        .collect()
-}
+mod plan;
+pub use plan::*;
 
 /// The inputs among `inputs` that the condition of an `expect` line of
 /// a node reads, in the order of `inputs` (FN-20). An empty list is a
@@ -136,7 +50,7 @@ pub fn required_inputs(inputs: &[usize], handlers: &[Handler]) -> Vec<usize> {
 /// `when` condition ... where every input it reads is valid". An
 /// anonymous function the line calls reads the inputs it captures
 /// (FN-17): the hidden inputs an instance's function argument is given.
-pub fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
+fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
     let mut read = Vec::new();
     condition.walk(&mut |part| {
         let callee = match &part.kind {
@@ -165,23 +79,10 @@ pub fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
         .collect()
 }
 
-/// `required`, the inputs every handler requires, less each that a
-/// guard among `guards` does not read: each guard is the inputs one
-/// `expect` line that reads an input reads ([`guard_inputs`]). FN-20:
-/// "node-wide validity counts the line with the handlers, by the inputs
-/// it reads (TIME-4), so an input that a handler requires and the line
-/// does not read does not hold the check back."
-pub fn guarded_inputs(required: Vec<usize>, guards: &[Vec<usize>]) -> Vec<usize> {
-    required
-        .into_iter()
-        .filter(|input| guards.iter().all(|read| read.contains(input)))
-        .collect()
-}
-
 /// True when `local`, among a function's `locals`, is a temporal input
 /// of it: a parameter of its `signature` that is not `const` (FN-3). A
 /// test or a module's store, which have no signature, has none.
-pub fn is_input(locals: &[Local], signature: Option<&Signature>, local: usize) -> bool {
+pub fn is_input(locals: &[HirLocal], signature: Option<&Signature>, local: usize) -> bool {
     parameter(locals, signature, local).is_some_and(|parameter| !parameter.constant)
 }
 
@@ -189,7 +90,7 @@ pub fn is_input(locals: &[Local], signature: Option<&Signature>, local: usize) -
 /// local. A body's locals start with its parameters, in order (FN-3), so
 /// a parameter is the local at its position.
 fn parameter<'s>(
-    locals: &[Local],
+    locals: &[HirLocal],
     signature: Option<&'s Signature>,
     local: usize,
 ) -> Option<&'s hgl_analyser::Parameter> {
@@ -202,7 +103,7 @@ fn parameter<'s>(
 /// True when `local`, among a function's `locals`, is a temporal input
 /// of it that is marked `ref` (FN-16): an endpoint whose value is not
 /// read.
-pub fn is_reference(locals: &[Local], signature: Option<&Signature>, local: usize) -> bool {
+pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: usize) -> bool {
     parameter(locals, signature, local)
         .is_some_and(|parameter| !parameter.constant && parameter.reference)
 }
@@ -325,7 +226,7 @@ pub fn child_root(child: &Expr, bound: &[(usize, usize)]) -> Option<usize> {
 pub fn bound_roots(body: &Body) -> Vec<(usize, usize)> {
     let mut bound: Vec<(usize, usize)> = Vec::new();
     walk_statement_nodes(&body.statements, &mut |node| {
-        if let Node::Statement(Stmt::Declare {
+        if let HirNode::Statement(Stmt::Declare {
             local,
             value: Some(value),
         }) = node
@@ -340,7 +241,7 @@ pub fn bound_roots(body: &Body) -> Vec<(usize, usize)> {
 
 /// True when `local`, among a node's `locals`, is its `inject out`
 /// (TIME-7).
-pub fn is_out(locals: &[Local], local: usize) -> bool {
+pub fn is_out(locals: &[HirLocal], local: usize) -> bool {
     locals[local].kind == LocalKind::Inject(Injectable::Out)
 }
 
@@ -350,18 +251,19 @@ pub fn is_out(locals: &[Local], local: usize) -> bool {
 /// that is not `ref` may be designated too"), how, and where. `locals`
 /// and `signature` are the node's.
 pub fn designations(
-    locals: &[Local],
+    locals: &[HirLocal],
     signature: Option<&Signature>,
     statements: &[Stmt],
 ) -> Vec<(usize, Designated, Location)> {
-    use hgl_analyser::hir::{Node, walk_statement_nodes};
     let mut found: Vec<(usize, Designated, Location)> = Vec::new();
     walk_statement_nodes(statements, &mut |node| {
         let value = match node {
-            Node::Statement(Stmt::Return {
+            HirNode::Statement(Stmt::Return {
                 value: Some(value), ..
             }) => value,
-            Node::Statement(Stmt::Assign { local, value, .. }) if is_out(locals, *local) => value,
+            HirNode::Statement(Stmt::Assign { local, value, .. }) if is_out(locals, *local) => {
+                value
+            }
             _ => return,
         };
         if let Some((local, how)) = designated(locals, signature, value) {
@@ -411,7 +313,7 @@ pub enum Designated {
 /// parameter, whose connection the node is given again and the child
 /// followed through (FN-16). `None` for a child of another shape.
 pub fn designated(
-    locals: &[Local],
+    locals: &[HirLocal],
     signature: Option<&Signature>,
     value: &Expr,
 ) -> Option<(usize, Designated)> {
@@ -451,7 +353,7 @@ pub fn designated(
 /// first, that `child` names (`pair.left`, `outer.inner.left`, `pair[1]`),
 /// as [`Designated::Field`]. A tuple's position is a literal (FN-3).
 fn member_path(
-    locals: &[Local],
+    locals: &[HirLocal],
     signature: Option<&Signature>,
     child: &Expr,
 ) -> Option<(usize, Designated)> {
