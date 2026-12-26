@@ -114,7 +114,9 @@ impl<'a> Typer<'a> {
             return None;
         }
         let entries: Vec<_> = self.supplied(call).collect();
-        if entries.len() != 2 {
+        // EXPR-2: leave a positional argument after a label to the
+        // ordinary operator reader, which reports argument.order.
+        if entries.len() != 2 || matches!(entries.as_slice(), [(Some(_), _), (None, _)]) {
             return None;
         }
         let mut slots: [Option<Written<'b>>; 2] = [None, None];

@@ -396,10 +396,36 @@ const CHARACTER: &Type = &Type::Scalar(Scalar::Str);
 /// EXPR-7: an element of a `bytes` is its octet, an `i64` from 0 to 255.
 const OCTET: &Type = &Type::Scalar(Scalar::I64);
 
-/// ERR-12 and ERR-15: the type an index sees after the same implicit
-/// reads as `Typer::received`. Settlement uses it before inserting reads.
-pub(super) fn indexed_payload(ty: &Type) -> &Type {
-    received_type(ty, index_collection)
+/// GEN-19e, ERR-12/15: an index can read through a nullable and
+/// a result in either order. Each step removes exactly one wrapper.
+fn index_read(ty: &Type) -> Option<(Taken, &Type)> {
+    match ty {
+        Type::Nullable(inner)
+            if index_collection(inner) || matches!(**inner, Type::Result { .. }) =>
+        {
+            Some((Taken::Read, inner))
+        }
+        Type::Result { value, .. } if whole(ty) && !open(value) => Some((Taken::Value, value)),
+        _ => None,
+    }
+}
+
+/// The type settlement sees before inserting the implicit reads.
+pub(super) fn indexed_payload(mut ty: &Type) -> &Type {
+    while let Some((_, inner)) = index_read(ty) {
+        ty = inner;
+    }
+    ty
+}
+
+impl Typer<'_> {
+    /// Read a bracket base through the same wrappers as indexed_payload.
+    pub(super) fn index_receiver(&mut self, mut base: Expr) -> Expr {
+        while let Some((read, _)) = index_read(&base.ty) {
+            base = self.take(base, read);
+        }
+        base
+    }
 }
 
 /// TYPE-9: the collection that an `atomic` of one holds whole, whose index and

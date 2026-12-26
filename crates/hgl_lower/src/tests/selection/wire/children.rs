@@ -246,6 +246,26 @@ fn positions_and_keys_have_distinct_selection_rules() {
     ));
 }
 
+/// IDX-6, GEN-21a, EXPR-2: a named constant still denotes a direct
+/// child of a growing list when the key is written before the parent.
+#[test]
+fn written_constant_indices_select_direct_children() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const ZERO: i64 = 0
+fn brackets(xs: list<i64>) -> i64 => xs[ZERO]
+fn first(xs: list<i64>) -> i64 => getitem_<list<i64>>(container: xs, key: ZERO)
+fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: ZERO, container: xs)
+",
+    )]);
+    for name in ["brackets", "first", "reversed"] {
+        let run = steps(&program, name);
+        assert_eq!(run.len(), 1, "{name}");
+        assert!(matches!(child(&run[0]).1, Selector::At { .. }), "{name}");
+    }
+}
+
 /// EXPR-7, TYPE-9 (#1404): a position of an atomic tuple and an ordinary index
 /// into an atomic list, whose list has no children to follow, are each a child
 /// of the one endpoint. A live index into such a list and an entry of an

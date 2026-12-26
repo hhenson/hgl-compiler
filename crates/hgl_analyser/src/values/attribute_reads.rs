@@ -282,7 +282,9 @@ impl<'a> Typer<'a> {
         let ExprKind::Index { base, index } = &mut kind else {
             return (kind, ty);
         };
-        if matches!(index.kind, ExprKind::Literal(_))
+        // GEN-21a, IDX-6: a module constant cannot change while the
+        // base runs. Keep its identity for direct child selection.
+        if matches!(index.kind, ExprKind::Literal(_) | ExprKind::Constant { .. })
             || self.reads_children() && self.input_of(base).is_some()
         {
             return (kind, ty);

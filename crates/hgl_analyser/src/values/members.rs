@@ -852,7 +852,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         // ERR-15, ERR-12: what an index is read from expects the T: a
         // result's, and a nullable's of a type that brackets read.
-        let base = self.received(base, index_collection);
+        let base = self.index_receiver(base);
         self.check_index_base(&base.ty, base.at);
         self.check_element_read(&base);
         let (mut value, source) = match read {

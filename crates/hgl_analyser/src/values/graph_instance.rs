@@ -838,7 +838,7 @@ impl GraphDestinations {
             typer.check_index_base(received, base.at);
         }
         if base_settled && received != &base.ty && index_collection(received) {
-            *base = typer.received(base.clone(), index_collection);
+            *base = typer.index_receiver(base.clone());
         }
         if base_kind_pending || category_pending {
             typer.check_element_read(base);

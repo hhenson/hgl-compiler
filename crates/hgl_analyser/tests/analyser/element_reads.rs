@@ -352,6 +352,66 @@ const fn partial(xs: list<i64>?) -> bool => getitem_<list<i64>?>(xs, 0) #! type/
     }
 }
 
+/// EXPR-2, GEN-19b/d: a positional argument cannot follow a label.
+/// Both orders are valid when the operands are named.
+#[test]
+fn projection_argument_order() {
+    let checked = super::common::check(&[(
+        "m.hgl",
+        r#"module m
+struct Box { item: i64 }
+const fn bad(xs: list<i64>) -> i64 => getitem_<list<i64>>(container: xs, 0)
+const fn field(b: Box) -> i64 => getattr_(value: b, "item")
+const fn mixed(xs: list<i64>) -> i64 => getitem_<list<i64>>(xs, key: 0)
+const fn named(xs: list<i64>) -> i64 => getitem_(container: xs, key: 0)
+const fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: 0, container: xs)
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:74 type/argument.order EXPR-2",
+            "m.hgl:4:53 type/argument.order EXPR-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-12/15, GEN-8/19e: both wrappers must be read before fitting
+/// the key and comparing V with the collection's element type.
+#[test]
+fn nullable_result_indices() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+const fn brackets(xs: result<list<i64>, error>?) -> i64 => xs[0]
+const fn written(xs: result<list<i64>, error>?) -> i64 => getitem_<list<i64>, i64, i64>(xs, 0)
+const fn wrong(xs: result<list<i64>, error>?) -> bool => getitem_<list<i64>, i64, bool>(xs, 0) #! type/type.mismatch EXPR-5
+const fn key(xs: result<list<i64>, error>?) -> i64 => getitem_<list<i64>>(xs, "a") #! type/type.mismatch EXPR-5
+const fn bound(xs: result<list<i64, 2>, error>?) -> i64 => xs[2] #! type/list.index EXPR-7
+"#,
+    )]);
+    for name in ["brackets", "written"] {
+        assert_eq!(
+            reads(&checked, name),
+            [("i64".to_owned(), ValueCategory::Value)]
+        );
+        let mut path = Vec::new();
+        walk_statement_nodes(&body(&checked, name).statements, &mut |node| {
+            if let Node::Expression(expr) = node {
+                match expr.kind {
+                    ExprKind::Index { .. } => path.push("index"),
+                    ExprKind::Raised { .. } => path.push("success"),
+                    ExprKind::NullRead { .. } => path.push("nullable"),
+                    _ => {}
+                }
+            }
+        });
+        assert_eq!(path, ["index", "success", "nullable"], "{name}");
+    }
+}
+
 /// GEN-7, GEN-8: the same checks apply after a graph's arguments settle.
 #[test]
 fn settled_written_index_types() {
@@ -374,6 +434,18 @@ fn settled_written_index_types() {
         (
             "list<i64>",
             "list<i64>, T, bool",
+            "chosen, 0",
+            "#! type/type.mismatch EXPR-5",
+        ),
+        (
+            "result<list<i64>, error>?",
+            "list<i64>, i64, i64",
+            "chosen, 0",
+            "",
+        ),
+        (
+            "result<list<i64>, error>?",
+            "list<i64>, i64, bool",
             "chosen, 0",
             "#! type/type.mismatch EXPR-5",
         ),

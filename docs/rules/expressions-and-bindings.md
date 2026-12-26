@@ -18,6 +18,7 @@ analyser: partial
 
 - In a value function, a hook and a graph, the arguments of a value function's call, positional before named, and of a struct's construction, all named; duplicate, unknown, missing, surplus and mistyped arguments rejected
 - A named operator call, and a symbol's configuration, may name an option its candidates declare
+- Written `getitem_` and `getattr_` calls reject a positional argument following a named one at that argument (`argument.order`, #3120). Tested in `element_reads`.
 - Binds, indexes and spreads homogeneous and reflected packs. Ordinary generic
   calls use their fitted parameter types. FN-17 and GEN-7 record remaining callback
   and forwarded type-evidence limits.

@@ -2575,6 +2575,14 @@ impl<'a> Typer<'a> {
                                 .to_string(),
                             "EXPR-2",
                         ));
+                        // EXPR-2: recover at the next free position, as
+                        // function calls do. The misplaced argument does
+                        // not give an earlier named parameter twice.
+                        position += public
+                            .positional_parameters()
+                            .skip(position)
+                            .take_while(|(index, _)| filled.contains(index))
+                            .count();
                     }
                     // FN-18: a surplus positional argument cannot fill a
                     // configuration slot, even where it has no default.
