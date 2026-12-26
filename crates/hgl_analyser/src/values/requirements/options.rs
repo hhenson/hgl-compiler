@@ -13,7 +13,7 @@ use crate::types::{
 };
 use crate::values::Typer;
 use crate::values::call_terms::options_of;
-use crate::values::fit::is_integer_literal;
+use crate::values::fit::{is_integer_literal, not_null};
 use crate::values::operands::constant_text;
 use crate::values::requirement_solver::{Asking, RequiredOption};
 use crate::{TestCandidateScope, codes, error};
@@ -201,7 +201,20 @@ pub(super) fn check_options(
             };
             let mut fault = None;
             for ty in &types {
-                match crate::constant::read((given.owner, given.used), Some(ty), &context) {
+                let read = crate::constant::typed((given.owner, given.used), Some(ty), &context);
+                // ERR-9: fitting consumes the evidence of a known failure.
+                if read.as_ref().is_ok_and(Typed::evaluation_failed) {
+                    diagnostics.emit(error(
+                        Category::Type,
+                        codes::CONSTANT_FAILURE,
+                        given.at(),
+                        format!("evaluating the option `{text}` fails"),
+                        "ERR-9",
+                    ));
+                    fault = None;
+                    break;
+                }
+                match read.and_then(|read| crate::constant::fit(read, Some(ty), program)) {
                     Ok(_) => {
                         fault = None;
                         break;
@@ -211,10 +224,21 @@ pub(super) fn check_options(
                     }
                 }
             }
-            if let Some((why, ty)) = fault
-                && let Some(report) = why.report(given.at(), &format!("the option `{text}`"), ty)
-            {
-                diagnostics.emit(report);
+            if let Some((why, ty)) = fault {
+                // GEN-8: only this context knows why a constant is required.
+                if why == Fault::NotConstant {
+                    diagnostics.emit(error(
+                        Category::Type,
+                        codes::GENERIC_ARGUMENT_CONSTANT,
+                        given.at(),
+                        format!("the option `{text}` requires a compile-time constant"),
+                        "GEN-8",
+                    ));
+                } else if let Some(report) =
+                    why.report(given.at(), &format!("the option `{text}`"), ty)
+                {
+                    diagnostics.emit(report);
+                }
             }
         }
         named.push(text);
@@ -382,7 +406,7 @@ impl Typer<'_> {
     }
 
     /// The `f64` that an integer literal `given` is as an option, where every
-    /// candidate of `operator` that declares the option takes one (EXPR-5).
+    /// candidate declaring it takes an `f64` or `f64?` (EXPR-5, TYPE-14).
     fn literal_option(&self, operator: OperatorRef, given: &Given) -> Option<Type> {
         let float = Type::Scalar(Scalar::F64);
         let name = given.key.name()?;
@@ -393,7 +417,7 @@ impl Typer<'_> {
             .peekable();
         (is_integer_literal(&given.value)
             && declaring.peek().is_some()
-            && declaring.all(|parameter| parameter.ty == float))
+            && declaring.all(|parameter| not_null(Some(&parameter.ty)) == Some(&float)))
         .then_some(float)
     }
 

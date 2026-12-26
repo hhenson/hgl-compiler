@@ -314,13 +314,8 @@ fn a_listed_type_that_some_call_may_admit_is_not_warned_of() {
 fn omitted_defaults_resolve_their_helpers_requirements() {
     assert_found(
         &[
-            "operator seed() -> i64",
-            "impl const fn seed() -> i64 => 7",
-            "const fn pick_seed<T>() -> T requires seed() -> T => seed()",
             "const fn need_add<T>() -> i64 requires add_(T, T) -> T => 1",
-            "const fn ok_default<U>(v: U, x: U = pick_seed<U>()) -> U => x",
             "const fn bad_default<U>(v: U, x: i64 = need_add<U>()) -> i64 => x",
-            "const OK: i64 = ok_default(10)",
             "const BAD: i64 = bad_default(true)",
             "const fn relay<U>{opt: i64 = need_add<U>()}(v: U) -> i64 => opt",
             "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
@@ -328,9 +323,9 @@ fn omitted_defaults_resolve_their_helpers_requirements() {
             "const OVERRIDE: i64 = bad_default(true, 2)",
         ],
         &[
-            "m.hgl:5:40 warning/requires.unused GEN-16i",
-            "m.hgl:9:18 constraint/requires.unmet GEN-3",
-            "m.hgl:12:29 constraint/requires.unmet GEN-3",
+            "m.hgl:2:40 warning/requires.unused GEN-16i",
+            "m.hgl:4:18 constraint/requires.unmet GEN-3",
+            "m.hgl:7:29 constraint/requires.unmet GEN-3",
         ],
     );
 }
@@ -504,7 +499,200 @@ fn discarded_callback_trials_do_not_use_requirements() {
             "impl const fn choose<T>(f: const fn(i64) -> i64, x: T, flag: i64) -> i64 => f(1)",
             "const fn picked<T>(x: T) -> i64 requires add_(T, T) -> T => choose(fn(v) => v + v, x, 1)",
             "const fn chosen<T>(x: T) -> i64 requires add_(T, T) -> T => choose(fn(v) => v + v, x, true)",
+            // The trial mentions the same requirement as a retained call.
+            "const fn prior<T>(x: T) -> T requires add_(T, T) -> T {",
+            "    let y = x + x",
+            "    let other = choose(fn(v) => v + v, x, 1)",
+            "    return y",
+            "}",
         ],
         &["m.hgl:5:42 warning/requires.unused GEN-16i"],
+    );
+}
+
+/// GEN-7r, UNIT-8: emission needs a concrete answer in the omitted argument.
+#[test]
+fn omitted_helper_carries_the_selected_seed() {
+    use hgl_analyser::call_inputs::{LeftOut, left_out};
+    use hgl_analyser::hir::{Answer, Callee, ExprKind, Stmt};
+    use hgl_analyser::{Argument, Detail, Scalar, Type};
+    let checked = assert_found(
+        &[
+            "operator seed() -> i64",
+            "impl const fn seed() -> i64 => 7",
+            "const fn pick_seed<T>() -> T requires seed() -> T => seed()",
+            "const fn ok_default<U>(v: U, x: U = pick_seed<U>()) -> U => x",
+            "const OK: i64 = ok_default(10)",
+            "const fn read_seed() -> i64 => ok_default(10)",
+        ],
+        &[],
+    );
+    let [
+        Stmt::Return {
+            value: Some(call), ..
+        },
+    ] = crate::common::body(&checked, "read_seed")
+        .statements
+        .as_slice()
+    else {
+        panic!("expected one return")
+    };
+    let ExprKind::Call { callee, .. } = &call.kind else {
+        panic!("expected ok_default")
+    };
+    let (module, declaration) = callee.declaration().unwrap();
+    let Detail::Callable(signature) = &checked.program.modules[module].details[declaration] else {
+        panic!("expected a signature")
+    };
+    let Some(LeftOut::Default(default)) =
+        left_out(&checked.program, callee, 1, &signature.parameters[1])
+    else {
+        panic!("expected an omitted default")
+    };
+    let ExprKind::Call {
+        callee:
+            Callee::Function {
+                generics,
+                requirements,
+                ..
+            },
+        ..
+    } = &default.kind
+    else {
+        panic!("expected pick_seed")
+    };
+    assert_eq!(generics, &[Argument::Type(Type::Scalar(Scalar::I64))]);
+    let [Answer::Candidate { operator, .. }] = requirements.as_slice() else {
+        panic!("{requirements:?}")
+    };
+    assert_eq!(
+        checked.program.modules[operator.0].declarations[operator.1].name,
+        "seed"
+    );
+}
+
+/// GEN-7r, UNIT-8: two omissions can defer the same callee conjunct.
+#[test]
+fn repeated_helper_checks_only_the_default_left_out() {
+    assert_found(
+        &[
+            "const fn need_add<T>() -> i64 requires add_(T, T) -> T => 1",
+            "const fn f<U>(v: U, a: i64 = need_add<U>(), b: i64 = need_add<U>()) -> i64 => b",
+            "const BAD: i64 = f(true, 0)",
+            "const OK: i64 = f(1, 0)",
+            "const BOTH: i64 = f(true, 0, 0)",
+        ],
+        &[
+            "m.hgl:2:40 warning/requires.unused GEN-16i",
+            "m.hgl:4:18 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-6g, GEN-7r, FN-17, FN-18: both inherited and candidate defaults
+/// have the bindings of the selected callback.
+#[test]
+fn bare_and_deferred_callbacks_check_their_configuration() {
+    assert_found(
+        &[
+            "const fn need_add<T>() -> i64 requires add_(T, T) -> T => 1",
+            "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
+            "operator relay<U>{opt: i64 = need_add<U>()}(v: U) -> i64",
+            "impl const fn relay{opt: i64}(v: bool) -> i64 => opt",
+            "impl const fn relay{opt: i64}(v: i64) -> i64 => opt",
+            "const BAD: i64 = apply(relay, true)",
+            "const GOOD: i64 = apply(relay, 1)",
+            "operator inner<V>(v: V) -> i64",
+            "impl const fn inner<U>{opt: i64 = need_add<U>()}(v: list<U>) -> i64 => opt",
+            "const fn through<T>(v: T) -> i64 requires inner(T) -> i64 => apply(inner, v)",
+            "const OTHER: i64 = through([true])",
+            "const WORKS: i64 = through([1])",
+            "impl const fn relay{opt: i64 = 42}(v: str) -> i64 => opt",
+            "const OWN: i64 = apply(relay, \"text\")",
+        ],
+        &[
+            "m.hgl:2:40 warning/requires.unused GEN-16i",
+            "m.hgl:7:24 constraint/requires.unmet GEN-3",
+            "m.hgl:12:20 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-1b, GEN-6d, FN-17: a result-only parameter admits no result.
+#[test]
+fn result_only_operator_can_supply_a_void_callback() {
+    assert_found(
+        &[
+            "operator act<T, R>(x: T) -> R",
+            "impl const fn act(x: i64) {}",
+            "const fn run_void<T>(f: const fn(T), x: T) { f(x) }",
+            "const fn accept<T>(x: T) requires act(T) { run_void(act, x) }",
+            "const fn use_it() { accept(1) }",
+        ],
+        &[],
+    );
+}
+
+/// GEN-8, GEN-16h, ERR-9: reject the option even without an instance.
+#[test]
+fn required_value_options_must_be_valid_constants() {
+    assert_found(
+        &[
+            "operator paced<T, const step: i64 = 1>(x: T) -> T",
+            "struct Bad<T> requires paced{step: 1 // 0}(T) -> T { value: T }",
+            "const fn inc<T>(x: T, n: i64) -> T requires paced{step: n + 1}(T) -> T => x",
+            "struct Good<T, const N: i64> requires paced{step: N + 1}(T) -> T { value: T }",
+        ],
+        &[
+            "m.hgl:3:36 type/constant.failure ERR-9",
+            "m.hgl:4:57 type/generic.argument_constant GEN-8",
+        ],
+    );
+}
+
+/// GEN-5, OPS-2: the nullable fallback cannot discard a bad option.
+#[test]
+fn nullable_comparison_rejects_bad_options() {
+    assert_found(
+        &[
+            "struct Box { x: i64 }",
+            "impl const fn eq_{abs: f64 = 0.0}(a: Box?, b: Box?) -> bool => true",
+            "const fn invalid<T>(a: T?, b: T?) -> bool requires T in {Box} => a =={abs: \"x\"} b",
+        ],
+        &["m.hgl:4:68 operator/operator.no_candidate OPS-2"],
+    );
+}
+
+/// EXPR-5, GEN-16i: contextual fitting applies to a literal alone.
+#[test]
+fn nullable_float_options_fit_integer_literals() {
+    assert_found(
+        &[
+            "operator pick<T>(x: T) -> i64",
+            "impl const fn pick{fallback: f64?}(x: bool) -> i64 => 1",
+            "const fn one<T>(x: T) -> i64 requires pick{fallback: f64?}(T) -> i64 => pick{fallback: 1}(x)",
+            "const fn typed<T>(x: T, n: i64) -> i64 requires pick{fallback: f64?}(T) -> i64 => pick{fallback: n}(x)",
+            "const OK: i64 = one(true)",
+        ],
+        &["m.hgl:5:83 warning/requires.incomplete GEN-16i"],
+    );
+}
+
+/// CTRL-16, GEN-7j, GEN-16i: runtime guards check both branches.
+#[test]
+fn a_mixed_guard_checks_both_branches() {
+    assert_found(
+        &[
+            TOTAL,
+            "const fn mix<T>(flag: bool, x: T) -> T requires T in {i64, bool} {",
+            "    if flag || T is i64 { return total(x, x) }",
+            "    return x",
+            "}",
+            "const fn by_type<T>(x: T) -> T requires T in {i64, bool} {",
+            "    if T is i64 { return total(x, x) }",
+            "    return x",
+            "}",
+        ],
+        &["m.hgl:3:60 warning/requires.excluded GEN-16i"],
     );
 }

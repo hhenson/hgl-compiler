@@ -1284,6 +1284,11 @@ impl<'a> Typer<'a> {
                 let mut given = vec![left.clone()];
                 given.extend(entries.iter().cloned());
                 given.push(right.clone());
+                // OPS-2, GEN-5: a configured comparison is an operator
+                // call. A failed selection must keep its diagnostic.
+                if configured {
+                    return self.call_symbol(symbol, identity, given);
+                }
                 if let Some(selected) = self.declared_selection(&symbol, identity, given) {
                     return selected;
                 }

@@ -35,6 +35,47 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// GEN-6g, FN-17: an inherited default belongs to the public signature.
+/// The fitted callback fixes its public parameters even for a bare name.
+fn callback_generics(
+    public: &Signature,
+    explicit: Option<OperatorReference<'_>>,
+    actual: &FunctionType,
+) -> Vec<Argument> {
+    let mut found: Vec<_> = if let Some(reference) = explicit {
+        reference
+            .generics
+            .into_iter()
+            .map(|argument| {
+                (!matches!(argument, Argument::Type(Type::Unknown))).then_some(argument)
+            })
+            .collect()
+    } else if public
+        .parameters
+        .iter()
+        .any(|p| p.configuration && p.has_default)
+    {
+        vec![None; public.generics.len()]
+    } else {
+        return Vec::new();
+    };
+    for (pattern, input) in public
+        .parameters
+        .iter()
+        .filter(|p| !p.configuration)
+        .zip(actual.ordinary_parameters())
+    {
+        infer(&pattern.ty, input.ty(), &public.generics, &mut found);
+    }
+    if let (Some(pattern), Some(result)) = (&public.result, &actual.result) {
+        infer(pattern, result, &public.generics, &mut found);
+    }
+    found
+        .into_iter()
+        .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
+        .collect()
+}
+
 impl<'a> Typer<'a> {
     pub(super) fn declared_target(
         &mut self,
@@ -258,6 +299,19 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> bool {
+        // GEN-1b, GEN-6d, FN-17: an unarrowed requirement alone says
+        // nothing about a result. A result-only parameter can bind to none.
+        let Detail::Callable(public) =
+            &self.env.program.modules[operator.module].details[operator.declaration]
+        else {
+            return false;
+        };
+        if public.result.is_some() != template.result.is_some()
+            && !(template.result.is_none()
+                && function_type(public, template.value).result_admits_none)
+        {
+            return false;
+        }
         let operands = template
             .ordinary_parameters()
             .map(|input| (node.clone(), input.ty().clone()))
@@ -280,12 +334,7 @@ impl<'a> Typer<'a> {
                 return true;
             }
         }
-        // FN-17, GEN-16c: an unarrowed callability query accepts any
-        // result. It cannot establish a void callback for a value operator.
         template.value
-            && (template.result.is_some()
-                || matches!(&self.env.program.modules[operator.module].details[operator.declaration],
-                    Detail::Callable(public) if public.result.is_none()))
             && self.callable(
                 (operator, &Asking::default()),
                 (self.env.file, operands),
@@ -581,22 +630,7 @@ impl<'a> Typer<'a> {
                     at,
                 );
             }
-            let operator_generics = explicit.map_or_else(Vec::new, |reference| {
-                let mut found: Vec<_> = reference
-                    .generics
-                    .into_iter()
-                    .map(|argument| {
-                        (!matches!(argument, Argument::Type(Type::Unknown))).then_some(argument)
-                    })
-                    .collect();
-                if let (Some(pattern), Some(result)) = (&public.result, &actual.result) {
-                    infer(pattern, result, &public.generics, &mut found);
-                }
-                found
-                    .into_iter()
-                    .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
-                    .collect()
-            });
+            let operator_generics = callback_generics(public, explicit, &actual);
             let callee = Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_generics,

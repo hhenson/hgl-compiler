@@ -272,53 +272,29 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
             if found {
                 return;
             }
-            match &value.kind {
-                ExprKind::Call {
-                    callee:
-                        Callee::Required {
-                            configuration: Some(_),
-                            ..
-                        },
+            // Calls and FN-17 references select the same defaults. An
+            // unread callback first names its candidate in the instance.
+            found = match crate::instance_set::called_or_referenced(value) {
+                Some(Callee::Required {
+                    configuration: Some(_),
                     ..
-                } => found = true,
-                ExprKind::Call {
-                    callee:
-                        Callee::Candidate {
-                            operator,
-                            module,
-                            declaration,
-                            ..
-                        },
+                }) => true,
+                Some(Callee::Required { operator, .. }) => has_default(*operator),
+                Some(Callee::Candidate {
+                    operator,
+                    module,
+                    declaration,
                     ..
-                } => found = has_default(*operator) || has_default((*module, *declaration)),
-                ExprKind::Call {
-                    callee: Callee::Required { operator, .. },
-                    ..
-                } => found = has_default(*operator),
-                ExprKind::Call { callee, .. } => {
-                    found = callee.declaration().is_some_and(has_default);
+                }) => has_default(*operator) || has_default((*module, *declaration)),
+                Some(Callee::Anonymous(function)) => in_body(program, &function.body, has_default),
+                Some(Callee::Unread) => matches!(value.kind, ExprKind::StaticCallable(_)),
+                Some(callee) => callee.declaration().is_some_and(has_default),
+                None => {
+                    matches!(value.kind, ExprKind::Construct { .. })
+                        && omitted_fields(program, value)
+                            .any(|(_, field)| program.field_default_depends(field))
                 }
-                ExprKind::Construct { .. } => {
-                    found = omitted_fields(program, value)
-                        .any(|(_, field)| program.field_default_depends(field));
-                }
-                ExprKind::StaticCallable(callee) => {
-                    found = match callee.as_ref() {
-                        Callee::Anonymous(function) => {
-                            in_body(program, &function.body, has_default)
-                        }
-                        Callee::Required { operator, .. } => has_default(*operator),
-                        Callee::Candidate {
-                            operator,
-                            module,
-                            declaration,
-                            ..
-                        } => has_default(*operator) || has_default((*module, *declaration)),
-                        _ => callee.declaration().is_some_and(has_default),
-                    };
-                }
-                _ => {}
-            }
+            };
         });
         found
     }

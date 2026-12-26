@@ -197,6 +197,62 @@ pub(crate) struct RequirementUses {
     /// position of the one that call's candidate asks for (GEN-7b,
     /// condition 6). The first such call stands.
     pub(crate) asked: std::collections::HashMap<usize, String>,
+    /// Only first insertions change the evidence a trial must undo.
+    inserted: Vec<RequirementUse>,
+}
+
+/// GEN-16i: the key of one new fact about a requirement.
+#[derive(Debug, Clone)]
+enum RequirementUse {
+    Stated(usize),
+    Judged(((usize, usize), Location)),
+    Asked(usize),
+}
+
+impl RequirementUses {
+    /// The checkpoint before a speculative read.
+    pub(crate) fn mark(&self) -> usize {
+        self.inserted.len()
+    }
+
+    /// Record the requirement that states this use.
+    pub(crate) fn state(&mut self, index: usize) {
+        if self.stated.insert(index) {
+            self.inserted.push(RequirementUse::Stated(index));
+        }
+    }
+
+    /// Record a use whose matching requirements are known.
+    pub(crate) fn judge(&mut self, site: ((usize, usize), Location)) {
+        if self.judged.insert(site) {
+            self.inserted.push(RequirementUse::Judged(site));
+        }
+    }
+
+    /// Keep the first call asking for this requirement.
+    pub(crate) fn ask(&mut self, index: usize, text: &str) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.asked.entry(index) {
+            slot.insert(text.to_owned());
+            self.inserted.push(RequirementUse::Asked(index));
+        }
+    }
+
+    /// Undo only what this trial added, leaving earlier uses intact.
+    pub(crate) fn truncate(&mut self, mark: usize) {
+        for key in self.inserted.drain(mark..) {
+            match key {
+                RequirementUse::Stated(index) => {
+                    self.stated.remove(&index);
+                }
+                RequirementUse::Judged(site) => {
+                    self.judged.remove(&site);
+                }
+                RequirementUse::Asked(index) => {
+                    self.asked.remove(&index);
+                }
+            }
+        }
+    }
 }
 
 /// The uses each declaration's admission deferred to its instances, by
@@ -210,13 +266,11 @@ pub(crate) struct Deferred {
 
 impl Deferred {
     /// Records `obligation` among what `declaration` leaves to its
-    /// instances, once for each origin and entry.
+    /// instances, once per origin, entry and use site (GEN-7r).
     pub(crate) fn record(&mut self, declaration: OwnerId, obligation: Obligation) {
         let uses = self.by_declaration.entry(declaration).or_default();
-        if !uses
-            .iter()
-            .any(|old| old.origin == obligation.origin && old.entry == obligation.entry)
-        {
+        // A single callee conjunct can be deferred at several omissions.
+        if !uses.contains(&obligation) {
             uses.push(obligation);
             self.read.remove(&declaration);
         }
@@ -287,7 +341,7 @@ impl crate::Program {
     }
 
     /// Records `origin` among what `declaration` leaves to the instances
-    /// `need` names, once for each origin and entry.
+    /// `need` names, once per origin, entry and use site.
     fn defer_with_need(
         &self,
         declaration: OwnerId,

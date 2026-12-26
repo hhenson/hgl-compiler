@@ -361,16 +361,12 @@ impl Program {
     }
 
     /// GEN-16i: discard the uses a tentative read added for this declaration.
-    pub(crate) fn restore_requirement_uses(
-        &self,
-        owner: OwnerId,
-        saved: Option<crate::program_tables::RequirementUses>,
-    ) {
+    pub(crate) fn restore_requirement_uses(&self, owner: OwnerId, mark: usize) {
         let mut uses = self.requirement_uses.borrow_mut();
-        if let Some(saved) = saved {
-            uses.insert(owner, saved);
-        } else {
+        if mark == 0 {
             uses.remove(&owner);
+        } else if let Some(recorded) = uses.get_mut(&owner) {
+            recorded.truncate(mark);
         }
     }
 

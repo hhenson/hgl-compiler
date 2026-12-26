@@ -2822,12 +2822,8 @@ impl<'a> Typer<'a> {
                 && match (&requirement.result, result) {
                     (Some(stated), Some(result)) => self.admits(result, stated),
                     (Some(_), None) => false,
-                    // GEN-16c: no arrow leaves the result unconstrained.
-                    // FN-17 still distinguishes a void operator from a value.
-                    (None, _) => matches!(
-                        &self.env.program.modules[operator.module].details[operator.declaration],
-                        Detail::Callable(public) if public.result.is_some() == result.is_some()
-                    ),
+                    // GEN-16c: states_callback checked the public result.
+                    (None, _) => true,
                 }
         });
         let stating: Vec<Stating> = stating
