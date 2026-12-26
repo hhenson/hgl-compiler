@@ -7,7 +7,7 @@ use crate::{Error, Time};
 /// One checked step, visible before the owner supplies the next record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Publisher freshness, also reported before the first Begin.
+    /// Publisher freshness, also reported before the first Begin. True means stale.
     Status(bool),
     /// Invalidate raw output. The previous complete image is still readable.
     Begin,
@@ -151,10 +151,17 @@ impl Reader {
 
     fn accept(&mut self, now: Time, mut bytes: &[u8]) -> Result<Option<Event>, Error> {
         let header = Header::read(&mut bytes)?;
-        if Some(header.binding) != self.binding || header.number <= self.number {
+        if Some(header.binding) != self.binding {
             return Ok(None);
         }
-        if header.number != self.number + 1 {
+        if header.number == 0 {
+            return Err(Error::Malformed("image sequence"));
+        }
+        if header.number <= self.number {
+            return Ok(None);
+        }
+        // Strictly greater above, so the difference cannot underflow.
+        if header.number - self.number != 1 {
             return Err(Error::Unexpected("image gap"));
         }
         let change = Change::read(bytes, self.settings)?;
@@ -196,7 +203,7 @@ impl Reader {
         let mut idle = now.after(self.settings.idle);
         let mut end = now.after(self.settings.load);
         let mut resets = 0;
-        if let Some(load) = &self.load {
+        if let Some(load) = self.load.take() {
             resets = load.resets.saturating_add(1);
             if resets >= self.settings.resets {
                 return Err(Error::Unexpected("too many image resets"));
@@ -240,6 +247,9 @@ impl Reader {
             load.idle = now.after(self.settings.idle);
             Ok(())
         } else if !self.needs_begin {
+            if value.is_none() && !self.cache.book.contains_key(key) {
+                return Err(Error::Unexpected("missing image key"));
+            }
             self.cache.change(now, key, value)
         } else {
             Err(Error::Unexpected("missing image begin"))

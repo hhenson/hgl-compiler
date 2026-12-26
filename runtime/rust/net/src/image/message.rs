@@ -1,11 +1,19 @@
 //! One ordered image record. Borrow the body until all lengths are checked.
+//!
+//! A binding and sequence (two big-endian u64s, sequence starts at one)
+//! precede the tag. Status 0/1 and Begin 2/3 are fresh/stale. Begin 4/5
+//! reuses the held image. End is 6. Put 7 carries a total byte count, a
+//! key byte count, key and value. Remove 8 carries a key count and key.
+//! Counts are big-endian u32s.
 
 use super::Settings;
 use crate::Error;
 
 /// The two numbers identify both the stream and the exact preceding state.
 pub(super) struct Header {
+    /// Fresh for each new subscription.
     pub binding: u64,
+    /// Consecutive within the subscription.
     pub number: u64,
 }
 
@@ -19,6 +27,7 @@ pub(super) enum Change<'a> {
 }
 
 impl Header {
+    /// Take the stream identity and position from the front.
     pub fn read(bytes: &mut &[u8]) -> Result<Self, Error> {
         Ok(Self {
             binding: u64::from_be_bytes(take(bytes)?),
@@ -26,6 +35,7 @@ impl Header {
         })
     }
 
+    /// Write one previously admitted record.
     pub fn encode(&self, change: Change<'_>) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend(self.binding.to_be_bytes());
@@ -59,6 +69,7 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
 }
 
 impl<'a> Change<'a> {
+    /// Validate the complete body before applying any part of it.
     pub fn read(mut bytes: &'a [u8], settings: Settings) -> Result<Self, Error> {
         let [tag] = take(&mut bytes)?;
         match tag {

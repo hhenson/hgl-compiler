@@ -12,18 +12,25 @@
 //! Report loss even when there is no next message to reveal a missing tail.
 //!
 //! The first load walks live keys. Behind the cursor, and later in steady
-//! state, remember only which keys differ from the sent prefix. End is
+//! state, remember only touched keys. A new key removed before its first
+//! send cancels. Replacing an existing key sends one whole value. End is
 //! chosen when both the walk and these corrections are exhausted in the
 //! same poll. This is the instant whose state the reader will have.
 //!
 //! A reader can itself publish. It holds the last complete book while the
 //! raw image starts over. A relay reload over an intact stream needs only
 //! Begin, differences from the reader's known base, and End. A new binding
-//! always needs a full image. Only a fresh Begin clears stale.
+//! always needs a full image. Only a fresh Begin clears stale. While a
+//! replacement is incomplete the relay offers its previous book as stale.
+//! Without a complete book it sends status only. A gap, invalid record,
+//! reset limit or expired load retires just that binding. The owner then
+//! makes a new connection. Neither resets nor repeats extend a deadline.
 //!
 //! Bounds per binding are one sent book and pending keys from its union
-//! with the current book. The receiver holds at most two books. Each book
-//! has at most `keys` entries of at most `entry_bytes` bytes apiece.
+//! with the current book. During a difference load the sender also retains
+//! the last complete base for a restart. The receiver holds at most two
+//! books. Each has at most `keys` entries of at most `entry_bytes` bytes
+//! apiece. A single record adds at most 25 bytes of overhead.
 
 mod message;
 mod publisher;
