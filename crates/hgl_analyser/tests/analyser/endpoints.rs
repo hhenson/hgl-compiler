@@ -409,6 +409,8 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         // LEX-5, LEX-21: one break may follow the incomplete keyword.
         "module\ncore part custom\n",
         "module/* one\n\nbreak */core part custom\n",
+        // TST-18: the annotation is a comment when the file stays in the check.
+        "# expect-error(module, \"module.duplicate_unnamed\")\nmodule core\n",
     ] {
         let files = [local, ("core.hgl", header)];
         for (path, checked) in [
@@ -455,6 +457,11 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         ("module/* first\n*/\ncore part custom\n", true),
         ("module core/** first\n*/\n.sub\n", false),
         ("module core .\n", false),
+        // TST-18: both checks keep this file, including its recovered core.
+        (
+            "# expect-error(parse, \"syntax.expected_token\")\nmodule core .",
+            false,
+        ),
         ("module core ./* first\n*/\nsub\n", false),
         // UNIT-1: recovery keeps the module even when it comes too late.
         ("const fn before() -> i64 => 0\nmodule core\n", false),

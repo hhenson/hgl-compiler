@@ -13,7 +13,7 @@ use std::str::FromStr;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
-use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
+use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_lexer::{TokenKind, lex, literal};
 use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
@@ -84,8 +84,8 @@ fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<
     }
 }
 
-/// UNIT-11, TST-18: let the driver decide whether to supply core from
-/// the parsed module paths, including those recovered after syntax errors.
+/// UNIT-11, TST-18: these checks keep every file. The driver must count
+/// even an annotated or recovered `module core` when reading the program.
 fn check_inputs(files: &[(&str, &str)]) -> Parsed {
     let inputs = ProgramSources {
         files: files
@@ -94,7 +94,8 @@ fn check_inputs(files: &[(&str, &str)]) -> Parsed {
             .collect(),
         trees: Default::default(),
     };
-    let mut parsed = parse_sources(&inputs, Limits::default(), None, false).expect("test sources");
+    let mut parsed =
+        parse_sources_as_written(&inputs, Limits::default(), false).expect("test sources");
     // Preserve parse_file's warning policy for explicit core fixtures.
     for (input, (name, _)) in parsed.files.iter_mut().zip(files) {
         input.compiler_supplied = name.starts_with("<core>/");
@@ -427,8 +428,8 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
 /// Lexes, parses and analyses a program. `omit` is asked, for each file
 /// name and text, which declarations to leave out, as byte spans.
 ///
-/// As in `hgl check`, the driver supplies `<core>/...` when no explicit
-/// `module core` survives rejection cases (UNIT-11, TST-18).
+/// The driver supplies `<core>/...` when no input declares `module core`
+/// (UNIT-11). Omitting declarations leaves the file header in place.
 pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>) -> Checked {
     check_configured(files, omit, None)
 }
