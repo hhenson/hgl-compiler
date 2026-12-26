@@ -51,6 +51,14 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
         .ok_or_else(|| "Cargo named no executable of the program's tests".to_string())
 }
 
+/// Cargo's option for a build directory that is the workspace's own `target`.
+/// Without it a user's `CARGO_BUILD_BUILD_DIR`, or `build.build-dir` in a Cargo
+/// configuration file, is one directory for every workspace, in which crates of
+/// the same names are taken for each other (#3095). The option overrides
+/// both. The path is relative to where Cargo is started, the workspace: in an
+/// absolute one Cargo would read a `{` as the start of a variable.
+pub(crate) const OWN_BUILD_DIRECTORY: [&str; 2] = ["--config", "build.build-dir='target'"];
+
 /// `cargo build` of the workspace in `directory`.
 fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
     let mut command = Command::new("cargo");
@@ -61,6 +69,7 @@ fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
         // where the executable is depends on the user's configuration.
         .args(["--message-format", "json", "--target-dir"])
         .arg(directory.join("target"))
+        .args(OWN_BUILD_DIRECTORY)
         // Flags for the user's own crates: with `panic=abort` among them the
         // engine does not compile.
         .env_remove("RUSTFLAGS")
@@ -186,6 +195,8 @@ fn numbers(version: &str) -> Option<Vec<u32>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     /// The first two rows of the issue's table, and an old Cargo that reads no
@@ -271,11 +282,67 @@ mod tests {
         let arguments: Vec<_> = arguments.into_iter().flatten().collect();
         assert_eq!(arguments[..2], ["build", "--offline"]);
         assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
+        assert!(arguments.windows(2).any(|two| two == OWN_BUILD_DIRECTORY));
         let removed: Vec<_> = command
             .get_envs()
             .filter(|(_, set)| set.is_none())
             .collect();
         assert_eq!(removed.len(), 2);
         assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+    }
+
+    /// A build directory that the user shares between workspaces, by the
+    /// variable or by a configuration file, is not used: of two workspaces with
+    /// a crate of the same name each compiles its own, once (#3095).
+    #[test]
+    #[ignore = "needs Cargo, which builds two crates"]
+    fn a_shared_build_directory_is_not_used() {
+        for by_variable in [true, false] {
+            let scratch = tempfile::tempdir().unwrap();
+            let shared = scratch.path().join("shared");
+            if !by_variable {
+                // Cargo reads the configuration of each directory above the
+                // workspace. A TOML string in `'` has no escapes.
+                let text = format!("[build]\nbuild-dir = '{}'\n", shared.display());
+                fs::create_dir(scratch.path().join(".cargo")).unwrap();
+                fs::write(scratch.path().join(".cargo/config.toml"), text).unwrap();
+            }
+            // Both are written before either is built: a file newer than the
+            // other's build would be compiled even in a shared directory. The
+            // braces are no variable of Cargo's.
+            let workspaces = ["one", "{two}"].map(|name| {
+                let directory = scratch.path().join(name);
+                fs::create_dir_all(directory.join("src")).unwrap();
+                let manifest = format!(
+                    "[workspace]\n[package]\nname = \"{PROGRAM}\"\nversion = \"0.0.0\"\n\
+                     edition = \"2024\"\n"
+                );
+                fs::write(directory.join("Cargo.toml"), manifest).unwrap();
+                let main = format!("fn main() {{ print!(\"{{}}\", \"{name}\"); }}\n");
+                fs::write(directory.join("src/main.rs"), main).unwrap();
+                (name, directory)
+            });
+            let build = |directory: &Path| {
+                let mut command = command(directory, None);
+                if by_variable {
+                    command.env("CARGO_BUILD_BUILD_DIR", &shared);
+                } else {
+                    command.env_remove("CARGO_BUILD_BUILD_DIR");
+                }
+                let output = command.output().unwrap();
+                let printed = String::from_utf8_lossy(&output.stderr);
+                assert!(output.status.success(), "{printed}");
+                Said::read(&String::from_utf8_lossy(&output.stdout), &printed)
+            };
+            for compiled in [1, 0] {
+                for (name, directory) in &workspaces {
+                    let said = build(directory);
+                    assert_eq!(said.compiled, compiled, "{name}, {by_variable}");
+                    let ran = Command::new(said.executable.unwrap()).output().unwrap();
+                    assert_eq!(String::from_utf8_lossy(&ran.stdout), *name);
+                }
+            }
+            assert!(!shared.exists());
+        }
     }
 }
