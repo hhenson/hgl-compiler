@@ -3,6 +3,3 @@
 # missing. `hgl_build_tool compare-records` reads it: a test listed here may be
 # absent from hgl-rust's record, and one that is in it fails the comparison
 # until it is taken off, so the list only gets shorter.
-
-# hgl-compiler#3628: the ring exists, but graphs cannot wire a window endpoint.
-"Rolling window endpoints (TYPE-11, END-9)" = ["bench.collections::count_window"]

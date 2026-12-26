@@ -506,7 +506,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired ring holds ordinary engine values by count or inclusive age
-  and checks the minimum. Emission and endpoint reads remain open.
+  and checks the minimum. Count window wires carry both bounds in their type
+  and lend the held list under `all_valid` (#3628). Duration endpoints and
+  emission remain open.
 
 ## TYPE-12
 

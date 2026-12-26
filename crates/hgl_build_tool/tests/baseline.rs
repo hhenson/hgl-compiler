@@ -865,17 +865,16 @@ fn compared(name: &str, record: &str) -> (Option<i32>, String) {
     )
 }
 
-/// Compare the available programs and count the entry in the engine's list,
-/// `runtime/rust/ci/unsupported_cases.toml`.
+/// Compare every program with the kept HGraph record.
 #[test]
 fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 115);
+    assert_eq!(ran, 116);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
-         0 accepted, 1 pending"
+         0 accepted, 0 pending"
     );
     assert_eq!(said.trim_end(), counts);
 }

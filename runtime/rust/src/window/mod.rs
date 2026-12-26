@@ -1,14 +1,16 @@
-//! Storage for a rolling window in the Rust engine (TYPE-11, END-9).
-//! The caller advances it, including on an exit without an arrival. It
-//! decides which exits need a cycle and which readers see a sample.
-//! This layer lends the raw values even below the minimum.
+//! Rolling windows in the Rust engine (TYPE-11, END-9). [`CountWindow`]
+//! connects nodes in a graph. The underlying [`Window`] also supports
+//! durations, with the caller responsible for advancing it at exits.
+//! Only the storage layer lends raw values below the minimum.
 
+mod endpoint;
 mod ring;
 #[cfg(test)]
 mod tests;
 
 use crate::types::Value;
 use crate::{FOREVER, NEVER, Time};
+pub use endpoint::CountWindow;
 use ring::Ring;
 
 enum Bounds {
