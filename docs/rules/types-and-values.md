@@ -7,7 +7,7 @@
 analyser: partial
 
 - Scalar type identities
-- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 

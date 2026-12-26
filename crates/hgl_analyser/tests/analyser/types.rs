@@ -1555,6 +1555,38 @@ fn unstable_float_keys_and_set_elements_are_rejected() {
     );
 }
 
+/// TYPE-1, TYPE-16a,c: a struct delta stores a window's arrival or an
+/// atomic field's whole payload, including a selected pack member (#3421).
+#[test]
+fn struct_delta_keys_include_window_and_atomic_updates() {
+    let checked = module(concat!(
+        "struct Recent { prices: rolling_window<f64, 2> }\n",
+        "struct Batch { prices: atomic<list<f64>> }\n",
+        "struct Pick<const i: i64, ...Ts> { prices: atomic<list<Ts[i]>> }\n",
+        "struct Counts { sizes: rolling_window<i64, 2>\n ids: atomic<list<i64>> }\n",
+        "fn check_updates(\n",
+        "    a: set<delta<Recent>>,\n",
+        "    b: dict<delta<Recent>, i64>,\n",
+        "    c: set<delta<Batch>>,\n",
+        "    d: dict<delta<Batch>, i64>,\n",
+        "    e: set<delta<Pick<0, f64, i64>>>,\n",
+        "    f: set<delta<Pick<1, f64, i64>>>,\n",
+        "    g: set<delta<Counts>>,\n",
+        "    h: dict<delta<Counts>, i64>,\n",
+        ") {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:12 type/key.unstable TYPE-1",
+            "m.hgl:9:13 type/key.unstable TYPE-1",
+            "m.hgl:10:12 type/key.unstable TYPE-1",
+            "m.hgl:11:13 type/key.unstable TYPE-1",
+            "m.hgl:12:12 type/key.unstable TYPE-1",
+        ]
+    );
+}
+
 /// TYPE-1: generic structs, generic calls, operators, `instantiate`,
 /// generic bodies, and inferred braced sets/dictionaries reject unstable
 /// `f64`-containing keys and elements while accepting integer keys.

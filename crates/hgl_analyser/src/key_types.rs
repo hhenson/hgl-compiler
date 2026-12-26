@@ -14,7 +14,8 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use crate::declared::{names_one_of, substitute_storage, substitute_within};
 use crate::hir::walk_statements;
 use crate::pack_types::PackTypes;
-use crate::program_tables::{FloatStorage, StoredFloats};
+use crate::program_tables::FloatUse::{Update, Whole};
+use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
 use crate::type_facts::symbolic;
 use crate::type_parts::{key_parameters, too_large};
 use crate::type_values::TypeStorageLimit;
@@ -29,6 +30,37 @@ use crate::{Program, codes, error};
 pub(crate) const DEPTH: usize = 32;
 /// Maximum distinct struct applications visited per fault check.
 pub(crate) const APPLICATIONS: usize = 256;
+
+/// TYPE-1, TYPE-16a,c. A struct field, list element, dictionary value or
+/// tuple position publishes its own delta. Window arrivals, atomic payloads,
+/// set elements and dictionary keys are carried whole. Use the same edges
+/// for the summary and for the walk that resolves indexed pack members.
+fn stored_parts(ty: &Type, usage: FloatUse, mut visit: impl FnMut(&Type, FloatUse)) {
+    match ty {
+        Type::Delta(inner) => visit(inner, Update),
+        Type::Atomic(inner) | Type::RollingWindow { value: inner, .. } if usage == Update => {
+            visit(inner, Whole);
+        }
+        Type::Tuple(elements) => elements.iter().for_each(|ty| visit(ty, usage)),
+        Type::List { element, .. }
+        | Type::Nullable(element)
+        | Type::StripNull(element)
+        | Type::Expansion {
+            pattern: element, ..
+        } => visit(element, usage),
+        Type::Set(element) => visit(element, Whole),
+        Type::Dict { key, value } => {
+            visit(key, Whole);
+            visit(value, usage);
+        }
+        Type::Result { value, error } => {
+            visit(value, Whole);
+            visit(error, Whole);
+        }
+        _ => {}
+    }
+}
+
 impl StoredFloats {
     fn include(&mut self, other: Self) {
         self.has_float |= other.has_float;
@@ -37,13 +69,12 @@ impl StoredFloats {
         self.keys.extend(other.keys);
     }
 
-    fn of(ty: &Type, program: &Program, structs: &HashMap<(usize, usize), Self>) -> Self {
+    fn of(ty: &Type, usage: FloatUse, program: &Program, storage: &FloatStorage) -> Self {
         let mut result = Self::default();
-        let mut add = |ty: &Type| result.include(Self::of(ty, program, structs));
         match ty {
             Type::Scalar(Scalar::F64) => result.has_float = true,
             Type::Parameter { at, .. } => {
-                result.parameters.insert(*at);
+                result.parameters.insert((*at, usage));
             }
             Type::PackMember { key, .. } => {
                 result.indexed = true;
@@ -56,7 +87,7 @@ impl StoredFloats {
                 kind: NamedKind::Struct,
                 ..
             } => {
-                let Some(info) = structs.get(&(*module, *declaration)) else {
+                let Some(info) = storage.structs.get(&(*module, *declaration, usage)) else {
                     return result;
                 };
                 result.has_float = info.has_float;
@@ -73,52 +104,20 @@ impl StoredFloats {
                         result.keys.extend(key_parameters(&argument.value));
                     }
                 }
-                for at in &info.parameters {
-                    let Some(slot) = read.generics.iter().position(|p| p.at == *at) else {
+                for &(at, used) in &info.parameters {
+                    let Some(slot) = read.generics.iter().position(|p| p.at == at) else {
                         continue;
                     };
                     for argument in &arguments[read.taken(slot, arguments.len())] {
                         if let Argument::Type(ty) = argument {
-                            result.include(Self::of(ty, program, structs));
+                            result.include(Self::of(ty, used, program, storage));
                         }
                     }
                 }
             }
-            Type::Tuple(elements) => elements.iter().for_each(&mut add),
-            Type::List { element, .. }
-            | Type::Set(element)
-            | Type::Nullable(element)
-            | Type::StripNull(element)
-            | Type::Expansion {
-                pattern: element, ..
-            } => add(element),
-            Type::Delta(element) => match element.as_ref() {
-                Type::Atomic(inner) => add(inner),
-                _ => add(element),
-            },
-            Type::Dict { key, value }
-            | Type::Result {
-                value: key,
-                error: value,
-            } => {
-                add(key);
-                add(value);
-            }
-            // Non-ordinary types (`atomic`, `rolling_window`, `signal`, `endpoint`,
-            // `trace`, `function`) are rejected in key positions by TYPE-12/TYPE-9
-            // and do not trigger secondary `key.unstable` reports here.
-            Type::Atomic(_)
-            | Type::RollingWindow { .. }
-            | Type::Endpoint(_)
-            | Type::Trace { .. }
-            | Type::Function(_)
-            | Type::Named { .. }
-            | Type::Scalar(_)
-            | Type::Signal
-            | Type::Error
-            | Type::ErrorContext
-            | Type::TypeValue
-            | Type::Unknown => {}
+            _ => stored_parts(ty, usage, |part, used| {
+                result.include(Self::of(part, used, program, storage));
+            }),
         }
         result
     }
@@ -126,7 +125,9 @@ impl StoredFloats {
 
 impl FloatStorage {
     fn new(program: &Program) -> Self {
-        let mut structs = HashMap::new();
+        let mut storage = Self {
+            structs: HashMap::new(),
+        };
         loop {
             let mut changed = false;
             for (module, unit) in program.modules.iter().enumerate() {
@@ -134,13 +135,16 @@ impl FloatStorage {
                     let Detail::Struct(read) = detail else {
                         continue;
                     };
-                    let mut next = StoredFloats::default();
-                    for field in &read.members {
-                        next.include(StoredFloats::of(&field.ty, program, &structs));
-                    }
-                    if structs.get(&(module, declaration)) != Some(&next) {
-                        structs.insert((module, declaration), next);
-                        changed = true;
+                    for usage in [Whole, Update] {
+                        let mut next = StoredFloats::default();
+                        for field in &read.members {
+                            next.include(StoredFloats::of(&field.ty, usage, program, &storage));
+                        }
+                        let key = (module, declaration, usage);
+                        if storage.structs.get(&key) != Some(&next) {
+                            storage.structs.insert(key, next);
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -148,16 +152,16 @@ impl FloatStorage {
                 break;
             }
         }
-        Self { structs }
+        storage
     }
 
     fn holds(&self, program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
-        let mut pending = VecDeque::from([ty.clone()]);
+        let mut pending = VecDeque::from([(ty.clone(), Whole)]);
         let mut seen = HashSet::new();
         let mut unbound = HashSet::new();
         let mut instances = 0;
-        while let Some(ty) = pending.pop_front() {
-            let summary = StoredFloats::of(&ty, program, &self.structs);
+        while let Some((ty, usage)) = pending.pop_front() {
+            let summary = StoredFloats::of(&ty, usage, program, self);
             if summary.has_float {
                 return Ok(true);
             }
@@ -178,7 +182,7 @@ impl FloatStorage {
                     let mut state = arguments.clone();
                     for (generic, argument) in read.generics.iter().zip(&mut state) {
                         if matches!(generic.kind, GenericKind::Value(_))
-                            && !self.structs[&(module, declaration)]
+                            && !self.structs[&(module, declaration, usage)]
                                 .keys
                                 .contains(&generic.at)
                         {
@@ -203,10 +207,10 @@ impl FloatStorage {
                         kind: NamedKind::Struct,
                     };
                     if state.identity().is_some() {
-                        if !seen.insert(key) {
+                        if !seen.insert((key, usage)) {
                             continue;
                         }
-                    } else if !unbound.insert((module, declaration)) {
+                    } else if !unbound.insert((module, declaration, usage)) {
                         continue;
                     }
                     instances += 1;
@@ -245,29 +249,14 @@ impl FloatStorage {
                         .fold(0, usize::saturating_add)
                         .max(1);
                     for field in &read.members {
-                        pending.push_back(
-                            substitute_storage(&field.ty, &map, &member, &pack, weight)
-                                .ok_or(TypeStorageLimit)?,
-                        );
+                        let projected = substitute_storage(&field.ty, &map, &member, &pack, weight)
+                            .ok_or(TypeStorageLimit)?;
+                        pending.push_back((projected, usage));
                     }
                 }
-                Type::Tuple(types) => pending.extend(types),
-                Type::List { element, .. } | Type::Set(element) | Type::Nullable(element) => {
-                    pending.push_back(*element)
-                }
-                Type::Delta(element) => match *element {
-                    Type::Atomic(inner) => pending.push_back(*inner),
-                    other => pending.push_back(other),
-                },
-                Type::Dict { key, value }
-                | Type::Result {
-                    value: key,
-                    error: value,
-                } => {
-                    pending.push_back(*key);
-                    pending.push_back(*value);
-                }
-                _ => {}
+                _ => stored_parts(&ty, usage, |part, used| {
+                    pending.push_back((part.clone(), used))
+                }),
             }
         }
         Ok(false)
