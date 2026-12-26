@@ -492,6 +492,7 @@ impl Builder<'_, '_> {
     pub(super) fn rebound_place(
         &mut self,
         place: &Expr,
+        root_ty: &Type,
         compound: bool,
         value: &Expr,
         at: Location,
@@ -504,7 +505,7 @@ impl Builder<'_, '_> {
                 parents.push(parent.ty.clone());
                 base = parent;
             }
-            if !matches!(base.kind, ExprKind::Local(_) | ExprKind::Narrowed(_)) {
+            if base.local_read().is_none() {
                 // Writes through a live index, an unsized list or a
                 // dictionary are unsupported.
                 self.save_parents.clear();
@@ -541,14 +542,13 @@ impl Builder<'_, '_> {
         let mut part = self.connection(value, &place.ty);
         if !parents.is_empty() && self.save_parents.is_empty() {
             parents.reverse();
-            let ty = &place.place_root().ty;
             return self.push(
                 at,
                 Wired::Made {
-                    ty: ty.clone(),
+                    ty: root_ty.clone(),
                     parts: Box::new(Parts::Compound { parents, part }),
                 },
-                ty,
+                root_ty,
                 false,
             );
         }
@@ -563,7 +563,7 @@ impl Builder<'_, '_> {
                 member: leaf,
             });
             let updated = self.replace(at, &parent.ty, replacement, part);
-            if matches!(parent.kind, ExprKind::Local(_) | ExprKind::Narrowed(_)) {
+            if parent.local_read().is_some() {
                 return updated;
             }
             // A selected parent such as items[i] can itself be refused.
@@ -572,7 +572,7 @@ impl Builder<'_, '_> {
         }
         self.replace(
             at,
-            &place.place_root().ty,
+            root_ty,
             Err(Unwritten::new(at, &reasons::WIRE_PLACE)),
             part,
         )
