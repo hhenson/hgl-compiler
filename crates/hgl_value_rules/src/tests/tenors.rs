@@ -1,10 +1,9 @@
 //! The analyser and Rust target's tenor rules against the cases shared with
 //! runtime/hgraph/tests/tenor_tests.cpp.
 
-use std::cmp::Ordering;
-
 use super::whole;
 use crate::Fault;
+use crate::compare::CmpResult;
 use crate::temporal::Date;
 use crate::tenors::{Tenor, moved, same_month, weekend};
 use Tenor::{BusinessDays, Moves};
@@ -41,11 +40,12 @@ fn result_of(operands: &[&str]) -> Result<String, Fault> {
         ["sub", a, b] => counts(tenor(a).minus(tenor(b))?),
         ["neg", a] => counts(tenor(a).negated()?),
         ["mul", a, b] => counts(tenor(a).times(whole(b))?),
-        ["compare", a, b] => match tenor(a).partial_cmp(&tenor(b)) {
-            Some(Ordering::Less) => "less",
-            Some(Ordering::Equal) => "equivalent",
-            Some(Ordering::Greater) => "greater",
-            None => "unordered",
+        // TEN-3, OPS-3: check the same conversion used by the compare_ native.
+        ["compare", a, b] => match CmpResult::from_order(tenor(a).partial_cmp(&tenor(b))) {
+            CmpResult::Less => "less",
+            CmpResult::Equivalent => "equivalent",
+            CmpResult::Greater => "greater",
+            CmpResult::Unordered => "unordered",
         }
         .into(),
         ["convert", a] => tenor(a).to_string(),
