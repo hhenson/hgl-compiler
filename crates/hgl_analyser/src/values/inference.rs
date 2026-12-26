@@ -2852,15 +2852,10 @@ impl<'a> Typer<'a> {
             let value = given.values[position].take();
             let argument = match (assigned.slot, value) {
                 (Some(index), value) => {
-                    let unfitted = given.unfitted[position];
-                    let read = if unfitted
-                        && !mentions(places.patterns[index], &placing.unfound)
-                        && self.may_reread()
-                    {
-                        (None, false)
-                    } else {
-                        (value, unfitted)
-                    };
+                    // EXPR-9, ERR-9: read_without_place already discarded
+                    // readings to repeat. Keep a literal that reported a
+                    // fault even when its place has since been resolved.
+                    let read = (value, given.unfitted[position]);
                     self.place_argument(&placing, (position, index), read, &mut placed)
                 }
                 (None, Some(value)) => hir::Argument {

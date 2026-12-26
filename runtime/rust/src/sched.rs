@@ -91,11 +91,15 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
     match driver {
         Driver::Simulation => hint.map_or(Next::End, Next::Cycle),
         Driver::RealTime { clock, arrival } => {
+            // A cycle runs once the clock reaches its time (CRUN-5, CSVC-1):
+            // an arrival's time is clamped to `earliest` (CRUN-3, CRUN-2), and
+            // a scheduled wake at or before it takes precedence (CSVC-1).
             let now = clock.max(earliest);
             match hint {
-                Some(hint) if hint <= now => Next::Cycle(hint),
+                Some(hint) if hint <= clock => Next::Cycle(hint),
                 _ if now >= end => Next::End,
-                _ if arrival => Next::Cycle(now),
+                _ if arrival && now <= clock => Next::Cycle(now),
+                _ if arrival => Next::Wait(now),
                 _ => Next::Wait(hint.unwrap_or(end)),
             }
         }
@@ -242,8 +246,11 @@ fn find(held: &mut impl Instances, at: Time, hint: Hint) -> Found {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{Driver, FOREVER, Next, Refusal, choose};
-    use crate::views::Time;
+    use crate::common::{Every, Ticking};
+    use crate::{Bounds, Given, Run, Time, Wiring};
 
     fn real_time(clock: Time, arrival: bool) -> Driver {
         Driver::RealTime { clock, arrival }
@@ -281,29 +288,134 @@ mod tests {
         );
     }
 
-    /// CRUN-3: the clock has not moved since the last cycle at 10, or went
-    /// back.
+    /// CRUN-3, CRUN-5, CSVC-1: the clock has not moved since the last cycle at
+    /// 10, or went back. Both a scheduled wake and an arrival wait for the
+    /// clock to reach `earliest`.
     #[test]
     fn a_cycle_is_a_step_after_the_last() {
         for clock in [3, 10] {
             assert_eq!(
                 choose(real_time(clock, false), Some(11), 11, 100),
-                Next::Cycle(11)
+                Next::Wait(11)
             );
             assert_eq!(
                 choose(real_time(clock, true), None, 11, 100),
-                Next::Cycle(11)
+                Next::Wait(11)
+            );
+            assert_eq!(
+                choose(real_time(clock, true), Some(11), 11, 100),
+                Next::Wait(11)
             );
             assert_eq!(
                 choose(real_time(clock, false), Some(12), 11, 100),
                 Next::Wait(12)
             );
+            assert_eq!(
+                choose(real_time(clock, true), Some(12), 11, 100),
+                Next::Wait(11)
+            );
         }
+        assert_eq!(
+            choose(real_time(11, false), Some(11), 11, 100),
+            Next::Cycle(11)
+        );
+        assert_eq!(choose(real_time(11, true), None, 11, 100), Next::Cycle(11));
+        assert_eq!(
+            choose(real_time(11, true), Some(11), 11, 100),
+            Next::Cycle(11)
+        );
         // No wake is before the last cycle. If one were, it would not go back.
         assert_eq!(
             choose(Driver::Simulation, Some(4), 11, 100),
             Next::Cycle(11)
         );
+    }
+
+    /// CRUN-5, CSVC-1: a run with a future `start` waits for the clock to reach
+    /// it, also when an arrival is pending.
+    #[test]
+    fn real_time_waits_for_a_future_start() {
+        assert_eq!(
+            choose(real_time(1000, false), Some(2000), 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(1999, false), Some(2000), 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, false), Some(2000), 2000, FOREVER),
+            Next::Cycle(2000)
+        );
+        assert_eq!(
+            choose(real_time(1000, true), Some(2000), 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(1000, true), None, 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, true), Some(2000), 2000, FOREVER),
+            Next::Cycle(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, true), None, 2000, FOREVER),
+            Next::Cycle(2000)
+        );
+
+        let mut wiring = Wiring::new();
+        let every = Every {
+            first: 0,
+            gap: 1,
+            times: 1,
+        };
+        let tick = wiring.node::<Ticking>(every, ());
+        wiring.result(tick);
+        let plan = Arc::new(wiring.plan());
+        let bounds = Bounds {
+            start: 2000,
+            end: FOREVER,
+        };
+        let mut run = Run::start_with(&plan, bounds, Given::real_time()).expect("it starts");
+        assert_eq!(run.next(real_time(1000, false)), Next::Wait(2000));
+        assert_eq!(run.next(real_time(2000, false)), Next::Cycle(2000));
+        run.cycle(2000).expect("no node fails");
+        assert_eq!(run.next(real_time(2000, false)), Next::Wait(FOREVER));
+        run.end().expect("it stops");
+    }
+
+    /// CRUN-5, CRUN-3: a 1 us self-rescheduling chain waits for the clock to
+    /// advance between cycles instead of running at simulation speed.
+    #[test]
+    fn real_time_waits_between_one_microsecond_wakes() {
+        let mut wiring = Wiring::new();
+        let every = Every {
+            first: 0,
+            gap: 1,
+            times: 3,
+        };
+        let tick = wiring.node::<Ticking>(every, ());
+        wiring.result(tick);
+        let plan = Arc::new(wiring.plan());
+        let bounds = Bounds {
+            start: 1000,
+            end: 1_001_000,
+        };
+        let mut run = Run::start_with(&plan, bounds, Given::real_time()).expect("it starts");
+        assert_eq!(run.next(real_time(1000, false)), Next::Cycle(1000));
+        run.cycle(1000).expect("no node fails");
+        // The cycle finished within the same microsecond: `earliest` is 1001,
+        // matching the next hint, so it must wait for the clock to reach 1001.
+        assert_eq!(run.next(real_time(1000, false)), Next::Wait(1001));
+        assert_eq!(run.next(real_time(1001, false)), Next::Cycle(1001));
+        run.cycle(1001).expect("no node fails");
+        assert_eq!(run.next(real_time(1001, false)), Next::Wait(1002));
+        assert_eq!(run.next(real_time(1002, false)), Next::Cycle(1002));
+        run.cycle(1002).expect("no node fails");
+        assert_eq!(run.next(real_time(1002, false)), Next::Wait(1_001_000));
+        assert_eq!(run.next(real_time(1_001_000, false)), Next::End);
+        run.end().expect("it stops");
     }
 
     #[test]
@@ -327,6 +439,11 @@ mod tests {
             assert_eq!(choose(real_time(100, arrival), None, 11, 100), Next::End);
             assert_eq!(
                 choose(real_time(100, arrival), Some(100), 11, 100),
+                Next::End
+            );
+            assert_eq!(choose(real_time(99, arrival), None, 100, 100), Next::End);
+            assert_eq!(
+                choose(real_time(99, arrival), Some(100), 100, 100),
                 Next::End
             );
         }

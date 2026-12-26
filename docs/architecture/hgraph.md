@@ -616,14 +616,19 @@ links and whether it is a debug build's, the SDK's headers and libraries,
 and the dependency libraries. It also includes the compiler's contents,
 family and version, the build banner from the same predefined-macro probe,
 the selected `ld.lld` version, the flags, the runtime library's sources,
+the [precompiled header setting](cli.md#precompiled-c-header)
 and the compiler's environment (`MACOSX_DEPLOYMENT_TARGET` and `SDKROOT`
 on macOS). Under a lock, the runtime
 library is configured, built and installed with CMake; a small CMake
 project of the driver's own, a program linked with it, is configured,
 and CMake's file API describes how CMake compiles and links it, which
 is the description every generated unit is built with
-(`description.json`); and the library's header is precompiled with it,
-beside it as `hgl_pch.h.gch` for GCC and `hgl_pch.h.pch` for clang.
+(`description.json`). By default, the driver precompiles the runtime
+header and checks for both `hgl_pch.h` and its compiled form on reuse
+(`hgl_pch.h.gch` for GCC or `hgl_pch.h.pch` for clang). With `--no-pch`,
+it skips that step and requires an explicit `null` header in the description.
+The toolchain key is part of the program stamp, so switching modes also
+updates the workspace's Ninja commands.
 What differs between the two families is said in one place, `Family` in
 `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
 `-Wl,--disable-new-dtags`, so that the SDK's libraries find their
@@ -725,8 +730,10 @@ Ninja's default form, `[%f/%t] `, gives it, so a failure reads as it does
 without progress. With no progress, Ninja runs as before.
 
 The driver writes each generated file and `build.ninja` where its
-contents change. Ninja compiles each module unit with the precompiled
-header. A test entry uses the light host header (`hglrt/host.h`). A test
+contents change. Module and type headers include `hglrt/hglrt.h` directly.
+For module units, Ninja adds a forced include only when the toolchain has
+a precompiled header. A test entry uses the light host header
+(`hglrt/host.h`). A test
 executable links its entry, its module's definition and test units where
 present, and their transitive dependencies. An application executable links
 its entry and its reachable production units. A unit is linked whole.

@@ -579,6 +579,20 @@ fn a_pack_without_a_default_probes_before_placing_sized_arguments() {
     );
 }
 
+/// EXPR-9, GEN-10b, ERR-9: resolving the place of a dictionary during
+/// inference must not report its duplicate key again at placement.
+#[test]
+fn a_dictionary_with_a_pack_witness_reports_a_duplicate_key_once() {
+    assert_reports(
+        concat!(
+            "const fn entries<K, V, ...Ts>(values: dict<K, V>, rest: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T == V } => 1\n",
+            "const fn again() -> i64 => entries([\"a\": 1, \"a\": 2], 1)\n",
+        ),
+        &["m.hgl:9:45 type/dict.duplicate_key EXPR-9"],
+    );
+}
+
 /// GEN-2d, GEN-10b, GEN-17: callback-reflected packs and packs with a
 /// contextual sibling bind before defaults are placed, so `[]` is typed with
 /// the `any`-bound size in HIR rather than a withdrawn default (#3171).

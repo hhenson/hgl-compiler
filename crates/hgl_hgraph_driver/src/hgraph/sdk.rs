@@ -2,7 +2,7 @@
 //! its dependencies, the compiler, `ninja`, `cmake`, and a fast linker
 //! where there is one; and what is made once for each of them and kept:
 //! the runtime library, a description of how a generated unit is
-//! compiled and an executable linked, and a precompiled header.
+//! compiled and an executable linked, and optionally a precompiled header.
 //!
 //! `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name the SDK's install
 //! prefix and its dependency prefix. Either can also come from the
@@ -32,8 +32,8 @@
 //!    directories hgraph's CMake package asks for, and the libraries in
 //!    order. That is the description every generated unit is compiled
 //!    with, written to `description.json`;
-//! 3. the runtime library's header, the fixed include set, is
-//!    precompiled with those flags.
+//! 3. unless disabled, the runtime library's header is precompiled
+//!    with those flags.
 
 use std::ffi::OsString;
 use std::fs;
@@ -455,6 +455,8 @@ pub(super) struct Toolchain {
     /// are built for debugging, whichever build of hgraph's libraries
     /// [`choose`] gave.
     debug: bool,
+    /// Skip both the header build and its use in module compilations.
+    no_pch: bool,
 }
 
 /// How a generated unit is compiled and an executable linked, for one
@@ -471,9 +473,8 @@ pub(super) struct Description {
     /// The flags of a link, as the shell reads them: the libraries, in
     /// order, and where the executable finds them as it runs.
     pub(super) link: Vec<String>,
-    /// The header every unit of a module is compiled with first, whose
-    /// precompiled form is beside it.
-    pub(super) header: String,
+    /// The forced include, if any. Its precompiled form is beside it.
+    pub(super) header: Option<String>,
     /// The directories an executable's libraries are loaded from: the
     /// runtime library's, the SDK's and its dependencies'. An executable
     /// is run with them in the family's [`Family::library_variable`],
@@ -487,9 +488,10 @@ impl Toolchain {
     pub(super) fn from_hgraph(
         hgraph: Hgraph,
         debug: bool,
+        no_pch: bool,
         interrupt: &Interrupt,
     ) -> Result<Toolchain, String> {
-        let mut toolchain = Toolchain::with(hgraph, interrupt)?;
+        let mut toolchain = Toolchain::with(hgraph, no_pch, interrupt)?;
         if debug {
             toolchain
                 .flags
@@ -506,7 +508,7 @@ impl Toolchain {
 
     /// The toolchain that links `hgraph`, with the compiler and the
     /// tools found as the environment says.
-    fn with(hgraph: Hgraph, interrupt: &Interrupt) -> Result<Toolchain, String> {
+    fn with(hgraph: Hgraph, no_pch: bool, interrupt: &Interrupt) -> Result<Toolchain, String> {
         let family = Family::of_platform();
         let (compiler, version, banner) = compiler(family, interrupt)?;
         let ninja = which::which("ninja").ok();
@@ -532,6 +534,7 @@ impl Toolchain {
             lld,
             flags,
             debug: false,
+            no_pch,
         })
     }
 
@@ -592,6 +595,7 @@ impl Toolchain {
         self.lld.hash(&mut hash);
         self.flags.hash(&mut hash);
         self.debug.hash(&mut hash);
+        self.no_pch.hash(&mut hash);
         // The SDK's own files: one rebuilt in place is another SDK. A
         // shared library is `.so` on Linux, `.dylib` on macOS.
         let suffix = std::env::consts::DLL_SUFFIX;
@@ -653,10 +657,7 @@ impl Toolchain {
         })?;
         let runtime = self.build_runtime(&cmake, &directory, jobs, &held, interrupt)?;
         let mut description = self.describe(&cmake, &directory, &runtime, &held, interrupt)?;
-        description.header = self
-            .precompile(&directory, &description, &held, interrupt)?
-            .display()
-            .to_string();
+        description.header = self.precompile(&directory, &description, &held, interrupt)?;
         let json = serde_json::json!({
             "family": description.family.word(),
             "compiler": description.compiler,
@@ -674,9 +675,15 @@ impl Toolchain {
     pub(super) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
         let text = fs::read_to_string(cache.join("toolchains").join(key).join(DESCRIPTION)).ok()?;
         let description = read_description(&text)?;
-        let pch =
-            Path::new(&description.header).with_extension(self.family.precompiled_extension());
-        pch.is_file().then_some(description)
+        match &description.header {
+            None if self.no_pch => Some(description),
+            Some(header) if !self.no_pch => {
+                let path = Path::new(header);
+                let pch = path.with_extension(self.family.precompiled_extension());
+                (path.is_file() && pch.is_file()).then_some(description)
+            }
+            _ => None,
+        }
     }
 
     /// The flags every CMake configure of this toolchain is given.
@@ -861,7 +868,10 @@ impl Toolchain {
         description: &Description,
         held: &fs::File,
         interrupt: &Interrupt,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<Option<String>, String> {
+        if self.no_pch {
+            return Ok(None);
+        }
         let header = directory.join("pch").join("hgl_pch.h");
         write_if_changed(
             &header,
@@ -889,7 +899,7 @@ impl Toolchain {
                 .arg(command),
             interrupt,
         )?;
-        Ok(header)
+        Ok(Some(header.display().to_string()))
     }
 }
 
@@ -1498,7 +1508,7 @@ fn description_of(target: &Value, family: Family, compiler: &Path) -> Result<Des
         compiler: quoted(&compiler.display().to_string()),
         compile,
         link,
-        header: String::new(),
+        header: None,
         libraries: Vec::new(),
     })
 }
@@ -1519,7 +1529,10 @@ fn read_description(text: &str) -> Option<Description> {
         compiler: json["compiler"].as_str()?.to_string(),
         compile: strings(&json["compile"])?,
         link: strings(&json["link"])?,
-        header: json["header"].as_str()?.to_string(),
+        header: match json.get("header")? {
+            Value::Null => None,
+            header => Some(header.as_str()?.to_string()),
+        },
         libraries: strings(&json["libraries"])?,
     })
 }
@@ -2260,6 +2273,7 @@ mod tests {
             lld: None,
             flags: Vec::new(),
             debug,
+            no_pch: false,
         }
     }
 
@@ -2273,6 +2287,55 @@ mod tests {
         // A debug build that links the optimised libraries builds its
         // runtime library for debugging all the same.
         assert_ne!(ordinary, toolchain(&libexec, Build::Optimised, true).key());
+    }
+
+    #[test]
+    fn the_header_choice_keys_the_toolchain_and_controls_readiness() {
+        for family in [Family::Gcc, Family::AppleClang] {
+            let cache = tempfile::tempdir().unwrap();
+            let root = cache.path();
+            let mut normal = toolchain(root, Build::Optimised, false);
+            normal.family = family;
+            let mut plain = normal.clone();
+            plain.no_pch = true;
+            assert_ne!(normal.key(), plain.key());
+
+            let key = plain.key();
+            let directory = root.join("toolchains").join(&key);
+            fs::create_dir_all(&directory).unwrap();
+            let described = directory.join(super::DESCRIPTION);
+            let mut json = serde_json::json!({
+                "family": family.word(), "compiler": "c++",
+                "compile": [], "link": [], "libraries": [],
+            });
+            // Missing data is not an intentional request to omit the header.
+            fs::write(&described, json.to_string()).unwrap();
+            assert!(plain.prepared(root, &key).is_none());
+            json["header"] = serde_json::Value::Null;
+            fs::write(&described, json.to_string()).unwrap();
+            let description = plain.prepared(root, &key).unwrap();
+            assert!(normal.prepared(root, &key).is_none());
+            let held = super::lock(&directory).unwrap();
+            let interrupt = super::Interrupt::default();
+            assert_eq!(
+                plain
+                    .precompile(&directory, &description, &held, &interrupt)
+                    .unwrap(),
+                None
+            );
+            assert!(!directory.join("pch").exists());
+
+            let header = directory.join("hgl_pch.h");
+            json["header"] = serde_json::json!(header);
+            fs::write(&described, json.to_string()).unwrap();
+            fs::write(&header, "").unwrap();
+            assert!(normal.prepared(root, &key).is_none());
+            fs::write(header.with_extension(family.precompiled_extension()), "").unwrap();
+            assert!(normal.prepared(root, &key).is_some());
+            assert!(plain.prepared(root, &key).is_none());
+            fs::remove_file(&header).unwrap();
+            assert!(normal.prepared(root, &key).is_none());
+        }
     }
 
     #[cfg(unix)]
