@@ -1,5 +1,6 @@
 //! The build command and the application and debugger paths that use it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -108,20 +109,53 @@ impl<'a> BuildRequest<'a> {
         }
     }
 
-    /// Opens the workspace and derives its key from the input snapshot.
+    /// Hold the same lock from discovery through cleanup and publication.
+    pub(super) fn lock(&self) -> Result<super::Workspace, String> {
+        super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)
+    }
+
+    /// A selector can supply its own snapshot of paths. Otherwise discover
+    /// under the lock, before any clean or stamp invalidation (#3476).
+    pub(super) fn discover<'p>(
+        &self,
+        paths: Option<&'p [SourcePath]>,
+        workspace: Option<&super::Workspace>,
+    ) -> Result<Cow<'p, [SourcePath]>, ExitCode> {
+        if let Some(paths) = paths {
+            return Ok(Cow::Borrowed(paths));
+        }
+        match hgl_driver::source::discover_sources(self.roots, |_, _, _| {}) {
+            Ok(paths) => Ok(Cow::Owned(paths)),
+            Err(status) => {
+                if let Some(workspace) = workspace {
+                    super::PreviousBuild::discovery_failed(workspace, self.roots)
+                        .map_err(build_error)?;
+                }
+                Err(status)
+            }
+        }
+    }
+
+    /// Opens the session and derives its key from the input snapshot.
     pub(super) fn keyed_session(
         &self,
+        workspace: super::Workspace,
         inputs: &ProgramSources,
         interrupt: &Interrupt,
     ) -> Result<(BuildSession, String), String> {
-        let session = self.open(inputs.trees.paths(), interrupt)?;
+        let session = self.open(workspace, inputs.trees.paths(), interrupt)?;
         self.with_key(session, inputs)
     }
 
-    fn open(&self, paths: &[SourcePath], interrupt: &Interrupt) -> Result<BuildSession, String> {
+    fn open(
+        &self,
+        workspace: super::Workspace,
+        paths: &[SourcePath],
+        interrupt: &Interrupt,
+    ) -> Result<BuildSession, String> {
         BuildSession::open(
-            (self.roots, paths),
-            self.keep,
+            workspace,
+            paths,
             self.debug,
             self.clean,
             self.jobs,
@@ -144,19 +178,12 @@ impl<'a> BuildRequest<'a> {
         paths: Option<&[SourcePath]>,
         interrupt: &Interrupt,
     ) -> Result<BuildStart, ExitCode> {
-        // Discover once before opening can clean or invalidate a stamp.
-        // Keep the paths even if reading a later source fails (#3476).
-        let discovered;
-        let paths = match paths {
-            Some(paths) => paths,
-            None => {
-                discovered = hgl_driver::source::discover_sources(self.roots, |_, _, _| {})?;
-                &discovered
-            }
-        };
-        let session = self.open(paths, interrupt);
+        // Keep source diagnostics ahead of a failure to open the workspace.
+        let workspace = self.lock();
+        let paths = self.discover(paths, workspace.as_ref().ok())?;
+        let session = workspace.and_then(|workspace| self.open(workspace, &paths, interrupt));
         interrupt.check().map_err(build_error)?;
-        let inputs = match ProgramSources::read_paths(paths) {
+        let inputs = match ProgramSources::read_paths(&paths) {
             Ok(inputs) => inputs,
             Err(status) => {
                 if let Ok(session) = session {
@@ -485,9 +512,16 @@ fn legacy_debug(
         chosen.ok_or_else(|| build_error("the program has no application to run".into()))?;
     let app = runnable_application(&program, &chosen, true)?;
     let directory = debug_session(directory).map_err(build_error)?;
-    let mut session = BuildSession::open(
-        (request.roots, inputs.trees.paths()),
+    let workspace = super::Workspace::open(
         Some(directory.path()),
+        request.roots,
+        &super::build::cache().map_err(build_error)?,
+        true,
+    )
+    .map_err(build_error)?;
+    let mut session = BuildSession::open(
+        workspace,
+        inputs.trees.paths(),
         true,
         false,
         request.jobs,

@@ -157,7 +157,6 @@ pub(super) struct BuildSession {
     previous: Option<PreviousBuild>,
     toolchain: Toolchain,
     toolchain_key: String,
-    cache: PathBuf,
     debug: bool,
     jobs: Option<String>,
     /// Discovered paths for this invocation, including on a cache hit.
@@ -192,16 +191,15 @@ pub(super) struct BuiltProgram {
 
 impl BuildSession {
     fn open(
-        (roots, paths): (&[SourcePath], &[SourcePath]),
-        keep: Option<&Path>,
+        workspace: Workspace,
+        paths: &[SourcePath],
         debug: bool,
         clean: bool,
         jobs: Option<NonZeroUsize>,
         no_pch: bool,
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
-        let cache = build::cache()?;
-        let workspace = Workspace::open(keep, roots, &cache, debug)?.protect(paths)?;
+        let workspace = workspace.protect(paths)?;
         let previous = PreviousBuild::read(&workspace);
         let previous = if clean {
             clean::workspace(&workspace, previous.as_ref())?;
@@ -242,7 +240,6 @@ impl BuildSession {
             previous,
             toolchain,
             toolchain_key,
-            cache,
             debug,
             jobs,
             inputs: SourceTrees::default(),
@@ -265,7 +262,7 @@ impl BuildSession {
                 &self.files,
                 limits,
                 &self.toolchain_key,
-                &self.cache,
+                &self.workspace.cache,
                 self.debug,
                 replacements,
             )
@@ -284,7 +281,9 @@ impl BuildSession {
         {
             return None;
         }
-        let description = self.toolchain.prepared(&self.cache, &self.toolchain_key)?;
+        let description = self
+            .toolchain
+            .prepared(&self.workspace.cache, &self.toolchain_key)?;
         progress::build_reused();
         Some(BuiltProgram {
             program: self.previous.take()?.stamp.program,
@@ -348,7 +347,7 @@ impl BuildSession {
         providers.check_headers()?;
         let ninja = self.toolchain.ninja()?;
         let description = self.toolchain.prepare(
-            &self.cache,
+            &self.workspace.cache,
             &self.toolchain_key,
             self.jobs.as_deref(),
             interrupt,

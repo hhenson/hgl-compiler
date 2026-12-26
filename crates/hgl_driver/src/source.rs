@@ -101,7 +101,7 @@ pub fn discover_sources(
 /// Visit sources in name order, keeping the written path even through a link.
 /// Each walker handles ordinary directories. A linked directory gets its own
 /// walker so loop detection never needs to open a directory above a root.
-fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool> {
+pub fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool> {
     let entries = |dir: &Path| {
         WalkDir::new(dir)
             .min_depth(1)

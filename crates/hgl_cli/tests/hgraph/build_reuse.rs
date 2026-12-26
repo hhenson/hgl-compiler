@@ -1209,6 +1209,18 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
         assert!(stamp.is_file());
     };
 
+    // #3476: even discovery failure withdraws reuse. Restore exactly the
+    // original inputs so only the absent active stamp forces a rebuild.
+    let saved = root.join("saved");
+    fs::rename(&sources, &saved).unwrap();
+    fs::create_dir(&sources).unwrap();
+    let empty = ninja.hgl(&build).output().unwrap();
+    assert!(!empty.status.success());
+    assert!(text(&empty.stderr).contains("no .hgl file under"));
+    fs::remove_dir(&sources).unwrap();
+    fs::rename(&saved, &sources).unwrap();
+    recover();
+
     fs::write(&source, SOURCE.replace("yield 1s: value", "yield 1s: true")).unwrap();
     assert!(!ninja.hgl(&build).output().unwrap().status.success());
     fs::write(&source, SOURCE).unwrap();

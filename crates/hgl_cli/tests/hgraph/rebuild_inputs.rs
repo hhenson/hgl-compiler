@@ -198,3 +198,100 @@ fn clean_collision(name: &str, linked: bool) {
     assert_eq!(fs::read(app).unwrap(), APP.as_bytes());
     assert!(log.is_file());
 }
+
+/// #3476: two explicit inputs can stop being aliases while another build
+/// holds the workspace. Discovery must see the names after the lock passes.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn clean_keeps_an_explicit_input_after_an_alias_changes() {
+    use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+    use std::process::Stdio;
+
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("clean-alias-change");
+    let source = write(&root, "stamped.hgl", SOURCE);
+    let app = write(&root, "app.hgl", APP);
+    let ninja = NinjaTrace::new(&root);
+    success(build_in(&root, &ninja, "app.hgl").output().unwrap());
+    let log = ninja.workspace.join(".ninja_log");
+    fs::rename(&app, &log).unwrap();
+    let alias = root.join("a.hgl");
+    symlink(&log, &alias).unwrap();
+    let other = write(&root, "other.hgl", "module demo.other\n");
+
+    let path = ninja.workspace.join(".hgl-lock");
+    let lock = fs::File::open(&path).unwrap();
+    lock.lock().unwrap();
+    // Only the child opens the lock after we install the watch. It cannot
+    // acquire the lock until we have replaced the link and released ours.
+    let watch = Inotify::init(InitFlags::IN_CLOEXEC).unwrap();
+    watch
+        .add_watch(path.as_path(), AddWatchFlags::IN_OPEN)
+        .unwrap();
+    let child = build_in(&root, &ninja, "a.hgl")
+        .args(["workspace/.ninja_log", "--clean"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let events = watch.read_events().unwrap();
+    assert!(events[0].mask.contains(AddWatchFlags::IN_OPEN));
+    fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    drop(lock);
+    let failed = child.wait_with_output().unwrap();
+    assert_eq!(fs::read(&log).unwrap(), APP.as_bytes());
+    assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&alias).unwrap(), b"module demo.other\n");
+    assert_eq!(failed.status.code(), Some(2));
+    let stderr = text(&failed.stderr);
+    assert!(stderr.contains("would overwrite input"), "{stderr}");
+    assert_eq!(ninja.calls(), 1);
+}
+
+/// #3476: a failed walk must not mistake an input for a stamp. Exercise
+/// both a link visited before the failure and one in a later root.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn discovery_failure_preserves_linked_stamp_inputs() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("discovery-stamp-link");
+    let source = write(&root, "stamped.hgl", SOURCE);
+    let app = write(&root, "app.hgl", APP);
+    let ninja = NinjaTrace::new(&root);
+    success(build_in(&root, &ninja, "app.hgl").output().unwrap());
+    let link = root.join("src/app.hgl");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::create_dir(root.join("empty")).unwrap();
+    let stamp = ninja.workspace.join(".hgl-built.json");
+    let previous = ninja.workspace.join(".hgl-previous-build.json");
+    let check = |path: &Path, contents: &[u8]| {
+        symlink(path, &link).unwrap();
+        for (first, second) in [("src", "empty"), ("empty", "src")] {
+            let failure = build_in(&root, &ninja, first)
+                .args([second, "--clean"])
+                .output()
+                .unwrap();
+            assert!(!failure.status.success());
+            assert!(text(&failure.stderr).contains("no .hgl file under"));
+            assert_eq!(fs::read(&link).unwrap(), contents);
+            assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+            assert!(ninja.workspace.join("run/app-demo-app").is_file());
+        }
+        fs::remove_file(&link).unwrap();
+    };
+    // Even a valid stamp may itself have been selected as an input.
+    check(&stamp, &fs::read(&stamp).unwrap());
+    for path in [&previous, &stamp] {
+        fs::rename(&app, path).unwrap();
+        check(path, APP.as_bytes());
+        fs::rename(path, &app).unwrap();
+        assert!(!stamp.exists());
+    }
+    assert_eq!(ninja.calls(), 1);
+}

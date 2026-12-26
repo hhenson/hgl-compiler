@@ -1,4 +1,4 @@
-//! Narrow each workspace output check to its matching source, if any.
+//! Narrow each workspace output check to its matching sources, if any.
 //! A rebuild checks many paths, but only needs one lookup per input (#3476).
 
 use std::collections::HashMap;
@@ -30,20 +30,27 @@ fn identity(path: &Path, _: &fs::Metadata) -> io::Result<Identity> {
 
 /// Original paths keyed by file identity for the locked workspace.
 #[derive(Default)]
-pub(in crate::hgraph) struct SourceIndex(HashMap<Identity, SourcePath>);
+pub(in crate::hgraph) struct SourceIndex(HashMap<Identity, Vec<SourcePath>>);
 
 impl SourceIndex {
     /// Index every discovered file before any workspace contents change.
-    pub(super) fn new(paths: &[SourcePath]) -> Result<Self, String> {
-        let mut files = HashMap::with_capacity(paths.len());
+    pub(super) fn extend<'a>(
+        &mut self,
+        paths: impl Iterator<Item = &'a SourcePath>,
+    ) -> Result<(), String> {
         for source in paths {
             let path = &source.path;
             let key = fs::metadata(path)
                 .and_then(|metadata| identity(path, &metadata))
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            files.insert(key, source.clone());
+            // A link may change before the guard checks the match. Keep
+            // the other names for this file, including explicit roots.
+            let names = self.0.entry(key).or_default();
+            if names.last() != Some(source) {
+                names.push(source.clone());
+            }
         }
-        Ok(Self(files))
+        Ok(())
     }
 
     /// Delegate a possible collision to the same guard used for launches.
@@ -56,8 +63,8 @@ impl SourceIndex {
         };
         let key =
             identity(path, &metadata).map_err(|error| format!("{}: {error}", path.display()))?;
-        if let Some(source) = self.0.get(&key) {
-            check_output(path, std::slice::from_ref(source), kind)?;
+        if let Some(names) = self.0.get(&key) {
+            check_output(path, names, kind)?;
         }
         Ok(())
     }

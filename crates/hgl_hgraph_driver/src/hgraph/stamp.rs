@@ -7,6 +7,7 @@ use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
 use hgl_driver::cases::{Action, TestCase};
+use hgl_driver::tree::SourcePath;
 use hgl_runner::CaseKind;
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +130,40 @@ impl PreviousBuild {
                     .iter()
                     .all(|stem| paths.contains(test_target_stem(stem).as_str()))
             })
+    }
+
+    /// Discovery stops at its first error. Check even later roots for links
+    /// to either stamp before withdrawing a recognized active build (#3476).
+    pub(super) fn discovery_failed(
+        workspace: &Workspace,
+        roots: &[SourcePath],
+    ) -> Result<(), String> {
+        let Some(build) = Self::read(workspace).filter(|build| build.active) else {
+            return Ok(());
+        };
+        let mut paths = Vec::new();
+        for root in roots.iter().filter(|root| root.path.is_dir()) {
+            hgl_driver::source::walk_sources(&root.path, |path| {
+                paths.push(SourcePath::given(path))
+            })
+            .map_err(|error| format!("{}: {error}", root.path.display()))?;
+        }
+        let check = |path: &Path| {
+            workspace.inputs.check(path, "build stamp")?;
+            super::inputs::check_output(path, &paths, "build stamp")
+        };
+        let active = workspace.directory.join(FILE);
+        check(&active)?;
+        let previous = workspace.directory.join(PREVIOUS);
+        // Never move a stamp over an input or unrecognized contents when
+        // discovery failed. In that case withdraw only the active stamp.
+        if check(&previous).is_err()
+            || (build.earlier.is_none()
+                && !matches!(fs::symlink_metadata(&previous), Err(e) if e.kind() == ErrorKind::NotFound))
+        {
+            return remove(&active);
+        }
+        Self::invalidate(workspace, Some(&build))
     }
 
     /// Atomically withdraws permission to run and keeps the digests. A

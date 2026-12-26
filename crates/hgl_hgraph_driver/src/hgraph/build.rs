@@ -331,6 +331,8 @@ fn ninja_path(path: &str) -> String {
 pub(super) struct Workspace {
     /// The directory.
     pub(super) directory: PathBuf,
+    /// Cache used to select this workspace and prepare its toolchain.
+    pub(super) cache: PathBuf,
     /// The lock, let go when it is dropped.
     _lock: fs::File,
     /// Source identities shared by clean, stamp invalidation and generation.
@@ -365,17 +367,22 @@ impl Workspace {
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         let lock = lock(&directory)?;
+        // A selector may already have collapsed two names for one file.
+        // Retain explicit files as they are when we acquire the lock (#3476).
+        let mut inputs = SourceIndex::default();
+        inputs.extend(roots.iter().filter(|root| root.path.is_file()))?;
         Ok(Workspace {
             directory,
+            cache: cache.to_owned(),
             _lock: lock,
-            inputs: SourceIndex::default(),
+            inputs,
         })
     }
 
     /// Protect the complete discovery result before a clean, SDK error or
     /// source read failure can remove a file (#3476).
     pub(super) fn protect(mut self, paths: &[SourcePath]) -> Result<Self, String> {
-        self.inputs = SourceIndex::new(paths)?;
+        self.inputs.extend(paths.iter())?;
         for name in super::stamp::STAMP_FILES {
             self.inputs
                 .check(&self.directory.join(name), "build stamp")?;
@@ -1039,6 +1046,25 @@ mod tests {
             .unwrap()
             .protect(&inputs)
             .unwrap();
+    }
+
+    /// #3476: an alias used for discovery can change even after indexing.
+    /// The second, unchanged explicit name must still protect the input.
+    #[test]
+    fn an_indexed_alias_cannot_hide_a_second_explicit_input() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let stamp = root.join(".hgl-built.json");
+        let alias = root.join("alias.hgl");
+        fs::write(&stamp, b"module demo").unwrap();
+        fs::hard_link(&stamp, &alias).unwrap();
+        let roots = [alias.clone(), stamp.clone()].map(super::SourcePath::given);
+        let workspace = Workspace::open(Some(root), &roots, root, false).unwrap();
+        fs::remove_file(&alias).unwrap();
+        fs::write(&alias, b"module other").unwrap();
+        let opened = workspace.protect(&roots[..1]);
+        assert!(matches!(opened, Err(reason) if reason.contains("would overwrite input")));
+        assert_eq!(fs::read(stamp).unwrap(), b"module demo");
     }
 
     #[test]
