@@ -940,6 +940,7 @@ impl Template {
             look.reserve(members.len());
             turn.keys.reserve_for_flip();
             wants.reserve_for_flip();
+            hints.reserve_for_flip(self.plan.nodes() * members.len());
         }
         let first = hints.first_wake(|at, hint| find(&self.plan, slab, members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);
