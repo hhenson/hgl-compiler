@@ -1,0 +1,80 @@
+module demo.channels.streams
+
+# A socket's channel (CSVC-20, SVC-30, hgl-compiler#2483): what is to be done is
+# sent together, and what happened comes back by stream. The provider is in
+# `streams.cpp`: it makes five offers in one `on_input`.
+use demo.channels as channels
+
+struct TcpAddress {
+    host: str
+    port: i64
+}
+struct TcpAccepted {
+    peer: TcpAddress
+    on: TcpAddress
+}
+struct TcpSend {
+    stream: i64
+    data: bytes
+    last: bool
+}
+struct TcpPiece {
+    data: bytes
+    last: bool
+}
+struct TcpCommands {
+    listen: list<TcpAddress>
+    receive: set<i64>
+    send: list<TcpSend>
+}
+struct TcpEvent {
+    accepted: atomic<TcpAccepted>
+    received: result<TcpPiece, error>
+    pressure: bool
+}
+channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>
+export native adaptor sockets serves tcp_channel
+
+fn commands() -> atomic<TcpCommands> {
+    yield 1ms: TcpCommands(
+        listen: [TcpAddress(host: "here", port: 9)], receive: {1, 2},
+        send: [TcpSend(stream: 1, data: convert<bytes>("abc"), last: false)],
+    )
+}
+fn accepted_at(on: atomic<TcpAccepted>) -> str { when { return on.on.host + " " + convert<str>(on.peer.port) } }
+fn piece_said(piece: TcpPiece) -> str {
+    when all_valid(piece) {
+        return (if piece.data == convert<bytes>("abc") { "abc" } else { "other" }) + (if piece.last { " last" } else { "" })
+    }
+}
+fn event_said(accepted: str, piece: str, pressure: bool) -> str {
+    when valid(accepted) && valid(pressure) {
+        return accepted + (if valid(piece) { " " + piece } else { "" }) + (if pressure { " full" } else { "" })
+    }
+}
+fn said(event: TcpEvent) -> str => event_said(accepted_at(event.accepted), piece_said(ok_value(event.received)), event.pressure)
+# A dictionary has no fixed order, so its keys are asked for one by one.
+fn by_stream(all: dict<i64, str>) -> str {
+    when modified(all) {
+        var parts: list<str> = ["none", "none"]
+        for stream, text in all { parts[stream - 1] = text }
+        return "1: " + parts[0] + ", 2: " + parts[1]
+    }
+}
+adaptor asking serves channels::heard { channels::heard = by_stream(map(said, tcp_channel(commands()))) }
+
+const fn texts(trace: list<tuple<datetime, str>>) -> list<str> => [for cell in trace: cell[1]]
+# The pieces of two streams join. The pressure names the first stream again, so
+# it is an arrival of its own, which the removal of the second joins.
+integration_test five_offers_are_three_arrivals {
+    bind asking
+    bind sockets
+    bind channels::hearing
+    bind channels::ear{answers: "3"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == [
+        "1: here 9, 2: here 9", "1: here 9 abc, 2: here 9 abc last", "1: here 9 abc full, 2: none",
+    ]
+}
+
+# eval-run: compiler, 0 tests: Emitted call of a native provider's channel that gives a dictionary of structs, whose offers join as they are queued (SVC-16, SVC-30, CSVC-20, #2483)

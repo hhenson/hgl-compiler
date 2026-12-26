@@ -246,11 +246,10 @@ lowering: done
 - Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
 - Two values of which one is known only when the options are evaluated are the target's to compare (`Send::compared_at_start`).
 
-hgraph: partial
+hgraph: done
 
 - Takes one arrival, a `burst` or a `conflate` in a cycle, each published as the deltas it holds. `burst`'s list is one endpoint, `TS<list<D>>` (TYPE-9).
 - Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands.
-- Left: a native adaptor's result whose delta is a type of its own (#2483).
 
 ## SVC-17
 
@@ -383,7 +382,7 @@ hgraph: partial
 - A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
 - The class is given a whole value of scalars, enums, nullables, results, lists, sets, dictionaries, tuples and structs, at any depth, and offers `delta<R>` where that is a type of its own. A module that needs more than format 1 has a header of format 2.
 - The class is given and offers the id of a client and of a request, so a request's key (CSVC-6), as the library's own types. Such a module has a header of format 3 (#2832).
-- Left: a generic adaptor; a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2483).
+- Left: a generic adaptor (#3145); a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2106).
 
 ## SVC-31
 
@@ -433,10 +432,9 @@ analyser: planned
 
 - Enforces whole-value crossing on `request`, `subscribe` keys and `channel` sends; an arrival may be partial.
 
-hgraph: partial
+hgraph: done
 
 - Sends an argument that is readable whole, and nothing for a tick that leaves it otherwise. An arrival may leave parts unset.
-- Left: a native adaptor's arrival whose delta is a type of its own (#2483).
 
 ## SVC-37
 

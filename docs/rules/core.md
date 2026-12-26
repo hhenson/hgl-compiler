@@ -1854,7 +1854,7 @@ hgraph: partial
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms, a delta of any result type as that change.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
-- Left: a call of a native adaptor with a delta that is not its value (#2483).
+- Left: item 3, under `conflate`, of the results that CSVC-11 names (#2026, #2586).
 
 ## CSVC-4
 
@@ -1912,7 +1912,7 @@ hgraph: partial
 - `hgl prepare` writes the provider's header, and `emit/channels.rs` what serves an instance with it. A value of a struct or an enum is made anew where it crosses.
 - An offer is a delta of the result type, made the program's before it is queued. A closed channel makes nothing of one.
 - Item 9: an offer may come with a token (`connector.h`), let go with no lock held once the cycle that took the arrival has ended for every instance, as the call returns where the offer is no arrival, and by the run's stop at the latest. Those let go together go in the order of their offers, which core does not say (#2831).
-- Left: a generic native adaptor, and a call of a channel whose result has a delta of its own: a run that has one is reported at the `bind` (#2483).
+- Left: item 7 for a generic native adaptor (#3145).
 
 ## CSVC-10
 
@@ -1928,9 +1928,9 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). So is a delta that removes a part of a nullable struct or tuple not known to be null, which fails where that has a value (TYPE-16i), and the removal of a field or a position holding a list that grows, where the offers do not show that the list had a value (TYPE-16h). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
-- `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
-- Left: a call of a native adaptor with another delta (#2483).
+- Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026, #2586).
 
 ## CSVC-12
 
@@ -1990,14 +1990,13 @@ hgraph: partial
 
 ## CSVC-20
 
-hgraph: partial
+hgraph: done
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
 - The whole-value test of a send.
 - The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
-- `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
+- `emit/channels.rs` writes what uses it for a native adaptor, and gives the queue the form of the result, by which it joins.
 - Of a channel that an HGL adaptor serves: an arrival is the delta of its tick, and is joined with no other. An argument is sent where it is readable whole.
-- Left: a call of a native adaptor with a delta that is not its value (#2483).
 
 ## CSVC-21
 

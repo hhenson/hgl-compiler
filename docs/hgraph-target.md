@@ -431,10 +431,9 @@ those above:
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
 as a key, the delta of a tuple, a native type that a module declares, `any` and a
-window are reported (#2483).
+window are reported (#2106).
 
-A run that calls a channel whose result has a delta of its own is reported at
-the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
+A run that binds an adaptor and calls nothing of its channel drops what is
 offered.
 
 **Memory for what an adaptor offers** (TIME-13, core's CAP-9). A `bytes` can be
