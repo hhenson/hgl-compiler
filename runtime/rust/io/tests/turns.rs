@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use Deadline::{At, Never, Now};
 use hgl_engine::{
-    Bounds, Cx, Driver, FOREVER, Fault, Given, HostClock, In, Next, NodeDesc, NodeId, Out, Piece,
-    Place, Run, Time, Wiring, stored,
+    Activity, Bounds, Cx, Driver, FOREVER, Fault, Given, HostClock, In, Next, NodeDesc, NodeId,
+    Out, Piece, Place, Run, Time, Wiring,
 };
 use hgl_io::{Completion, Deadline, Done, Inbox, Io, Kind, Loop, Op, Report, Settings};
 
@@ -20,6 +20,13 @@ enum Event {
     Stop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Callback {
+    Open,
+    Kind,
+    Wait,
+}
+
 #[derive(Default)]
 struct State {
     now: Time,
@@ -27,6 +34,7 @@ struct State {
     jump: Option<Time>,
     meter_reads: usize,
     panic_on: usize,
+    panic_in: Option<Callback>,
     fail_before_take: bool,
     reports: Vec<Report>,
     events: Vec<Event>,
@@ -83,6 +91,8 @@ impl HostClock for Script {
 
 impl Io for Script {
     fn kind(&self) -> Kind {
+        let panic_in = self.state().panic_in;
+        assert!(panic_in != Some(Callback::Kind), "kind failed");
         Kind::Readiness
     }
     fn submit(&mut self, tag: u64, _: Op) {
@@ -134,13 +144,24 @@ impl Io for Script {
                 cleanup_error: None,
             });
         }
+        // Panic after appending, without poisoning the log used by stop.
+        let panic_in = s.panic_in;
+        drop(s);
+        if panic_in == Some(Callback::Wait) {
+            panic!("wait failed after {} completion", into.len());
+        }
         Ok(())
     }
 }
 
-stored! { struct Source {} }
+// Use the same reader with and without the engine's input filter (TIME-3).
+struct Reader<const SWITCHED: bool> {
+    activity: Activity,
+}
 
-impl Piece for Source {
+type Source = Box<Reader<false>>;
+
+impl<const SWITCHED: bool> Piece for Box<Reader<SWITCHED>> {
     const DESC: &'static NodeDesc = &NodeDesc {
         name: "source",
         at: Place {
@@ -148,6 +169,7 @@ impl Piece for Source {
             line: 1,
         },
     };
+    const SWITCHED: u64 = SWITCHED as u64;
     const SINK: bool = true;
     const STOPS: bool = true;
     type Consts = Box<(Inbox, Script)>;
@@ -155,7 +177,12 @@ impl Piece for Source {
     type Out = ();
 
     fn init(_: &Self::Consts) -> Result<Self, Fault> {
-        Ok(Self {})
+        Ok(Box::new(Reader {
+            activity: Activity::new(),
+        }))
+    }
+    fn activity(&mut self) -> Option<&mut Activity> {
+        SWITCHED.then_some(&mut self.activity)
     }
     fn run(
         &mut self,
@@ -184,11 +211,19 @@ impl Piece for Source {
 }
 
 fn graph(s: &Script, times: impl IntoIterator<Item = Time>, end: Time) -> (Run, NodeId, Inbox) {
+    reader_graph::<false>(s, times, end)
+}
+
+fn reader_graph<const SWITCHED: bool>(
+    s: &Script,
+    times: impl IntoIterator<Item = Time>,
+    end: Time,
+) -> (Run, NodeId, Inbox) {
     let mut wiring = Wiring::new();
     let inbox = Inbox::default();
     let timer = wiring.replay(times.into_iter().map(|t| (t - 100, t)).collect());
     let node = wiring
-        .node::<Source>(Box::new((inbox.clone(), s.clone())), (timer,))
+        .node::<Box<Reader<SWITCHED>>>(Box::new((inbox.clone(), s.clone())), (timer,))
         .node();
     let run = Run::start_with(
         &Arc::new(wiring.plan()),
@@ -200,6 +235,22 @@ fn graph(s: &Script, times: impl IntoIterator<Item = Time>, end: Time) -> (Run, 
 }
 
 use Event::*;
+
+/// CRUN-6: check cleanup before an explicit end, then rule out a second
+/// stop. A fresh arrival would start a cycle even on a graph with no hints.
+fn assert_stopped(s: &Script, run: &mut Run, inbox: &Inbox, expected: &[Event]) {
+    assert_eq!(s.events(), expected);
+    assert!(inbox.take().is_empty());
+    assert_eq!(
+        run.next(Driver::RealTime {
+            clock: 120,
+            arrival: true
+        }),
+        Next::End
+    );
+    run.end().unwrap();
+    assert!(s.events().is_empty());
+}
 
 /// CRUN-5. A system timer would expire at once or an hour late. Rejection
 /// leaves the same run available to a wait using its supplied clock.
@@ -263,6 +314,53 @@ fn earlier_input_and_earlier_timer() {
             Stop
         ]
     );
+}
+
+/// CSVC-1: a replay tick must never collect an earlier missed batch.
+#[test]
+fn a_filtered_wake_cannot_join_two_batches() {
+    let s = Script::default();
+    s.state().now = 100;
+    s.state().arrivals.extend([(110, 1), (120, 2)]);
+    let (mut run, node, inbox) = reader_graph::<true>(&s, [120], 130);
+    let mut turns = s.drive(&mut run, node, inbox.clone(), 1);
+    assert!(turns.turn().unwrap_err().to_string().contains("batch"));
+    assert_eq!(turns.turn().unwrap(), Next::End);
+    drop(turns);
+    assert_stopped(&s, &mut run, &inbox, &[Wait(At(120), 1), Stop]);
+
+    let s = Script::default();
+    s.state().now = 100;
+    s.state().arrivals.extend([(110, 1), (120, 2)]);
+    let (mut run, node, inbox) = graph(&s, [120], 130);
+    let mut turns = s.drive(&mut run, node, inbox, 1);
+    assert_eq!(turns.turn().unwrap(), Next::Cycle(110));
+    assert_eq!(turns.turn().unwrap(), Next::Cycle(120));
+    assert_eq!(turns.turn().unwrap(), Next::End);
+    assert_eq!(
+        s.events(),
+        [
+            Wait(At(120), 1),
+            Run(110, vec![1]),
+            Wait(At(120), 1),
+            Run(120, vec![2]),
+            Wait(At(130), 1),
+            Stop
+        ]
+    );
+}
+
+/// CSVC-1, CRUN-6: detect the missed take before another indefinite wait.
+#[test]
+fn a_filtered_wake_cannot_strand_a_batch() {
+    let s = Script::default();
+    s.state().now = 100;
+    s.state().arrivals.push_back((110, 1));
+    let (mut run, node, inbox) = reader_graph::<true>(&s, [], FOREVER);
+    let mut turns = s.drive(&mut run, node, inbox.clone(), 1);
+    assert!(turns.turn().unwrap_err().to_string().contains("batch"));
+    drop(turns);
+    assert_stopped(&s, &mut run, &inbox, &[Wait(Never, 1), Stop]);
 }
 
 /// CRUN-5 and services A1/A3. Two completions per turn while catching
@@ -387,6 +485,50 @@ fn failed_wait_or_clock_stops_the_run() {
         assert_eq!(run.next(Driver::Simulation), Next::End);
         run.end().unwrap();
         assert_eq!(s.events().iter().filter(|e| **e == Stop).count(), 1);
+    }
+}
+
+/// CRUN-6: all three callbacks run after start, including the opener.
+#[test]
+fn panicking_io_callbacks_stop_once() {
+    for (callback, message) in [
+        (Callback::Open, "opener failed"),
+        (Callback::Kind, "kind failed"),
+        (Callback::Wait, "wait failed after 1 completion"),
+    ] {
+        let s = Script::default();
+        s.state().now = 100;
+        s.state().panic_in = Some(callback);
+        s.state().arrivals.push_back((110, 1));
+        let (mut run, node, inbox) = graph(&s, [], FOREVER);
+        let settings = Settings::default();
+        let mut expected = Vec::new();
+        let error = match Loop::with_io(
+            &mut run,
+            node,
+            inbox.clone(),
+            settings,
+            || {
+                assert!(callback != Callback::Open, "opener failed");
+                Ok(Box::new(s.clone()))
+            },
+            s.clone(),
+        ) {
+            Err(error) => {
+                assert_ne!(callback, Callback::Wait);
+                error
+            }
+            Ok(mut turns) => {
+                assert_eq!(callback, Callback::Wait);
+                expected.push(Wait(Never, settings.batch.get()));
+                let error = turns.turn().unwrap_err();
+                assert_eq!(turns.turn().unwrap(), Next::End);
+                error
+            }
+        };
+        assert!(error.to_string().contains(message), "{callback:?}: {error}");
+        expected.push(Stop);
+        assert_stopped(&s, &mut run, &inbox, &expected);
     }
 }
 

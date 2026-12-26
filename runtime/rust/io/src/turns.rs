@@ -48,7 +48,8 @@ impl Default for Settings {
 pub struct Inbox(Arc<Mutex<Vec<Completion>>>);
 
 impl Inbox {
-    /// Take the admitted batch from the source's `Piece::run`.
+    /// Take the admitted batch from the source's `Piece::run`. The loop
+    /// fails if the source leaves a batch in the inbox after its cycle.
     pub fn take(&self) -> Vec<Completion> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
@@ -161,13 +162,20 @@ impl<'a> Loop<'a> {
         open: impl FnOnce() -> io::Result<Box<dyn Io>>,
         meter: impl HostClock + 'static,
     ) -> io::Result<Self> {
-        let io = open().map_err(|error| stop_after(run, error))?;
+        // CRUN-6: the graph has already started, but there is no Loop yet
+        // to handle a failed callback in turn().
+        let mut fail = |error| {
+            drop(inbox.take());
+            stop_after(run, error)
+        };
+        let io = guarded("I/O opener", open).map_err(&mut fail)?;
+        let kind = guarded("Io::kind", || Ok(io.kind())).map_err(fail)?;
         Ok(Self {
             run,
             input,
             inbox,
             settings,
-            kind: io.kind(),
+            kind,
             io: Some(io),
             slow_polls: 0,
             report: Box::new(|_| {}),
@@ -264,10 +272,8 @@ impl<'a> Loop<'a> {
         };
 
         let room = self.settings.batch.get() - self.pending.len();
-        self.io
-            .as_mut()
-            .unwrap()
-            .wait(deadline, room, &mut self.pending)?;
+        let io = self.io.as_mut().unwrap();
+        guarded("Io::wait", || io.wait(deadline, room, &mut self.pending))?;
         // CRUN-6: a meter or reporting sink failure ends the run. Only
         // the inner boundary in poll_tasks retires a single task.
         catch_unwind(AssertUnwindSafe(|| self.poll_tasks()))
@@ -278,11 +284,17 @@ impl<'a> Loop<'a> {
         let now = clock(self.run)?;
         let next = self.next(now);
         if let Next::Cycle(at) = next {
-            if !self.pending.is_empty() {
+            let admitted = !self.pending.is_empty();
+            if admitted {
                 self.inbox.0.lock().unwrap().append(&mut self.pending);
                 self.run.root_mut().wake(self.input);
             }
             self.run.cycle(at).map_err(io::Error::other)?;
+            // CSVC-1: a switched input can filter a manual wake (TIME-3).
+            // Fail this turn before another wait or a second admission.
+            if admitted && !self.inbox.0.lock().unwrap().is_empty() {
+                return Err(io::Error::other("I/O source did not take its batch"));
+            }
         }
         Ok(next)
     }
@@ -311,6 +323,19 @@ impl<'a> Loop<'a> {
             result.is_ok()
         });
     }
+}
+
+/// CRUN-6: after unwinding, the caller only tears down the backend and graph.
+fn guarded<T>(name: &str, callback: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    catch_unwind(AssertUnwindSafe(callback)).map_err(|payload| {
+        // A Rust panic can carry a string literal or a formatted String.
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("non-string panic payload");
+        io::Error::other(format!("{name} panicked: {message}"))
+    })?
 }
 
 /// Keep the original cause even where stopping after it fails (CRUN-6).
