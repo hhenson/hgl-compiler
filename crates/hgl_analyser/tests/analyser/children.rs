@@ -1714,6 +1714,57 @@ fn other(q: Quote, p: Quote) -> i64 => read<1>(q, p) #! phase/payload.unguarded 
     )]);
 }
 
+/// TIME-4, GEN-7a/l/p: the common child is possible at K=0. Only
+/// the call that separates the selectors gets a report (#3066).
+#[test]
+fn a_join_rechecks_both_entry_and_child_indices_at_the_call() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { q: Quote }
+fn by_entry<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if all_valid(items[0].q) || valid(items[K].q.bid) { return items[0].q.bid }
+    }
+}
+fn by_child<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[0][K]) || valid(items[0][0]) { return items[0][0] }
+    }
+}
+fn same(a: Book, b: Book) -> i64 => by_entry<0>(a, b)
+fn apart(a: Book, b: Book) -> i64 => by_entry<1>(a, b) #! phase/payload.unguarded TIME-1
+fn first(xs: list<i64, 2>) -> i64 => by_child<0>(xs)
+fn second(xs: list<i64, 2>) -> i64 => by_child<1>(xs) #! phase/payload.unguarded TIME-1
+"#,
+    )]);
+}
+
+/// TIME-4, GEN-7a: a possible match on entry or child zero cannot
+/// admit a read of entry or child one for any K (#3066).
+#[test]
+fn a_join_keeps_the_fixed_selector_constraint() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn other_entry<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[K].q.bid) || all_valid(items[0].q) {
+            return items[1].q.bid #! phase/payload.unguarded TIME-4
+        }
+    }
+}
+fn other_child<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[0][0]) || valid(items[0][K]) {
+            return items[0][1] #! phase/payload.unguarded TIME-1
+        }
+    }
+}"#,
+    )]);
+}
+
 /// GEN-7a, TYPE-9: a guard on another possible entry cannot force a
 /// particular shape on this one (#3066).
 #[test]
