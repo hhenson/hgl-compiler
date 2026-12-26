@@ -20,6 +20,7 @@ mod nodes;
 mod order;
 mod panics;
 mod programs;
+mod reduce;
 mod refs;
 mod rewalk;
 mod timed;

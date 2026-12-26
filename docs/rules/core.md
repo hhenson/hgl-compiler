@@ -1506,6 +1506,13 @@ hgraph: planned
 
 ## RED-1
 
+- The experimental Rust engine covers RED-1 to RED-7 in part by hand
+  (`wiring/reduce.rs`, `tests/graph/reduce.rs`). A tree groups dictionary
+  values by slot. An ordered fold uses dictionary keys as list positions.
+  Both keep callback state and distinguish a partial member from a gap.
+  The tests supply the laws and identity for integer addition. Candidate
+  selection, nullable callbacks and emission remain outside this engine work.
+
 hgraph: partial
 
 - Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Growing-list tree, set and dictionary reduction await #370.

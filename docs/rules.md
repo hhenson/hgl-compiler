@@ -82,7 +82,9 @@ graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
 entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
 at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
-(ERR-8). Full capture and references to collections remain open.
+(ERR-8). It also tests tree and ordered reduction (RED-1 to RED-7) over
+dictionary entries and list positions by hand. Full capture, references to
+collections and reduction emission remain open.
 
 ## Grammar
 

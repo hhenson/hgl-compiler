@@ -31,6 +31,10 @@ mod activity;
 #[path = "counts/given.rs"]
 mod given;
 
+#[forbid(unsafe_code)]
+#[path = "counts/reduce.rs"]
+mod reduce;
+
 /// The system's allocator, with a count for each thread. A test runs on a
 /// thread of its own, so the others do not disturb it.
 mod counting {
