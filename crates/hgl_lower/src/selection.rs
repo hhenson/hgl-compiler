@@ -19,7 +19,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::{
@@ -324,8 +324,8 @@ pub(crate) enum Selected {
 
 /// What `statement`, a statement of a graph followed by `rest`, is where it
 /// selects at runtime, is a loop, or holds a return that does. `None` for
-/// any other. `case_reads` checks the rest of a comprehension pass outside
-/// this statement list for escaping case bindings (UNIT-12, EXPR-17).
+/// any other. `case_reads` checks later uses in the same lexical scope,
+/// including a comprehension entry or branch result (UNIT-12, EXPR-17).
 /// `in_value` is [`statement::lower`]'s.
 pub(crate) fn statement(
     site: &Site,
@@ -409,10 +409,7 @@ pub(crate) fn statement(
             // after the `switch` is not expressed yet.
             let mut bound = Vec::new();
             crate::choice::case_bindings(std::slice::from_ref(statement), true, &mut bound);
-            let reads_rest = case_binding_reads(rest, None);
-            let outlives = bound
-                .into_iter()
-                .any(|local| reads_rest(local) || case_reads.is_some_and(|reads| reads(local)));
+            let outlives = case_reads.is_some_and(|reads| bound.into_iter().any(reads));
             if outlives {
                 let unwritten = Unwritten {
                     at: *at,
@@ -821,26 +818,48 @@ pub(crate) fn refuses_case_binding(step: &Step) -> bool {
     }
 }
 
-/// Tests whether the statements or their tail use a case binding (UNIT-12).
-/// The first lookup collects the names for all subsequent lookups.
+/// Tests whether a case binding is used at or after a statement position
+/// (UNIT-12). The first lookup indexes the whole list, shared by every suffix.
+/// The tail, if any, follows the last statement.
 pub(crate) fn case_binding_reads<'a>(
     statements: &'a [Stmt],
     tail: Option<&'a Expr>,
-) -> impl Fn(LocalId) -> bool + 'a {
-    let reads = OnceCell::new();
-    move |local| {
-        reads
-            .get_or_init(|| {
-                let mut read = Vec::new();
-                let mut declared = Vec::new();
-                walk_block_nodes_if(statements, tail, &mut |node| {
-                    named_in(node, &mut read, &mut declared);
-                    true
-                });
-                read.into_iter().collect::<HashSet<_>>()
-            })
-            .contains(&local)
+) -> impl Fn(usize, LocalId) -> bool + 'a {
+    let last_uses = OnceCell::new();
+    move |first, local| {
+        first < statements.len() + usize::from(tail.is_some())
+            && last_uses
+                .get_or_init(|| {
+                    let mut read = Vec::new();
+                    let mut declared = Vec::new();
+                    let mut last = HashMap::new();
+                    let mut index = |position, statements, tail| {
+                        walk_block_nodes_if(statements, tail, &mut |node| {
+                            named_in(node, &mut read, &mut declared);
+                            true
+                        });
+                        last.extend(read.drain(..).map(|local| (local, position)));
+                        declared.clear();
+                    };
+                    for (position, statement) in statements.iter().enumerate() {
+                        #[cfg(test)]
+                        CASE_READ_STATEMENT_VISITS.with(|visits| visits.set(visits.get() + 1));
+                        index(position, std::slice::from_ref(statement), None);
+                    }
+                    if let Some(tail) = tail {
+                        index(statements.len(), &[], Some(tail));
+                    }
+                    last
+                })
+                .get(&local)
+                .is_some_and(|&position| position >= first)
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Statement roots visited while building case-binding use indexes.
+    pub(crate) static CASE_READ_STATEMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// An `if` or a `switch` over the connection `key` that stands as a

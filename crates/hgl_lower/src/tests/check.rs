@@ -440,7 +440,7 @@ fn first(program: &Program, name: &str) -> (Statement, Scope) {
             locals: body.locals.len(),
             inputs: 0,
         };
-        let lowered = crate::statement::lower(site, statement, rest, false);
+        let lowered = crate::statement::lower_with_rest(site, statement, rest, false);
         assert_eq!(check::statement(&lowered, scope), Ok(()));
         (lowered, scope)
     })

@@ -11,12 +11,12 @@
 //! An arm and a block share the graph's locals: what they hold is lowered
 //! here, statement by statement, each with what is bound where it stands.
 
-use hgl_analyser::hir::{
-    Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
-};
+use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
 use hgl_diagnostics::Location;
 
-use crate::graphs::{alternative_statements, may_return, parts, returning, switch_cases_cover};
+use crate::graphs::{
+    alternative_statements, anonymous_captures, may_return, parts, returning, switch_cases_cover,
+};
 use crate::reasons;
 use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
@@ -350,11 +350,13 @@ pub fn outliving(statement: &Stmt, statements: &[Stmt], hoisted: &[LocalId]) -> 
 
 /// Collects declarations in the same lexical scope, including nested cases
 /// (UNIT-12). Ordinary switches hoist only through other ordinary switches.
-/// A temporal switch's escape check also looks through child graphs (CTRL-15).
+/// A temporal switch's escape check also looks through child graphs (CTRL-15)
+/// and includes store bindings introduced by an injection (FN-9, CAP-6).
 pub(crate) fn case_bindings(statements: &[Stmt], include_temporal: bool, out: &mut Vec<LocalId>) {
     for statement in statements {
         match statement {
             Stmt::Declare { local, .. } => out.push(*local),
+            Stmt::Inject { local, .. } if include_temporal => out.push(*local),
             Stmt::Switch {
                 selector,
                 cases,
@@ -414,19 +416,8 @@ fn mentions(statements: &[Stmt], local: LocalId) -> usize {
         {
             found += 1;
         }
-        Node::Expression(expression) => {
-            // The capture list names locals in this body. The anonymous
-            // function's own body uses a separate local table.
-            let callee = match &expression.kind {
-                ExprKind::Call { callee, .. } => callee,
-                ExprKind::StaticCallable(callee) => callee.as_ref(),
-                _ => return,
-            };
-            if let Callee::Anonymous(function) = callee
-                && function.captures.contains(&local)
-            {
-                found += 1;
-            }
+        Node::Expression(expression) if anonymous_captures(expression).contains(&local) => {
+            found += 1;
         }
         _ => {}
     });

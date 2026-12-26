@@ -10,8 +10,8 @@ use crate::calls::{
 };
 use crate::instances::Instances;
 use hgl_analyser::hir::{
-    Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, Node, Stmt, ValueCategory,
-    walk_block_nodes_if, walk_statement_nodes,
+    Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
+    ValueCategory, walk_block_nodes_if, walk_statement_nodes,
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Scalar, Type};
 use hgl_diagnostics::Location;
@@ -433,17 +433,22 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
             kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
             ..
         }) => read.push(*local),
-        Node::Expression(expression) => {
-            let callee = match &expression.kind {
-                ExprKind::Call { callee, .. } => callee,
-                ExprKind::StaticCallable(callee) => callee.as_ref(),
-                _ => return,
-            };
-            if let Callee::Anonymous(function) = callee {
-                read.extend(&function.captures);
-            }
-        }
+        Node::Expression(expression) => read.extend_from_slice(anonymous_captures(expression)),
         _ => {}
+    }
+}
+
+/// FN-14: a direct call or a static function argument can read locals
+/// through its captures. The callee's body has its own local table.
+pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
+    let callee = match &expression.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        _ => return &[],
+    };
+    match callee {
+        Callee::Anonymous(function) => &function.captures,
+        _ => &[],
     }
 }
 

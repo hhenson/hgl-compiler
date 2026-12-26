@@ -10,7 +10,7 @@ use crate::reasons;
 use crate::selection::{
     self, Form, Key, Output, Selected, Selection, Site, Step, Unwritten, continuation_arms,
 };
-use crate::statement::{Ordinary, Statement, lower};
+use crate::statement::{Ordinary, Statement, lower_with_rest as lower};
 use crate::wire::Operand;
 
 use super::{body, program, signature, value};
