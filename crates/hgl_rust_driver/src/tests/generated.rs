@@ -21,6 +21,7 @@ use a_b.c as second
 use core2 as third
 use hgl.engine as fourth
 use tests as fifth
+use nul as sixth
 
 fn match(self: i64, Self: f64, crate: bool, const wiring: i64, const at: i64 = 2) -> i64 => self
 fn at(Wire: i64, In: i64) -> i64 => In
@@ -62,6 +63,7 @@ fn all(const n: i64) {
     third::quiet(n)
     fourth::quiet(n)
     fifth::quiet(n)
+    sixth::quiet(n)
     for k in 0..<n { first::quiet(k) }
 }
 
@@ -143,7 +145,7 @@ fn a_test_that_is_not_written_leaves_the_others_to_run() {
     );
 }
 
-/// LEX-1: every HGL name becomes a Rust one that compiles, with no warning, and
+/// LEX-1, UNIT-1: every HGL name becomes a Rust one that compiles, with no warning, and
 /// a call reaches its own function where a local has its name (UNIT-12).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -158,11 +160,12 @@ fn any_name_compiles_and_nothing_is_warned_of() {
             ("three.hgl", &quiet("core2")),
             ("four.hgl", &quiet("hgl.engine")),
             ("five.hgl", &quiet("tests")),
+            ("six.hgl", &quiet("nul")),
         ],
     );
     let runs = "target hgl-rust\n\
-                test names.all::at\neval 52\nended\npassed\n\
-                test names.all::all\neval 53\nended\neval 54\nended\npassed\n\
+                test names.all::at\neval 54\nended\npassed\n\
+                test names.all::all\neval 55\nended\neval 56\nended\npassed\n\
                 test names.all::None\npassed\n";
     assert_eq!(record, runs);
     let workspace = directory.path().join("w");
@@ -173,9 +176,67 @@ fn any_name_compiles_and_nothing_is_warned_of() {
         "hgl_engine_",
         "tests",
         "names_all",
+        "nul_",
     ] {
         assert!(workspace.join("crates").join(name).is_dir(), "{name}");
     }
     // Cargo says again what it said of a crate that is up to date.
     assert_eq!(built_by_hand(&workspace), "");
+}
+
+/// CRUN-2, CRUN-3, CEVAL-2: the last admissible cycle publishes. A
+/// replay that starts at the exclusive bound publishes nothing.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_eval_with_no_bounds_stops_before_latest_end() {
+    let source = "module m\n\
+        fn passed(x: i64) -> i64 => x\n\
+        test at_latest_end { eval passed([9223286399999998us: 1]) }\n\
+        test before { eval passed([9223286399999997us: 2, 9223286399999998us: 3]) }\n";
+    let directory = scratch();
+    assert_eq!(
+        record(directory.path(), &[("m.hgl", source)]),
+        "target hgl-rust\n\
+         test m::at_latest_end\neval 3\nended\npassed\n\
+         test m::before\neval 4\ncell 9223286399999997 2\nended\npassed\n"
+    );
+}
+
+/// ERR-1, TST-3: the statement that failed has its own column, even
+/// where another eval is on the same line. The record keeps the HGL line.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_failure_names_the_right_eval_on_one_line() {
+    let source = "module m\n\
+        fn div0(x: i64) -> i64 => 1 // x\n\
+        test one { eval div0([0]); eval div0([1]) }\n\
+        test two { eval div0([1]); eval div0([0]) }\n";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    // LEX-4, LEX-6 require separate lines. Compile with line breaks,
+    // then give the driver a source map with the same byte offsets
+    // but both statements on one line.
+    fs::write(&file, source.replace(';', "\n")).unwrap();
+    let arguments = arguments(&file, &directory.path().join("w"));
+    let (_, prepared) = Checked::prepare(&arguments);
+    let mut sources = SourceMap::new();
+    let id = sources.add("m.hgl", source).unwrap();
+    assert_eq!(id, prepared.report.cases[0].file);
+    let checked = Checked {
+        output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
+        report: prepared.report,
+        sources,
+        arguments,
+    };
+    let (_, ran) = checked.run(&checked.output).unwrap();
+    assert_eq!(ran.len(), 2);
+    for ((outcome, ending), (line, column)) in ran.iter().zip([(3, 12), (4, 28)]) {
+        assert_eq!(
+            said(outcome),
+            format!(
+                "m.hgl:{line}:{column}: m.hgl:2: numeric.division_by_zero, in run of `floordiv_`"
+            )
+        );
+        assert_eq!(*ending, format!("failed {line}"));
+    }
 }

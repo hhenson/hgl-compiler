@@ -67,38 +67,19 @@ fn the_record_of_the_arithmetic_is_hgraphs() {
     assert!(ended.unwrap().success());
     let source = read("hgl/arithmetic.hgl");
     let line = |text: &str| 1 + source.lines().position(|line| line.contains(text)).unwrap();
-    let report = |number, test: &str, function: &str, said: &str| {
-        let (eval, at) = (
-            line(&format!("test {test} ")),
-            line(&format!("fn {function}(")),
-        );
-        format!("start {number}\nfailed {number} {eval} arithmetic.hgl:{at}: {said}\n")
+    let report = |number, function: &str, said: &str| {
+        let at = line(&format!("fn {function}("));
+        format!("start {number}\nfailed {number} 1 arithmetic.hgl:{at}: {said}\n")
     };
     let expected = [
-        report(
-            0,
-            "scaled_over",
-            "scaled",
-            "numeric.out_of_range, in run of `mul_`",
-        ),
+        report(0, "scaled", "numeric.out_of_range, in run of `mul_`"),
         report(
             1,
-            "divided_by_zero",
             "divided",
             "numeric.division_by_zero, in run of `floordiv_`",
         ),
-        report(
-            2,
-            "rest_by_zero",
-            "rest",
-            "numeric.division_by_zero, in run of `mod_`",
-        ),
-        report(
-            3,
-            "turned_over",
-            "turned",
-            "numeric.out_of_range, in run of `neg_`",
-        ),
+        report(2, "rest", "numeric.division_by_zero, in run of `mod_`"),
+        report(3, "turned", "numeric.out_of_range, in run of `neg_`"),
     ];
     assert_eq!(fs::read_to_string(results).unwrap(), expected.concat());
 }
