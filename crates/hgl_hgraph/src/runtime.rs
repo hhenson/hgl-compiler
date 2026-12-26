@@ -194,4 +194,14 @@ mod tests {
     fn sqrt_f64_is_provided_by_the_runtime_library() {
         assert!(super::provides("sqrt_f64"));
     }
+
+    /// EXPR-35: core's `slice` (hgl_core#835) calls these private natives, each named `fn_` and its HGL name by
+    /// `names::native_function`, and gives them its `ClosedEnds` whole.
+    #[test]
+    fn the_natives_of_slice_are_provided_by_the_runtime_library() {
+        for name in ["fn_slice_str", "fn_slice_bytes", "fn_slice_walk"] {
+            assert!(super::provides(name), "`{name}` is not declared");
+        }
+        assert!(declares_enum("ClosedEnds"));
+    }
 }

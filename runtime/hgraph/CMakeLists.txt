@@ -255,6 +255,7 @@ add_library(hglrt SHARED
     src/scalar.cpp
     src/service_channels.cpp
     src/services.cpp
+    src/slices.cpp
     src/temporal.cpp
     src/tenors.cpp
     src/testing.cpp
@@ -438,6 +439,7 @@ if(BUILD_TESTING)
         tests/service_channels_tests.cpp
         tests/services_streams_tests.cpp
         tests/services_tests.cpp
+        tests/slices_tests.cpp
         tests/structs_nullable_tests.cpp
         tests/structs_window_tests.cpp
         tests/structs_tests.cpp

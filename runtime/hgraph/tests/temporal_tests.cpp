@@ -484,3 +484,32 @@ TEST_CASE("a repeated or skipped local time is warned of once for each literal (
           "warning date_time.offset_chosen: offset_tests.hgl:7:16: `1883-11-18T12:01` occurs twice in "
           "`America/New_York`. The first is taken, `-04:56:02`.\n");
 }
+
+TEST_CASE("a zoned datetime's text keeps non-zero offset seconds and omits zero ones (TYPE-2, LEX-12)") {
+    // New York before standard time had LMT offset -04:56:02 (#2563).
+    const hglrt::zoned_datetime ny_1884 =
+        hglrt::zoned_datetime_literal(sys_days{year{1884} / 1 / 1} + 5h, -5 * 3600, "America/New_York");
+    CHECK(text_of(ny_1884) == "@1884-01-01T00:00:00-05:00[America/New_York]");
+    const hglrt::zoned_datetime ny_lmt = hglrt::add__zoned_datetime_duration(ny_1884, -days{60});
+    CHECK(text_of(ny_lmt) == "@1883-11-02T00:03:58-04:56:02[America/New_York]");
+    CHECK(text_of(hglrt::add__zoned_datetime_duration(ny_lmt, 250ms)) ==
+          "@1883-11-02T00:03:58.250000-04:56:02[America/New_York]");
+    // London on 1 November 1847 had LMT offset -00:01:15 (#2563).
+    const hglrt::zoned_datetime london_lmt = from_local(clock_at(1847, 11, 1, 12, 0), "Europe/London");
+    CHECK(text_of(london_lmt) == "@1847-11-01T12:00:00-00:01:15[Europe/London]");
+    // Positive sub-minute offsets: Tokyo LMT (+09:18:59) and Paris PMT (+00:09:21).
+    const hglrt::zoned_datetime tokyo_1888 =
+        hglrt::zoned_datetime_literal(sys_days{year{1888} / 1 / 2} - 9h, 9 * 3600, "Asia/Tokyo");
+    CHECK(text_of(tokyo_1888) == "@1888-01-02T00:00:00+09:00[Asia/Tokyo]");
+    const hglrt::zoned_datetime tokyo_lmt = hglrt::add__zoned_datetime_duration(tokyo_1888, -days{2});
+    CHECK(text_of(tokyo_lmt) == "@1887-12-31T00:18:59+09:18:59[Asia/Tokyo]");
+    const hglrt::zoned_datetime paris_lmt = from_local(clock_at(1911, 1, 1, 0, 9), "Europe/Paris");
+    CHECK(text_of(paris_lmt) == "@1911-01-01T00:09:00+00:09:21[Europe/Paris]");
+    // Whole-minute offsets stay ±HH:MM (UTC, whole-hour and half-hour offsets).
+    const hglrt::datetime instant = sys_days{year{2026} / 9 / 3} + 8h + 30min;
+    CHECK(text_of(hglrt::zoned_datetime_literal(instant, 0, "UTC")) == "@2026-09-03T08:30:00+00:00[UTC]");
+    CHECK(text_of(hglrt::zoned_datetime_literal(instant, 3600, "Europe/London")) ==
+          "@2026-09-03T09:30:00+01:00[Europe/London]");
+    CHECK(text_of(hglrt::zoned_datetime_literal(instant, 19800, "Asia/Kolkata")) ==
+          "@2026-09-03T14:00:00+05:30[Asia/Kolkata]");
+}

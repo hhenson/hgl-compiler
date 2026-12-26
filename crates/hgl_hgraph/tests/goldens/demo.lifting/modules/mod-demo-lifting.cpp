@@ -177,7 +177,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
         ::hglrt::check_graph_body();
-        [[maybe_unused]] const auto boundary_hgl = ::hglrt::capture<captured_02_>(wiring_, value_hgl);
+        [[maybe_unused]] const auto boundary_hgl = ::hglrt::keep(wiring_, ::hglrt::capture<captured_02_>(wiring_, value_hgl));
         const auto port_03_ = ::hglrt::captured_error(boundary_hgl);
         return ::hgl::demo_hgl::lifting_hgl::m_::w_::describe_hgl(wiring_, port_03_, value_hgl);
     }

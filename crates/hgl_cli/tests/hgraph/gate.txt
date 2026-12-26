@@ -101,6 +101,7 @@ services::the_chapters_desk_runs_on_the_sdk
 services::the_timing_of_each_form_runs_on_the_sdk
 services::clients_and_instances_run_on_the_sdk
 services::replies_time_outs_and_removals_run_on_the_sdk
+child_sinks::child_sinks_run_on_the_sdk
 services::windows_of_a_subscription_run_on_the_sdk
 services::a_sampled_window_loses_nothing_on_the_sdk
 services::the_chapters_wire_runs_on_the_sdk
