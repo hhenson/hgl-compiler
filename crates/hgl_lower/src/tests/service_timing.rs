@@ -516,11 +516,11 @@ fn down(x: i64, y: i64, const left: i64, const keep: bool, const turn: bool) -> 
     }
 }
 
-/// SVC-39, FN-15: a call from the loop can return to a caller with
-/// all its passes available, or to one with only 31 left.
-#[test]
-fn recursive_calls_keep_their_outer_loop_room() {
-    let helpers = "const fn clear(var n: i64) { n = 0 }
+/// Both calls use tag 2. Only the direct path has tag 0 active when
+/// tag 2 calls it. The optional return to tag 3 joins the whole group.
+#[track_caller]
+fn recursive_orders(unused: &str, back: &str, base: &str) {
+    let down = "const fn clear(var n: i64) { n = 0 }
 fn down(x: i64, y: i64, const left: i64, const tag: i64) -> i64 {
     if tag == 3 {
         let e = x
@@ -530,18 +530,14 @@ fn down(x: i64, y: i64, const left: i64, const tag: i64) -> i64 {
         return z
     }
     if tag == 1 { return down(x, y, left, 2) }
-    if tag == 2 { return down(x, y, left, 0) }
-    if left > 0 {
-        var z = x
-        for j in 0..<33 { z = down(x, y, left - 1, 2) }
-        return z
+    if tag == 2 {
+        BACK
+        return down(x, y, left, 0)
     }
-    var v = y
-    for i in 0..<32 { if i == 31 { v = x } }
-    return v
+    BASE
 }
 ";
-    let unused = "for j in 0..<33 { let unused = down(e, y, n, 1) }";
+    let helpers = down.replace("BACK", back).replace("BASE", base);
     let direct = "let z = down(e, y, n, 0)";
     for (first, second) in [(unused, direct), (direct, unused)] {
         let helpers = helpers.replace("FIRST", first).replace("SECOND", second);
@@ -553,6 +549,39 @@ fn down(x: i64, y: i64, const left: i64, const tag: i64) -> i64 {
             true,
         );
     }
+}
+
+const BACK: &str = "if left == 1 { return down(x, y, left - 1, 3) }";
+
+/// SVC-39, FN-15: the direct path reads tag 0 with all its passes
+/// available, while the unused one has only 31 left.
+#[test]
+fn recursive_calls_keep_their_outer_loop_room() {
+    let base = "if left > 0 {
+        var z = x
+        for j in 0..<33 { z = down(x, y, left - 1, 2) }
+        return z
+    }
+    var v = y
+    for i in 0..<32 { if i == 31 { v = x } }
+    return v";
+    let unused = "for j in 0..<33 { let unused = down(e, y, n, 1) }";
+    for back in ["", BACK] {
+        recursive_orders(unused, back, base);
+    }
+}
+
+/// SVC-39, FN-15: at the same loop budget, only the direct path can
+/// reach tag 17 before exhausting the known depth.
+#[test]
+fn recursive_calls_keep_their_outer_depth() {
+    let base = "if tag == 0 {
+        if left > 0 { return down(x, y, left - 1, 2) }
+        return down(x, y, left, 4)
+    }
+    if tag < 17 { return down(x, y, left, tag + 1) }
+    return if tag == 17 { x } else { y }";
+    recursive_orders("let unused = down(e, y, n, 1)", BACK, base);
 }
 
 /// One SVC-39 walk of `client`, counting body walks, edge visits and
@@ -624,7 +653,7 @@ fn decreasing_recursion_shares_each_level() {
 #[test]
 fn unknown_recursion_shares_the_fixed_point() {
     let client = fan_client("n");
-    for tags in [4, 6] {
+    for tags in [4, 6, 17] {
         // The client and at most one walk per tag and depth per round.
         // The second round confirms that every arm still returns x.
         let walks = work(&client, &fan(tags)).0;
@@ -690,6 +719,66 @@ fn tagged_callers_share_downstream_storage() {
         entries
     };
     let (small, large) = (retained(8), retained(16));
+    assert!(large <= 2 * small, "{small} then {large}");
+}
+
+/// SVC-39, FN-15: the warm calls form a cycle of bodies. With warm
+/// false each call advances, so all paths to a suffix can share it.
+#[test]
+fn a_warm_chain_shares_its_acyclic_suffixes() {
+    let client = "    var n = 0
+    clear(n)
+    return ask(f0(echo_sent(), n, true)).request";
+    let walks = |last: usize| {
+        let mut helpers = String::from("const fn clear(var n: i64) { n = 0 }\n");
+        for i in 0..=last {
+            helpers.push_str(&format!(
+                "fn f{i}(x: i64, const n: i64, const warm: bool) -> i64 {{\n"
+            ));
+            if i == last {
+                helpers.push_str("    if warm { return f0(x, n, false) }\n    return x\n}\n");
+            } else {
+                let next = i + 1;
+                let skip = (i + 2).min(last);
+                helpers.push_str(&format!(
+                    "    if warm {{ return f{next}(x, n, true) }}
+    if n == 0 {{ return f{next}(x, n, false) }}
+    return f{skip}(x, n, false)
+}}
+"
+                ));
+            }
+        }
+        let (walks, _, _) = work(client, &helpers);
+        check_client(client, &helpers, true);
+        walks
+    };
+    // One client and two invocations per body.
+    assert_eq!((walks(4), walks(8)), (11, 19));
+}
+
+/// SVC-39: adding calls to previously visited children of a shared
+/// graph must not rescan every parent of that graph for each child.
+#[test]
+fn a_hub_adds_children_without_rescanning_all_parents() {
+    let visits = |count: usize| {
+        let mut helpers = String::from("fn leaf(x: i64) -> i64 => x\n");
+        let mut hub = String::from("fn hub(x: i64, const visit: bool) -> i64 {\n    if visit {\n");
+        let mut client = String::from("    let e = echo_sent()\n");
+        for i in 0..count {
+            helpers.push_str(&format!("fn via{i}(x: i64) -> i64 => hub(x, false)\n"));
+            helpers.push_str(&format!("fn child{i}(x: i64) -> i64 => leaf(x)\n"));
+            hub.push_str(&format!("        let c{i} = child{i}(x)\n"));
+            client.push_str(&format!(
+                "    let a{i} = via{i}(e)\n    let b{i} = child{i}(e)\n"
+            ));
+        }
+        helpers += &hub;
+        helpers += "    }\n    return x\n}\n";
+        client += "    return ask(hub(e, true)).request";
+        work(&client, &helpers).1
+    };
+    let (small, large) = (visits(8), visits(16));
     assert!(large <= 2 * small, "{small} then {large}");
 }
 
