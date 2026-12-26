@@ -1590,7 +1590,7 @@ fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
                     expected.push(grade(&format!("m.hgl:11:{at}")));
                 }
                 expected.push(count(&format!("m.hgl:11:{close}")));
-                cases.push((body, expected));
+                cases.push((format!("{}{body}", callback_grade(true)), expected));
             }
         }
         // GEN-17, Sol 10075: every member missing fails its own pack, in
@@ -1637,16 +1637,11 @@ fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
                     }
                     (false, _, false) => vec![count(&format!("m.hgl:13:{close}"))],
                 };
-                cases.push((body, expected));
+                cases.push((format!("{}{body}", callback_grade(true)), expected));
             }
         }
     }
-    for (body, expected) in cases {
-        let checked = module(&format!("{}{body}", callback_grade(true)));
-        let mut summary = checked.summary();
-        summary.retain(|line| !line.contains("candidates_tie"));
-        assert_eq!(summary, expected, "{body}\n{}", checked.report);
-    }
+    check_callback_cases(&cases);
 }
 
 /// GEN-5, FN-17, OPS-2: a callback read in a lambda's body while the
