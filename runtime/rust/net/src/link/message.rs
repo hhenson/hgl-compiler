@@ -58,9 +58,11 @@ pub enum Message {
     /// The lower identity selects this connection.
     Choose(SessionId),
     /// The higher identity accepts the choice.
-    Confirm(SessionId),
+    Accept(SessionId),
     /// The lower identity received the confirmation.
-    Commit(SessionId),
+    Confirm(SessionId),
+    /// The higher identity acknowledges the confirmation before sending data.
+    Confirmed(SessionId),
     /// Idle traffic in either direction.
     Heartbeat(SessionId),
 }
@@ -71,9 +73,10 @@ impl Message {
     pub fn encode(self) -> Vec<u8> {
         let (tag, s) = match self {
             Self::Choose(s) => (1, s),
-            Self::Confirm(s) => (2, s),
-            Self::Commit(s) => (3, s),
-            Self::Heartbeat(s) => (4, s),
+            Self::Accept(s) => (2, s),
+            Self::Confirm(s) => (3, s),
+            Self::Confirmed(s) => (4, s),
+            Self::Heartbeat(s) => (5, s),
         };
         let mut w = Writer::new();
         w.u8(tag);
@@ -95,9 +98,10 @@ impl Message {
         }
         match tag {
             1 => Ok(Self::Choose(s)),
-            2 => Ok(Self::Confirm(s)),
-            3 => Ok(Self::Commit(s)),
-            4 => Ok(Self::Heartbeat(s)),
+            2 => Ok(Self::Accept(s)),
+            3 => Ok(Self::Confirm(s)),
+            4 => Ok(Self::Confirmed(s)),
+            5 => Ok(Self::Heartbeat(s)),
             _ => Err(Error::Malformed("link control")),
         }
     }

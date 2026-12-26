@@ -2,34 +2,46 @@
 //! hgl_std#134 and the 26 December owner decisions on hgl_std#127).
 //!
 //! The owner drives one Link per pair with monotonic times. Drain [Link::poll]
-//! after each event, in order. Run due [Link::tick] calls before late input.
+//! after each event, in order. Process input through the deadline before
+//! [Link::tick], and tick before later input.
 //! Authenticate both starts before [Link::opened]. A restart is an explicit
 //! trusted event, never inferred from a dial. Keep the attempt on every
 //! completion, even when a socket handle is reused.
 //!
-//! The lower identity chooses the first open connection and keeps its choice.
+//! The lower identity chooses the first compatible open connection. Report
+//! simultaneous opens in dialler then dial number order to break ties.
 //! The other side waits even on its own dial. On that same ordered connection:
 //!
 //! ```text
 //! lower                  higher
 //!       ---- Choose(s) --->
-//!       <--- Confirm(s) ---
-//!       ---- Commit(s) --->   (before any data in this direction)
-//! live                     live on receipt
+//!       <--- Accept(s) ----
+//!       ---- Confirm(s) --->
+//!       <--- Confirmed(s) -  live after sending Confirmed
+//! live on receipt
 //! ```
 //!
 //! Only [Link::live] authorises data. A later choice is proof that the lower
-//! side retired its predecessor. The higher side retires it before confirming.
+//! side retired its predecessor. The higher side retires it before accepting.
 //! Thus the lower side cannot start a second session while the higher still
 //! uses the first. A fresh dial naming a lost session retires only that session.
 //! The lower side closes competing dials. The higher waits for closure, a
-//! choice or the fixed handshake timeout. Lost steps, including a lost commit,
-//! cannot keep a handshake alive. Silence eventually ends a half-open winner.
+//! confirmation or the fixed handshake timeout. Repeat answers on the same
+//! attempt without extending that timeout. Silence ends a half-open winner.
 //! Progress assumes eventual timely delivery and timers, and fresh identities
 //! before counters wrap.
 //!
-//! Report even partial reads and writes. Budget dead_after above send_after
-//! plus the longest loop delay at BOTH ends and transit time. The defaults
+//! Start the first dial immediately. After failure, let pending candidates
+//! finish or expire, then sample once for the retry. Delay is relative to
+//! the last failure. A new incoming dial can succeed during this interval.
+//! Keep only a high-water mark per direction. A dial that arrives behind
+//! another from the same start is stale, even if the newer one was refused.
+//!
+//! Report even partial reads and writes on a live connection, including
+//! controls. Check [Link::heartbeat_due] before starting a queued heartbeat.
+//! Discard stale controls without closing a different connection. Budget
+//! `dead_after` above `send_after` plus transit time and the longest loop
+//! delay at both ends. The defaults
 //! allow 80 ms of computation and 20 ms of other work at each end and 50 ms
 //! transit (250 ms total), with additional margin for delays. The same rules
 //! apply on every carrier.
@@ -52,6 +64,8 @@ pub struct Settings {
     pub handshake: Duration,
     /// Minimum delay before another dial, in milliseconds.
     pub retry_min_ms: u32,
+    /// First retry ceiling in milliseconds. Doubles on successive failures.
+    pub retry_initial_ms: u32,
     /// Maximum delay before another dial, in milliseconds.
     pub retry_max_ms: u32,
     /// Connections including the winner and outstanding dials. At least two.
@@ -63,9 +77,10 @@ impl Default for Settings {
         Self {
             send_after: Duration::from_secs(2),
             dead_after: Duration::from_millis(6250),
-            handshake: Duration::from_secs(5),
-            retry_min_ms: 100,
-            retry_max_ms: 1000,
+            handshake: Duration::from_secs(3),
+            retry_min_ms: 250,
+            retry_initial_ms: 500,
+            retry_max_ms: 8000,
             max_connections: 4,
         }
     }
@@ -97,12 +112,31 @@ struct Candidate {
     dialing: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    AwaitAccept,
+    AwaitConfirm,
+    AwaitConfirmed,
+    Live,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Choice {
     path: Candidate,
-    live: bool,
+    phase: Phase,
+    heartbeat_pending: bool,
     heard: Time,
     sent: Time,
+}
+
+impl Choice {
+    fn expires(self, settings: Settings) -> Time {
+        if self.phase == Phase::Live {
+            self.heard.after(settings.dead_after)
+        } else {
+            self.path.expires
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -125,6 +159,7 @@ pub struct Link {
     waiting: Vec<Candidate>,
     choice: Option<Choice>,
     retry: Retry,
+    ceiling_ms: u32,
     actions: VecDeque<Action>,
 }
 
@@ -139,7 +174,8 @@ impl Link {
             || settings.dead_after <= settings.send_after
             || settings.handshake.is_zero()
             || settings.retry_min_ms == 0
-            || settings.retry_min_ms > settings.retry_max_ms
+            || settings.retry_min_ms > settings.retry_initial_ms
+            || settings.retry_initial_ms > settings.retry_max_ms
             || settings.max_connections < 2
         {
             return Err(Error::Malformed("link settings or identities"));
@@ -154,6 +190,7 @@ impl Link {
             waiting: Vec::new(),
             choice: None,
             retry: Retry::At(Time::default()),
+            ceiling_ms: settings.retry_initial_ms,
             actions: VecDeque::new(),
         })
     }
@@ -176,14 +213,14 @@ impl Link {
     #[must_use]
     pub fn live(&self) -> Option<(Attempt, SessionId)> {
         self.choice
-            .filter(|c| c.live)
+            .filter(|c| c.phase == Phase::Live)
             .map(|c| (c.path.attempt, self.session))
     }
 
     fn retire(&mut self, now: Time) {
         if let Some(c) = self.choice.take() {
             let a = c.path.attempt;
-            if c.live {
+            if c.phase == Phase::Live {
                 self.actions.push_back(Action::Stop(a, self.session));
                 self.actions.push_back(Action::Dead(a, self.session));
             }
@@ -210,6 +247,7 @@ impl Link {
         self.retire(now);
         self.close_others();
         self.peer = peer;
+        self.ceiling_ms = self.settings.retry_initial_ms;
         self.outgoing = 0;
         self.incoming = 0;
         self.session = SessionId(0);
@@ -228,7 +266,7 @@ impl Link {
             let index = self
                 .waiting
                 .iter()
-                .position(|p| p.dialing && p.attempt == a && now < p.expires)
+                .position(|p| p.dialing && p.attempt == a && now <= p.expires)
                 .ok_or(Error::Unexpected("dial completion"))?;
             self.waiting.remove(index)
         } else {
@@ -260,7 +298,7 @@ impl Link {
             self.actions.push_back(Action::Close(a));
         } else if let Some(next) = self.session.0.checked_add(1) {
             self.close_others();
-            self.select(now, path, SessionId(next), Message::Choose(SessionId(next)));
+            self.select(now, path, SessionId(next));
         } else {
             self.actions.push_back(Action::Close(a));
             self.exhausted();
@@ -268,11 +306,17 @@ impl Link {
         Ok(())
     }
 
-    fn select(&mut self, now: Time, path: Candidate, s: SessionId, m: Message) {
+    fn select(&mut self, now: Time, path: Candidate, s: SessionId) {
+        let (phase, m) = if self.local < self.peer {
+            (Phase::AwaitAccept, Message::Choose(s))
+        } else {
+            (Phase::AwaitConfirm, Message::Accept(s))
+        };
         self.session = s;
         self.choice = Some(Choice {
             path,
-            live: false,
+            phase,
+            heartbeat_pending: false,
             sent: now,
             heard: now,
         });
@@ -282,47 +326,63 @@ impl Link {
     /// Process a complete control on its original connection.
     ///
     /// # Errors
-    /// Rejects stale, repeated or out-of-order controls and undrained actions.
+    /// Rejects stale or out-of-order controls and undrained actions.
     pub fn receive(&mut self, now: Time, a: Attempt, m: Message) -> Result<(), Error> {
         self.ready()?;
-        if let Message::Choose(s) = m {
-            if self.local < self.peer || s <= self.session {
-                return Err(Error::Unexpected("choice"));
-            }
+        let lower = self.local < self.peer;
+        if let Message::Choose(s) = m
+            && !lower
+            && s > self.session
+        {
             let index = self
                 .waiting
                 .iter()
-                .position(|p| !p.dialing && p.attempt == a && now < p.expires)
+                .position(|p| !p.dialing && p.attempt == a && now <= p.expires)
                 .ok_or(Error::Unexpected("choice connection"))?;
             let path = self.waiting.remove(index);
             self.retire(now);
-            self.select(now, path, s, Message::Confirm(s));
+            self.select(now, path, s);
             return Ok(());
         }
         let c = self
             .choice
             .as_mut()
-            .filter(|c| c.path.attempt == a)
-            .ok_or(Error::Unexpected("connection"))?;
-        if c.live {
-            if m != Message::Heartbeat(self.session) {
-                return Err(Error::Unexpected("live control"));
+            .filter(|c| c.path.attempt == a && now <= c.expires(self.settings))
+            .ok_or(Error::Unexpected("late or unrelated control"))?;
+        let s = self.session;
+        let was_live = c.phase == Phase::Live;
+        // Repeat a lost answer only for this exact choice. Never roll back
+        // the phase, reopen the session or extend the negotiation deadline.
+        match m {
+            Message::Choose(id) if !lower && id == s => {
+                self.actions.push_back(Action::Send(a, Message::Accept(s)));
             }
-        } else {
-            if now >= c.path.expires {
-                return Err(Error::Unexpected("late confirmation"));
+            Message::Accept(id) if lower && id == s => {
+                self.actions.push_back(Action::Send(a, Message::Confirm(s)));
+                if !was_live {
+                    c.phase = Phase::AwaitConfirmed;
+                }
             }
-            if self.local < self.peer && m == Message::Confirm(self.session) {
+            Message::Confirm(id) if !lower && id == s => {
                 self.actions
-                    .push_back(Action::Send(a, Message::Commit(self.session)));
-                c.sent = now;
-            } else if self.local < self.peer || m != Message::Commit(self.session) {
-                return Err(Error::Unexpected("confirmation"));
+                    .push_back(Action::Send(a, Message::Confirmed(s)));
+                c.phase = Phase::Live;
             }
-            c.live = true;
-            self.actions.push_back(Action::Live(a, self.session));
+            Message::Confirmed(id)
+                if lower && id == s && (c.phase == Phase::AwaitConfirmed || was_live) =>
+            {
+                c.phase = Phase::Live;
+            }
+            Message::Heartbeat(id) if was_live && id == s => {}
+            _ => return Err(Error::Unexpected("link control")),
         }
         c.heard = now;
+        if !was_live && c.phase == Phase::Live {
+            c.sent = now;
+            self.ceiling_ms = self.settings.retry_initial_ms;
+            self.close_others();
+            self.actions.push_back(Action::Live(a, s));
+        }
         Ok(())
     }
 
@@ -332,24 +392,37 @@ impl Link {
     /// # Errors
     /// Rejects unrelated traffic or undrained actions.
     pub fn received(&mut self, now: Time, a: Attempt) -> Result<(), Error> {
-        self.activity(a)?.heard = now;
+        self.activity(now, a)?.heard = now;
         Ok(())
     }
 
-    /// Some bytes went out. A queued control already counts as a send.
+    /// Recheck immediately before the first byte of a queued heartbeat.
+    /// A write in the meantime cancels the request.
+    #[must_use]
+    pub fn heartbeat_due(&self, now: Time, a: Attempt) -> bool {
+        self.choice.is_some_and(|c| {
+            c.path.attempt == a && c.heartbeat_pending && now < c.expires(self.settings)
+        })
+    }
+
+    /// Some bytes went out. Queuing alone does not restart the send timer.
     ///
     /// # Errors
     /// Rejects unrelated traffic or undrained actions.
     pub fn sent(&mut self, now: Time, a: Attempt) -> Result<(), Error> {
-        self.activity(a)?.sent = now;
+        let c = self.activity(now, a)?;
+        c.sent = now;
+        c.heartbeat_pending = false;
         Ok(())
     }
 
-    fn activity(&mut self, a: Attempt) -> Result<&mut Choice, Error> {
+    fn activity(&mut self, now: Time, a: Attempt) -> Result<&mut Choice, Error> {
         self.ready()?;
         self.choice
             .as_mut()
-            .filter(|c| c.live && c.path.attempt == a)
+            .filter(|c| {
+                c.phase == Phase::Live && c.path.attempt == a && now <= c.expires(self.settings)
+            })
             .ok_or(Error::Unexpected("traffic"))
     }
 
@@ -374,13 +447,10 @@ impl Link {
     pub fn deadline(&self) -> Option<Time> {
         let other = self.waiting.iter().map(|p| p.expires).min();
         if let Some(c) = self.choice {
-            let due = if c.live {
-                c.sent
-                    .after(self.settings.send_after)
-                    .min(c.heard.after(self.settings.dead_after))
-            } else {
-                c.path.expires
-            };
+            let mut due = c.expires(self.settings);
+            if c.phase == Phase::Live && !c.heartbeat_pending {
+                due = due.min(c.sent.after(self.settings.send_after));
+            }
             Some(other.map_or(due, |t| t.min(due)))
         } else if other.is_some() {
             other
@@ -407,18 +477,17 @@ impl Link {
             false
         });
         if let Some(c) = &mut self.choice {
-            if if c.live {
-                now >= c.heard.after(self.settings.dead_after)
-            } else {
-                now >= c.path.expires
-            } {
+            if now >= c.expires(self.settings) {
                 self.retire(now);
-            } else if c.live && now >= c.sent.after(self.settings.send_after) {
+            } else if c.phase == Phase::Live
+                && !c.heartbeat_pending
+                && now >= c.sent.after(self.settings.send_after)
+            {
                 self.actions.push_back(Action::Send(
                     c.path.attempt,
                     Message::Heartbeat(self.session),
                 ));
-                c.sent = now;
+                c.heartbeat_pending = true;
             }
         }
         if self.choice.is_none() && self.waiting.is_empty() {
@@ -429,13 +498,17 @@ impl Link {
 
     fn retry(&mut self, now: Time, sample: u32) {
         if let Retry::Sample(start) = self.retry {
-            let width = self.settings.retry_max_ms - self.settings.retry_min_ms + 1;
+            let width = self.ceiling_ms - self.settings.retry_min_ms + 1;
+            self.ceiling_ms = self
+                .ceiling_ms
+                .saturating_mul(2)
+                .min(self.settings.retry_max_ms);
             // The high half of the product maps all 32 bits into the range.
             let ms = u64::from(self.settings.retry_min_ms)
                 + ((u64::from(sample) * u64::from(width)) >> 32);
             self.retry = Retry::At(start.after(Duration::from_millis(ms)));
         }
-        if matches!(self.retry,Retry::At(t) if now >= t) {
+        if matches!(self.retry, Retry::At(t) if now >= t) {
             let Some(number) = self.outgoing.checked_add(1) else {
                 self.exhausted();
                 return;
