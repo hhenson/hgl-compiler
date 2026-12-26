@@ -282,6 +282,88 @@ fn an_omitted_default_checks_the_pack_arm_at_the_making_call() {
     );
 }
 
+const PACK_FORMAT: &str = concat!(
+    "const First: i64 = 0\n",
+    "const fn show<...Ps>{const p: str = if First in arg_keys(Ps) { \"{:x}\" } else { \"{:.1f}\" }}(items: ...Ps) -> str => format(p, 1.5)\n",
+    "const fn good() -> str => show()\n",
+    "const fn explicit() -> str => show{p: \"{:.1f}\"}(true)\n",
+);
+
+/// UNIT-8, CTRL-16, FMT-3/4: only the omitted pattern with key 0
+/// requests hexadecimal formatting of a float.
+#[test]
+fn a_pack_selected_format_rejects_hex_at_the_omitting_call() {
+    let checked = module(&format!(
+        "{PACK_FORMAT}const fn bad() -> str => show(true)\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:26 type/format.specifier FMT-4"],
+        "{}",
+        checked.report
+    );
+    let (callee, arguments) = sole_call(&checked, "bad");
+    let inputs = checked
+        .program
+        .call_const_inputs(&callee, &arguments)
+        .unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(
+        (inputs[0].slot, inputs[0].key.as_str()),
+        (0, "fixed-store:str:4:{:x}")
+    );
+}
+
+/// FN-1, FMT-3 and CTRL-16: both the selected default and an explicit
+/// override supply the exact pattern to the requested instance.
+#[test]
+fn a_pack_selected_format_keeps_the_valid_requests() {
+    // GEN-17: two named packs of the same width can select different arms.
+    let named = concat!(
+        "const Key: str = \"alpha\"\n",
+        "const fn named<...Ps>{const p: str = if Key in arg_keys(Ps) { \"{:.2f}\" } else { \"{}\" }}(items: ...{Ps}) -> str => format(p, 1.5)\n",
+        "const fn present() -> str => named(alpha: true)\n",
+        "const fn absent() -> str => named(beta: true)\n",
+    );
+    let checked = module(&format!("{PACK_FORMAT}{named}"));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(
+        &checked.program,
+        hgl_analyser::CallableLimits::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+    for (caller, expected) in [
+        ("good", "fixed-store:str:6:{:.1f}"),
+        ("explicit", "fixed-store:str:6:{:.1f}"),
+        ("present", "fixed-store:str:6:{:.2f}"),
+        ("absent", "fixed-store:str:2:{}"),
+    ] {
+        let (callee, arguments) = sole_call(&checked, caller);
+        let inputs = checked
+            .program
+            .call_const_inputs(&callee, &arguments)
+            .unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(
+            (inputs[0].slot, inputs[0].key.as_str()),
+            (0, expected),
+            "{caller}"
+        );
+        let index = made
+            .find_call(&checked.program, &callee, &arguments)
+            .expect(caller);
+        let constants = &made.instances()[index].key.constants;
+        assert_eq!(constants.len(), 1);
+        assert_eq!(
+            (constants[0].slot, constants[0].key.as_str()),
+            (0, expected),
+            "{caller}"
+        );
+    }
+}
+
 /// Scalar value produced by the tiny HIR evaluator for pack-key default tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EvalValue {
