@@ -4,8 +4,9 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use common::{argument, hgl_in, scratch, text, write};
@@ -47,6 +48,18 @@ impl Demo {
         let set = [("HGL_NATIVE_CACHE", &*cache), ("PATH", &*path)];
         hgl_in(arguments, &set, &[])
     }
+
+    /// Runs `hgl emit` for the Rust target.
+    fn emit(&self, source: &str, out: &Path) -> Output {
+        self.hgl(&[
+            "emit",
+            source,
+            "--target",
+            "hgl-rust",
+            "--out",
+            &argument(out),
+        ])
+    }
 }
 
 /// The test is not run, and says why and where; the rejection case is checked
@@ -71,8 +84,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:6:5: the hgl-rust target does not write a statement of a test that is \
-             no bare `eval` yet\n\
+             {source}:6:5: the hgl-rust target does not write an `assert` statement in a test yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
@@ -113,7 +125,7 @@ fn a_test_that_binds_is_not_run() {
     for (name, line) in [("runs", 6), ("only", 10)] {
         let report = format!(
             "not run  executable  demo.binds::{name}\n    \
-             {source}:{line}:5: the hgl-rust target does not write a statement"
+             {source}:{line}:5: the hgl-rust target does not write a `bind` statement in a test yet"
         );
         assert!(said.contains(&report), "{said}");
     }
@@ -126,15 +138,7 @@ fn a_test_that_binds_is_not_run() {
 fn a_program_is_not_emitted() {
     let demo = Demo::new("emit");
     let out = demo.directory.join("out");
-    let written_to = argument(&out);
-    let output = demo.hgl(&[
-        "emit",
-        &demo.source,
-        "--target",
-        "hgl-rust",
-        "--out",
-        &written_to,
-    ]);
+    let output = demo.emit(&demo.source, &out);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(&output.stdout),
@@ -147,6 +151,119 @@ fn a_program_is_not_emitted() {
     assert!(!out.exists());
 }
 
+/// RUN-2: lowering rejects a run whose service has no binding.
+#[test]
+fn emit_attributes_an_unbound_service_to_program_rejection() {
+    let demo = Demo::new("admission");
+    let source = write(
+        &demo.directory,
+        "admission.hgl",
+        "module admission\nfeed prices() -> i64\n\
+         fn client(const n: i64) -> i64 => prices()\n\
+         test unbound { eval client(1) }\n",
+    );
+    let out = demo.directory.join("out");
+    let output = demo.emit(&source, &out);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "nothing written: the program is rejected\n"
+    );
+    let said = text(&output.stderr);
+    assert!(
+        said.contains("error[phase/admission.not_bound]") && said.contains("`prices`"),
+        "{said}"
+    );
+    assert!(!said.contains("target.unsupported"), "{said}");
+    assert!(!out.exists());
+}
+
+/// SVC-39: a run whose cycle is decided during wiring passes admission.
+#[test]
+fn emit_reports_wired_service_timing_as_a_build_error() {
+    let demo = Demo::new("wired_timing");
+    let source = write(
+        &demo.directory,
+        "wired_timing.hgl",
+        "module timing
+feed a() -> i64
+fn one() -> i64 { when { return 1 } }
+const fn deep() -> bool {
+    var n = 0
+    while n < 1_000_000 { n += 1 }
+    return n > 5
+}
+adaptor x{deep: bool} serves a { a = if deep { a() } else { one() } }
+test t {
+    bind x{deep: deep()}
+    eval one()
+}
+",
+    );
+    let out = demo.directory.join("out");
+    let output = demo.emit(&source, &out);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "nothing written: the hgl-rust target does not write all of the program yet\n"
+    );
+    let said = text(&output.stderr);
+    assert!(
+        said.contains("error[build/services.wired_timing]"),
+        "{said}"
+    );
+    assert!(said.contains("error[build/target.unsupported]"), "{said}");
+    assert!(!out.exists());
+}
+
+/// A filtered run keys its cache by the complete source inventory (TST-15).
+#[test]
+fn a_filtered_run_keys_its_workspace_by_the_source_inventory() {
+    let demo = Demo::new("workspace_key");
+    let root = demo.directory.join("src");
+    let source = write(
+        &root,
+        "m.hgl",
+        "module m\nfn kept(x: i64) -> i64 => x\ntest runs { eval kept([1]) }\n",
+    );
+    let roots = argument(&root);
+    let workspaces = || {
+        let output = demo.hgl(&[
+            "test",
+            &roots,
+            "--target",
+            "hgl-rust",
+            "--test-path",
+            &source,
+        ]);
+        let said = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{said}\n{}",
+            text(&output.stderr)
+        );
+        assert!(said.contains("not run  executable  m::runs"), "{said}");
+        // The workspace is written before the driver looks for Cargo.
+        fs::read_dir(demo.cache.join("hgl-rust"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.join("Cargo.toml").is_file())
+            .collect::<BTreeSet<_>>()
+    };
+    let first = workspaces();
+    assert_eq!(first.len(), 1);
+    write(
+        &root,
+        "extra.hgl",
+        "module extra\nfn added(x: i64) -> i64 => x\n",
+    );
+    let changed = workspaces();
+    assert_eq!(changed.len(), 2);
+    assert!(first.is_subset(&changed));
+    assert_eq!(workspaces(), changed);
+}
+
 /// The commands that the target has not got yet say so, with status 2, and
 /// write nothing.
 #[test]
@@ -154,7 +271,6 @@ fn the_other_commands_are_declined() {
     let demo = Demo::new("declined");
     let project = demo.directory.join("project");
     write(&project, "hgl.toml", "source = ['src']\n");
-    write(&project, "src/demo.hgl", "module demo.two\n");
     let out = argument(&demo.directory.join("out"));
     let source = &*demo.source;
     for (command, arguments) in [
@@ -181,10 +297,21 @@ fn the_other_commands_are_declined() {
     prepare
         .args(["prepare", "--target", "hgl-rust"])
         .current_dir(&project);
-    let output = prepare.output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
-    assert!(text(&output.stderr).contains("does not write what `hgl prepare` makes yet"));
-    assert!(!project.join("native").exists());
+    // The refusal in #3048 §4 takes precedence over source diagnostics.
+    for source in [
+        "module demo.two\n",
+        "module demo.two\nconst fn wrong() -> i64 => \"text\"\n",
+    ] {
+        write(&project, "src/demo.hgl", source);
+        let output = prepare.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "");
+        assert_eq!(
+            text(&output.stderr),
+            "hgl: the hgl-rust target does not write what `hgl prepare` makes yet\n"
+        );
+        assert!(!project.join("native").exists());
+    }
     assert!(!demo.cache.exists() && !demo.directory.join("out").exists());
 }
 

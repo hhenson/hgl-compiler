@@ -187,6 +187,10 @@ analyser: done
 - Limit: a module's constant or default has one value for the whole program. One that selects otherwise in two applications is `application.value`, a local code; check and build those applications one at a time (#2458).
 - Its path is no other file's: the first file of the path is the unit and each later one is reported (`application.duplicate_path`)
 
+docs: done
+
+- An application's candidates appear under their operators only with `hgl doc --private` (UNIT-3, SDOC-10).
+
 hgraph: done
 
 - Emits each application's own entry unit, computes its pre-run arguments and store

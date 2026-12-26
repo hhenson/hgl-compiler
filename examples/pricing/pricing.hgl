@@ -159,3 +159,11 @@ test mark_updates_respect_the_published_depth {
         eval first_displayed_mark(slot: [1], mark: [100.0], depth: [1])
     }
 }
+
+/** Price from a feed that quotes whole ticks of one eighth. */
+export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
+
+# OPS-6, FN-6: conversion lifts before the price is scaled.
+test a_feed_quotes_whole_ticks {
+    assert eval price_from_ticks(ticks: [800, _, 803]) == [100.0, _, 100.375]
+}
