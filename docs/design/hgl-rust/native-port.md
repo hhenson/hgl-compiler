@@ -21,7 +21,7 @@ Core declares 168 native items (160 functions, 8 types); the compiler's library 
 | # | Group | Declared | C++ lines | Rule | HGL instead? | Rust | Equality with C++ |
 |---|---|---|---|---|---|---|---|
 | 1 | Scalar operators: `+ - *`, `/ // %` with `zero`, `==`, `<=>`, `and/or/not` | 81 candidates | 1,685 (scalar, checked, numbers, text, nullables) | NUM-1..12, OPS-1,2,12 | no (base); 34 policy variants generated, see 7 | `std` only; the shared value crate (decision 9) | f64 `//` `%` (CPython's method over `fmod`), i64 overflow codes |
-| 2 | `convert` between scalars, text and enums | 26 candidates | 740 (conversions) | OPS-6, LEX-22,23 | no | `std` + `ryu` (3.1) | f64 to text (**std differs**), text to f64 and i64 |
+| 2 | `convert` between scalars, text and enums | 26 candidates | 740 (conversions) | OPS-6, LEX-22,23 | no | `std` (3.1) | f64 to text (**std differs**), text to f64 and i64 |
 | 3 | `format`, text of a value, `write` | 4 fns | 618 + `fmt` (28 calls) | FMT-1..8, OUT-1,2 | text of lists, sets, dicts, deltas is already HGL (collection_text, delta_text: 392 lines) | `std::fmt` for fixed places; own code (~300 lines) for `e`, `g`, `%` forms | exponent and general forms; set order (3.5) |
 | 4 | Date, datetime, duration, zoned time | inside 1 and 2, + calendar.hgl (616 lines HGL) | 889 (temporal, timing) + hgraph `TimeZoneProvider` | temporal-arithmetic, temporal-endpoints | civil arithmetic yes; zones no | own civil code; `jiff` (or `chrono-tz`) for zones | zone database version, gaps and folds |
 | 5 | Tenors | 11 fns | 319 | tenor-operations, TEN-1..12 | **mostly**: over reads of a tenor's counts and a maker | 4 small primitives | none once in HGL |
@@ -49,7 +49,10 @@ Third-party C++ reached today: `fmt` (format), `spdlog` (logger), Abseil `Cord` 
    two shortest texts are equally near the value, `to_chars` takes the even digit and Rust `std`
    the upper one (`2025999580995297.25`: C++ `…297.2`, Rust `…297.3`). Run: 2 of 400 random values
    differ, 24 of 400 between 2^50 and 2^53; with the `ryu` crate's digits 0 of 800. So: digits
-   from `ryu` (or our own Ryu), never `{}`, `{:e}` or `{:?}`. The layout is not the risk: ours is
+   from `ryu` (or our own Ryu), never `{}`, `{:e}` or `{:?}` alone. *As built (V2)*: `{}` or `{:e}`, then the value
+   rounded to as many digits (`{:.N}`, a tie to the even one), which is taken where it differs and still reads back;
+   0 of 6,000,000 values differ, a sixth of them between 2^49 and 2^52, where ties are
+   common, and the crate keeps no dependency. The layout is not the risk: ours is
    equal to Rust's `{:?}` on 2,000,000 random bit patterns, NaN apart (`NaN` against `nan`).
 2. **Text to number.** Both `from_chars` and `str::parse::<f64>` round correctly; the grammar
    (`_` separators, `0x`, no leading `.`, `inf` but not `+inf` or `NaN`) is our own code on both

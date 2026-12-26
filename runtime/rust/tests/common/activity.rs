@@ -329,11 +329,12 @@ switching! {
 }
 
 switching! {
-    /// What is switched is whether another reference wakes the node.
+    /// What is switched is whether another reference wakes the node. It also runs where
+    /// it has no reference yet (TIME-10), and then names nothing.
     Held, 14, 0b10, {},
     (on: i64, r: Named<i64>) -> Ref<i64>,
     |own, out, _cx| {
-        if on.valid() && r.valid() {
+        if on.valid() {
             if on.modified() {
                 switch(&mut own.activity, on, 1);
             }
@@ -387,65 +388,79 @@ fn over<P: Piece<Consts = (), In = (i64,), Out = i64>>(wiring: &mut Wiring, x: &
     wiring.node::<P>((), (x,))
 }
 
+/// It is passive for the tick at 2.
 pub fn switches(wiring: &mut Wiring) -> Wire<i64> {
     two::<Switched>(wiring, ["1 0 _ 1 _", "10 _ 20 _ 30"])
 }
 
+/// It counts the ticks that another input lets it see.
 pub fn counts(wiring: &mut Wiring) -> Wire<i64> {
     let rows = ["1 0 _ _ _ 1 _", "10 _ 20 _ 30 _ 40", "1 1 _ 1 1 1 1"];
     three::<Counted>(wiring, rows)
 }
 
+/// The same where the value is lost while it is passive.
 pub fn counts_losses(wiring: &mut Wiring) -> Wire<i64> {
     let (on, probe) = (row(wiring, "1 0 _ _ 1"), row(wiring, "1 1 _ 1 1 _ _ 1"));
     let x = produced(wiring, "7 _ 0 _ _ 9 0 _");
     wiring.node::<Counted>((), (on, x, probe))
 }
 
+/// A handler that asks `is_active`, and one that does not.
 pub fn asks(wiring: &mut Wiring) -> Wire<i64> {
     let rows = ["1 0 _ _ _ 1 _", "10 _ 20 _ 30 _ 40", "1 1 _ 1 1 1 _"];
     three::<Asked>(wiring, rows)
 }
 
+/// One input takes the place of the other.
 pub fn swaps(wiring: &mut Wiring) -> Wire<i64> {
     two::<Swapped>(wiring, ["1 _ 2 3 4", "_ 10 20 _ 40"])
 }
 
+/// A loss while it is active, and one while it is passive.
 pub fn loses(wiring: &mut Wiring) -> Wire<i64> {
     let on = row(wiring, "1 _ _ 0 _ _ 1 _ _");
     let x = produced(wiring, "7 0 8 _ 0 _ _ 9 0");
     wiring.node::<Losses>((), (on, x))
 }
 
+/// One output is both inputs of the node.
 pub fn one_output(wiring: &mut Wiring) -> Wire<i64> {
     let x = row(wiring, "1 2 _ 3");
     wiring.node::<Twice>((), (x, x))
 }
 
+/// It passivates its only input.
 pub fn only_once(wiring: &mut Wiring) -> Wire<i64> {
     over::<Once>(wiring, "1 2 3")
 }
 
+/// The test `alarms`: an alarm beside a passive tick, and beside an active one.
 pub fn by_alarm(wiring: &mut Wiring) -> Wire<i64> {
     over::<ByAlarm>(wiring, "1 2 _ 3 4 5 _ 1 2")
 }
 
+/// The same with a scheduler.
 pub fn schedules(wiring: &mut Wiring) -> Wire<i64> {
     over::<ByScheduler>(wiring, "1 2 4 5 _ 6")
 }
 
+/// It activates an input that is passive by declaration, with an alarm.
 pub fn late_alarm(wiring: &mut Wiring) -> Wire<i64> {
     over::<Late>(wiring, "_ 5 _ 7")
 }
 
+/// The same with a scheduler.
 pub fn late_scheduler(wiring: &mut Wiring) -> Wire<i64> {
     over::<LateScheduler>(wiring, "_ 5 _ 7 _ 0")
 }
 
+/// It asks in `stop` whether its input is active.
 pub fn in_stop(wiring: &mut Wiring) -> Wire<i64> {
     over::<Stops>(wiring, "1 2")
 }
 
+/// Each member switches the quote from around, for itself alone.
 pub fn in_members(wiring: &mut Wiring) -> Wire<Dict<i64>> {
     let d: [&[Act]; 8] = [
         &[Set(1, 1), Set(2, 2)],
@@ -464,6 +479,7 @@ pub fn in_members(wiring: &mut Wiring) -> Wire<Dict<i64>> {
     })
 }
 
+/// It switches the entry of a key that changes.
 pub fn behind_a_key(wiring: &mut Wiring) -> Wire<i64> {
     let d: [&[Act]; 8] = [
         &[Set(1, 1), Set(2, 2)],
@@ -480,6 +496,7 @@ pub fn behind_a_key(wiring: &mut Wiring) -> Wire<i64> {
     wiring.node::<Switched>((), (on, x))
 }
 
+/// Each member switches the entry of its own key.
 pub fn members_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
     let who: [&[Act]; 8] = [
         &[Set(1, 1), Set(2, 1)],
@@ -508,6 +525,7 @@ pub fn members_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
     })
 }
 
+/// A member whose key comes back hears its input again.
 pub fn members_begin_anew(wiring: &mut Wiring) -> Wire<Dict<i64>> {
     let d: [&[Act]; 5] = [
         &[Set(1, 1), Set(2, 1)],
@@ -522,8 +540,8 @@ pub fn members_begin_anew(wiring: &mut Wiring) -> Wire<Dict<i64>> {
     })
 }
 
-pub fn references(wiring: &mut Wiring) -> Wire<i64> {
-    let rows = ["1 0 _ _ 1 _", "1 _ 0 _ _ 1", "1 _ _ 5", "2 _ _ 6"];
+/// `relayed(on, first, a, b)`
+fn relayed(wiring: &mut Wiring, rows: [&str; 4]) -> Wire<i64> {
     let [on, first, a, b] = rows.map(|cells| row(wiring, cells));
     let picked = wiring.node::<Pick>((), (first, b, a));
     let picked = wiring.follow(picked);
@@ -532,6 +550,17 @@ pub fn references(wiring: &mut Wiring) -> Wire<i64> {
     wiring.node::<Item>((), (held,))
 }
 
+/// It switches whether another reference wakes it.
+pub fn references(wiring: &mut Wiring) -> Wire<i64> {
+    relayed(wiring, ["1 0 _ _ 1 _", "1 _ 0 _ _ 1", "1 _ _ 5", "2 _ _ 6"])
+}
+
+/// It passivates the reference before there is one.
+pub fn late_reference(wiring: &mut Wiring) -> Wire<i64> {
+    relayed(wiring, ["0 _ _ 1", "_ 1 _ _", "7 _ 8 _", "2 _ _ _"])
+}
+
+/// It switches a list of two connections as one.
 pub fn lists(wiring: &mut Wiring) -> Wire<i64> {
     let rows = ["1 0 _ _ 1 _", "1 _ 2 _ _ 5", "10 _ _ 20"];
     let [on, a, b] = rows.map(|cells| row(wiring, cells));
@@ -547,7 +576,7 @@ pub type Valued = (
 );
 
 /// The programs of `activity.hgl` that give a value, and what hgraph gives.
-pub const VALUED: [Valued; 16] = [
+pub const VALUED: [Valued; 17] = [
     ("switches", switches, "10 10 _ 20 30", &[0, 1, 2, 3, 4]),
     (
         "counts",
@@ -598,6 +627,7 @@ pub const VALUED: [Valued; 16] = [
         &[0, 1, 2, 3, 4, 5, 6, 7],
     ),
     ("references", references, "1 _ _ 5 6 5", &[0, 1, 2, 3, 4, 5]),
+    ("late_reference", late_reference, "_ _ _ 8", &[0, 1, 2, 3]),
     ("lists", lists, "11 11 _ _ 22 25", &[0, 1, 2, 3, 4, 5]),
 ];
 
@@ -608,6 +638,7 @@ pub type Keyed = (
     &'static [&'static str],
 );
 
+/// The programs of `activity.hgl` that give a dictionary, and what hgraph gives.
 pub const KEYED: [Keyed; 3] = [
     (
         "in_members",

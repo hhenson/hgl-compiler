@@ -167,4 +167,5 @@ test behind_a_key { eval chosen(d: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(u
 test members_by_key { eval chosen_each(who: [{"a": true, "b": true}, delta<dict<str, bool>>(updated: {"a": false}), _, _, delta<dict<str, bool>>(removed: {"b",}), delta<dict<str, bool>>(updated: {"a": true}), _, delta<dict<str, bool>>(updated: {"b": true})], d: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3, "b": 4}), delta<dict<str, i64>>(updated: {"a": 5}), delta<dict<str, i64>>(updated: {"b": 6}), _, delta<dict<str, i64>>(updated: {"a": 7})]) }
 test members_begin_anew { eval once_each(d: [{"a": 1, "b": 1}, delta<dict<str, i64>>(updated: {"a": 2}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 3, "b": 3}), delta<dict<str, i64>>(updated: {"a": 4})]) }
 test references { eval relayed(on: [true, false, _, _, true, _], first: [true, _, false, _, _, true], a: [1, _, _, 5], b: [2, _, _, 6]) }
+test late_reference { eval relayed(on: [false, _, _, true], first: [_, true, _, _], a: [7, _, 8, _], b: [2, _, _, _]) }
 test lists { eval listed(on: [true, false, _, _, true, _], a: [1, _, 2, _, _, 5], b: [10, _, _, 20]) }
