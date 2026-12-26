@@ -514,6 +514,15 @@ impl<'a> Typer<'a> {
         if let Some(selected) = selected {
             // CTRL-16: a constant condition in a concrete pass
             // checks only the selected branch.
+            if by_type.is_some()
+                && let Some(skipped) = if selected {
+                    otherwise.as_ref()
+                } else {
+                    Some(&then)
+                }
+            {
+                self.skip_branch(skipped);
+            }
             if let Some(branch) = if selected { Some(then) } else { otherwise } {
                 self.report_pack_branch(&branch);
                 if by_type.is_some() {

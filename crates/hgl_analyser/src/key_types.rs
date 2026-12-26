@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::body::{Slot, TermKey};
+use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_storage, substitute_within};
@@ -486,8 +486,14 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
 }
 
 /// Checks explicit `instantiate` requests once `values` has populated function
-/// bodies and inferred key expressions (TYPE-1).
-pub(crate) fn check_instantiations(program: &Program, diagnostics: &mut Diagnostics) {
+/// bodies and inferred key expressions (TYPE-1). `left_out` gives the branches
+/// of a callee that a test of a type does not select with the arguments and
+/// the packs of a request, which are not judged (GEN-7j).
+pub(crate) fn check_instantiations(
+    program: &Program,
+    left_out: impl Fn(&Program, (usize, usize), &[(Location, &Argument)], &PackTypes<'_>) -> Vec<Site>,
+    diagnostics: &mut Diagnostics,
+) {
     for module in &program.modules {
         for check in &module.instantiation_checks {
             if diagnostics.as_slice().iter().any(|existing| {
@@ -534,10 +540,15 @@ pub(crate) fn check_instantiations(program: &Program, diagnostics: &mut Diagnost
                 continue;
             }
             let packs = PackTypes::new(&signature.generics, &type_packs);
+            let left_out = left_out(program, check.callee, &map, &packs);
+            let judged = |key| {
+                !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key))
+            };
             let mut body_reports = Diagnostics::new();
             instance_key_types(
                 program,
                 check.callee,
+                judged,
                 |ty| packs.project(ty, &map).ok(),
                 true,
                 &mut body_reports,
@@ -675,9 +686,12 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
 
 /// Checks `set<E>`, `dict<K, V>`, generic struct applications, and inferred
 /// `{...}` / `{k: v}` expressions inside an instantiated generic declaration.
+/// `judged` tells the terms judged here: those of a branch that a test of a
+/// type selects are [`written_keys`]'s (GEN-7j).
 pub(crate) fn instance_key_types(
     program: &Program,
     declaration: (usize, usize),
+    judged: impl Fn(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     check_signature: bool,
     diagnostics: &mut Diagnostics,
@@ -691,66 +705,15 @@ pub(crate) fn instance_key_types(
         diagnostics.emit(report);
         return;
     }
-    let store = &program.body_tree;
-    let body = store.owner(declared.typing_owner());
+    let owner = declared.typing_owner();
+    let body = program.body_tree.owner(owner);
     let in_body = |key: TermKey| body.parents.root(key.term()) == Some(Slot::Body);
-    let mut rejected: Vec<Location> = Vec::new();
-    // #1649: a rejected input inside this one, by owner and preorder.
-    let mut rejected_inputs: Vec<TermKey> = Vec::new();
-
-    let mut inputs: Vec<&KeyTypeInput> = declaration_key_inputs(program, declaration)
-        .filter(|input| check_signature || in_body(input.key))
-        .collect();
-    inputs.sort_by_key(|input| {
-        (
-            input.at.span.end.saturating_sub(input.at.span.start),
-            input.at.span.start,
-        )
-    });
-    for input in inputs {
-        if holds_or_report(program, &input.ty, input.at, diagnostics) {
-            // Concrete errors at the declaration were already reported.
-            continue;
-        }
-        if rejected_inputs
-            .iter()
-            .any(|&inner| store.contains_term(store.term_site(input.key), inner))
-        {
-            continue;
-        }
-        if let Some(projected) = project(&input.ty)
-            && reject_key(
-                program,
-                (Some(&input.ty), &projected),
-                (input.at, input.dict),
-                diagnostics,
-            )
-        {
-            rejected.push(input.at);
-            rejected_inputs.push(input.key);
-        }
-    }
-
-    for (key, written) in declaration_struct_applications(program, declaration) {
-        if !check_signature && !in_body(*key) {
-            continue;
-        }
-        if rejected.contains(&written.at) || !names_a_parameter(&written.ty) {
-            continue;
-        }
-        if let Some(projected) = project(&written.ty)
-            && let Some(fault) = struct_key_fault(program, &projected, &[], 0, &mut Vec::new())
-        {
-            rejected.push(written.at);
-            diagnostics.emit(fault.report(written.at, &format!("`{projected}`"), None));
-        }
-    }
-
+    let judged = |key| (check_signature || in_body(key)) && judged(key);
+    let mut rejected = written_keys(program, owner, judged, &project, diagnostics);
     if let Some(sites) = program.inferred_key_exprs_of(declaration)
         && let Some(Some(body)) = unit.bodies.get(declaration.1)
     {
         let site_set: HashSet<TermKey> = sites.iter().copied().collect();
-        let owner = declared.typing_owner();
         walk_statements(&body.statements, &mut |expression| {
             if rejected.contains(&expression.at)
                 || !program
@@ -793,15 +756,82 @@ pub(crate) fn instance_key_types(
     }
 }
 
+/// The keys that the types written in `owner` have in an instance, of the
+/// terms that `judged` admits: those of `set<E>` and `dict<K, V>`, then those
+/// in the fields of the structs applied. Gives where one was reported.
+pub(crate) fn written_keys(
+    program: &Program,
+    owner: OwnerId,
+    judged: impl Fn(TermKey) -> bool,
+    project: impl Fn(&Type) -> Option<Type>,
+    diagnostics: &mut Diagnostics,
+) -> Vec<Location> {
+    let store = &program.body_tree;
+    let mut rejected: Vec<Location> = Vec::new();
+    // #1649: a rejected input inside this one, by owner and preorder.
+    let mut rejected_inputs: Vec<TermKey> = Vec::new();
+
+    let mut inputs: Vec<&KeyTypeInput> = owner_key_inputs(program, owner)
+        .filter(|input| judged(input.key))
+        .collect();
+    inputs.sort_by_key(|input| {
+        (
+            input.at.span.end.saturating_sub(input.at.span.start),
+            input.at.span.start,
+        )
+    });
+    for input in inputs {
+        if holds_or_report(program, &input.ty, input.at, diagnostics) {
+            // Concrete errors at the declaration were already reported.
+            continue;
+        }
+        if rejected_inputs
+            .iter()
+            .any(|&inner| store.contains_term(store.term_site(input.key), inner))
+        {
+            continue;
+        }
+        if let Some(projected) = project(&input.ty)
+            && reject_key(
+                program,
+                (Some(&input.ty), &projected),
+                (input.at, input.dict),
+                diagnostics,
+            )
+        {
+            rejected.push(input.at);
+            rejected_inputs.push(input.key);
+        }
+    }
+
+    for (key, written) in owner_struct_applications(program, owner) {
+        if rejected.contains(&written.at) || !names_a_parameter(&written.ty) || !judged(*key) {
+            continue;
+        }
+        if let Some(projected) = project(&written.ty)
+            && let Some(fault) = struct_key_fault(program, &projected, &[], 0, &mut Vec::new())
+        {
+            rejected.push(written.at);
+            diagnostics.emit(fault.report(written.at, &format!("`{projected}`"), None));
+        }
+    }
+    rejected
+}
+
 fn declaration_key_inputs(
     program: &Program,
     (module, declaration): (usize, usize),
 ) -> impl Iterator<Item = &KeyTypeInput> {
-    let unit = &program.modules[module];
-    let declared = &unit.declarations[declaration];
-    let owner = declared.typing_owner();
-    unit.key_type_inputs
-        .iter()
+    let declared = &program.modules[module].declarations[declaration];
+    owner_key_inputs(program, declared.typing_owner())
+}
+
+/// The `set` and `dict` keys written in `owner`.
+fn owner_key_inputs(program: &Program, owner: OwnerId) -> impl Iterator<Item = &KeyTypeInput> {
+    program
+        .module_of(owner)
+        .into_iter()
+        .flat_map(|unit| &unit.key_type_inputs)
         .filter(move |input| input.key.owner() == owner)
 }
 
@@ -809,10 +839,19 @@ fn declaration_struct_applications(
     program: &Program,
     (module, declaration): (usize, usize),
 ) -> impl Iterator<Item = &(TermKey, WrittenType)> {
-    let unit = &program.modules[module];
-    let owner = unit.declarations[declaration].typing_owner();
-    unit.struct_applications
-        .iter()
+    let declared = &program.modules[module].declarations[declaration];
+    owner_struct_applications(program, declared.typing_owner())
+}
+
+/// The struct applications written in `owner`.
+fn owner_struct_applications(
+    program: &Program,
+    owner: OwnerId,
+) -> impl Iterator<Item = &(TermKey, WrittenType)> {
+    program
+        .module_of(owner)
+        .into_iter()
+        .flat_map(|unit| &unit.struct_applications)
         .filter(move |(key, _)| key.owner() == owner)
 }
 

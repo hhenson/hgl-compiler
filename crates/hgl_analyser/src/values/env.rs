@@ -6,7 +6,7 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
-use super::dependent_packs::MemberFault;
+use super::dependent_packs::{MemberFault, PackTypes};
 use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
 use crate::body::{OwnerId, TermKey, Use};
 use crate::hir::{Callee, EndpointOperation, Expr};
@@ -48,6 +48,8 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) const_inputs: &'a [(Location, Expr)],
     /// Concrete value and type pack entries.
     pub(super) pack_inputs: Option<PackInputs<'a>>,
+    /// The type packs of the instance (GEN-10, GEN-17).
+    pub(super) type_packs: Option<&'a PackTypes<'a>>,
     /// Compile-time callbacks available to forwarded calls.
     pub(super) pack_functions: &'a [(usize, Callee)],
 }

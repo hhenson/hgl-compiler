@@ -1,0 +1,447 @@
+module is_tests.undecided
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Held<V> requires V is Round { v: V }
+
+struct Outer<U> { inner: Held<U>? }
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+const ROUND: Round = Round(name: "r", radius: 1.0)
+
+const SQUARE: Square = Square(name: "s", side: 1.0)
+
+# CTRL-16: a condition that is no constant, in a branch that an instance
+# selects: both of its branches are judged there
+const fn flag_key<T>(flag: bool) -> i64 {
+    if T is Shape {
+        if T is Round && flag { let s: set<T>? = null } else { return 1 }
+    }
+    return 0
+}
+
+const fn flag_else<T>(flag: bool) -> i64 {
+    if T is Shape { return 0 } else {
+        if T is i64 && flag { return 1 } else { let d: delta<T>? = null }
+    }
+    return 0
+}
+
+const fn flag_held<T>(flag: bool) -> i64 {
+    if T is Shape {
+        if T is Round && flag { return 1 } else { let w: Outer<T>? = null }
+    }
+    return 0
+}
+
+const fn flag_spread<T, ...Ts>(flag: bool) -> i64 {
+    if T is Shape {
+        if T is Round && flag { let p: Pair<...Ts>? = null }
+    }
+    return 0
+}
+
+const fn flag_size<T, const N: i64>(flag: bool) -> i64 {
+    if T is Shape {
+        if T is Round && flag { let xs: list<i64, (N - 2)>? = null }
+    }
+    return 0
+}
+
+const fn flag_deep<T>(flag: bool) -> i64 {
+    if T is Shape {
+        if T is Round && flag { return 1 } else if T is Square { return 2 } else { let s: set<T>? = null }
+    }
+    return 0
+}
+
+const fn flag_open<T, U>(flag: bool) -> i64 {
+    if T is Shape {
+        if U is Shape && flag { let s: set<T>? = null }
+    }
+    return 0
+}
+
+const fn open<T, U>() -> i64 {
+    if T is Shape {
+        if U is Shape { let s: set<T>? = null }
+    }
+    return 0
+}
+
+# GEN-13a: a parameter given a value is tested as one, which is no test of a type
+const fn free_key<T, U>() -> i64 {
+    if T is i64 { let s: set<U>? = null }
+    return 0
+}
+
+# GEN-17: a condition on the key of a pass, or on its type
+const fn pass_type<T, ...Ts>() -> i64 {
+    for k in arg_keys(Ts) { if Ts[k] is i64 { let s: set<T>? = null } }
+    return 0
+}
+
+const fn pass_entry<...Ts>() -> i64 {
+    for k in arg_keys(Ts) { if Ts[k] is Shape { let s: set<Ts[k]>? = null } }
+    return 0
+}
+
+const fn pass_held<...Ts>() -> i64 {
+    for k in arg_keys(Ts) { if Ts[k] is Shape { let w: Outer<Ts[k]>? = null } }
+    return 0
+}
+
+const fn pass_name<T, ...Ts>() -> i64 {
+    if T is Shape {
+        for k in arg_keys(Ts) { if T is Round && k == 1 { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+const fn pass_twice<...Ts>() -> i64 {
+    for j in arg_keys(Ts) {
+        if Ts[j] is Shape {
+            for k in arg_keys(Ts) { if Ts[k] is i64 { let s: set<Ts[j]>? = null } }
+        }
+    }
+    return 0
+}
+
+const fn pass_flag<T, ...Ts>(flag: bool) -> i64 {
+    if T is Shape {
+        for k in arg_keys(Ts) { if Ts[k] is i64 && flag { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# UNIT-8: each in the default of a parameter, and in an operation that a
+# `requires` states (GEN-16)
+const fn by_flag_key<T>(x: T, n: i64 = flag_key<T>(true)) -> i64 => n
+
+operator op_flag_key<T>(x: T) -> i64
+
+impl const fn op_flag_key<T>(x: T) -> i64 => flag_key<T>(true)
+
+const fn rq_flag_key<T>(x: T) -> i64 requires op_flag_key(T) -> i64 => op_flag_key(x)
+
+const fn by_flag_key_square<T>(x: T, n: i64 = flag_key<T>(false)) -> i64 => n
+
+operator op_flag_key_square<T>(x: T) -> i64
+
+impl const fn op_flag_key_square<T>(x: T) -> i64 => flag_key<T>(false)
+
+const fn rq_flag_key_square<T>(x: T) -> i64 requires op_flag_key_square(T) -> i64 => op_flag_key_square(x)
+
+const fn by_flag_else<T>(x: T, n: i64 = flag_else<T>(true)) -> i64 => n
+
+operator op_flag_else<T>(x: T) -> i64
+
+impl const fn op_flag_else<T>(x: T) -> i64 => flag_else<T>(true)
+
+const fn rq_flag_else<T>(x: T) -> i64 requires op_flag_else(T) -> i64 => op_flag_else(x)
+
+const fn by_flag_held<T>(x: T, n: i64 = flag_held<T>(true)) -> i64 => n
+
+operator op_flag_held<T>(x: T) -> i64
+
+impl const fn op_flag_held<T>(x: T) -> i64 => flag_held<T>(true)
+
+const fn rq_flag_held<T>(x: T) -> i64 requires op_flag_held(T) -> i64 => op_flag_held(x)
+
+const fn by_flag_spread<T>(x: T, n: i64 = flag_spread<T, i64>(true)) -> i64 => n
+
+operator op_flag_spread<T>(x: T) -> i64
+
+impl const fn op_flag_spread<T>(x: T) -> i64 => flag_spread<T, i64>(true)
+
+const fn rq_flag_spread<T>(x: T) -> i64 requires op_flag_spread(T) -> i64 => op_flag_spread(x)
+
+const fn by_flag_size<T>(x: T, n: i64 = flag_size<T, 1>(true)) -> i64 => n
+
+operator op_flag_size<T>(x: T) -> i64
+
+impl const fn op_flag_size<T>(x: T) -> i64 => flag_size<T, 1>(true)
+
+const fn rq_flag_size<T>(x: T) -> i64 requires op_flag_size(T) -> i64 => op_flag_size(x)
+
+const fn by_flag_deep<T>(x: T, n: i64 = flag_deep<T>(true)) -> i64 => n
+
+operator op_flag_deep<T>(x: T) -> i64
+
+impl const fn op_flag_deep<T>(x: T) -> i64 => flag_deep<T>(true)
+
+const fn rq_flag_deep<T>(x: T) -> i64 requires op_flag_deep(T) -> i64 => op_flag_deep(x)
+
+const fn by_free_value<T>(x: T, n: i64 = free_key<3, T>()) -> i64 => n
+
+operator op_free_value<T>(x: T) -> i64
+
+impl const fn op_free_value<T>(x: T) -> i64 => free_key<3, T>()
+
+const fn rq_free_value<T>(x: T) -> i64 requires op_free_value(T) -> i64 => op_free_value(x)
+
+const fn by_free_type<T>(x: T, n: i64 = free_key<str, T>()) -> i64 => n
+
+operator op_free_type<T>(x: T) -> i64
+
+impl const fn op_free_type<T>(x: T) -> i64 => free_key<str, T>()
+
+const fn rq_free_type<T>(x: T) -> i64 requires op_free_type(T) -> i64 => op_free_type(x)
+
+const fn by_pass_type<T>(x: T, n: i64 = pass_type<T, str, i64>()) -> i64 => n
+
+operator op_pass_type<T>(x: T) -> i64
+
+impl const fn op_pass_type<T>(x: T) -> i64 => pass_type<T, str, i64>()
+
+const fn rq_pass_type<T>(x: T) -> i64 requires op_pass_type(T) -> i64 => op_pass_type(x)
+
+const fn by_pass_type_none<T>(x: T, n: i64 = pass_type<T, str>()) -> i64 => n
+
+operator op_pass_type_none<T>(x: T) -> i64
+
+impl const fn op_pass_type_none<T>(x: T) -> i64 => pass_type<T, str>()
+
+const fn rq_pass_type_none<T>(x: T) -> i64 requires op_pass_type_none(T) -> i64 => op_pass_type_none(x)
+
+const fn by_pass_entry<T>(x: T, n: i64 = pass_entry<i64, T>()) -> i64 => n
+
+const fn by_pass_held<T>(x: T, n: i64 = pass_held<i64, T>()) -> i64 => n
+
+const fn by_pass_name<T>(x: T, n: i64 = pass_name<T, str, str>()) -> i64 => n
+
+operator op_pass_name<T>(x: T) -> i64
+
+impl const fn op_pass_name<T>(x: T) -> i64 => pass_name<T, str, str>()
+
+const fn rq_pass_name<T>(x: T) -> i64 requires op_pass_name(T) -> i64 => op_pass_name(x)
+
+const fn by_pass_name_none<T>(x: T, n: i64 = pass_name<T, str>()) -> i64 => n
+
+operator op_pass_name_none<T>(x: T) -> i64
+
+impl const fn op_pass_name_none<T>(x: T) -> i64 => pass_name<T, str>()
+
+const fn rq_pass_name_none<T>(x: T) -> i64 requires op_pass_name_none(T) -> i64 => op_pass_name_none(x)
+
+const fn by_pass_twice<T>(x: T, n: i64 = pass_twice<T, i64>()) -> i64 => n
+
+const fn by_pass_twice_none<T>(x: T, n: i64 = pass_twice<T, str>()) -> i64 => n
+
+const fn by_pass_flag<T>(x: T, n: i64 = pass_flag<T, str>(true)) -> i64 => n
+
+operator op_pass_flag<T>(x: T) -> i64
+
+impl const fn op_pass_flag<T>(x: T) -> i64 => pass_flag<T, str>(true)
+
+const fn rq_pass_flag<T>(x: T) -> i64 requires op_pass_flag(T) -> i64 => op_pass_flag(x)
+
+const BY_FLAG_KEY_OK: list<i64> = [by_flag_key(1.5)]
+
+const RQ_FLAG_KEY_OK: list<i64> = [rq_flag_key(1.5)]
+
+const BY_FLAG_KEY_SQUARE_OK: list<i64> = [by_flag_key_square(1.5)]
+
+const RQ_FLAG_KEY_SQUARE_OK: list<i64> = [rq_flag_key_square(1.5)]
+
+const BY_FLAG_ELSE_OK: list<i64> = [by_flag_else(1), by_flag_else(ROUND)]
+
+const RQ_FLAG_ELSE_OK: list<i64> = [rq_flag_else(1), rq_flag_else(ROUND)]
+
+const BY_FLAG_HELD_OK: list<i64> = [by_flag_held(1), by_flag_held(ROUND)]
+
+const RQ_FLAG_HELD_OK: list<i64> = [rq_flag_held(1), rq_flag_held(ROUND)]
+
+const BY_FLAG_SPREAD_OK: list<i64> = [by_flag_spread(1)]
+
+const RQ_FLAG_SPREAD_OK: list<i64> = [rq_flag_spread(1)]
+
+const BY_FLAG_SIZE_OK: list<i64> = [by_flag_size(1)]
+
+const RQ_FLAG_SIZE_OK: list<i64> = [rq_flag_size(1)]
+
+const BY_FLAG_DEEP_OK: list<i64> = [by_flag_deep(1.5), by_flag_deep(SQUARE)]
+
+const RQ_FLAG_DEEP_OK: list<i64> = [rq_flag_deep(1.5), rq_flag_deep(SQUARE)]
+
+const BY_FREE_VALUE_OK: list<i64> = [by_free_value(1)]
+
+const RQ_FREE_VALUE_OK: list<i64> = [rq_free_value(1)]
+
+const BY_FREE_TYPE_OK: list<i64> = [by_free_type(1), by_free_type(ROUND)]
+
+const RQ_FREE_TYPE_OK: list<i64> = [rq_free_type(1), rq_free_type(ROUND)]
+
+const BY_PASS_TYPE_OK: list<i64> = [by_pass_type(1)]
+
+const RQ_PASS_TYPE_OK: list<i64> = [rq_pass_type(1)]
+
+const BY_PASS_TYPE_NONE_OK: list<i64> = [by_pass_type_none(ROUND)]
+
+const RQ_PASS_TYPE_NONE_OK: list<i64> = [rq_pass_type_none(ROUND)]
+
+const BY_PASS_ENTRY_OK: list<i64> = [by_pass_entry(1.5)]
+
+const BY_PASS_HELD_OK: list<i64> = [by_pass_held(1.5), by_pass_held(ROUND)]
+
+const BY_PASS_NAME_OK: list<i64> = [by_pass_name(1.5), by_pass_name(SQUARE)]
+
+const RQ_PASS_NAME_OK: list<i64> = [rq_pass_name(1.5), rq_pass_name(SQUARE)]
+
+const BY_PASS_NAME_NONE_OK: list<i64> = [by_pass_name_none(ROUND)]
+
+const RQ_PASS_NAME_NONE_OK: list<i64> = [rq_pass_name_none(ROUND)]
+
+const BY_PASS_TWICE_OK: list<i64> = [by_pass_twice(1.5)]
+
+const BY_PASS_TWICE_NONE_OK: list<i64> = [by_pass_twice_none(ROUND)]
+
+const BY_PASS_FLAG_OK: list<i64> = [by_pass_flag(1.5)]
+
+const RQ_PASS_FLAG_OK: list<i64> = [rq_pass_flag(1.5)]
+
+# expect-error(type, "key.unstable")
+const BY_FLAG_KEY: i64 = by_flag_key(ROUND)
+
+# expect-error(type, "key.unstable")
+const RQ_FLAG_KEY: i64 = rq_flag_key(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_FLAG_KEY_SQUARE: i64 = by_flag_key_square(SQUARE)
+
+# expect-error(type, "key.unstable")
+const RQ_FLAG_KEY_SQUARE: i64 = rq_flag_key_square(SQUARE)
+
+# expect-error(shape, "delta.unsupported_shape")
+const BY_FLAG_ELSE: i64 = by_flag_else(type(1))
+
+# expect-error(shape, "delta.unsupported_shape")
+const RQ_FLAG_ELSE: i64 = rq_flag_else(type(1))
+
+# expect-error(constraint, "requires.unmet")
+const BY_FLAG_HELD: i64 = by_flag_held(SQUARE)
+
+# expect-error(constraint, "requires.unmet")
+const RQ_FLAG_HELD: i64 = rq_flag_held(SQUARE)
+
+# expect-error(type, "generic.argument_count")
+const BY_FLAG_SPREAD: i64 = by_flag_spread(ROUND)
+
+# expect-error(type, "generic.argument_count")
+const RQ_FLAG_SPREAD: i64 = rq_flag_spread(ROUND)
+
+# expect-error(type, "list.size")
+const BY_FLAG_SIZE: i64 = by_flag_size(ROUND)
+
+# expect-error(type, "list.size")
+const RQ_FLAG_SIZE: i64 = rq_flag_size(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_FLAG_DEEP: i64 = by_flag_deep(ROUND)
+
+# expect-error(type, "key.unstable")
+const RQ_FLAG_DEEP: i64 = rq_flag_deep(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_FREE_VALUE: i64 = by_free_value(ROUND)
+
+# expect-error(type, "key.unstable")
+const RQ_FREE_VALUE: i64 = rq_free_value(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_PASS_TYPE: i64 = by_pass_type(ROUND)
+
+# expect-error(type, "key.unstable")
+const RQ_PASS_TYPE: i64 = rq_pass_type(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_PASS_ENTRY: i64 = by_pass_entry(ROUND)
+
+# expect-error(constraint, "requires.unmet")
+const BY_PASS_HELD: i64 = by_pass_held(SQUARE)
+
+# expect-error(type, "key.unstable")
+const BY_PASS_NAME: i64 = by_pass_name(ROUND)
+
+# expect-error(type, "key.unstable")
+const RQ_PASS_NAME: i64 = rq_pass_name(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_PASS_TWICE: i64 = by_pass_twice(ROUND)
+
+# expect-error(type, "key.unstable")
+const BY_PASS_FLAG: i64 = by_pass_flag(ROUND)
+
+# expect-error(type, "key.unstable")
+const RQ_PASS_FLAG: i64 = rq_pass_flag(ROUND)
+
+# GEN-2d: a request takes the default of a parameter that it leaves out
+const fn defaulted<T, const N: i64 = 1>() -> i64 {
+    if T is Shape && N > 0 { let s: set<T>? = null }
+    return 0
+}
+
+const fn defaulted_open<T, U, const N: i64 = 1, const M: i64 = (N + 1)>() -> i64 {
+    if M == 2 && T is Shape { let s: set<T>? = null }
+    return 0
+}
+
+instantiate defaulted<f64>
+
+instantiate defaulted<Round, 0>
+
+# expect-error(type, "key.unstable")
+instantiate defaulted<Round>
+
+# expect-error(type, "key.unstable")
+instantiate defaulted<Round, 2>
+
+instantiate defaulted_open<Round, i64, 2>
+
+# expect-error(type, "key.unstable")
+instantiate defaulted_open<Round, i64>
+
+# expect-error(type, "key.unstable")
+instantiate defaulted_open<Round, _>
+
+instantiate flag_key<f64>
+
+# expect-error(type, "key.unstable")
+instantiate flag_key<Round>
+
+instantiate flag_deep<Square>
+
+# expect-error(type, "key.unstable")
+instantiate flag_deep<Round>
+
+# expect-error(type, "key.unstable")
+instantiate flag_open<Round, _>
+
+instantiate flag_open<f64, _>
+
+instantiate open<Round, _>
+
+instantiate free_key<3, i64>
+
+instantiate free_key<str, Round>
+
+# expect-error(type, "key.unstable")
+instantiate free_key<3, Round>
+
+instantiate pass_type<Round, str>
+
+# expect-error(type, "key.unstable")
+instantiate pass_type<Round, i64>
+
+instantiate pass_name<Round, str>
+
+# expect-error(type, "key.unstable")
+instantiate pass_name<Round, str, str>

@@ -210,6 +210,9 @@ pub(crate) struct CheckedInstance {
     pub(crate) reread_body: bool,
     /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
     pub(crate) selected_pack_branches: Vec<Location>,
+    /// The types written in the branches that a test of a type selects here,
+    /// each where it is written (GEN-7j).
+    pub(crate) branch_types: Vec<(Location, Type)>,
     /// Checks made when a selected result differs from the admitting result.
     pub(crate) result_uses: Option<ResultUseChecks>,
     /// CTRL-6: labels of one `switch` of the placed body that come to
