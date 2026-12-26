@@ -14,7 +14,10 @@
 //! credit. Route each [Abort] over the channel's reserved control path.
 //! A leave or replacement during a partial write also requires an abort.
 //! After [Reader::aborted], rejoin on a fresh channel if still interested.
-//! Use [Writer::poll] on a data turn. Give each reader graph event its
+//! Give [Writer::poll] the credited block on each data turn. Multiple
+//! cycles share a message only when they fit in that block. Thus a lag
+//! abort can discard at most one unfinished cycle, while malformed
+//! messages are still rejected as a whole. Give each reader graph event its
 //! own cycle, polling for its receipt before the next. A missing final
 //! message cannot be distinguished from silence here. Report carrier loss,
 //! truncation or failed delivery to both ends, including for quiet streams

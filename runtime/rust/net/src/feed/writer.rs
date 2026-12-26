@@ -1,7 +1,7 @@
 //! The serving side of #3532. Each process pins its own unacknowledged
 //! suffix, sharing the immutable bodies (hgl_std#127 points 10 and 11).
 
-use super::message::{self, ACK, BATCH, JOIN, LEAVE, RECORD};
+use super::message::{self, ACK, BATCH, BATCH_HEADER, JOIN, LEAVE, RECORD};
 use super::{Binding, Bytes, Message, Reason, Settings, limit};
 use crate::{Error, ProcessId, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -51,9 +51,8 @@ struct Backlog {
     bytes: usize,
     received: u64,
     emitted: u64,
-    // Last assigned cycle and the owner's resumable cursor. Keeping it here
-    // lets a lag break release even a partially filled batch immediately.
-    filling: Option<(u64, Message)>,
+    // Only a single cycle can span turns. A lag abort drops its cursor.
+    filling: Option<Message>,
 }
 
 impl Backlog {
@@ -61,17 +60,7 @@ impl Backlog {
         self.pending.front().map(|(at, _)| at.after(settings.age))
     }
 
-    fn finish_batch(&mut self) {
-        if let Some((last, batch)) = &self.filling
-            && batch.complete()
-        {
-            self.emitted = *last;
-            self.filling = None;
-        }
-    }
-
     fn acknowledge(&mut self, through: u64) -> Result<(), Error> {
-        self.finish_batch();
         if through > self.emitted {
             return Err(Error::Unexpected("receipt ahead of sent cycles"));
         }
@@ -86,28 +75,49 @@ impl Backlog {
         Ok(())
     }
 
-    fn batch(&mut self, join: u64, max: u32) -> Option<&mut Message> {
-        self.finish_batch();
-        if self.filling.is_none() {
-            self.filling = self.assign(join, max);
-        }
-        self.filling.as_mut().map(|(_, batch)| batch)
-    }
-
-    fn assign(&self, join: u64, max: u32) -> Option<(u64, Message)> {
+    fn fill(&mut self, join: u64, max: u32, block: &mut [u8]) -> Option<(usize, bool)> {
         // The sent prefix is still in the deque until acknowledged.
         let offset = (self.emitted - self.received) as usize;
-        let count = (self.pending.len() - offset).min(max as usize);
-        if count == 0 {
+        if offset == self.pending.len() {
             return None;
         }
+        if block.is_empty() {
+            return Some((0, false));
+        }
+        if let Some(cursor) = &mut self.filling {
+            let (used, done) = cursor.fill(block);
+            if done {
+                self.emitted += 1;
+                self.filling = None;
+            }
+            return Some((used, done));
+        }
+
+        // #3532.3,5. An abort discards a whole unfinished message. Add
+        // another cycle only if the entire batch can finish this turn.
+        let mut room = block.len().saturating_sub(BATCH_HEADER);
+        let mut count = 0;
+        for (_, body) in self.pending.range(offset..).take(max as usize) {
+            let Some(rest) = room.checked_sub(RECORD + body.len()) else {
+                break;
+            };
+            room = rest;
+            count += 1;
+        }
+        let count = count.max(1);
         let mut fields = (self.emitted + 1).to_be_bytes().to_vec();
         fields.extend((count as u32).to_be_bytes());
         let mut out = Message::new(BATCH, join, &fields);
         for (i, (_, body)) in self.pending.range(offset..offset + count).enumerate() {
             out.cycle(self.emitted == 0 && i == 0, body.clone());
         }
-        Some((self.emitted + count as u64, out))
+        let (used, done) = out.fill(block);
+        if done {
+            self.emitted += count as u64;
+        } else {
+            self.filling = Some(out);
+        }
+        Some((used, done))
     }
 }
 
@@ -167,9 +177,7 @@ impl Peer {
                     self.join = join;
                     // A new join cannot splice its sample into the previous
                     // join's half-written batch. Retire the channel first.
-                    if let Some((_, batch)) = self.active.as_ref().and_then(|a| a.filling.as_ref())
-                        && batch.partial()
-                    {
+                    if self.active.as_ref().is_some_and(|a| a.filling.is_some()) {
                         self.stop(Reason::Withdrawn);
                         return Ok(());
                     }
@@ -306,12 +314,12 @@ impl Writer {
         Some(abort)
     }
 
-    /// Borrow the current data message on a credited turn. After a partial
-    /// fill the next poll resumes at the same byte. Only a completely filled
-    /// batch can be acknowledged (#3532.3).
-    pub fn poll(&mut self, process: ProcessId) -> Option<&mut Message> {
+    /// Fill at most one message in the credited block. Return the bytes
+    /// written and whether the message is complete, or None if idle.
+    /// Only a single cycle can span blocks. Resume it on the next turn.
+    pub fn poll(&mut self, process: ProcessId, block: &mut [u8]) -> Option<(usize, bool)> {
         let p = self.peers.get_mut(&process)?;
-        p.active.as_mut()?.batch(p.join, self.settings.batch)
+        p.active.as_mut()?.fill(p.join, self.settings.batch, block)
     }
 
     /// When the first unacknowledged cycle expires.

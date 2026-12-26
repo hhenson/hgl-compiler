@@ -26,15 +26,27 @@ fn value(n: u8) -> Bytes {
     Bytes::from([n])
 }
 
-fn encode(mut message: impl std::borrow::BorrowMut<Message>) -> Vec<u8> {
-    let m = message.borrow_mut();
+fn encode(mut m: Message) -> Vec<u8> {
+    assemble::<3>(|block| Some(m.fill(block))).unwrap()
+}
+
+fn data(w: &mut Writer, p: ProcessId) -> Option<Vec<u8>> {
+    assemble::<256>(|block| w.poll(p, block))
+}
+
+fn assemble<const N: usize>(
+    mut fill: impl FnMut(&mut [u8]) -> Option<(usize, bool)>,
+) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
-        let mut block = [0; 3];
-        let (n, done) = m.fill(&mut block);
+        let mut block = [0; N];
+        let Some((n, done)) = fill(&mut block) else {
+            assert!(out.is_empty());
+            return None;
+        };
         out.extend(&block[..n]);
         if done {
-            return out;
+            return Some(out);
         }
         assert_eq!(n, block.len());
     }
@@ -66,7 +78,7 @@ fn state(r: &mut Reader, want: State) {
 }
 
 fn receive(w: &mut Writer, p: ProcessId, r: &mut Reader, now: Time) {
-    r.receive(now, ROUTE, &encode(w.poll(p).unwrap())).unwrap();
+    r.receive(now, ROUTE, &data(w, p).unwrap()).unwrap();
 }
 
 fn abort(w: &mut Writer, r: &mut Reader, now: Time, binding: Binding, reason: Reason) {
@@ -146,14 +158,18 @@ fn receipts_cannot_release_a_partly_filled_batch() {
     let mut w = Writer::new(s, value(1)).unwrap();
     start(&mut w, A, s);
     publish(&mut w, AT, 2);
-    assert_eq!(w.poll(A).unwrap().fill(&mut [0; 21]), (21, false));
+    assert_eq!(w.poll(A, &mut [0; 21]).unwrap(), (21, false));
     for ack in [&first, &last] {
         assert!(w.receive(AT, A, ROUTE, ack).is_err());
         assert_eq!(w.deadline(), Some(AT.after(s.age)));
     }
-    assert_eq!(w.poll(A).unwrap().fill(&mut [0; 11]), (11, false));
+    assert_eq!(w.poll(A, &mut [0; 5]).unwrap(), (5, false));
+    assert!(w.receive(AT, A, ROUTE, &first).is_err());
+    assert_eq!(w.poll(A, &mut [0; 1]).unwrap(), (1, true));
+    w.receive(AT, A, ROUTE, &first).unwrap();
+    assert_eq!(w.poll(A, &mut [0; 26]).unwrap(), (26, false));
     assert!(w.receive(AT, A, ROUTE, &last).is_err());
-    assert_eq!(w.poll(A).unwrap().fill(&mut [0; 1]), (1, true));
+    assert_eq!(w.poll(A, &mut [0; 1]).unwrap(), (1, true));
     w.receive(AT, A, ROUTE, &last).unwrap();
     assert_eq!(w.deadline(), None);
 }
@@ -199,6 +215,52 @@ fn rejected_delta_drops_the_suffix_and_restarts_without_a_bad_receipt() {
 }
 
 #[test]
+fn lag_abort_preserves_the_cycle_before_a_large_record() {
+    // #3532.3,5. With 38 bytes, cycle 2 takes 27 and only 11 bytes
+    // remain for cycle 3. The complete pair fits at 21 + 6 + 69 = 96.
+    let s = Settings::default();
+    let large = Bytes::from([3; 64]);
+    for credit in 0..=96 {
+        let mut w = Writer::new(s, value(1)).unwrap();
+        let mut r = start(&mut w, A, s);
+        receive(&mut w, A, &mut r, AT);
+        sample(&mut r, 1);
+        w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+        publish(&mut w, AT, 2);
+        w.publish(AT, large.clone(), large.clone());
+        let mut block = vec![0; credit];
+        let (used, done) = w.poll(A, &mut block).unwrap();
+        let expected = match credit {
+            0..27 => (credit, false),
+            27..96 => (27, true),
+            _ => (96, true),
+        };
+        assert_eq!((used, done), expected, "credit {credit}");
+        if done {
+            r.receive(AT, ROUTE, &block[..used]).unwrap();
+        }
+        if used < credit {
+            assert_eq!(
+                w.poll(A, &mut block[used..]).unwrap(),
+                (credit - used, false)
+            );
+        }
+        let due = AT.after(s.age);
+        w.tick(due);
+        let action = w.poll_abort().unwrap();
+        r.aborted(due, action.binding, &action.payload()).unwrap();
+        if credit >= 27 {
+            change(&mut r, 2);
+        }
+        if credit == 96 {
+            assert!(matches!(r.poll(), Some(Event::Change(v)) if v == large));
+        }
+        state(&mut r, State::Broken(Reason::Age));
+        assert!(r.poll().is_none());
+    }
+}
+
+#[test]
 fn zero_credit_mid_cycle_aborts_only_the_lagging_binding() {
     // #3532.3,4 and hgl_std#134 review 14137. Data stalls after the
     // committed fragment. Only the reserved control path remains available.
@@ -226,7 +288,7 @@ fn zero_credit_mid_cycle_aborts_only_the_lagging_binding() {
     let body = Bytes::from([4; 64]);
     w.publish(AT, body.clone(), body.clone());
     let mut fragment = [0; 32];
-    assert_eq!(w.poll(A).unwrap().fill(&mut fragment), (32, false));
+    assert_eq!(w.poll(A, &mut fragment).unwrap(), (32, false));
     assert_eq!(&fragment[26..], &[4; 6]);
     receive(&mut w, B, &mut fast, AT);
     assert!(matches!(fast.poll(),Some(Event::Change(v)) if v==body));
@@ -250,7 +312,7 @@ fn zero_credit_mid_cycle_aborts_only_the_lagging_binding() {
         (A, ROUTE, Reason::Age)
     );
     assert!(w.poll_abort().is_none());
-    assert!(w.poll(A).is_none());
+    assert!(w.poll(A, &mut []).is_none());
     publish(&mut w, due, 6);
     receive(&mut w, B, &mut fast, due);
     change(&mut fast, 6);
@@ -271,8 +333,7 @@ fn zero_credit_mid_cycle_aborts_only_the_lagging_binding() {
         slow.aborted(due, action.binding, &action.payload())
             .is_err()
     );
-    slow.receive(due, NEXT, &encode(w.poll(A).unwrap()))
-        .unwrap();
+    slow.receive(due, NEXT, &data(&mut w, A).unwrap()).unwrap();
     sample(&mut slow, 6);
     assert!(w.subscribed(B));
 }
@@ -284,14 +345,14 @@ fn rapid_rejoin_cannot_splice_a_partial_batch() {
         let s = Settings::default();
         let mut w = Writer::new(s, value(1)).unwrap();
         let mut r = start(&mut w, A, s);
-        assert_eq!(w.poll(A).unwrap().fill(&mut [0; 21]), (21, false));
+        assert_eq!(w.poll(A, &mut [0; 21]).unwrap(), (21, false));
         r.leave(AT, 10);
         if deliver_leave {
             w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
         }
         r.subscribe(AT, 11).unwrap();
         w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
-        assert!(w.poll(A).is_none());
+        assert!(w.poll(A, &mut []).is_none());
         // A break for the older join conveys channel loss only.
         let reason = if deliver_leave {
             Reason::Lost
@@ -304,7 +365,7 @@ fn rapid_rejoin_cannot_splice_a_partial_batch() {
         state(&mut r, State::Broken(reason));
         publish(&mut w, AT, 2);
         rebind(&mut w, &mut r, AT);
-        r.receive(AT, NEXT, &encode(w.poll(A).unwrap())).unwrap();
+        r.receive(AT, NEXT, &data(&mut w, A).unwrap()).unwrap();
         sample(&mut r, 2);
     }
 }
@@ -320,7 +381,7 @@ fn one_join_shared_sample_and_every_cycle_until_last_leave() {
     publish(&mut w, AT, 12);
     publish(&mut w, AT, 10);
     receive(&mut w, A, &mut r, AT);
-    assert!(w.poll(A).is_none());
+    assert!(w.poll(A, &mut []).is_none());
     sample(&mut r, 10);
     w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
     change(&mut r, 12);
@@ -341,7 +402,7 @@ fn one_join_shared_sample_and_every_cycle_until_last_leave() {
     w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
     assert!(!w.subscribed(A));
     publish(&mut w, AT, 11);
-    assert!(w.poll(A).is_none());
+    assert!(w.poll(A, &mut []).is_none());
 }
 
 #[test]
@@ -371,7 +432,7 @@ fn slow_process_alone_breaks_then_resamples() {
     rebind(&mut w, &mut slow, AT);
     assert!(w.receive(AT, A, ROUTE, &late).is_err());
     w.receive(AT, A, NEXT, &late).unwrap();
-    slow.receive(AT, NEXT, &encode(w.poll(A).unwrap())).unwrap();
+    slow.receive(AT, NEXT, &data(&mut w, A).unwrap()).unwrap();
     sample(&mut slow, 4);
 }
 
@@ -440,7 +501,7 @@ fn oldest_receipt_and_record_bytes_break_at_threshold() {
     // Two headers (5 each) plus one and two payload bytes reach 13.
     w.publish(due, Bytes::default(), Bytes::from([1, 2]));
     abort(&mut w, &mut r, due, NEXT, Reason::Bytes);
-    assert!(w.poll(A).is_none());
+    assert!(w.poll(A, &mut []).is_none());
     assert!(!w.subscribed(A));
 }
 
@@ -484,7 +545,7 @@ fn delta_samples_and_an_ordered_break_before_fresh_absence() {
     r.restart(AT, route).unwrap();
     w.attach(AT, A, route).unwrap();
     w.receive(AT, A, route, &control(&mut r)).unwrap();
-    r.receive(AT, route, &encode(w.poll(A).unwrap())).unwrap();
+    r.receive(AT, route, &data(&mut w, A).unwrap()).unwrap();
     state(&mut r, State::Connected);
     assert!(matches!(r.poll(),Some(Event::Sample(v)) if v.is_empty()));
 }
@@ -534,7 +595,7 @@ fn admission_and_untrusted_counts_are_bounded() {
     assert!(w.attach(AT, B, ROUTE).is_err());
     assert!(w.attach(AT, A, ROUTE).is_err());
     assert!(r.subscribe(AT, 11).is_err());
-    let batch = encode(w.poll(A).unwrap());
+    let batch = data(&mut w, A).unwrap();
     for range in [9..17, 17..21, 22..26] {
         let mut bad = batch.clone();
         bad[range].fill(255);
@@ -575,8 +636,11 @@ fn admission_and_untrusted_counts_are_bounded() {
 // #3532 fault model. Enumerate every permutation of a short trace. In each
 // order also omit, double, move to the end or truncate each message at each
 // byte. A missing tail is finally reported by the owner as binding loss.
-fn schedules(messages: &[Vec<u8>], mut run: impl FnMut(&[&[u8]])) {
-    fn visit(order: &mut [&[u8]], i: usize, run: &mut impl FnMut(&[&[u8]])) {
+// The source index preserves the channel action even for an empty cut.
+type Delivery<'a> = (usize, &'a [u8]);
+
+fn schedules(messages: &[Vec<u8>], mut run: impl FnMut(&[Delivery<'_>])) {
+    fn visit(order: &mut [Delivery<'_>], i: usize, run: &mut impl FnMut(&[Delivery<'_>])) {
         if i < order.len() {
             for j in i..order.len() {
                 order.swap(i, j);
@@ -586,7 +650,7 @@ fn schedules(messages: &[Vec<u8>], mut run: impl FnMut(&[&[u8]])) {
             return;
         }
         run(order);
-        for (pos, m) in order.iter().enumerate() {
+        for (pos, &m) in order.iter().enumerate() {
             let mut v = order.to_vec();
             v.remove(pos);
             run(&v);
@@ -597,13 +661,14 @@ fn schedules(messages: &[Vec<u8>], mut run: impl FnMut(&[&[u8]])) {
             v.insert(pos, m);
             run(&v);
             v.remove(pos);
-            for end in 0..m.len() {
-                v[pos] = &m[..end];
+            let (source, bytes) = m;
+            for end in 0..bytes.len() {
+                v[pos] = (source, &bytes[..end]);
                 run(&v);
             }
         }
     }
-    let mut order: Vec<_> = messages.iter().map(Vec::as_slice).collect();
+    let mut order: Vec<_> = messages.iter().map(Vec::as_slice).enumerate().collect();
     visit(&mut order, 0, &mut run);
 }
 
@@ -619,7 +684,7 @@ fn all_batch_orders_deliver_only_a_complete_prefix_then_break() {
     for n in 1..8 {
         publish(&mut w, AT, n);
     }
-    let messages: Vec<_> = std::iter::from_fn(|| w.poll(A).map(encode)).collect();
+    let messages: Vec<_> = std::iter::from_fn(|| data(&mut w, A)).collect();
     assert_eq!(messages.len(), 4);
     schedules(&messages, |order| {
         let mut r = Reader::new(s, ROUTE);
@@ -627,7 +692,7 @@ fn all_batch_orders_deliver_only_a_complete_prefix_then_break() {
         control(&mut r);
         let mut expected = 0;
         let mut reason = Reason::Lost;
-        for m in order {
+        for (_, m) in order {
             if m.len() != messages[0].len() {
                 assert!(r.receive(AT, ROUTE, m).is_err());
                 reason = Reason::Invalid;
@@ -685,7 +750,7 @@ fn all_join_leave_orders_fence_earlier_interests() {
         assert_eq!(control(&mut r), fresh);
         w.attach(AT, A, ROUTE).unwrap();
         let mut latest = 0;
-        for m in order {
+        for (_, m) in order {
             if m.len() < 9 {
                 assert!(w.receive(AT, A, ROUTE, m).is_err());
                 break;
@@ -700,8 +765,8 @@ fn all_join_leave_orders_fence_earlier_interests() {
             w.receive(AT, A, ROUTE, old).unwrap();
         }
         assert!(w.subscribed(A));
-        r.receive(AT, ROUTE, &encode(w.poll(A).unwrap())).unwrap();
-        assert!(w.poll(A).is_none());
+        r.receive(AT, ROUTE, &data(&mut w, A).unwrap()).unwrap();
+        assert!(w.poll(A, &mut []).is_none());
         sample(&mut r, 3);
     });
 }
@@ -735,10 +800,10 @@ fn all_receipt_orders_release_only_a_sent_prefix() {
         start(&mut w, A, s);
         publish(&mut w, times[1], 1);
         publish(&mut w, times[2], 2);
-        let batch = encode(w.poll(A).unwrap());
+        let batch = data(&mut w, A).unwrap();
         assert_eq!(batch.len(), 21 + 3 * 6);
         let mut through = 0;
-        for m in order {
+        for (_, m) in order {
             if m.len() < receipts[0].len() {
                 assert!(w.receive(times[2], A, ROUTE, m).is_err());
                 break;
@@ -772,7 +837,7 @@ fn all_call_orders_execute_once_and_finish_every_number() {
     schedules(&questions, |order| {
         let mut p = Calls::new(s, ROUTE);
         let mut seen = 0;
-        for m in order {
+        for (_, m) in order {
             let got = p.receive(AT, ROUTE, m);
             if m.len() != questions[0].len() || m[8] > seen + 1 {
                 assert!(got.is_err());
@@ -802,7 +867,7 @@ fn all_call_orders_execute_once_and_finish_every_number() {
             c.ask(AT, value(n)).unwrap();
         }
         let mut taken = [false; 3];
-        for m in order {
+        for (_, m) in order {
             if m.len() != replies[0].len() {
                 assert!(c.receive(AT, ROUTE, m).is_err());
                 break;
@@ -866,12 +931,13 @@ fn loss_carries_unknown_outcome_and_does_not_move_the_callers_deadline() {
 
 #[test]
 fn all_orders_of_break_and_data_fence_the_next_join() {
-    // #3532.4. Withdrawal or loss can precede the last data. Even a late
-    // break on the same channel cannot affect a newer interest.
+    // #3532.4. Channel aborts and data retain their kind at every cut.
+    const DATA: usize = 0;
+    const ABORT: usize = 1;
     let s = Settings::default();
     let mut w = Writer::new(s, value(30)).unwrap();
     start(&mut w, A, s);
-    let initial = encode(w.poll(A).unwrap());
+    let initial = data(&mut w, A).unwrap();
     w.withdraw(AT);
     let stop = w.poll_abort().unwrap().payload().to_vec();
     let messages = [initial, stop];
@@ -879,34 +945,52 @@ fn all_orders_of_break_and_data_fence_the_next_join() {
         let mut w = Writer::new(s, value(30)).unwrap();
         let mut r = start(&mut w, A, s);
         let mut accepted = false;
-        let mut reason = Reason::Lost;
-        for m in order {
-            if *m == messages[0] {
-                r.receive(AT, ROUTE, m).unwrap();
+        let mut reason = None;
+        for &(source, bytes) in order {
+            let result = match source {
+                DATA => r.receive(AT, ROUTE, bytes),
+                ABORT => r.aborted(AT, ROUTE, bytes),
+                _ => unreachable!(),
+            };
+            if reason.is_some() {
+                // Late messages cannot change the prefix or the first break.
+                continue;
+            }
+            let complete = bytes.len() == messages[source].len();
+            assert_eq!(result.is_ok(), complete);
+            if source == ABORT {
+                // With no tag there is only the channel loss. A truncated
+                // tagged reason is an invalid feed message.
+                reason = Some(if complete {
+                    Reason::Withdrawn
+                } else if bytes.is_empty() {
+                    Reason::Lost
+                } else {
+                    Reason::Invalid
+                });
+            } else if complete {
                 accepted = true;
-            } else if *m == messages[1] {
-                r.aborted(AT, ROUTE, m).unwrap();
-                reason = Reason::Withdrawn;
-                break;
             } else {
-                assert!(r.receive(AT, ROUTE, m).is_err());
-                reason = Reason::Invalid;
-                break;
+                reason = Some(Reason::Invalid);
             }
         }
         r.lost(AT, ROUTE);
+        w.detach(AT, A, ROUTE);
         if accepted {
             sample(&mut r, 30);
         }
-        state(&mut r, State::Broken(reason));
+        state(&mut r, State::Broken(reason.unwrap_or(Reason::Lost)));
+        assert!(r.poll().is_none());
         publish(&mut w, AT, 32);
-        r.restart(AT, ROUTE).unwrap();
-        w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
-        for old in &messages {
-            r.receive(AT, ROUTE, old).unwrap();
-        }
-        receive(&mut w, A, &mut r, AT);
+        rebind(&mut w, &mut r, AT);
+        assert!(r.receive(AT, ROUTE, &messages[DATA]).is_err());
+        assert!(r.aborted(AT, ROUTE, &messages[ABORT]).is_err());
+        assert!(r.poll().is_none());
+        r.receive(AT, NEXT, &data(&mut w, A).unwrap()).unwrap();
         sample(&mut r, 32);
+        w.receive(AT, A, NEXT, &control(&mut r)).unwrap();
+        assert!(r.poll().is_none());
+        assert_eq!(w.deadline(), None);
     });
 }
 
@@ -921,7 +1005,7 @@ fn all_orders_of_request_and_cancellation_do_work_at_most_once() {
         let mut p = Calls::new(s, ROUTE);
         let mut asked = false;
         let mut cancelled = false;
-        for m in order {
+        for (_, m) in order {
             let result = p.receive(AT, ROUTE, m);
             if *m == messages[0] {
                 let request = Request::Ask {
@@ -949,7 +1033,7 @@ fn every_binding_field_fences_old_data_and_replies() {
     let s = Settings::default();
     let mut w = Writer::new(s, value(1)).unwrap();
     let mut r = start(&mut w, A, s);
-    let sample_message = encode(w.poll(A).unwrap());
+    let sample_message = data(&mut w, A).unwrap();
     let mut c = Calls::new(s, ROUTE);
     let mut p = Calls::new(s, ROUTE);
     let (_, question) = c.ask(AT, value(1)).unwrap();
@@ -1002,7 +1086,7 @@ fn oversize_sample_is_released_and_the_next_join_can_fit() {
     abort(&mut w, &mut r, AT, ROUTE, Reason::Bytes);
     publish(&mut w, AT, 7);
     rebind(&mut w, &mut r, AT);
-    r.receive(AT, NEXT, &encode(w.poll(A).unwrap())).unwrap();
+    r.receive(AT, NEXT, &data(&mut w, A).unwrap()).unwrap();
     sample(&mut r, 7);
 }
 
@@ -1010,21 +1094,20 @@ fn oversize_sample_is_released_and_the_next_join_can_fit() {
 fn blocks_preserve_a_frozen_batch_while_the_writer_advances() {
     // #3532.1,5 and hgl_std#127 point 6. A paused send shares its source.
     let s = Settings::default();
-    let data = Bytes::from([42; 1024]);
-    let mut w = Writer::new(s, data.clone()).unwrap();
+    let body = Bytes::from([42; 1024]);
+    let mut w = Writer::new(s, body.clone()).unwrap();
     let mut r = start(&mut w, A, s);
-    let message = w.poll(A).unwrap();
-    assert_eq!(message.fill(&mut []), (0, false));
+    assert_eq!(w.poll(A, &mut []), Some((0, false)));
     let mut out = vec![0; 100];
-    assert_eq!(message.fill(&mut out), (100, false));
+    assert_eq!(w.poll(A, &mut out), Some((100, false)));
     publish(&mut w, AT, 1);
-    assert!(Bytes::strong_count(&data) > 1);
-    out.extend(encode(w.poll(A).unwrap()));
+    assert!(Bytes::strong_count(&body) > 1);
+    out.extend(data(&mut w, A).unwrap());
     r.receive(AT, ROUTE, &out).unwrap();
     state(&mut r, State::Connected);
-    assert!(matches!(r.poll(),Some(Event::Sample(v)) if v == data));
+    assert!(matches!(r.poll(),Some(Event::Sample(v)) if v == body));
     w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
-    assert_eq!(Bytes::strong_count(&data), 1);
+    assert_eq!(Bytes::strong_count(&body), 1);
     receive(&mut w, A, &mut r, AT);
     change(&mut r, 1);
 }

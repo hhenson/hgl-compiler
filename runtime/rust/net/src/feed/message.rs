@@ -14,6 +14,8 @@ pub(super) const ASK: u8 = 6;
 pub(super) const ANSWER: u8 = 7;
 pub(super) const FAILURE: u8 = 8;
 pub(super) const CANCEL: u8 = 9;
+// Tag, join, first cycle and cycle count (#3532.5).
+pub(super) const BATCH_HEADER: usize = 1 + 8 + 8 + 4;
 pub(super) const RECORD: usize = 5;
 
 const REASONS: &[Reason] = &[
@@ -32,7 +34,6 @@ const REASONS: &[Reason] = &[
 pub struct Message {
     parts: VecDeque<Bytes>,
     offset: usize,
-    started: bool,
 }
 
 impl Message {
@@ -43,16 +44,7 @@ impl Message {
         Self {
             parts: VecDeque::from([header.into()]),
             offset: 0,
-            started: false,
         }
-    }
-
-    pub(super) fn complete(&self) -> bool {
-        self.parts.is_empty()
-    }
-
-    pub(super) fn partial(&self) -> bool {
-        self.started && !self.complete()
     }
 
     pub(super) fn payload(&mut self, bytes: Bytes) {
@@ -84,8 +76,7 @@ impl Message {
                 self.offset = 0;
             }
         }
-        self.started |= n != 0;
-        (n, self.complete())
+        (n, self.parts.is_empty())
     }
 }
 
