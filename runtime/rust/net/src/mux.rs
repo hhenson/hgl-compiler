@@ -18,11 +18,17 @@
 //! [Mux::release] returns the slot and enables any pre-reserved reply.
 //! [Mux::abort] ends the channel and discards incomplete assembly. The
 //! owner keeps completed deliveries and enforces the decoded size limit.
+//! A completed slot remains charged until release even after both closes.
 //!
 //! Call [Mux::ready] when work arrives. Only a credited channel with room for
 //! its turn sees a buffer. A short fill still costs a turn. Close cancels
 //! unsent work and follows the frozen prefix. The peer answers with its own
 //! close unless already closing. Each end observes termination on receipt.
+//!
+//! By default report bounded local completions with [Mux::drained]. For a
+//! receipt-only carrier set [Settings::receipt_slots] on both ends, use
+//! [Mux::receive_with_receipts] and call [Mux::request_progress] when
+//! blocked. Each query and answer has a dedicated entry in both directions.
 //!
 //! Control gets first choice and reserved bytes, even when data is full.
 //! Only records already handed to the writer are irrevocable. Limit consecutive
@@ -39,7 +45,11 @@
 //! control bytes, at most `(k+1)*control_burst*(HEADER+12+envelope_bytes)`
 //! because the largest control is a size offer. Each predecessor can go
 //! only once. Use smaller turn sizes when known. No finite time follows
-//! during a stall or without credit.
+//! during a stall or without credit. The byte bound assumes bounded local
+//! completion. For cumulative receipts include progress traffic and receipt
+//! delay. Before queue eligibility, check [UrgentSlots::admit] independently.
+//! If K earlier blocks share one slot, allow (K+1) full turnovers plus
+//! one drain from the scheduled arrival through the last byte.
 //!
 //! For example, at 62,500 bytes/ms with default limits, two bulk senders,
 //! twenty 32-byte messages and controls only in the reverse direction, the
@@ -89,12 +99,17 @@ const RELEASE: u8 = 14;
 
 fn control_extra(kind: u8) -> usize {
     match kind {
+        progress::QUERY | progress::ANSWER => 8,
         OFFER => Offer::EXTRA,
         ABORT => ABORT_BYTES,
         _ => 0,
     }
 }
 
+mod urgent;
+pub use urgent::UrgentSlots;
+mod progress;
+use progress::Progress;
 mod transfer;
 use transfer::Slot;
 pub use transfer::{Offer, Size};
@@ -121,6 +136,9 @@ pub struct Settings {
     pub control_bytes: usize,
     /// Maximum consecutive controls while data competes.
     pub control_burst: usize,
+    /// Zero for local drain. For cumulative receipts divide control_bytes
+    /// among this many slots, reserving two for progress (8 for 4 KiB).
+    pub receipt_slots: usize,
 }
 
 impl Default for Settings {
@@ -138,6 +156,7 @@ impl Default for Settings {
             queue_bytes: 65536,
             control_bytes: 4096,
             control_burst: 8,
+            receipt_slots: 0,
         }
     }
 }
@@ -241,6 +260,10 @@ impl Channel {
         }
     }
 
+    fn holds_delivery(&self) -> bool {
+        self.slot.as_ref().is_some_and(Slot::complete)
+    }
+
     fn eligible(&self) -> bool {
         self.wants && self.opening == Opening::Open && self.send > 0
     }
@@ -262,6 +285,7 @@ pub struct Mux {
     streak: usize,
     queued: usize,
     dead: bool,
+    progress: Progress,
 }
 
 impl Mux {
@@ -275,6 +299,7 @@ impl Mux {
         local: ProcessId,
         peer: ProcessId,
     ) -> Result<Self, Error> {
+        Progress::check(s)?;
         if local == peer
             || s.channels == 0
             || s.window == 0
@@ -300,6 +325,7 @@ impl Mux {
             streak: 0,
             queued: 0,
             dead: false,
+            progress: Progress::default(),
         })
     }
 
@@ -316,7 +342,7 @@ impl Mux {
     pub fn reserved(&self) -> u64 {
         self.channels
             .values()
-            .filter(|c| !c.peer_closed)
+            .filter(|c| !c.peer_closed || c.holds_delivery())
             .map(|c| {
                 c.slot
                     .as_ref()
@@ -497,6 +523,7 @@ impl Mux {
     }
 
     /// Queue one idle heartbeat when requested by the connection owner.
+    /// It stays retractable until the ordered writer has no earlier bytes.
     ///
     /// # Errors
     /// The session has ended.
@@ -525,8 +552,11 @@ impl Mux {
     /// the envelope. Without bounded write completions use peer receipts.
     ///
     /// # Errors
-    /// More bytes than submitted.
+    /// More bytes than submitted or the session uses cumulative receipts.
     pub fn drained(&mut self, _now: Time, bytes: usize) -> Result<(), Error> {
+        if self.s.receipt_slots != 0 {
+            return Err(Error::Unexpected("receipt drain"));
+        }
         self.queued = self
             .queued
             .checked_sub(bytes)
@@ -565,7 +595,7 @@ impl Mux {
                     out[HEADER..HEADER + ABORT_BYTES].copy_from_slice(&payload);
                 }
                 c.sent_close = true;
-                if c.peer_closed {
+                if c.peer_closed && !c.holds_delivery() {
                     self.channels.remove(&id);
                 }
                 return Ok(control_extra(kind) as u32);
@@ -590,7 +620,22 @@ impl Mux {
     ) -> Result<Option<usize>, Error> {
         self.live()?;
         let room = self.s.queue_bytes - self.queued;
-        while !self.ready.is_empty() || !self.controls.is_empty() {
+        let data_fits =
+            room + self.progress.occupied(self.s) >= self.s.block_bytes + self.s.control_bytes;
+        loop {
+            // Progress bypasses a blocked offer. Charge its turn whenever
+            // there is room for data so a stream of queries cannot starve it.
+            if (!data_fits || self.ready.is_empty() || self.streak < self.s.control_burst)
+                && let Some(n) = self.poll_progress(out)?
+            {
+                if data_fits && !self.ready.is_empty() {
+                    self.streak += 1;
+                }
+                return Ok(Some(n));
+            }
+            if self.ready.is_empty() && self.controls.is_empty() {
+                return Ok(None);
+            }
             let serial = self
                 .tx
                 .checked_add(1)
@@ -601,7 +646,14 @@ impl Mux {
             if out.len() < HEADER {
                 return Err(Error::Short);
             }
+            // #3546.5. An older write can still reset the silence timer.
+            // Pass the single pending beat so it never blocks other controls.
+            if self.queued != 0 && self.controls.front() == Some(&(BEAT, ChannelId(0))) {
+                self.controls.rotate_left(1);
+            }
             if let Some(&(kind, id)) = self.controls.front()
+                && self.progress.available(self.s.receipt_slots)
+                && (kind != BEAT || self.queued == 0)
                 && (self.ready.is_empty() || self.streak < self.s.control_burst)
             {
                 let extra = control_extra(kind);
@@ -616,9 +668,13 @@ impl Mux {
                     self.streak += 1;
                 }
                 let value = self.control(kind, id, out)?;
-                return Ok(Some(self.submit(out, serial, kind, id, value)));
+                let n = self.submit(out, serial, kind, id, value);
+                if self.s.receipt_slots != 0 {
+                    self.progress.submitted(self.queued);
+                }
+                return Ok(Some(n));
             }
-            if room < self.s.block_bytes + self.s.control_bytes {
+            if !data_fits {
                 return Ok(None);
             }
             let Some(&id) = self.ready.front() else {
@@ -655,7 +711,6 @@ impl Mux {
             }
             return Ok(Some(self.submit(out, serial, kind, id, written as u32)));
         }
-        Ok(None)
     }
 
     // Write the fixed prefix in place, leaving the borrowed payload untouched.
@@ -727,7 +782,8 @@ impl Mux {
             };
             self.peer_channel(id)?.peer_closed = true;
             self.close(now, id)?;
-            if self.channel(id)?.sent_close {
+            let c = self.channel(id)?;
+            if c.sent_close && !c.holds_delivery() {
                 self.channels.remove(&id);
             }
             end
@@ -786,6 +842,7 @@ impl Mux {
     /// the owner's reason. Discard any queued writer prefix on this session.
     pub fn broken<R>(&mut self, _now: Time, reason: &R, mut end: impl FnMut(ChannelId, &R)) {
         self.dead = true;
+        self.progress = Progress::default();
         self.ready.clear();
         self.controls.clear();
         self.queued = 0;
