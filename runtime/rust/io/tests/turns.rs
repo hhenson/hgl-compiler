@@ -201,6 +201,33 @@ fn graph(s: &Script, times: impl IntoIterator<Item = Time>, end: Time) -> (Run, 
 
 use Event::*;
 
+/// CRUN-5. A system timer would expire at once or an hour late. Rejection
+/// leaves the same run available to a wait using its supplied clock.
+#[test]
+fn system_wait_rejects_both_hour_offsets_before_admission() {
+    let system = 1_800_000_000_000_000;
+    for offset in [-3_600_000_000, 3_600_000_000] {
+        let s = Script::default();
+        s.state().now = system + offset;
+        let due = system + offset + 1_000_000;
+        let (mut run, node, inbox) = graph(&s, [due], FOREVER);
+        // The compatibility check must not even call the supplied clock.
+        s.state().broken = true;
+        let error = Loop::new(&mut run, node, inbox.clone(), Settings::default())
+            .err()
+            .expect("custom clock rejected");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("with_io"));
+        s.state().broken = false;
+        let mut turns = s.drive(&mut run, node, inbox, 1);
+        assert_eq!(turns.turn().unwrap(), Next::Cycle(due));
+        assert_eq!(s.state().steady, 1_000_000);
+        assert_eq!(s.events(), [Wait(At(due), 1), Run(due, vec![])]);
+        drop(turns);
+        run.end().unwrap();
+    }
+}
+
 /// CRUN-2, CRUN-3, CRUN-5, CSVC-1: wait to the earliest wake, admit a completion only
 /// in the following walk, then wait a microsecond for the rest at that time.
 #[test]

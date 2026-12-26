@@ -116,7 +116,7 @@ pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
 pub use refs::{Keyed, Named, Ref};
-pub use run::Run;
+pub use run::{ClockSource, Run};
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
 pub use store::Store;

@@ -571,10 +571,14 @@ nothing we queued, a task that wakes itself delays no cycle.
   reports a loop that has not turned. A panic in a task or adaptor thread ends that adaptor (`end_failed`), not the run.
 
 **By hand (#3578).** `runtime/rust/io` depends on the engine. The generated simulation carries only the engine,
-test host and value rules. `Loop::kind` reports the selected backend and `fallback` gives the setup error. The default tries io_uring on Linux with timed
-enter, fast poll, lossless completions and synchronous cancellation, falling back to readiness. Elsewhere the
-default is readiness. Linux waits on an absolute realtime timerfd alongside the sockets, macOS on an absolute
-kqueue timer (CRUN-5). Each turn takes up to 64 completions by default. An early batch waits for admission. A source
+test host and value rules. `Loop::kind` reports the selected backend and `fallback` gives the setup error.
+Linux tries io_uring with fast poll, lossless completions and synchronous cancellation. Setup probes timed
+enter and submits and reaps a NOP through the ordinary calls before taking loans. Readiness is the fallback
+and the default elsewhere. `Loop::new` requires the default real-time clock. For a supplied clock use
+`Loop::with_io` with waits on the same clock. Linux waits on an absolute realtime timerfd. On macOS the
+kqueue carries both an absolute timer and Mach calendar change notifications. The loop rechecks UTC after
+either wake, including when a full batch leaves room only for the timer (CRUN-5).
+Each turn takes up to 64 completions by default. An early batch waits for admission. A source
 takes it from `Inbox` when walked. The caller lends a socket handle per direction and a buffer per transfer and
 gets them back even on error. Admission disables linger. A cleanup error is reported separately from bytes
 transferred. `Loop::report_to` receives named slow polls and task panics. Channels, native adaptors and their

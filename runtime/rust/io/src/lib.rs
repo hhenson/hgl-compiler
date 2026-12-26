@@ -159,19 +159,61 @@ pub trait Io {
 
 /// Open the selected socket implementation. No background worker is started.
 fn sockets(kind: Kind) -> io::Result<Box<dyn Io>> {
-    let mut fallback = None;
-    if kind == Kind::Uring {
-        #[cfg(target_os = "linux")]
-        match kernel::Ring::new() {
-            Ok(ring) => return Ok(Box::new(Sockets::new(ring, None))),
-            Err(error) => fallback = Some(error),
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            fallback = Some(io::ErrorKind::Unsupported.into());
-        }
+    select::<Box<dyn Io>>(
+        kind,
+        || {
+            #[cfg(target_os = "linux")]
+            {
+                Ok(Box::new(Sockets::new(kernel::Ring::new()?, None)))
+            }
+            #[cfg(not(target_os = "linux"))]
+            Err(io::ErrorKind::Unsupported.into())
+        },
+        |fallback| Ok(Box::new(Sockets::new(readiness::Ready::new()?, fallback))),
+    )
+}
+
+fn select<T>(
+    kind: Kind,
+    ring: impl FnOnce() -> io::Result<T>,
+    readiness: impl FnOnce(Option<io::Error>) -> io::Result<T>,
+) -> io::Result<T> {
+    if kind == Kind::Readiness {
+        return readiness(None);
     }
-    Ok(Box::new(Sockets::new(readiness::Ready::new()?, fallback)))
+    match ring() {
+        Ok(io) => Ok(io),
+        Err(error) => readiness(Some(error)),
+    }
+}
+
+#[test]
+fn refused_ordinary_enter_after_timed_success_selects_readiness() {
+    use kernel::Enter::{Submit, Timed, Wait};
+    for denied in [Submit, Wait] {
+        let mut calls = Vec::new();
+        let selected = select(
+            Kind::Uring,
+            || {
+                kernel::probe(|form| {
+                    calls.push(form);
+                    if form == denied {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    Ok(())
+                })?;
+                Ok(Kind::Uring)
+            },
+            |reason| {
+                assert_eq!(reason.unwrap().kind(), io::ErrorKind::PermissionDenied);
+                Ok(Kind::Readiness)
+            },
+        )
+        .unwrap();
+        assert_eq!(selected, Kind::Readiness);
+        assert_eq!(calls, [Timed, Submit, Wait][..calls.len()]);
+        assert_eq!(calls.last(), Some(&denied));
+    }
 }
 
 /// Immediate results and results of the wait share one FIFO. Even with a
@@ -189,6 +231,7 @@ trait Backend {
 
 struct Sockets<B> {
     backend: B,
+    timer_only: Option<Box<readiness::Ready>>,
     fallback: Option<io::Error>,
     ready: VecDeque<Completion>,
 }
@@ -197,6 +240,7 @@ impl<B> Sockets<B> {
     fn new(backend: B, fallback: Option<io::Error>) -> Self {
         Self {
             backend,
+            timer_only: None,
             fallback,
             ready: VecDeque::new(),
         }
@@ -246,7 +290,18 @@ impl<B: Backend> Io for Sockets<B> {
         // A full batch before start (or before last + 1 us) leaves no
         // room. Waiting on more readable sockets then would spin.
         let result = if limit == 0 {
-            readiness::timer_only(deadline)
+            if !matches!(deadline, Deadline::At(_)) {
+                return Ok(());
+            }
+            // Same timer and calendar-change path as the socket wait,
+            // with no registrations for sockets that are already readable.
+            if self.timer_only.is_none() {
+                self.timer_only = Some(Box::new(readiness::Ready::new()?));
+            }
+            self.timer_only
+                .as_mut()
+                .unwrap()
+                .poll(deadline, 1, &mut self.ready)
         } else {
             let wait = if self.ready.is_empty() {
                 deadline

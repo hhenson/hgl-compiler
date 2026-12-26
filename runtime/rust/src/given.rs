@@ -155,6 +155,11 @@ impl Given {
         Given { store, ..self }
     }
 
+    /// Can the system interpret this run's absolute deadlines (CRUN-5)?
+    pub(crate) fn uses_system_clock(&self) -> bool {
+        self.real_time && matches!(self.clock, RunClock::Computer(_))
+    }
+
     /// The time on the wall clock, or `None` in a simulation, where there is none.
     pub(crate) fn wall_clock(&self) -> Option<Time> {
         self.real_time.then(|| self.clock.get().utc())

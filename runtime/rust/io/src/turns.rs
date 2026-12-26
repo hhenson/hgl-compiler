@@ -9,7 +9,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hgl_engine::{ComputerClock, Driver, FOREVER, HostClock, Next, NodeDesc, NodeId, Run, Time};
+use hgl_engine::{
+    ClockSource, ComputerClock, Driver, FOREVER, HostClock, Next, NodeDesc, NodeId, Run, Time,
+};
 
 use crate::{Completion, Deadline, Io, Kind, Op, Refused, sockets};
 
@@ -109,13 +111,25 @@ pub struct Loop<'a> {
 
 impl<'a> Loop<'a> {
     /// After the nodes start, open sockets for a real-time run only (SVC-28).
+    /// Kernel timers require the default system clock (CRUN-5). For a
+    /// supplied clock use [`Self::with_io`] with waits on that same clock.
     pub fn new(
         run: &'a mut Run,
         input: NodeId,
         inbox: Inbox,
         settings: Settings,
     ) -> io::Result<Self> {
-        Self::with_io(
+        if run
+            .wall_clock(ClockSource::System)
+            .map_err(io::Error::other)?
+            .is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "system timers require the default real-time clock. Use Loop::with_io for a supplied clock",
+            ));
+        }
+        Self::open(
             run,
             input,
             inbox,
@@ -136,6 +150,17 @@ impl<'a> Loop<'a> {
         meter: impl HostClock + 'static,
     ) -> io::Result<Self> {
         clock(run)?;
+        Self::open(run, input, inbox, settings, open, meter)
+    }
+
+    fn open(
+        run: &'a mut Run,
+        input: NodeId,
+        inbox: Inbox,
+        settings: Settings,
+        open: impl FnOnce() -> io::Result<Box<dyn Io>>,
+        meter: impl HostClock + 'static,
+    ) -> io::Result<Self> {
         let io = open().map_err(|error| stop_after(run, error))?;
         Ok(Self {
             run,
@@ -297,7 +322,7 @@ fn stop_after(run: &mut Run, error: io::Error) -> io::Error {
 }
 
 fn clock(run: &mut Run) -> io::Result<Time> {
-    run.wall_clock()
+    run.wall_clock(ClockSource::Run)
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "I/O requires a real-time run"))
 }

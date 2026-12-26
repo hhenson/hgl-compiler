@@ -16,6 +16,9 @@ socket2.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2.workspace = true
+
 # As in the engine, allow unsafe only at the one boundary that needs it.
 [lints.rust]
 unsafe_code = "deny"

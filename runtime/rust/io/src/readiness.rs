@@ -10,20 +10,8 @@ use mio::event::Source;
 use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token};
 
-use crate::kernel::{TIMER, Timer};
+use crate::kernel::{CALENDAR, TIMER, Timer};
 use crate::{Backend, Completion, Deadline, Done, Kind, Op};
-
-/// A full early batch leaves no room for sockets. Only the wall timer
-/// can advance the graph. Never sleep on a relative delay (CRUN-5).
-pub(super) fn timer_only(deadline: Deadline) -> io::Result<()> {
-    if let Deadline::At(_) = deadline {
-        let mut poll = Poll::new()?;
-        let timer = Timer::register(&poll)?;
-        let timeout = timer.arm(&poll, deadline)?;
-        poll.poll(&mut Events::with_capacity(1), timeout)?;
-    }
-    Ok(())
-}
 
 /// A spurious writable edge can precede connection establishment.
 fn connected(peer: io::Result<SocketAddr>) -> Option<io::Result<usize>> {
@@ -48,7 +36,7 @@ fn free_token<T>(next: &mut usize, loans: &HashMap<Token, T>) -> Token {
     loop {
         let token = Token(*next);
         *next = next.wrapping_add(1);
-        if token != TIMER && !loans.contains_key(&token) {
+        if token != TIMER && token != CALENDAR && !loans.contains_key(&token) {
             return token;
         }
     }
@@ -200,6 +188,11 @@ impl Backend for Ready {
         self.poll.poll(&mut self.events, timeout)?;
         for event in &self.events {
             let token = event.token();
+            #[cfg(target_os = "macos")]
+            if token == CALENDAR {
+                self.timer.changed()?;
+                continue;
+            }
             let Some((tag, loan)) = self.loans.remove(&token) else {
                 continue;
             };
@@ -218,11 +211,45 @@ impl Backend for Ready {
 mod tests {
     use super::*;
 
+    /// CRUN-5. Deliver a message to the real subscription port without
+    /// changing the computer's clock. Both waits must renew the subscription.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "manual macOS kqueue check"]
+    fn calendar_messages_wake_socket_and_timer_only_waits() {
+        use crate::{Io, Sockets};
+        fn backend(sockets: &Sockets<Ready>, limit: usize) -> &Ready {
+            if limit == 0 {
+                sockets.timer_only.as_deref().unwrap()
+            } else {
+                &sockets.backend
+            }
+        }
+        let mut sockets = Sockets::new(Ready::new().unwrap(), None);
+        let mut batch = Vec::new();
+        // Initialize the separate timer-only wait with a past deadline.
+        sockets.wait(Deadline::At(1), 0, &mut batch).unwrap();
+        let future = hgl_engine::HostClock::utc(&hgl_engine::ComputerClock::new()) + 3_600_000_000;
+        for limit in [1, 0] {
+            let mut previous = None;
+            for _ in 0..2 {
+                let port = backend(&sockets, limit).timer.signal_calendar().unwrap();
+                assert_ne!(previous.replace(port), Some(port));
+                sockets
+                    .wait(Deadline::At(future), limit, &mut batch)
+                    .unwrap();
+                let events = &backend(&sockets, limit).events;
+                assert!(events.iter().any(|event| event.token() == CALENDAR));
+                assert!(batch.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn wrap_skips_timer_and_outstanding_zero() {
-        let mut next = usize::MAX - 1;
+        let mut next = usize::MAX - 2;
         let loans = HashMap::from([(Token(0), "outstanding")]);
-        assert_eq!(free_token(&mut next, &loans), Token(usize::MAX - 1));
+        assert_eq!(free_token(&mut next, &loans), Token(usize::MAX - 2));
         assert_eq!(free_token(&mut next, &loans), Token(1));
     }
 

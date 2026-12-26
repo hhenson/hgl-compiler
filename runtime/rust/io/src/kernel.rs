@@ -9,9 +9,28 @@ use mio::{Poll, Token};
 
 /// Reserved for the wall timer in a readiness wait.
 pub(super) const TIMER: Token = Token(usize::MAX);
+/// A system clock change has its own token, distinct from the timer.
+pub(super) const CALENDAR: Token = Token(usize::MAX - 1);
 
 #[cfg(target_os = "linux")]
 pub(super) use linux::{Ring, Timer};
+
+/// Kernel policy can allow any subset of these enter forms. Check all
+/// three before admission, including both forms used by Ring::poll.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Enter {
+    Timed,
+    Submit,
+    Wait,
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn probe(mut enter: impl FnMut(Enter) -> io::Result<()>) -> io::Result<()> {
+    enter(Enter::Timed)?;
+    enter(Enter::Submit)?;
+    enter(Enter::Wait)
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -25,7 +44,7 @@ mod linux {
     use io_uring::{IoUring, opcode, squeue, types};
     use socket2::{Domain, SockAddr, Socket, Type};
 
-    use super::{Deadline, Duration, Poll, TIMER, io};
+    use super::{Deadline, Duration, Enter, Poll, TIMER, io, probe};
     use crate::drain::Drain;
     use crate::{Backend, Completion, Done, Kind, Op};
 
@@ -175,7 +194,7 @@ mod linux {
 
     impl Ring {
         pub(crate) fn new() -> io::Result<Self> {
-            let queue = IoUring::new(256)?;
+            let mut queue = IoUring::new(256)?;
             // Test timed enter, fast poll, lossless completions and
             // synchronous cancellation before accepting any loans.
             let params = queue.params();
@@ -186,15 +205,37 @@ mod linux {
                 return Err(io::ErrorKind::Unsupported.into());
             }
             cancel(&queue)?;
-            // A policy can allow ordinary enter but refuse EXT_ARG. Probe
-            // that exact form with no loans and a zero timeout.
-            let zero = types::Timespec::from(Duration::ZERO);
-            let args = types::SubmitArgs::new().timespec(&zero);
-            if let Err(e) = queue.submitter().submit_with_args(1, &args)
-                && e.raw_os_error() != Some(libc::ETIME)
-            {
-                return Err(e);
-            }
+            probe(|form| match form {
+                Enter::Timed => {
+                    let zero = types::Timespec::from(Duration::ZERO);
+                    let args = types::SubmitArgs::new().timespec(&zero);
+                    match queue.submitter().submit_with_args(1, &args) {
+                        Err(e) if e.raw_os_error() == Some(libc::ETIME) => Ok(()),
+                        result => result.map(drop),
+                    }
+                }
+                Enter::Submit => {
+                    // SAFETY: a NOP borrows no memory or descriptors. There
+                    // are no other requests on this freshly opened queue.
+                    unsafe { queue.submission().push(&opcode::Nop::new().build()) }
+                        .map_err(io::Error::other)?;
+                    if queue.submit()? != 1 {
+                        return Err(io::Error::other("io_uring did not submit the probe"));
+                    }
+                    Ok(())
+                }
+                Enter::Wait => {
+                    queue.submit_and_wait(1)?;
+                    let nop = queue
+                        .completion()
+                        .next()
+                        .ok_or_else(|| io::Error::other("missing io_uring probe completion"))?;
+                    if nop.result() < 0 {
+                        return Err(io::Error::from_raw_os_error(-nop.result()));
+                    }
+                    Ok(())
+                }
+            })?;
             Ok(Self {
                 queue,
                 timer: Timer::new()?,
@@ -367,18 +408,32 @@ mod linux {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) struct Timer;
+pub(super) struct Timer {
+    #[cfg(target_os = "macos")]
+    calendar: macos::Calendar,
+}
 
 #[cfg(not(target_os = "linux"))]
 impl Timer {
-    pub(super) fn register(_: &Poll) -> io::Result<Self> {
-        Ok(Self)
+    pub(super) fn register(_poll: &Poll) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            calendar: macos::Calendar::register(_poll)?,
+        })
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn signal_calendar(&self) -> io::Result<u32> {
+        self.calendar.signal()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn changed(&mut self) -> io::Result<()> {
+        self.calendar.renew()
     }
 
     #[cfg(target_vendor = "apple")]
     pub(super) fn arm(&self, poll: &Poll, deadline: Deadline) -> io::Result<Option<Duration>> {
-        use std::os::fd::AsRawFd;
-        use std::ptr;
         let at = match deadline {
             Deadline::Now => return Ok(Some(Duration::ZERO)),
             Deadline::Never => return Ok(None),
@@ -394,21 +449,7 @@ impl Timer {
             data: at.try_into().map_err(|_| io::ErrorKind::InvalidInput)?,
             udata: TIMER.0 as *mut _,
         };
-        // SAFETY: mio owns this kqueue. One initialized change, no output
-        // events and no wait. udata is only a token and never dereferenced.
-        if unsafe {
-            libc::kevent(
-                poll.as_raw_fd(),
-                &change,
-                1,
-                ptr::null_mut(),
-                0,
-                ptr::null(),
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        install(poll, change)?;
         Ok(None)
     }
 
@@ -422,5 +463,169 @@ impl Timer {
                 at.saturating_sub(ComputerClock::new().utc()).max(0) as u64,
             )),
         })
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn install(poll: &Poll, change: libc::kevent) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::ptr;
+    // SAFETY: mio owns this kqueue. One initialized change, no output
+    // events and no wait. udata is only a token and never dereferenced.
+    if unsafe {
+        libc::kevent(
+            poll.as_raw_fd(),
+            &change,
+            1,
+            ptr::null_mut(),
+            0,
+            ptr::null(),
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    //! XNU converts a calendar deadline only when the timer is armed.
+    //! A Mach host notification wakes the same kqueue if UTC changes
+    //! afterwards (CRUN-5). No dispatch queue or helper thread is needed.
+
+    use mach2::kern_return::{KERN_SUCCESS, kern_return_t};
+    use mach2::mach_init::mach_host_self;
+    use mach2::mach_port::{mach_port_allocate, mach_port_deallocate, mach_port_destroy};
+    use mach2::port::{
+        MACH_PORT_RIGHT_PORT_SET, MACH_PORT_RIGHT_RECEIVE, mach_port_right_t, mach_port_t,
+    };
+    use mach2::traps::mach_task_self;
+
+    use super::{CALENDAR, Poll, install, io};
+
+    // mach/host_notify.h, mach/mach_host.h and mach/mach_port.h. These
+    // two routines are absent from the mach2 bindings.
+    const HOST_NOTIFY_CALENDAR_CHANGE: i32 = 0;
+    unsafe extern "C" {
+        fn host_request_notification(
+            host: mach_port_t,
+            kind: i32,
+            port: mach_port_t,
+        ) -> kern_return_t;
+        fn mach_port_insert_member(
+            task: mach_port_t,
+            port: mach_port_t,
+            set: mach_port_t,
+        ) -> kern_return_t;
+    }
+
+    fn check(code: kern_return_t) -> io::Result<()> {
+        if code == KERN_SUCCESS {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "Mach calendar notification failed ({code})"
+            )))
+        }
+    }
+
+    /// An exclusively owned receive right or port set in this process.
+    struct Port(mach_port_t);
+
+    impl Port {
+        fn new(right: mach_port_right_t) -> io::Result<Self> {
+            let mut name = 0;
+            // SAFETY: libSystem has initialized this task's port. The
+            // output is writable and a successful allocation gives ownership.
+            check(unsafe { mach_port_allocate(mach_task_self(), right, &mut name) })?;
+            Ok(Self(name))
+        }
+
+        fn subscribe(set: &Self) -> io::Result<Self> {
+            let receive = Self::new(MACH_PORT_RIGHT_RECEIVE)?;
+            // SAFETY: both names are live in this task. The kernel makes
+            // a send-once right from our receive right. Release just the
+            // host reference here, including on a failed subscription.
+            unsafe {
+                check(mach_port_insert_member(mach_task_self(), receive.0, set.0))?;
+                let host = mach_host_self();
+                let result =
+                    host_request_notification(host, HOST_NOTIFY_CALENDAR_CHANGE, receive.0);
+                mach_port_deallocate(mach_task_self(), host);
+                check(result)?;
+            }
+            Ok(receive)
+        }
+    }
+
+    impl Drop for Port {
+        fn drop(&mut self) {
+            // SAFETY: each allocated name has exactly this owner. Destroying
+            // a receive right also removes its queued notification and membership.
+            unsafe {
+                mach_port_destroy(mach_task_self(), self.0);
+            }
+        }
+    }
+
+    pub(super) struct Calendar {
+        receive: Port,
+        set: Port,
+    }
+
+    impl Calendar {
+        pub(super) fn register(poll: &Poll) -> io::Result<Self> {
+            let set = Port::new(MACH_PORT_RIGHT_PORT_SET)?;
+            let receive = Port::subscribe(&set)?;
+            install(
+                poll,
+                libc::kevent {
+                    ident: set.0 as usize,
+                    filter: libc::EVFILT_MACHPORT,
+                    flags: libc::EV_ADD,
+                    fflags: 0,
+                    data: 0,
+                    udata: CALENDAR.0 as *mut _,
+                },
+            )?;
+            Ok(Self { receive, set })
+        }
+
+        #[cfg(test)]
+        pub(super) fn signal(&self) -> io::Result<mach_port_t> {
+            use mach2::message::{
+                MACH_MSG_TYPE_MAKE_SEND, MACH_SEND_MSG, MACH_SEND_TIMEOUT, mach_msg,
+                mach_msg_header_t,
+            };
+            let size = size_of::<mach_msg_header_t>() as u32;
+            let mut msg = mach_msg_header_t {
+                msgh_bits: MACH_MSG_TYPE_MAKE_SEND,
+                msgh_size: size,
+                msgh_remote_port: self.receive.0,
+                ..Default::default()
+            };
+            // SAFETY: send only the initialized header to our own receive
+            // right. MAKE_SEND creates the right for this message.
+            check(unsafe {
+                mach_msg(
+                    &mut msg,
+                    MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+                    size,
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+            })?;
+            Ok(self.receive.0)
+        }
+
+        pub(super) fn renew(&mut self) -> io::Result<()> {
+            // Subscribe again before discarding the message and before
+            // the loop re-reads UTC. Changes in the gap are then visible.
+            self.receive = Port::subscribe(&self.set)?;
+            Ok(())
+        }
     }
 }
