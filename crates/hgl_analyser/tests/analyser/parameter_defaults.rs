@@ -302,16 +302,27 @@ fn a_pack_selected_format_rejects_hex_at_the_omitting_call() {
         "{}",
         checked.report
     );
-    let (callee, arguments) = sole_call(&checked, "bad");
+    assert_pattern_input(&checked, "bad", "fixed-store:str:4:{:x}");
+}
+
+/// FN-1, FMT-3: check the sole pattern input and return its call for instance lookup.
+fn assert_pattern_input(
+    checked: &common::Checked,
+    caller: &str,
+    expected: &str,
+) -> (Callee, Vec<hgl_analyser::hir::Argument>) {
+    let (callee, arguments) = sole_call(checked, caller);
     let inputs = checked
         .program
         .call_const_inputs(&callee, &arguments)
-        .unwrap();
-    assert_eq!(inputs.len(), 1);
+        .expect(caller);
+    assert_eq!(inputs.len(), 1, "{caller}");
     assert_eq!(
         (inputs[0].slot, inputs[0].key.as_str()),
-        (0, "fixed-store:str:4:{:x}")
+        (0, expected),
+        "{caller}"
     );
+    (callee, arguments)
 }
 
 /// FN-1, FMT-3 and CTRL-16: both the selected default and an explicit
@@ -340,17 +351,7 @@ fn a_pack_selected_format_keeps_the_valid_requests() {
         ("present", "fixed-store:str:6:{:.2f}"),
         ("absent", "fixed-store:str:2:{}"),
     ] {
-        let (callee, arguments) = sole_call(&checked, caller);
-        let inputs = checked
-            .program
-            .call_const_inputs(&callee, &arguments)
-            .unwrap();
-        assert_eq!(inputs.len(), 1);
-        assert_eq!(
-            (inputs[0].slot, inputs[0].key.as_str()),
-            (0, expected),
-            "{caller}"
-        );
+        let (callee, arguments) = assert_pattern_input(&checked, caller, expected);
         let index = made
             .find_call(&checked.program, &callee, &arguments)
             .expect(caller);
