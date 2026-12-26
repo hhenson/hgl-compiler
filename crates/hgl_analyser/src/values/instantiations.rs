@@ -994,10 +994,7 @@ fn matches_requested_parameter(
     req_ty: &Type,
     open_public: &[Location],
 ) -> bool {
-    if is_open_public_param(req_ty, open_public) || *req_ty == Type::Scalar(Scalar::Any) {
-        return true;
-    }
-    if *cand_ty == Type::Scalar(Scalar::Any) {
+    if matches_request_wildcard(cand_ty, req_ty, open_public) {
         return true;
     }
     // TYPE-14: a nullable candidate parameter `T?` accepts a required `T`
@@ -1018,18 +1015,7 @@ fn matches_requested_parameter(
     // TYPE-10 (`fixed_list_for_unsized`): an unsized candidate parameter
     // `list<T>` admits a fixed-size `list<T, N>` when element types match
     // (top-level only, not inside nested element types).
-    if let (
-        Type::List {
-            element: c_elem,
-            size: None,
-        },
-        Type::List {
-            element: r_elem,
-            size: Some(r_size),
-        },
-    ) = (cand_ty, req_ty)
-        && !matches!(r_size.value, ConstantValue::Unbounded)
-    {
+    if let Some((c_elem, r_elem)) = fixed_list_elements_for_unsized(cand_ty, req_ty) {
         return types_match_exact(c_elem, r_elem, open_public);
     }
     // TYPE-3, GEN-5: a concrete struct operand, or an atomic of one, fits an
@@ -1055,10 +1041,7 @@ fn matches_requested_parameter(
 /// fixed-size `list<T, N>` for requested unsized `list<T>`, without admitting
 /// the reverse directions.
 fn matches_requested_result(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
-    if is_open_public_param(req_ty, open_public) || *req_ty == Type::Scalar(Scalar::Any) {
-        return true;
-    }
-    if *cand_ty == Type::Scalar(Scalar::Any) {
+    if matches_request_wildcard(cand_ty, req_ty, open_public) {
         return true;
     }
     // GEN-6, TYPE-14: a candidate returning `T` (or `T?`) fits requested `T?`,
@@ -1090,21 +1073,40 @@ fn matches_requested_result(cand_ty: &Type, req_ty: &Type, open_public: &[Locati
     }
     // TYPE-10: a fixed-size list result fits a requested unsized list, but an
     // unsized list result does not fit a requested fixed-size list.
-    if let (
-        Type::List {
-            element: c_elem,
-            size: Some(c_size),
-        },
-        Type::List {
-            element: r_elem,
-            size: None,
-        },
-    ) = (cand_ty, req_ty)
-        && !matches!(c_size.value, ConstantValue::Unbounded)
-    {
+    if let Some((r_elem, c_elem)) = fixed_list_elements_for_unsized(req_ty, cand_ty) {
         return types_match_exact(c_elem, r_elem, open_public);
     }
     types_match_exact(cand_ty, req_ty, open_public)
+}
+
+// At the request level, either side can be `any`. Only the requested side
+// can act as a wildcard in structural matching.
+fn matches_request_wildcard(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) -> bool {
+    is_open_public_param(req_ty, open_public)
+        || *req_ty == Type::Scalar(Scalar::Any)
+        || *cand_ty == Type::Scalar(Scalar::Any)
+}
+
+// TYPE-10: return the destination and source elements for the caller to compare.
+fn fixed_list_elements_for_unsized<'a>(
+    destination: &'a Type,
+    source: &'a Type,
+) -> Option<(&'a Type, &'a Type)> {
+    match (destination, source) {
+        (
+            Type::List {
+                element: destination_element,
+                size: None,
+            },
+            Type::List {
+                element: source_element,
+                size: Some(source_size),
+            },
+        ) if !matches!(source_size.value, ConstantValue::Unbounded) => {
+            Some((destination_element, source_element))
+        }
+        _ => None,
+    }
 }
 
 /// Structural type agreement treating any `open_public` parameter or public
