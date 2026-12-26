@@ -347,6 +347,34 @@ impl Typer<'_> {
         self.bind_value_conjuncts(declaration, generics, packs, held, found, true);
     }
 
+    /// GEN-3c, GEN-10b.1: evaluate the opposite side of an equality in
+    /// the scope of this witness. Only a known value can bind the slot.
+    fn value_offer(
+        &self,
+        constant: &SourceUse,
+        expected: &Type,
+        bindings: (&[GenericParameter], &[Argument]),
+        own: &[Location],
+        keys: &[(Location, &Argument)],
+    ) -> Option<Argument> {
+        // GEN-7c.2, GEN-17a: even a pending pack has keys.
+        // Wait for the declared value type before binding one.
+        if let [(_, Argument::Constant(_))] = keys
+            && (!crate::values::fit::whole(expected) || crate::type_facts::mentions_any(expected))
+        {
+            return None;
+        }
+        self.instance_value_with_keys(constant.view(), expected, bindings, keys)
+            .ok()
+            .filter(|value| crate::constant::worked_out(value) && !value.names_one_of(own))
+            .map(|value| {
+                Argument::Constant(Constant {
+                    text: constant.text().trim().to_string(),
+                    value,
+                })
+            })
+    }
+
     /// GEN-3c.3: return whether a nonempty view offered only refuted
     /// bindings. This distinguishes an unmet requirement from a missing
     /// input without leaving a failed trial in the call.
@@ -425,28 +453,7 @@ impl Typer<'_> {
                 // GEN-10b.1, GEN-15a: each key offers a value in view order.
                 // The rest of the condition can still rule that value out.
                 let evaluate = |keys: &[(Location, &Argument)]| {
-                    // GEN-7c.2, GEN-17a: even a pending pack has keys.
-                    // Wait for the declared value type before binding one.
-                    if let [(_, Argument::Constant(_))] = keys
-                        && (!crate::values::fit::whole(&expected)
-                            || crate::type_facts::mentions_any(&expected))
-                    {
-                        return None;
-                    }
-                    self.instance_value_with_keys(
-                        constant.view(),
-                        &expected,
-                        (generics, &resolved),
-                        keys,
-                    )
-                    .ok()
-                    .filter(|value| crate::constant::worked_out(value) && !value.names_one_of(&own))
-                    .map(|value| {
-                        Argument::Constant(Constant {
-                            text: constant.text().trim().to_string(),
-                            value,
-                        })
-                    })
+                    self.value_offer(constant, &expected, (generics, &resolved), &own, keys)
                 };
                 let value = if let Some(domain) = conjunct.iteration_domain() {
                     let Some(name) = conjunct.quantifier_name() else {
