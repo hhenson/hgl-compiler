@@ -18,12 +18,12 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::Limits;
 use hgl_source::SourceMap;
+
+use input::{parse_files, read_bundled_program, read_program};
 
 #[path = "emit/admission.rs"]
 mod admission;
@@ -61,6 +61,8 @@ mod expectations;
 mod file_order;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/input.rs"]
+mod input;
 #[path = "emit/keyed_fields.rs"]
 mod keyed_fields;
 #[path = "emit/left_out_inputs.rs"]
@@ -193,48 +195,13 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 
 /// The checked input to the printer, including locations for its diagnostics.
 fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
-    let (sources, program, diagnostics) =
-        read_program(files.iter().copied().chain(hgl_analyser::CORE_FILES));
+    let (sources, program, diagnostics) = read_bundled_program(files);
     assert!(
         !diagnostics.has_errors(),
         "the program is accepted:\n{}",
         render::to_string(&sources, &diagnostics)
     );
     (sources, program, diagnostics)
-}
-
-/// Read a complete program with the supplied Core, marked as the driver marks it.
-fn read_program<'a>(
-    files: impl Iterator<Item = (&'a str, &'a str)>,
-) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
-    let (sources, parsed, mut diagnostics) = parse_files(files);
-    let program = analyse(&parsed, &mut diagnostics);
-    (sources, program, diagnostics)
-}
-
-/// Parse files in the supplied order, before selecting rejection cases.
-fn parse_files<'a>(
-    files: impl Iterator<Item = (&'a str, &'a str)>,
-) -> (SourceMap, Vec<ParsedFile>, Diagnostics) {
-    let mut sources = SourceMap::new();
-    let mut diagnostics = Diagnostics::new();
-    let mut parsed = Vec::new();
-    for (name, text) in files {
-        let file = sources.add(name, text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
-        parsed.last_mut().unwrap().compiler_supplied = name.starts_with("<core>/");
-    }
-    (sources, parsed, diagnostics)
 }
 
 /// CAP-1, TIME-8: a selected child cannot keep a capability as ordinary
@@ -3230,20 +3197,16 @@ fn lifting_code_is_written() {
 /// unguarded `.value` of that connection is still rejected in a graph.
 #[test]
 fn a_tag_test_of_a_connection_proves_no_payload() {
-    let (sources, _, diagnostics) = read_program(
-        [(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn guarded(value: result<i64, error>) -> i64 {\n",
-                "    if is_ok(value) { value.value } else { 0 }\n",
-                "}\n",
-            ),
-        )]
-        .into_iter()
-        .chain(hgl_analyser::CORE_FILES),
-    );
+    let (sources, _, diagnostics) = read_bundled_program(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "\n",
+            "fn guarded(value: result<i64, error>) -> i64 {\n",
+            "    if is_ok(value) { value.value } else { 0 }\n",
+            "}\n",
+        ),
+    )]);
     let rendered = render::to_string(&sources, &diagnostics);
     assert!(rendered.contains("result.required_variant"), "{rendered}");
 }

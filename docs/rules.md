@@ -40,6 +40,7 @@ digest in `hgl.lock` (LIB-15d, #2356) are left.
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
 | lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |
 | hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |
+| hgl-rust | `hgl_rust`, `hgl_value_rules` | Rust emission and the shared value rules it uses |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval; the rejection cases of `check`, `doc`, `emit`, `build` and `run` |
 | driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver`, `hgl_rust_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
@@ -75,6 +76,13 @@ whose expected trace Core has still to correct, by issue.
 Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
+
+The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
+graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
+bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
+entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
+at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
+(ERR-8). Full capture and references to collections remain open.
 
 ## Grammar
 
