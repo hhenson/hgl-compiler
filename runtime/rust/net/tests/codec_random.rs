@@ -8,37 +8,103 @@ use hgl_net::codec::*;
 use model::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-// Virtual time advances at each block. On failure try coalescing blocks,
-// fewest calls first. Keep the byte stream and its boundary unchanged.
-fn schedule(action: &str, blocks: &[usize], run: impl Fn(&[usize])) {
-    if catch_unwind(AssertUnwindSafe(|| run(blocks))).is_ok() {
-        return;
+#[derive(Clone, Copy)]
+struct Case {
+    seed: u64,
+    mode: Mode,
+}
+
+impl Case {
+    // Virtual time advances at each block. Preserve the original reproducer
+    // even if a subsequent replay fails differently.
+    fn schedule(self, action: &str, blocks: &[usize], run: impl Fn(&[usize])) {
+        let fails = |sizes: &[usize]| catch_unwind(AssertUnwindSafe(|| run(sizes))).is_err();
+        if fails(blocks) {
+            let Self { seed, mode } = self;
+            eprintln!("seed {seed}, {mode:?}, {action} original blocks {blocks:?}");
+            let parts = shrink(blocks, fails);
+            panic!("seed {seed}, {mode:?}, {action} blocks {parts:?}");
+        }
     }
-    fn fails(run: &impl Fn(&[usize]), parts: &mut Vec<usize>, rest: &[usize], n: usize) -> bool {
-        if n == 1 {
-            parts.push(rest.iter().sum());
-            if catch_unwind(AssertUnwindSafe(|| run(parts))).is_err() {
-                return true;
-            }
-            parts.pop();
-        } else {
-            for end in 1..=rest.len() + 1 - n {
-                parts.push(rest[..end].iter().sum());
-                if fails(run, parts, &rest[end..], n - 1) {
-                    return true;
+}
+
+const MAX_REPLAYS: usize = 256;
+
+fn shrink(blocks: &[usize], mut fails: impl FnMut(&[usize]) -> bool) -> Vec<usize> {
+    // Each boundary can be retained or removed. For small traces try
+    // every shorter partition, fewest calls first.
+    let mut best = blocks.to_vec();
+    let boundaries = blocks.len().saturating_sub(1);
+    if boundaries <= MAX_REPLAYS.ilog2() as usize {
+        for count in 0..boundaries {
+            for mask in 0..(1usize << boundaries) {
+                if mask.count_ones() as usize != count {
+                    continue;
                 }
-                parts.pop();
+                let mut parts = vec![blocks[0]];
+                for (i, &size) in blocks[1..].iter().enumerate() {
+                    if mask & (1 << i) == 0 {
+                        *parts.last_mut().unwrap() += size;
+                    } else {
+                        parts.push(size);
+                    }
+                }
+                if fails(&parts) {
+                    return parts;
+                }
             }
         }
-        false
+        return best;
     }
-    let mut parts = Vec::new();
-    for n in 1..blocks.len() {
-        if fails(&run, &mut parts, blocks, n) {
-            panic!("{action} blocks {parts:?}");
+
+    // For longer traces join runs of adjacent blocks, starting with
+    // the entire message. Keep only joins that still reproduce the bug.
+    let mut remaining = MAX_REPLAYS;
+    let mut width = blocks.len();
+    while width > 1 {
+        let mut start = 0;
+        while start + width <= best.len() {
+            if remaining == 0 {
+                return best;
+            }
+            remaining -= 1;
+            let mut trial = best.clone();
+            let end = start + width;
+            let sum = trial[start..end].iter().sum();
+            trial.splice(start..end, [sum]);
+            if fails(&trial) {
+                best = trial;
+            } else {
+                start += 1;
+            }
+        }
+        width = width.div_ceil(2);
+    }
+    best
+}
+
+#[test]
+fn bounded_replays() {
+    // #3610. Three nine-byte texts in a list. Every boundary is required.
+    // A longer trace also exercises the budget stop.
+    for len in [43, MAX_REPLAYS + 1] {
+        let original = vec![1; len];
+        let mut replays = 0;
+        let reduced = shrink(&original, |parts| {
+            replays += 1;
+            assert!(replays <= MAX_REPLAYS);
+            parts == original
+        });
+        assert_eq!(reduced, original);
+        assert!(replays > 0);
+        if len > MAX_REPLAYS {
+            assert_eq!(replays, MAX_REPLAYS);
         }
     }
-    panic!("{action} blocks {blocks:?}");
+
+    // Two simultaneous joins are needed. A greedy single join would fail.
+    let small = [1, 2, 3, 4];
+    assert_eq!(shrink(&small, |p| p == small || p == [3, 7]), [3, 7]);
 }
 
 fn start<'a>(writer: &mut Writer<'_, &'a Value<'a>>, mode: Mode, v: &'a Value<'a>) {
@@ -48,7 +114,8 @@ fn start<'a>(writer: &mut Writer<'_, &'a Value<'a>>, mode: Mode, v: &'a Value<'a
     }
 }
 
-fn round_trip(ty: Type<'_>, mode: Mode, value: &Value<'_>, rng: &mut Random) {
+fn round_trip(ty: Type<'_>, case: Case, value: &Value<'_>, rng: &mut Random) {
+    let mode = case.mode;
     // #3614. The frozen message bound must be exact (factor 1).
     let peer = Schema::new(ty, TABLE, Settings::default()).unwrap();
     let bound = peer.encoded_len(mode, value).unwrap();
@@ -114,7 +181,7 @@ fn round_trip(ty: Type<'_>, mode: Mode, value: &Value<'_>, rng: &mut Random) {
     for width in (1..=bound).rev() {
         blocks.clear();
         blocks.resize(bound.div_ceil(width), width);
-        schedule("write", &blocks, encode);
+        case.schedule("write", &blocks, encode);
     }
 
     let decode = |sizes: &[usize]| {
@@ -134,9 +201,9 @@ fn round_trip(ty: Type<'_>, mode: Mode, value: &Value<'_>, rng: &mut Random) {
         assert!(target.0.is_empty());
     };
     for split in 0..=bound {
-        schedule("read", &[split, bound - split], decode);
+        case.schedule("read", &[split, bound - split], decode);
     }
-    schedule("read", &vec![1; bound], decode);
+    case.schedule("read", &vec![1; bound], decode);
     blocks.clear();
     let mut remaining = bound;
     while remaining > 0 {
@@ -144,23 +211,23 @@ fn round_trip(ty: Type<'_>, mode: Mode, value: &Value<'_>, rng: &mut Random) {
         blocks.push(size);
         remaining -= size;
     }
-    schedule("write", &blocks, encode);
-    schedule("read", &blocks, decode);
+    case.schedule("write", &blocks, encode);
+    case.schedule("read", &blocks, decode);
 
     // Use the ordinary budget for mutations. Otherwise the size cap
     // itself would reject trailing bytes before the grammar sees them.
-    damage::cuts(&peer, mode, &expected);
+    damage::cuts(&peer, case, &expected);
     let mut changed = expected;
     changed.push(0xff);
-    damage::trailing(&peer, mode, &changed);
+    damage::trailing(&peer, case, &changed);
     changed.pop();
     let at = rng.below(bound);
     changed[at] ^= 1 << rng.below(8);
-    damage::check("bit flip", &peer, ty, mode, &changed);
+    damage::check("bit flip", &peer, ty, case, &changed);
     let random: Vec<_> = (0..rng.below(bound + 9))
         .map(|_| rng.bits() as u8)
         .collect();
-    damage::check("random bytes", &peer, ty, mode, &random);
+    damage::check("random bytes", &peer, ty, case, &random);
 }
 
 fn exercise(seed: u64) {
@@ -170,7 +237,7 @@ fn exercise(seed: u64) {
         rng.with_type(5, false, &mut |rng, ty| {
             for m in [Mode::Value, Mode::Delta] {
                 mode = m;
-                round_trip(ty, mode, &rng.value(ty, mode), rng);
+                round_trip(ty, Case { seed, mode }, &rng.value(ty, mode), rng);
             }
         });
     }));
@@ -241,6 +308,19 @@ fn descriptions() {
     fields(&[("ask", CHOICE), ("bid", CHOICE)], ["$.bid", "$.ask"]);
     fields(&[("bid", I64), ("ask", CHOICE)], ["$.bid"; 2]);
     fields(&[("bid", Optional(&CHOICE)), ("ask", CHOICE)], ["$.bid"; 2]);
+    // hgl_std#127 (190475). Only the field type changes, with the
+    // same default representation name and number on both sides.
+    let integer = [("bid", I64), ("ask", I64)];
+    let boolean = [("bid", Bool), ("ask", I64)];
+    let [forward, reverse] = quote_differences(&integer, &boolean);
+    for diff in [&forward, &reverse] {
+        assert_eq!(diff.path, "$.bid");
+    }
+    assert_eq!(forward.local, "bid i64() [hgl/1]");
+    assert_eq!(forward.remote, "bid bool() [hgl/1]");
+    assert_eq!(reverse.local, forward.remote);
+    assert_eq!(reverse.remote, forward.local);
+
     let [added, removed] = ask_differences();
     assert_eq!(added.path, "$.ask");
     assert_eq!(removed.path, "$.ask");
@@ -262,17 +342,19 @@ fn ask_differences() -> [Difference; 2] {
         fields: &[("ticks", I64)],
     };
     let fields = [("bid", PRICE), ("ask", Optional(&PRICE))];
-    let quote = |n| {
-        let ty = QualifiedStruct {
+    quote_differences(&fields[..1], &fields)
+}
+
+fn quote_differences(left: &[(&str, Type<'_>)], right: &[(&str, Type<'_>)]) -> [Difference; 2] {
+    let [a, b] = [left, right].map(|fields| {
+        let ty = Type::QualifiedStruct {
             module: "shop",
             name: "Quote",
-            fields: &fields[..n],
+            fields,
         };
         Schema::new(ty, &[], Settings::default()).unwrap()
-    };
-    let short = quote(1);
-    let full = quote(2);
-    [(&short, &full), (&full, &short)].map(|(local, peer)| {
+    });
+    [(&a, &b), (&b, &a)].map(|(local, peer)| {
         let descriptor = peer.descriptor(local.fingerprint()).unwrap();
         local.compare(descriptor).unwrap().unwrap()
     })
