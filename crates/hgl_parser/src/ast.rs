@@ -295,13 +295,44 @@ impl ImportSet {
 
 // ---- Declarations ----
 
-/// An import or a declaration: what a file, and an unnamed test context,
-/// holds.
-///
-/// An `enum` with a value in each variant is Rust's tagged union: an
-/// `Item` is exactly one of these, and `match` asks which.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Item {
+/// Use the same variant and view pairs for each direction of the conversion.
+/// As in `ast_nodes!`, the repeated attributes carry the documentation.
+macro_rules! items {
+    ( $( $(#[$doc:meta])* $variant:ident($view:ident) ),* $(,)? ) => {
+        /// An import or a declaration: what a file, and an unnamed test context,
+        /// holds.
+        ///
+        /// An `enum` with a value in each variant is Rust's tagged union: an
+        /// `Item` is exactly one of these, and `match` asks which.
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub enum Item {
+            $(
+                $(#[$doc])*
+                $variant($view),
+            )*
+        }
+
+        impl Item {
+            /// The item `node` is, or `None` when it is something else: a second
+            /// `module` line, or tokens the parser could place nowhere.
+            pub fn cast(node: SyntaxNode) -> Option<Item> {
+                match node.kind() {
+                    $(SyntaxKind::$view => Some(Item::$variant($view { syntax: node })),)*
+                    _ => None,
+                }
+            }
+
+            /// The node of the item.
+            pub fn syntax(&self) -> &SyntaxNode {
+                match self {
+                    $(Item::$variant(item) => item.syntax(),)*
+                }
+            }
+        }
+    };
+}
+
+items! {
     /// `use ...`
     Use(UseDecl),
     /// `fn`, `const fn` or `impl fn`
@@ -341,61 +372,6 @@ pub enum Item {
     NativeAdaptor(NativeAdaptorDecl),
     /// `bind`: an application's, a module's or a test's (SVC-11)
     Bind(BindStmt),
-}
-
-impl Item {
-    /// The item `node` is, or `None` when it is something else: a second
-    /// `module` line, or tokens the parser could place nowhere.
-    pub fn cast(node: SyntaxNode) -> Option<Item> {
-        let item = match node.kind() {
-            SyntaxKind::UseDecl => Item::Use(UseDecl { syntax: node }),
-            SyntaxKind::FnDecl => Item::Function(FnDecl { syntax: node }),
-            SyntaxKind::StructDecl => Item::Struct(StructDecl { syntax: node }),
-            SyntaxKind::EnumDecl => Item::Enum(EnumDecl { syntax: node }),
-            SyntaxKind::OperatorDecl => Item::Operator(OperatorDecl { syntax: node }),
-            SyntaxKind::InstantiateDecl => Item::Instantiate(InstantiateDecl { syntax: node }),
-            SyntaxKind::NativeTypeDecl => Item::NativeType(NativeTypeDecl { syntax: node }),
-            SyntaxKind::ConstantDecl => Item::Constant(ConstantDecl { syntax: node }),
-            SyntaxKind::NativeFnDecl => Item::NativeFunction(NativeFnDecl { syntax: node }),
-            SyntaxKind::ErrorCodesDecl => Item::ErrorCodes(ErrorCodesDecl { syntax: node }),
-            SyntaxKind::TestDecl => Item::Test(TestDecl { syntax: node }),
-            SyntaxKind::TestContext => Item::TestContext(TestContext { syntax: node }),
-            SyntaxKind::RunStmt => Item::Run(RunStmt { syntax: node }),
-            SyntaxKind::StoreStmt => Item::Store(StoreStmt { syntax: node }),
-            SyntaxKind::InterfaceDecl => Item::Interface(InterfaceDecl { syntax: node }),
-            SyntaxKind::AdaptorDecl => Item::Adaptor(AdaptorDecl { syntax: node }),
-            SyntaxKind::NativeAdaptorDecl => {
-                Item::NativeAdaptor(NativeAdaptorDecl { syntax: node })
-            }
-            SyntaxKind::BindStmt => Item::Bind(BindStmt { syntax: node }),
-            _ => return None,
-        };
-        Some(item)
-    }
-
-    /// The node of the item.
-    pub fn syntax(&self) -> &SyntaxNode {
-        match self {
-            Item::Use(item) => item.syntax(),
-            Item::Function(item) => item.syntax(),
-            Item::Struct(item) => item.syntax(),
-            Item::Enum(item) => item.syntax(),
-            Item::Operator(item) => item.syntax(),
-            Item::Instantiate(item) => item.syntax(),
-            Item::NativeType(item) => item.syntax(),
-            Item::Constant(item) => item.syntax(),
-            Item::NativeFunction(item) => item.syntax(),
-            Item::ErrorCodes(item) => item.syntax(),
-            Item::Test(item) => item.syntax(),
-            Item::TestContext(item) => item.syntax(),
-            Item::Run(item) => item.syntax(),
-            Item::Store(item) => item.syntax(),
-            Item::Interface(item) => item.syntax(),
-            Item::Adaptor(item) => item.syntax(),
-            Item::NativeAdaptor(item) => item.syntax(),
-            Item::Bind(item) => item.syntax(),
-        }
-    }
 }
 
 impl FnDecl {
