@@ -422,31 +422,33 @@ fn a_member_takes_96_bytes_beside_its_key_and_frame() {
 /// made for the slots, even when the host's lists have just doubled.
 #[test]
 fn clearing_every_split_value_stays_within_the_member_budget() {
-    use common::keyed::{child, mapped};
+    use common::keyed::child;
     use common::members::{Act::Set, Clears, dict};
     use hgl_engine::Dict;
 
     // Include the first slots after the result, member and split lists
     // grow, and sizes where the extra set alone used to break the limit.
-    let cases: &[(i64, bool)] = if cfg!(miri) {
-        &[(400, false), (400, true)]
+    // Each case gives the key count, split count and number of chained children.
+    let cases: &[(i64, usize, i64)] = if cfg!(miri) {
+        &[(400, 1, 1), (400, 2, 1)]
     } else {
         &[
-            (32, false),
-            (98, false),
-            (167, true),
-            (321, false),
-            (577, true),
-            (641, true),
-            (1_025, true),
-            (1_153, true),
-            (1_281, true),
-            (4_105, false),
-            (132_000, false),
-            (139_712, true),
+            (32, 1, 1),
+            (98, 1, 1),
+            (167, 2, 1),
+            (321, 1, 1),
+            (577, 2, 1),
+            (641, 2, 1),
+            (641, 2, 2),
+            (1_025, 2, 1),
+            (1_153, 2, 1),
+            (1_281, 2, 1),
+            (4_105, 1, 1),
+            (132_000, 1, 1),
+            (139_712, 2, 1),
         ]
     };
-    for &(keys, two_splits) in cases {
+    for &(keys, splits, children) in cases {
         let [(base_clear, base_bytes), (clear, bytes)] = [false, true].map(|map| {
             let mut wiring = Wiring::new();
             let all = |value| (0..keys).map(|key| Set(key, value)).collect();
@@ -454,14 +456,15 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
             let values = wiring.map(MAP, Join::Inner, (source,), |inner, (x,)| {
                 inner.node::<Clears>((), (x,))
             });
+            let chain = |inner: &mut Wiring, x| (0..children).fold(x, |x, _| child(inner, x));
             let result = if !map {
                 values
-            } else if two_splits {
+            } else if splits == 2 {
                 wiring.map(MAP, Join::Inner, (source, values), |inner, (_, x)| {
-                    child(inner, x)
+                    chain(inner, x)
                 })
             } else {
-                mapped(&mut wiring, values)
+                wiring.map(MAP, Join::Inner, (values,), |inner, (x,)| chain(inner, x))
             };
             wiring.result(result);
             let plan = Arc::new(wiring.plan());
@@ -479,15 +482,14 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
             run.end().unwrap();
             (clear, held.bytes)
         });
-        let frame = (MEMBER as u64).next_multiple_of(16) as i64;
+        // The start time and due word are shared by all children.
+        let size = 16 + children * (MEMBER - 16);
+        let frame = (size as u64).next_multiple_of(16) as i64;
         let host = (bytes - base_bytes) as f64 / keys as f64 - (frame + 8) as f64;
         let extra = clear - base_clear;
-        let splits = if two_splits {
-            "two splits"
-        } else {
-            "one split"
-        };
-        println!("{keys} keys, {splits}, {extra:?} on clear, {host:.2} bytes beside key and frame");
+        println!(
+            "{keys} keys, splits={splits}, {frame} B frame, {extra:?} on clear, {host:.2} bytes beside key and frame"
+        );
         assert_eq!(extra, NOTHING);
         assert!(host <= 96.0, "{host} bytes for a member of {keys}");
     }

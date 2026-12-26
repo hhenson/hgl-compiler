@@ -524,19 +524,24 @@ impl Template {
     fn make_room(&self, own: &mut State, slot: u32) {
         let members = slot as usize + 1;
         if own.members.len() < members {
-            // G2. Stagger the three growth points in whole slab blocks.
-            // When the result doubles at 8 blocks, give members room for
-            // 9 and slots for 10. Subsequent doublings stay apart, leaving
-            // at most a quarter extra here when the result grows.
+            let splits = self.splits.len();
+            // G2. Stagger the first growth after eight whole slab blocks.
+            // While the result doubles to 16, members grow to 9 and the
+            // split slots to 10, so neither doubles with the result.
             if members > own.members.capacity() {
                 let block = crate::places::slots(crate::places::place(slot).0) as usize;
                 if own.members.len() == 8 * block {
                     own.members.reserve_exact(block);
-                    own.slots.reserve_exact(2 * block * self.splits.len());
+                    own.slots.reserve_exact(2 * block * splits);
                 }
+            } else if members * splits > own.slots.capacity() {
+                // Members have since doubled to 18 blocks. Match that room
+                // instead of growing to 20. Both lists then double together.
+                let room = own.members.capacity() - own.members.len();
+                own.slots.reserve_exact(room * splits);
             }
             own.members.resize(members, Member::default());
-            own.slots.resize(members * self.splits.len(), ABSENT);
+            own.slots.resize(members * splits, ABSENT);
             own.changed_splits.grow(members);
             own.due.grow(members);
         }
