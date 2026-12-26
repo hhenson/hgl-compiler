@@ -10,7 +10,10 @@ See the [generic stats example](../../examples/generic-stats/README.md).
 
 - Each manifest supplies its own `source` directories (LIB-6). Only `test`
   adds the project's `tests` and libraries marked `test` in the lock.
-  A library contributes only its `source`.
+  A library contributes only its `source`. After checking dependencies,
+  the CLI resolves links in each selected root and its manifest directory.
+  It rejects a root outside that directory or a root that is not a directory,
+  naming the manifest and key. Discovery keeps the original spelling.
 - Before source discovery, the CLI checks `hgl.lock` against both project
   tables and each path library's dependencies (LIB-10). Projects with no
   dependencies can omit the lock. A path entry uses the local directory.

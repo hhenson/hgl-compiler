@@ -111,6 +111,10 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         &mut warnings,
     )
     .map_err(failure)?;
+    // Resolve directories only after lock, cache and compiler checks (LIB-10 to LIB-13).
+    for root in &args.roots {
+        check_manifest_root(root).map_err(failure)?;
+    }
     args.directory = Some(project.directory().to_path_buf());
     for warning in warnings {
         eprintln!("hgl: {warning}");
@@ -270,6 +274,30 @@ fn root(tree: &Arc<Tree>, path: &Path) -> SourcePath {
         path: tree.directory.join(path),
         tree: Some(Arc::clone(tree)),
     }
+}
+
+/// LIB-6: the manifest reader checks the spelling. Resolve links in both
+/// paths here, keeping the written root for discovery and diagnostics.
+fn check_manifest_root(root: &SourcePath) -> Result<(), String> {
+    let tree = root.tree.as_ref().expect("a manifest root has a tree");
+    let key = if tree.kind == TreeKind::Tests {
+        "tests"
+    } else {
+        "source"
+    };
+    let file = tree.directory.join(MANIFEST_FILE);
+    let path = root.path.display();
+    let at = format!("{}: `{key}`", file.display());
+    let failed = |error: io::Error| format!("{at}: cannot resolve `{path}`: {error}");
+    let directory = tree.directory.canonicalize().map_err(failed)?;
+    let target = root.path.canonicalize().map_err(failed)?;
+    if !target.starts_with(directory) {
+        return Err(format!("{at}: `{path}` leaves the manifest's directory"));
+    }
+    if !target.metadata().map_err(failed)?.is_dir() {
+        return Err(format!("{at}: `{path}` is not a directory"));
+    }
+    Ok(())
 }
 
 /// LIB-14: UNIT-2 points at the module path of the failed import. Match

@@ -31,7 +31,7 @@ pub fn read_source(path: &Path) -> Result<Vec<u8>, ExitCode> {
     })
 }
 
-/// The source files of a program: each root that is a file, and every
+/// The source files of a program: each explicit file root, and every
 /// `.hgl` file under each root that is a directory.
 ///
 /// The compiler finds a module by the `module` line of its files, so the
@@ -79,7 +79,8 @@ pub fn discover_sources(
         visit(&path, &identity, &found[index].path);
     };
     for root in roots {
-        if root.path.is_file() {
+        // LIB-6, LIB-12: only a root given on the command line can be a file.
+        if root.tree.is_none() && root.path.is_file() {
             add(root.path.clone(), root, &mut found);
             continue;
         }

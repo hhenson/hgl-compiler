@@ -660,8 +660,10 @@ executable cases: 16 passed, 0 failed, 0 not run
 case as `hgl test` does ([TST-13][tests]): the error its annotation
 expects is counted and the program is accepted. Run this from the example
 directory. Its [hgl.toml](hgl.toml) sets `source = ["."]`, so `hgl check`
-finds the source without a directory argument. This project uses only
-core and needs no lock file.
+finds the source without a directory argument. Both `source` and `tests`
+name directories inside the project, including when reached through a link.
+To check the file directly, run `hgl check generic_stats.hgl`. This project
+uses only core and needs no lock file.
 
 ```console
 $ hgl check
