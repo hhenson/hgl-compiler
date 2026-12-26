@@ -2,6 +2,8 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
+use std::collections::{HashMap, HashSet};
+
 use super::SourceUse;
 use crate::body::{
     Slot, Term, TokenSite, Use,
@@ -26,8 +28,7 @@ use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
 use crate::hir::{
-    self, Callee, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt,
-    ValueCategory,
+    self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
 };
 use crate::program::{LocalKind, Program};
 use crate::program_tables::Entry;
@@ -1770,18 +1771,7 @@ impl<'a> Typer<'a> {
     /// How many members the enum `ty` has; `None` for a type that is no
     /// enum.
     pub(super) fn enum_members(&self, ty: &Type) -> Option<usize> {
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
-            return None;
-        };
-        match self.env.program.modules[*module].details.get(*declaration) {
-            Some(Detail::Enum(read)) => Some(read.members.len()),
-            _ => None,
-        }
+        enum_members(self.env.program, ty)
     }
 
     /// CTRL-12 and CTRL-15: the selector chooses the type of every label.
@@ -1951,7 +1941,15 @@ impl<'a> Typer<'a> {
                         let at = label.at;
                         self.report_failed_constant(written.view(), &of, at, "a `switch` label");
                     }
-                    let constant = read.ok();
+                    // CTRL-6, GEN-7 I8: a reread judges both duplicates
+                    // and return paths here, before placing the body.
+                    let constant = match read.ok() {
+                        Some(ConstantValue::Unevaluated) => {
+                            configured_label(self.env.program, &label, self.env.instance())
+                                .or(Some(ConstantValue::Unevaluated))
+                        }
+                        other => other,
+                    };
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };
                     let value = constant.as_ref().and_then(|constant| {
                         children::label(self.env.program, constant, case_type)
@@ -2029,15 +2027,14 @@ impl<'a> Typer<'a> {
         // repeats a label has rejected for it: the value that label leaves
         // out is no second error (ERR-9).
         let declared = self.env.instance().is_empty();
-        let settled = if declared {
-            cases
-                .iter()
-                .filter(|case| settled_by_instance(case))
-                .count()
-        } else {
-            repeats
-        };
-        let distinct = !covers && settled > 0 && left_out.is_some_and(|left| settled >= left);
+        let distinct = !covers
+            && left_out.is_some_and(|left| {
+                if declared {
+                    covers_remaining(&cases, left)
+                } else {
+                    repeats >= left
+                }
+            });
         if distinct && declared {
             self.defer_use(node, Entry::ValueCheck, at);
         }
@@ -2309,6 +2306,136 @@ pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagno
     .with_related(first, "first here")
 }
 
+fn enum_members(program: &Program, ty: &Type) -> Option<usize> {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    match program.modules[*module].details.get(*declaration) {
+        Some(Detail::Enum(read)) => Some(read.members.len()),
+        _ => None,
+    }
+}
+
+/// GEN-7 I8: in a declaration, each label settled by an instance must
+/// take a distinct remaining value for that instance to be valid.
+fn covers_remaining(cases: &[hir::Case], left: usize) -> bool {
+    cases
+        .iter()
+        .filter(|case| settled_by_instance(case))
+        .count()
+        >= left
+}
+
+/// CTRL-6: do the labels alone cover the selector? A placed graph must
+/// prove coverage from its resolved values. A declaration may also use
+/// the distinctness required of every valid instance (GEN-7 I8).
+pub(crate) fn covers_every_value(
+    program: &Program,
+    selector: &Expr,
+    cases: &[hir::Case],
+    declared: bool,
+) -> bool {
+    let boolean = selector.ty == Type::Scalar(Scalar::Bool);
+    let size = if boolean {
+        2
+    } else if let Some(members) = enum_members(program, &selector.ty) {
+        members
+    } else {
+        return false;
+    };
+    let mut covered = HashSet::new();
+    let mut pending = 0;
+    for case in cases {
+        // A configured label can already have a value even if a skipped
+        // operand names a parameter. Only unresolved cases can add to it.
+        match case.resolved_label(program, declared) {
+            Some(Label::Bool(side)) if boolean => {
+                covered.insert(usize::from(side));
+            }
+            Some(Label::Member(member))
+                if !boolean && case.label.ty == selector.ty && member < size =>
+            {
+                covered.insert(member);
+            }
+            None if declared && settled_by_instance(case) => pending += 1,
+            _ => {}
+        }
+    }
+    covered.len() + pending >= size
+}
+
+/// CTRL-6, EXPR-13: the configured symbols a switch label can need.
+/// Follow the labels' input edges once per owner, including nested uses.
+pub(super) fn label_symbols(tree: &crate::body::BodyStore) -> HashMap<&'static str, usize> {
+    use crate::body::terms::{CoreName, Role};
+    let mut symbols = HashMap::new();
+    for owner in &tree.owners {
+        let labels = owner
+            .terms
+            .iter()
+            .flat_map(|term| match term {
+                Term::Select { arms, .. } => arms.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|arm| match arm.test {
+                Match::Label(label) => Some(label),
+                _ => None,
+            });
+        for reached in crate::body::walk::reached(owner, labels) {
+            let Term::Apply {
+                head: Head::Identity(symbol),
+                inputs,
+            } = owner.term(reached.term)
+            else {
+                continue;
+            };
+            let operands = match symbol {
+                CoreName::Binary(_) => 2,
+                CoreName::Unary(_) => 1,
+                _ => continue,
+            };
+            if inputs
+                .iter()
+                .any(|input| matches!(input.role, Role::Configuration(_)))
+            {
+                symbols.insert(symbol.identity(), operands);
+            }
+        }
+    }
+    symbols
+}
+
+/// EXPR-13, CTRL-6: convert the selected implementation's result just
+/// like a literal or enum member supplied by placement.
+fn configured_label(
+    program: &Program,
+    label: &Expr,
+    instance: &[(Location, Argument)],
+) -> Option<ConstantValue> {
+    let result = crate::known_constants::configured_label(program, label, instance)?;
+    placed_label_constant(program, &result, 0, &mut HashMap::new())
+}
+
+impl hir::Case {
+    /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
+    /// value. Only a placed label needs its module constants followed again.
+    pub(crate) fn resolved_label(&self, program: &Program, declared: bool) -> Option<Label> {
+        if let Some(value) = &self.value {
+            return Some(value.clone());
+        }
+        if !declared && let Some(value) = placed_label_value(program, &self.label) {
+            return Some(value);
+        }
+        configured_label(program, &self.label, &[])
+            .and_then(|constant| children::label(program, &constant, &self.label.ty))
+    }
+}
+
 /// CTRL-6 in an instance: every `switch` of the placed body is judged
 /// by its labels' resolved values. The generic pass could not judge a
 /// label that names a generic value parameter (CTRL-12), itself or in
@@ -2330,11 +2457,7 @@ pub(crate) fn check_instance_switch_labels(
             // one it could not, the value the placed label expression
             // comes to in this instance, read as the constant reader
             // reads one.
-            let Some(value) = case
-                .value
-                .clone()
-                .or_else(|| placed_label_value(program, &case.label))
-            else {
+            let Some(value) = case.resolved_label(program, false) else {
                 continue;
             };
             match seen.iter().find(|(other, _)| *other == value) {
@@ -2360,7 +2483,7 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
         };
         for case in cases {
             if case.value.is_none() {
-                case.value = placed_label_value(program, &case.label);
+                case.value = case.resolved_label(program, false);
             }
         }
     });
@@ -2373,8 +2496,8 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
 /// expression of those, which the reader's combiners fold. `None` for
 /// one the instance still does not resolve, which stays unjudged
 /// (CTRL-6, "compared by resolved value").
-pub(super) fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
-    placed_label_constant(program, label, 0)
+fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
+    placed_label_constant(program, label, 0, &mut HashMap::new())
         .and_then(|constant| children::label(program, &constant, &label.ty))
 }
 
@@ -2391,7 +2514,12 @@ const LABEL_CONSTANT_LINKS: usize = 256;
 /// combiners fold. `links` is how many module constants the value has
 /// been followed through. `None` for one that is still not valued, a
 /// constant a `const fn` computes among them (#240).
-fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Option<ConstantValue> {
+fn placed_label_constant(
+    program: &Program,
+    label: &Expr,
+    links: usize,
+    known: &mut HashMap<(usize, usize), Option<ConstantValue>>,
+) -> Option<ConstantValue> {
     if links > LABEL_CONSTANT_LINKS {
         return None;
     }
@@ -2420,6 +2548,10 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
             module,
             declaration,
         } => {
+            let id = (*module, *declaration);
+            if let Some(value) = known.get(&id) {
+                return value.clone();
+            }
             let value = &program
                 .modules
                 .get(*module)?
@@ -2427,54 +2559,26 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
                 .get(*declaration)?
                 .as_ref()?
                 .value;
-            placed_label_constant(program, value, links + 1)
+            // UNIT-13: mark an active read to break cycles, then reuse
+            // its answer on every path through this label's constants.
+            known.insert(id, None);
+            let read = placed_label_constant(program, value, links + 1, known);
+            known.insert(id, read.clone());
+            read
         }
         // A symbol the instance placed among the constants; the
         // reader's own combiners fold it where the operands are valued
         // (NUM-1, NUM-3, OPS-1).
-        ExprKind::Call {
-            callee: Callee::Candidate { .. },
-            arguments,
-            form: hir::Form::Binary(operator),
-            ..
-        } => {
-            let operand = |parameter: usize| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .and_then(|argument| placed_label_constant(program, &argument.value, links))
-            };
-            Some(crate::constant::combined(
-                *operator,
-                &operand(0)?,
-                &operand(1)?,
-            ))
-        }
-        ExprKind::Unary { operator, operand } => Some(crate::constant::negated_or_not(
-            *operator,
-            &placed_label_constant(program, operand, links)?,
-        )),
-        ExprKind::Binary {
-            operator,
-            left,
-            right,
-            ..
-        } => Some(crate::constant::combined(
-            *operator,
-            &placed_label_constant(program, left, links)?,
-            &placed_label_constant(program, right, links)?,
-        )),
-        ExprKind::Call {
-            callee: Callee::Candidate { .. },
-            arguments,
-            form: hir::Form::Unary(operator),
-            ..
-        } => {
-            let operand = arguments
-                .iter()
-                .find(|argument| argument.parameter == Some(0))
-                .and_then(|argument| placed_label_constant(program, &argument.value, links))?;
-            Some(crate::constant::negated_or_not(*operator, &operand))
+        _ if crate::known_constants::builtin_operation(program, label) => {
+            if let Some((operator, left, right)) = label.kind.binary() {
+                let left = placed_label_constant(program, left, links, known)?;
+                let right = placed_label_constant(program, right, links, known)?;
+                Some(crate::constant::combined(operator, &left, &right))
+            } else {
+                let (operator, operand) = label.kind.unary()?;
+                let operand = placed_label_constant(program, operand, links, known)?;
+                Some(crate::constant::negated_or_not(operator, &operand))
+            }
         }
         _ => None,
     }
