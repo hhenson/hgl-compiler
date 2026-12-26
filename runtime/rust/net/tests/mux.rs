@@ -1,10 +1,11 @@
 //! #3530. Constant-rate, ordered carrier with virtual time.
-use hgl_net::mux::{Event, Fill, HEADER, Mux, Settings};
+use hgl_net::mux::{ABORT_BYTES, Event, Fill, HEADER, Mux, Offer, Settings, Size, record_channel};
 use hgl_net::{ChannelId, ProcessId, SessionId, Time};
 use std::collections::VecDeque;
 use std::time::Duration;
 
 const NOW: Time = Time(Duration::ZERO);
+const REASON: [u8; ABORT_BYTES] = [0xff, 0, 42, 1, 2, 3, 4, 5, 6, 0x80];
 
 fn pair(s: Settings) -> (Mux, Mux) {
     let make = |a, b| Mux::new(s, SessionId(9), ProcessId(a), ProcessId(b)).unwrap();
@@ -12,7 +13,7 @@ fn pair(s: Settings) -> (Mux, Mux) {
 }
 
 fn control(m: &mut Mux, now: Time) -> Option<Vec<u8>> {
-    let mut out = [0; HEADER];
+    let mut out = [0; HEADER + 12];
     let n = m
         .poll(now, &mut out, |_, _| panic!("unexpected data"))
         .unwrap()?;
@@ -20,10 +21,16 @@ fn control(m: &mut Mux, now: Time) -> Option<Vec<u8>> {
     Some(out[..n].to_vec())
 }
 
+fn accept(a: &mut Mux, b: &mut Mux, id: ChannelId) {
+    let reply = control(b, NOW).unwrap();
+    assert_eq!(a.receive(NOW, &reply), Ok(Event::Accepted(id)));
+}
+
 fn connect(a: &mut Mux, b: &mut Mux) -> ChannelId {
     let id = a.open(NOW).unwrap();
     let open = control(a, NOW).unwrap();
     assert_eq!(b.receive(NOW, &open), Ok(Event::Opened(id)));
+    accept(a, b, id);
     id
 }
 
@@ -182,6 +189,22 @@ fn data(m: &mut Mux, expected: ChannelId, bytes: &[u8], more: bool) -> Vec<u8> {
     out[..n].to_vec()
 }
 
+fn undrained(m: &mut Mux, expected: ChannelId, len: usize, byte: u8) -> Vec<u8> {
+    let mut out = vec![0; HEADER + len];
+    let n = m
+        .poll(NOW, &mut out, |id, buf| {
+            assert_eq!((id, buf.len()), (expected, len));
+            buf.fill(byte);
+            Fill {
+                written: len,
+                more: true,
+            }
+        })
+        .unwrap();
+    assert_eq!(n, Some(HEADER + len));
+    out
+}
+
 fn idle(m: &mut Mux) {
     assert_eq!(
         m.poll(NOW, &mut [0; HEADER + 8], |_, _| panic!("early encode")),
@@ -210,6 +233,8 @@ fn both_ends_open_and_write_without_reusing_numbers() {
             a.receive(NOW, &control(&mut b, NOW).unwrap()),
             Ok(Event::Opened(y))
         );
+        accept(&mut a, &mut b, x);
+        accept(&mut b, &mut a, y);
         assert!(a.open(NOW).is_err());
         assert!(b.open(NOW).is_err());
         a.ready(NOW, y).unwrap();
@@ -257,18 +282,7 @@ fn stalled_reader_only_stops_its_channel() {
     let grant = control(&mut b, NOW).unwrap();
     idle(&mut b);
     assert_eq!(a.receive(NOW, &grant), Ok(Event::Credit(x)));
-    let mut out = [0; HEADER + 8];
-    assert_eq!(
-        a.poll(NOW, &mut out, |id, buf| {
-            assert_eq!((id, buf.len()), (x, 3));
-            buf.fill(42);
-            Fill {
-                written: 3,
-                more: true,
-            }
-        }),
-        Ok(Some(HEADER + 3))
-    );
+    let out = undrained(&mut a, x, 3, 42);
     assert_eq!(
         b.receive(NOW, &out[..HEADER + 3]),
         Ok(Event::Data(x, &[42; 3]))
@@ -355,18 +369,7 @@ fn reserved_controls_follow_the_frozen_prefix_and_precede_new_bulk() {
     a.receive(NOW, &data(&mut b, y, b"ok", false)).unwrap();
     a.ready(NOW, x).unwrap();
     a.ready(NOW, y).unwrap();
-    let mut first = [0; HEADER + 8];
-    assert_eq!(
-        a.poll(NOW, &mut first, |id, buf| {
-            assert_eq!(id, x);
-            buf.fill(1);
-            Fill {
-                written: buf.len(),
-                more: true,
-            }
-        }),
-        Ok(Some(first.len()))
-    );
+    let first = undrained(&mut a, x, 8, 1);
     idle(&mut a);
     a.drained(NOW, 1).unwrap();
     a.heartbeat(NOW).unwrap();
@@ -391,6 +394,7 @@ fn reserved_controls_follow_the_frozen_prefix_and_precede_new_bulk() {
         assert_eq!(b.receive(NOW, record), Ok(event));
     }
     a.drained(NOW, a.queued()).unwrap();
+    accept(&mut a, &mut b, z);
     assert_eq!(
         b.receive(NOW, &data(&mut a, y, b"next", false)),
         Ok(Event::Data(y, b"next"))
@@ -532,6 +536,7 @@ fn peer_limits_and_malformed_records_are_atomic() {
         assert!(b.receive(NOW, &bad).is_err());
     }
     assert_eq!(b.receive(NOW, &open), Ok(Event::Opened(x)));
+    accept(&mut a, &mut b, x);
     a.ready(NOW, x).unwrap();
     let msg = data(&mut a, x, b"123", true);
     let mut bad = msg.clone();
@@ -551,18 +556,19 @@ fn peer_limits_and_malformed_records_are_atomic() {
     assert!(a.receive(NOW, &inflated).is_err());
     assert_eq!(a.receive(NOW, &grant), Ok(Event::Credit(x)));
     assert_eq!(b.receive(NOW, &excess), Ok(Event::Data(x, b"4")));
-    a.open(NOW).unwrap();
+    let other = a.open(NOW).unwrap();
     let second = control(&mut a, NOW).unwrap();
-    assert_eq!(
-        b.receive(NOW, &second),
-        Err(hgl_net::Error::TooLong { asked: 2, limit: 1 })
-    );
-    let mut reused = second;
+    let mut reused = second.clone();
     reused[17..25].copy_from_slice(&x.0.to_be_bytes());
     assert!(matches!(
         b.receive(NOW, &reused),
         Err(hgl_net::Error::Malformed(_))
     ));
+    assert_eq!(b.receive(NOW, &second), Ok(Event::Rejected(other)));
+    assert_eq!(
+        a.receive(NOW, &control(&mut b, NOW).unwrap()),
+        Ok(Event::Rejected(other))
+    );
 }
 
 // #3530.6. Local opens and closes remain live until the peer ends them.
@@ -599,23 +605,15 @@ fn carrier_envelopes_count_until_the_last_byte_drains() {
     let mut out = [0; HEADER + 4];
     assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
     assert_eq!(b.receive(NOW, &out[..HEADER]), Ok(Event::Opened(id)));
+    accept(&mut a, &mut b, id);
+    b.drained(NOW, 7).unwrap();
     assert_eq!(a.queued(), h);
     a.ready(NOW, id).unwrap();
     a.drained(NOW, h - 1).unwrap();
     idle(&mut a);
     a.drained(NOW, 1).unwrap();
-    assert_eq!(
-        a.poll(NOW, &mut out, |_, buf| {
-            assert_eq!(buf.len(), 4);
-            buf.fill(3);
-            Fill {
-                written: 4,
-                more: true,
-            }
-        }),
-        Ok(Some(HEADER + 4))
-    );
-    assert_eq!(b.receive(NOW, &out), Ok(Event::Data(id, &[3; 4])));
+    let record = undrained(&mut a, id, 4, 3);
+    assert_eq!(b.receive(NOW, &record), Ok(Event::Data(id, &[3; 4])));
     a.heartbeat(NOW).unwrap();
     assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
     assert_eq!(a.queued(), s.queue_bytes);
@@ -673,4 +671,553 @@ fn invalid_limits_and_fills_never_spend_a_turn() {
         b.receive(NOW, &data(&mut a, x, b"still ok", false)),
         Ok(Event::Data(x, b"still ok"))
     );
+}
+
+// #3530.1. Both contenders reserve the last slot. Neither can send on
+// speculation and a refusal affects only the new number.
+#[test]
+fn crossed_last_slot_keeps_the_old_channel_alive() {
+    let (mut a, mut b) = pair(Settings {
+        channels: 2,
+        ..small()
+    });
+    let old = connect(&mut a, &mut b);
+    let x = a.open(NOW).unwrap();
+    let y = b.open(NOW).unwrap();
+    a.ready(NOW, x).unwrap();
+    b.ready(NOW, y).unwrap();
+    let left = control(&mut a, NOW).unwrap();
+    let right = control(&mut b, NOW).unwrap();
+    idle(&mut a);
+    idle(&mut b);
+    assert_eq!(b.receive(NOW, &left), Ok(Event::Rejected(x)));
+    assert_eq!(a.receive(NOW, &right), Ok(Event::Rejected(y)));
+    let no_y = control(&mut a, NOW).unwrap();
+    let no_x = control(&mut b, NOW).unwrap();
+    a.ready(NOW, old).unwrap();
+    let msg = data(&mut a, old, b"live", false);
+    assert_eq!(b.receive(NOW, &no_y), Ok(Event::Rejected(y)));
+    assert_eq!(b.receive(NOW, &msg), Ok(Event::Data(old, b"live")));
+    assert_eq!(a.receive(NOW, &no_x), Ok(Event::Rejected(x)));
+    b.ready(NOW, old).unwrap();
+    assert_eq!(
+        a.receive(NOW, &data(&mut b, old, b"back", false)),
+        Ok(Event::Data(old, b"back"))
+    );
+    assert!(connect(&mut a, &mut b) > x);
+}
+
+// #3530.3. Envelope bounds are local to each writer.
+#[test]
+fn asymmetric_envelopes_share_the_wire_limit() {
+    let (mut a, _) = pair(Settings {
+        envelope_bytes: 1,
+        ..small()
+    });
+    let (_, mut b) = pair(Settings {
+        envelope_bytes: 2,
+        ..small()
+    });
+    let x = connect(&mut a, &mut b);
+    a.ready(NOW, x).unwrap();
+    b.ready(NOW, x).unwrap();
+    let left = undrained(&mut a, x, 7, 1);
+    let right = undrained(&mut b, x, 6, 2);
+    assert_eq!(b.receive(NOW, &left), Ok(Event::Data(x, &[1; 7])));
+    assert_eq!(a.receive(NOW, &right), Ok(Event::Data(x, &[2; 6])));
+    assert_eq!(a.queued(), 1 + HEADER + 8);
+    assert_eq!(b.queued(), 2 + HEADER + 8);
+}
+
+// #3530.5, #3546.5. A real write is distinct from a later drain receipt.
+#[test]
+fn resumed_writes_retract_only_the_pending_heartbeat() {
+    let s = Settings {
+        block_bytes: HEADER + 8,
+        control_bytes: HEADER,
+        queue_bytes: 2 * HEADER + 8,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    let id = connect(&mut a, &mut b);
+    a.ready(NOW, id).unwrap();
+    let msg = undrained(&mut a, id, 8, 9);
+    let second = a.open(NOW).unwrap();
+    let mut open = [0; HEADER];
+    assert_eq!(a.poll(NOW, &mut open, |_, _| panic!()), Ok(Some(HEADER)));
+    assert_eq!(a.queued(), s.queue_bytes);
+    a.heartbeat(NOW).unwrap();
+    idle(&mut a);
+    let later = NOW.after(Duration::from_secs(1));
+    a.cancel_heartbeat(later);
+    a.drained(later, s.queue_bytes).unwrap();
+    idle(&mut a);
+    assert_eq!(b.receive(later, &msg), Ok(Event::Data(id, &[9; 8])));
+    assert_eq!(b.receive(later, &open), Ok(Event::Opened(second)));
+    a.heartbeat(later).unwrap();
+    assert_eq!(
+        b.receive(later, &control(&mut a, later).unwrap()),
+        Ok(Event::Heartbeat)
+    );
+}
+
+// #3530.3. Five opens take longer than the bound for an eligible sender.
+#[test]
+fn the_wait_starts_on_acceptance_not_pending_open() {
+    let s = Settings {
+        control_burst: 1,
+        control_bytes: HEADER,
+        queue_bytes: 66,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    let ids: Vec<_> = (0..5).map(|_| a.open(NOW).unwrap()).collect();
+    let last = ids[4];
+    a.ready(NOW, last).unwrap();
+    let mut elapsed = 0;
+    for id in ids {
+        let msg = control(&mut a, NOW).unwrap();
+        elapsed += msg.len();
+        assert_eq!(b.receive(NOW, &msg), Ok(Event::Opened(id)));
+    }
+    idle(&mut a);
+    for _ in 0..5 {
+        let ack = control(&mut b, NOW).unwrap();
+        a.receive(NOW, &ack).unwrap();
+    }
+    let eligible = elapsed;
+    let msg = data(&mut a, last, b"!", false);
+    elapsed += msg.len();
+    let bound = s.queue_bytes + HEADER + msg.len();
+    assert_eq!(elapsed, 175);
+    assert!(elapsed > bound);
+    assert!(elapsed - eligible <= bound);
+}
+
+// #3530.6. Retry with the expected serial, while the reciprocal close is queued.
+#[test]
+fn fresh_serial_cannot_revive_a_peer_closed_channel() {
+    let (mut a, mut b) = pair(small());
+    let x = connect(&mut a, &mut b);
+    let y = connect(&mut a, &mut b);
+    a.close(NOW, x).unwrap();
+    let mut close = control(&mut a, NOW).unwrap();
+    assert_eq!(b.receive(NOW, &close), Ok(Event::Closed(x)));
+    a.ready(NOW, y).unwrap();
+    let good = data(&mut a, y, b"yes", false);
+    let mut late = good.clone();
+    late[17..25].copy_from_slice(&x.0.to_be_bytes());
+    close[9..17].copy_from_slice(&good[9..17]);
+    assert!(b.receive(NOW, &late).is_err());
+    assert!(b.receive(NOW, &close).is_err());
+    assert_eq!(b.receive(NOW, &good), Ok(Event::Data(y, b"yes")));
+    assert_eq!(
+        a.receive(NOW, &control(&mut b, NOW).unwrap()),
+        Ok(Event::Closed(x))
+    );
+}
+
+fn sized(a: &mut Mux, b: &mut Mux) -> ChannelId {
+    let id = a.open_sized(NOW).unwrap();
+    exchange(a, b, Event::Opened(id));
+    exchange(b, a, Event::Accepted(id));
+    id
+}
+
+// New control records are atomic too. A gap, cut or repeat has no effect.
+fn exchange(a: &mut Mux, b: &mut Mux, event: Event<'_>) {
+    let msg = control(a, NOW).unwrap();
+    checked(b, &msg, event);
+}
+
+fn checked(b: &mut Mux, msg: &[u8], event: Event<'_>) {
+    for cut in 0..msg.len() {
+        assert!(b.receive(NOW, &msg[..cut]).is_err());
+    }
+    let mut gap = msg.to_vec();
+    gap[16] += 1;
+    assert!(b.receive(NOW, &gap).is_err());
+    assert_eq!(b.receive(NOW, msg).unwrap(), event);
+    assert!(b.receive(NOW, msg).is_err());
+}
+
+fn assembly() -> Settings {
+    Settings {
+        block_bytes: HEADER + 12,
+        control_bytes: HEADER + 12,
+        queue_bytes: 2 * (HEADER + 12),
+        receive_bytes: 64,
+        reply_limit: Size {
+            encoded: 4,
+            decoded: 8,
+        },
+        ..small()
+    }
+}
+
+fn offer(encoded: u32, decoded: u32) -> Offer {
+    Offer {
+        size: Size { encoded, decoded },
+        reply: None,
+    }
+}
+
+// #3530, review 14137. Abort is its own control at zero credit, even
+// behind a partly written block. The sibling retains its own reservation.
+#[test]
+fn abort_discards_only_the_incomplete_transfer_at_zero_credit() {
+    let (mut a, mut b) = pair(assembly());
+    let raw = connect(&mut a, &mut b);
+    let x = sized(&mut a, &mut b);
+    let size = offer(12, 24);
+    a.offer(NOW, x, size).unwrap();
+    exchange(&mut a, &mut b, Event::Offered(x, size));
+    exchange(&mut b, &mut a, Event::Granted(x));
+    a.ready(NOW, x).unwrap();
+    let prefix = undrained(&mut a, x, 8, 3);
+    a.drained(NOW, 1).unwrap();
+    idle(&mut a);
+    a.abort(NOW, x, REASON).unwrap();
+    assert!(a.ready(NOW, x).is_err());
+    let mut end = [0; HEADER + ABORT_BYTES];
+    assert_eq!(a.poll(NOW, &mut end, |_, _| panic!()), Ok(Some(end.len())));
+    assert_eq!(a.queued(), prefix.len() - 1 + end.len());
+    assert!(b.receive(NOW, &end).is_err());
+    checked(&mut b, &prefix, Event::Data(x, &[3; 8]));
+    assert_eq!(b.reserved(), 16 + 36);
+    checked(&mut b, &end, Event::Aborted(x, REASON));
+    assert_eq!(b.reserved(), 16);
+    assert!(b.release(NOW, x).is_err());
+    a.drained(NOW, a.queued()).unwrap();
+    exchange(&mut b, &mut a, Event::Closed(x));
+    a.ready(NOW, raw).unwrap();
+    let bytes = data(&mut a, raw, b"alive", false);
+    checked(&mut b, &bytes, Event::Data(raw, b"alive"));
+    assert_eq!(a.reserved(), 16);
+}
+
+// #3530, review 14137. Byte credit and whole-transfer space are independent.
+// An outgrown bound suspends encoding. Renew the same prefix at zero credit.
+#[test]
+fn renew_before_encoding_more_and_return_space_on_release() {
+    let (mut a, mut b) = pair(assembly());
+    let x = sized(&mut a, &mut b);
+    assert!(a.ready(NOW, x).is_err());
+    let first = offer(8, 12);
+    a.offer(NOW, x, first).unwrap();
+    assert!(a.ready(NOW, x).is_err());
+    exchange(&mut a, &mut b, Event::Offered(x, first));
+    assert_eq!(b.reserved(), 20);
+    assert!(a.ready(NOW, x).is_err());
+    exchange(&mut b, &mut a, Event::Granted(x));
+    a.ready(NOW, x).unwrap();
+    let prefix = data(&mut a, x, b"abcdefgh", true);
+    checked(&mut b, &prefix, Event::Data(x, b"abcdefgh"));
+    assert!(a.ready(NOW, x).is_err());
+    assert!(b.release(NOW, x).is_err());
+    let huge = offer(10, u32::MAX);
+    a.offer(NOW, x, huge).unwrap();
+    exchange(&mut a, &mut b, Event::Declined(x));
+    exchange(&mut b, &mut a, Event::Refused(x));
+    assert_eq!(b.reserved(), 20);
+    let larger = offer(10, 54);
+    a.offer(NOW, x, larger).unwrap();
+    exchange(&mut a, &mut b, Event::Offered(x, larger));
+    assert_eq!(b.reserved(), 64);
+    exchange(&mut b, &mut a, Event::Granted(x));
+    a.ready(NOW, x).unwrap();
+    idle(&mut a);
+    b.taken(NOW, x, 8).unwrap();
+    exchange(&mut b, &mut a, Event::Credit(x));
+    let last = data(&mut a, x, b"ij", false);
+    let mut too_long = last.clone();
+    too_long[28] += 1;
+    too_long.push(0);
+    assert!(b.receive(NOW, &too_long).is_err());
+    checked(&mut b, &last, Event::Last(x, b"ij"));
+    assert!(b.release(NOW, x).is_err());
+    b.taken(NOW, x, 2).unwrap();
+    b.release(NOW, x).unwrap();
+    exchange(&mut b, &mut a, Event::Credit(x));
+    assert_eq!(b.reserved(), 64);
+    exchange(&mut b, &mut a, Event::Released(x));
+    assert_eq!(b.reserved(), 0);
+    a.offer(NOW, x, first).unwrap();
+}
+
+// #3530, review 14137. Account for encoded and decoded reply bytes before
+// admitting the request. Neither end may enlarge the promised reply.
+#[test]
+fn reply_is_reserved_before_request_and_cannot_grow() {
+    let mut s = assembly();
+    s.receive_bytes = 12;
+    let (mut a, mut b) = pair(s);
+    let x = sized(&mut a, &mut b);
+    let y = sized(&mut a, &mut b);
+    let request = Offer {
+        reply: Some(s.reply_limit),
+        ..offer(2, 4)
+    };
+    let bad = Offer {
+        reply: Some(Size {
+            encoded: 3,
+            decoded: 9,
+        }),
+        ..request
+    };
+    assert!(a.offer(NOW, x, bad).is_err());
+    idle(&mut a);
+    a.offer(NOW, x, request).unwrap();
+    assert_eq!(a.reserved(), 12);
+    assert!(a.offer(NOW, y, request).is_err());
+    exchange(&mut a, &mut b, Event::Offered(x, request));
+    assert_eq!(b.reserved(), 6);
+    exchange(&mut b, &mut a, Event::Granted(x));
+    a.ready(NOW, x).unwrap();
+    let query = data(&mut a, x, b"go", false);
+    checked(&mut b, &query, Event::Last(x, b"go"));
+    b.taken(NOW, x, 2).unwrap();
+    b.release(NOW, x).unwrap();
+    exchange(&mut b, &mut a, Event::Credit(x));
+    exchange(&mut b, &mut a, Event::Released(x));
+    assert_eq!((a.reserved(), b.reserved()), (12, 0));
+    assert!(b.offer(NOW, x, offer(5, 8)).is_err());
+    b.ready(NOW, x).unwrap();
+    let mut out = [0; HEADER + 8];
+    assert!(
+        b.poll(NOW, &mut out, |id, buf| {
+            assert_eq!((id, buf.len()), (x, 4));
+            Fill {
+                written: 4,
+                more: true,
+            }
+        })
+        .is_err()
+    );
+    let reply = data(&mut b, x, b"done", false);
+    checked(&mut a, &reply, Event::Last(x, b"done"));
+    a.taken(NOW, x, 4).unwrap();
+    a.release(NOW, x).unwrap();
+    exchange(&mut a, &mut b, Event::Credit(x));
+    exchange(&mut a, &mut b, Event::Released(x));
+    assert_eq!(a.reserved(), 0);
+    a.offer(NOW, y, request).unwrap();
+    a.broken(NOW, &(), |_, _| {});
+    assert_eq!(a.reserved(), 0);
+}
+
+// #3530.5. The largest size control and its refusal both fit when the
+// respective data budgets are already occupied.
+#[test]
+fn offers_and_refusals_use_the_reserved_budget() {
+    let (mut a, mut b) = pair(assembly());
+    let raw = connect(&mut a, &mut b);
+    let x = sized(&mut a, &mut b);
+    a.ready(NOW, raw).unwrap();
+    b.ready(NOW, raw).unwrap();
+    let left = undrained(&mut a, raw, 8, 1);
+    let right = undrained(&mut b, raw, 8, 2);
+    let request = Offer {
+        reply: Some(assembly().reply_limit),
+        ..offer(24, 25)
+    };
+    a.offer(NOW, x, request).unwrap();
+    let msg = control(&mut a, NOW).unwrap();
+    checked(&mut b, &left, Event::Data(raw, &[1; 8]));
+    checked(&mut b, &msg, Event::Declined(x));
+    assert_eq!(b.reserved(), 16);
+    let refusal = control(&mut b, NOW).unwrap();
+    checked(&mut a, &right, Event::Data(raw, &[2; 8]));
+    checked(&mut a, &refusal, Event::Refused(x));
+    assert_eq!(a.reserved(), 16);
+    assert!(a.ready(NOW, x).is_err());
+}
+
+// #3530, review 14137. Crossed requests cannot take each other's promised
+// reply space. Retrying one side alone after both refusals makes progress.
+#[test]
+fn crossed_offers_and_an_unsubmitted_abort_return_reply_space() {
+    let s = assembly();
+    let (mut a, mut b) = pair(s);
+    let x = sized(&mut a, &mut b);
+    let req = Offer {
+        reply: Some(s.reply_limit),
+        ..offer(5, 10)
+    };
+    a.offer(NOW, x, req).unwrap();
+    b.offer(NOW, x, req).unwrap();
+    let left = control(&mut a, NOW).unwrap();
+    let right = control(&mut b, NOW).unwrap();
+    checked(&mut a, &right, Event::Declined(x));
+    checked(&mut b, &left, Event::Declined(x));
+    assert_eq!((a.reserved(), b.reserved()), (12, 12));
+    exchange(&mut a, &mut b, Event::Refused(x));
+    exchange(&mut b, &mut a, Event::Refused(x));
+    assert_eq!((a.reserved(), b.reserved()), (0, 0));
+    a.offer(NOW, x, req).unwrap();
+    exchange(&mut a, &mut b, Event::Offered(x, req));
+    exchange(&mut b, &mut a, Event::Granted(x));
+    a.ready(NOW, x).unwrap();
+    a.abort(NOW, x, REASON).unwrap();
+    exchange(&mut a, &mut b, Event::Aborted(x, REASON));
+    exchange(&mut b, &mut a, Event::Closed(x));
+    let y = sized(&mut a, &mut b);
+    a.offer(NOW, y, req).unwrap();
+    assert_eq!(a.reserved(), 12);
+    a.abort(NOW, y, REASON).unwrap();
+    assert_eq!(a.reserved(), 0);
+    exchange(&mut a, &mut b, Event::Aborted(y, REASON));
+    exchange(&mut b, &mut a, Event::Closed(y));
+    idle(&mut a);
+}
+
+// #3530.2. Checked copies of many blocks fund the next turn before the
+// transfer completes. Only releasing the last block frees the whole slot.
+#[test]
+fn a_mebibyte_crosses_a_64_kib_window() {
+    let s = Settings::default();
+    let (mut a, mut b) = pair(s);
+    let id = sized(&mut a, &mut b);
+    let size = offer(1 << 20, 2 << 20);
+    a.offer(NOW, id, size).unwrap();
+    exchange(&mut a, &mut b, Event::Offered(id, size));
+    exchange(&mut b, &mut a, Event::Granted(id));
+    a.ready(NOW, id).unwrap();
+    let mut remaining = size.size.encoded as usize;
+    let mut out = vec![0; s.block_bytes];
+    while remaining != 0 {
+        let n = a
+            .poll(NOW, &mut out, |which, buf| {
+                assert_eq!(which, id);
+                assert!(buf.len() <= remaining);
+                buf.fill(7);
+                Fill {
+                    written: buf.len(),
+                    more: buf.len() < remaining,
+                }
+            })
+            .unwrap()
+            .unwrap();
+        a.drained(NOW, n).unwrap();
+        let bytes = &out[HEADER..n];
+        remaining -= bytes.len();
+        let expected = if remaining == 0 {
+            Event::Last(id, bytes)
+        } else {
+            Event::Data(id, bytes)
+        };
+        assert_eq!(b.receive(NOW, &out[..n]), Ok(expected));
+        assert_eq!(b.reserved(), 3 << 20);
+        b.taken(NOW, id, bytes.len()).unwrap();
+        exchange(&mut b, &mut a, Event::Credit(id));
+    }
+    b.release(NOW, id).unwrap();
+    exchange(&mut b, &mut a, Event::Released(id));
+    assert_eq!(b.reserved(), 0);
+}
+
+// #3546. The outer writer needs the same channel for data and its controls.
+// Start at the higher peer so the first channel differs from the serial.
+#[test]
+fn record_channel_routes_data_controls_and_heartbeat() {
+    let (mut a, mut b) = pair(small());
+    let id = b.open(NOW).unwrap();
+    let open = control(&mut b, NOW).unwrap();
+    assert_eq!(record_channel(&open), Ok(id));
+    for cut in 0..HEADER {
+        assert_eq!(record_channel(&open[..cut]), Err(hgl_net::Error::Short));
+    }
+    assert_eq!(a.receive(NOW, &open), Ok(Event::Opened(id)));
+    let ack = control(&mut a, NOW).unwrap();
+    assert_eq!(record_channel(&ack), Ok(id));
+    assert_eq!(b.receive(NOW, &ack), Ok(Event::Accepted(id)));
+    a.ready(NOW, id).unwrap();
+    let msg = data(&mut a, id, b"route", false);
+    assert_eq!(record_channel(&msg), Ok(id));
+    assert_eq!(b.receive(NOW, &msg), Ok(Event::Data(id, b"route")));
+    b.taken(NOW, id, 5).unwrap();
+    b.heartbeat(NOW).unwrap();
+    b.close(NOW, id).unwrap();
+    for (channel, expected) in [
+        (id, Event::Credit(id)),
+        (ChannelId(0), Event::Heartbeat),
+        (id, Event::Closed(id)),
+    ] {
+        let record = control(&mut b, NOW).unwrap();
+        assert_eq!(record_channel(&record), Ok(channel));
+        assert_eq!(a.receive(NOW, &record), Ok(expected));
+    }
+}
+
+// #3530.5–6, #3532. A raw sender can replace an unsent close at zero
+// credit. Charge all ten opaque bytes, and require them before ending.
+#[test]
+fn raw_abort_keeps_the_first_payload_through_partial_writes() {
+    let h = HEADER + ABORT_BYTES;
+    let s = Settings {
+        block_bytes: h,
+        control_bytes: h,
+        queue_bytes: 2 * h,
+        window: 10,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    let id = connect(&mut a, &mut b);
+    a.ready(NOW, id).unwrap();
+    let prefix = undrained(&mut a, id, 10, 7);
+    let other = a.open(NOW).unwrap();
+    let mut open = [0; HEADER];
+    assert_eq!(a.poll(NOW, &mut open, |_, _| panic!()), Ok(Some(HEADER)));
+    a.close(NOW, id).unwrap();
+    a.abort(NOW, id, REASON).unwrap();
+    a.abort(NOW, id, [0; 10]).unwrap();
+    let mut out = [0; HEADER + ABORT_BYTES];
+    // One byte short in the writer, then one byte short in the output slice.
+    a.drained(NOW, HEADER - 1).unwrap();
+    assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(None));
+    a.drained(NOW, 1).unwrap();
+    assert_eq!(
+        a.poll(NOW, &mut out[..h - 1], |_, _| panic!()),
+        Err(hgl_net::Error::Short)
+    );
+    assert_eq!(a.queued(), h);
+    assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(h)));
+    assert_eq!(a.queued(), s.queue_bytes);
+    assert_eq!(record_channel(&out), Ok(id));
+    a.drained(NOW, 1).unwrap();
+    assert_eq!(a.queued(), 2 * h - 1);
+    assert!(b.receive(NOW, &out).is_err());
+    checked(&mut b, &prefix, Event::Data(id, &[7; 10]));
+    checked(&mut b, &open, Event::Opened(other));
+    let mut invalid = out;
+    invalid[HEADER - 1] = 9;
+    assert!(b.receive(NOW, &invalid[..h - 1]).is_err());
+    invalid[HEADER - 1] = 11;
+    assert!(b.receive(NOW, &invalid).is_err());
+    checked(&mut b, &out, Event::Aborted(id, REASON));
+    a.drained(NOW, 2 * h - 1).unwrap();
+    exchange(&mut b, &mut a, Event::Accepted(other));
+    exchange(&mut b, &mut a, Event::Closed(id));
+    idle(&mut a);
+}
+
+// #3530.5. Check the abort budget before withdrawing the channel.
+#[test]
+fn insufficient_abort_space_leaves_raw_work_ready() {
+    for s in [
+        small(),
+        Settings {
+            control_bytes: HEADER + ABORT_BYTES - 1,
+            ..assembly()
+        },
+    ] {
+        let (mut a, mut b) = pair(s);
+        let x = connect(&mut a, &mut b);
+        a.ready(NOW, x).unwrap();
+        assert!(a.abort(NOW, x, REASON).is_err());
+        assert_eq!(
+            b.receive(NOW, &data(&mut a, x, b"still", false)),
+            Ok(Event::Data(x, b"still"))
+        );
+    }
 }
