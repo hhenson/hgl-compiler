@@ -360,8 +360,8 @@ fn quote_differences(left: &[(&str, Type<'_>)], right: &[(&str, Type<'_>)]) -> [
     })
 }
 
+// #3634, hgl_std#134 §5. The present side identifies the payload in either direction.
 #[test]
-#[ignore = "#3634: Schema::compare stops at the optional row"]
 fn optional_ask_reports_its_qualified_price_type() {
     let [added, removed] = ask_differences();
     assert!(
