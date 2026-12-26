@@ -9,8 +9,10 @@ use super::walk_types;
 
 type Decl = (usize, usize);
 
-/// TYPE-6: visit each struct named by `ty`, including those in generic
-/// arguments, with its (module, declaration) and the arguments as written.
+/// Visit each struct named by `ty`, including those in generic arguments,
+/// with its (module, declaration) and the arguments as written (TYPE-6).
+/// The walk stops at windows and never expands an abstract struct to its
+/// descendants.
 pub fn visit_structs(ty: &Type, visit: &mut dyn FnMut(Decl, &[Argument])) {
     walk_types(ty, &mut |part| {
         if let Type::Named {
@@ -26,15 +28,19 @@ pub fn visit_structs(ty: &Type, visit: &mut dyn FnMut(Decl, &[Argument])) {
     });
 }
 
-/// TYPE-6: the structs a field type names, in order, including repetitions.
+/// The declarations found by [`visit_structs`] in order, including repeats
+/// (TYPE-6).
 pub fn structs_in(ty: &Type) -> Vec<Decl> {
     let mut found = Vec::new();
     visit_structs(ty, &mut |decl, _| found.push(decl));
     found
 }
 
-/// True where the struct `of` holds itself (TYPE-6): a field of it, or
-/// of a struct it holds, at any depth, names it.
+/// True if following struct declarations named by fields leads back to `of`.
+/// This covers part of TYPE-6. The walk stops at windows and follows an
+/// abstract struct's own fields without adding its descendants. For example,
+/// if `Wrap` inherits from an empty `Base` and has only `inner: Base?`,
+/// this returns false even though TYPE-6 includes `Wrap` through `Base`.
 pub fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     let mut seen = HashSet::new();
     let mut next: Vec<(usize, usize)> = vec![of];
@@ -56,7 +62,8 @@ pub fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     false
 }
 
-/// TYPE-6: whether `payload` itself is a struct that holds itself.
+/// True if `payload` names a struct for which [`holds_itself`] returns true.
+/// The same TYPE-6 limits on windows and abstract descendants apply.
 pub fn recursive_struct(program: &Program, payload: &Type) -> bool {
     let Type::Named {
         module,
