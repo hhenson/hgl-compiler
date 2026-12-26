@@ -10,8 +10,8 @@
 //! target/, results/         Cargo's, and the results files of a run
 //! ```
 //!
-//! It is kept between runs, so that a second one compiles what changed. There
-//! is no stamp of a build: Cargo knows what is new. A run holds the lock of the
+//! It is kept between runs. The manifests give Cargo a version for each
+//! package's sources (#3439). A run holds the lock of the
 //! directory from its first write until its last test has ended, so two runs
 //! of one program take turns.
 //!
@@ -129,11 +129,17 @@ fn cache() -> Result<PathBuf, String> {
 /// Writes all that Cargo builds the program of `output` from under
 /// `directory`, and gives the number of files.
 fn write(output: &Output, directory: &Path) -> Result<usize, String> {
-    let manifests = manifests::of(output);
-    let generated = manifests.iter().chain(&output.files);
-    let files: Vec<_> = generated
+    let inputs = output
+        .files
+        .iter()
         .map(|file| (file.path.as_str(), file.text.as_str()))
-        .chain(FILES.iter().copied())
+        .chain(FILES.iter().copied());
+    // Sort a copy of the iterator for hashing, keeping the write order.
+    let manifests = manifests::of(output, &inputs.clone().collect());
+    let files: Vec<_> = manifests
+        .iter()
+        .map(|file| (file.path.as_str(), file.text.as_str()))
+        .chain(inputs)
         .collect();
     let current: HashSet<&Path> = files.iter().map(|(path, _)| Path::new(path)).collect();
     let record = directory.join(SOURCES);
