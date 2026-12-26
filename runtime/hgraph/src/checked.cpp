@@ -25,7 +25,7 @@ namespace {
 
 } // namespace
 
-std::size_t detail::list_position(i64 index, std::size_t size, std::source_location where) {
+std::optional<std::size_t> detail::position_in(i64 index, std::size_t size) noexcept {
     if (index < 0) {
         // Move one toward zero before negating so even the lowest i64 is safe.
         const auto offset = static_cast<std::uint64_t>(-(index + 1)) + 1;
@@ -34,6 +34,13 @@ std::size_t detail::list_position(i64 index, std::size_t size, std::source_locat
         }
     } else if (static_cast<std::uint64_t>(index) < size) {
         return static_cast<std::size_t>(index);
+    }
+    return std::nullopt;
+}
+
+std::size_t detail::list_position(i64 index, std::size_t size, std::source_location where) {
+    if (const auto position = position_in(index, size)) {
+        return *position;
     }
     index_out_of_range(index, size, where);
 }

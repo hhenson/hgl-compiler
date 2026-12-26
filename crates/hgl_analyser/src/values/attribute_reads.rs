@@ -324,8 +324,8 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// True when brackets of a value of `ty` are the language's own: of a list,
-/// a dictionary or a tuple, through a `T?` or a result (GEN-19e) and of an
+/// True when brackets of a value of `ty` are the language's own (GEN-19,
+/// condition 7), through a `T?` or a result (GEN-19e) and of an
 /// `atomic<S>` (GEN-19d: "structural or atomic").
 fn indexes(ty: &Type) -> bool {
     index_collection(owner_shape(ty))

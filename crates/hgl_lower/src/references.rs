@@ -2323,6 +2323,12 @@ impl<'a> RefUseAnalysis<'a> {
             ExprKind::Field { base, .. } if wire::property(expr).is_some() => {
                 self.collect_hir_expr(base, None, None, locals, result_type, false, demand);
             }
+            // EXPR-7: so does it an element of a `str` or a `bytes`.
+            ExprKind::Index { base, index } if wire::property(expr).is_some() => {
+                for part in [base, index] {
+                    self.collect_hir_expr(part, None, None, locals, result_type, false, demand);
+                }
+            }
             ExprKind::Field { base, .. }
             | ExprKind::DeferredMember { base, .. }
             | ExprKind::Index { base, .. } => {

@@ -38,11 +38,15 @@ const fn total(prices: list<f64>) -> f64 {
 fn sum_three(price: f64) -> f64 => total(last_three(price))
 fn sum_from_two(price: f64) -> f64 => total(from_two(price))
 fn sum_two_seconds(price: f64) -> f64 => total(two_seconds(price))
+fn newest(price: f64) -> f64 => from_two(price)[-1]
+fn oldest(price: f64) -> f64 => from_two(price)[0]
 
 test windows {
     assert eval sum_three(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_from_two(price: [1.0, 2.0, 3.0, 4.0]) == [_, 3.0, 6.0, 9.0]
     assert eval sum_two_seconds(price: [0s: 1.0, 1s: 2.0]) == [0s: 1.0, 1s: 3.0, 2s + 1us: 2.0]
+    assert eval newest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 2.0, 3.0, 4.0]
+    assert eval oldest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 1.0, 1.0, 2.0]
 }
 
 /** The value before this one: what other libraries call `lag`. */

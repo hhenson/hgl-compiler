@@ -4,8 +4,9 @@ use crate::common;
 
 use common::{check, module};
 
-/// EXPR-7 admits an element of a list or tuple and a dictionary value.
-/// The base of each other read below is known where the body is checked.
+/// EXPR-7 admits an element of a list, a tuple or a `str` and a dictionary
+/// value. The base of each other read below is known where the body is
+/// checked. An element of a `str` is a `str`, and no `i64` (EXPR-5).
 #[test]
 fn known_noncollections_reject_bracket_reads() {
     let checked = module(concat!(
@@ -27,7 +28,7 @@ fn known_noncollections_reject_bracket_reads() {
             "m.hgl:3:41 type/type.mismatch EXPR-7",
             "m.hgl:4:39 type/type.mismatch EXPR-7",
             "m.hgl:5:41 type/type.mismatch EXPR-7",
-            "m.hgl:6:40 type/type.mismatch EXPR-7",
+            "m.hgl:6:40 type/type.mismatch EXPR-5",
             "m.hgl:7:44 type/type.mismatch EXPR-7",
             "m.hgl:8:44 type/type.mismatch EXPR-7",
             "m.hgl:9:49 type/type.mismatch EXPR-7",
@@ -66,7 +67,8 @@ fn generic_bracket_bases_check_direct_and_forwarded_instances() {
             "m.hgl:8:5 type/type.mismatch EXPR-7",
             "m.hgl:9:5 type/type.mismatch EXPR-7",
             "m.hgl:10:5 type/type.mismatch EXPR-7",
-            "m.hgl:11:5 type/type.mismatch EXPR-7",
+            // An element of a `str` is a `str` (EXPR-5).
+            "m.hgl:11:5 type/type.mismatch EXPR-5",
             "m.hgl:12:5 type/type.mismatch EXPR-7",
             "m.hgl:14:5 type/type.mismatch EXPR-7",
             "m.hgl:15:5 type/type.mismatch EXPR-7",
