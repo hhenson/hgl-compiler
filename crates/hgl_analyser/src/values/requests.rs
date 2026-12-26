@@ -55,9 +55,9 @@ pub(super) struct Requested {
 impl Requested {
     /// Add only the public slots reflection settled, keeping explicit
     /// arguments and leaving ordinary inputs to candidate fitting (GEN-5).
-    pub(super) fn guard_arguments(&self, written: &mut [Option<Argument>]) {
+    pub(super) fn guard_arguments(&self, guard: &mut [Option<Argument>]) {
         for &index in &self.reflected_bindings {
-            written[index].get_or_insert_with(|| self.generics[index].clone());
+            guard[index].get_or_insert_with(|| self.generics[index].clone());
         }
     }
 

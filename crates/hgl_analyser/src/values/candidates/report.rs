@@ -71,7 +71,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-5: the private reader still shares the program. Its
         // exclusion count must not spend the caller's witness paths.
-        let _report = crate::values::quantifiers::Allowance::enter(self.env.program);
+        let _report = crate::program::WitnessAllowance::enter(self.env.program);
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let mut probe = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);

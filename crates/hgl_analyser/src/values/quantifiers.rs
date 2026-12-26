@@ -17,85 +17,10 @@ use super::fit::whole;
 use super::unification::infer;
 use crate::declared::{names_parameter, same_type};
 use crate::hir::{PackKey, TypePackArgument};
-use crate::program::{Binding, Declaration, Program};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
-
-/// Local work limit per call, independent of the number of declarations
-/// instantiated (GEN-13). All GEN-10b witness groups share it.
-const WITNESS_LIMIT: usize = 65_536;
-
 #[cfg(test)]
-thread_local! {
-    static TEST_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(WITNESS_LIMIT) };
-}
-
-/// Nested calls have their own allowance. Restore the enclosing search
-/// even when a tentative read exits early.
-pub(super) struct Allowance<'a> {
-    program: &'a Program,
-    outer: Option<usize>,
-}
-
-impl<'a> Allowance<'a> {
-    /// Give a call or an observational probe a separate bounded search.
-    pub(super) fn enter(program: &'a Program) -> Self {
-        #[cfg(test)]
-        let limit = TEST_LIMIT.get();
-        #[cfg(not(test))]
-        let limit = WITNESS_LIMIT;
-        // None means outside a call. Reserve zero to distinguish an
-        // attempted extra path from exactly using the allowance.
-        let outer = program.witness_paths.replace(Some(limit + 1));
-        Self { program, outer }
-    }
-}
-
-impl Drop for Allowance<'_> {
-    fn drop(&mut self) {
-        self.program.witness_paths.set(self.outer);
-    }
-}
-
-fn start_path(program: &Program) -> bool {
-    let left = program
-        .witness_paths
-        .get()
-        .expect("a scoped witness search");
-    let left = left.saturating_sub(1);
-    program.witness_paths.set(Some(left));
-    left != 0
-}
-
-impl super::Typer<'_> {
-    /// GEN-10b, ERR-9: an incomplete search gives no result. Report it
-    /// once at the call, replacing any tentative inference diagnostics.
-    pub(super) fn with_witness_limit<T>(
-        &mut self,
-        at: Location,
-        read: impl FnOnce(&mut Self) -> T,
-    ) -> Option<T> {
-        let _call = Allowance::enter(self.env.program);
-        let before = self.results.mark();
-        let answer = read(self);
-        if self.env.program.witness_paths.get() != Some(0) {
-            return Some(answer);
-        }
-        self.results.discard_selections(&before);
-        if let Some(reports) = self.results.reports() {
-            reports.discard_decision(before.reports, at);
-        }
-        self.results.diagnostics.truncate(before.diagnostics);
-        self.results.diagnostics.emit(crate::error(
-            hgl_diagnostics::Category::Type,
-            crate::codes::GENERIC_UNRESOLVED,
-            at,
-            "too many combinations of types to decide this call; write the type arguments out"
-                .to_string(),
-            "GEN-10b",
-        ));
-        None
-    }
-}
+use crate::program::TEST_WITNESS_LIMIT;
+use crate::program::{Binding, Declaration, Program, WitnessAllowance};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
 
 /// Keep the written alternative index so ranking and inference use exactly
 /// the same matching rules (GEN-10b). An equality has index zero.
@@ -363,6 +288,34 @@ pub(super) struct Witnesses<'a, 'p> {
 type State = Vec<Option<Argument>>;
 type Rank = (usize, usize);
 
+/// GEN-10b.5: the first ranks and the slots those ranks determine,
+/// shared by all trials in a group.
+struct RankBounds {
+    sole: Vec<bool>,
+    first_ranks: Vec<Rank>,
+    required: Vec<bool>,
+    fixed: Vec<bool>,
+    single_strict: bool,
+    all_views_known: bool,
+}
+
+/// The evidence from one prefix. Only an open trial can have children.
+enum Trial {
+    Exhausted,
+    Refuted,
+    Pruned {
+        complete: bool,
+    },
+    Open {
+        strict: Option<(usize, Vec<AnyOffer>)>,
+        other: Vec<(usize, Argument)>,
+        ranks: Vec<Rank>,
+        unchanged: bool,
+        prepaid: bool,
+        complete: bool,
+    },
+}
+
 /// GEN-10b.5: retain the minima and the slots common to tied winners
 /// as trials arrive. A new minimum disqualifies every previous winner.
 #[derive(Default)]
@@ -473,7 +426,7 @@ impl Witnesses<'_, '_> {
             .witness_paths
             .get()
             .is_none()
-            .then(|| Allowance::enter(self.program));
+            .then(|| WitnessAllowance::enter(self.program));
         if self.program.witness_paths.get() == Some(0) {
             return false;
         }
@@ -715,6 +668,164 @@ impl Witnesses<'_, '_> {
         }
     }
 
+    fn can_supply_slot(&self, any: &SourceUse, body: &SourceUse, i: usize) -> bool {
+        // GEN-3c.2–3: reading an input to a value expression
+        // does not let this quantifier supply that input.
+        if let Some(typer) = self.typer
+            && matches!(self.generics[i].kind, GenericKind::Value(_))
+        {
+            return typer.witness_can_supply_value(any, self.generics, i);
+        }
+        body.predicate() != Some(Predicate::Membership)
+            || body.predicate_pair().is_some_and(|(_, set)| {
+                every_alternative_names(self.program, &set, self.generics[i].at)
+            })
+    }
+
+    /// Collect offers from each conjunct before extending the prefix.
+    /// Only the initial trial establishes the group's rank bounds.
+    fn trial_offers(
+        &self,
+        anys: &[&SourceUse],
+        state: &mut [Option<Argument>],
+        bounds: &mut RankBounds,
+        progress: bool,
+        last: bool,
+        prune: Option<&impl Fn(usize, &[Option<Argument>]) -> bool>,
+    ) -> Trial {
+        let mut prepaid = false;
+        let mut strict: Option<(usize, Vec<AnyOffer>)> = None;
+        let mut other = Vec::new();
+        let mut ranks = Vec::new();
+        let mut unchanged = true;
+        // GEN-3.3, GEN-3c.3: a delayed conjunct leaves this trial
+        // open only if another conjunct does not rule it out.
+        let mut trial_complete = true;
+        for (position, any) in anys.iter().enumerate() {
+            let Some(Offers {
+                matches: mut offers,
+                first_possible,
+                tied_identity,
+                complete,
+                refuted,
+            }) = self.offers(any, state)
+            else {
+                trial_complete = false;
+                if !progress {
+                    // A delayed view can still introduce a new binding.
+                    bounds.all_views_known = false;
+                }
+                ranks.push((usize::MAX, usize::MAX));
+                continue;
+            };
+            if refuted {
+                return Trial::Refuted;
+            }
+            let exact = offers.iter().find(|o| o.binding.is_none());
+            ranks.push(exact.map_or((usize::MAX, usize::MAX), |o| (o.element, o.alternative)));
+            let body = any
+                .iteration_body()
+                .expect("a quantified condition has a body")
+                .condition_term();
+            let open = self.open_slots(&body, state);
+            let can_bind = |i| self.can_supply_slot(any, &body, i);
+            if !progress {
+                // Even a delayed equality has a rank. A lower bound
+                // suffices only if the joint first ranks fix every
+                // slot that can vary across witnesses (GEN-10b.5).
+                bounds.first_ranks[position] = first_possible.unwrap_or((0, 0));
+                for &i in &open {
+                    bounds.required[i] |= can_bind(i);
+                }
+            }
+            if !offers.iter().any(|o| o.binding.is_some()) {
+                // GEN-3c.3: a test that only reads the open slots
+                // cannot offer another binding, even before it has
+                // an exact match. It cannot undo a sibling's proof.
+                let supplies = open.iter().copied().any(can_bind);
+                if exact.is_none() && (open.is_empty() || supplies) {
+                    trial_complete &= complete;
+                } else if supplies {
+                    trial_complete = false;
+                }
+                continue;
+            }
+            trial_complete &= complete;
+            unchanged &= exact.is_some();
+            if exact.is_none()
+                && let [slot] = open.as_slice()
+                && (complete || bounds.sole[*slot])
+                // GEN-10b: a shorter list of equal numbers must not
+                // displace a type witness's first fitting identity.
+                && !(tied_identity && anys.iter().any(|other| {
+                    type_witness_mentions(self.program, other, self.generics[*slot].at)
+                }))
+            {
+                // GEN-10b.5: only a complete view can raise its
+                // bound past an unavailable alternative. A sole
+                // source with a pending alternative keeps its bound.
+                if let Some(prune) = prune
+                    && anys.len() > 1
+                    && !(last && progress)
+                {
+                    // The first probe uses the current path. Charge
+                    // every further complete probe before placing the
+                    // value, including siblings the filter rejects.
+                    let mut kept = Vec::new();
+                    for offer in offers {
+                        if last {
+                            if prepaid && !self.program.start_witness_path() {
+                                return Trial::Exhausted;
+                            }
+                            prepaid = true;
+                        }
+                        let (index, value) = offer.binding.as_ref().expect("a strict offer binds");
+                        state[*index] = Some(value.clone());
+                        let rejected = prune(*slot, state);
+                        state[*index] = None;
+                        if !rejected {
+                            kept.push(offer);
+                        }
+                    }
+                    offers = kept;
+                    if offers.is_empty() {
+                        return Trial::Pruned { complete };
+                    }
+                }
+                if !progress {
+                    let first = (offers[0].element, offers[0].alternative);
+                    if complete {
+                        bounds.first_ranks[position] = first;
+                        bounds.single_strict = anys.len() == 1;
+                    }
+                    bounds.fixed[*slot] |= first == bounds.first_ranks[position];
+                }
+                if strict
+                    .as_ref()
+                    .is_none_or(|(i, old)| (offers.len(), slot) < (old.len(), i))
+                {
+                    strict = Some((*slot, offers));
+                }
+            } else {
+                for offer in offers {
+                    if let Some(binding) = offer.binding
+                        && !other.contains(&binding)
+                    {
+                        other.push(binding);
+                    }
+                }
+            }
+        }
+        Trial::Open {
+            strict,
+            other,
+            ranks,
+            unchanged,
+            prepaid,
+            complete: trial_complete,
+        }
+    }
+
     /// GEN-10b.5: explore in view order and deliver each complete trial
     /// immediately. A strict branch must supply its one unresolved slot.
     fn explore(
@@ -730,7 +841,7 @@ impl Witnesses<'_, '_> {
         // first child continues that path unless the parent itself was
         // visited. Every other child starts a new path, including those
         // eventually refuted. Keep unvisited siblings as pending offers.
-        if !start_path(self.program) {
+        if !self.program.start_witness_path() {
             return (false, false);
         }
         let slots: Vec<_> = anys
@@ -740,14 +851,16 @@ impl Witnesses<'_, '_> {
         let mut work = vec![(Rc::new(base.to_vec()), None, false, false)];
         let mut exhaustive = true;
         let mut progress = false;
-        let sole = self.sole_sources(terms, base);
-        let mut first_ranks = vec![(0, 0); anys.len()];
-        let mut required = vec![false; base.len()];
-        let mut fixed = vec![false; base.len()];
-        let mut single_strict = false;
-        let mut all_views_known = true;
-        'trial: while let Some((prefix, binding, new_path, filter)) = work.pop() {
-            if new_path && !start_path(self.program) {
+        let mut bounds = RankBounds {
+            sole: self.sole_sources(terms, base),
+            first_ranks: vec![(0, 0); anys.len()],
+            required: vec![false; base.len()],
+            fixed: vec![false; base.len()],
+            single_strict: false,
+            all_views_known: true,
+        };
+        while let Some((prefix, binding, new_path, filter)) = work.pop() {
+            if new_path && !self.program.start_witness_path() {
                 return (false, false);
             }
             // The last sibling can reuse the prefix's allocation.
@@ -767,148 +880,29 @@ impl Witnesses<'_, '_> {
                 let mut open = slots.iter().copied().filter(|&i| state[i].is_none());
                 open.next().is_some_and(|slot| open.all(|i| i == slot))
             };
-            let mut prepaid = false;
-            let mut strict: Option<(usize, Vec<AnyOffer>)> = None;
-            let mut other = Vec::new();
-            let mut ranks = Vec::new();
-            let mut unchanged = true;
-            // GEN-3.3, GEN-3c.3: a delayed conjunct leaves this trial
-            // open only if another conjunct does not rule it out.
-            let mut trial_complete = true;
-            for (position, any) in anys.iter().enumerate() {
-                let Some(Offers {
-                    matches: mut offers,
-                    first_possible,
-                    tied_identity,
-                    complete,
-                    refuted,
-                }) = self.offers(any, &state)
-                else {
-                    trial_complete = false;
-                    if !progress {
-                        // A delayed view can still introduce a new binding.
-                        all_views_known = false;
+            let (strict, mut other, ranks, mut unchanged, prepaid) =
+                match self.trial_offers(anys, &mut state, &mut bounds, progress, last, prune) {
+                    Trial::Exhausted => return (false, false),
+                    Trial::Refuted => continue,
+                    Trial::Pruned { complete } => {
+                        // GEN-10b.1: every solution needs an offer from this
+                        // list. Only its gaps matter for the current trial.
+                        exhaustive &= complete;
+                        progress = true;
+                        continue;
                     }
-                    ranks.push((usize::MAX, usize::MAX));
-                    continue;
+                    Trial::Open {
+                        strict,
+                        other,
+                        ranks,
+                        unchanged,
+                        prepaid,
+                        complete,
+                    } => {
+                        exhaustive &= complete;
+                        (strict, other, ranks, unchanged, prepaid)
+                    }
                 };
-                if refuted {
-                    continue 'trial;
-                }
-                let exact = offers.iter().find(|o| o.binding.is_none());
-                ranks.push(exact.map_or((usize::MAX, usize::MAX), |o| (o.element, o.alternative)));
-                let body = any
-                    .iteration_body()
-                    .expect("a quantified condition has a body")
-                    .condition_term();
-                let open = self.open_slots(&body, &state);
-                let can_bind = |i: usize| {
-                    // GEN-3c.2–3: reading an input to a value expression
-                    // does not let this quantifier supply that input.
-                    if let Some(typer) = self.typer
-                        && matches!(self.generics[i].kind, GenericKind::Value(_))
-                    {
-                        return typer.witness_can_supply_value(any, self.generics, i);
-                    }
-                    body.predicate() != Some(Predicate::Membership)
-                        || body.predicate_pair().is_some_and(|(_, set)| {
-                            every_alternative_names(self.program, &set, self.generics[i].at)
-                        })
-                };
-                if !progress {
-                    // Even a delayed equality has a rank. A lower bound
-                    // suffices only if the joint first ranks fix every
-                    // slot that can vary across witnesses (GEN-10b.5).
-                    first_ranks[position] = first_possible.unwrap_or((0, 0));
-                    for &i in &open {
-                        required[i] |= can_bind(i);
-                    }
-                }
-                if !offers.iter().any(|o| o.binding.is_some()) {
-                    // GEN-3c.3: a test that only reads the open slots
-                    // cannot offer another binding, even before it has
-                    // an exact match. It cannot undo a sibling's proof.
-                    let supplies = open.iter().copied().any(can_bind);
-                    if exact.is_none() && (open.is_empty() || supplies) {
-                        trial_complete &= complete;
-                    } else if supplies {
-                        trial_complete = false;
-                    }
-                    continue;
-                }
-                trial_complete &= complete;
-                unchanged &= exact.is_some();
-                if exact.is_none()
-                    && let [slot] = open.as_slice()
-                    && (complete || sole[*slot])
-                    // GEN-10b: a shorter list of equal numbers must not
-                    // displace a type witness's first fitting identity.
-                    && !(tied_identity && anys.iter().any(|other| {
-                        type_witness_mentions(self.program, other, self.generics[*slot].at)
-                    }))
-                {
-                    // GEN-10b.5: only a complete view can raise its
-                    // bound past an unavailable alternative. A sole
-                    // source with a pending alternative keeps its bound.
-                    if let Some(prune) = prune
-                        && anys.len() > 1
-                        && !(last && progress)
-                    {
-                        // The first probe uses the current path. Charge
-                        // every further complete probe before placing the
-                        // value, including siblings the filter rejects.
-                        let mut kept = Vec::new();
-                        for offer in offers {
-                            if last {
-                                if prepaid && !start_path(self.program) {
-                                    return (false, false);
-                                }
-                                prepaid = true;
-                            }
-                            let (index, value) =
-                                offer.binding.as_ref().expect("a strict offer binds");
-                            state[*index] = Some(value.clone());
-                            let rejected = prune(*slot, &state);
-                            state[*index] = None;
-                            if !rejected {
-                                kept.push(offer);
-                            }
-                        }
-                        offers = kept;
-                        if offers.is_empty() {
-                            // GEN-10b.1: every solution needs an offer
-                            // from this list. Only gaps in this list can
-                            // matter now. Earlier trials keep their gaps.
-                            exhaustive &= complete;
-                            progress = true;
-                            continue 'trial;
-                        }
-                    }
-                    if !progress {
-                        let first = (offers[0].element, offers[0].alternative);
-                        if complete {
-                            first_ranks[position] = first;
-                            single_strict = anys.len() == 1;
-                        }
-                        fixed[*slot] |= first == first_ranks[position];
-                    }
-                    if strict
-                        .as_ref()
-                        .is_none_or(|(i, old)| (offers.len(), slot) < (old.len(), i))
-                    {
-                        strict = Some((*slot, offers));
-                    }
-                } else {
-                    for offer in offers {
-                        if let Some(binding) = offer.binding
-                            && !other.contains(&binding)
-                        {
-                            other.push(binding);
-                        }
-                    }
-                }
-            }
-            exhaustive &= trial_complete;
             // GEN-10b.1,5: a partial sibling list can omit the first
             // fitting element until a plain equality unlocks it. Search
             // these offers on the same charged paths as the siblings.
@@ -922,10 +916,14 @@ impl Witnesses<'_, '_> {
                 // A single complete list is visited in order. Otherwise
                 // stop only when all ranks are optimal and together they
                 // determine every slot the witnesses could supply.
-                let best = (single_strict && ranks[0].0 != usize::MAX)
-                    || (all_views_known
-                        && ranks == first_ranks
-                        && required.iter().zip(&fixed).all(|(need, set)| !need || *set));
+                let best = (bounds.single_strict && ranks[0].0 != usize::MAX)
+                    || (bounds.all_views_known
+                        && ranks == bounds.first_ranks
+                        && bounds
+                            .required
+                            .iter()
+                            .zip(&bounds.fixed)
+                            .all(|(need, set)| !need || *set));
                 if visit(&state, ranks) && best {
                     break;
                 }
@@ -1445,9 +1443,9 @@ fn only_one_complete_joint_witness_is_tested() {
             // even when the first two have already supplied winners.
             let built = Cell::new(0);
             let mut limited = vec![None; found.len()];
-            let previous = TEST_LIMIT.replace(2);
-            let call = Allowance::enter(&program);
-            TEST_LIMIT.set(previous);
+            let previous = TEST_WITNESS_LIMIT.replace(2);
+            let call = WitnessAllowance::enter(&program);
+            TEST_WITNESS_LIMIT.set(previous);
             let rejected = search.settle(
                 &condition,
                 &mut limited,
@@ -1501,7 +1499,7 @@ fn read_at_two_paths(
         files.push(sources.add("<core>/core.hgl", core).unwrap());
     }
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let old = TEST_LIMIT.replace(2);
+    let old = TEST_WITNESS_LIMIT.replace(2);
     let (program, calls) = if observe {
         crate::body::tests::analyse_files_with_selections(&sources, &files, &mut diagnostics)
     } else {
@@ -1510,7 +1508,7 @@ fn read_at_two_paths(
             Vec::new(),
         )
     };
-    TEST_LIMIT.set(old);
+    TEST_WITNESS_LIMIT.set(old);
     assert_eq!(program.witness_paths.get(), None);
     (program, diagnostics, calls)
 }
@@ -1648,10 +1646,12 @@ fn selection_reporting_has_a_private_allowance() {
         plain.module("m").unwrap().bodies,
         observed.module("m").unwrap().bodies
     );
-    assert_eq!(calls.len(), 1);
     assert!(matches!(
-        calls[0].outcome,
-        crate::selections::Outcome::Selected(_)
+        calls.as_slice(),
+        [crate::selections::Call {
+            outcome: crate::selections::Outcome::Selected(_),
+            ..
+        }]
     ));
 }
 
@@ -1822,9 +1822,9 @@ fn last_slot_filters_spend_the_witness_allowance() {
         .expect("the i64 filter")
         .at();
     let inputs = std::cell::RefCell::new(Vec::new());
-    let previous = TEST_LIMIT.replace(2);
-    let _call = Allowance::enter(&program);
-    TEST_LIMIT.set(previous);
+    let previous = TEST_WITNESS_LIMIT.replace(2);
+    let _call = WitnessAllowance::enter(&program);
+    TEST_WITNESS_LIMIT.set(previous);
     let rejected = search.settle(&condition, &mut found, &|_| {}, &|term, state| {
         if term.predicate() != Some(Predicate::Not) {
             return false;

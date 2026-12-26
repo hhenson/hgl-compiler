@@ -155,6 +155,35 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// GEN-10b, ERR-9: an incomplete search gives no result. Report it
+    /// once at the call, replacing any tentative inference diagnostics.
+    pub(super) fn with_witness_limit<T>(
+        &mut self,
+        at: Location,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let _call = crate::program::WitnessAllowance::enter(self.env.program);
+        let before = self.results.mark();
+        let answer = read(self);
+        if self.env.program.witness_paths.get() != Some(0) {
+            return Some(answer);
+        }
+        self.results.discard_selections(&before);
+        if let Some(reports) = self.results.reports() {
+            reports.discard_decision(before.reports, at);
+        }
+        self.results.drop_diagnostics(before.diagnostics);
+        self.results.diagnostics.emit(crate::error(
+            hgl_diagnostics::Category::Type,
+            crate::codes::GENERIC_UNRESOLVED,
+            at,
+            "too many combinations of types to decide this call; write the type arguments out"
+                .to_string(),
+            "GEN-10b",
+        ));
+        None
+    }
+
     /// Report a declaration check and keep it across a deferred-arm read.
     pub(super) fn report_branch_admission(&mut self, report: Diagnostic) {
         if self.modes.admitting_branch() {

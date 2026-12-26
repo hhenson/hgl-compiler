@@ -95,6 +95,53 @@ impl ReportedParts {
     }
 }
 
+/// Local work limit per call, independent of the number of declarations
+/// instantiated (GEN-13). All GEN-10b witness groups share it.
+const WITNESS_LIMIT: usize = 65_536;
+
+#[cfg(test)]
+thread_local! {
+    /// Lower the call limit for a single test thread.
+    pub(crate) static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(WITNESS_LIMIT) };
+}
+
+/// Nested calls have their own allowance. Restore the enclosing search
+/// even when a tentative read exits early.
+pub(crate) struct WitnessAllowance<'a> {
+    program: &'a Program,
+    outer: Option<usize>,
+}
+
+impl<'a> WitnessAllowance<'a> {
+    /// Give a call or an observational probe a separate bounded search.
+    pub(crate) fn enter(program: &'a Program) -> Self {
+        #[cfg(test)]
+        let limit = TEST_WITNESS_LIMIT.get();
+        #[cfg(not(test))]
+        let limit = WITNESS_LIMIT;
+        // None means outside a call. Reserve zero to distinguish an
+        // attempted extra path from exactly using the allowance.
+        let outer = program.witness_paths.replace(Some(limit + 1));
+        Self { program, outer }
+    }
+}
+
+impl Drop for WitnessAllowance<'_> {
+    fn drop(&mut self) {
+        self.program.witness_paths.set(self.outer);
+    }
+}
+
+impl Program {
+    /// Reserve one GEN-10b path before constructing its trial.
+    pub(crate) fn start_witness_path(&self) -> bool {
+        let left = self.witness_paths.get().expect("a scoped witness search");
+        let left = left.saturating_sub(1);
+        self.witness_paths.set(Some(left));
+        left != 0
+    }
+}
+
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
