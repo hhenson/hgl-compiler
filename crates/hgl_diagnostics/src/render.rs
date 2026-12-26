@@ -29,7 +29,7 @@ use codespan_reporting::diagnostic as cs;
 use codespan_reporting::files::{self, Files};
 use codespan_reporting::term::termcolor::{ColorChoice, StandardStream};
 use codespan_reporting::term::{self, Config};
-use hgl_source::{SourceFile, SourceMap};
+use hgl_source::{FileId, SourceFile, SourceMap};
 
 use crate::{Diagnostic, Diagnostics, Severity};
 
@@ -79,34 +79,31 @@ pub fn to_stderr(sources: &SourceMap, diagnostics: &Diagnostics) -> io::Result<(
 /// lets a crate implement a trait when it owns the trait or the type, and
 /// both `Files` and `SourceMap` come from other crates, so we wrap the
 /// borrowed map in a type of our own. The wrapper costs nothing at run time.
-///
-/// The renderer's file id is [`hgl_source::FileId::index`]: the position of
-/// the file in the map.
 struct RendererFiles<'a>(&'a SourceMap);
 
 impl<'a> RendererFiles<'a> {
     /// The file with index `id`, or the renderer's "no such file" error.
-    fn file(&self, id: usize) -> Result<&'a SourceFile, files::Error> {
-        self.0.files().get(id).ok_or(files::Error::FileMissing)
+    fn file(&self, id: FileId) -> Result<&'a SourceFile, files::Error> {
+        self.0.get(id).ok_or(files::Error::FileMissing)
     }
 }
 
 // `Files<'a>` carries a lifetime so that the names and text it hands out can
 // be borrowed (`&'a str`) from the source map rather than copied.
 impl<'a> Files<'a> for RendererFiles<'a> {
-    type FileId = usize;
+    type FileId = FileId;
     type Name = &'a str;
     type Source = &'a str;
 
-    fn name(&'a self, id: usize) -> Result<&'a str, files::Error> {
+    fn name(&'a self, id: FileId) -> Result<&'a str, files::Error> {
         Ok(self.file(id)?.name())
     }
 
-    fn source(&'a self, id: usize) -> Result<&'a str, files::Error> {
+    fn source(&'a self, id: FileId) -> Result<&'a str, files::Error> {
         Ok(self.file(id)?.text())
     }
 
-    fn line_index(&'a self, id: usize, byte_index: usize) -> Result<usize, files::Error> {
+    fn line_index(&'a self, id: FileId, byte_index: usize) -> Result<usize, files::Error> {
         // A source file is under 4 GiB, so an offset that does not fit in a
         // `u32` is past the end, which `SourceFile::line_index` treats as
         // the end.
@@ -114,7 +111,7 @@ impl<'a> Files<'a> for RendererFiles<'a> {
         Ok(self.file(id)?.line_index(offset))
     }
 
-    fn line_range(&'a self, id: usize, line_index: usize) -> Result<Range<usize>, files::Error> {
+    fn line_range(&'a self, id: FileId, line_index: usize) -> Result<Range<usize>, files::Error> {
         let file = self.file(id)?;
         file.line_range(line_index)
             .ok_or(files::Error::LineTooLarge {
@@ -126,20 +123,20 @@ impl<'a> Files<'a> for RendererFiles<'a> {
 }
 
 /// Translates one diagnostic into the renderer's form.
-fn translate(diagnostic: &Diagnostic) -> cs::Diagnostic<usize> {
+fn translate(diagnostic: &Diagnostic) -> cs::Diagnostic<FileId> {
     let severity = match diagnostic.severity {
         Severity::Error => cs::Severity::Error,
         Severity::Warning => cs::Severity::Warning,
     };
     let mut labels = vec![cs::Label::primary(
-        diagnostic.primary.file.index(),
+        diagnostic.primary.file,
         diagnostic.primary.span.range(),
     )];
     // A related place is a second underline with its own words, in the
     // same file or another.
     for related in &diagnostic.related {
         labels.push(
-            cs::Label::secondary(related.location.file.index(), related.location.span.range())
+            cs::Label::secondary(related.location.file, related.location.span.range())
                 .with_message(&related.message),
         );
     }
@@ -235,10 +232,14 @@ mod tests {
     #[test]
     fn a_location_in_a_missing_file_is_an_error_not_a_panic() {
         let sources = SourceMap::new();
+        let missing = SourceMap::new().add("other", "").unwrap();
         let files = RendererFiles(&sources);
-        assert!(matches!(files.name(0), Err(files::Error::FileMissing)));
         assert!(matches!(
-            files.line_range(0, 0),
+            files.name(missing),
+            Err(files::Error::FileMissing)
+        ));
+        assert!(matches!(
+            files.line_range(missing, 0),
             Err(files::Error::FileMissing)
         ));
     }
@@ -246,21 +247,23 @@ mod tests {
     #[test]
     fn a_line_past_the_end_is_reported_with_the_last_line_index() {
         let mut sources = SourceMap::new();
-        sources.add("example.hgl", "a\rb").unwrap();
+        let id = sources.add("example.hgl", "a\rb").unwrap();
         let files = RendererFiles(&sources);
-        assert_eq!(files.line_range(0, 1).unwrap(), 2..3);
+        assert_eq!(files.line_range(id, 1).unwrap(), 2..3);
         assert!(matches!(
-            files.line_range(0, 2),
+            files.line_range(id, 2),
             Err(files::Error::LineTooLarge { given: 2, max: 1 })
         ));
         // An offset beyond the text counts as its end.
-        assert_eq!(files.line_index(0, usize::MAX).unwrap(), 1);
+        assert_eq!(files.line_index(id, usize::MAX).unwrap(), 1);
     }
 
     #[test]
     fn a_related_place_is_shown_with_its_words() {
         let mut sources = SourceMap::new();
-        let first = sources.add("first.hgl", "fn scale() {}\n").unwrap();
+        let first = sources
+            .add_supplied("first.hgl", "fn scale() {}\n")
+            .unwrap();
         let second = sources.add("second.hgl", "fn scale() {}\n").unwrap();
         let mut diagnostics = Diagnostics::new();
         diagnostics.emit(

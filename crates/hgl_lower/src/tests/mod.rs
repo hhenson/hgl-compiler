@@ -44,9 +44,14 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for &(name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
+    for (index, &(name, text)) in files.iter().chain(&hgl_analyser::CORE_FILES).enumerate() {
         let text = text.replace("\r\n", "\n");
-        let file = sources.add(name, &text).expect("a distinct fixture path");
+        let file = if index < files.len() {
+            sources.add(name, text)
+        } else {
+            sources.add_supplied(name, text)
+        }
+        .expect("a distinct fixture path");
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let tree = parse(
