@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 
 use hgl_runner::{CaseKind, CaseSelection, Selection};
 
-use crate::EXIT_FAILED;
+use crate::EXIT_REJECTED;
 use crate::case_outcome::CaseOutcome;
 use crate::cases::{Action, NativeTest, TestCase};
 use crate::progress::{self, Phase};
 use crate::record::{RecordFile, TestRecord};
 use crate::report::print_outcomes;
-use crate::results::{Said, read_results};
+use crate::results::{Said, read_results_bytes};
 
 /// A built program, as its tests are launched.
 pub struct Host<'a> {
@@ -65,7 +65,8 @@ pub fn select_tests<'a>(
 }
 
 /// Writes `tests` to the record, where one is kept, and gives the status of
-/// the command, which is otherwise `status`.
+/// the command. A final record write error gives status 1, as documented
+/// in `docs/architecture/runner.md`; otherwise the command keeps `status`.
 pub fn write_record(
     record: Option<RecordFile>,
     tests: &[(&str, TestRecord)],
@@ -74,7 +75,7 @@ pub fn write_record(
     match record.map(|record| record.write(tests)) {
         Some(Err(reason)) => {
             eprintln!("hgl: {reason}");
-            ExitCode::from(EXIT_FAILED)
+            ExitCode::from(EXIT_REJECTED)
         }
         _ => status,
     }
@@ -87,9 +88,10 @@ pub fn print_cases(
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
 ) -> ExitCode {
+    let ran = collect_cases(cases, run, record.is_some(), record.as_ref());
     let (outcomes, records): (Vec<_>, Vec<_>) = cases
         .iter()
-        .zip(run_cases(cases, run, record.is_some()))
+        .zip(ran)
         .map(|(case, (outcome, record))| {
             let name = case.identity.as_str();
             ((name, case.kind, outcome), (case.kind, (name, record)))
@@ -111,6 +113,16 @@ pub fn run_cases(
     cases: &[&TestCase],
     run: Result<&Host, &str>,
     recording: bool,
+) -> Vec<(CaseOutcome, TestRecord)> {
+    collect_cases(cases, run, recording, None)
+}
+
+/// Runs the selected cases while protecting the caller's open record.
+fn collect_cases(
+    cases: &[&TestCase],
+    run: Result<&Host, &str>,
+    recording: bool,
+    record: Option<&RecordFile>,
 ) -> Vec<(CaseOutcome, TestRecord)> {
     let mut recorded = BTreeMap::new();
     let mut outcomes: Vec<_> = cases
@@ -156,7 +168,7 @@ pub fn run_cases(
         if runs > 0 {
             progress::begin_counted(Phase::Testing, runs);
         }
-        let launched = launch_all(host, &launches, recording);
+        let launched = launch_all(host, &launches, recording, record);
         recorded.extend(launched.records);
         for (slot, outcome) in launched.outcomes {
             outcomes[slot] = outcome;
@@ -194,7 +206,12 @@ struct LaunchBatch {
 /// Runs each of `launches` of `host`, as many at once as it says, and gives
 /// what became of each test, by its position among those asked to run. Each
 /// records its runs where `recording`.
-fn launch_all(host: &Host, launches: &[Launch], recording: bool) -> LaunchBatch {
+fn launch_all(
+    host: &Host,
+    launches: &[Launch],
+    recording: bool,
+    record: Option<&RecordFile>,
+) -> LaunchBatch {
     let threads = host
         .jobs
         .and_then(|jobs| jobs.parse::<usize>().ok())
@@ -214,7 +231,7 @@ fn launch_all(host: &Host, launches: &[Launch], recording: bool) -> LaunchBatch 
                         let Some(launch) = launches.get(taken) else {
                             break;
                         };
-                        let launched = launch_one(host, launch, taken, recording);
+                        let launched = launch_one(host, launch, taken, recording, record);
                         // Only the cases that ran are counted, whether or
                         // not the launch started or ran to its end.
                         let ran = launched
@@ -256,7 +273,13 @@ impl LaunchBatch {
 /// Runs one executable, the `position`th of the runs, on its tests, with
 /// the host's libraries in its environment, and reads what became of each, and what its runs published where `recording`, from the
 /// results it writes.
-fn launch_one(host: &Host, launch: &Launch, position: usize, recording: bool) -> LaunchBatch {
+fn launch_one(
+    host: &Host,
+    launch: &Launch,
+    position: usize,
+    recording: bool,
+    record: Option<&RecordFile>,
+) -> LaunchBatch {
     let stem = launch.stem;
     let all = |reason: String| LaunchBatch {
         outcomes: launch
@@ -272,9 +295,26 @@ fn launch_one(host: &Host, launch: &Launch, position: usize, recording: bool) ->
         .directory
         .join("results")
         .join(format!("{stem}.{position}.txt"));
+    if let Some(record) = record {
+        match record.shares_file_with(&results) {
+            Ok(true) => {
+                return all(format!(
+                    "its results file {} is also the requested record",
+                    results.display()
+                ));
+            }
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return all(format!(
+                    "its results file {} could not be checked against the requested record: {error}",
+                    results.display()
+                ));
+            }
+            _ => {}
+        }
+    }
     // What an earlier run recorded is not this run's.
     let cleared = match fs::remove_file(&results) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(format!(
             "{} could not be removed: {error}",
             results.display()
         )),
@@ -304,10 +344,14 @@ fn launch_one(host: &Host, launch: &Launch, position: usize, recording: bool) ->
             ));
         }
     };
-    let recorded = read_results(
-        &fs::read_to_string(&results).unwrap_or_default(),
-        launch.tests.len(),
-    );
+    let bytes = fs::read(&results);
+    // A loader can exit before opening the file. An unreadable file can
+    // still have been written.
+    let written = (bytes.is_ok() || results.is_file())
+        .then_some(relative)
+        .into_iter()
+        .collect();
+    let recorded = read_results_bytes(&bytes.unwrap_or_default(), launch.tests.len());
     let records = recorded
         .iter()
         .zip(&launch.tests)
@@ -327,7 +371,7 @@ fn launch_one(host: &Host, launch: &Launch, position: usize, recording: bool) ->
             records: records
                 .map(|(slot, record)| (slot, record.timed_out()))
                 .collect(),
-            written: vec![relative],
+            written,
         };
     }
     let printed = String::from_utf8_lossy(&finished.stderr);
@@ -368,7 +412,7 @@ fn launch_one(host: &Host, launch: &Launch, position: usize, recording: bool) ->
     LaunchBatch {
         outcomes,
         records,
-        written: vec![relative],
+        written,
     }
 }
 
