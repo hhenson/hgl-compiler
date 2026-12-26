@@ -33,7 +33,7 @@ use hgl_source::{FileId, Span};
 use crate::angles::{RangeKey, Split, Trial};
 use crate::codes;
 use crate::event::Event;
-use crate::grammar::{can_begin, is_reserved_word, starts_line_but_not_list_entry};
+use crate::grammar::{can_begin, is_list_recovery_keyword, is_reserved_word};
 use crate::input::Input;
 use crate::kind::SyntaxKind;
 
@@ -1284,9 +1284,8 @@ impl<'a> Parser<'a> {
     /// matches the list the cursor is in.
     ///
     /// Stops early at the end of the input, at a closing token that
-    /// belongs to an enclosing construct, and at a line that starts with a
-    /// word no entry of a list can start with: the list was most likely
-    /// never closed, and the next statement should be read as one.
+    /// belongs to an enclosing construct, and at a keyword after a line
+    /// break that suggests the next statement or declaration has begun.
     pub(crate) fn recover_to(&mut self, close: SyntaxKind) {
         let mut depth = 0usize;
         let mut open = false;
@@ -1298,7 +1297,7 @@ impl<'a> Parser<'a> {
             if depth == 0 && (kind == close || is_closer(kind)) {
                 break;
             }
-            if self.input.line_break_before(self.position) && starts_line_but_not_list_entry(kind) {
+            if self.input.line_break_before(self.position) && is_list_recovery_keyword(kind) {
                 break;
             }
             if is_opener(kind) {

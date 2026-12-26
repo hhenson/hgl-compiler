@@ -85,14 +85,14 @@ pub(crate) fn can_start_expression(kind: SyntaxKind) -> bool {
 /// 2026-11-15); the block parser reads that one itself.
 pub(crate) fn can_begin(kind: SyntaxKind) -> bool {
     (can_start_expression(kind) && kind != SyntaxKind::Minus && kind != SyntaxKind::Dot)
-        || starts_line_but_not_list_entry(kind)
+        || is_list_recovery_keyword(kind)
         || kind == SyntaxKind::At
 }
 
-/// True for a reserved word that starts a statement or declaration (LEX-5)
-/// and cannot start a list entry. Recovery stops at such a word after a
-/// line break. It skips past `fn` because `fn` can start an expression.
-pub(crate) fn starts_line_but_not_list_entry(kind: SyntaxKind) -> bool {
+/// True for a reserved word that can start a statement or declaration
+/// (LEX-5) and stops list recovery after a line break. This is a heuristic.
+/// Even `return` and `when` can be argument labels (LEX-9).
+pub(crate) fn is_list_recovery_keyword(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         // Statements.
