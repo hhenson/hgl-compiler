@@ -18,6 +18,8 @@ pub enum Edit {
 /// One checked step, visible before the owner supplies the next record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// No image is available. The upstream stale flag may still be unknown.
+    Unavailable(Option<bool>),
     /// Publisher freshness, also reported before the first Begin. True means stale.
     Status(bool),
     /// The raw dictionary has been emptied. Each returning entry is new.
@@ -26,6 +28,14 @@ pub enum Event {
     Change(Edit),
     /// The final edit, if any, and completion are visible together.
     End(Option<Edit>),
+}
+
+/// Before the first Begin, only explicit unavailability suspends the timer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Awaiting(Time),
+    Unavailable,
+    Started,
 }
 
 struct Load {
@@ -43,7 +53,8 @@ pub struct Reader {
     connected: bool,
     stale: bool,
     number: u64,
-    needs_begin: bool,
+    start: Start,
+    minimum_revision: u64,
     end_revision: Option<u64>,
     load: Option<Load>,
     cache: Publisher,
@@ -62,7 +73,8 @@ impl Reader {
             connected: false,
             stale: false,
             number: 0,
-            needs_begin: true,
+            start: Start::Unavailable,
+            minimum_revision: 0,
             end_revision: None,
             load: None,
             cache,
@@ -110,7 +122,7 @@ impl Reader {
     ///
     /// # Errors
     /// Already connected or an old binding number.
-    pub fn connect(&mut self, _now: Time, binding: u64) -> Result<(), Error> {
+    pub fn connect(&mut self, now: Time, binding: u64) -> Result<(), Error> {
         if self.connected || self.binding.is_some_and(|old| binding <= old) {
             return Err(Error::Unexpected("image connection"));
         }
@@ -118,6 +130,8 @@ impl Reader {
         self.binding = Some(binding);
         self.number = 0;
         self.end_revision = None;
+        self.minimum_revision = 0;
+        self.start = Start::Awaiting(now.after(self.settings.begin));
         Ok(())
     }
 
@@ -125,18 +139,19 @@ impl Reader {
     pub fn lost(&mut self, now: Time) {
         self.connected = false;
         self.load = None;
-        self.needs_begin = true;
+        self.start = Start::Unavailable;
         self.stale = true;
         self.cache.set_stale(now, true);
     }
 
-    /// The earlier of the idle and total load deadlines.
+    /// When the first Begin, next piece or completed image is due.
     #[must_use]
     pub fn deadline(&self) -> Option<Time> {
-        self.load
-            .as_ref()
-            .map(|load| load.idle.min(load.end))
-            .filter(|_| self.connected)
+        match self.start {
+            Start::Awaiting(deadline) => Some(deadline),
+            Start::Unavailable => None,
+            Start::Started => self.load.as_ref().map(|load| load.idle.min(load.end)),
+        }
     }
 
     /// Check the load against the supplied clock.
@@ -182,40 +197,74 @@ impl Reader {
             return Err(Error::Unexpected("image gap"));
         }
         let change = Change::read(bytes, self.settings)?;
-        if self.number == 0 && !matches!(change, Change::Status(_)) {
+        if (self.number == 0 || self.start == Start::Unavailable)
+            && !matches!(change, Change::Status(_) | Change::Unavailable(_))
+        {
             return Err(Error::Unexpected("missing image status"));
         }
         let event = match change {
-            Change::Status(stale) => {
-                self.cache.known = true;
-                if stale {
-                    self.stale = true;
-                    self.cache.set_stale(now, true);
+            Change::Unavailable(stale) => {
+                // A late withdrawal cannot cancel an outstanding promise.
+                if self.number != 0 && self.start != Start::Unavailable {
+                    return Err(Error::Unexpected("image unavailable"));
                 }
+                self.start = Start::Unavailable;
+                if let Some(stale) = stale {
+                    self.status(now, stale);
+                }
+                Event::Unavailable(stale)
+            }
+            Change::Status(stale) => {
+                if self.start == Start::Unavailable {
+                    self.start = Start::Awaiting(now.after(self.settings.begin));
+                }
+                self.status(now, stale);
                 Event::Status(stale)
             }
             Change::Begin(stale) => {
                 self.begin(now, stale, header.number)?;
                 Event::Begin
             }
-            Change::Piece(piece) => Event::Change(self.change(now, piece)?),
+            Change::Piece(piece) => {
+                // Each live edit proves at least one revision since End.
+                // Pieces within a load can all belong to the same revision.
+                if self.load.is_none() && self.start == Start::Started {
+                    self.minimum_revision = self
+                        .minimum_revision
+                        .checked_add(1)
+                        .ok_or(Error::Unexpected("image revision overflow"))?;
+                }
+                Event::Change(self.change(now, piece)?)
+            }
             Change::End {
                 begin,
                 revision,
                 last,
             } => {
                 let load = self.load.take().ok_or(Error::Unexpected("image end"))?;
-                if begin != load.begin || self.end_revision.is_some_and(|old| revision < old) {
+                if begin != load.begin
+                    || revision < self.minimum_revision
+                    || (last.is_none() && !self.value().is_empty())
+                {
                     return Err(Error::Unexpected("image end"));
                 }
                 let edit = last.map(|piece| self.change(now, piece)).transpose()?;
                 self.end_revision = Some(revision);
+                self.minimum_revision = revision;
                 self.cache.finish(self.stale);
                 Event::End(edit)
             }
         };
         self.number = header.number;
         Ok(Some(event))
+    }
+
+    fn status(&mut self, now: Time, stale: bool) {
+        self.cache.known = true;
+        if stale {
+            self.stale = true;
+            self.cache.set_stale(now, true);
+        }
     }
 
     fn begin(&mut self, now: Time, stale: bool, begin: u64) -> Result<(), Error> {
@@ -231,7 +280,7 @@ impl Reader {
             end = load.end;
         }
         self.cache.begin(now, stale)?;
-        self.needs_begin = false;
+        self.start = Start::Started;
         self.load = Some(Load {
             begin,
             idle,
@@ -243,7 +292,7 @@ impl Reader {
     }
 
     fn change(&mut self, now: Time, Piece { key, value }: Piece<&[u8]>) -> Result<Edit, Error> {
-        if self.needs_begin {
+        if self.start != Start::Started {
             return Err(Error::Unexpected("missing image begin"));
         }
         if value.is_none() && !self.cache.book.contains_key(key) {

@@ -37,7 +37,7 @@ impl Publisher {
         }
     }
 
-    /// Open a distinct binding. The first poll reports publisher freshness.
+    /// Open a distinct binding. The first poll reports availability.
     ///
     /// # Errors
     /// Refuses duplicate bindings and readers beyond the configured count.
@@ -73,7 +73,7 @@ impl Publisher {
             let key: Rc<[u8]> = key.into();
             self.book.insert(key.clone(), value.into());
             key
-        } else if let Some((key, _)) = self.book.remove_entry(key) {
+        } else if let Some(key) = self.remove(key) {
             key
         } else {
             return Ok(());
@@ -86,6 +86,30 @@ impl Publisher {
         Ok(())
     }
 
+    fn remove(&mut self, key: &[u8]) -> Option<Rc<[u8]>> {
+        // #3533.2–3. Only the greatest key can be the entire unread suffix.
+        // Seal before its removal for readers that have seen a piece.
+        let mut tail = self.book.iter().rev();
+        let (end, value) = tail.next()?;
+        if end.as_ref() == key {
+            let previous = tail.next().map(|(key, _)| key);
+            for cursor in self.readers.values_mut() {
+                if let Phase::Walk {
+                    begin,
+                    last: Some(last),
+                    ..
+                } = &cursor.phase
+                    && last < end
+                    && previous.is_none_or(|key| key <= last)
+                {
+                    cursor.pending.record(end, Some(value), false);
+                    cursor.seal(&self.book, *begin, self.revision);
+                }
+            }
+        }
+        self.book.remove_entry(key).map(|(key, _)| key)
+    }
+
     /// Report loss immediately. Recovery starts a fresh image even if equal.
     pub fn set_stale(&mut self, now: Time, stale: bool) {
         self.known = true;
@@ -95,6 +119,12 @@ impl Publisher {
         self.stale = stale;
         if stale {
             for cursor in self.readers.values_mut() {
+                // hgl_std#134 §7. Never combine edits across freshness.
+                // With unsent edits, follow the marker with a full reset.
+                if !cursor.pending.turns.is_empty() || matches!(cursor.phase, Phase::Finish { .. })
+                {
+                    cursor.restart();
+                }
                 cursor.status_due = true;
             }
         } else {
@@ -142,14 +172,19 @@ impl Publisher {
             .readers
             .get_mut(&binding)
             .ok_or(Error::Unexpected("image binding"))?;
-        if !self.known {
-            return Ok(None);
-        }
         let number = cursor
             .number
             .checked_add(1)
             .ok_or(Error::Unexpected("image sequence exhausted"))?;
-        let change = if cursor.number == 0 || cursor.status_due {
+        let change = if !self.ready && (cursor.number == 0 || cursor.waiting) {
+            if cursor.waiting && !cursor.status_due {
+                return Ok(None);
+            }
+            cursor.waiting = true;
+            cursor.status_due = false;
+            Change::Unavailable(self.known.then_some(self.stale))
+        } else if cursor.number == 0 || cursor.status_due || cursor.waiting {
+            cursor.waiting = false;
             let stale = cursor.status_due || self.stale;
             cursor.status_due = false;
             Change::Status(stale)
@@ -247,6 +282,7 @@ impl Pending {
 struct Cursor {
     number: u64,
     status_due: bool,
+    waiting: bool,
     phase: Phase,
     // Membership after all fixed records, including any sealed corrections.
     sent: BTreeSet<Rc<[u8]>>,
@@ -269,6 +305,22 @@ impl Cursor {
             _ => {}
         }
         self.pending.record(key, value, self.sent.contains(key));
+    }
+
+    fn seal(&mut self, book: &Book, begin: u64, revision: u64) {
+        // Make space before applying additions to a full dictionary.
+        let entries = &self.pending.entries;
+        self.pending
+            .turns
+            .make_contiguous()
+            .sort_by_key(|k| matches!(entries.get(k), Some(Some(_))));
+        self.sent = book.keys().cloned().collect();
+        self.phase = Phase::Finish {
+            begin,
+            revision,
+            // Move the batch out, leaving an empty one for later writes.
+            corrections: std::mem::take(&mut self.pending),
+        };
     }
 
     fn next(
@@ -321,19 +373,8 @@ impl Cursor {
             for (key, value) in ahead {
                 self.pending.record(key, Some(value), false);
             }
-            // Make space before applying additions to a full dictionary.
-            let entries = &self.pending.entries;
-            self.pending
-                .turns
-                .make_contiguous()
-                .sort_by_key(|k| matches!(entries.get(k), Some(Some(_))));
-            self.sent = book.keys().cloned().collect();
-            self.phase = Phase::Finish {
-                begin: *begin,
-                revision,
-                // Move the batch out, leaving an empty one for later writes.
-                corrections: std::mem::take(&mut self.pending),
-            };
+            let begin = *begin;
+            self.seal(book, begin, revision);
         }
         let Phase::Finish {
             begin,

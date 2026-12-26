@@ -16,19 +16,29 @@
 //! space for the next addition.
 //!
 //! #3533.2. Walk at most the number of keys present at Begin. Sample live
-//! values ahead and collapse changes behind the last key. At exhaustion
-//! or the walk limit, seal the remaining suffix and corrections at that
-//! poll's revision. Drain these immutable records before End. Later writes
+//! values ahead and collapse changes behind the last key. Seal the remaining
+//! suffix and corrections at exhaustion or the walk limit. After sending a
+//! piece, seal just before a deletion would empty the unread suffix, so the
+//! last piece travels with End. The deletion and other later writes
 //! collapse relative to the sealed membership and follow End. No sequence
 //! of edits can extend either phase indefinitely. Revisions count local
 //! book edits, including a relay's reset. The Begin sequence identifies
-//! each load on its binding.
+//! each load on its binding. Each live edit raises the minimum revision
+//! the reader will accept at the next End.
 //!
 //! #3533.3–4, hgl_std#127/183185 and /183119. Begin empties the raw value.
 //! A fresh Begin also clears stale. A relay serves its complete book stale
 //! after loss. Once a new Begin arrives it waits for upstream End before
 //! restarting every downstream reader with the entire book. Only the
-//! optional [`LastComplete`] view holds old entries across Begin.
+//! optional [`LastComplete`] view holds old entries across Begin. If the
+//! publisher becomes stale with edits pending, a full reload follows the
+//! status marker so changes cannot collapse across it (hgl_std#134 §7).
+//!
+//! The first Begin is due within `begin` of connection acceptance. A
+//! relay with no complete image explicitly reports Unavailable. In that
+//! case the interval starts when the relay promises a load with Status.
+//! Further status messages cannot extend it. On timeout the reader marks
+//! the binding stale and disconnected. Retry uses a new binding number.
 //!
 //! A gap, invalid record, reset limit or expired load retires just that
 //! binding. Neither resets nor repeats extend a deadline.
@@ -38,8 +48,8 @@
 //! in the union of that set and the current book. While finishing it also
 //! holds at most `keys` sealed removals and `keys` sealed values. Each poll
 //! emits at most one record of at most 42 + `entry_bytes` bytes. End
-//! includes the last piece, if present, in the same record (#3533.3).
-//! An empty book or a vanished unsent suffix can leave only End to send.
+//! includes the last piece in the same record (#3533.3). Only an empty
+//! load can end without a piece.
 
 mod message;
 mod publisher;
@@ -67,6 +77,8 @@ pub struct Settings {
     pub entry_bytes: u32,
     /// Break on this many interrupted loads without an End.
     pub resets: u32,
+    /// Maximum wait for the first Begin of a promised image.
+    pub begin: Duration,
     /// Maximum time between checked pieces during a load.
     pub idle: Duration,
     /// Maximum time from the first Begin, across resets.
@@ -80,6 +92,7 @@ impl Default for Settings {
             keys: 4096,
             entry_bytes: 4096,
             resets: 3,
+            begin: Duration::from_secs(5),
             idle: Duration::from_secs(5),
             load: Duration::from_secs(21),
         }

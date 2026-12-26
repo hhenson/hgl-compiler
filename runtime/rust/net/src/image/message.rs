@@ -6,6 +6,8 @@
 //! and sealed revision (two u64s). Sequence coverage includes all markers.
 //! Put 7 carries a total byte count, key byte count, key and value.
 //! Remove 8 carries a key byte count and key. Counts are big-endian u32s.
+//! Unavailable 10/11/12 reports unknown, fresh or stale upstream status
+//! while a relay has no complete image to offer.
 
 use std::rc::Rc;
 
@@ -30,6 +32,7 @@ pub(super) struct Piece<T> {
 
 /// A final piece and its End travel in one indivisible record.
 pub(super) enum Change<T> {
+    Unavailable(Option<bool>),
     Status(bool),
     Begin(bool),
     Piece(Piece<T>),
@@ -59,6 +62,7 @@ impl Header {
         out.extend(self.binding.to_be_bytes());
         out.extend(self.number.to_be_bytes());
         match change {
+            Change::Unavailable(stale) => out.push(stale.map_or(10, |s| 11 + u8::from(s))),
             Change::Status(stale) => out.push(u8::from(stale)),
             Change::Begin(stale) => out.push(2 + u8::from(stale)),
             Change::End {
@@ -134,6 +138,7 @@ impl<'a> Change<&'a [u8]> {
     pub fn read(mut bytes: &'a [u8], settings: Settings) -> Result<Self, Error> {
         let [tag] = take(&mut bytes)?;
         match tag {
+            10..=12 if bytes.is_empty() => Ok(Self::Unavailable((tag != 10).then_some(tag == 12))),
             0..=1 if bytes.is_empty() => Ok(Self::Status(tag == 1)),
             2..=3 if bytes.is_empty() => Ok(Self::Begin(tag == 3)),
             6 | 9 => {

@@ -359,7 +359,9 @@ fn history(order: &[u8]) -> Vec<Vec<u8>> {
         };
         let event = reader.receive(NOW, &bytes).unwrap().unwrap();
         records.push(bytes);
-        if matches!(event, Event::End(_)) {
+        if let Event::End(last) = event {
+            assert!(!reader.initialising());
+            assert!(last.is_some() || reader.value().is_empty());
             let revision = reader.end_revision().unwrap() as usize;
             check(&reader, &entries(&states[revision - 2]));
         }
@@ -747,7 +749,11 @@ fn cold_relay_waits_for_freshness_or_loss() {
         let mut client = Reader::new(Settings::default());
         relay.subscribe(NOW, 2).unwrap();
         client.connect(NOW, 2).unwrap();
-        assert!(relay.poll(2).unwrap().is_none());
+        assert_eq!(
+            drain(|| relay.poll(2).unwrap(), &mut client),
+            [Event::Unavailable(None)]
+        );
+        assert_eq!(client.deadline(), None);
         relay.connect(NOW, 1).unwrap();
         assert!(relay.poll(2).unwrap().is_none());
         if loss {
@@ -760,8 +766,9 @@ fn cold_relay_waits_for_freshness_or_loss() {
         }
         assert_eq!(
             drain(|| relay.poll(2).unwrap(), &mut client),
-            [Event::Status(true)]
+            [Event::Unavailable(Some(true))]
         );
+        assert_eq!(client.deadline(), None);
         assert!(client.stale() && client.initialising());
     }
 }
@@ -800,5 +807,220 @@ fn a_wrong_begin_or_regressing_revision_cannot_commit_the_last_piece() {
             Err(Error::Unexpected("image end"))
         );
         assert!(reader.initialising() && reader.stale() && reader.value().is_empty());
+    }
+}
+
+// #3533.2–3. A paused walk still has a final value on the completion tick.
+#[test]
+fn deleting_the_unread_tail_keeps_the_last_piece_with_end() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    assert!(reader.initialising() && reader.value().len() == 1);
+    remove(&mut source, 2);
+    assert_eq!(step(&mut source, &mut reader), final_put(2));
+    assert!(reader.connected() && !reader.stale() && !reader.initialising());
+    assert_eq!(reader.end_revision(), Some(2));
+    check(&reader, &[(1, 10), (2, 20)]);
+    assert_eq!(step(&mut source, &mut reader), removed(2));
+    check(&reader, &[(1, 10)]);
+    assert!(source.poll(1).unwrap().is_none());
+}
+
+// #3533.2. The record is complete and consecutive. Only the load is absent.
+#[test]
+fn complete_end_without_begin_retires_the_binding() {
+    let (mut source, mut reader) = pair(Settings::default());
+    assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+    let begin = source.poll(1).unwrap().unwrap();
+    let mut end = source.poll(1).unwrap().unwrap();
+    end[8..16].copy_from_slice(&begin[8..16]);
+    assert_eq!(
+        reader.receive(NOW, &end),
+        Err(Error::Unexpected("image end"))
+    );
+    assert!(reader.stale() && !reader.connected() && reader.initialising());
+    assert_eq!(reader.receive(NOW, &begin), Ok(None));
+}
+
+// #3533.2. An unchanged reload can repeat a revision, a live edit cannot.
+#[test]
+fn live_edits_raise_the_minimum_revision_for_the_next_end() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 1);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    source.reload(NOW);
+    assert_eq!(
+        drain(|| source.poll(1).unwrap(), &mut reader),
+        [Event::Begin, final_put(1)]
+    );
+    assert_eq!(reader.end_revision(), Some(1));
+    set(&mut source, 1, 2);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    let mut end = source.poll(1).unwrap().unwrap();
+    end[25..33].copy_from_slice(&1u64.to_be_bytes());
+    assert_eq!(
+        reader.receive(NOW, &end),
+        Err(Error::Unexpected("image end"))
+    );
+    assert!(reader.value().is_empty() && reader.stale() && !reader.connected());
+}
+
+// #3533.1, hgl_std#134 §7. Changes cannot collapse across a freshness marker.
+#[test]
+fn a_stalled_reader_resets_at_the_freshness_boundary() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 1);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    set(&mut source, 1, 2);
+    source.set_stale(NOW, true);
+    set(&mut source, 1, 3);
+    assert_eq!(step(&mut source, &mut reader), Event::Status(true));
+    check(&reader, &[(1, 1)]);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert!(reader.initialising() && reader.stale() && reader.value().is_empty());
+    assert_eq!(step(&mut source, &mut reader), final_put(1));
+    assert!(reader.stale() && !reader.initialising());
+    check(&reader, &[(1, 3)]);
+}
+
+// #3533.3–4, hgl_std#134 review 14137. Other traffic cannot keep this load alive.
+#[test]
+fn promised_begin_expires_even_with_busy_siblings_and_retry_gets_a_new_deadline() {
+    let (mut source, mut reader) = pair(Settings::default());
+    let mut sibling = Reader::new(Settings::default());
+    sibling.connect(NOW, 2).unwrap();
+    source.subscribe(NOW, 2).unwrap();
+    let status = source.poll(1).unwrap().unwrap();
+    assert_eq!(
+        reader.receive(at(1), &status),
+        Ok(Some(Event::Status(false)))
+    );
+    assert_eq!(reader.deadline(), Some(at(5)));
+    for second in 1..=4 {
+        source
+            .change(at(second), b"x", Some(&[second as u8]))
+            .unwrap();
+        while let Some(record) = source.poll(2).unwrap() {
+            sibling.receive(at(second), &record).unwrap();
+        }
+        assert_eq!(reader.receive(at(second), &status), Ok(None));
+        reader.tick(at(second)).unwrap();
+    }
+    assert_eq!(reader.tick(at(5)), Err(Error::Unexpected("image timeout")));
+    assert!(sibling.connected() && !reader.connected() && reader.stale());
+    assert_eq!(reader.deadline(), None);
+    reader.connect(at(6), 3).unwrap();
+    source.subscribe(at(6), 3).unwrap();
+    assert_eq!(reader.deadline(), Some(at(11)));
+    while let Some(record) = source.poll(3).unwrap() {
+        reader.receive(at(7), &record).unwrap();
+    }
+    assert!(!reader.stale() && reader.connected() && !reader.initialising());
+    assert_eq!(reader.deadline(), None);
+}
+
+// #3533, hgl_std#134 review 14137. No complete cache, then a promised load.
+#[test]
+fn unavailable_cache_can_wait_but_its_later_promise_is_timed() {
+    for stale in [false, true] {
+        let settings = Settings {
+            begin: Duration::from_secs(2),
+            ..Settings::default()
+        };
+        let (mut source, mut relay) = pair(settings);
+        source.set_stale(NOW, stale);
+        assert_eq!(step(&mut source, &mut relay), Event::Status(stale));
+        let mut client = Reader::new(settings);
+        client.connect(NOW, 2).unwrap();
+        relay.subscribe(NOW, 2).unwrap();
+        let waiting = relay.poll(2).unwrap().unwrap();
+        assert_eq!(
+            client.receive(NOW, &waiting),
+            Ok(Some(Event::Unavailable(Some(stale))))
+        );
+        assert_eq!(client.deadline(), None);
+        client.tick(at(100)).unwrap();
+        // Complete the relay on its own clock, then deliver its promise.
+        drain(|| source.poll(1).unwrap(), &mut relay);
+        let promised = relay.poll(2).unwrap().unwrap();
+        assert_eq!(
+            client.receive(at(101), &promised),
+            Ok(Some(Event::Status(stale)))
+        );
+        assert_eq!(client.deadline(), Some(at(103)));
+        assert_eq!(client.receive(at(102), &waiting), Ok(None));
+        assert_eq!(client.receive(at(102), &promised), Ok(None));
+        let late = relay.poll(2).unwrap().unwrap();
+        assert_eq!(
+            client.receive(at(103), &late),
+            Err(Error::Unexpected("image timeout"))
+        );
+        assert!(!client.connected() && client.stale());
+        assert_eq!(client.receive(at(104), &late), Ok(None));
+    }
+}
+
+// #3533.3. A consecutive withdrawal cannot evade a promised Begin.
+#[test]
+fn a_late_unavailable_marker_cannot_cancel_a_promise() {
+    let (mut source, mut reader) = pair(Settings::default());
+    assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+    let mut withdrawal = source.poll(1).unwrap().unwrap();
+    withdrawal[16] = 10;
+    assert_eq!(
+        reader.receive(at(1), &withdrawal),
+        Err(Error::Unexpected("image unavailable"))
+    );
+    assert!(!reader.connected() && reader.stale());
+}
+
+// #3533.3. A nonempty prefix needs a final piece, including on hostile input.
+#[test]
+fn end_alone_cannot_commit_a_nonempty_prefix() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    for _ in 0..3 {
+        step(&mut source, &mut reader);
+    }
+    let mut end = source.poll(1).unwrap().unwrap();
+    end[16] = 6;
+    end.truncate(33);
+    assert_eq!(
+        reader.receive(NOW, &end),
+        Err(Error::Unexpected("image end"))
+    );
+    assert!(reader.stale() && reader.initialising() && !reader.connected());
+    assert_eq!(reader.value().len(), 1);
+}
+
+// #3533.3–4. All three availability indications precede a complete transfer.
+#[test]
+fn availability_records_cut_lost_repeated_or_late() {
+    for known in [None, Some(false), Some(true)] {
+        let (mut source, mut relay) = pair(Settings::default());
+        if let Some(stale) = known {
+            source.set_stale(NOW, stale);
+            step(&mut source, &mut relay);
+        }
+        relay.subscribe(NOW, 1).unwrap();
+        let mut records = vec![relay.poll(1).unwrap().unwrap()];
+        let waiting = replay(&records);
+        assert!(waiting.initialising() && waiting.deadline().is_none());
+        set(&mut source, 1, 1);
+        drain(|| source.poll(1).unwrap(), &mut relay);
+        while let Some(packet) = relay.poll(1).unwrap() {
+            records.push(packet);
+        }
+        let finished = replay(&records);
+        check(&finished, &[(1, 1)]);
+        assert_eq!(finished.stale(), known == Some(true));
+        faults(&records);
     }
 }
