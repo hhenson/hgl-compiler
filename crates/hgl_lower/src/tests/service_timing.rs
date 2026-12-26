@@ -405,6 +405,24 @@ adaptor stub serves wire { wire = s1(wire.send) }",
     assert!(reports(&[("m.hgl", &open)]).is_empty());
 }
 
+/// SVC-39: a closed cycle fails admission once. An open path also
+/// passes lowering, with no build-only report.
+#[track_caller]
+fn check_client(client: &str, helpers: &str, cycle: bool) {
+    let text = spied(client) + helpers;
+    let files = [("m.hgl", text.as_str())];
+    if cycle {
+        let found = failures(&files);
+        assert!(
+            matches!(&found[..], [one] if one.starts_with(CYCLE)),
+            "{client}\n{helpers}\n{found:#?}"
+        );
+    } else {
+        let found = reports(&files);
+        assert!(found.is_empty(), "{client}\n{helpers}\n{found:#?}");
+    }
+}
+
 /// SVC-39: an unused call before or after the one feeding `ask` must
 /// leave the same connection to `echo_sent` (hgl-compiler#3488).
 #[track_caller]
@@ -417,18 +435,7 @@ fn in_both_orders(function: &str, unused: &str, direct: &str, cycle: bool) {
     {second}
     return ask(z).request"
         );
-        let text = spied(&client) + function;
-        let files = [("m.hgl", text.as_str())];
-        if cycle {
-            let found = failures(&files);
-            assert!(
-                matches!(&found[..], [one] if one.starts_with(CYCLE)),
-                "{client}\n{function}\n{found:#?}"
-            );
-        } else {
-            let found = reports(&files);
-            assert!(found.is_empty(), "{client}\n{function}\n{found:#?}");
-        }
+        check_client(&client, function, cycle);
     }
 }
 
@@ -470,29 +477,123 @@ fn a_direct_call_keeps_its_recursion_depth() {
 /// same inputs still agree on the known base case.
 #[test]
 fn an_unknown_depth_keeps_the_same_base_case() {
-    let source = spied(
+    check_client(
         "    var n = 0
     clear(n)
     return ask(down(echo_sent(), y, n, true)).request",
-    ) + "const fn clear(var n: i64) { n = 0 }
+        "const fn clear(var n: i64) { n = 0 }
 fn down(x: i64, y: i64, const left: i64, const keep: bool) -> i64 {
     if left > 0 { return down(x, y, left - 1, keep) }
     return if keep { x } else { y }
 }
-";
-    let found = failures(&[("m.hgl", &source)]);
-    assert!(
-        matches!(&found[..], [one] if one.starts_with(CYCLE)),
-        "{found:#?}"
+",
+        true,
     );
+}
+
+/// SVC-39, FN-15: each pair of recursive calls halves the remaining
+/// loop passes, but every terminating path agrees on `keep`.
+#[test]
+fn changing_loop_room_keeps_the_recursive_base_case() {
+    let helpers = "const fn clear(var n: i64) { n = 0 }
+fn down(x: i64, y: i64, const left: i64, const keep: bool, const turn: bool) -> i64 {
+    if left > 0 {
+        if turn { return down(x, y, left - 1, keep, false) }
+        var z = x
+        for i in 0..<2 { z = down(x, y, left - 1, keep, true) }
+        return z
+    }
+    return if keep { x } else { y }
+}
+";
+    for keep in [true, false] {
+        let client = format!(
+            "    var n = 0
+    clear(n)
+    return ask(down(echo_sent(), y, n, {keep}, true)).request"
+        );
+        check_client(&client, helpers, keep);
+    }
+}
+
+/// Body walks and call edges examined by one SVC-39 walk of `client`.
+fn work(client: &str, helpers: &str) -> (usize, usize) {
+    use crate::services::BodyId;
+    use crate::services::flow::{Children, Flows};
+
+    let source = spied(client) + helpers;
+    let program = super::program(&[("m.hgl", &source)]);
+    let instances = super::typed(&program, LIMITS);
+    let mut flows = Flows::new(&program, &instances, Children::Followed);
+    let module = program.modules.iter().position(|m| m.path == "m").unwrap();
+    let client = super::declaration(&program.modules[module], "client");
+    flows
+        .graph(BodyId::Declared((module, client)), &[])
+        .unwrap();
+    (flows.walks, flows.edges)
+}
+
+/// SVC-39: four possible calls per level, regardless of the tags on the
+/// way to that level. A decreasing depth cannot revisit an active call.
+#[test]
+fn decreasing_recursion_shares_each_level() {
+    let helpers = "const fn clear(var n: i64) { n = 0 }
+fn fan(x: i64, const left: i64, const n: i64, const tag: i64) -> i64 {
+    if left == 0 { return x }
+    switch n {
+        case 0: return fan(x, left - 1, n, 0)
+        case 1: return fan(x, left - 1, n, 1)
+        case 2: return fan(x, left - 1, n, 2)
+        default: return fan(x, left - 1, n, 3)
+    }
+}
+";
+    let client = |depth: usize| {
+        format!(
+            "    var n = 0
+    clear(n)
+    return ask(fan(echo_sent(), {depth}, n, 0)).request"
+        )
+    };
+    for depth in [2, 4] {
+        // The client, the first fan, then four invocations per level.
+        assert_eq!(work(&client(depth), helpers).0, 2 + 4 * depth);
+    }
+    check_client(&client(15), helpers, true);
+}
+
+/// SVC-39: repeated hits on an acyclic wrapper need no new search of
+/// the edges to its children.
+#[test]
+fn repeated_calls_share_reachability() {
+    let visits = |count: usize| {
+        let mut helpers = String::new();
+        let mut wrapper = String::from("fn wrap(x: i64) -> i64 {\n");
+        let mut client = String::from("    let e = echo_sent()\n");
+        for i in 0..count {
+            helpers.push_str(&format!("fn child{i}(x: i64) -> i64 => x\n"));
+            wrapper.push_str(&format!("    let a{i} = child{i}(x)\n"));
+            client.push_str(&format!("    let b{i} = wrap(e)\n"));
+        }
+        wrapper += "    return a0\n}\n";
+        helpers += &wrapper;
+        client += "    return ask(b0).request";
+        let (walks, edges) = work(&client, &helpers);
+        assert_eq!(walks, count + 2);
+        check_client(&client, &helpers, true);
+        edges
+    };
+    // Each edge to a child is visited once, even as the hit count grows.
+    assert_eq!((visits(8), visits(16)), (8, 16));
 }
 
 /// SVC-39: the first run leaves a finished walk of `two`. Neither call
 /// has another `two` above it, but only the first calls back into `down`.
 #[test]
 fn a_finished_walk_keeps_the_depth_of_its_caller() {
-    let source = spied("    return choose(y, true)")
-        + "fn two(x: i64, y: i64) -> i64 => down(x, y, 2)
+    check_client(
+        "    return choose(y, true)",
+        "fn two(x: i64, y: i64) -> i64 => down(x, y, 2)
 fn down(x: i64, y: i64, const left: i64) -> i64 {
     if left == 3 { return two(y, x) }
     if left > 0 { return down(y, x, left - 1) }
@@ -512,11 +613,8 @@ test again {
     bind caller
     assert eval second([1]) == [1]
 }
-";
-    let found = failures(&[("m.hgl", &source)]);
-    assert!(
-        matches!(&found[..], [one] if one.starts_with(CYCLE)),
-        "{found:#?}"
+",
+        true,
     );
 }
 
@@ -1096,22 +1194,12 @@ const fn unknown() -> i64 {
 /// `spied` runs of clients that close no cycle, and of clients that do.
 #[track_caller]
 fn judged(open: &[&str], closed: &[&str]) {
-    let mut wrong = Vec::new();
-    for body in open {
-        let text = spied(body) + PLACES;
-        let found = reports(&[("m.hgl", &text)]);
-        if !found.is_empty() {
-            wrong.push(format!("closes no cycle:\n{body}\n{found:#?}"));
-        }
+    for client in open {
+        check_client(client, PLACES, false);
     }
-    for body in closed {
-        let text = spied(body) + PLACES;
-        let found = failures(&[("m.hgl", &text)]);
-        if found.len() != 1 || !found[0].starts_with(CYCLE) {
-            wrong.push(format!("closes a cycle:\n{body}\n{found:#?}"));
-        }
+    for client in closed {
+        check_client(client, PLACES, true);
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// EXPR-15, SVC-39: an assignment into a place of a connection takes the
