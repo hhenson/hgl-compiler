@@ -69,24 +69,28 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "EXPR-21: `in` inside `requires` and illustrative declarations",
     ),
     (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "module examples.branch_sample",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "module examples.branch_window",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "module examples.choice",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
         "hgl_spec/spec/language/source-documentation.md",
         "/** Runs `started`. */",
         "SDOC-1: a documentation comment before `application` (#2373)",
+    ),
+];
+
+/// The fragments that parse and hold slices, `x[a:b:c]` (EXPR-35, GEN-19f,
+/// GEN-21h), by document and opening line. The body tree has no term for a
+/// slice until the analyser types it (#2936): each of these has that gap and
+/// no other.
+const SLICE_GAPS: &[(&str, &str)] = &[
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "module examples.slices",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "impl const fn slice{closed: ClosedEnds = .begin}(",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "module examples.composition_slices",
     ),
 ];
 
@@ -104,7 +108,7 @@ fn expected_parse_errors(name: &str, text: &str) -> Vec<(usize, String)> {
         })
         .collect();
     if name == "hgl_core/tests/conformance/language/rejected/lexical_literals.hgl" {
-        expected.retain(|(line, code)| !(*line == 585 && code == "number.integer_range"));
+        expected.retain(|(line, code)| !(*line == 598 && code == "number.integer_range"));
     }
     expected
 }
@@ -121,7 +125,8 @@ fn all_parse_errors_annotated(name: &str, text: &str, mut expected: Vec<(usize, 
         .iter()
         .map(|finding| {
             let rest = finding.at.strip_prefix(name)?.strip_prefix(':')?;
-            let line = rest.split_once(':')?.0.parse::<usize>().ok()?;
+            let (line, column) = rest.split_once(':')?;
+            let line = common::matched_line(text, line.parse().ok()?, column.parse().ok()?);
             let code = finding.code.strip_prefix("parse/")?.to_string();
             Some((line, code))
         })
@@ -132,6 +137,33 @@ fn all_parse_errors_annotated(name: &str, text: &str, mut expected: Vec<(usize, 
     expected.sort();
     actual.sort();
     actual == expected
+}
+
+/// TST-13, TST-12, LEX-25: an error at the end of the file is matched where
+/// the token it leaves unclosed begins, and one in a declaration's
+/// documentation comment at the declaration.
+#[test]
+fn an_error_in_an_unclosed_token_is_matched_where_the_token_begins() {
+    let end = |text: &str| {
+        let last = text.rsplit('\n').next().expect("a last line");
+        common::matched_line(text, text.matches('\n').count() + 1, last.len() + 1)
+    };
+    assert_eq!(end("module m\n/** left open\nto the end"), 2);
+    assert_eq!(end("module m\n/* left open\nto the end"), 2);
+    let block = "module m\nconst A: str = \"\"\"\n    text\n    ";
+    assert_eq!(end(&format!("{block}\\\"\"\"")), 2, "an escaped quote");
+    assert_eq!(
+        end(&format!("{block}\\\\\"\"\"")),
+        4,
+        "an escaped backslash"
+    );
+    let documented = "module m\n/** Says\nwhat it is. */\nconst A: i64 = 1\n";
+    assert_eq!(
+        common::matched_line(documented, 3, 1),
+        4,
+        "the declaration's line"
+    );
+    assert_eq!(common::matched_line(documented, 4, 1), 4);
 }
 
 /// Lowers each whole file, read as a source file only: the faults of
@@ -203,16 +235,37 @@ fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
     );
 
     let mut unparsed: Vec<(String, String)> = Vec::new();
+    let mut slice_gaps: Vec<(String, String)> = Vec::new();
     for sample in &fragments {
+        let document = sample.origin.rsplit_once(':').map_or("", |(file, _)| file);
+        let opening = sample.text.lines().next().unwrap_or("").trim();
         match common::clean_parse(&sample.origin, &sample.text) {
-            Some(parsed) => faults.extend(hgl_analyser::body_tree_lowering_faults(&[parsed])),
-            None => {
-                let document = sample.origin.rsplit_once(':').map_or("", |(file, _)| file);
-                let opening = sample.text.lines().next().unwrap_or("").trim();
-                unparsed.push((document.to_string(), opening.to_string()));
+            Some(parsed) => {
+                let (slices, others): (Vec<_>, Vec<_>) =
+                    hgl_analyser::body_tree_lowering_faults(&[parsed])
+                        .into_iter()
+                        .partition(|fault| {
+                            SLICE_GAPS.contains(&(document, opening))
+                                && fault.contains(" Slice gap: ")
+                        });
+                if !slices.is_empty() {
+                    slice_gaps.push((document.to_string(), opening.to_string()));
+                }
+                faults.extend(others);
             }
+            None => unparsed.push((document.to_string(), opening.to_string())),
         }
     }
+    let mut expected_gaps: Vec<(String, String)> = SLICE_GAPS
+        .iter()
+        .map(|(document, opening)| (document.to_string(), opening.to_string()))
+        .collect();
+    slice_gaps.sort();
+    expected_gaps.sort();
+    assert_eq!(
+        slice_gaps, expected_gaps,
+        "the fragments with a slice's gap are the listed ones"
+    );
     let mut expected: Vec<(String, String)> = UNPARSED
         .iter()
         .map(|(document, opening, _)| (document.to_string(), opening.to_string()))

@@ -364,7 +364,13 @@ hgraph: partial
 
 hgraph: planned
 
-- The operators of structs and tuples, part by part. Core declares none yet (hgl_core#753).
+- The operators of tuples, part by part, are core's HGL, which runs as any. Those of structs: core declares none yet (hgl_core#753).
+
+## OPS-16
+
+hgraph: done
+
+- `contiguous` is the runtime library's `fn_contiguous` (`text.h`): one block is given back as it is, and more are copied once (#2824).
 
 ## LIST-1
 
@@ -416,12 +422,12 @@ hgraph: unscheduled
 analyser: partial
 
 - Checks a supplied fallback against the dictionary's exact value type (`lookup.default_type`). The supplied form gives that type directly. A written `null` selects the plain two-argument read.
-- Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Pinned Core lacks that candidate and still calls `get<T>(store, key)` in the fallback body until hgl_core#498 is pinned.
+- Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Core declares no such candidate yet.
 
 hgraph: partial
 
-- Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null.
-- Left: Emit the dictionary `getitem_` call for brackets (#1283). The three-argument `get` will use `_dict_get` once hgl_core#498 is pinned.
+- Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null. The three-argument `get` is Core's body, which calls `_dict_get`.
+- Left: Emit the dictionary `getitem_` call for brackets (#1283).
 
 ## IDX-5
 
@@ -465,6 +471,12 @@ analyser: planned
 hgraph: planned
 
 - Reads each property in UTC, in the value's zone or as written (#2499).
+
+## IDX-9
+
+analyser: done
+
+- Reads `is_contiguous` of a `bytes`, by `getattr_` too, and lifts it for a connection; it is never assigned (#2824). Tests: `bytes_members`.
 
 ## TEN-1
 
@@ -938,6 +950,16 @@ hgraph: planned
   through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
   examples of core's comments run them once examples run as tests (#458).
 
+## CAP-9
+
+analyser: done
+
+- A call of `make_buffer_pool` whose known settings condition 5 fails is `constant.failure` (UNIT-13, #2825). Tests: `buffer_pools`.
+
+hgraph: done
+
+- `BufferPool` is the runtime library's (`buffer_pool.h`): `make_buffer_pool`, `used_bytes`, `kept_bytes`, the run's own pool and those a program makes (#2825). Tests: `demo.pools`.
+
 ## CONF-1
 
 runner: planned
@@ -1304,13 +1326,13 @@ hgraph: partial
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
-- Left: other native result shapes (#370).
+- Left: the native `map` of a function that gives no result, over a dictionary or a growing list, which the analyser accepts (hgl_core#147, #3149); other native result shapes (#370).
 
 ## MAP-11
 
 hgraph: planned
 
-- `map` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+- `map` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
 
 ## RED-1
 
@@ -1330,7 +1352,7 @@ hgraph: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. An associative call on a list of size zero rejects. Native grouping awaits #370.
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2); the tree of a function that takes `V?` still rejects it. Native grouping awaits #370.
 
 ## RED-4
 
@@ -1376,7 +1398,7 @@ hgraph: planned
 
 hgraph: planned
 
-- `reduce` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+- `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
 
 ## SET-1
 
@@ -1601,31 +1623,31 @@ hgraph: partial
 
 ## COLL-1
 
-hgraph: planned
+hgraph: done
 
-- `len`'s native value candidates (#1337). Core declares none yet (hgl_core#281); `examples.collections` is a pending module of the analyser corpus.
+- `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
 
 ## COLL-2
 
-hgraph: planned
+hgraph: done
 
 - `has` of a dictionary (#1337).
 
 ## COLL-3
 
-hgraph: planned
+hgraph: done
 
 - `has` of a set (#1337).
 
 ## COLL-4
 
-hgraph: planned
+hgraph: done
 
 - `remove` of a dictionary and of a set, through a `var` place as `append` (#1337).
 
 ## COLL-5
 
-hgraph: planned
+hgraph: done
 
 - Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
 
@@ -1653,13 +1675,13 @@ hgraph: done
 
 hgraph: planned
 
-- `+` of two lists, sets or dictionaries, and of a list or set and an entry. Core declares none yet (hgl_core#751).
+- `+` of two lists or dictionaries, and of a list and an entry, is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
 
 ## COLL-9
 
 hgraph: planned
 
-- `-` of two sets or dictionaries, and of a set and a member. Core declares none yet (hgl_core#751).
+- `-` of two dictionaries is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
 
 ## COLL-10
 

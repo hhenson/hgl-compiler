@@ -43,3 +43,40 @@ const fn radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else 
 test the_struct_a_value_holds {
     assert radius(Round(name: "disc", radius: 2.0)) == 2.0
 }
+
+fn noted(name: str, price: i64) { when { debug_print("{} {}", name, price) } }
+fn noted_all(prices: dict<str, i64>) -> i64 {
+    map{key: "name"}(noted, prices)
+    return 1
+}
+fn noted_any(name: str, price: i64?) { when { debug_print("{} {}", name, price) } }
+fn noted_any_all(prices: dict<str, i64>) -> i64 {
+    map{key: "name"}(noted_any, prices)
+    return 1
+}
+fn counted(price: i64) { when { debug_print("{}", price) } }
+fn counted_all(prices: list<i64>) -> i64 {
+    map(counted, prices)
+    return 1
+}
+fn counted_any(price: i64?) { when { debug_print("{}", price) } }
+fn counted_any_all(prices: list<i64>) -> i64 {
+    map(counted_any, prices)
+    return 1
+}
+
+test a_map_by_key_that_gives_nothing {
+    assert eval noted_all(prices: [["a": 1]]) == [1]
+}
+
+test a_map_by_key_of_a_nullable_that_gives_nothing {
+    assert eval noted_any_all(prices: [["a": 1]]) == [1]
+}
+
+test a_map_by_position_that_gives_nothing {
+    assert eval counted_all(prices: [[1]]) == [1]
+}
+
+test a_map_by_position_of_a_nullable_that_gives_nothing {
+    assert eval counted_any_all(prices: [[1]]) == [1]
+}

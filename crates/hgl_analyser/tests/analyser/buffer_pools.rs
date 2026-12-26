@@ -1,39 +1,10 @@
 //! The buffer pool (TIME-13): `inject buffer_pool`, a constant and an
 //! adaptor's option of the type `BufferPool`, and what rejects.
 //!
-//! The pinned core has no `BufferPool` yet (hgl_core#825). These tests read
-//! core with its two declarations put in.
-//!
 //! A source with `#!` comments says what is reported of each line, and
 //! nothing else is (`common::marked`).
 
-use crate::common;
-
-/// What hgl_core#825 adds to core's `capabilities.hgl`.
-const POOLS: &str = "
-export native type BufferPool {
-    used_bytes: i64
-    kept_bytes: i64
-}
-export native const fn make_buffer_pool{
-    buffer_size: i64 = 8_192,
-    low_water_mark: i64 = 2_097_152,
-    high_water_mark: i64 = 4_194_304
-}() -> BufferPool
-";
-
-/// [`common::marked`] of `files`, with core's buffer pool.
-#[track_caller]
-fn marked(files: &[(&str, &str)]) -> common::Checked {
-    let core = hgl_analyser::CORE_FILES.map(|(name, text)| {
-        // Nothing is added once core has it.
-        let last = name.ends_with("capabilities.hgl") && !text.contains("make_buffer_pool");
-        (name, format!("{text}{}", if last { POOLS } else { "" }))
-    });
-    let core = core.iter().map(|(name, text)| (*name, text.as_str()));
-    let files: Vec<_> = files.iter().copied().chain(core).collect();
-    common::marked(&files)
-}
+use crate::common::marked;
 
 /// TIME-13's illustration: a pool given to two native adaptors, and read in
 /// a hook beside the run's own.
@@ -274,7 +245,7 @@ fn held(beat: i64) -> str {
     when { return buffer_pool.used_bytes }
 }
 "#;
-    common::marked(
+    marked(
         &[("m.hgl", source)]
             .into_iter()
             .chain(core)

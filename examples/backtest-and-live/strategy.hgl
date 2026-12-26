@@ -103,11 +103,7 @@ test the_desk_keeps_londons_hours {
 }
 
 /** How many lines a run's blotter trace holds. */
-const fn published(seen: list<tuple<datetime, str>>) -> i64 {
-    var count = 0
-    for tick in seen { count += 1 }
-    return count
-}
+const fn published(seen: list<tuple<datetime, str>>) -> i64 => len(seen)
 
 /** The session on the host clock, asked for with `--integration`. */
 @timeout(5s)

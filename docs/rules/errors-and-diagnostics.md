@@ -166,8 +166,12 @@ hgraph: partial
 
 hgraph: partial
 
-- The capture emits the original failure event and keeps the child live for later work.
+- The capture emits the original failure event. The child stays live for later work, with its state.
   Start and stop failures escape; re-raising preserves the first provenance.
+- Left: The captured part does not end. Its nodes are to stop in the cycle of
+  the failure, and the next tick of an input is to start a new part with fresh
+  state (conditions 1 and 3); `capture{restart: false}` starts none
+  (condition 4).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 
@@ -320,3 +324,9 @@ analyser: done
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
+
+## ERR-17
+
+hgraph: planned
+
+- The first failure of a run, its file and its line, the same on every target.

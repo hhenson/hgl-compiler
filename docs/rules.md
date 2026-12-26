@@ -196,7 +196,7 @@ unsupported case blocks only the pieces that depend on it.
 | Rule | Remaining work |
 | --- | --- |
 | CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Unroll graph loops over fields and fixed structure, and move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#373](https://github.com/hhenson/hgl-compiler/issues/373), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
-| IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283) once hgl_core#498 is pinned. |
+| IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283), once Core declares one. |
 | FN-17, GEN-17, FN-8 | Parameter reflection and packs declared for a function, including `pack.name`. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | FN-18 | Configuration with a pack declared for a function and compatibility with function types. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | GEN-3, GEN-6, GEN-10, GEN-18 | Read `any`, law predicates and bare Boolean constraints. [#367](https://github.com/hhenson/hgl-compiler/issues/367) |

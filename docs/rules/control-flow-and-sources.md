@@ -336,16 +336,11 @@ hgraph: partial
 
 ## CTRL-13
 
-parser: planned
-
-- The option of an `if`, `if{tick_on_change: false}` (#2279)
-
-analyser: partial
+analyser: done
 
 - In a graph the condition of an `if` expects a `bool`, a value or a connection, reading a result or nullable where necessary (ERR-12, ERR-15); the `if` has its branches' one type, and is a connection when its condition or a branch is one; with no `else` it is a `T` connection under a temporal condition, and a `T?` or a `T` connection under a wiring-time one by what its branch is
 - When an instance selects a deferred operator call, the resulting categories settle a no-else expression. Its type propagates through inferred tuple and list members, block tails and local reads. The analyser fits newly known types at their conditions, assignments, arguments and returns, including any required implicit reads (GEN-7, EXPR-5).
 - A consumed `if` with an `else` reconciles newly known branch types using the source rules. When one branch returns, the surviving branch supplies the type. A dropped `if` still has no common type requirement (CTRL-10, GEN-7).
-- Left: the option of an `if` (#2279).
 
 lowering: partial
 
@@ -368,9 +363,7 @@ hgraph: partial
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
-- Core's `debug_print_dates_both_entries` still expects no tick from a change of
-  branch (hgl_core#708). `unsupported_cases.toml` lists it under `[differences]`.
-- Left: the forms the `lowering` entry reports, and the option of an `if` (#2279).
+- Left: the forms the `lowering` entry reports.
 
 ## CTRL-14
 

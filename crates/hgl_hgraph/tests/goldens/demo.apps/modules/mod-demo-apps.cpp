@@ -115,7 +115,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 17 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d64_::of_i64_hgl(::hglrt::checked_value(value_hgl), ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current())))
+            if (::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d113_::of_i64_hgl(::hglrt::checked_value(value_hgl), ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current())))
             {
                 out_.set(::hglrt::checked_value(value_hgl));
                 return;
@@ -150,7 +150,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"}), limit_hgl);
         [[maybe_unused]] const ::hgraph::Int seen_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current());
-        const auto port_00_ = ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgl::core_hgl::m_::c_::mul_1_1i64_1duration_1hgl_d53_(seen_hgl, ::hgraph::TimeDelta{1000000}));
+        const auto port_00_ = ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgl::core_hgl::m_::c_::mul_1_1i64_1duration_1hgl_d54_(seen_hgl, ::hgraph::TimeDelta{1000000}));
         return ::hgl::demo_hgl::apps_hgl::m_::w_::limited_hgl(wiring_, port_00_);
     }
 };

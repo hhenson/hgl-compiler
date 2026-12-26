@@ -159,11 +159,6 @@ const APPLICATIONS_BESIDE: &[(&str, &str, &[&str])] = &[(
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
-        "hgl_spec/explanations/services-and-adaptors.md",
-        "market",
-        "a sketch: it leaves out its types, four functions and a body (hgl_spec#607)",
-    ),
-    (
         "hgl_core/spec/diagnostics.md",
         "examples.diagnostics",
         "DBG-1 to DBG-6 (#434, #435)",
@@ -171,27 +166,12 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_core/spec/collection-operations.md",
         "examples.collections",
-        "COLL-1 to COLL-5, SET-3: declared by hgl_core#281 and hgl_core#282",
+        "EXPR-21: `x in c` (#1339); SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
     ),
     (
         "hgl_core/spec/tenor-operations.md",
         "examples.fiscal",
         "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.branch_sample",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.branch_window",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.choice",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
     ),
     (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
@@ -332,6 +312,26 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/temporal-model.md",
         "examples.shape_held",
         "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.captured_lifetimes",
+        "ERR-8: `capture{restart: false}`, which starts no new part (hgl_spec#645, #2929)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "examples.slices",
+        "EXPR-35: slices, `x[a:b:c]` (#2936)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.composition_slices",
+        "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_operator_or",
+        "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     ),
 ];
 
@@ -860,8 +860,13 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
             .chain(&checked.findings)
             .filter(|finding| !finding.code.starts_with("warning/"))
             .map(|finding| {
-                let (line, _column) = finding.at.rsplit_once(':').unwrap();
-                format!("{line} {}", finding.code)
+                let mut at = finding.at.rsplitn(3, ':');
+                let column = at.next().unwrap().parse().unwrap();
+                let line = at.next().unwrap().parse().unwrap();
+                let name = at.next().unwrap();
+                let (_, text) = files.iter().find(|(file, _)| *file == name).unwrap();
+                let line = common::matched_line(text, line, column);
+                format!("{name}:{line} {}", finding.code)
             })
             .collect();
         expected.sort();

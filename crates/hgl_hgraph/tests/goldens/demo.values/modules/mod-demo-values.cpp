@@ -22,7 +22,7 @@ const ::hgraph::TimeDelta& step_hgl()
 // sign(value: i64) -> i64 (`const fn`), module demo.values, line 13
 ::hgraph::Int sign_hgl([[maybe_unused]] ::hgraph::Int value_hgl)
 {
-    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(value_hgl, 0))
+    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(value_hgl, 0))
     {
         return ::hglrt::neg__i64(1);
     }
@@ -36,7 +36,7 @@ const ::hgraph::TimeDelta& step_hgl()
 // larger(a: i64, b: i64) -> i64 (`const fn`), module demo.values, line 22
 ::hgraph::Int larger_hgl([[maybe_unused]] ::hgraph::Int a_hgl, [[maybe_unused]] ::hgraph::Int b_hgl)
 {
-    return (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(a_hgl, b_hgl) ? ::hgraph::Int(b_hgl) : ::hgraph::Int(a_hgl));
+    return (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(a_hgl, b_hgl) ? ::hgraph::Int(b_hgl) : ::hgraph::Int(a_hgl));
 }
 
 // opposite(side: Side) -> Side (`const fn`), module demo.values, line 25
@@ -64,7 +64,7 @@ const ::hgraph::TimeDelta& step_hgl()
 {
     [[maybe_unused]] ::hgraph::Int total_hgl = 0;
     [[maybe_unused]] ::hgraph::Int at_hgl = 1;
-    while (::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d64_::of_i64_hgl(at_hgl, count_hgl))
+    while (::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d113_::of_i64_hgl(at_hgl, count_hgl))
     {
         total_hgl = ::hglrt::add__i64_i64(total_hgl, at_hgl);
         at_hgl = ::hglrt::add__i64_i64(at_hgl, 1);
@@ -114,7 +114,7 @@ const ::hgraph::TimeDelta& step_hgl()
 // checked(value: i64) -> result<i64, error> (`const fn`), module demo.values, line 80
 ::hglrt::result<::hgraph::Int> checked_hgl([[maybe_unused]] ::hgraph::Int value_hgl)
 {
-    if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d66_::of_i64_hgl(value_hgl, ::hgl::demo_hgl::values_hgl::m_::limit_hgl()))
+    if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_i64_hgl(value_hgl, ::hgl::demo_hgl::values_hgl::m_::limit_hgl()))
     {
         return ::hglrt::result<::hgraph::Int>{::std::unexpect, ::hglrt::make_error(::hgraph::Str{"too large"}, ::hgraph::Str{"demo.too_large"})};
     }
@@ -532,7 +532,7 @@ void generics_by_instance_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::i_::first_hgl::of_i64_hgl(::hglrt::list<::hgraph::Int>{4, 5}), 4, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::i_::first_hgl::of_str_hgl(::hglrt::list<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}), ::hgraph::Str{"a"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::i_::first_hgl::of_str_hgl(::hglrt::list<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}), ::hgraph::Str{"a"}));
 }
 
 void tuples_and_constants_hgl()
@@ -540,7 +540,7 @@ void tuples_and_constants_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Str, ::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::swapped_hgl(::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"one"}}), ::std::tuple<::hgraph::Str, ::hgraph::Int>{::hgraph::Str{"one"}, 1}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check((::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::limit_hgl(), 10, 0.0, 0.0) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_duration_hgl(::hgl::demo_hgl::values_hgl::m_::step_hgl(), ::hgraph::TimeDelta{5000000})));
+    ::hglrt::testing::check((::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::limit_hgl(), 10, 0.0, 0.0) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_duration_hgl(::hgl::demo_hgl::values_hgl::m_::step_hgl(), ::hgraph::TimeDelta{5000000})));
 }
 
 void null_tests_of_any_value_hgl()
@@ -556,7 +556,7 @@ void bits_are_values_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Bool>>(::hgl::demo_hgl::values_hgl::m_::flipped_hgl(::hglrt::list<::hgraph::Bool>{true, false}), ::hglrt::list<::hgraph::Bool>{false, false}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check((::hgl::demo_hgl::values_hgl::m_::first_flag_hgl(::hglrt::list<::hgraph::Bool>{true, false}) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_bool_hgl(::hgl::demo_hgl::values_hgl::m_::i_::first_hgl::of_bool_hgl(::hglrt::list<::hgraph::Bool>{false, true}), false)));
+    ::hglrt::testing::check((::hgl::demo_hgl::values_hgl::m_::first_flag_hgl(::hglrt::list<::hgraph::Bool>{true, false}) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_bool_hgl(::hgl::demo_hgl::values_hgl::m_::i_::first_hgl::of_bool_hgl(::hglrt::list<::hgraph::Bool>{false, true}), false)));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(((!::hgl::demo_hgl::values_hgl::m_::first_bit_as_it_was_hgl()) && (!::hgl::demo_hgl::values_hgl::m_::bit_kept_hgl())));
     ::hglrt::testing::statement();
@@ -588,7 +588,7 @@ void evaluation_follows_the_order_written_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::index_once_hgl(), ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>{::hglrt::list<::hgraph::Int>{10, 25, 30}, 1}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::held_text_hgl(), ::hgraph::Str{"text"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::held_text_hgl(), ::hgraph::Str{"text"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Int, ::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::tuple_first_hgl(), ::std::tuple<::hgraph::Int, ::hgraph::Int>{1, 0}));
     ::hglrt::testing::statement();
@@ -598,9 +598,9 @@ void evaluation_follows_the_order_written_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::first_row_total_hgl(), 3, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::made_error_hgl(), ::hgraph::Str{"before"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::made_error_hgl(), ::hgraph::Str{"before"}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::code_first_hgl(), ::hgraph::Str{"after"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::code_first_hgl(), ::hgraph::Str{"after"}));
 }
 
 void a_type_declared_after_its_use_hgl()

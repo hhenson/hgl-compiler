@@ -68,3 +68,13 @@ test capabilities {
     assert eval logged(price: [1]) == [1]
     assert eval counted(price: [5, _, 5]) == [1, _, 2]
 }
+
+const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()
+fn pooled(beat: i64) -> bool {
+    inject buffer_pool
+    when { return FEEDS.used_bytes >= 0 && buffer_pool.used_bytes >= 0 }
+}
+
+test buffer_pools {
+    assert eval pooled(beat: [1]) == [true]
+}
