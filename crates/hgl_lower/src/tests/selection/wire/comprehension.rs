@@ -105,9 +105,39 @@ fn leading(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
         let copy = saved
         if flag { copy } else { item }
     }]
+
+fn nested(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route {
+            default: switch route { default: let saved = item + 2 }
+        }
+        if flag { saved } else { item }
+    }]
+
+fn ordinary_child(xs: list<i64, 2>, flag: bool, route: i64, const inner: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route {
+            default: switch inner { default: let saved = item + 2 }
+        }
+        if flag { saved } else { item }
+    }]
+
+fn ordinary_parent(xs: list<i64, 2>, flag: bool, route: i64, const outer: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch outer {
+            default: switch route { default: let saved = item + 2 }
+        }
+        if flag { saved } else { item }
+    }]
 "#;
     let program = program(&[("m.hgl", source)]);
-    for name in ["tail", "leading"] {
+    for name in [
+        "tail",
+        "leading",
+        "nested",
+        "ordinary_child",
+        "ordinary_parent",
+    ] {
         let at = At::new(&program, name, 0);
         let ExprKind::ListComprehension { entry, .. } = &returned(at.body).kind else {
             panic!("expected a comprehension")
@@ -115,7 +145,12 @@ fn leading(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
         let ExprKind::Block { statements, .. } = &entry.kind else {
             panic!("expected a block entry")
         };
-        let Stmt::Switch { at: switch, .. } = &statements[0] else {
+        let Stmt::Switch {
+            at: switch,
+            default,
+            ..
+        } = &statements[0]
+        else {
             panic!("expected a switch")
         };
         let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
@@ -124,6 +159,17 @@ fn leading(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
         };
         let [switched, last] = each.pass.as_slice() else {
             panic!("expected only the switch and the entry slot")
+        };
+        let (switched, switch) = if name == "ordinary_parent" {
+            let Stmt::Switch { at, .. } = &default.as_ref().unwrap()[0] else {
+                panic!("expected the inner switch")
+            };
+            let [Step::Choice(choice)] = switched.steps.as_slice() else {
+                panic!("expected the outer ordinary switch")
+            };
+            (&choice.arms[0].body[0], at)
+        } else {
+            (switched, switch)
         };
         let [Step::Refused { error, .. }] = switched.steps.as_slice() else {
             panic!("expected the switch to refuse an escaping case binding in {name}")

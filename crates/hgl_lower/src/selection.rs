@@ -322,14 +322,14 @@ pub(crate) enum Selected {
 
 /// What `statement`, a statement of a graph followed by `rest`, is where it
 /// selects at runtime, is a loop, or holds a return that does. `None` for
-/// any other. `tail` is a comprehension entry checked for escaping case
-/// bindings (UNIT-12, EXPR-17).
+/// any other. `case_reads` checks the rest of a comprehension pass outside
+/// this statement list for escaping case bindings (UNIT-12, EXPR-17).
 /// `in_value` is [`statement::lower`]'s.
 pub(crate) fn statement(
     site: &Site,
     statement: &Stmt,
     rest: &[Stmt],
-    tail: Option<&Expr>,
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Option<Selected> {
     match statement {
@@ -405,14 +405,11 @@ pub(crate) fn statement(
             // statements bind in the block around the `switch`". A case
             // here is a graph of its own, so a binding of one that is read
             // after the `switch` is not expressed yet.
-            let outlives = branches
-                .iter()
-                .flat_map(|(_, statements)| statements)
-                .filter_map(|bound| match bound {
-                    Stmt::Declare { local, .. } => Some(*local),
-                    _ => None,
-                })
-                .any(|local| reads(rest, tail, local));
+            let mut bound = Vec::new();
+            crate::choice::case_bindings(std::slice::from_ref(statement), true, &mut bound);
+            let outlives = bound.into_iter().any(|local| {
+                case_binding_used(rest, None, local) || case_reads.is_some_and(|reads| reads(local))
+            });
             if outlives {
                 let unwritten = Unwritten {
                     at: *at,
@@ -807,8 +804,22 @@ fn refused(unwritten: Unwritten, first: Vec<Expr>) -> Vec<Step> {
     }]
 }
 
+/// True where this step refuses an escaping case binding, including inside
+/// an ordinary switch, whose case shares the enclosing lexical scope (UNIT-12).
+pub(crate) fn refuses_case_binding(step: &Step) -> bool {
+    match step {
+        Step::Refused { error, .. } => error.reason == &reasons::CASE_BINDING,
+        Step::Choice(choice) if choice.form == Form::Switch => choice.arms.iter().any(|arm| {
+            arm.body
+                .last()
+                .is_some_and(|last| last.steps.iter().any(refuses_case_binding))
+        }),
+        _ => false,
+    }
+}
+
 /// True where the statements or the entry tail read or assign `local`.
-fn reads(statements: &[Stmt], tail: Option<&Expr>, local: usize) -> bool {
+pub(crate) fn case_binding_used(statements: &[Stmt], tail: Option<&Expr>, local: LocalId) -> bool {
     let mut found = false;
     walk_block_nodes_if(statements, tail, &mut |node| {
         if found {

@@ -71,15 +71,16 @@ impl Builder<'_, '_> {
             unrolled: true,
             ..*self.site
         };
-        let (mut pass, bound) = statement::run_with_tail(&site, &leading, Some(entry), true);
+        let reads_entry = |local| selection::case_binding_used(&[], Some(entry), local);
+        let (mut pass, bound) =
+            statement::run_with_case_reads(&site, &leading, Some(&reads_entry), true);
         let site = Site {
             bound: &bound,
             ..site
         };
         let mut last = Builder::new(&site);
         let from = if let Some(switched) = pass.last_mut()
-            && matches!(switched.steps.as_slice(), [Step::Refused { error, .. }]
-                if error.reason == &reasons::CASE_BINDING)
+            && switched.steps.iter().any(selection::refuses_case_binding)
         {
             // UNIT-12: keep the switch's refusal and its labels. The pass
             // still needs an entry slot, filled without reading the missing local.

@@ -105,31 +105,40 @@ pub struct Inside {
 /// inside an ordinary expression, whose `return` gives that expression's
 /// value and not the graph's.
 pub(crate) fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
-    lower_with_tail(site, statement, rest, None, in_value)
+    lower_with_case_reads(site, statement, rest, None, in_value)
 }
 
-/// Lowers one statement, with a comprehension's entry available to the
-/// selection's case-binding check (EXPR-17, UNIT-12).
-fn lower_with_tail(
+/// Lowers one statement. In a comprehension, an ordinary switch's cases
+/// can see uses in the remainder of the pass (EXPR-17, UNIT-12).
+fn lower_with_case_reads(
     site: &Site,
     statement: &Stmt,
     rest: &[Stmt],
-    tail: Option<&Expr>,
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Statement {
-    let (steps, ends) = match selection::statement(site, statement, rest, tail, in_value) {
+    let (steps, ends) = match selection::statement(site, statement, rest, case_reads, in_value) {
         Some(Selected::Steps(steps, ends)) => (steps, ends),
         Some(Selected::Again(statement)) => (lower(site, &statement, &[], in_value).steps, true),
         None => {
             let steps = match wire::statement(site, statement, in_value) {
                 Ok(Some(steps)) => steps,
-                Ok(None) => vec![unwired(site, statement, in_value)],
+                Ok(None) => {
+                    let after = case_reads.map(|outer| {
+                        move |local| selection::case_binding_used(rest, None, local) || outer(local)
+                    });
+                    let after = after
+                        .as_ref()
+                        .map(|reads| reads as &dyn Fn(LocalId) -> bool);
+                    vec![unwired(site, statement, after, in_value)]
+                }
                 Err(error) => vec![Step::Refused {
                     error,
                     first: Vec::new(),
                 }],
             };
-            (steps, false)
+            let ends = case_reads.is_some() && steps.iter().any(selection::refuses_case_binding);
+            (steps, ends)
         }
     };
     Statement {
@@ -146,15 +155,15 @@ pub(crate) fn run(
     statements: &[Stmt],
     in_value: bool,
 ) -> (Vec<Statement>, Vec<LocalId>) {
-    run_with_tail(site, statements, None, in_value)
+    run_with_case_reads(site, statements, None, in_value)
 }
 
-/// Lowers a run with the entry it precedes available for case-binding
-/// checks. The caller takes that entry in a separate run (EXPR-17).
-pub(crate) fn run_with_tail(
+/// Lowers a run with uses in the enclosing comprehension pass available
+/// for case-binding checks (UNIT-12, EXPR-17).
+pub(crate) fn run_with_case_reads(
     site: &Site,
     statements: &[Stmt],
-    tail: Option<&Expr>,
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> (Vec<Statement>, Vec<LocalId>) {
     let mut bound = site.bound.to_vec();
@@ -164,7 +173,13 @@ pub(crate) fn run_with_tail(
             bound: &bound,
             ..*site
         };
-        let next = lower_with_tail(&here, statement, &statements[index + 1..], tail, in_value);
+        let next = lower_with_case_reads(
+            &here,
+            statement,
+            &statements[index + 1..],
+            case_reads,
+            in_value,
+        );
         let ends = next.ends;
         lowered.push(next);
         if ends {
@@ -324,8 +339,13 @@ fn wires(statement: &Statement) -> bool {
 
 /// A statement that neither selects nor wires. One that holds statements
 /// (CTRL-1, CTRL-10 to CTRL-12) has them lowered.
-fn unwired(site: &Site, statement: &Stmt, in_value: bool) -> Step {
-    if let Some(step) = choice::statement(site, statement, in_value) {
+fn unwired(
+    site: &Site,
+    statement: &Stmt,
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
+    in_value: bool,
+) -> Step {
+    if let Some(step) = choice::statement(site, statement, case_reads, in_value) {
         return step;
     }
     match statement {

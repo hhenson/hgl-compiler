@@ -413,7 +413,7 @@ lowering: partial
   carried across passes. A fitted pack supplies the ports in argument order.
   Lowering expands fixed positions and constant ranges for a temporal return,
   preserving outer bindings and giving each pass fresh local bindings (CTRL-5).
-- A temporal `switch` whose case binding is read by a comprehension entry tail is reported at the switch (`CASE_BINDING`, UNIT-12, EXPR-17).
+- A comprehension entry tail that reads a case binding across a temporal `switch` boundary is reported at that switch, including through nested case lists (`CASE_BINDING`, UNIT-12, EXPR-17).
 - Left: a `for` over a connection of a list whose size lowering cannot give is reported (`LOOP_SIZE`).
 
 hgraph: partial
