@@ -3,6 +3,7 @@
 use crate::log::Drops;
 use crate::pending::Pending;
 use crate::piece::{Cx, Fault, Place};
+use crate::stored::registered;
 use crate::views::{NEVER, Time};
 use crate::wakes::Wakes;
 
@@ -27,6 +28,10 @@ pub struct Scheduler {
     /// scheduler stays small.
     pending: Option<Box<Pending>>,
     drops: Drops,
+}
+
+registered! {
+    [] Scheduler { Self { wakes, pending, drops } }
 }
 
 impl Scheduler {

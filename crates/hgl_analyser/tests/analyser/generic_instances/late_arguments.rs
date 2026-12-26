@@ -2,7 +2,7 @@
 //! leaves the call read as the direct call with that type is (GEN-2, GEN-7,
 //! EXPR-5, EXPR-9, #2641).
 
-use super::pack_replay::both_codes;
+use super::pack_replay::{call_codes, early_pack_call};
 use super::{NONE, body, instance_called_by, late, late_pack_call, walk_statements};
 use hgl_analyser::hir::Body;
 
@@ -24,11 +24,12 @@ const fn three<V>(a: V, b: V, c: V) -> bool => true
 fn check(declaration: &str, cases: &[(&str, &str, &[&str])]) {
     let declarations = format!("{HELPERS}{declaration}");
     for (chosen, call, codes) in cases {
-        let [early, late] = both_codes(&declarations, chosen, call);
+        let early = call_codes(&early_pack_call(&declarations, chosen, call));
         assert_eq!(early, *codes, "{call} with {chosen}, directly");
+        let checked = late_pack_call(&declarations, chosen, call);
+        let late = call_codes(&checked);
         assert_eq!(late, *codes, "{call} with {chosen}, in a graph");
         if codes.is_empty() {
-            let checked = late_pack_call(&declarations, chosen, call);
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, call);
         }
