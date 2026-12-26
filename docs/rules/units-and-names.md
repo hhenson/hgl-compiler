@@ -137,6 +137,13 @@ analyser: done
 - Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. Module declaration and import collisions keep their existing checks.
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
 
+lowering: partial
+
+- Choice lowering puts an ordinary switch's case bindings used afterwards in
+  the surrounding block, including those read through a later anonymous capture
+  (CTRL-6, FN-14, #3444).
+- Left: value code keeps the typed tree for the targets to write.
+
 ## UNIT-13
 
 parser: done
@@ -186,6 +193,10 @@ analyser: done
 - Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`).
 - Limit: a module's constant or default has one value for the whole program. One that selects otherwise in two applications is `application.value`, a local code; check and build those applications one at a time (#2458).
 - Its path is no other file's: the first file of the path is the unit and each later one is reported (`application.duplicate_path`)
+
+docs: done
+
+- An application's candidates appear under their operators only with `hgl doc --private` (UNIT-3, SDOC-10).
 
 hgraph: done
 

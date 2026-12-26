@@ -289,6 +289,13 @@ fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
 }
 ```
 
+Feeds that quote whole ticks can convert the count before applying the tick
+size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions]).
+
+```hgl
+export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -306,8 +313,9 @@ passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recogn
 passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_alone
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
+passed   executable  examples.pricing::a_feed_quotes_whole_ticks
 rejection cases: 0 passed, 0 failed
-executable cases: 11 passed, 0 failed, 0 not run
+executable cases: 12 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

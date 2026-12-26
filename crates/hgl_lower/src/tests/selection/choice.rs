@@ -32,6 +32,13 @@ fn cases(p: f64, const n: i64) {
         case 1: seen(p)
     }
 }
+fn pick(x: i64, const key: i64) -> i64 {
+    switch key {
+        case 0: return x
+        default: let y = x + 1
+    }
+    return (fn(v: i64) => v + y)(x)
+}
 fn looped(p: f64, const n: i64) {
     var k = n
     while k > 0 { k = k - 1
@@ -137,6 +144,29 @@ fn an_ordinary_switch_binds_in_the_block_around_it() {
     assert!(matches!(
         unmatched.arms.as_slice(),
         [_, Arm { key: Key::Unmatched, body, gives: None }] if body.is_empty()
+    ));
+}
+
+/// CTRL-6, CTRL-11, UNIT-12, FN-14: the default binds the slot captured
+/// after the switch. The matching case returns before that capture.
+#[test]
+fn a_default_binding_outlives_the_switch_when_only_captured() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "pick", 0);
+    let y = at.local("y");
+    let chosen = choice(&at, 0);
+    assert_eq!(chosen.binds, [y]);
+    let [labelled, default] = chosen.arms.as_slice() else {
+        panic!("two arms")
+    };
+    assert!(matches!(labelled.key, Key::Label(_)));
+    assert!(matches!(default.key, Key::Default));
+    let [binding] = default.body.as_slice() else {
+        panic!("one statement in the default")
+    };
+    assert!(matches!(
+        binding.steps.as_slice(),
+        [Step::Wire(Wire { gives: Some(Output::Var(local)), declares: None, .. })] if *local == y
     ));
 }
 

@@ -55,59 +55,27 @@ const MODULES: [(&str, &[Case]); 7] = [
 
 /// The tests of `activity.hgl`.
 const ACTIVITY: &[Case] = &[
-    (
-        "switches",
-        |w| waited(w, |w, _| activity::switches(w), ""),
-        None,
-    ),
-    (
-        "counts",
-        |w| waited(w, |w, _| activity::counts(w), ""),
-        None,
-    ),
+    ("switches", |w| no_input(w, activity::switches), None),
+    ("counts", |w| no_input(w, activity::counts), None),
     (
         "counts_losses",
-        |w| waited(w, |w, _| activity::counts_losses(w), ""),
+        |w| no_input(w, activity::counts_losses),
         None,
     ),
-    ("asks", |w| waited(w, |w, _| activity::asks(w), ""), None),
-    ("swaps", |w| waited(w, |w, _| activity::swaps(w), ""), None),
-    ("loses", |w| waited(w, |w, _| activity::loses(w), ""), None),
-    (
-        "one_output",
-        |w| waited(w, |w, _| activity::one_output(w), ""),
-        None,
-    ),
-    (
-        "only_once",
-        |w| waited(w, |w, _| activity::only_once(w), ""),
-        None,
-    ),
-    (
-        "alarms",
-        |w| waited(w, |w, _| activity::by_alarm(w), ""),
-        None,
-    ),
-    (
-        "schedules",
-        |w| waited(w, |w, _| activity::schedules(w), ""),
-        None,
-    ),
-    (
-        "late_alarm",
-        |w| waited(w, |w, _| activity::late_alarm(w), ""),
-        None,
-    ),
+    ("asks", |w| no_input(w, activity::asks), None),
+    ("swaps", |w| no_input(w, activity::swaps), None),
+    ("loses", |w| no_input(w, activity::loses), None),
+    ("one_output", |w| no_input(w, activity::one_output), None),
+    ("only_once", |w| no_input(w, activity::only_once), None),
+    ("alarms", |w| no_input(w, activity::by_alarm), None),
+    ("schedules", |w| no_input(w, activity::schedules), None),
+    ("late_alarm", |w| no_input(w, activity::late_alarm), None),
     (
         "late_scheduler",
-        |w| waited(w, |w, _| activity::late_scheduler(w), ""),
+        |w| no_input(w, activity::late_scheduler),
         None,
     ),
-    (
-        "in_stop",
-        |w| waited(w, |w, _| activity::in_stop(w), ""),
-        None,
-    ),
+    ("in_stop", |w| no_input(w, activity::in_stop), None),
     (
         "in_members",
         |w| waited_by_key(w, activity::in_members, FROM_A),
@@ -115,7 +83,7 @@ const ACTIVITY: &[Case] = &[
     ),
     (
         "behind_a_key",
-        |w| waited(w, |w, _| activity::behind_a_key(w), ""),
+        |w| no_input(w, activity::behind_a_key),
         None,
     ),
     (
@@ -128,17 +96,13 @@ const ACTIVITY: &[Case] = &[
         |w| waited_by_key(w, activity::members_begin_anew, FROM_A),
         None,
     ),
-    (
-        "references",
-        |w| waited(w, |w, _| activity::references(w), ""),
-        None,
-    ),
+    ("references", |w| no_input(w, activity::references), None),
     (
         "late_reference",
-        |w| waited(w, |w, _| activity::late_reference(w), ""),
+        |w| no_input(w, activity::late_reference),
         None,
     ),
-    ("lists", |w| waited(w, |w, _| activity::lists(w), ""), None),
+    ("lists", |w| no_input(w, activity::lists), None),
 ];
 
 /// The tests of `scalar.hgl`.
@@ -304,7 +268,7 @@ const GIVEN: &[Case] = &[
     ),
     (
         "store_of_members",
-        |w| waited(w, |w, _| given::stored_by_members(w), ""),
+        |w| no_input(w, given::stored_by_members),
         None,
     ),
     (
@@ -352,6 +316,12 @@ fn refused(_: &mut Wiring) {
 
 fn stored_sample(wiring: &mut Wiring, x: &str, probe: &str) {
     let made = given::stored_sample(wiring, x, probe);
+    wiring.result(made);
+}
+
+/// Wires a scalar program that takes no input row.
+fn no_input(wiring: &mut Wiring, program: fn(&mut Wiring) -> Wire<i64>) {
+    let made = program(wiring);
     wiring.result(made);
 }
 

@@ -4,17 +4,13 @@
 use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
 
-use super::{emit_with, read_program};
+use super::{emit_with, read_bundled_program};
 
 /// What the target refuses of the module `text`, when the analyser has
 /// rejected nothing in it but a `null` given to an `any` (TYPE-14). A
 /// driver stops at that error; the target's own check is tested past it.
 fn refused_past_null_errors(text: &str) -> Vec<String> {
-    let (_, program, diagnostics) = read_program(
-        [("m.hgl", text)]
-            .into_iter()
-            .chain(hgl_analyser::CORE_FILES),
-    );
+    let (_, program, diagnostics) = read_bundled_program(&[("m.hgl", text)]);
     for diagnostic in diagnostics.as_slice() {
         assert!(
             diagnostic.severity != Severity::Error
@@ -438,11 +434,7 @@ fn round_four_optional_any_delta_and_null_reads() {
     ];
     for snippet in analyser_rejected {
         let source = format!("module m\n{snippet}");
-        let (_, _, diagnostics) = read_program(
-            [("m.hgl", source.as_str())]
-                .into_iter()
-                .chain(hgl_analyser::CORE_FILES),
-        );
+        let (_, _, diagnostics) = read_bundled_program(&[("m.hgl", source.as_str())]);
         if diagnostics.has_errors() {
             continue;
         }

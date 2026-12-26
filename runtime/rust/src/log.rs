@@ -8,6 +8,7 @@ use crate::given::Given;
 use crate::graph;
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
+use crate::stored::registered;
 use crate::views::Time;
 
 /// `LogLevel`, in the order of core: its number is what `convert<i64>` gives.
@@ -98,6 +99,10 @@ impl<'c> Logger<'c> {
 /// so a node that starts again begins with none.
 #[derive(Default)]
 pub(crate) struct Drops(u64);
+
+registered! {
+    [] Drops { Self(count) }
+}
 
 impl Drops {
     /// One more, that was asked for at `time`. The log is told of the first.

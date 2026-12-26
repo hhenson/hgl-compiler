@@ -15,7 +15,10 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -121,6 +124,85 @@ std::string found_for(const std::string& operation, const std::string& left, con
     throw std::invalid_argument("no operation: " + operation);
 }
 
+/// NUM-9, NUM-10: a checked result distinguishes returned Err from failure.
+template <class T>
+std::string checked_value(const hglrt::result<T>& result) {
+    if (!result) {
+        return "err:" + result.error().code.value();
+    }
+    if constexpr (std::same_as<T, i64>) {
+        return "ok:" + std::to_string(*result);
+    } else {
+        return "ok:" + written(*result);
+    }
+}
+
+std::string checked_division(const std::string& operation, const std::string& left, const std::string& right) {
+    using enum ZeroPolicy;
+    if (operation == "div_ii") return checked_value(hglrt::div__i64_i64<error>(whole(left), whole(right)));
+    if (operation == "div_ff") return checked_value(hglrt::div__f64_f64<error>(real(left), real(right)));
+    if (operation == "div_if") return checked_value(hglrt::div__i64_f64<error>(whole(left), real(right)));
+    if (operation == "div_fi") return checked_value(hglrt::div__f64_i64<error>(real(left), whole(right)));
+    if (operation == "floor_ii") return checked_value(hglrt::floordiv__i64_i64<error>(whole(left), whole(right)));
+    if (operation == "floor_ff") return checked_value(hglrt::floordiv__f64_f64<error>(real(left), real(right)));
+    if (operation == "floor_if") return checked_value(hglrt::floordiv__i64_f64<error>(whole(left), real(right)));
+    if (operation == "floor_fi") return checked_value(hglrt::floordiv__f64_i64<error>(real(left), whole(right)));
+    if (operation == "mod_ii") return checked_value(hglrt::mod__i64_i64<error>(whole(left), whole(right)));
+    if (operation == "mod_ff") return checked_value(hglrt::mod__f64_f64<error>(real(left), real(right)));
+    if (operation == "mod_if") return checked_value(hglrt::mod__i64_f64<error>(whole(left), real(right)));
+    if (operation == "mod_fi") return checked_value(hglrt::mod__f64_i64<error>(real(left), whole(right)));
+    throw std::invalid_argument("no checked division: " + operation);
+}
+
+bool flag(const std::string& word) {
+    if (word == "true") return true;
+    if (word == "false") return false;
+    throw std::invalid_argument("no bool: " + word);
+}
+
+std::string written(bool value) { return value ? "true" : "false"; }
+
+std::string outcome(hglrt::CmpResult value) {
+    return std::to_string(hglrt::fn_cmp_outcome_number(value));
+}
+
+std::string numeric_case(const std::vector<std::string>& words) {
+    using namespace hglrt;
+    const std::string& operation = words.at(0);
+    if (operation == "outcome") {
+        return outcome(words.at(1) == "less" ? CmpResult::less
+                       : words.at(1) == "equivalent" ? CmpResult::equivalent
+                       : words.at(1) == "greater" ? CmpResult::greater : CmpResult::unordered);
+    }
+    if (operation == "all" || operation == "any") {
+        // The fixture uses empty, unary and three-argument packs (OPS-5).
+        const auto reduce = [&](auto... values) {
+            return written(operation == "all" ? all__bool(values...) : any__bool(values...));
+        };
+        if (words.size() == 1) return reduce();
+        if (words.size() == 2) return reduce(flag(words.at(1)));
+        return reduce(flag(words.at(1)), flag(words.at(2)), flag(words.at(3)));
+    }
+    const auto& lhs = words.at(1);
+    if (operation == "not") return written(not__bool(flag(lhs)));
+    const auto& rhs = words.at(2);
+    if (operation == "and") return written(and__bool_bool(flag(lhs), flag(rhs)));
+    if (operation == "or") return written(or__bool_bool(flag(lhs), flag(rhs)));
+    if (operation == "cmp_ii") return outcome(compare__T_T(whole(lhs), whole(rhs)));
+    if (operation == "cmp_ff") return outcome(compare__T_T(real(lhs), real(rhs)));
+    if (operation == "cmp_bb") return outcome(compare__T_T(flag(lhs), flag(rhs)));
+    if (operation == "cmp_if") return outcome(compare__i64_f64(whole(lhs), real(rhs)));
+    if (operation == "cmp_fi") return outcome(compare__f64_i64(real(lhs), whole(rhs)));
+    if (operation.starts_with("eq_")) {
+        const f64 absolute = real(words.at(3));
+        const f64 relative = real(words.at(4));
+        if (operation == "eq_ii") return written(eq__i64_i64_f64_f64(whole(lhs), whole(rhs), absolute, relative));
+        if (operation == "eq_ff") return written(eq__f64_f64_f64_f64(real(lhs), real(rhs), absolute, relative));
+        if (operation == "eq_if") return written(eq__i64_f64_f64_f64(whole(lhs), real(rhs), absolute, relative));
+    }
+    return checked_division(operation, lhs, rhs);
+}
+
 } // namespace
 
 TEST_CASE("the cases shared with hgl_value_rules hold (NUM-1, NUM-2, NUM-3, NUM-12)") {
@@ -144,6 +226,28 @@ TEST_CASE("the cases shared with hgl_value_rules hold (NUM-1, NUM-2, NUM-3, NUM-
         ++rows;
     }
     CHECK(rows > 500);
+}
+
+TEST_CASE("the shared comparison, Boolean and checked division cases hold (NUM-2 to NUM-6, NUM-9 to NUM-12, OPS-2, OPS-3, OPS-5, OPS-12)") {
+    constexpr std::string_view prefix = "# numbers ";
+    std::istringstream lines{shared_cases};
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.starts_with(prefix)) continue;
+        INFO(line);
+        std::istringstream fields{line.substr(prefix.size())};
+        std::vector<std::string> words;
+        for (std::string field; fields >> field;) words.push_back(std::move(field));
+        REQUIRE(words.size() >= 2);
+        const std::string expected = words.back();
+        words.pop_back();
+        std::string found;
+        try {
+            found = numeric_case(words);
+        } catch (const hglrt::Failure& failure) {
+            found = "raise:" + failure.error().code.value();
+        }
+        CHECK(found == expected);
+    }
 }
 
 TEST_CASE("i64 arithmetic is checked (NUM-2)") {

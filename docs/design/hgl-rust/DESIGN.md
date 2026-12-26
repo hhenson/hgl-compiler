@@ -148,6 +148,14 @@ records of its own plan; a member frame is compared with its plan's id in every 
 host put there for this walk; values are made only by the start routine, whose guard counts them and drops exactly those on
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
+The four files that implement `memory` have the 950-line limit. The other file
+that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
+`registered!`, which implements `Stored` for engine types beside their
+definitions. An exhaustive match checks every variant and field, and each field
+must be a `Part`. The same file records the primitive and container guarantees
+that the macro relies on. Generated code uses `stored!`, which requires
+`Stored` for each field.
+
 **As built (R1b.1, hgl-compiler#3037).** One type is the exclusive view of a frame, wherever it lies: in a block of its own (the
 root) or in a slab. A split at a node gives all below it, shared (`Lower`), and that node's struct, exclusive. `Slab::one` gives one
 slot to write and all others to read, and refuses to read that one; a `map` uses it for each member. `Table` is not built:

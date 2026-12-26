@@ -78,6 +78,12 @@ hgraph: done
 - Names the selected zero policy as a native template argument. The provider supplies
   signed infinities, NaNs, error data or escaping failures as selected.
 
+hgl-rust: partial
+
+- The duration ratio implements `.ieee`, `.nan`, `.error` and `.fail`. The
+  shared cases check signed infinities, NaNs, returned errors and escaping
+  failures. Temporal and result emission still wait.
+
 ## NUM-4
 
 hgraph: done
@@ -87,12 +93,24 @@ hgraph: done
 - The runtime raises `numeric.invalid_tolerance` for a negative or non-finite
   tolerance on `==` or `!=`.
 
+hgl-rust: partial
+
+- The shared value rules implement exact and configured equality for numeric
+  pairs and report invalid tolerances. The emitter still needs to bind the
+  options and report the fault (#3274, R2.5).
+
 ## NUM-5
 
 hgraph: done
 
 - Numeric equality uses the native's special-value comparisons and overflow-safe finite
   tolerance test.
+
+hgl-rust: partial
+
+- The numeric equality operand table tests signed zero, NaN, infinities and
+  exact finite distances and thresholds. Emission still needs NUM-4's
+  configuration binding.
 
 ## NUM-6
 
@@ -104,6 +122,11 @@ hgraph: done
 
 - Routes numeric full comparison to the selected candidate and preserves the distinct
   `CmpResult` enum, including unordered.
+
+hgl-rust: partial
+
+- Implements the four numeric outcomes, including exact mixed comparison and
+  unordered. The transpiler still needs enum values and generic dispatch.
 
 ## NUM-7
 
@@ -141,12 +164,24 @@ hgraph: done
 - Specializes division by its zero policy and retains the selected numeric or tagged
   result type and error code.
 
+hgl-rust: partial
+
+- The native table names the numeric and duration `.error` bodies, with
+  `result<f64, error>`, `result<i64, error>` or `result<duration, error>`
+  as the operation requires. The transpiler still declines result types.
+
 ## NUM-10
 
 hgraph: done
 
 - Keeps an error from checked division as tagged data. A lifted division publishes that
   data whole, and an explicit result read propagates the error in its own phase.
+
+hgl-rust: partial
+
+- Checked division and modulo return zero-divisor errors as values. Out-of-range
+  errors still escape in integer floor division and in duration quotients and
+  floor quotients. Whole-result publication and reading still wait.
 
 ## NUM-11
 
@@ -170,6 +205,12 @@ hgraph: done
 
 - Writes native division with the analysed zero policy for the applicable numeric or
   duration signature.
+
+hgl-rust: partial
+
+- The duration ratio has bodies for all four policies. Division by a number,
+  floor division and modulo of two durations have `.fail` and `.error` bodies.
+  The emitter still needs temporal and result types.
 
 ## NUM-13
 
@@ -198,6 +239,12 @@ hgraph: done
 
 - Writes the selected arithmetic, text, instant, duration and tenor operations through
   core candidates for supported value and temporal forms.
+
+hgl-rust: partial
+
+- The native table covers unzoned temporal arithmetic, including `date + time`,
+  shifts and differences, and duration arithmetic. Temporal emission and
+  zoned operations (V3b) still wait.
 
 ## OPS-2
 
@@ -233,11 +280,25 @@ hgraph: partial
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
+hgl-rust: partial
+
+- The shared cases test order and equality for `date`, `time`, `datetime`,
+  `civil_datetime` and `duration`. The civil chronology follows the proposed
+  sentence of OPS-2. Generic comparison dispatch, temporal emission and zoned
+  equality (V3b) still wait.
+
 ## OPS-3
 
 analyser: done
 
 - `a <=> b` and `compare_(a, b)` give the selected candidate's `CmpResult` in value functions, node hooks and graph composition.
+
+hgl-rust: partial
+
+- The shared numeric and Boolean cases verify the four outcome values and their
+  numbers. The temporal cases exercise the ordered outcomes through the same
+  conversion. The emitter still needs the HGL enum representation and generic
+  dispatch.
 
 ## OPS-4
 
@@ -253,6 +314,11 @@ hgraph: partial
   An admitted integer literal can be written directly as an f64.
 - Left: struct text candidates (#751).
 
+hgl-rust: partial
+
+- The native table binds `date` to `datetime` and `datetime` to `date` through
+  UTC. Both directions have shared cases. Temporal emission still waits.
+
 ## OPS-5
 
 analyser: done
@@ -262,6 +328,12 @@ analyser: done
 hgraph: done
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
+
+hgl-rust: partial
+
+- Writes lifted `and_`, `or_` and `not_`. The value rules also test `all_`
+  and `any_`; their lifted argument packs and short-circuiting in value code
+  still wait.
 
 ## OPS-6
 
@@ -274,6 +346,15 @@ hgraph: done
 - Uses the runtime conversion natives and the generated conversion of a list of concrete
   structs to a list of their abstract parent.
 - The enum natives use the member's HGL name and number, including explicit and sparse numbers.
+
+hgl-rust: partial
+
+- The temporal natives convert a date to UTC midnight and an instant to its
+  UTC date. The cases cover instants on both sides of the epoch. Temporal
+  emission still waits.
+- Writes the five infallible lifted conversions between `i64`, `f64` and
+  `bool`. The numeric conversion table also tests the string and rounded
+  conversions, whose operand or result types the transpiler still declines.
 
 ## OPS-7
 
@@ -288,6 +369,14 @@ hgraph: done
 - Proposed: an integer without a member gives `convert.invalid` in the
   checked result or raises it under `.fail`.
 
+hgl-rust: partial
+
+- The value rules round `f64` to `i64`, apply the NaN sentinel, and report
+  `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
+  text. The shared conversion cases exercise these failures. Emission still
+  needs rounding, nullable, string and result types. Byte and enum
+  conversions remain outside this implementation.
+
 ## OPS-8
 
 analyser: done
@@ -298,6 +387,12 @@ hgraph: done
 
 - Passes `rounding` and `nan` as arguments and instantiates the selected native using
   the analysed `invalid` policy.
+
+hgl-rust: partial
+
+- The numeric table distinguishes `.error` bodies that carry a conversion
+  failure as result data from `.fail` bodies that raise it. Rounding, nullable
+  NaN sentinels, strings and tagged result types still need emission support.
 
 ## OPS-9
 
@@ -316,6 +411,12 @@ hgraph: done
 
 - Uses the duration and instant natives with microsecond rounding and checked ranges for
   the selected arithmetic.
+
+hgl-rust: partial
+
+- The shared cases check unzoned arithmetic with range checking, ties rounded
+  to the even microsecond, and a date shifted from midnight. Temporal
+  emission and zoned arithmetic (V3b) still wait.
 
 ## OPS-11
 
@@ -339,6 +440,12 @@ hgraph: partial
 - Emits core's compiled default candidates for the six Boolean comparisons, which read the outcome through the runtime's native `fn_cmp_outcome_number` (the member's declared number, 0–3), and nothing assumes core's removed native `lt_`, `le_`, `gt_`, `ge_` or `ne_`. The C++ goldens call `::hgl::core::…::lt_…::of_i64` instead of the removed natives, and a module that compares includes core's header.
 - Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
+hgl-rust: partial
+
+- The temporal cases check that equality agrees with the equivalent outcome.
+  The shared generic `compare_` declaration and HGL comparison defaults
+  still need dispatch and emission.
+
 ## OPS-13
 
 analyser: done
@@ -352,6 +459,12 @@ hgraph: done
   sign, and the least duration `% -1us` is `0us`. `.fail`, the default, raises
   `numeric.division_by_zero`; `.error` returns `result<duration, error>`. `.ieee` and `.nan`
   stay `operator.no_candidate`.
+
+hgl-rust: partial
+
+- Both duration modulo bodies use the exact floor remainder. The least
+  duration modulo `-1us` is `0us`. Shared cases distinguish a returned
+  zero-divisor error from a raised one. Temporal and result emission still wait.
 
 ## OPS-14
 

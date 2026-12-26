@@ -34,7 +34,7 @@ use common::{scratch, workspace};
 ///
 /// A stage with no crate yet has an empty list. Marking one of its rows
 /// `done` or `partial` fails until its crates are added here.
-const STAGES: [(&str, &[&str]); 11] = [
+const STAGES: [(&str, &[&str]); 12] = [
     ("lexer", &["hgl_source", "hgl_lexer"]),
     ("parser", &["hgl_parser"]),
     ("formatter", &[]),
@@ -42,6 +42,7 @@ const STAGES: [(&str, &[&str]); 11] = [
     ("optimiser", &["hgl_lower"]),
     ("lowering", &["hgl_lower"]),
     ("hgraph", &["hgl_hgraph"]),
+    ("hgl-rust", &["hgl_rust", "hgl_value_rules"]),
     ("runner", &["hgl_runner"]),
     (
         "driver",
@@ -156,6 +157,14 @@ fn rules_mentioned(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Read a row's stage and state. Stages may have hyphen-separated words.
+/// The table checks the names separately so an unknown name can be reported.
+fn stage_and_state(line: &str) -> Option<(&str, &str)> {
+    let (stage, state) = line.split_once(": ")?;
+    let word = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase());
+    (stage.split('-').all(word) && word(state)).then_some((stage, state))
+}
+
 /// The entries of every chapter file, in the order `docs/rules.md`
 /// lists the chapters: under each `## RULE` heading, the lines of the
 /// form `stage: state`.
@@ -182,13 +191,7 @@ fn rows() -> Vec<Row> {
                 rule = rule_parts(heading).map(|_| heading);
                 continue;
             }
-            // `stage: state`, two words of lowercase letters.
-            let Some((stage, state)) = line.split_once(": ") else {
-                continue;
-            };
-            let word =
-                |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase());
-            if let Some(rule) = rule.filter(|_| word(stage) && word(state)) {
+            if let (Some(rule), Some((stage, state))) = (rule, stage_and_state(line)) {
                 rows.push(Row {
                     rule: rule.to_owned(),
                     stage: stage.to_owned(),
@@ -200,6 +203,20 @@ fn rows() -> Vec<Row> {
     }
     assert!(!rows.is_empty(), "docs/rules/ has no rule entry");
     rows
+}
+
+#[test]
+fn a_stage_name_can_contain_hyphens() {
+    assert_eq!(
+        stage_and_state("hgl-rust: partial"),
+        Some(("hgl-rust", "partial"))
+    );
+    assert_eq!(
+        stage_and_state("unknown-target: done"),
+        Some(("unknown-target", "done"))
+    );
+    assert_eq!(stage_and_state("hgl--rust: partial"), None);
+    assert_eq!(stage_and_state("hgl-rust: not-yet"), None);
 }
 
 /// Scans a synthetic chapter with a stable name for error assertions.

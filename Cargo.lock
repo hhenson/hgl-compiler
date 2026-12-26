@@ -369,7 +369,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hgl_analyser"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_diagnostics",
  "hgl_driver",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_build_tool"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "clap",
  "hgl_engine",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_cli"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "blake3",
  "clap",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_diagnostics"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "codespan-reporting",
  "hgl_source",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_doc"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "blake3",
  "hgl_analyser",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_driver"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -463,6 +463,7 @@ dependencies = [
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
+ "same-file",
  "serde",
  "tempfile",
  "walkdir",
@@ -470,11 +471,11 @@ dependencies = [
 
 [[package]]
 name = "hgl_engine"
-version = "2026.12.14"
+version = "2026.12.15"
 
 [[package]]
 name = "hgl_fetch"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "dirs",
  "hgl_manifest",
@@ -483,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_hgraph"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -497,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_hgraph_driver"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "blake3",
  "ctrlc",
@@ -520,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_lexer"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_diagnostics",
  "hgl_source",
@@ -528,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_lower"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -541,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_manifest"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "tempfile",
  "toml",
@@ -549,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_parser"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_diagnostics",
  "hgl_lexer",
@@ -560,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_runner"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -572,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_rust"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
@@ -586,8 +587,9 @@ dependencies = [
 
 [[package]]
 name = "hgl_rust_driver"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
+ "blake3",
  "dirs",
  "hgl_analyser",
  "hgl_diagnostics",
@@ -597,6 +599,7 @@ dependencies = [
  "hgl_runner",
  "hgl_rust",
  "hgl_source",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",
@@ -604,11 +607,11 @@ dependencies = [
 
 [[package]]
 name = "hgl_source"
-version = "2026.12.14"
+version = "2026.12.15"
 
 [[package]]
 name = "hgl_targets"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "clap",
  "hgl_driver",
@@ -618,14 +621,14 @@ dependencies = [
 
 [[package]]
 name = "hgl_test_host"
-version = "2026.12.14"
+version = "2026.12.15"
 dependencies = [
  "hgl_engine",
 ]
 
 [[package]]
 name = "hgl_value_rules"
-version = "2026.12.14"
+version = "2026.12.15"
 
 [[package]]
 name = "hybrid-array"
