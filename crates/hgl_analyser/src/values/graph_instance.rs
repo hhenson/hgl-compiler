@@ -151,13 +151,11 @@ impl GraphDestinations {
                 if super::lifting::pending_function_inference(&value.kind) {
                     inferring.insert(value.at);
                 }
-                unsettled_arguments.extend(
-                    arguments
-                        .iter()
-                        .map(|argument| &argument.value)
-                        .filter(|value| value.category == ValueCategory::Unsettled)
-                        .map(|value| value.at),
-                );
+                for argument in arguments {
+                    if argument.value.category == ValueCategory::Unsettled {
+                        unsettled_arguments.insert(argument.value.at);
+                    }
+                }
             }
             replay_source |= match &value.kind {
                 ExprKind::DeferredBinary { configuration, .. }
