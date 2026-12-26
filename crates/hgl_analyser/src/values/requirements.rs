@@ -249,14 +249,16 @@ impl<'a> Typer<'a> {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
-        if sized && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within) {
+        let selected = sized && !super::tables::in_loop_named_branch(program, site);
+        if selected && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within)
+        {
             return;
         }
         for (key, written) in written.types {
             if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
-                if sized {
+                if selected {
                     self.follow_branch_type(written.at, &ty);
                 }
             }
@@ -276,7 +278,7 @@ impl<'a> Typer<'a> {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
                     self.check_struct_applications(*at, &ty);
-                    if sized {
+                    if selected {
                         self.follow_branch_type(*at, &ty);
                     }
                 }

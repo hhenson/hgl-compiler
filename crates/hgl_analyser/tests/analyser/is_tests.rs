@@ -112,6 +112,19 @@ fn the_branches_of_an_undecided_condition_are_judged() {
     );
 }
 
+/// CTRL-15, CTRL-16: a condition that also names what a loop binds selects in a
+/// pass, which the walk of the instances does not follow yet (#3166): it judges
+/// the keys and the deltas of both branches (TYPE-1, TYPE-16), and does not read
+/// the body for them. So the members of a pack stand (GEN-10), and an argument
+/// that the body leaves out hides nothing (GEN-2d) (#3057).
+#[test]
+fn both_branches_are_judged_where_a_condition_names_a_loop() {
+    as_annotated(
+        "is_tests.loops.hgl",
+        include_str!("fixtures/is_tests.loops.hgl"),
+    );
+}
+
 /// UNIT-13, CTRL-16: a constant depends on what the selected branch reads, and
 /// on nothing in the other (#3057).
 #[test]

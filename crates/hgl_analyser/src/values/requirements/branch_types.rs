@@ -5,8 +5,8 @@
 //! instance, and reads the conditions alone, with the instance's arguments and
 //! the keys of its packs, for the branches they select ([`InstanceBranches`]).
 //! The reading of an instance's body judges the branch where it reads it
-//! ([`Typer::branch_types`]); the walk asks for one where a condition reads
-//! what only it has, the name of a field.
+//! ([`Typer::branch_types`]). Neither judges a branch whose condition names
+//! what a loop binds ([`tables::loop_named_branches`], hgl-compiler#3166).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,8 +15,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::FileId;
 
 use crate::body::{OwnerId, Site, TermKey};
-use crate::instance::CheckedInstance;
-use crate::program::{Binding, LocalKind, Program};
+use crate::program::{Binding, Program};
 use crate::types::{Argument, Detail, Type};
 use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::whole;
@@ -72,7 +71,9 @@ impl Typer<'_> {
         if self.env.instance().is_empty() && !self.modes.naming_tests() {
             let program = self.env.program;
             let site = tables::branch_site(program, branch.owner, branch.used);
-            program.skipped_branches.borrow_mut().insert(site);
+            if !tables::in_loop_named_branch(program, site) {
+                program.skipped_branches.borrow_mut().insert(site);
+            }
         }
     }
 }
@@ -99,14 +100,18 @@ fn faults(
 }
 
 /// The generic declarations with a branch that only an instance selects by a
-/// test of a type. Fed to the instance walk.
+/// test of a type, and by no name of a loop. Fed to the instance walk.
 pub(super) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
         for (declaration, declared) in unit.declarations.iter().enumerate() {
             let generic = matches!(unit.details.get(declaration),
                 Some(Detail::Callable(signature)) if !signature.generics.is_empty());
-            if generic && !tables::unjudged_branches(program, declared.typing_owner()).is_empty() {
+            let owner = declared.typing_owner();
+            if generic
+                && (tables::unjudged_branches(program, owner).into_iter())
+                    .any(|branch| !tables::in_loop_named_branch(program, branch))
+            {
                 found.push((module, declaration));
             }
         }
@@ -135,9 +140,9 @@ type Pass = Vec<(Location, Argument)>;
 pub(super) struct InstanceBranches {
     /// Those it judges, each with the pass that selects it.
     selected: Vec<(Site, Pass)>,
-    /// Those that only a reading of the body can select: the condition reads
-    /// the name of a field, or a number of a range.
-    read: Vec<Site>,
+    /// Those whose condition names what a loop binds, where the branches around
+    /// them are selected: each instance judges both, with the rest of the body.
+    loop_named: Vec<Site>,
     /// The others: not selected, or left open by an `instantiate` request.
     left_out: Vec<Site>,
 }
@@ -150,8 +155,6 @@ enum Selects {
     Both,
     /// It names an argument that is left open.
     Open,
-    /// Only a reading of the body tells.
-    Read,
 }
 
 /// GEN-17: a loop over `arg_keys(Ps)`.
@@ -178,7 +181,7 @@ impl InstanceBranches {
         let owner = declared.typing_owner();
         let mut branches = Self {
             selected: Vec::new(),
-            read: Vec::new(),
+            loop_named: Vec::new(),
             left_out: tables::unjudged_branches(program, owner),
         };
         let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
@@ -202,79 +205,83 @@ impl InstanceBranches {
             types: packs,
         });
         let loops = key_loops(program, owner, env.file, packs);
+        let loop_named = tables::loop_named_branches(program, owner);
+        let in_loop_named = |site: Site| {
+            (loop_named.iter()).any(|&branch| program.body_tree.contains_site(branch, site))
+        };
         // Outer conditionals come first, so what is around one is known.
         for conditional in tables::type_test_conditionals(program, owner) {
             let site = tables::branch_site(program, owner, conditional.used);
+            // Its outermost branch is left to each instance with all it holds.
+            if in_loop_named(site) {
+                continue;
+            }
             let Some(guard) = conditional.guard().map(ungrouped) else {
                 continue;
             };
             for pass in passes(program, &loops, site) {
-                let Some(in_read) = branches.reaches(program, site, &pass) else {
+                if !branches.reaches(program, site, &pass) {
                     continue;
-                };
+                }
+                let arms = [true, false].map(|holds| {
+                    let branch = conditional.branch(holds)?;
+                    Some((holds, tables::branch_site(program, owner, branch.used)))
+                });
+                let arms = arms.into_iter().flatten();
+                if arms.clone().any(|(_, branch)| in_loop_named(branch)) {
+                    branches.loop_named.extend(arms.map(|(_, branch)| branch));
+                    break;
+                }
                 let given = with_pass(map, &pass);
                 let arguments = given.iter().map(|(at, given)| (*at, (*given).clone()));
                 let env = env.clone().with_arguments(arguments.collect());
                 let mut silent = Diagnostics::new();
                 let mut typer = Typer::from_env(env, found.selecting, &mut silent);
                 let selects = typer.selects(&guard, &given, packs);
-                for holds in [true, false] {
-                    let Some(branch) = conditional.branch(holds) else {
-                        continue;
-                    };
-                    let branch = tables::branch_site(program, owner, branch.used);
-                    match selects {
-                        Selects::Open => {}
-                        Selects::One(selected) if selected != holds => {}
-                        Selects::One(_) | Selects::Both if !in_read => {
-                            branches.selected.push((branch, pass.clone()));
-                        }
-                        _ => branches.read.push(branch),
+                for (holds, branch) in arms {
+                    if match selects {
+                        Selects::One(selected) => selected == holds,
+                        Selects::Both => true,
+                        Selects::Open => false,
+                    } {
+                        branches.selected.push((branch, pass.clone()));
                     }
                 }
             }
         }
-        let (selected, read) = (&branches.selected, &branches.read);
         // One that the declaration judged is not judged again.
         let unjudged = std::mem::take(&mut branches.left_out);
-        let known = |site: &Site| read.contains(site) || selected.iter().any(|(at, _)| at == site);
+        let selected = &branches.selected;
+        let known = |site: &Site| selected.iter().any(|(at, _)| at == site);
         branches.left_out = unjudged.iter().copied().filter(|at| !known(at)).collect();
+        // One that an instance judges is left out with the branch around it.
+        let judged = |site: Site| {
+            (branches.loop_named.iter())
+                .any(|&branch| program.body_tree.contains_site(branch, site))
+        };
+        branches.left_out.retain(|&at| !judged(at));
         branches.selected.retain(|(at, _)| unjudged.contains(at));
-        branches.read.retain(|at| unjudged.contains(at));
         branches
     }
 
     /// Whether the instance reads what is written at `site` in `pass`: every
-    /// branch around it is selected there. Gives whether one of them is left to
-    /// the reading of the body.
-    fn reaches(&self, program: &Program, site: Site, pass: &Pass) -> Option<bool> {
-        let mut in_read = false;
-        for &around in &self.left_out {
-            if !program.body_tree.contains_site(around, site) {
-                continue;
-            }
+    /// branch around it is selected there.
+    fn reaches(&self, program: &Program, site: Site, pass: &Pass) -> bool {
+        (self.left_out.iter())
+            .filter(|&&around| program.body_tree.contains_site(around, site))
             // The loops around the outer branch are the first of these.
-            let mut selected = self.selected.iter();
-            if self.read.contains(&around) {
-                in_read = true;
-            } else if !selected.any(|(at, outer)| *at == around && pass.starts_with(outer)) {
-                return None;
-            }
-        }
-        Some(in_read)
+            .all(|around| {
+                (self.selected.iter()).any(|(at, outer)| at == around && pass.starts_with(outer))
+            })
     }
 
-    /// Whether only a reading of the body selects one of the branches.
-    pub(super) fn needs_reading(&self) -> bool {
-        !self.read.is_empty()
-    }
-
-    /// Whether each instance judges the term, which is in no branch that a test
-    /// of a type selects.
+    /// Whether each instance judges the term with the rest of the body: it is in
+    /// no branch that a test of a type selects, or in one that names a loop.
     pub(super) fn leave_to_each_instance(&self, program: &Program, key: TermKey) -> bool {
-        let selected = self.selected.iter().map(|(branch, _)| branch);
-        !(selected.chain(&self.read).chain(&self.left_out))
-            .any(|&branch| program.body_tree.contains_term(branch, key))
+        let holds = |branch: &Site| program.body_tree.contains_term(*branch, key);
+        let mut selected = self.selected.iter().map(|(branch, _)| branch);
+        self.loop_named.iter().any(holds)
+            || !(selected.any(holds) || self.left_out.iter().any(holds))
     }
 
     /// The first fault in the types of a selected branch: its deltas, what
@@ -310,24 +317,17 @@ impl InstanceBranches {
     /// GEN-3: adds to `discovered` each struct applied by a type written in a
     /// selected branch of `made`, as the instance has it: the walk holds it to
     /// its `requires`, and what its own fields apply to theirs, at any depth.
-    /// `read` are those of the branches that a reading of the body selected.
     pub(super) fn applied(
         &self,
         program: &Program,
         made: &Made,
         (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
-        read: Option<&CheckedInstance>,
         discovered: &mut Vec<Made>,
     ) {
         let unit = &program.modules[made.callee.0];
         let test_only = unit.declarations[made.callee.1].test_only;
         let scope = crate::TestCandidateScope::of(program, unit, test_only);
         let scope = scope.or(made.test_candidates);
-        if let Some(read) = read.filter(|_| self.needs_reading()) {
-            for (at, ty) in &read.branch_types {
-                applied_in(program, ty, *at, scope, discovered);
-            }
-        }
         for (branch, pass) in &self.selected {
             let map = with_pass(map, pass);
             let within = program.written_in_branch(*branch);
@@ -438,17 +438,8 @@ impl Typer<'_> {
         match self.type_condition(guard) {
             Some(Some(holds)) => Selects::One(holds),
             Some(None) => Selects::Open,
-            None if guard.operations().any(|part| self.names_a_pass(&part)) => Selects::Read,
             None => Selects::Both,
         }
-    }
-
-    /// CTRL-15, CTRL-16: whether `node` is a name that a loop binds in each of
-    /// its passes, and that is not given here.
-    fn names_a_pass(&self, node: &SourceUse) -> bool {
-        let bound = self.env.program.binding_of(node.owner, node.used);
-        matches!(bound, Some(Binding::Local { at, kind: LocalKind::Iteration })
-            if !self.env.instance().iter().any(|(own, _)| own == at))
     }
 }
 

@@ -15,16 +15,9 @@ struct Pair<A, B> {
     b: B
 }
 
-struct Point {
-    x: i64
-    y: i64
-}
-
 const ROUND: Round = Round(name: "r", radius: 1.0)
 
 const SQUARE: Square = Square(name: "s", side: 1.0)
-
-const POINT: Point = Point(x: 1, y: 2)
 
 # CTRL-16: a condition that is no constant, in a branch that an instance
 # selects: both of its branches are judged there
@@ -126,22 +119,6 @@ const fn pass_flag<T, ...Ts>(flag: bool) -> i64 {
     if T is Shape {
         for k in arg_keys(Ts) { if Ts[k] is i64 && flag { let s: set<T>? = null } }
     }
-    return 0
-}
-
-# CTRL-15: and on the name of a field, which the reading of the body has
-const fn field_name<T>() -> i64 {
-    for name, value in POINT { if T is Shape && name == "x" { let s: set<T>? = null } }
-    return 0
-}
-
-const fn no_field<T>() -> i64 {
-    for name, value in POINT { if T is Shape && name == "z" { let s: set<T>? = null } }
-    return 0
-}
-
-const fn field_held<T>() -> i64 {
-    for name, value in POINT { if T is Shape && name == "y" { let w: Outer<T>? = null } }
     return 0
 }
 
@@ -267,30 +244,6 @@ impl const fn op_pass_flag<T>(x: T) -> i64 => pass_flag<T, str>(true)
 
 const fn rq_pass_flag<T>(x: T) -> i64 requires op_pass_flag(T) -> i64 => op_pass_flag(x)
 
-const fn by_field_name<T>(x: T, n: i64 = field_name<T>()) -> i64 => n
-
-operator op_field_name<T>(x: T) -> i64
-
-impl const fn op_field_name<T>(x: T) -> i64 => field_name<T>()
-
-const fn rq_field_name<T>(x: T) -> i64 requires op_field_name(T) -> i64 => op_field_name(x)
-
-const fn by_field_none<T>(x: T, n: i64 = no_field<T>()) -> i64 => n
-
-operator op_field_none<T>(x: T) -> i64
-
-impl const fn op_field_none<T>(x: T) -> i64 => no_field<T>()
-
-const fn rq_field_none<T>(x: T) -> i64 requires op_field_none(T) -> i64 => op_field_none(x)
-
-const fn by_field_held<T>(x: T, n: i64 = field_held<T>()) -> i64 => n
-
-operator op_field_held<T>(x: T) -> i64
-
-impl const fn op_field_held<T>(x: T) -> i64 => field_held<T>()
-
-const fn rq_field_held<T>(x: T) -> i64 requires op_field_held(T) -> i64 => op_field_held(x)
-
 const BY_FLAG_KEY_OK: list<i64> = [by_flag_key(1.5)]
 
 const RQ_FLAG_KEY_OK: list<i64> = [rq_flag_key(1.5)]
@@ -354,18 +307,6 @@ const BY_PASS_TWICE_NONE_OK: list<i64> = [by_pass_twice_none(ROUND)]
 const BY_PASS_FLAG_OK: list<i64> = [by_pass_flag(1.5)]
 
 const RQ_PASS_FLAG_OK: list<i64> = [rq_pass_flag(1.5)]
-
-const BY_FIELD_NAME_OK: list<i64> = [by_field_name(1.5)]
-
-const RQ_FIELD_NAME_OK: list<i64> = [rq_field_name(1.5)]
-
-const BY_FIELD_NONE_OK: list<i64> = [by_field_none(ROUND)]
-
-const RQ_FIELD_NONE_OK: list<i64> = [rq_field_none(ROUND)]
-
-const BY_FIELD_HELD_OK: list<i64> = [by_field_held(1.5), by_field_held(ROUND)]
-
-const RQ_FIELD_HELD_OK: list<i64> = [rq_field_held(1.5), rq_field_held(ROUND)]
 
 # expect-error(type, "key.unstable")
 const BY_FLAG_KEY: i64 = by_flag_key(ROUND)
@@ -442,18 +383,6 @@ const BY_PASS_FLAG: i64 = by_pass_flag(ROUND)
 # expect-error(type, "key.unstable")
 const RQ_PASS_FLAG: i64 = rq_pass_flag(ROUND)
 
-# expect-error(type, "key.unstable")
-const BY_FIELD_NAME: i64 = by_field_name(ROUND)
-
-# expect-error(type, "key.unstable")
-const RQ_FIELD_NAME: i64 = rq_field_name(ROUND)
-
-# expect-error(constraint, "requires.unmet")
-const BY_FIELD_HELD: i64 = by_field_held(SQUARE)
-
-# expect-error(constraint, "requires.unmet")
-const RQ_FIELD_HELD: i64 = rq_field_held(SQUARE)
-
 # GEN-2d: a request takes the default of a parameter that it leaves out
 const fn defaulted<T, const N: i64 = 1>() -> i64 {
     if T is Shape && N > 0 { let s: set<T>? = null }
@@ -516,8 +445,3 @@ instantiate pass_name<Round, str>
 
 # expect-error(type, "key.unstable")
 instantiate pass_name<Round, str, str>
-
-instantiate field_name<i64>
-
-# expect-error(type, "key.unstable")
-instantiate field_name<Round>
