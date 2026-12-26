@@ -5070,25 +5070,7 @@ fn candidate_bindings(
             && !matches!(argument.value.kind, ExprKind::StaticCallable(_))
     });
     if reflects(owner, signature) && !pending_callback {
-        let dependent = dependent_slot(owner, signature)
-            .and_then(|slot| owner.dependent_packs.get(&signature.parameters[slot].at));
-        let provisional: Vec<_> = generics
-            .iter()
-            .zip(&found)
-            .map(|(generic, value)| {
-                value
-                    .clone()
-                    .or_else(|| {
-                        // FN-8: a defaulted exclusion decides which arguments
-                        // belong to this pack, before the pack can infer types.
-                        dependent
-                            .filter(|pack| pack.without.contains(&generic.at))
-                            .and_then(|_| typer.default_constant(declaration, generic))
-                            .map(Argument::Constant)
-                    })
-                    .unwrap_or(Argument::Type(Type::Unknown))
-            })
-            .collect();
+        let provisional = typer.arguments_for_reflection(owner, declaration, signature, &found);
         let slots: Vec<_> = bound
             .iter()
             .zip(given)

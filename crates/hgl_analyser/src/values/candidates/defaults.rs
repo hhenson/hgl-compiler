@@ -77,6 +77,35 @@ pub(in crate::values) type Implementation<'c> = (
 );
 
 impl Typer<'_> {
+    /// FN-8, GEN-17: apply only defaults that decide which arguments
+    /// reflection excludes. The remaining generics may depend on the pack.
+    pub(super) fn arguments_for_reflection(
+        &self,
+        owner: &crate::Module,
+        declaration: &Declaration,
+        signature: &Signature,
+        found: &[Option<Argument>],
+    ) -> Vec<Argument> {
+        let dependent = dependent_slot(owner, signature)
+            .and_then(|slot| owner.dependent_packs.get(&signature.parameters[slot].at));
+        signature
+            .generics
+            .iter()
+            .zip(found)
+            .map(|(generic, value)| {
+                value
+                    .clone()
+                    .or_else(|| {
+                        dependent
+                            .filter(|pack| pack.without.contains(&generic.at))
+                            .and_then(|_| self.default_constant(declaration, generic))
+                            .map(Argument::Constant)
+                    })
+                    .unwrap_or(Argument::Type(Type::Unknown))
+            })
+            .collect()
+    }
+
     /// GEN-6g: the default the candidate's `generic` takes, as written:
     /// its own, or else the one the operator writes for the parameter of
     /// that name.
