@@ -19,8 +19,10 @@
 //! does (`hgl_hgraph_driver`). They become one with it in the shared build
 //! layer (hgl-compiler#1942, stage 7).
 
+use std::collections::HashSet;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -90,8 +92,13 @@ impl Workspace {
         jobs: Option<NonZeroUsize>,
     ) -> Result<Built, String> {
         progress::begin(Phase::Generating);
-        write(output, &self.directory)?;
+        self.write(output)?;
         cargo::build(&self.directory, jobs)
+    }
+
+    /// Writes the workspace while holding its lock.
+    pub(crate) fn write(&self, output: &Output) -> Result<usize, String> {
+        write(output, &self.directory)
     }
 }
 
@@ -109,18 +116,92 @@ fn cache() -> Result<PathBuf, String> {
 
 /// Writes all that Cargo builds the program of `output` from under
 /// `directory`, and gives the number of files.
-pub(crate) fn write(output: &Output, directory: &Path) -> Result<usize, String> {
+fn write(output: &Output, directory: &Path) -> Result<usize, String> {
     let manifests = manifests::of(output);
-    let generated = output.files.iter().chain(&manifests);
+    // Mark the packages before writing sources so a later run can clean up
+    // even if this one stops partway through.
+    let generated = manifests.iter().chain(&output.files);
     let files: Vec<_> = generated
         .map(|file| (file.path.as_str(), file.text.as_str()))
         .chain(FILES.iter().copied())
         .collect();
+    let current: HashSet<&Path> = files.iter().map(|(path, _)| Path::new(path)).collect();
+    prune(directory, &current)
+        .map_err(|error| format!("stale Rust files cannot be removed: {error}"))?;
     for (path, text) in &files {
         write_if_changed(&directory.join(path), text)
             .map_err(|error| format!("{path} cannot be written: {error}"))?;
     }
     Ok(files.len())
+}
+
+/// Cleans only packages with a manifest from the generator. Cargo's build
+/// products, results and other directories in the output are left alone.
+fn prune(directory: &Path, current: &HashSet<&Path>) -> io::Result<()> {
+    let prune_package = |package: &Path| -> io::Result<()> {
+        let manifest = package.join("Cargo.toml");
+        if !fs::symlink_metadata(&manifest).is_ok_and(|info| info.is_file())
+            || !fs::read(&manifest)?.starts_with(manifests::HEADER.as_bytes())
+        {
+            return Ok(());
+        }
+        prune_sources(directory, &package.join("src"), current)?;
+        if !is_current(directory, &manifest, current) {
+            fs::remove_file(manifest)?;
+            remove_empty(package)?;
+        }
+        Ok(())
+    };
+    for group in ["crates", "runtime"] {
+        let group = directory.join(group);
+        if !fs::symlink_metadata(&group).is_ok_and(|info| info.is_dir()) {
+            continue;
+        }
+        for entry in fs::read_dir(group)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                prune_package(&entry.path())?;
+            }
+        }
+    }
+    let program = directory.join("program");
+    if fs::symlink_metadata(&program).is_ok_and(|info| info.is_dir()) {
+        prune_package(&program)?;
+    }
+    Ok(())
+}
+
+/// Removes stale Rust sources without following links or deleting other files.
+fn prune_sources(directory: &Path, sources: &Path, current: &HashSet<&Path>) -> io::Result<()> {
+    if !fs::symlink_metadata(sources).is_ok_and(|info| info.is_dir()) {
+        return Ok(());
+    }
+    for entry in fs::read_dir(sources)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_dir() {
+            prune_sources(directory, &path, current)?;
+        } else if kind.is_file()
+            && path.extension().is_some_and(|extension| extension == "rs")
+            && !is_current(directory, &path, current)
+        {
+            fs::remove_file(&path)?;
+        }
+    }
+    remove_empty(sources)
+}
+
+fn is_current(directory: &Path, path: &Path, current: &HashSet<&Path>) -> bool {
+    path.strip_prefix(directory)
+        .is_ok_and(|path| current.contains(path))
+}
+
+fn remove_empty(directory: &Path) -> io::Result<()> {
+    if fs::read_dir(directory)?.next().is_none() {
+        fs::remove_dir(directory)?;
+    }
+    Ok(())
 }
 
 /// Writes `text` to `path` where the file does not already hold it. One that

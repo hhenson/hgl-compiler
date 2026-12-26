@@ -210,7 +210,8 @@ fn said(outcome: &CaseOutcome) -> &str {
 fn the_manifests_name_every_package_and_its_place() {
     let output = written_by_hand();
     let directory = scratch();
-    let count = workspace::write(&output, directory.path()).unwrap();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    let count = workspace.write(&output).unwrap();
     let files = hgl_rust::runtime::FILES;
     assert_eq!(count, output.files.len() + files.len() + 7);
 
@@ -221,7 +222,7 @@ fn the_manifests_name_every_package_and_its_place() {
          [workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/bench_common\",\n    \
          \"crates/bench_scalar\",\n    \"program\",\n    \"runtime/engine\",\n    \
          \"runtime/test_host\",\n    \"runtime/value_rules\",\n]\n\n\
-         [profile.dev]\nopt-level = 0\ndebug = \"line-tables-only\"\n\n\
+         [profile.dev]\nopt-level = 0\npanic = \"unwind\"\ndebug = \"line-tables-only\"\n\n\
          [profile.dev.package.hgl_engine]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_test_host]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_value_rules]\nopt-level = 3\n"
@@ -273,7 +274,8 @@ fn an_unchanged_file_is_not_written_again() {
     let directory = scratch();
     let path = directory.path().join(SCALAR);
     let mut output = written_by_hand();
-    workspace::write(&output, directory.path()).unwrap();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    workspace.write(&output).unwrap();
     // A file with no permission to write would still be replaced by a rename:
     // the time is what shows it.
     let old = std::time::SystemTime::UNIX_EPOCH;
@@ -285,11 +287,35 @@ fn an_unchanged_file_is_not_written_again() {
     };
     let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
     set(&path).unwrap();
-    workspace::write(&output, directory.path()).unwrap();
+    workspace.write(&output).unwrap();
     assert_eq!(time(&path), old);
     output.files[1].text.push('\n');
-    workspace::write(&output, directory.path()).unwrap();
+    workspace.write(&output).unwrap();
     assert_ne!(time(&path), old);
+}
+
+/// Reusing an output directory removes generated sources and packages that
+/// the new output no longer has, including the test runner.
+#[test]
+fn rewriting_a_workspace_prunes_stale_generated_files() {
+    let directory = scratch();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    let mut output = written_by_hand();
+    workspace.write(&output).unwrap();
+    let stale = workspace.directory.join("runtime/engine/src/old.rs");
+    fs::write(&stale, "").unwrap();
+    let unrelated = workspace.directory.join("crates/other/src/lib.rs");
+    fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
+    fs::write(&unrelated, "").unwrap();
+
+    output.crates.truncate(1);
+    output.files.truncate(1);
+    workspace.write(&output).unwrap();
+    assert!(workspace.directory.join(COMMON).is_file());
+    assert!(!workspace.directory.join("crates/bench_scalar").exists());
+    assert!(!workspace.directory.join("program").exists());
+    assert!(!stale.exists());
+    assert!(unrelated.is_file());
 }
 
 /// The hand-made program publishes what hgraph's does, cell by cell, through
@@ -392,7 +418,10 @@ fn two_runs_at_once_in_a_workspace_both_pass() {
 fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    workspace::write(&checked.output, directory.path()).unwrap();
+    Workspace::open(Some(directory.path()), &[])
+        .unwrap()
+        .write(&checked.output)
+        .unwrap();
     // Nor does Cargo or the compiler warn of anything.
     assert_eq!(built_by_hand(directory.path()), "");
     assert!(directory.path().join("target/debug").is_dir());
