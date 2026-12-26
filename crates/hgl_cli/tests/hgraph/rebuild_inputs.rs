@@ -179,13 +179,15 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
             assert_eq!(json(build(input, &[]))["reused"], true);
             assert_eq!(ninja.calls(), 1);
         }
-        let flags: &[_] = if export {
-            &["--compile-commands"]
-        } else if output == ".ninja_lock" {
-            // Count the progress dry run as a Ninja invocation too.
+        let progress: &[_] = if output == ".ninja_lock" {
             &["--progress", "plain"]
         } else {
             &[]
+        };
+        let flags: &[_] = if export {
+            &["--compile-commands"]
+        } else {
+            progress
         };
         let failed = build(input, flags);
         let stderr = text(&failed.stderr);
@@ -203,6 +205,7 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
         assert!(stderr.contains(&collision), "{stderr}");
         assert!(stderr.contains("would overwrite input"), "{stderr}");
         assert_eq!(ninja.calls(), usize::from(warm));
+        assert_eq!(ninja.calls_to("dry-run"), 0, "{name} {alias}: collision");
         assert_eq!(ninja.calls_to("compdb"), 0);
         if warm {
             assert_eq!(json(build(input, &[]))["reused"], true);
@@ -212,8 +215,13 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
 
         let app = root.join("app.hgl");
         fs::rename(&collision, &app).unwrap();
-        let control = json(build("app.hgl", &[]));
+        let control = json(build("app.hgl", progress));
         assert_eq!(control["reused"], false);
+        assert_eq!(
+            ninja.calls_to("dry-run"),
+            usize::from(!progress.is_empty()),
+            "{name} {alias}: cold recovery"
+        );
         assert_eq!(json(build("app.hgl", &[]))["reused"], true);
         let exported = json(build("app.hgl", &["--compile-commands"]));
         assert_eq!(exported["reused"], true);
