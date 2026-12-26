@@ -7,7 +7,7 @@ use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::AtomicBool;
@@ -107,9 +107,10 @@ impl Launch {
     /// the graph loop, which calls [Self::reap] instead.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         let (child, _) = self.active.as_mut().ok_or_else(invalid)?;
-        let status = child.wait()?;
-        self.active = None;
-        Ok(status)
+        // Child caches the exit status. Let the graph's nonblocking
+        // path collect it and release the slot in both cases.
+        child.wait()?;
+        self.reap()?.ok_or_else(invalid)
     }
 
     /// Check the actual child handle without waiting. An exit status
@@ -139,6 +140,16 @@ impl Endpoint {
         if CLAIMED.swap(true, Relaxed) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        Self::claim(generation).inspect_err(|_| {
+            // Dropping a clone leaves stdout open. Shut down the inherited
+            // socket itself so a live child can use TCP even if cloning
+            // failed. A duplicate claim above must leave it alone.
+            use nix::sys::socket::{Shutdown, shutdown};
+            let _ = shutdown(io::stdout().as_raw_fd(), Shutdown::Both);
+        })
+    }
+
+    fn claim(generation: u64) -> io::Result<Self> {
         // Do not leak these capabilities on a later exec. Direct children
         // must also agree not to fork with the mapping or pass it on.
         for fd in [io::stdin().as_fd(), io::stdout().as_fd()] {

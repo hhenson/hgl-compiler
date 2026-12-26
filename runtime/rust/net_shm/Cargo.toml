@@ -8,7 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-nix = { version = "0.32", features = ["fs", "mman", "user"] }
+nix = { version = "0.32", features = ["fs", "mman", "socket", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile.workspace = true

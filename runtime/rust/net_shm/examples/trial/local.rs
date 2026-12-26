@@ -47,22 +47,24 @@ fn receive(peer: &mut Endpoint, out: &mut [u8; BLOCK], sleep: bool) -> (usize, b
 fn check() {
     // #3548.1. Even dropping the original endpoint must not make the
     // committed first slot available to a second writer at cursor zero.
-    let mut once = Launch::default();
-    let first = once.start(command("duplicate"), 5, None).unwrap();
+    let mut other = Launch::default();
+    let first = other.start(command("duplicate"), 5, None).unwrap();
     let mut original = [0; BLOCK];
     assert_eq!(receive(first, &mut original, true).0, 16);
     assert_eq!(&original[..16], b"first and unique");
-    assert!(once.wait().unwrap().success());
+    assert!(other.wait().unwrap().success());
 
     let mut guard = Stalled::default();
     let stalled = &mut guard.0;
-    let mut other = Launch::default();
     let slow = stalled.start(command("stall"), 1, None).unwrap();
     for _ in 0..4 {
         assert!(slow.send(&[1; BLOCK], false).unwrap());
     }
     assert!(!slow.send(&[2], false).unwrap());
-    let fast = other.start(command("echo"), 2, None).unwrap();
+    // The duplicate check exited. The same slot must admit a new child.
+    let fast = other
+        .start(command("echo"), 2, None)
+        .expect("reuse after reap");
     let mut out = [0; BLOCK];
     for n in 1..=100u8 {
         assert!(!slow.send(&[2], false).unwrap());
@@ -81,24 +83,33 @@ fn check() {
     stalled.kill().unwrap();
     assert_eq!(stalled.wait().unwrap().signal(), Some(nix::libc::SIGKILL));
 
-    // The child expects generation 4. Its refusal must reach the actual
-    // TCP path before either carrier carries application bytes.
+    // #3548.2. The refusing child stays alive until TCP releases it.
+    // With no setup timer, only its explicit rejection can unblock us.
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut child = command("refuse");
+    child.arg(listener.local_addr().unwrap().to_string());
     let Carrier::Tcp(mut stream, _) = stalled
-        .connect(command("refuse"), 3, None, || {
-            TcpStream::connect(listener.local_addr()?)
+        .connect(child, 3, None, || {
+            listener.accept().map(|(stream, _)| stream)
         })
         .unwrap()
     else {
-        panic!()
+        panic!("admitted a refused mapping")
     };
     stream.write_all(b"tcp").unwrap();
     let mut bytes = [0; 3];
-    listener.accept().unwrap().0.read_exact(&mut bytes).unwrap();
+    stream.read_exact(&mut bytes).unwrap();
     assert_eq!(&bytes, b"tcp");
+    assert!(stalled.endpoint().is_err());
+    assert!(stalled.reap().unwrap().is_none());
+    assert!(matches!(
+        stalled.start(command("echo"), 2, None),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
+    stream.write_all(b"done").unwrap();
     assert!(stalled.wait().unwrap().success());
     println!(
-        "passed: single child claim through drop, 100 duplex blocks beside a stalled child, kill and reap, refusal to TCP"
+        "passed: single child claim through drop, 100 duplex blocks beside a stalled child, kill, reap and reuse, TCP with a live refusing child"
     );
 }
 
@@ -134,7 +145,19 @@ pub(super) fn run() {
                 assert!(peer.send(&out[..n], false).unwrap());
             }
         }
-        Some("refuse") => assert!(Endpoint::inherit(4).is_err()),
+        Some("refuse") => {
+            assert!(matches!(
+                Endpoint::inherit(4),
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData
+            ));
+            let mut tcp = TcpStream::connect(std::env::args().nth(2).unwrap()).unwrap();
+            let mut bytes = [0; 3];
+            tcp.read_exact(&mut bytes).unwrap();
+            tcp.write_all(&bytes).unwrap();
+            let mut done = [0; 4];
+            tcp.read_exact(&mut done).unwrap();
+            assert_eq!(&done, b"done");
+        }
         _ => panic!("expected check or measure"),
     }
 }

@@ -3,8 +3,9 @@
 This prototype carries opaque blocks below `link` and `mux` (hgl_std#134 §4).
 Use one `Launch` per budget slot. Before the graph starts, `connect` tries
 one trusted direct child with a fresh generation. The child checks the
-inherited object and answers on its private socket. Failure selects the
-caller's TCP dial before link admission. Never replay after a live failure.
+inherited object and answers on its private socket. If the first claim
+fails, the child shuts down that socket so the parent can select TCP
+without waiting for child exit. Never replay after a live failure.
 
 * **Scope.** The launch supplies identity, permission and locality. No
   discovery or unrelated peers. Reserve stdin and stdout for the two
@@ -49,8 +50,9 @@ writer waiting for two releases finishes in 2,698 schedules through
 step 17. Both models catch a missing recheck or wake. Unit tests stop
 at each payload word and length store, including reuse, and drive a real
 link on virtual time. The process check refuses duplicate inheritance
-while held and after drop. It parks a reader beside a working peer until
-explicit kill, waits for exit, then forces a generation mismatch and uses TCP.
+while held and after drop. It reuses a reaped slot, kills a parked
+reader and forces a generation mismatch. The refusing child echoes over
+TCP while its mapping stays charged until exit.
 
 macOS arm64, release, three runs of 1,000 echoes after 100 warmups per
 condition. Each column gives the median of the three runs, except the
