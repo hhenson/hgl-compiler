@@ -1058,6 +1058,144 @@ adaptor temporal serves heard {
     );
 }
 
+/// UNIT-13, CTRL-6, GEN-7 I8: a declaration leaves a generic label
+/// unresolved. Placement follows each shared constant only once.
+#[test]
+fn ordinary_switch_with_shared_constants_waits_for_placement() {
+    let mut text = String::from("const C0: i64 = 1\n");
+    for n in 0..40 {
+        text.push_str(&format!("const C{}: i64 = C{n} + C{n}\n", n + 1));
+    }
+    text.push_str(
+        r#"feed keyed<const Key: i64>() -> i64
+adaptor deep<const Key: i64> serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch 0 { case C40 + Key: sink(1) }
+}
+adaptor coverage<const Key: i64>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case C40 + Key == 0: sink(1)
+        default: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+const fn placed<const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case C40 + Key: return 1
+        case 1099511627777: return 2
+        default: return 0
+    }
+}
+test repeated { assert placed<1>(0) == 0 } #! type/switch.duplicate_label CTRL-6
+"#,
+    );
+    channels(&text);
+}
+
+/// EXPR-6, EXPR-20, SVC-13 item 2: either value of the unknown prefix
+/// stops before the last operand when the next operand is decisive.
+#[test]
+fn ordinary_chains_stop_after_a_decisive_operand() {
+    channels(
+        r#"adaptor stopped{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if (fast || true || { wire(wire(1))
+        false }) { }
+    if (fast && false && { wire(wire(2))
+        true }) { }
+}
+adaptor possible{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if (fast || false || { wire(wire(1)) #! local:type/channel.call SVC-13
+        false }) { }
+    if (fast && true && { wire(wire(2)) #! local:type/channel.call SVC-13
+        true }) { }
+}
+adaptor temporal serves heard {
+    heard = quiet<i64>(1)
+    if (open() || true || { wire(wire(1)) #! local:type/channel.call SVC-13
+        false }) { }
+}
+"#,
+    );
+}
+
+/// CTRL-10, CTRL-15, SVC-13 item 2: the tail sees its block's lets
+/// in a condition, an initializer and a selector.
+#[test]
+fn ordinary_choices_read_block_results_in_scope() {
+    channels(
+        r#"adaptor direct serves heard {
+    heard = if ({ let off = false
+        off }) { wire(wire(1)) } else { wire(2) }
+}
+adaptor saved serves heard {
+    let flag = { let off = false
+        off }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+adaptor chosen serves heard {
+    heard = quiet<i64>(1)
+    switch ({ let on = true
+        on }) {
+        case true: sink(1)
+        default: wire(wire(2))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// CTRL-6, EXPR-13, SVC-13 item 2: the selected candidate's configuration
+/// contributes to the label. Only the zero offset matches.
+#[test]
+fn ordinary_switch_respects_a_configured_label() {
+    channels(
+        r#"impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset
+adaptor shifted serves heard {
+    heard = quiet<i64>(1)
+    switch 0 {
+        case 0 +{offset: 1} 0: sink(1)
+        default: wire(2)
+    }
+    sink(2)
+}
+adaptor matched serves heard {
+    heard = quiet<i64>(1)
+    switch 0 {
+        case 0 +{offset: 0} 0: sink(1)
+        default: wire(2)
+    }
+    sink(2) #! local:type/channel.call SVC-13
+}
+const fn placed<const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case Key +{offset: 1} 0: return 1
+        case 0: return 2
+        default: return 0
+    }
+}
+test distinct { assert placed<0>(0) == 2 }
+"#,
+    );
+    // An opaque call inside a candidate must not be replaced by arithmetic.
+    channels(
+        r#"const fn shift(offset: i64) -> i64 => offset + 1
+impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + shift(offset)
+adaptor opaque serves heard {
+    heard = quiet<i64>(1)
+    switch 0 {
+        case 0 +{offset: 0} 0: sink(1)
+        default: wire(2)
+    }
+    sink(2)
+}
+"#,
+    );
+}
+
 // ---- The receiving forms (SVC-16) ----
 
 /// The table of SVC-16: `atomic<list<delta<R>>>` for `burst`, and R for

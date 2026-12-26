@@ -20,8 +20,8 @@ use std::rc::Rc;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::hir::{
-    BinaryOperator, Body, Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, Value,
-    ValueCategory, walk_block_nodes_if,
+    Body, Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, Value, ValueCategory,
+    walk_block_nodes_if,
 };
 use crate::program::{DeclarationKind, InterfaceKind, LocalKind, Program};
 use crate::services::kind_of;
@@ -107,6 +107,38 @@ impl Count<'_> {
         self.block(&[], Some(value), sites);
     }
 
+    /// CTRL-10: read the result after visiting its declarations, while
+    /// their bindings are still visible to the bounded constant reader.
+    fn evaluated(&mut self, value: &Expr, sites: &mut Sites) -> Option<Expr> {
+        if let Some((stop, left, right)) = ordinary_link(value) {
+            return self.logical(stop, left, right, sites);
+        }
+        let before = self.bindings.len();
+        walk_block_nodes_if(&[], Some(value), &mut |node| self.node(node, sites));
+        let result = ImmediateValues::new(self.program, &[], &self.bindings).read(value);
+        self.bindings.truncate(before);
+        result
+    }
+
+    /// EXPR-6, EXPR-20: an unknown prefix makes the right operand
+    /// optional, but a decisive right operand still ends the chain.
+    fn logical(
+        &mut self,
+        stop: bool,
+        left: &Expr,
+        right: &Expr,
+        sites: &mut Sites,
+    ) -> Option<Expr> {
+        let left = self.evaluated(left, sites);
+        match left.as_ref().and_then(boolean) {
+            Some(value) if value == stop => left,
+            Some(_) => self.evaluated(right, sites),
+            None => self
+                .evaluated(right, &mut Sites::new())
+                .filter(|value| boolean(value) == Some(stop)),
+        }
+    }
+
     /// Adds the sites of `node`. True where the walk goes on inside it.
     fn node(&mut self, node: Node<'_>, sites: &mut Sites) -> bool {
         match node {
@@ -121,22 +153,7 @@ impl Count<'_> {
                     otherwise,
                     ..
                 } if condition.category != ValueCategory::Connection => {
-                    self.branch(condition, Some(then), otherwise.as_deref(), sites);
-                    false
-                }
-                // EXPR-6: ordinary Boolean operators conditionally evaluate
-                // their right operand. A connection composes both inputs.
-                ExprKind::Binary {
-                    operator: op @ (BinaryOperator::And | BinaryOperator::Or),
-                    left,
-                    right,
-                    ..
-                } if value.category == ValueCategory::Value => {
-                    if *op == BinaryOperator::And {
-                        self.branch(left, Some(right), None, sites);
-                    } else {
-                        self.branch(left, None, Some(right), sites);
-                    }
+                    self.branch(condition, then, otherwise.as_deref(), sites);
                     false
                 }
                 ExprKind::ListComprehension {
@@ -146,22 +163,28 @@ impl Count<'_> {
                     self.passes(sequence, &[], Some(entry), sites);
                     false
                 }
-                _ => true,
+                _ => {
+                    if let Some((stop, left, right)) = ordinary_link(value) {
+                        self.logical(stop, left, right, sites);
+                        return false;
+                    }
+                    true
+                }
             },
             Node::Statement(Stmt::Declare {
                 local,
                 value: Some(value),
             }) => {
                 // EXPR-3: only an immutable ordinary binding keeps its
-                // initializer's value. Still walk it for calls it composes.
+                // initializer's value.
                 let binding = &self.locals[*local];
-                if binding.kind == LocalKind::Let
-                    && binding.category == ValueCategory::Value
-                    && let Some(value) = self.known().read(value)
-                {
+                if binding.kind != LocalKind::Let || binding.category != ValueCategory::Value {
+                    return true;
+                }
+                if let Some(value) = self.evaluated(value, sites) {
                     self.bindings.push((*local, Rc::new(value)));
                 }
-                true
+                false
             }
             Node::Statement(Stmt::Switch {
                 selector,
@@ -181,24 +204,19 @@ impl Count<'_> {
         }
     }
 
-    fn known(&self) -> ImmediateValues<'_> {
-        ImmediateValues::new(self.program, &[], &self.bindings)
-    }
-
     /// CTRL-1, CTRL-13: a known choice composes just that arm. Otherwise
     /// only sites common to both arms are guaranteed.
     fn branch(
         &mut self,
         condition: &Expr,
-        then: Option<&Expr>,
+        then: &Expr,
         otherwise: Option<&Expr>,
         sites: &mut Sites,
     ) {
-        self.expression(condition, sites);
-        if let Some(taken) = self.known().condition(condition) {
-            self.block(&[], if taken { then } else { otherwise }, sites);
+        if let Some(taken) = self.evaluated(condition, sites).as_ref().and_then(boolean) {
+            self.block(&[], if taken { Some(then) } else { otherwise }, sites);
         } else {
-            let then = self.apart(&[], then);
+            let then = self.apart(&[], Some(then));
             let otherwise = self.apart(&[], otherwise);
             self.selected([then, otherwise], sites);
         }
@@ -213,15 +231,23 @@ impl Count<'_> {
         default: Option<&[Stmt]>,
         sites: &mut Sites,
     ) {
-        self.expression(selector, sites);
-        let known = self.known().selector(selector);
-        if let Some(value) = &known
-            && let Some(case) = cases
-                .iter()
-                .find(|case| case.resolved_label(self.program).as_ref() == Some(value))
-        {
-            self.block(&case.body, None, sites);
-            return;
+        let known = self
+            .evaluated(selector, sites)
+            .and_then(ImmediateValues::as_selector);
+        let mut possible = Vec::new();
+        for case in cases {
+            // CTRL-6: use the cached label. Only an instance can settle
+            // generic labels. An opaque candidate remains a possible match.
+            if let Some(value) = &known
+                && let Some(label) = case.matching_label(self.program, self.declared)
+            {
+                if *value == label {
+                    self.block(&case.body, None, sites);
+                    return;
+                }
+                continue;
+            }
+            possible.push(&case.body);
         }
 
         // CTRL-6: only uncovered values can reach the default or go unmatched.
@@ -229,11 +255,8 @@ impl Count<'_> {
         if !covers_every_value(self.program, selector, cases, self.declared) {
             branches.push(self.apart(default.unwrap_or_default(), None));
         }
-        for case in cases {
-            // An unresolved label may still match in an instance (GEN-7).
-            if known.is_none() || case.resolved_label(self.program).is_none() {
-                branches.push(self.apart(&case.body, None));
-            }
+        for body in possible {
+            branches.push(self.apart(body, None));
         }
         self.selected(branches, sites);
     }
@@ -339,6 +362,29 @@ impl Count<'_> {
                 .with_note("two branches of one `if` or `switch` over a connection are two places"),
             None => report,
         });
+    }
+}
+
+/// EXPR-6: only an ordinary link short-circuits. A connection composes
+/// both inputs, including when the left operand is a literal.
+fn ordinary_link(value: &Expr) -> Option<(bool, &Expr, &Expr)> {
+    if value.category == ValueCategory::Value
+        && let ExprKind::Binary {
+            operator,
+            left,
+            right,
+            ..
+        } = &value.kind
+    {
+        return Some((crate::constant::skipping(*operator)?, left, right));
+    }
+    None
+}
+
+fn boolean(value: &Expr) -> Option<bool> {
+    match value.kind {
+        ExprKind::Literal(Value::Bool(value)) => Some(value),
+        _ => None,
     }
 }
 

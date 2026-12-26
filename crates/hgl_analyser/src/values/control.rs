@@ -2,7 +2,8 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use super::SourceUse;
 use crate::body::{
@@ -17,8 +18,8 @@ use super::fit::{not_null, nullable, open, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
-    bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
-    while_connection,
+    ImmediateValues, bound_by_loop, counted_when_built, fixed_list_extent, iteration_types,
+    no_else_type, while_connection,
 };
 use super::modes::{CapturePlace, Modes};
 use super::operands::takes_its_type;
@@ -28,10 +29,9 @@ use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
 use crate::hir::{
-    self, Callee, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt,
-    ValueCategory,
+    self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
 };
-use crate::program::{LocalKind, Program};
+use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::program_tables::Entry;
 use crate::type_facts::{mentions_any, type_has_instance_query};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
@@ -2333,7 +2333,7 @@ pub(crate) fn covers_every_value(
     };
     let covered: HashSet<_> = cases
         .iter()
-        .filter_map(|case| match case.resolved_label(program) {
+        .filter_map(|case| match case.resolved_label(program, declared) {
             Some(Label::Bool(side)) if boolean => Some(usize::from(side)),
             Some(Label::Member(member))
                 if !boolean && case.label.ty == selector.ty && member < size =>
@@ -2346,12 +2346,94 @@ pub(crate) fn covers_every_value(
     covered.len() == size || (declared && covers_remaining(cases, size - covered.len()))
 }
 
+/// EXPR-13, GEN-5: for a configured symbol with a single known return,
+/// read that implementation with all its arguments in parameter order.
+/// Never substitute the unconfigured builtin for a candidate.
+fn configured_label(program: &Program, label: &Expr) -> Option<Label> {
+    let ExprKind::Call {
+        callee:
+            hir::Callee::Candidate {
+                module,
+                declaration,
+                ..
+            },
+        form,
+        arguments,
+        ..
+    } = &label.kind
+    else {
+        return None;
+    };
+    let operands = match form {
+        hir::Form::Binary(_) => 2,
+        hir::Form::Unary(_) => 1,
+        hir::Form::Named => return None,
+    };
+    let unit = &program.modules[*module];
+    if arguments.len() <= operands
+        || !matches!(
+            unit.declarations[*declaration].kind,
+            DeclarationKind::Implementation(Role::Value, _)
+        )
+    {
+        return None;
+    }
+    let Detail::Callable(signature) = unit.details.get(*declaration)? else {
+        return None;
+    };
+    if !signature.generics.is_empty()
+        || signature.parameters.len() != arguments.len()
+        || signature
+            .parameters
+            .iter()
+            .any(|p| p.var || p.reference || p.pack.is_some())
+    {
+        return None;
+    }
+    let body = unit.bodies.get(*declaration)?.as_ref()?;
+    let [
+        Stmt::Return {
+            value: Some(result),
+            ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        return None;
+    };
+    let mut caller = crate::known_constants::Reader::new(program);
+    caller.read_string_helpers = false;
+    let mut inputs = Vec::new();
+    for argument in arguments {
+        let local = argument.parameter?;
+        inputs.push((
+            local,
+            Rc::new(
+                caller
+                    .read(&argument.value, crate::known_constants::INPUT_DEPTH, &[])
+                    .ok()?,
+            ),
+        ));
+    }
+    ImmediateValues::new(program, &[], &inputs).selector(result)
+}
+
 impl hir::Case {
+    /// CTRL-6: a known selector may also be compared to a configured
+    /// symbol whose selected implementation has a readable body.
+    pub(crate) fn matching_label(&self, program: &Program, declared: bool) -> Option<Label> {
+        self.resolved_label(program, declared)
+            .or_else(|| configured_label(program, &self.label))
+    }
+
     /// CTRL-6, GEN-13: the declaration's value or one resolved after placement.
-    pub(crate) fn resolved_label(&self, program: &Program) -> Option<hir::LabelValue> {
-        self.value
-            .clone()
-            .or_else(|| placed_label_value(program, &self.label))
+    fn resolved_label(&self, program: &Program, declared: bool) -> Option<hir::LabelValue> {
+        if declared {
+            self.value.clone()
+        } else {
+            self.value
+                .clone()
+                .or_else(|| placed_label_value(program, &self.label))
+        }
     }
 }
 
@@ -2376,7 +2458,7 @@ pub(crate) fn check_instance_switch_labels(
             // one it could not, the value the placed label expression
             // comes to in this instance, read as the constant reader
             // reads one.
-            let Some(value) = case.resolved_label(program) else {
+            let Some(value) = case.resolved_label(program, false) else {
                 continue;
             };
             match seen.iter().find(|(other, _)| *other == value) {
@@ -2416,7 +2498,7 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
 /// one the instance still does not resolve, which stays unjudged
 /// (CTRL-6, "compared by resolved value").
 fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
-    placed_label_constant(program, label, 0)
+    placed_label_constant(program, label, 0, &mut HashMap::new())
         .and_then(|constant| children::label(program, &constant, &label.ty))
 }
 
@@ -2433,7 +2515,12 @@ const LABEL_CONSTANT_LINKS: usize = 256;
 /// combiners fold. `links` is how many module constants the value has
 /// been followed through. `None` for one that is still not valued, a
 /// constant a `const fn` computes among them (#240).
-fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Option<ConstantValue> {
+fn placed_label_constant(
+    program: &Program,
+    label: &Expr,
+    links: usize,
+    known: &mut HashMap<(usize, usize), Option<ConstantValue>>,
+) -> Option<ConstantValue> {
     if links > LABEL_CONSTANT_LINKS {
         return None;
     }
@@ -2462,6 +2549,10 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
             module,
             declaration,
         } => {
+            let id = (*module, *declaration);
+            if let Some(value) = known.get(&id) {
+                return value.clone();
+            }
             let value = &program
                 .modules
                 .get(*module)?
@@ -2469,54 +2560,26 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
                 .get(*declaration)?
                 .as_ref()?
                 .value;
-            placed_label_constant(program, value, links + 1)
+            // UNIT-13: mark an active read to break cycles, then reuse
+            // its answer on every path through this label's constants.
+            known.insert(id, None);
+            let read = placed_label_constant(program, value, links + 1, known);
+            known.insert(id, read.clone());
+            read
         }
         // A symbol the instance placed among the constants; the
         // reader's own combiners fold it where the operands are valued
         // (NUM-1, NUM-3, OPS-1).
-        ExprKind::Call {
-            callee: Callee::Candidate { .. },
-            arguments,
-            form: hir::Form::Binary(operator),
-            ..
-        } => {
-            let operand = |parameter: usize| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .and_then(|argument| placed_label_constant(program, &argument.value, links))
-            };
-            Some(crate::constant::combined(
-                *operator,
-                &operand(0)?,
-                &operand(1)?,
-            ))
-        }
-        ExprKind::Unary { operator, operand } => Some(crate::constant::negated_or_not(
-            *operator,
-            &placed_label_constant(program, operand, links)?,
-        )),
-        ExprKind::Binary {
-            operator,
-            left,
-            right,
-            ..
-        } => Some(crate::constant::combined(
-            *operator,
-            &placed_label_constant(program, left, links)?,
-            &placed_label_constant(program, right, links)?,
-        )),
-        ExprKind::Call {
-            callee: Callee::Candidate { .. },
-            arguments,
-            form: hir::Form::Unary(operator),
-            ..
-        } => {
-            let operand = arguments
-                .iter()
-                .find(|argument| argument.parameter == Some(0))
-                .and_then(|argument| placed_label_constant(program, &argument.value, links))?;
-            Some(crate::constant::negated_or_not(*operator, &operand))
+        _ if crate::known_constants::builtin_operation(program, label) => {
+            if let Some((operator, left, right)) = label.kind.binary() {
+                let left = placed_label_constant(program, left, links, known)?;
+                let right = placed_label_constant(program, right, links, known)?;
+                Some(crate::constant::combined(operator, &left, &right))
+            } else {
+                let (operator, operand) = label.kind.unary()?;
+                let operand = placed_label_constant(program, operand, links, known)?;
+                Some(crate::constant::negated_or_not(operator, &operand))
+            }
         }
         _ => None,
     }

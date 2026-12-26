@@ -135,8 +135,13 @@ impl<'a> ImmediateValues<'a> {
     }
 
     /// A known selector already in the representation of a `switch` label.
-    pub(crate) fn selector(self, expression: &Expr) -> Option<LabelValue> {
-        match self.read(expression)?.kind {
+    pub(super) fn selector(self, expression: &Expr) -> Option<LabelValue> {
+        Self::as_selector(self.read(expression)?)
+    }
+
+    /// CTRL-6: use the same label representation for an already evaluated selector.
+    pub(crate) fn as_selector(value: Expr) -> Option<LabelValue> {
+        match value.kind {
             ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(value)),
             ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(value)),
             ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value)),
@@ -146,7 +151,7 @@ impl<'a> ImmediateValues<'a> {
     }
 
     /// A known Boolean condition of an immediate call.
-    pub(crate) fn condition(self, expression: &Expr) -> Option<bool> {
+    pub(super) fn condition(self, expression: &Expr) -> Option<bool> {
         if let Some(LabelValue::Bool(value)) = self.selector(expression) {
             return Some(value);
         }
