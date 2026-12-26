@@ -281,6 +281,14 @@ impl Typer<'_> {
             let reports = self.results.diagnostics.len();
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
+            if admit
+                && let Some(parent) = part.parent()
+                && let Some(guard) = parent.guard()
+                && let Some(then) = parent.branch(true)
+            {
+                self.flow
+                    .assume_admission_guard(guard, then.used == part.used);
+            }
             self.with_position(Modes::NAMING_TESTS, true, |typer| {
                 typer.with_position(Modes::BRANCH_MEMBERSHIPS, memberships.clone(), |typer| {
                     read(typer, &part);

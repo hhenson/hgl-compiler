@@ -2560,6 +2560,42 @@ fn deferred_reads_keep_their_uses_and_owners() {
     assert_eq!(program.deferred_in(second)[0].origin, (second, Some(other)));
 }
 
+/// GEN-7r, UNIT-8: each default needs its own check of the same callee
+/// requirement. Reading either call again must reuse its obligation.
+#[test]
+fn deferred_reads_keep_distinct_selection_sites() {
+    use crate::obligations::Entry;
+
+    let program = analyse_callback(concat!(
+        "module m\n",
+        "operator pick<T>(x: T) -> i64\n",
+        "@suppress_warning(\"requires.unused\")\n",
+        "const fn need<T>() -> i64 requires pick(T) -> i64 => 1\n",
+        "const fn f<U>(v: U, a: i64 = need<U>(), b: i64 = need<U>()) -> i64 => b\n",
+    ));
+    let declarations = &program.modules[0].declarations;
+    let callee = declarations[1].typing_owner();
+    let caller = declarations[2].typing_owner();
+    let conjunct = program
+        .body_tree
+        .owner(callee)
+        .root(super::Slot::Requires)
+        .unwrap();
+    let deferred = program.deferred_in(caller);
+    let sites: Vec<_> = deferred
+        .iter()
+        .filter(|item| item.entry == Entry::Select && item.origin == (callee, Some(conjunct)))
+        .map(|item| item.at)
+        .collect();
+    assert_eq!(sites.len(), 2);
+    assert_ne!(sites[0], sites[1]);
+    let cached = program.obligations((0, 2));
+    for at in sites {
+        program.defer_to_instances(caller, (callee, conjunct), Entry::Select, at);
+        assert!(Arc::ptr_eq(&cached, &program.obligations((0, 2))));
+    }
+}
+
 /// OPS-2, GEN-7: a part reported at a site is recorded once, however
 /// many readings report it, so the record is bounded by the distinct
 /// parts, sites and declarations.
