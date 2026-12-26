@@ -525,9 +525,9 @@ fn a_listed_condition_on_the_keys_is_read_by_every_instance() {
     );
 }
 
-/// GEN-7c: a condition with any part that is not listed is read whole by the
-/// general reader, which takes a pack passed on for one type with one key. Its
-/// answers are those of main at ad8379a4, before the list; some accept what an
+/// GEN-7c: the general reader takes a pack passed on for one type with one key.
+/// It reads the whole condition if any part is unlisted. A defaulted value
+/// parameter counts with its default (GEN-2d). Some answers accept what an
 /// instance fails (#3010), and the call of that instance is rejected.
 #[test]
 fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
@@ -694,17 +694,24 @@ fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
                 "each k in arg_keys(Ts) { !(type(N) is Vs[k]) }",
             ),
             ("----------", "each k in arg_keys(Ts) { k == N }"),
-            ("----------", "each k in arg_keys(Ts) { N == 1 }"),
+            // Every caller omits N, so N == 1 leaves the key test unchanged.
+            ("++++++++++", "each k in arg_keys(Ts) { N == 1 }"),
+            ("----------", "each k in arg_keys(Ts) { N == 2 }"),
+            ("++-++-+--+", "each k in arg_keys(Ts) { k in arg_keys(Vs) }"),
             (
-                "----------",
+                "++-++-+--+",
                 "each k in arg_keys(Ts) { k in arg_keys(Vs) && N == 1 }",
             ),
             (
-                "++-+++++-+",
+                "++-++-+--+",
+                "each k in arg_keys(Ts) { 1 == N && k in arg_keys(Vs) }",
+            ),
+            (
+                "++-++-+--+",
                 "each k in arg_keys(Ts) { k in arg_keys(Vs) } && N == 1",
             ),
             (
-                "++-+++++-+",
+                "++-++-+--+",
                 "N == 1 && each k in arg_keys(Ts) { k in arg_keys(Vs) }",
             ),
             // Keys: another relation, a computed key, a written one.

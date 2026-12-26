@@ -1181,13 +1181,11 @@ impl<'a> Typer<'a> {
                 let mut member_trials = domains.member_trials(&member_choices);
                 if member_choices.is_empty() {
                     if memberships.is_empty() {
-                        // GEN-17, ERR-9: wait for a lookup written in an
-                        // operand. A reflected parameter still needs D2.
+                        // GEN-17, ERR-9: a pending pack lookup is judged in
+                        // the selected arm before the operation depends on it.
                         if uses_member
                             && typer.modes.admitting_branch()
-                            && given
-                                .iter()
-                                .any(|given| typer.operand_looks_up_member(given, &own))
+                            && typer.awaits_arm_pack_lookup(&evidence_types)
                         {
                             return true;
                         }
@@ -1389,25 +1387,17 @@ impl<'a> Typer<'a> {
         Settled::Deferred(gives)
     }
 
-    /// GEN-17: a pack member written in the operand also occurs in its type.
-    fn operand_looks_up_member(&self, given: &Given, own: &[Location]) -> bool {
-        let Some(node) = &given.node else {
-            return false;
-        };
-        given.ty().any_part(
-            &|member| {
-                matches!(member, Type::PackMember { pack, .. } if own.contains(pack))
-                    && self
-                        .env
-                        .program
-                        .types_in(node.owner, node.used)
-                        .any(|(_, written)| {
-                            written
-                                .any_part(&|part| same_type(part, member) == Some(true), &|_| false)
-                        })
-            },
-            &|_| false,
-        )
+    /// GEN-17, ERR-9: the operation needs a member whose lookup still waits
+    /// for an instance. The key is checked in the scope that read the type.
+    fn awaits_arm_pack_lookup(&self, types: &[&Type]) -> bool {
+        self.flow.arm_pack_lookups().iter().any(|lookup| {
+            types.iter().any(|ty| {
+                ty.any_part(
+                    &|part| same_type(part, &lookup.member) == Some(true),
+                    &|_| false,
+                )
+            }) && !self.admission_has_pack_key(&lookup.member, lookup.guards)
+        })
     }
 
     /// Apply the same place check where an instance is judged and

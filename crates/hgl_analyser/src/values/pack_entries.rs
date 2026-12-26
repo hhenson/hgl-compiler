@@ -12,6 +12,7 @@ use crate::values::SourceUse;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
+use std::cell::RefCell;
 
 /// The temporal input behind a forwarded entry, carried from the spread's
 /// loop so a read or a borrow needs no search of the inputs (TYPE-9).
@@ -419,6 +420,19 @@ impl<'a> Typer<'a> {
     /// GEN-17: an annotation in a computed pass sees its key's concrete
     /// type, which was still unknown when the function body was entered.
     pub(super) fn project_pack_pass_type(&mut self, ty: &Type, at: Location) -> Type {
+        if self.modes.admitting_branch() {
+            let lookups = RefCell::new(Vec::new());
+            ty.any_part(
+                &|part| {
+                    if matches!(part, Type::PackMember { .. }) {
+                        lookups.borrow_mut().push(part.clone());
+                    }
+                    false
+                },
+                &|_| false,
+            );
+            self.flow.record_arm_pack_lookups(lookups.into_inner());
+        }
         let Some(inputs) = self
             .env
             .inputs
