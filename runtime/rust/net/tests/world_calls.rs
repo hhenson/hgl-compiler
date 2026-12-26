@@ -324,11 +324,15 @@ impl<'a> Round<'a> {
                     for n in 1..=5 {
                         assert!(self.ends[side].timeout(now, n).is_none());
                     }
-                    assert!(self.ends[side].ask(now, encode(self.schema, 0)).is_err());
                     while !self.expected[side].is_empty() {
                         self.consume(side);
                     }
                     assert_eq!(self.ends[side].poll(), None);
+                    // #3532.6. Free every slot so capacity cannot mask an open binding.
+                    assert!(matches!(
+                        self.ends[side].ask(now, encode(self.schema, 0)),
+                        Err(Error::Unexpected(_))
+                    ));
                 }
             }
         }
