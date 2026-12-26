@@ -5,7 +5,7 @@ use super::{Codec, Settings, limit};
 use crate::Error;
 use crate::wire::{Reader, Writer};
 
-/// A structural description shared by sender and receiver (#3531).
+/// A type description shared by sender and receiver (#3531, #3614).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type<'a> {
     /// A truth value.
@@ -20,8 +20,18 @@ pub enum Type<'a> {
     Bytes,
     /// Absent or one value.
     Optional(&'a Self),
-    /// Ordered, uniquely named fields.
+    /// Anonymous record with ordered, uniquely named fields.
     Struct(&'a [(&'a str, Self)]),
+    /// An HGL struct. Its identity and all fields must match at open
+    /// (hgl_std#127, 190475 and 190556), even with a custom codec.
+    QualifiedStruct {
+        /// Dot-separated module path.
+        module: &'a str,
+        /// Type name within the module.
+        name: &'a str,
+        /// Fields in declaration order.
+        fields: &'a [(&'a str, Self)],
+    },
     /// A fixed number of like elements.
     List(u32, &'a Self),
     /// Unique elements.
@@ -57,7 +67,7 @@ pub struct Schema<'a> {
 }
 
 impl<'a> Schema<'a> {
-    /// Bind codecs by structural type, including inside composite types.
+    /// Bind codecs by type, including inside composite types.
     /// Reject ambiguous bindings and descriptions outside the local budgets.
     pub fn new(
         root: Type<'a>,
@@ -147,11 +157,15 @@ impl<'a> Schema<'a> {
         // Only these default codecs can emit Change::AddDelta. A format 1
         // peer would accept the descriptor and then reject that marker.
         let version = match ty {
-            Type::Dict(..) | Type::Struct(_) | Type::List(..) | Type::Optional(_) => 2,
+            Type::Dict(..)
+            | Type::Struct(_)
+            | Type::QualifiedStruct { .. }
+            | Type::List(..)
+            | Type::Optional(_) => 2,
             _ => 1,
         };
         let format = codec.map_or(("hgl", version), |c| (c.name(), c.format()));
-        let length;
+        let detail_text;
         let (kind, detail) = match ty {
             Type::Bool => ("bool", ""),
             Type::I64 => ("i64", ""),
@@ -163,17 +177,31 @@ impl<'a> Schema<'a> {
             Type::Named(_) => return Err(Error::Malformed("missing codec")),
             Type::Optional(_) => ("optional", ""),
             Type::Struct(_) => ("struct", ""),
+            Type::QualifiedStruct { module, name, .. } => {
+                // The last dot always separates module from type. An
+                // anonymous row keeps its original empty detail.
+                let max = self.settings.descriptor_bytes as usize;
+                limit(
+                    module.len().saturating_add(1).saturating_add(name.len()),
+                    max,
+                )?;
+                if module.split('.').any(str::is_empty) || name.is_empty() || name.contains('.') {
+                    return Err(Error::Malformed("qualified struct"));
+                }
+                detail_text = format!("{module}.{name}");
+                ("struct", detail_text.as_str())
+            }
             Type::List(n, _) => {
                 limit(n as usize, self.settings.entries as usize)?;
-                length = n.to_string();
-                ("list", length.as_str())
+                detail_text = n.to_string();
+                ("list", detail_text.as_str())
             }
             Type::Set(_) => ("set", ""),
             Type::Dict(_, _) => ("dict", ""),
         };
         self.row(field, kind, detail, format)?;
         match ty {
-            Type::Struct(fields) => {
+            Type::Struct(fields) | Type::QualifiedStruct { fields, .. } => {
                 limit(fields.len(), self.settings.entries as usize)?;
                 for (i, &(name, child)) in fields.iter().enumerate() {
                     if name.is_empty() || fields[..i].iter().any(|(other, _)| *other == name) {
