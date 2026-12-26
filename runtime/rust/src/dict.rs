@@ -160,36 +160,91 @@ registered! {
     [] Later { Self { marks, touched, ticks, keyed } }
 }
 
+/// The two stores issue numbers independently (END-10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Identity {
+    Keys(DictId),
+    Table(u64),
+}
+
+registered! {
+    [] Identity { Self::Keys(id), Self::Table(id) }
+}
+
 /// Which dictionary and which evaluation a host has already read (TYPE-16).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Seen {
-    dict: Option<DictId>,
+    dict: Option<Identity>,
     revision: u64,
 }
+
+// The store tag shares the space of the old Option discriminant in each reader.
+const _: () = assert!(size_of::<Seen>() == size_of::<(Option<DictId>, u64)>());
 
 registered! {
     [] Seen { Self { dict, revision } }
 }
 
+/// What a dictionary lends a reader after a writer evaluation (TIME-2, TIME-7).
+pub(crate) trait Walk {
+    /// The store and evaluation, even if the writer was quiet.
+    fn stamp(&self) -> Seen;
+
+    /// Slots touched on this walk alone, including key-only edits (MAP-10).
+    fn walk_slots(&self, now: Time) -> &[u32];
+}
+
+impl Walk for Keys {
+    fn stamp(&self) -> Seen {
+        Seen {
+            dict: Some(Identity::Keys(self.dict)),
+            revision: self.revision,
+        }
+    }
+
+    fn walk_slots(&self, now: Time) -> &[u32] {
+        if self.open != now {
+            &[]
+        } else if self.again {
+            &self.later.touched
+        } else {
+            &self.touched
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash + Default, E: Default> Walk for crate::table::Table<K, E> {
+    fn stamp(&self) -> Seen {
+        let (id, revision) = self.revision();
+        Seen {
+            dict: Some(Identity::Table(id)),
+            revision,
+        }
+    }
+
+    fn walk_slots(&self, now: Time) -> &[u32] {
+        self.latest(now)
+    }
+}
+
 impl Seen {
-    pub(crate) fn replaced(&self, keys: &Keys) -> bool {
-        self.dict.is_some_and(|id| id != keys.dict)
+    fn replaced_by(&self, current: Self) -> bool {
+        self.dict.is_some() && self.dict != current.dict
+    }
+
+    /// Check for replacement without consuming this walk (END-10).
+    pub(crate) fn replaced(&self, keys: &impl Walk) -> bool {
+        self.replaced_by(keys.stamp())
     }
 
     /// A slot can change in every walk (TIME-2). Only a repeat of the
     /// same evaluation is quiet.
-    pub(crate) fn gather<'a>(&mut self, keys: &'a Keys, now: Time) -> (bool, &'a [u32]) {
-        let replaced = self.replaced(keys);
-        let fresh = replaced || self.revision != keys.revision;
-        self.dict = Some(keys.dict);
-        self.revision = keys.revision;
-        let slots = if !fresh || keys.open != now {
-            &[][..]
-        } else if keys.again {
-            &keys.later.touched
-        } else {
-            &keys.touched
-        };
+    pub(crate) fn gather<'a>(&mut self, keys: &'a impl Walk, now: Time) -> (bool, &'a [u32]) {
+        let current = keys.stamp();
+        let replaced = self.replaced_by(current);
+        let fresh = replaced || self.revision != current.revision;
+        *self = current;
+        let slots = if fresh { keys.walk_slots(now) } else { &[] };
         (replaced, slots)
     }
 }
@@ -884,6 +939,28 @@ mod tests {
             (saved[0].slot, saved[0].generation)
         );
         assert_ne!(now, saved[0]);
+    }
+
+    /// END-10. Force the two independent counters to have issued the same
+    /// number. Switching stores must still deliver the new walk.
+    #[test]
+    fn gather_distinguishes_the_two_identity_spaces() {
+        let mut table = crate::table::Table::<i64>::default();
+        table.begin(10);
+        table.enter(2).unwrap();
+        table.finish();
+        let mut keys = super::Keys::new();
+        keys.dict = super::DictId(table.revision().0);
+        keys.begin(10, |_| super::Fate::Free);
+        let slot = keys.slot(1);
+        keys.enter(slot);
+
+        let mut reader = super::Seen::default();
+        let (replaced, first) = reader.gather(&keys, 10);
+        assert!(!replaced && std::ptr::eq(first, keys.touched(10)));
+        let (replaced, second) = reader.gather(&table, 10);
+        assert!(replaced && std::ptr::eq(second, table.latest(10)));
+        assert_eq!(reader.gather(&table, 10), (false, &[][..]));
     }
 
     /// TIME-7, MAP-10. Walks have independent notifications even while
