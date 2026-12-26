@@ -952,6 +952,8 @@ void publish(const O& out, const V& value, std::source_location where = std::sou
 template <class C, auto N>
 struct FixedElement {
     static constexpr auto name = "hgl.list_element";
+    // TIME-10: publish the first designation even if neither input ticks at graph start.
+    static constexpr bool schedule_on_start = true;
 
     static void eval(hgraph::In<"values", hgraph::TSL<C, N>, hgraph::InputValidity::Unchecked> values,
                      hgraph::In<"index", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> index,
