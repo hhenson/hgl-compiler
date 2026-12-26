@@ -39,6 +39,8 @@ mod captured_lists;
 mod channels;
 #[path = "hgraph/checked_calls.rs"]
 mod checked_calls;
+#[path = "hgraph/child_sinks.rs"]
+mod child_sinks;
 #[path = "hgraph/collection_operations.rs"]
 mod collection_operations;
 #[path = "hgraph/collection_out_reads.rs"]
@@ -58,6 +60,8 @@ mod dictionary_selection;
 mod direct_calls;
 #[path = "hgraph/documents.rs"]
 mod documents;
+#[path = "hgraph/elements.rs"]
+mod elements;
 #[path = "hgraph/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]

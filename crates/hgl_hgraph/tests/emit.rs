@@ -45,12 +45,16 @@ mod callback_lines;
 mod captured_names;
 #[path = "emit/checked_calls.rs"]
 mod checked_calls;
+#[path = "emit/child_sinks.rs"]
+mod child_sinks;
 #[path = "emit/collection_operations.rs"]
 mod collection_operations;
 #[path = "emit/composite_entries.rs"]
 mod composite_entries;
 #[path = "emit/core_filters.rs"]
 mod core_filters;
+#[path = "emit/elements.rs"]
+mod elements;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/fixed_lists.rs"]
@@ -69,6 +73,8 @@ mod losses;
 mod made;
 #[path = "emit/negative_indices.rs"]
 mod negative_indices;
+#[path = "emit/nullable_empty_tuples.rs"]
+mod nullable_empty_tuples;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
 #[path = "emit/out_places.rs"]
@@ -4390,7 +4396,7 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, `tuple<>?`, one with an atomic position or a
+/// whose delta the held value cannot take, one with an atomic position or a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
 /// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
@@ -4459,7 +4465,6 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:7:16 the hgraph target does not write a temporal value of `tuple<>?` yet",
             "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
         ]
     );

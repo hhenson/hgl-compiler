@@ -338,4 +338,28 @@ void unmatched_sink(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<K>> key) {
     hgraph::wire<UnmatchedSink<K>>(wiring, key);
 }
 
+// ---- Keeping a child-hosting node whose children hold a sink (FN-3) -------
+
+namespace detail {
+/// Reads a child-hosting node's output with a passive unchecked input and no
+/// output so hgraph keeps the host and its child graphs even when nothing else
+/// reads its result (FN-3, hgl_spec#643).
+template <class S>
+struct Keep {
+    static constexpr auto name = "hgl.keep";
+
+    static void eval(hgraph::In<"value", S, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked>) {}
+};
+} // namespace detail
+
+/// FN-3: attaches one passive no-output reader to `port` in `wiring` so hgraph
+/// keeps a child-hosting node (`switch_`, `try_except_`, `map_`, `reduce_`)
+/// whose child holds a sink, whether or not anything reads `port`. Returns
+/// `port`.
+template <class S>
+hgraph::Port<S> keep(hgraph::Wiring& wiring, hgraph::Port<S> port) {
+    hgraph::wire<detail::Keep<S>>(wiring, port);
+    return port;
+}
+
 } // namespace hglrt

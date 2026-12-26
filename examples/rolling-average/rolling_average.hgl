@@ -39,6 +39,12 @@ fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
 /** Each reading as it leaves the last three. */
 export fn dropped(reading: f64) -> f64 => left(last_three(reading))
 
+/** How far the newest of the last three readings is above the oldest. */
+export fn trend(reading: f64) -> f64 {
+    let readings = last_three(reading)
+    return readings[-1] - readings[0]
+}
+
 /** Each of `values` in turn, `every` apart. */
 export fn ticks(const values: list<f64>, const every: duration = 2s) -> f64 {
     for value in values {
@@ -75,6 +81,10 @@ test the_average_waits_for_two_readings {
 
 test a_full_window_drops_its_oldest {
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
+}
+
+test the_trend_is_the_newest_less_the_oldest {
+    assert eval trend(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.0, 2.0, 2.0, 5.0]
 }
 
 test a_reading_leaves_five_seconds_after_it_arrived {

@@ -31,6 +31,7 @@ use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::copies::changes_in;
 use hgl_lower::graphs::{plain, returning, value_statements};
+use hgl_lower::wire::property;
 
 use super::Emitter;
 use super::calls::{changes, may_fail};
@@ -140,7 +141,10 @@ impl Emitter<'_> {
         {
             return self.invalidated_part(scope, child);
         }
-        if let Some(written) = self.form_expression(scope, value) {
+        // EXPR-7: an element of a `str` or a `bytes` is no child of one, so no
+        // form of an endpoint reads it.
+        let element = matches!(value.kind, ExprKind::Index { .. }) && property(value).is_some();
+        if !element && let Some(written) = self.form_expression(scope, value) {
             // TIME-1, TIME-9: a read or a query of an endpoint, but for a
             // binding, whose role says what it is (`certain`).
             if value.local_read().is_none() {
@@ -348,8 +352,8 @@ impl Emitter<'_> {
                 }
                 self.constructed(scope, &ty, entries)
             }
-            // EXPR-7: an element of a list, checked when it runs; a
-            // position of a tuple, which is a constant (FN-3).
+            // EXPR-7: an element of a list, a `str` or a `bytes`, checked
+            // when it runs; a position of a tuple, which is a constant (FN-3).
             ExprKind::Index { base, index } => match &base.ty {
                 Type::Tuple(_) => {
                     let ExprKind::Literal(Value::Int(position)) = index.kind else {
@@ -370,7 +374,9 @@ impl Emitter<'_> {
                 // holds (`refers`) and the index changes nothing: any
                 // other may be part of a value that ends with its
                 // declaration, `[[7]][0]`.
-                Type::List { .. } if self.held_read(base, index) => {
+                of @ (Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes))
+                    if self.held_read(base, index) =>
+                {
                     if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
                         return "0".to_string();
                     }
@@ -388,18 +394,18 @@ impl Emitter<'_> {
                     let list = names::temporary("list", self.temporary());
                     let at = names::temporary("index", self.temporary());
                     format!(
-                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return ::{}::item({list}, {at}); }}()",
-                        runtime::NAMESPACE
+                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return {}({list}, {at}); }}()",
+                        element_read(of)
                     )
                 }
-                Type::List { .. } => {
+                of @ (Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes)) => {
                     if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
                         return "0".to_string();
                     }
                     let base = self.expression(scope, base);
                     let index = self.expression(scope, index);
                     scope.acted = true;
-                    format!("::{}::item({base}, {index})", runtime::NAMESPACE)
+                    format!("{}({base}, {index})", element_read(of))
                 }
                 // ERR-6: a dictionary's value for a key (`composites`).
                 Type::Dict { .. } => self.dict_read(scope, value, base, index),
@@ -1149,6 +1155,17 @@ impl Emitter<'_> {
     pub(super) fn held_read(&self, base: &Expr, index: &Expr) -> bool {
         changes(base) || changes(index) || (self.may_fail_here(base) && self.may_fail_here(index))
     }
+}
+
+/// The library's read of an element of a value of type `of` (EXPR-7): core's
+/// native candidates of `getitem_` for a `str` and a `bytes` (core's IDX-3),
+/// and `item` of a list.
+fn element_read(of: &Type) -> String {
+    names::native(match of {
+        Type::Scalar(Scalar::Str) => "getitem__str_i64",
+        Type::Scalar(Scalar::Bytes) => "getitem__bytes_i64",
+        _ => "item",
+    })
 }
 
 /// True where the place `place` is, at any depth, an element of a list

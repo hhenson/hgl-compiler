@@ -219,6 +219,7 @@ impl Builder<'_, '_> {
                 ends: false,
             }],
             gives,
+            holds_sink: false,
         };
         let capture = Box::new(Capture {
             origin,

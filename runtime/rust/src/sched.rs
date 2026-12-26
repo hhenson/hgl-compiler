@@ -121,6 +121,7 @@ impl Sched {
     /// Panics if one of them is no time of a run (CRUN-3).
     pub fn new(start: Time, end: Time) -> Self {
         assert!(NEVER < start, "a graph starts at a time above 0");
+        assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
         Sched {
             hints: Hints::new(),
@@ -164,6 +165,7 @@ impl Sched {
 
     /// Begins the cycle at `now`: makes each node due whose wake has come. The
     /// caller then walks the instances. Panics if a cycle may not be then.
+    #[inline]
     pub fn begin(&mut self, held: &mut impl Instances, now: Time) {
         assert!(self.earliest <= now, "a cycle lies before the last one");
         assert!(

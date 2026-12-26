@@ -12,10 +12,42 @@ fn priced(price: i64) -> i64 {
     told(price)
     return price
 }
+fn checked_price(price: i64) -> i64 {
+    when { return 100 // price }
+}
+fn billed(price: i64) -> i64 {
+    told(price)
+    return checked_price(price)
+}
+fn unread_direct(price: i64) -> i64 {
+    let ignored = billed(price)
+    return price
+}
+fn unread_branch(price: i64) -> i64 {
+    let ignored = if price >= 0 { billed(price) } else { price }
+    return price
+}
+fn unread_branch_no_sink(price: i64) -> i64 {
+    let ignored = if price >= 0 { checked_price(price) } else { price }
+    return price
+}
+fn unread_capture(price: i64) -> i64 {
+    let ignored = capture(billed, price)
+    return price
+}
 
 test wakes {
     assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
     assert eval priced(price: [2]) == [2]
+}
+
+test sink_retention {
+    assert eval unread_direct(price: [2, 0]) == [2, 0]
+    assert eval unread_branch_no_sink(price: [2, 0]) == [2, 0]
+    assert raises("numeric.division_by_zero") {
+        eval unread_branch(price: [2, 0])
+    }
+    assert eval unread_capture(price: [2, 0]) == [2, 0]
 }
 
 /** The longest list so far: a `cache` is worked out again on a restart. */

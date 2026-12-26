@@ -153,9 +153,7 @@ fn only_the_last_wake_asked_for_makes_a_cycle() {
     assert_eq!(asked(List::Cleared), (vec![0, 1], vec![]));
 }
 
-/// CAP-4: a time that has passed gives no wake, and takes the place of the
-/// pending one.
-/// The hint for 9 is out of date from 1 on. When it comes first, the node has
+/// CAP-4: the hint for 9 is out of date from 1 on. When it comes first, the node has
 /// one for 24 already and gets no second.
 #[test]
 fn a_hint_that_is_out_of_date_is_not_moved() {
@@ -174,9 +172,12 @@ fn a_hint_that_is_out_of_date_is_not_moved() {
     run.end().expect("it stops");
 }
 
+/// CAP-4: a time that has passed gives no wake, and leaves the pending one in
+/// place.
 #[test]
 fn a_wake_in_the_past_is_dropped() {
-    assert_eq!(asked(List::Dropped), (vec![0, 1, 2], vec![]));
+    let at_5 = vec!["cell 0 5 1".to_owned()];
+    assert_eq!(asked(List::Dropped), (vec![0, 1, 2, 5], at_5));
 }
 
 /// The mark of a delivery stands around the body of its node, and no longer: a

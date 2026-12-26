@@ -22,6 +22,7 @@
 #include <compare>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <iosfwd>
 #include <memory>
@@ -71,6 +72,8 @@ class [[gnu::visibility("default")]] bytes {
     [[nodiscard]] bool is_contiguous() const;
     /// The same octets in one block: this value where it is one already, and else one copy of them (core's OPS-16).
     [[nodiscard]] bytes in_one_block() const;
+    /// The octet at `position`, which is below `size()`, from 0 to 255, whichever block holds it.
+    [[nodiscard]] std::uint8_t octet(std::size_t position) const;
     /// A copy of the octets.
     [[nodiscard]] std::string text() const;
     /// How much memory the value keeps, its shared blocks among it, by Abseil's estimate.

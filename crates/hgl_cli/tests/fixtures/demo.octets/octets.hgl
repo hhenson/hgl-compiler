@@ -1,5 +1,5 @@
 # `bytes` in several blocks, which only C++ makes yet, in each place a program has for a value (TYPE-1).
-# eval-run: compiler, 16 tests: values in several blocks, which a C++ provider makes for them
+# eval-run: compiler, 18 tests: values in several blocks, which a C++ provider makes for them
 module demo.octets
 
 /** Each character of `text` 600 times, in a block of its own. */
@@ -130,6 +130,15 @@ fn hook_in_one(x: bytes) -> bool {
     }
 }
 
+const fn octet(x: bytes, i: i64) -> i64 => x[i]
+fn octet_of(x: bytes, i: i64) -> i64 => x[i]
+fn hook_octet(x: bytes) -> i64 {
+    when modified(x) {
+        return x[0] + x[-1]
+    }
+}
+fn part_octet(x: Part) -> i64 => x.data[-1]
+
 test is_cut {
     assert blocks(cut("abc")) == 3
     assert blocks(whole("abc")) == 1
@@ -211,4 +220,21 @@ test is_in_one_block_in_a_constant {
     assert blocks(HELD.data) == 1
     # Native code sees the blocks there are while the expression is evaluated (condition 6).
     assert ASKED && COUNTED == 3
+}
+
+# EXPR-7: a position counts octets, whichever block has it. `cut` gives each character 600 of them in a block.
+test has_elements_across_blocks {
+    let x = cut("abc")
+    assert [octet(x, 0), octet(x, 599), octet(x, 600), octet(x, 1199), octet(x, 1200), octet(x, 1799)] == [
+        97, 97, 98, 98, 99, 99,
+    ]
+    assert [octet(x, -1), octet(x, -600), octet(x, -601), octet(x, -1800)] == [99, 99, 98, 97]
+    assert raises("value.index_out_of_range") { let lost = octet(x, 1800) }
+    assert raises("value.index_out_of_range") { let lost = octet(x, -1801) }
+}
+
+test has_elements_of_a_connection {
+    assert eval octet_of([cut("ab"), _, cut("cd")], [600, -601, _]) == [98, 97, 99]
+    assert eval hook_octet([cut("ab")]) == [195]
+    assert eval part_octet([Part(name: "n", data: cut("ab"))]) == [98]
 }

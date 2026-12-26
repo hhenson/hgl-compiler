@@ -24,6 +24,8 @@ reader may also want to know which reading left.
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`
   ([END-9][core-endpoints]).
+- An element of a window in a graph, counted from the oldest or, below
+  zero, from the newest ([EXPR-7][expressions], [GEN-21][generics]).
 - Tests over dense and timed traces ([TST-6][tests], [TST-7][tests]).
 - An application whose output shows the windows' exits
   ([RUN-3][execution]).
@@ -101,6 +103,23 @@ test a_full_window_drops_its_oldest {
 }
 ```
 
+In a graph, brackets read one value of a window, once it holds its
+minimum ([GEN-21][generics]): `[0]` is the oldest, and `[-1]` the newest
+([EXPR-7][expressions]).
+
+```hgl
+export fn trend(reading: f64) -> f64 {
+    let readings = last_three(reading)
+    return readings[-1] - readings[0]
+}
+```
+
+```hgl
+test the_trend_is_the_newest_less_the_oldest {
+    assert eval trend(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.0, 2.0, 2.0, 5.0]
+}
+```
+
 A window of a duration holds each value while its age is at most the
 maximum. `rolling_window<f64, 5s, 0s>` holds the readings of the last
 five seconds; with a minimum of `0s` the first reading is enough:
@@ -170,10 +189,11 @@ From this directory, run the tests on the hgraph target:
 $ hgl test . --target hgraph
 passed   executable  examples.rolling_average::the_average_waits_for_two_readings
 passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
+passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_oldest
 passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
 passed   executable  examples.rolling_average::each_sensor_warms_up_independently
 rejection cases: 0 passed, 0 failed
-executable cases: 4 passed, 0 failed, 0 not run
+executable cases: 5 passed, 0 failed, 0 not run
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts
@@ -195,6 +215,8 @@ ran examples.rolling_average.replay on hgraph: 7 publications
 ```
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
+[generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

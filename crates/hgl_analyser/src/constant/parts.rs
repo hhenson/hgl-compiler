@@ -29,7 +29,7 @@ use super::{
     At, ConstantValue, DeclarationKind, Fault, Scope, Typed, bound, fit, fits, module_constant,
     name, names_constant_of, operand, value, written_inputs, written_type,
 };
-use crate::body::terms::{CoreName, Head, Operand, Policy, Role};
+use crate::body::terms::{CoreName, Head, NameKey, Operand, Policy, Role};
 use crate::body::walk::{self, own};
 use crate::body::{Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
@@ -340,8 +340,8 @@ fn struct_of(place: At, program: &Program) -> Option<(usize, usize)> {
 fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option<Place<'s>> {
     let place = place.resolved(scope);
     let at = place.at;
-    // EXPR-7: "Brackets read an element of a list or a tuple by an
-    // `i64` index".
+    // EXPR-7: brackets read an element of each type whose elements stand in
+    // an order by an `i64` index.
     let index = |key: &Typed| {
         key.ty()
             .is_some_and(|ty| fits(ty, &Type::Scalar(Scalar::I64)))
@@ -354,6 +354,8 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
         (WrittenForm::ListType, Step::Entry(key)) if index(key) => {
             Some(place.to(type_input(at.body, at.used)?))
         }
+        // EXPR-7: an element of a `str` is a `str` itself.
+        (_, Step::Entry(key)) if index(key) && scalar(at) == Some(Scalar::Str) => Some(place),
         (WrittenForm::TupleType, Step::Entry(key)) if index(key) => {
             // EXPR-7: a tuple's index selects the element's type, and a
             // position below zero counts from the end.
@@ -373,6 +375,14 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
             fit((**key).clone(), Some(&expected), scope.program).ok()?;
             Some(place.to(of_value))
         }
+        _ => None,
+    }
+}
+
+/// The scalar type that the written type `at` is, where it is one.
+fn scalar(at: At) -> Option<Scalar> {
+    match at.term() {
+        Term::Ref(NameKey::Builtin(word)) => Scalar::from_word(word),
         _ => None,
     }
 }
@@ -614,7 +624,8 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
 pub(super) enum Selected<T> {
     /// This.
     Value(T),
-    /// Nothing: the read fails where it is evaluated (EXPR-7).
+    /// Nothing: the read, or what it reads, fails where it is evaluated
+    /// (EXPR-7).
     Outside,
     /// It is not told here.
     Untold,
@@ -686,8 +697,8 @@ fn argument<'s>(
     }
 }
 
-/// The entry `key` of the list, the tuple or the dictionary written at
-/// `at`, whose place has the written type `place`.
+/// The entry `key` of the `str`, the list, the tuple or the dictionary
+/// written at `at`, whose place has the written type `place`.
 fn entry<'s>(
     at: At<'s>,
     key: &Typed,
@@ -697,6 +708,19 @@ fn entry<'s>(
     let Some(place) = place.map(|place| place.resolved(scope)) else {
         return Ok(Selected::Untold);
     };
+    // EXPR-7: a character of a `str` is no expression of its own, so the
+    // `str` is worked out first.
+    if scalar(place.at) == Some(Scalar::Str) {
+        return Ok(match whole(at, &Type::Scalar(Scalar::Str), scope)? {
+            Some(text) if text.failed => Selected::Outside,
+            Some(text) => match text.value.entry(&key.value) {
+                Selected::Value(character) => Selected::Value(Source::Value(character)),
+                Selected::Outside => Selected::Outside,
+                Selected::Untold => Selected::Untold,
+            },
+            None => Selected::Untold,
+        });
+    }
     let entries = written_inputs(at);
     let written = |used: Use| Selected::Value(Source::Written((at.to(used), scope.file), None));
     Ok(match (place.at.form(), at.form()) {
@@ -760,9 +784,9 @@ fn position(index: i64, length: usize) -> Option<usize> {
 }
 
 impl ConstantValue {
-    /// What `self[key]` selects of a list or a tuple whose elements are
-    /// worked out. The type of a tuple's read has held its index within
-    /// its length.
+    /// What `self[key]` selects of a `str`, or of a list or a tuple whose
+    /// elements are worked out. The type of a tuple's read has held its
+    /// index within its length.
     pub(super) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
         match (self, key) {
             (
@@ -772,6 +796,12 @@ impl ConstantValue {
                 Some(position) => Selected::Value(values[position].clone()),
                 None => Selected::Outside,
             },
+            (ConstantValue::Str(text), ConstantValue::Int(index)) => {
+                match crate::hir::character_at(text, *index) {
+                    Some(character) => Selected::Value(ConstantValue::Str(character)),
+                    None => Selected::Outside,
+                }
+            }
             _ => Selected::Untold,
         }
     }
@@ -788,7 +818,11 @@ impl ConstantValue {
         match (of, key) {
             (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
             (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
-            (ConstantValue::List(_) | ConstantValue::Tuple(_), _) if key.unsettled() => read(),
+            (ConstantValue::Str(_) | ConstantValue::List(_) | ConstantValue::Tuple(_), _)
+                if key.unsettled() =>
+            {
+                read()
+            }
             (of, _) if of.unsettled() => read(),
             _ => ConstantValue::Unevaluated,
         }
@@ -816,5 +850,54 @@ impl ConstantValue {
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_source::{SourceMap, Span};
+
+    use super::*;
+    use crate::constant::fails_when_given;
+
+    /// EXPR-7: `S[I]` with `S` given alone is held as the read of that
+    /// text, and is a character, or a failure, once `I` is given too.
+    #[test]
+    fn a_text_given_before_its_index_holds_the_read() {
+        let file = SourceMap::new()
+            .add("m.hgl", "S I")
+            .expect("a short source is taken");
+        let (text_at, index_at) = (
+            Location::new(file, Span::new(0, 1)),
+            Location::new(file, Span::new(2, 3)),
+        );
+        let parameter = |name: &str, at| ConstantValue::Parameter {
+            name: name.to_string(),
+            at,
+        };
+        let read = ConstantValue::entry_of(&parameter("S", text_at), &parameter("I", index_at));
+        let text = |at| (at == text_at).then(|| ConstantValue::Str("né".to_string()));
+        let held = read.substituted(&text);
+        assert!(!fails_when_given(&read, &text));
+        assert!(matches!(&held, ConstantValue::Entry(of, _)
+            if matches!(&**of, ConstantValue::Str(text) if text == "né")));
+
+        for (index, character) in [(1, Some("é")), (-2, Some("n")), (2, None), (-3, None)] {
+            let given = |at| (at == index_at).then_some(ConstantValue::Int(index));
+            assert_eq!(
+                fails_when_given(&held, &given),
+                character.is_none(),
+                "{index}"
+            );
+            let settled = held.substituted(&given);
+            assert!(
+                match character {
+                    Some(character) =>
+                        matches!(&settled, ConstantValue::Str(text) if text == character),
+                    None => matches!(settled, ConstantValue::Unevaluated),
+                },
+                "{index}"
+            );
+        }
     }
 }

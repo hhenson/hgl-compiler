@@ -483,14 +483,16 @@ analyser: partial
 
 - `getattr_(x, name)` with a constant `str` name is the read `x.name`: a literal, a constant, a named argument, a generic value parameter (GEN-8c), and the name of a field loop's pass (CTRL-15), in an ordinary body and in each instance of a generic one. So is the call that writes its generic arguments, which are held to the value's type and the field's (GEN-8). It types and rejects as `x.name` does (`member.unknown`, EXPR-7). A value whose type has no member the language reads, an enum among them, keeps the operator's candidates; a name that is not constant leaves the call to them, which core has none of (`operator.no_candidate`, GEN-5). In a generic body the read of a value of the loop's own type has that pass's field type, so an `each` over `field_types(S)` covers it; a value of another type is checked in each instance (GEN-7). Outside a loop, a parameter its requirement states is a struct is read in each instance, where a missing field is `member.unknown`; so is one of listed structs that each have the field. One with no such requirement is judged by the operator's candidates, those a requirement states, and an instance whose type is a struct reads its field (GEN-7e). In a hook it reads the child, as `quote.bid` does: under that child's guard, as the argument of an endpoint operation, in an inferred `let` and as a `ref` result (GEN-19c, ERR-14). Tested in `value_code.rs`, `nodes.rs` and core's `tests/conformance/runtime/struct_iteration.hgl`; `examples.generic_stats` uses it.
 - `getitem_(x, k)` of a list, a dictionary or a tuple, or of the `T?` or the `result` of one, is the read `x[k]` whatever candidate a program declares (GEN-19d, GEN-19e, #1622). Tests: `operator_symbols`.
+- So is that of a `str`, a `bytes` and a window (condition 7, #2935). In composition, an element read from a connection of the `T?` or the `result` of one rejects with `type.mismatch`, but where a null test has proved it (GEN-19e, condition 3). Tests: `element_reads`.
 - A `bytes` has the one member `is_contiguous`; any other is `member.unknown` (condition 6, TYPE-24, #2824).
-- Left: index and member syntax binding a program's `getitem_` and `getattr_` candidates (#1283).
+- Left: index and member syntax binding a program's `getitem_` and `getattr_` candidates (#1283). A property read from a connection of a nullable, `trade.month` of a `date?`, does not reject yet (GEN-19e, condition 3, #2157).
 
 ## GEN-20
 
 analyser: partial
 
 - An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. An assignment to `.value` or `.error` of a result, or the place given to a `var` parameter, is one `binding.immutable`, and not the guard's `result.required_variant` (#1282): through a nullable read, from a module constant, from a capture, when the place settles in a graph instance, and before the exact write-back type is checked. A read in the place's own index keeps its report. A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
+- An element of a `str` or a `bytes`, and in a graph one of a window, is read-only: assigning it, compound or not, or giving it to a `var` parameter is `binding.immutable` (GEN-20b, #2935). Tests: `element_reads`.
 - Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
 
 ## GEN-21
@@ -499,6 +501,7 @@ analyser: partial
 
 - In composition and value code, bracket reads and assignments reject a constant index outside a fixed list or its atomic wrapper with `list.index` (EXPR-7, GEN-33). Growing lists and runtime indices keep their existing behaviour.
 - In composition, a connection of `atomic<K>` is a key of a `dict<K, V>`, read or written, as one of `K` is (GEN-21a, GEN-21e, #2393).
+- An element of a connection of a `str`, a `bytes` or a window is a lifted call, and its index may be a connection (GEN-21a, condition 7, #2935). Tests: `element_reads`, `demo.elements`.
 - Left: structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
 lowering: partial
@@ -636,4 +639,4 @@ analyser: done
 
 analyser: done
 
-- Rejects a `getitem_` or `setitem_` candidate outside core declared for a list, a dictionary, a tuple, or their `T?` or `result`, with `impl.index` (#1610, #1620). Tests: `operator_symbols`.
+- Rejects a `getitem_` or `setitem_` candidate outside core declared for a list, a dictionary, a tuple, a `str`, a `bytes`, a window, or their `T?` or `result`, with `impl.index` (#1610, #1620, #2935). Tests: `operator_symbols`, `element_reads`.

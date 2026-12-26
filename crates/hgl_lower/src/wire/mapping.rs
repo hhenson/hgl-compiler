@@ -435,6 +435,7 @@ impl Builder<'_, '_> {
                     ends: false,
                 }],
                 gives: vec![returned],
+                holds_sink: false,
             },
             captures,
         ))

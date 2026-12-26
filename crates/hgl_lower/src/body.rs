@@ -7,7 +7,7 @@
 //! call that is made of it ([`Call::graph`](crate::wire::Call::graph)).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Body, ValueCategory};
@@ -87,6 +87,7 @@ impl GraphBody {
                 .cloned()
                 .map(Output::Returned)
                 .collect(),
+            holds_sink: false,
         };
         crate::check::debug_graph(&graph, &site);
         Ok(Self {
@@ -111,6 +112,8 @@ pub struct Graphs {
     bodies: BTreeMap<BodyId, Lowering>,
     /// Each adaptor's typed body as a graph, which `bodies` lowers (SVC-10).
     adaptors: BTreeMap<BodyId, AdaptorBody>,
+    /// Graph instances that hold a sink (FN-3).
+    sinks: BTreeSet<BodyId>,
 }
 
 impl Graphs {
@@ -145,7 +148,26 @@ impl Graphs {
             };
             graphs.bodies.insert(id, lowered);
         }
+        graphs.sinks = crate::sinks::compute(program, instances, &mut graphs.bodies);
         graphs
+    }
+
+    /// FN-3: true where the graph instance `body` holds a sink — calls a node
+    /// with no result, makes a call that sends to a service or an adaptor, or
+    /// holds a child or calls a graph for which this holds.
+    pub fn holds_sink(&self, body: BodyId) -> bool {
+        self.sinks.contains(&body)
+    }
+
+    /// Propagates [`Self::holds_sink`] onto child and anonymous graphs inside
+    /// `runs` (FN-3).
+    pub(crate) fn mark_runs(
+        &self,
+        program: &Program,
+        instances: &Instances,
+        runs: &mut crate::runs::Runs,
+    ) {
+        crate::sinks::mark_runs(program, instances, &self.sinks, runs);
     }
 
     /// The graph of `body`. `None` where it composes none, where analysis
