@@ -12,10 +12,16 @@
 //!   and their places in memory. It is made once.
 //! - [`Instance`] is a live copy of the graph. It starts it, walks what is due
 //!   (`due`) once a cycle, and ends it. The rest of a run goes on without it.
-//! - [`Wakes`] is the timer of a node, and [`Sched`] what the instances of a run
-//!   share: the time, and hints (`hints`) of where a wake may be. It chooses
-//!   the next cycle.
+//! - A node may have a [`Timer`]: a source its [`Wakes`], and any other node a
+//!   [`Scheduler`] (its wakes are in `pending`) or an [`Alarm`]. [`Sched`] is what
+//!   the instances of a run share: the time, and hints (`hints`) of where a wake
+//!   may be. It chooses the next cycle.
+//! - A node that switches its inputs on and off as it runs holds an [`Activity`]
+//!   (`activity`).
 //! - [`Run`] is a graph with its own `Sched`: what a program runs.
+//! - [`Given`] is what a run is given: its clock, its log (`log`) and its store
+//!   ([`Store`]). A node reaches them through [`Cx`]. [`RunConfig`] gives the bounds of a
+//!   run.
 //! - [`Failure`] is the report of a node that failed or panicked.
 //! - [`In`] and [`Out`] are the views through which a node reads and writes
 //!   (`views`).
@@ -27,10 +33,12 @@
 //! - [`Ref`] is a result that names an endpoint, and [`Wiring::follow`] what
 //!   leads its readers there (`refs`). A member of a `map` that follows a key of
 //!   a dictionary around it wakes for that key alone (`wants`).
+//! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
+//!   of a list, each at its time (`replay`). A test gives its traces so.
 //!
 //! A `map` is the only nested graph yet, and its keys are `i64`: [`Dict`] is a
 //! stand-in for the engine's dictionary. Nothing comes in from outside, and
-//! nothing waits: a caller that follows a clock gives its time.
+//! nothing waits: a caller that follows a clock gives its time to [`Driver`].
 //!
 //! A panic in a node ends the graph as a failure does, with every `stop`. So
 //! the engine needs `panic = "unwind"`, the default. It does not compile under
@@ -43,19 +51,24 @@
 /// [`trial`]. They name it as another crate does.
 #[cfg(test)]
 extern crate self as hgl_engine;
+mod activity;
+mod alarm;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 #[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]
 #[allow(dead_code, reason = "these tests take some of the programs")]
 mod common;
+mod config;
 mod dict;
 mod due;
 mod failure;
 mod flow;
+mod given;
 mod graph;
 mod hints;
 mod host;
 mod instance;
+mod log;
 #[allow(
     unsafe_code,
     reason = "the one module that sees bytes of a block as values"
@@ -63,14 +76,18 @@ mod instance;
 pub mod memory;
 mod numbers;
 mod outer;
+mod pending;
 mod piece;
 mod places;
 mod plan;
 mod refs;
 #[cfg(doctest)]
 mod refused;
+mod replay;
 mod run;
 mod sched;
+mod scheduler;
+mod store;
 mod stored;
 #[cfg(test)]
 mod trial;
@@ -79,15 +96,23 @@ mod wakes;
 mod wants;
 mod wiring;
 
+pub use activity::Activity;
+pub use alarm::Alarm;
+pub use config::{Bounds, RunConfig};
 pub use dict::Dict;
 pub use failure::{Failure, Failures, Path, Phase, Step};
+pub use given::{Clock, ComputerClock, Given, HostClock};
 pub use host::Join;
 pub use instance::Instance;
+pub use log::{Level, LogRecord, Logger, Said};
 pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
 pub use refs::{Keyed, Named, Ref};
 pub use run::Run;
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
+pub use scheduler::Scheduler;
+pub use store::Store;
 pub use views::{In, NEVER, Out, Time};
+pub use wakes::Timer;
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};

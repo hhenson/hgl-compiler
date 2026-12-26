@@ -1762,12 +1762,12 @@ fn identity_arithmetic_is_selected_by_its_option() {
 
 /// GEN-5: "A call in a value function or a runtime body selects among
 /// the value candidates ... A call in composition selects among all of
-/// them". Core's `map` and `reduce` have no value candidate, so a value
-/// function's call of either has none to select, whether or not its
-/// callback's types are complete (FN-17). A graph's call that no
-/// candidate takes is not said to lack a value candidate (#777).
+/// them". Core's `map` and `reduce` have value candidates (MAP-11, RED-8),
+/// so a value function's call of either selects one. An operator whose
+/// candidates are all graphs has none to select there. A graph's call that
+/// no candidate takes is not said to lack a value candidate (#777).
 #[test]
-fn value_function_has_no_mapping_candidate() {
+fn a_value_function_selects_among_the_value_candidates() {
     let checked = with_core(concat!(
         "const fn append_digit(acc: i64, digit: i64) -> i64 => acc * 10 + digit\n",
         "const fn twice(x: i64) -> i64 => x * 2\n",
@@ -1776,26 +1776,28 @@ fn value_function_has_no_mapping_candidate() {
         "const fn total(xs: list<i64>) -> i64 => reduce(add_, xs, 0)\n",
         "const fn doubled(xs: list<i64>) -> list<i64> => map(twice, xs)\n",
         "fn graph_sum(xs: list<i64>) -> i64 => reduce(add_, xs, \"s\")\n",
+        "operator relayed(x: i64) -> i64\n",
+        "impl fn relayed(x: i64) -> i64 => x\n",
+        "const fn passed(x: i64) -> i64 => relayed(x)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:42 operator/operator.no_candidate GEN-5",
-            "m.hgl:5:39 operator/operator.no_candidate GEN-5",
-            "m.hgl:6:41 operator/operator.no_candidate GEN-5",
-            "m.hgl:7:49 operator/operator.no_candidate GEN-5",
             "m.hgl:8:39 operator/operator.no_candidate GEN-5",
+            "m.hgl:11:35 operator/operator.no_candidate GEN-5",
         ],
         "{}",
         checked.report,
     );
-    let none = |name: &str| {
-        format!(
-            "operator `{name}` has no value candidate, and a value function selects among those"
-        )
-    };
-    assert_eq!(checked.report.matches(&none("reduce")).count(), 3);
-    assert_eq!(checked.report.matches(&none("map")).count(), 1);
+    let none = "has no value candidate, and a value function selects among those";
+    assert_eq!(checked.report.matches(none).count(), 1);
+    assert!(
+        checked
+            .report
+            .contains(&format!("operator `relayed` {none}")),
+        "{}",
+        checked.report
+    );
     assert!(
         checked.report.contains(
             "no candidate of operator `reduce` takes `add_`, `list<i64>`, `str` and gives `i64`"

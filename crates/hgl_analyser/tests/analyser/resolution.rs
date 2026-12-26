@@ -1441,15 +1441,11 @@ fn the_capability_names_are_the_chapters_list() {
         .find("The injectables are")
         .expect("TIME-8 lists them");
     let end = chapter[start..]
-        .find("`inject` names no other")
+        .find("`inject` names")
         .expect("TIME-8 closes the list")
         + start;
     // The names are the odd pieces: between a pair of backquotes.
-    let mut listed: Vec<&str> = chapter[start..end].split('`').skip(1).step_by(2).collect();
-    // TIME-13 has the last of them, and the pin is of before it (#2825).
-    if !listed.contains(&hgl_analyser::BUFFER_POOL) {
-        listed.push(hgl_analyser::BUFFER_POOL);
-    }
+    let listed: Vec<&str> = chapter[start..end].split('`').skip(1).step_by(2).collect();
     assert_eq!(listed, hgl_analyser::INJECTABLES);
 }
 

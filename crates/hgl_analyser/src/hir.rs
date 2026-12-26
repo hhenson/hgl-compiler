@@ -2233,6 +2233,13 @@ pub(crate) fn resolve_index(index: i64, length: usize) -> Option<usize> {
     }
 }
 
+/// EXPR-7: the element of the `str` `text` at `index`, a `str` of one
+/// character, a Unicode scalar value. None where `index` is outside it.
+pub(crate) fn character_at(text: &str, index: i64) -> Option<String> {
+    let at = resolve_index(index, text.chars().count())?;
+    text.chars().nth(at).map(String::from)
+}
+
 /// What answers a requirement a call's callee states (GEN-16).
 ///
 /// A declaration's requirements are the constraint calls that hold

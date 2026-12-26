@@ -21,6 +21,7 @@ use std::slice;
 use crate::memory::{Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Plan, Record};
+use crate::store::Store;
 
 mod map;
 mod refs;
@@ -175,6 +176,9 @@ pub struct Edges<'w> {
     graph: &'w mut Graph,
     /// The bits of `Piece::PASSIVE` from this input on.
     passive: u64,
+    /// Those of `Piece::SWITCHED`. Such an input hears of what it reads also while it is
+    /// passive: the node itself finds that this does not wake it.
+    switched: u64,
     rank: u32,
     /// What a reference that the node gives may name.
     candidates: Vec<Option<Candidate>>,
@@ -189,7 +193,7 @@ impl Edges<'_> {
 
     /// Adds the connection of the input at hand.
     fn add_marked(&mut self, node: u32, marks: u32) {
-        let passive = self.passive & 1 != 0;
+        let passive = self.passive & !self.switched & 1 != 0;
         let passive = if passive { Edge::PASSIVE } else { 0 };
         self.add_edge(Edge::new(node, marks | passive));
     }
@@ -202,6 +206,7 @@ impl Edges<'_> {
 
     pub(crate) fn next_input(&mut self) {
         self.passive >>= 1;
+        self.switched >>= 1;
     }
 }
 
@@ -328,6 +333,7 @@ impl Sources<'_> {
 #[derive(Clone, Copy)]
 pub(crate) struct Hooks {
     pub(crate) starts: bool,
+    /// Also where it has no `stop`, and may tell of wakes that were dropped.
     pub(crate) stops: bool,
 }
 
@@ -364,7 +370,7 @@ impl<P: Piece> Kind for KindOf<P> {
         room.add::<Record<P>>(readers);
         Hooks {
             starts: P::STARTS,
-            stops: P::STOPS,
+            stops: P::STOPS || P::DROPS,
         }
     }
 
@@ -449,13 +455,18 @@ pub struct Wiring {
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
     pub(crate) storage: Storage,
-    /// The nodes with a `stop`. A `map` whose members use one of them has a `stop`
-    /// too.
+    /// The nodes that are called as the graph ends. A `map` whose members use one of them
+    /// is too.
     stops: Vec<u32>,
+    /// In the same way, those that read how long a cycle takes.
+    pub(crate) clocked: Vec<u32>,
     /// The nodes that run in the first cycle, whatever ticks.
     pub(crate) begins: Vec<u32>,
     /// What it has of the wiring around, if it is that of a `map`'s members.
     pub(crate) outer: Option<Outer>,
+    /// What the calls so far put in the store of the run. While the graph of a member is
+    /// wired, that one has it.
+    pub(crate) globals: Store,
 }
 
 impl Default for Wiring {
@@ -475,8 +486,10 @@ impl Wiring {
             result: None,
             storage: Storage::default(),
             stops: Vec::new(),
+            clocked: Vec::new(),
             begins: Vec::new(),
             outer: None,
+            globals: Store::default(),
         }
     }
 
@@ -493,25 +506,28 @@ impl Wiring {
             consts: Cell::new(Some(consts)),
             at: None,
         });
-        let wire = self.add(kind, of_kind, P::PASSIVE, |edges| {
+        let wire = self.add(kind, of_kind, [P::PASSIVE, P::SWITCHED], |edges| {
             P::In::wire(inputs, edges);
         });
         if P::SINK {
             self.sinks.push(wire.node.index);
         }
-        if P::STOPS {
+        if P::STOPS || P::DROPS {
             self.stops.push(wire.node.index);
+        }
+        if P::CLOCKED {
+            self.clocked.push(wire.node.index);
         }
         wire
     }
 
-    /// Adds a node of a kind, which has it as `of_kind`. `wire` tells what it
-    /// reads.
+    /// Adds a node of a kind, which has it as `of_kind`. The two sets are its
+    /// `PASSIVE` and its `SWITCHED`. `wire` tells what it reads.
     fn add<T>(
         &mut self,
         kind: u32,
         of_kind: u32,
-        passive: u64,
+        [passive, switched]: [u64; 2],
         wire: impl FnOnce(&mut Edges<'_>),
     ) -> Wire<T> {
         let first = u32::try_from(self.graph.edges.len()).expect("fewer than 2^32 connections");
@@ -519,6 +535,7 @@ impl Wiring {
             wiring: self.layout.id(),
             graph: &mut self.graph,
             passive,
+            switched,
             rank: 0,
             candidates: Vec::new(),
             begins: false,
@@ -570,6 +587,13 @@ impl Wiring {
     /// this have the same for their members.
     pub fn store(&mut self, storage: Storage) {
         self.storage = storage;
+    }
+
+    /// `global_state` in a graph: the store as the wiring leaves it to the run (FN-9). It
+    /// holds what earlier calls put there, those of a graph around or of a member too.
+    /// Each run of the plan begins with a copy of it, before any node starts.
+    pub fn global_state(&self) -> &Store {
+        &self.globals
     }
 
     /// Ends the wiring. A node whose output reaches no sink and not the

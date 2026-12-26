@@ -308,9 +308,6 @@ namespace detail {
 /// Whether an adaptor of HGL serves the instance `name` of the run being
 /// composed, and no native one (SVC-32).
 [[nodiscard]] bool served_in_hgl(std::string_view name);
-
-/// Fails for a call of `name` that no provider can serve yet.
-[[noreturn]] void no_delta(std::string_view name);
 } // namespace detail
 
 /// Says how the call of the channel `name` in the graph being composed
@@ -407,11 +404,7 @@ struct Call {
                 return call(wiring);
             }
         }
-        if constexpr (!detail::delta_is_value<R>) {
-            detail::no_delta(name);
-        } else {
-            return native(wiring, given, name, wake, site);
-        }
+        return native(wiring, given, name, wake, site);
     }
 
   private:

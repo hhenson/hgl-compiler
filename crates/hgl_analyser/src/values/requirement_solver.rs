@@ -306,6 +306,98 @@ pub(in crate::values) struct SolverFootprint {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::values) struct AdmissionFrame(NonZeroUsize);
 
+/// O(1) rollback fingerprint for a stack whose entries are pushed, popped,
+/// or truncated in LIFO order. Each pushed entry receives a fresh unique
+/// stamp, so popping and pushing another entry changes the fingerprint even
+/// when the length matches.
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StackTrack {
+    hash: u64,
+    stamps: Vec<u64>,
+}
+
+#[cfg(debug_assertions)]
+impl StackTrack {
+    fn mix(index: usize, stamp: u64) -> u64 {
+        let mut x = stamp.wrapping_add(0x517c_c1b7_2722_0a95)
+            ^ ((index as u64)
+                .wrapping_add(1)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (x ^ (x >> 31)) | 1
+    }
+
+    fn push(&mut self) {
+        let index = self.stamps.len();
+        let stamp = next_stamp();
+        self.stamps.push(stamp);
+        self.hash ^= Self::mix(index, stamp);
+    }
+
+    fn pop(&mut self) {
+        if let Some(stamp) = self.stamps.pop() {
+            let index = self.stamps.len();
+            self.hash ^= Self::mix(index, stamp);
+        }
+    }
+
+    fn truncate(&mut self, len: usize) {
+        while self.stamps.len() > len {
+            self.pop();
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn mix_candidate(index: usize, candidate: Option<(usize, usize)>) -> u64 {
+    let Some((module, declaration)) = candidate else {
+        return 0;
+    };
+    // Add 1 to each component and force a non-zero bit so `Some((0, 0))` at
+    // frame 0 can never hash to 0 and collide with `None`.
+    let mut x = ((module as u64).wrapping_add(1).rotate_left(17))
+        ^ ((declaration as u64)
+            .wrapping_add(1)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        ^ ((index as u64)
+            .wrapping_add(1)
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9))
+        ^ 0x517c_c1b7_2722_0a95;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) | 1
+}
+
+/// O(1) snapshot of [`Solver`] state checked on debug rollback, avoiding
+/// deep clones and comparisons of nested types in `under_test` and
+/// `requirements_testing`.
+#[cfg(debug_assertions)]
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::values) struct SolverSnapshot {
+    past_requiring: u32,
+    open_types: u32,
+    provisional: u32,
+    misdeclared: u32,
+    cycles: u32,
+    flips: u32,
+    unjudged: Option<Unjudged>,
+    spec_root: Option<usize>,
+    flip_records: (usize, usize),
+    left_out: (usize, usize),
+    root_stamp: u64,
+    left_out_stamp: u64,
+    under_test: (usize, u64),
+    admission_answered: Option<(usize, u64)>,
+    requirements_testing: (usize, u64, u64),
+    test_root: Option<Location>,
+    answering: bool,
+    speculating: bool,
+    flip_verdict_stamp: u64,
+    flip_run: Option<(usize, u64)>,
+}
+
 /// The active requirement tests, their cached answers and the records
 /// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
 #[derive(Default)]
@@ -332,6 +424,19 @@ pub(in crate::values) struct Solver {
     /// What the readings being kept have read of the tests that stood
     /// where each began (`super::readings`, #1039).
     observers: Observers,
+    /// O(1) rollback fingerprints maintained in debug builds.
+    #[cfg(debug_assertions)]
+    under_test_track: StackTrack,
+    #[cfg(debug_assertions)]
+    admission_answered_track: Option<StackTrack>,
+    #[cfg(debug_assertions)]
+    testing_track: StackTrack,
+    #[cfg(debug_assertions)]
+    candidate_hash: u64,
+    #[cfg(debug_assertions)]
+    flip_verdict_stamp: u64,
+    #[cfg(debug_assertions)]
+    flip_run_track: Option<StackTrack>,
     /// Where the whole test of requirements now underway began: the
     /// call or the requirement that began it (GEN-16). `None` while no
     /// test is underway. A test that comes, with a negation on the way,
@@ -385,12 +490,82 @@ impl Solver {
         // Answers and replay verdicts append within those frames.
         if let Some((cache, len)) = self.admission_answered.as_mut().zip(mark.answered_len) {
             cache.truncate(len);
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.admission_answered_track.as_mut() {
+                track.truncate(len);
+            }
         }
         if let Some((verdicts, len)) = self.flip_run.as_mut().zip(mark.replay_len) {
             verdicts.truncate(len);
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.flip_run_track.as_mut() {
+                track.truncate(len);
+            }
         }
         if let Some(test) = self.requirements_testing.last_mut() {
+            #[cfg(debug_assertions)]
+            let prev = test.candidate;
             test.candidate = mark.candidate;
+            #[cfg(debug_assertions)]
+            {
+                let index = self.requirements_testing.len() - 1;
+                self.candidate_hash ^=
+                    mix_candidate(index, prev) ^ mix_candidate(index, mark.candidate);
+            }
+        }
+    }
+
+    /// O(1) snapshot of all non-cache solver fields for debug rollback checks.
+    #[cfg(debug_assertions)]
+    pub(in crate::values) fn snapshot(&self) -> SolverSnapshot {
+        fn rc_slice<T>(records: &Rc<Vec<Rc<T>>>) -> (usize, usize) {
+            if records.is_empty() {
+                (0, 0)
+            } else {
+                (Rc::as_ptr(records) as usize, records.len())
+            }
+        }
+        let progress = &self.progress;
+        SolverSnapshot {
+            past_requiring: progress.past_requiring,
+            open_types: progress.open_types,
+            provisional: progress.provisional,
+            misdeclared: progress.misdeclared,
+            cycles: progress.cycles,
+            flips: progress.flips,
+            unjudged: progress.unjudged,
+            spec_root: progress
+                .spec_root
+                .as_ref()
+                .map(|root| Rc::as_ptr(root) as usize),
+            flip_records: rc_slice(&progress.flip_records),
+            left_out: rc_slice(&progress.left_out),
+            root_stamp: progress.stamps.root,
+            left_out_stamp: progress.stamps.left_out,
+            under_test: (self.under_test.len(), self.under_test_track.hash),
+            admission_answered: self.admission_answered.as_ref().map(|cache| {
+                (
+                    cache.len(),
+                    self.admission_answered_track
+                        .as_ref()
+                        .map_or(0, |track| track.hash),
+                )
+            }),
+            requirements_testing: (
+                self.requirements_testing.len(),
+                self.testing_track.hash,
+                self.candidate_hash,
+            ),
+            test_root: self.test_root,
+            answering: self.answering,
+            speculating: self.speculating,
+            flip_verdict_stamp: self.flip_verdict_stamp,
+            flip_run: self.flip_run.as_ref().map(|run| {
+                (
+                    run.len(),
+                    self.flip_run_track.as_ref().map_or(0, |track| track.hash),
+                )
+            }),
         }
     }
 
@@ -672,7 +847,15 @@ impl Solver {
         if let Some(frame) = frame
             && frame.0.get() == self.requirements_testing.len()
         {
-            self.requirements_testing[frame.0.get() - 1].candidate = Some(candidate);
+            let index = frame.0.get() - 1;
+            #[cfg(debug_assertions)]
+            let prev = self.requirements_testing[index].candidate;
+            self.requirements_testing[index].candidate = Some(candidate);
+            #[cfg(debug_assertions)]
+            {
+                self.candidate_hash ^=
+                    mix_candidate(index, prev) ^ mix_candidate(index, Some(candidate));
+            }
         }
     }
 
@@ -854,6 +1037,8 @@ pub(super) struct RequirementAdmission {
     tested: bool,
     pushed: bool,
     outer_cache: Option<Vec<(Tested, Answered)>>,
+    #[cfg(debug_assertions)]
+    outer_cache_track: Option<StackTrack>,
     /// The stamp of the answer cache it replaced (`Observers`).
     outer_answers: u64,
 }
@@ -862,6 +1047,10 @@ pub(super) struct RequirementAdmission {
 pub(super) struct ReplayScope {
     speculating: bool,
     answering: bool,
+    #[cfg(debug_assertions)]
+    prev_verdict_stamp: u64,
+    #[cfg(debug_assertions)]
+    prev_flip_run_track: Option<StackTrack>,
 }
 
 /// Shared input for the two replays of the repeats of a whole test.
@@ -875,13 +1064,27 @@ pub(super) struct ReplayPlan {
 impl Solver {
     /// Adds the named requirement a call or another requirement is testing (GEN-16).
     pub(super) fn push_test(&mut self, test: Testing) -> AdmissionFrame {
+        #[cfg(debug_assertions)]
+        {
+            let index = self.requirements_testing.len();
+            self.testing_track.push();
+            self.candidate_hash ^= mix_candidate(index, test.candidate);
+        }
         self.requirements_testing.push(test);
         self.admission_frame().expect("just pushed a test")
     }
 
     /// Ends the current named-requirement test.
     pub(super) fn pop_test(&mut self) {
-        self.requirements_testing.pop();
+        if let Some(popped) = self.requirements_testing.pop() {
+            #[cfg(debug_assertions)]
+            {
+                let index = self.requirements_testing.len();
+                self.candidate_hash ^= mix_candidate(index, popped.candidate);
+                self.testing_track.pop();
+            }
+            let _ = popped;
+        }
     }
 
     /// Whether there is no named-requirement test in progress.
@@ -964,11 +1167,16 @@ impl Solver {
     /// Remembers a requirement whose candidate's own requirements are being read.
     pub(super) fn push_key(&mut self, key: Tested) {
         self.under_test.push(key);
+        #[cfg(debug_assertions)]
+        self.under_test_track.push();
     }
 
     /// Ends the current requirement's candidate check.
     pub(super) fn pop_key(&mut self) {
-        self.under_test.pop();
+        if self.under_test.pop().is_some() {
+            #[cfg(debug_assertions)]
+            self.under_test_track.pop();
+        }
     }
 
     /// A named requirement has a fresh answer cache. Only it and a call
@@ -986,6 +1194,10 @@ impl Solver {
         let outer_cache = tested
             .then(|| self.admission_answered.replace(Vec::new()))
             .flatten();
+        #[cfg(debug_assertions)]
+        let outer_cache_track = tested
+            .then(|| self.admission_answered_track.replace(StackTrack::default()))
+            .flatten();
         let outer_answers = self.observers.answers;
         if tested {
             self.observers.answers = next_stamp();
@@ -996,6 +1208,8 @@ impl Solver {
             tested,
             pushed,
             outer_cache,
+            #[cfg(debug_assertions)]
+            outer_cache_track,
             outer_answers,
         }
     }
@@ -1004,6 +1218,10 @@ impl Solver {
     pub(super) fn end_admission(&mut self, admission: RequirementAdmission) {
         if admission.tested {
             self.admission_answered = admission.outer_cache;
+            #[cfg(debug_assertions)]
+            {
+                self.admission_answered_track = admission.outer_cache_track;
+            }
             self.observers.answers = admission.outer_answers;
             self.pop_key();
         }
@@ -1016,6 +1234,10 @@ impl Solver {
     pub(super) fn cache_answer(&mut self, key: Option<Tested>, answer: &Answered) {
         if let (Some(key), Some(cache)) = (key, self.admission_answered.as_mut()) {
             cache.push((key, answer.clone()));
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.admission_answered_track.as_mut() {
+                track.push();
+            }
         }
     }
 
@@ -1030,10 +1252,12 @@ impl Solver {
             return None;
         }
         let root = self.progress.spec_root.clone()?;
-        let records = std::mem::take(&mut self.progress.flip_records);
-        if !records.is_empty() {
+        let records = if self.progress.flip_records.is_empty() {
+            Rc::clone(&self.progress.flip_records)
+        } else {
             self.progress.root_changed();
-        }
+            std::mem::take(&mut self.progress.flip_records)
+        };
         Some(ReplayPlan { root, records })
     }
 
@@ -1042,10 +1266,18 @@ impl Solver {
         let scope = ReplayScope {
             speculating: self.speculating,
             answering: self.answering,
+            #[cfg(debug_assertions)]
+            prev_verdict_stamp: self.flip_verdict_stamp,
+            #[cfg(debug_assertions)]
+            prev_flip_run_track: self.flip_run_track.replace(StackTrack::default()),
         };
         self.speculating = true;
         self.answering = false;
         self.flip_verdict = Some((repeat, forced));
+        #[cfg(debug_assertions)]
+        {
+            self.flip_verdict_stamp = next_stamp();
+        }
         self.flip_run = Some(Vec::new());
         scope
     }
@@ -1056,6 +1288,11 @@ impl Solver {
         self.flip_verdict = None;
         self.speculating = scope.speculating;
         self.answering = scope.answering;
+        #[cfg(debug_assertions)]
+        {
+            self.flip_verdict_stamp = scope.prev_verdict_stamp;
+            self.flip_run_track = scope.prev_flip_run_track;
+        }
         verdicts
     }
 
@@ -1234,6 +1471,10 @@ impl Solver {
     pub(super) fn record_verdict(&mut self, chain: Option<Vec<Tested>>, verdict: Option<bool>) {
         if let (Some(run), Some(chain)) = (&mut self.flip_run, chain) {
             run.push((chain, verdict));
+            #[cfg(debug_assertions)]
+            if let Some(track) = self.flip_run_track.as_mut() {
+                track.push();
+            }
         }
     }
 }
@@ -1439,5 +1680,122 @@ mod tests {
         ));
         assert_eq!(solver.progress.flip_records.len(), 1);
         assert_eq!(solver.progress.left_out.len(), 1);
+    }
+
+    // GEN-13, GEN-16: the O(1) debug snapshot detects unrestored mutations
+    // across stack frames, candidate attributions, cached answers, and progress,
+    // and returns to equality once rolled back.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn snapshot_detects_unrestored_mutations() {
+        let mut solver = Solver::default();
+        let frame = solver.push_test(testing(0));
+        let admission = solver.begin_admission(Some(&key(1)), None);
+        let before = solver.snapshot();
+
+        // Replacing a frame with a different one changes the fingerprint even
+        // when the stack length is restored.
+        solver.push_key(key(2));
+        assert_ne!(solver.snapshot(), before);
+        solver.pop_key();
+        assert_eq!(solver.snapshot(), before);
+
+        // Candidate attribution and admission cache roll back cleanly.
+        let mark = solver.mark();
+        solver.testing_candidate(Some(frame), (0, 7));
+        solver.cache_answer(Some(key(3)), &Answered::Unmet);
+        assert_ne!(solver.snapshot(), before);
+        solver.restore(&mark);
+        assert_eq!(solver.snapshot(), before);
+
+        solver.end_admission(admission);
+        solver.pop_test();
+    }
+
+    // GEN-13, GEN-16: verify the stamp-based rollback snapshot catches every
+    // mutation that deep `Solver::clone() / PartialEq` catches, including
+    // attributing candidate `(0, 0)` on frame 0 (which must not collide with
+    // `None`), frame swaps of equal length, replay state, and progress records.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn snapshot_matches_deep_equality_across_all_solver_mutations() {
+        let mut solver = Solver::default();
+        let frame = solver.push_test(testing(0));
+        let admission = solver.begin_admission(Some(&key(1)), None);
+        let baseline_clone = solver.clone();
+        let baseline_snap = solver.snapshot();
+
+        // 1. Attributing candidate (0, 0) on frame 0 must change the snapshot
+        // (regression against zero-hash collision with `None`).
+        let mark = solver.mark();
+        solver.testing_candidate(Some(frame), (0, 0));
+        assert_ne!(solver, baseline_clone);
+        assert_ne!(solver.snapshot(), baseline_snap);
+        solver.testing_candidate(Some(frame), (0, 1));
+        assert_ne!(solver.snapshot(), baseline_snap);
+        solver.restore(&mark);
+        assert_eq!(solver, baseline_clone);
+        assert_eq!(solver.snapshot(), baseline_snap);
+
+        // 2. Popping and pushing a different frame of the same length changes
+        // the stack stamp even when length is unchanged.
+        solver.pop_key();
+        solver.push_key(key(9));
+        assert_ne!(solver, baseline_clone);
+        assert_ne!(solver.snapshot(), baseline_snap);
+        solver.pop_key();
+        solver.push_key(key(1));
+        // Fresh stamp differs from the original push, still strictly catching
+        // any non-LIFO replacement of an active frame.
+        assert_ne!(solver.snapshot(), baseline_snap);
+
+        // 3. Rebase snapshot, then verify replay verdict, flip_run, root,
+        // answering flag, progress counters, and empty `take_repeats`.
+        let base2 = solver.snapshot();
+        let replay = solver.begin_replay(key(2), true);
+        assert_ne!(solver.snapshot(), base2);
+        solver.record_verdict(Some(vec![key(2)]), Some(true));
+        assert_ne!(solver.snapshot(), base2);
+        solver.end_replay(replay);
+        assert_eq!(solver.snapshot(), base2);
+
+        let outer_root = solver.enter_root(site());
+        assert_ne!(solver.snapshot(), base2);
+        solver.leave_root(outer_root);
+        assert_eq!(solver.snapshot(), base2);
+
+        solver.set_answering(true);
+        assert_ne!(solver.snapshot(), base2);
+        solver.set_answering(false);
+        assert_eq!(solver.snapshot(), base2);
+
+        let mark = solver.mark();
+        solver.remember_root(|| SpecRoot {
+            operator: key(0).0,
+            file: site().file,
+            operands: Vec::new(),
+            result: None,
+            asking: Asking::default(),
+            site: site(),
+        });
+        assert_ne!(solver.snapshot(), base2);
+        // Taking empty repeats does not alter equality when flip_records is empty.
+        let before_empty_take = solver.snapshot();
+        let _ = solver.take_repeats();
+        assert_eq!(solver.snapshot(), before_empty_take);
+        solver.note_open_type();
+        solver.note_provisional();
+        solver.note_misdeclared();
+        solver.count_cycle();
+        solver.note_unjudged(Unjudged {
+            candidate: (0, 2),
+            constant: false,
+        });
+        assert_ne!(solver.snapshot(), base2);
+        solver.restore(&mark);
+        assert_eq!(solver.snapshot(), base2);
+
+        solver.end_admission(admission);
+        solver.pop_test();
     }
 }

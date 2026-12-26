@@ -70,7 +70,9 @@ struct Quote {
 }
 
 fn bid_or_none(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }
+fn ack(x: tuple<>?) -> bool => x != null
 
 test of_a_nullable {
     assert eval bid_or_none(q: [Quote(bid: 3, ask: 4), null]) == [3, 0]
+    assert eval ack(x: [(), null, ()]) == [true, false, true]
 }

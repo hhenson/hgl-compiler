@@ -3031,18 +3031,19 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
     assert_eq!(checked.judged(), NONE);
     assert_eq!(answers(&checked, "identity_sum"), ["none"]);
     // TYPE-9: `atomic<f64>` normalizes to `f64` before matching, and a `str`'s
-    // to `str`. So core's candidate for an `atomic<L>` takes both, and is more
-    // specific than those that take a bare variable (GEN-12).
+    // to `str`. So core's candidates for an `atomic` take both, and are more
+    // specific than those that take a bare variable (GEN-12). The one of a
+    // literal's type is asked of the `f64`.
     for (caller, expected, selected) in [
         (
             "wired",
             "add_(f64, f64)",
-            "same_operand(T), sum_unless_null(T, T) [add_(f64, f64)]",
+            "literal_operand(f64), sum_unless_null(T, T) [add_(f64, f64)]",
         ),
         (
             "texts",
             "add_(str, str)",
-            "same_operand(T), sum_unless_null(T, T) [add_(str, str)]",
+            "same_operand(T), same_operand(T), sum_unless_null(T, T) [add_(str, str)]",
         ),
     ] {
         let Some(Stmt::Return {
@@ -5610,19 +5611,12 @@ fn a_condition_settled_otherwise_reports_no_candidate() {
     }
 }
 
-/// FMT-5 and GEN-13: a list's text requires its element's, one
-/// requirement of `convert` deeper for each list, and the specification
-/// sets no depth at which a list has none (#711). Seven, eight and nine
-/// deep were the old bound's edge; ninety is near the deepest the
-/// parser reads (`hgl_parser::Limits`), and is read on the stack the
-/// compiler gives the analyser for that (`hgl_analyser::stack_size`).
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_list_nested_deep_has_a_text() {
+fn check_nested_list_text_depths(depths: &[usize]) {
+    let depths = depths.to_vec();
     let deep = std::thread::Builder::new()
         .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
-        .spawn(|| {
-            for depth in [7, 8, 9, 90] {
+        .spawn(move || {
+            for depth in depths {
                 let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
                 let checked = module(&format!(
                     "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
@@ -5634,6 +5628,25 @@ fn a_list_nested_deep_has_a_text() {
     // `join` waits; a panic in the thread carries on here.
     deep.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// FMT-5 and GEN-13: a list's text requires its element's, one
+/// requirement of `convert` deeper for each list, and the specification
+/// sets no depth at which a list has none (#711). Seven, eight and nine
+/// deep were the old bound's edge; twenty checks well past it in the
+/// ordinary suite (#2406).
+#[test]
+fn a_list_nested_deep_has_a_text() {
+    check_nested_list_text_depths(&[7, 8, 9, 20]);
+}
+
+/// FMT-5 and GEN-13: deeper nested lists, up to ninety near the parser's
+/// limit (`hgl_parser::Limits`), read on the stack the compiler gives the
+/// analyser for that (`hgl_analyser::stack_size`) (#711, #2406).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
+#[test]
+fn a_list_nested_very_deep_has_a_text() {
+    check_nested_list_text_depths(&[40, 90]);
 }
 
 /// GEN-16: "a named operator requirement tests callability with the
@@ -7310,8 +7323,12 @@ fn a_candidates_condition_the_body_states_holds() {
         ),
     ] {
         for declared in [
-            // Core's own `reduce`, in a graph.
-            format!("fn total{stated} => reduce(add_, items)\n"),
+            // One candidate that is a graph, called in a graph.
+            format!(
+                "operator first_of<C>(items: C) -> i64\n\
+                 impl fn first_of<N>(items: list<i64, N>) -> i64 requires N != 0 => items[0]\n\
+                 fn total{stated} => first_of(items)\n"
+            ),
             // One value candidate, whose `N` declares its type.
             format!(
                 "operator pick<C>(items: C) -> i64\n\
@@ -7321,7 +7338,7 @@ fn a_candidates_condition_the_body_states_holds() {
         ] {
             let checked = module(&declared);
             // The second takes no `N` whose type the body leaves open.
-            if declared.starts_with("operator") && !stated.starts_with("<const") {
+            if declared.starts_with("operator pick") && !stated.starts_with("<const") {
                 continue;
             }
             let codes: Vec<_> = checked

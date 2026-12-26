@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
+use crate::config::Bounds;
 use crate::failure::{Failure, Failures};
+use crate::given::Given;
 use crate::instance::Instance;
 use crate::plan::Plan;
 use crate::sched::{Driver, Next, Sched};
@@ -35,10 +37,18 @@ pub struct Run {
 }
 
 impl Run {
-    /// Starts a graph at `start`, for cycles from then on and before `end`
-    /// (CRUN-2). [`FOREVER`](crate::FOREVER) is no end.
+    /// Starts a simulation of a graph at `start`, for cycles from then on and before
+    /// `end` (CRUN-2). [`FOREVER`](crate::FOREVER) is no end.
     pub fn start(plan: &Arc<Plan>, start: Time, end: Time) -> Result<Self, Failures> {
-        let mut sched = Sched::new(start, end);
+        Self::start_with(plan, Bounds { start, end }, Given::simulation())
+    }
+
+    /// Starts a run within the bounds of its configuration
+    /// ([`RunConfig::bounds`](crate::RunConfig::bounds)), a simulation or one in real time.
+    /// Its store holds what the wiring of the graph put there, and nothing else (CRUN-7).
+    pub fn start_with(plan: &Arc<Plan>, bounds: Bounds, given: Given) -> Result<Self, Failures> {
+        let Bounds { start, end } = bounds;
+        let mut sched = Sched::with(start, end, given.stored(plan));
         let root = Instance::start(plan, start, &mut sched)?;
         Ok(Run { root, sched })
     }
@@ -48,17 +58,18 @@ impl Run {
         self.sched.next(&mut self.root, driver)
     }
 
-    /// Runs the cycle at `now`. If a node fails, the graph is ended.
+    /// Runs the cycle at `now`. If a node fails, or the clock of the run, the graph is
+    /// ended.
     pub fn cycle(&mut self, now: Time) -> Result<(), Failures> {
-        self.sched.begin(&mut self.root, now);
-        let done = self.root.cycle(now, &mut self.sched);
-        done.map_err(|first| Failures::new(first, self.root.end()))
+        let begun = self.sched.begin(&mut self.root, now);
+        let done = begun.and_then(|()| self.root.cycle(now, &mut self.sched));
+        done.map_err(|first| Failures::new(first, self.end()))
     }
 
     /// Ends the run, and gives the first failure of a `stop`. After a cycle
     /// that failed it does nothing.
     pub fn end(&mut self) -> Result<(), Failure> {
-        self.root.end()
+        self.root.end(self.sched.given())
     }
 
     /// The graph, to read its result.

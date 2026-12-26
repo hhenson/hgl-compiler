@@ -1,0 +1,170 @@
+/** Inputs that a node switches on and off as it runs: in a graph, in the members of a `map`, behind a reference. */
+module bench.activity
+
+/** Zero takes the value away. */
+fn produce(x: i64) -> i64 {
+    inject out
+    when { if x == 0 { invalidate(out) } else { return x } }
+}
+
+/** What arrived while `x` was passive is read at the next wake. */
+fn switched(on: bool, x: i64) -> i64 {
+    when {
+        if modified(on) { if on { activate(x) } else { passivate(x) } }
+        return x
+    }
+}
+
+/** A tick of a passive input counts where another one wakes the node. */
+fn counted(on: bool, x: i64, probe: bool) -> i64 {
+    state n: i64 = 0
+    when modified(on) && valid(on) { if on { activate(x) } else { passivate(x) } }
+    when modified(x) && valid([]) { n += 1 }
+    when modified(probe) && valid(probe) { return n * 10 + (if valid(x) { 1 } else { 0 }) }
+}
+fn counted_loss(on: bool, x: i64, probe: bool) -> i64 => counted(on, produce(x), probe)
+
+/** Which of three handlers takes it: 1 active and ticked, 2 ticked, 3 the probe. */
+fn asked(on: bool, x: i64, probe: bool) -> i64 {
+    when modified(on) { if on { activate(x) } else { passivate(x) } }
+    when modified(x) && is_active(x) { return 1 }
+    when modified(x) { return 2 }
+    when modified(probe) { return 3 }
+}
+
+/** Only `x` is subscribed to. From its first tick on only `wake` is. */
+fn swapped(x: i64, wake: i64) -> i64 {
+    when modified(x) && valid(x) {
+        activate(wake)
+        passivate(x)
+        return x
+    }
+}
+
+/** A loss wakes only while `x` is active, and is not told later. */
+fn losses(on: bool, x: i64) -> i64 {
+    state n: i64 = 0
+    when valid([]) {
+        n += 1
+        if modified(on) && valid(on) { if on { activate(x) } else { passivate(x) } }
+        return n * 10 + (if valid(x) { 1 } else { 0 })
+    }
+}
+fn lossy(on: bool, x: i64) -> i64 => losses(on, produce(x))
+
+/** Two inputs of one output, one of them passivated. */
+fn twice(a: i64, b: i64) -> i64 {
+    when modified(a) && valid(a, b) { passivate(a)
+        return a * 10 + b }
+    when modified(b) && valid(a, b) { return -b }
+}
+fn both(x: i64) -> i64 => twice(x, x)
+
+/** It switches its only input off, and never runs again. */
+fn once(x: i64) -> i64 { when { passivate(x)
+    return x } }
+
+/** 100 for a wake of the timer, 1 for one of `x`. A passive tick is no wake. */
+fn by_alarm(x: i64) -> i64 {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { schedule(alarm, 2us)
+        if valid(x) { if x == 2 { activate(x) }
+                      return 100 + x }
+        return 100 }
+    when modified(x) { if x < 3 { passivate(x) }
+        return x }
+}
+fn by_scheduler(x: i64) -> i64 {
+    inject scheduler
+    state n: i64 = 0
+    start { schedule(scheduler, 1us) }
+    when scheduled() && valid([]) { n += 100
+        if n < 700 { schedule(scheduler, 1us) } }
+    when modified(x) { if x < 3 { passivate(x) }
+        return n + x }
+    when modified([]) && valid([]) { if valid(x) && x == 4 { activate(x) }
+        return -n }
+}
+/** Active by hand from the first wake on. 10 where the wake is still the timer's after that. */
+fn late(x: i64) -> i64 {
+    inject alarm
+    state n: i64 = 0
+    start { schedule(alarm, 1us) }
+    when modified([]) && valid([]) { activate(x)
+        n += 1
+        if n < 5 { schedule(alarm, 1us) }
+        return (if scheduled() { 10 } else { 0 }) + (if modified(x) { 1 } else { 0 }) }
+}
+fn late_scheduler(x: i64) -> i64 {
+    inject scheduler
+    state n: i64 = 0
+    start { schedule(scheduler, 1us) }
+    when modified([]) && valid([]) { activate(x)
+        n += 1
+        if n < 5 { schedule(scheduler, 1us) }
+        return (if scheduled() { 10 } else { 0 }) + (if modified(x) { 1 } else { 0 }) }
+}
+
+/** In `stop` every input is passive. */
+fn stops(x: i64) -> i64 {
+    state n: i64 = 0
+    when { return x }
+    stop { if is_active(x) { let quotient = 1 // n } }
+}
+
+/** Reads the last quote at a trade, and listens to quotes for one tick after it. */
+fn trades(trade: i64, quote: i64) -> i64 {
+    when modified(trade) { activate(quote)
+        return if valid(quote) { trade * 100 + quote } else { trade * 100 } }
+    when modified(quote) && valid(trade) { passivate(quote)
+        return -quote }
+}
+fn trades_each(d: dict<str, i64>, quote: i64) -> dict<str, i64> => map(trades, d, quote)
+
+/** The entry of a key, listened to while `on`; and members that begin anew. */
+fn chosen(d: dict<str, i64>, key: str, on: bool) -> i64 => switched(on, d[key])
+fn chosen_each(who: dict<str, bool>, d: dict<str, i64>) -> dict<str, i64> => map(fn(key: str, on: bool) => switched(on, d[key]), who)
+fn once_each(d: dict<str, i64>) -> dict<str, i64> => map(once, d)
+
+/** A `ref` parameter: what is switched is whether another reference wakes the node. */
+fn pick(first: bool, ref a: i64, ref b: i64) -> ref i64 {
+    when modified(first) { if first { return a } else { return b } }
+}
+fn held(on: bool, ref r: i64) -> ref i64 {
+    when {
+        if modified(on) { if on { activate(r) } else { passivate(r) } }
+        return r
+    }
+}
+fn each(x: i64) -> i64 { when { return x } }
+fn relayed(on: bool, first: bool, a: i64, b: i64) -> i64 => each(held(on, pick(first, a, b)))
+
+/** A list built of two connections is one input. */
+fn total(on: bool, xs: list<i64, 2>) -> i64 {
+    when valid(on) && all_valid(xs) {
+        if modified(on) { if on { activate(xs) } else { passivate(xs) } }
+        return xs[0] + xs[1]
+    }
+}
+fn listed(on: bool, a: i64, b: i64) -> i64 => total(on, [a, b])
+
+test switches { eval switched(on: [true, false, _, true, _], x: [10, _, 20, _, 30]) }
+test counts { eval counted(on: [true, false, _, _, _, true, _], x: [10, _, 20, _, 30, _, 40], probe: [true, true, _, true, true, true, true]) }
+test counts_losses { eval counted_loss(on: [true, false, _, _, true, _, _, _], x: [7, _, 0, _, _, 9, 0, _], probe: [true, true, _, true, true, _, _, true]) }
+test asks { eval asked(on: [true, false, _, _, _, true, _], x: [10, _, 20, _, 30, _, 40], probe: [true, true, _, true, true, true, _]) }
+test swaps { eval swapped(x: [1, _, 2, 3, 4], wake: [_, 10, 20, _, 40]) }
+test loses { eval lossy(on: [true, _, _, false, _, _, true, _, _], x: [7, 0, 8, _, 0, _, _, 9, 0]) }
+test one_output { eval both(x: [1, 2, _, 3]) }
+test only_once { eval once(x: [1, 2, 3]) }
+test alarms { eval by_alarm(x: [1, 2, _, 3, 4, 5, _, 1, 2]) }
+test schedules { eval by_scheduler(x: [1, 2, 4, 5, _, 6]) }
+test late_alarm { eval late(x: [_, 5, _, 7]) }
+test late_scheduler { eval late_scheduler(x: [_, 5, _, 7, _, 0]) }
+test in_stop { eval stops(x: [1, 2]) }
+test in_members { eval trades_each(d: [{"a": 1, "b": 2}, _, _, delta<dict<str, i64>>(updated: {"a": 3}), _, delta<dict<str, i64>>(removed: {"a",}), _, delta<dict<str, i64>>(updated: {"a": 4}), _, _], quote: [_, 5, 6, _, 7, 8, _, 9, 10, 11]) }
+test behind_a_key { eval chosen(d: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3}), delta<dict<str, i64>>(updated: {"b": 4}), _, _, delta<dict<str, i64>>(updated: {"b": 5}), delta<dict<str, i64>>(removed: {"b",})], key: ["a", _, _, _, "b", _, _, _], on: [true, false, _, _, _, true, _, _]) }
+test members_by_key { eval chosen_each(who: [{"a": true, "b": true}, delta<dict<str, bool>>(updated: {"a": false}), _, _, delta<dict<str, bool>>(removed: {"b",}), delta<dict<str, bool>>(updated: {"a": true}), _, delta<dict<str, bool>>(updated: {"b": true})], d: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3, "b": 4}), delta<dict<str, i64>>(updated: {"a": 5}), delta<dict<str, i64>>(updated: {"b": 6}), _, delta<dict<str, i64>>(updated: {"a": 7})]) }
+test members_begin_anew { eval once_each(d: [{"a": 1, "b": 1}, delta<dict<str, i64>>(updated: {"a": 2}), delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 3, "b": 3}), delta<dict<str, i64>>(updated: {"a": 4})]) }
+test references { eval relayed(on: [true, false, _, _, true, _], first: [true, _, false, _, _, true], a: [1, _, _, 5], b: [2, _, _, 6]) }
+test lists { eval listed(on: [true, false, _, _, true, _], a: [1, _, 2, _, _, 5], b: [10, _, _, 20]) }

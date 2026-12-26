@@ -1,5 +1,5 @@
-//! `is_contiguous`, the one member that a `bytes` has (TYPE-24; GEN-19,
-//! condition 6): where it is read, and what rejects.
+//! `is_contiguous`, the one member that a `bytes` has (TYPE-24, core's
+//! IDX-9; GEN-19, condition 6): where it is read, and what rejects.
 //!
 //! A source with `#!` comments says what is reported of each line, and
 //! nothing else is (`common::marked`).

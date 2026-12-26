@@ -498,3 +498,32 @@ void raises_retained_in_child(const hglrt::error& retained) {
 #line 9 "audit/child_construction.hgl"
     hglrt::raise(retained);
 }
+
+namespace {
+
+/// Branch that calls a sink (`Record`) and returns a value, simulating an
+/// unread `if` branch that holds a sink (FN-3).
+struct KeptBranch {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> value) {
+        hgraph::wire<hglrt_test::Record>(wiring, value, hglrt::str{hglrt::testing::run_output});
+        return value;
+    }
+};
+
+} // namespace
+
+TEST_CASE("hglrt::keep keeps an unread switch alive with a passive input (FN-3)") {
+    const auto entry = [](hgraph::Wiring& wiring, hglrt::datetime from) {
+        auto key = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(Dense<i64>{1, 1}, from));
+        auto value = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(Dense<i64>{10, 20}, from));
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        branches.push_back(
+            hgraph::SwitchBranchGraph{hgraph::Value{i64{1}}, hgraph::compile_subgraph<KeptBranch>(wiring)});
+        const std::array<hgraph::WiringPortRef, 1> inputs{value.erased()};
+        const auto selected = Port<TS<i64>>{
+            wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches), std::nullopt)};
+        static_cast<void>(hglrt::keep(wiring, selected));
+    };
+    const auto seen = hglrt::testing::evaluate<i64>(entry);
+    CHECK(seen.entries == Recorded<i64>{{start, 10}, {start + 1us, 20}});
+}

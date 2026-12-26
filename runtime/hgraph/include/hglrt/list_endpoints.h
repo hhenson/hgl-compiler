@@ -558,13 +558,14 @@ void withdraw_leaving(const hgraph::TSOutputView& child);
 void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
 
 /// Drops the positions of the growing `list` from `size` on, and clears them for
-/// the readers of a saved reference, as `withdraw_leaving` does an entry. One that
-/// is an empty collection is dropped without that.
+/// the readers of a saved reference, as `withdraw_leaving` does an entry
+/// (TIME-10, END-10, SET-1, MAP-1). One that is an empty collection is dropped
+/// without that.
 void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
 
-/// Takes back what `withdraw_tail` did to `part`, a position that the list gives
-/// again in the evaluation that dropped it. `renewed` then clears what it held
-/// and tells the list of the loss, as it does for any other (TIME-7).
+/// Tells the enclosing list that `part`, a position dropped and given again in
+/// one evaluation, lost its earlier value when `withdraw_tail` cleared it
+/// (TIME-7, TYPE-16).
 void revived(const hgraph::TSOutputView& part);
 
 /// `withdraw_leaving` of what `target` holds, at any depth, and `source`, whose

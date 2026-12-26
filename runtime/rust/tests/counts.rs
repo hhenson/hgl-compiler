@@ -11,16 +11,25 @@ use std::sync::Arc;
 
 use common::keyed::{Load, checked, every_key, moving, one_key};
 use common::selects::{Turn, chosen, chosen_inside, churn, owned};
+use common::waiting::{Alarmed, Wait, Waiter, Waiting, waiting};
 use common::{Alone, Program, START, Ticking, Ticks, every};
 use counting::{Counts, counts};
 use hgl_engine::{
-    Cx, Driver, FOREVER, Fault, In, Instance, InstanceId, Instances, Join, Next, NodeDesc, Out,
-    Piece, Place, Plan, Run, Sched, Wiring, stored,
+    Alarm, Cx, Driver, FOREVER, Fault, In, Instance, InstanceId, Instances, Join, Next, NodeDesc,
+    Out, Piece, Place, Plan, Run, Sched, Scheduler, Wiring, stored,
 };
 
 #[forbid(unsafe_code)]
 #[expect(dead_code, reason = "no count reads a result")]
 mod common;
+
+#[forbid(unsafe_code)]
+#[path = "counts/activity.rs"]
+mod activity;
+
+#[forbid(unsafe_code)]
+#[path = "counts/given.rs"]
+mod given;
 
 /// The system's allocator, with a count for each thread. A test runs on a
 /// thread of its own, so the others do not disturb it.
@@ -264,6 +273,29 @@ fn a_run_with_timers_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// A tick of a trace, and the last one. What is made is made before the start, and
+/// goes with the plan.
+#[test]
+fn a_tick_of_a_trace_allocates_nothing() {
+    let cycles = if cfg!(miri) { 10 } else { 1000 };
+    let ((), made) = counted(|| {
+        let mut wiring = Wiring::new();
+        let x = wiring.replay((0..cycles).map(|at| (2 * at, at)).collect());
+        let on = wiring.replay((0..cycles).map(|at| (2 * at, at % 2 == 0)).collect());
+        wiring.node::<Sink>((), (x,));
+        wiring.result(on);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+        assert_eq!(
+            counted(|| run.next(Driver::Simulation)),
+            (Next::End, NOTHING)
+        );
+        run.end().expect("it stops");
+    });
+    assert_eq!(made.bytes, 0);
+}
+
 /// What it takes to end one instance, and to find the next cycle after it, with
 /// so many others in the run: allocations, questions for an instance, and the
 /// hints that went.
@@ -279,7 +311,7 @@ fn ending(others: usize) -> (Counts, usize, usize) {
         asked: 0,
     };
     let before = sched.hints();
-    let ((), end) = counted(|| held.instances[0].end().expect("it stops"));
+    let ((), end) = counted(|| held.instances[0].end(sched.given()).expect("it stops"));
     assert_eq!((end, held.asked, sched.hints()), (NOTHING, 0, before));
     let (next, made) = counted(|| sched.next(&mut held, Driver::Simulation));
     // The others all wake there.
@@ -539,6 +571,209 @@ fn a_map_has_one_hint_in_the_queue_of_the_run() {
         walk(&mut run, 2 * cycles);
         assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
         run.end().expect("it stops");
+    }
+}
+
+/// The plan of a node that waits.
+fn waiter_plan<P>(how: Waiting) -> Arc<Plan>
+where
+    P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
+{
+    let mut wiring = Wiring::new();
+    let first = common::members::value(&mut wiring, vec![(0, 0)]);
+    let made = wiring.node::<P>(how, (first,));
+    wiring.result(made);
+    Arc::new(wiring.plan())
+}
+
+/// A run of it.
+fn waiter<P>(how: Waiting) -> Run
+where
+    P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
+{
+    Run::start(&waiter_plan::<P>(how), START, FOREVER).expect("it starts")
+}
+
+/// However many wakes are pending, the queue is told of one.
+#[test]
+fn a_node_with_many_wakes_has_one_hint() {
+    let (held, cycles) = if cfg!(miri) { (5, 10) } else { (1000, 1000) };
+    for wait in [Wait::Untagged, Wait::Tag, Wait::NewTag, Wait::Moves] {
+        let mut run = waiter::<Waiter>(Waiting::new(wait, 3, held));
+        for _ in 0..cycles {
+            walk(&mut run, 1);
+            assert_eq!(run.hints(), 1, "{wait:?}");
+        }
+        run.end().expect("it stops");
+    }
+}
+
+/// So many members, which start to wait in the first cycle. Then nothing but their
+/// wakes makes a cycle.
+fn waiting_members<P>(members: i64, how: impl Fn() -> Waiting) -> Run
+where
+    P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
+{
+    let mut wiring = Wiring::new();
+    let acts = (0..members).map(|key| common::members::Act::Set(key, key));
+    let d = common::members::dict(&mut wiring, vec![(0, acts.collect())]);
+    let made = waiting::<P>(&mut wiring, d, how());
+    wiring.result(made);
+    Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts")
+}
+
+/// The queue of the run has one hint for the `map`, whichever member is next.
+#[test]
+fn waiting_members_have_one_hint_in_the_queue_of_the_run() {
+    let members = if cfg!(miri) { 5 } else { 1000 };
+    let one = |mut run: Run| {
+        for _ in 0..2 * members {
+            walk(&mut run, 1);
+            assert_eq!(run.hints(), 1);
+        }
+        run.end().expect("it stops");
+    };
+    one(waiting_members::<Waiter>(members, || {
+        Waiting::new(Wait::Tag, members, 2)
+    }));
+    one(waiting_members::<Alarmed>(members, || {
+        Waiting::new(Wait::Untagged, members, 0)
+    }));
+}
+
+/// The whole life of a run with a scheduler that nothing is asked of, against that
+/// of a node without one. Then an alarm in a run. Its calls alone are counted in
+/// `counts/given.rs`, as the queue of a run grows with its first hints.
+#[test]
+fn an_alarm_and_an_unused_scheduler_allocate_nothing() {
+    fn life<P>() -> Counts
+    where
+        P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
+    {
+        let plan = waiter_plan::<P>(Waiting::new(Wait::Unused, 1, 0));
+        let life = || {
+            let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+            walk(&mut run, 1);
+            run.end().expect("it stops");
+        };
+        // The first run on a thread makes the logs of the nodes.
+        life();
+        counted(life).1
+    }
+    assert_eq!(life::<Waiter>(), life::<NoTimer>());
+
+    let mut run = waiter::<Alarmed>(Waiting::new(Wait::Untagged, 1, 0));
+    walk(&mut run, 2);
+    assert_eq!(counted(|| walk(&mut run, 100)), ((), NOTHING));
+    run.end().expect("it stops");
+}
+
+stored! {
+    /// What a [`Waiter`] is without its scheduler.
+    struct NoTimer {}
+}
+impl Piece for NoTimer {
+    const DESC: &'static NodeDesc = Sink::DESC;
+    type Consts = Waiting;
+    type In = (i64,);
+    type Out = i64;
+
+    fn init(_: &Waiting) -> Result<Self, Fault> {
+        Ok(NoTimer {})
+    }
+
+    fn run(
+        &mut self,
+        _: &Waiting,
+        _: (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.write(1);
+        Ok(())
+    }
+}
+
+/// A member that comes with a timer takes the place of one that left.
+#[test]
+fn the_start_of_a_member_with_a_timer_allocates_nothing() {
+    fn starts<P>(wait: Wait)
+    where
+        P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
+    {
+        let (keys, cycles) = if cfg!(miri) { (3, 10) } else { (100, 1000) };
+        let mut wiring = Wiring::new();
+        // Some leave with a wake that is pending, and in others it came.
+        let d = churn(&mut wiring, keys, 7, Turn::Moves);
+        let made = waiting::<P>(&mut wiring, d, Waiting::new(wait, 5, 0));
+        wiring.result(made);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        walk(&mut run, cycles);
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+        run.end().expect("it stops");
+    }
+    starts::<Waiter>(Wait::Unused);
+    starts::<Alarmed>(Wait::Untagged);
+}
+
+/// A tag that is asked for again while it is pending, and one that is asked for
+/// again when it is delivered. A tag takes the room of the one before it.
+#[test]
+fn a_wake_asked_for_again_allocates_nothing() {
+    let (held, cycles) = if cfg!(miri) { (5, 20) } else { (1000, 1000) };
+    for wait in [Wait::Tag, Wait::NewTag, Wait::Untagged, Wait::Moves] {
+        for held in [1, held] {
+            let mut run = waiter::<Waiter>(Waiting::new(wait, 1, held));
+            // The first delivery, and once the names have grown.
+            walk(&mut run, 2);
+            let made = counted(|| walk(&mut run, cycles));
+            assert_eq!(made, ((), NOTHING), "{wait:?} with {held}");
+            run.end().expect("it stops");
+        }
+    }
+}
+
+/// A tag that was delivered leaves nothing.
+#[test]
+fn a_million_tags_take_the_memory_of_ten() {
+    let many = if cfg!(miri) { 100 } else { 1_000_000 };
+    // The first run on a thread makes the logs of the nodes.
+    let [_, few, many] = [1, 10, many].map(|cycles| {
+        counted(|| {
+            let mut run = waiter::<Waiter>(Waiting::new(Wait::NewTag, 1, 0));
+            walk(&mut run, cycles);
+            run
+        })
+        .1
+    });
+    println!("{few:?} after 10 tags, {many:?} after many");
+    assert_eq!(few, many);
+}
+
+/// Reported, with no limit: the size of the two types, and what a member holds for
+/// its wakes.
+#[test]
+fn the_memory_of_a_timer_is_reported() {
+    let (alarm, scheduler) = (size_of::<Alarm>(), size_of::<Scheduler>());
+    println!("an `Alarm` has {alarm} bytes, a `Scheduler` {scheduler}");
+    let members = if cfg!(miri) { 10 } else { 100_000 };
+    let held = |wait| {
+        let how = || Waiting::new(wait, members, 0);
+        counted(|| {
+            let mut run = waiting_members::<Waiter>(members, how);
+            walk(&mut run, 1);
+            run
+        })
+        .1
+    };
+    let none = held(Wait::Unused);
+    for wait in [Wait::Untagged, Wait::Tag] {
+        let more = held(wait) - none;
+        let [bytes, made] =
+            [more.bytes, more.allocations as i64].map(|sum| sum as f64 / members as f64);
+        println!("{wait:?}: {bytes:.1} bytes and {made:.2} allocations a member that waits");
+        assert!(more.bytes > 0);
     }
 }
 

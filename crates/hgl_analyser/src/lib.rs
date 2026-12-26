@@ -831,8 +831,12 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
+        /// A slice, `x[a:b:c]`, which this compiler parses and does not
+        /// type yet (EXPR-35, #2936).
+        pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 24] = [
+        pub const ALL: [&str; 25] = [
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
@@ -857,6 +861,7 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
+            SLICE_UNSUPPORTED,
         ];
     }
 }
@@ -911,7 +916,7 @@ fn warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 20] = [
+pub const CORE_FILES: [(&str, &str); 22] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
@@ -952,6 +957,11 @@ pub const CORE_FILES: [(&str, &str); 20] = [
         "<core>/core/mapping.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/mapping.hgl"),
     ),
+    // OPS-6 to OPS-8: ByteOrder, for an `i64` and its bytes.
+    (
+        "<core>/core/number_bytes.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/number_bytes.hgl"),
+    ),
     // CSVC-4, CSVC-7: channel_status and response<Req, Resp>.
     (
         "<core>/core/services.hgl",
@@ -960,6 +970,11 @@ pub const CORE_FILES: [(&str, &str); 20] = [
     (
         "<core>/native/capabilities.hgl",
         include_str!("../../../spec/hgl_core/hgl/native/capabilities.hgl"),
+    ),
+    // COLL-1 to COLL-5: len, has and remove.
+    (
+        "<core>/native/collection_operations.hgl",
+        include_str!("../../../spec/hgl_core/hgl/native/collection_operations.hgl"),
     ),
     (
         "<core>/native/endpoints.hgl",

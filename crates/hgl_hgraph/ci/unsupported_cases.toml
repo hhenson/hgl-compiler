@@ -11,9 +11,5 @@
 
 # Cases whose written trace is not the one the pinned specification gives, each
 # under the issue that corrects it in core. The case fails by its trace, and one
-# that passes fails the check until it is taken off.
+# that passes fails the check until it is taken off: none.
 [differences]
-# CTRL-13: a change of branch samples the held 7. The case gives no such tick.
-"hgl_core#708" = [
-    "core_conformance::debug_print_dates_both_entries",
-]

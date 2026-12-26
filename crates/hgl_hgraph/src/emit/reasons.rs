@@ -96,7 +96,6 @@ catalogue! {
     RECURSIVE_DEFAULT = "a default that leaves itself out", None, None;
     MISSING_CALL_ARGUMENT = "a call that leaves out `{}`", Some("UNIT-8"), None;
     NATIVE_PROVIDER = "a provider of the native {} `{}`{}", Some("NATIVE-7"), Some(2106);
-    NATIVE_ARRIVAL = "a call of the channel `{}`, which the native adaptor `{}` serves with a result of `{}`, whose delta is a type of its own", Some("SVC-16"), Some(2483);
     NATIVE_CANDIDATE = "the candidate `{}`", Some("NATIVE-7"), None;
     NO_RESULT_TEMPLATE_ARGUMENT = "a generic argument with no result", Some("GEN-2"), None;
     CONSTANT_TEMPLATE_ARGUMENT = "the generic argument `{}`", Some("GEN-13"), None;

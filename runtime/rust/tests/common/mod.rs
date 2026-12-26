@@ -15,11 +15,18 @@ use hgl_engine::{
 pub mod keyed;
 #[macro_use]
 pub mod members;
+pub mod given;
 pub mod refs;
 pub mod refs_model;
 pub mod said;
 pub mod selects;
 pub mod timed;
+pub mod waiting;
+#[macro_use]
+pub mod waits;
+pub mod activity;
+pub mod activity_model;
+pub mod waits_model;
 
 /// When every run starts. A source gives its first value 1 us later.
 pub const START: Time = 1_000_000;
@@ -327,7 +334,7 @@ impl Alone {
     }
 
     pub fn stop(mut self) -> Result<(), Failure> {
-        self.instance.end()
+        self.instance.end(self.sched.given())
     }
 }
 

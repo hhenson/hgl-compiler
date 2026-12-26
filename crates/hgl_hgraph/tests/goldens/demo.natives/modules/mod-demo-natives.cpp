@@ -26,7 +26,7 @@ namespace hgl::demo_hgl::natives_hgl::m_
 // same(a: str, b: str) -> bool (`const fn`), module demo.natives, line 14
 ::hgraph::Bool same_hgl([[maybe_unused]] const ::hgraph::Str& a_hgl, [[maybe_unused]] const ::hgraph::Str& b_hgl)
 {
-    return ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(a_hgl, b_hgl);
+    return ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_str_hgl(a_hgl, b_hgl);
 }
 
 }  // namespace hgl::demo_hgl::natives_hgl::m_
@@ -39,7 +39,7 @@ void natives_are_called_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__f64_f64_f64_f64(::hgl::demo_hgl::natives_hgl::m_::ratio_hgl(1.0, 2.0), 0.5, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(::hgl::demo_hgl::natives_hgl::m_::text_hgl(42), ::hgraph::Str{"42"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d109_::of_str_hgl(::hgl::demo_hgl::natives_hgl::m_::text_hgl(42), ::hgraph::Str{"42"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::natives_hgl::m_::whole_hgl(2.5), 2, 0.0, 0.0));
     ::hglrt::testing::statement();

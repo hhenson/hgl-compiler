@@ -1,28 +1,12 @@
 //! Buffer pools (TIME-13): a constant that is one, made once in each run,
 //! `inject buffer_pool`, the pool a `bind` gives a native adaptor, and the
 //! header that gives it to the author's C++.
-//!
-//! The pinned core has no `BufferPool` yet (hgl_core#825). These tests read
-//! core with its two declarations put in.
 
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::Output;
 use hgl_hgraph::provider::{Committed, ProviderFiles, marked, providers};
 
 use crate::read_program;
-
-/// What hgl_core#825 adds to core's `capabilities.hgl`.
-const POOLS: &str = "
-export native type BufferPool {
-    used_bytes: i64
-    kept_bytes: i64
-}
-export native const fn make_buffer_pool{
-    buffer_size: i64 = 8_192,
-    low_water_mark: i64 = 2_097_152,
-    high_water_mark: i64 = 4_194_304
-}() -> BufferPool
-";
 
 /// The channel and the native adaptor of each module here.
 const LINK: &str = "module m
@@ -37,14 +21,8 @@ const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536, high_water_mark:
 /// The program of module `m`, whose text is `source`.
 #[track_caller]
 fn program(source: &str) -> hgl_analyser::Program {
-    let core = hgl_analyser::CORE_FILES.map(|(name, text)| {
-        // Nothing is added once core has it.
-        let last = name.ends_with("capabilities.hgl") && !text.contains("make_buffer_pool");
-        (name, format!("{text}{}", if last { POOLS } else { "" }))
-    });
-    let core = core.iter().map(|(name, text)| (*name, text.as_str()));
-    let (sources, program, diagnostics) =
-        read_program(std::iter::once(("m.hgl", source)).chain(core));
+    let files = std::iter::once(("m.hgl", source)).chain(hgl_analyser::CORE_FILES);
+    let (sources, program, diagnostics) = read_program(files);
     assert!(
         !diagnostics.has_errors(),
         "{}",

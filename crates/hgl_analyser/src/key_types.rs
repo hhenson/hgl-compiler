@@ -19,16 +19,16 @@ use crate::type_facts::symbolic;
 use crate::type_parts::{key_parameters, too_large};
 use crate::type_values::TypeStorageLimit;
 use crate::types::{
-    Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, Type,
-    WrittenType,
+    Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature,
+    StructType, Type, WrittenType,
 };
 use crate::{Program, codes, error};
 
 /// Maximum struct-field nesting depth followed when checking generic struct
 /// applications for unstable set/dictionary keys.
-const DEPTH: usize = 32;
+pub(crate) const DEPTH: usize = 32;
 /// Maximum distinct struct applications visited per fault check.
-const APPLICATIONS: usize = 256;
+pub(crate) const APPLICATIONS: usize = 256;
 impl StoredFloats {
     fn include(&mut self, other: Self) {
         self.has_float |= other.has_float;
@@ -949,6 +949,22 @@ fn type_pack_argument(slot: usize, arguments: &[Argument]) -> Option<crate::hir:
     Some(crate::hir::TypePackArgument::positional(slot, types?))
 }
 
+/// The types an application's `arguments` give each type pack of the struct
+/// (GEN-10c).
+pub(crate) fn struct_packs(
+    read: &StructType,
+    arguments: &[Argument],
+) -> Vec<crate::hir::TypePackArgument> {
+    read.generics
+        .iter()
+        .enumerate()
+        .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
+        .filter_map(|(slot, _)| {
+            type_pack_argument(slot, &arguments[read.taken(slot, arguments.len())])
+        })
+        .collect()
+}
+
 /// The arguments a callable's `instantiate` writes, split at its pack.
 /// `slots` is the place of the parameter each argument can be given to.
 fn split_generic_arguments<'a>(
@@ -1009,15 +1025,7 @@ fn struct_key_fault(
     };
     let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
     let map = read.single_arguments(arguments);
-    let packs_vec: Vec<_> = read
-        .generics
-        .iter()
-        .enumerate()
-        .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
-        .filter_map(|(slot, _)| {
-            type_pack_argument(slot, &arguments[read.taken(slot, arguments.len())])
-        })
-        .collect();
+    let packs_vec = struct_packs(read, arguments);
     let packs = PackTypes::new(&read.generics, &packs_vec);
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();

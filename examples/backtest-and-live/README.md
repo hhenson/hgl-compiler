@@ -234,14 +234,11 @@ occurs twice. The first is taken, and the run's log warns with
 A simulation cannot show the session on the host clock. An integration test
 can: it writes `run` where a test writes `eval`, and runs in real time
 ([TST-17][tests], [RUN-3][execution]). A trace given to a value function is
-a list of the times and values published ([TST-16][tests]):
+a list of the times and values published ([TST-16][tests]), and `len` says
+how many it holds ([COLL-1][core-collections]):
 
 ```hgl
-const fn published(seen: list<tuple<datetime, str>>) -> i64 {
-    var count = 0
-    for tick in seen { count += 1 }
-    return count
-}
+const fn published(seen: list<tuple<datetime, str>>) -> i64 => len(seen)
 ```
 
 The test runs a second of the host clock, ticking every `100ms`, and has
@@ -397,5 +394,6 @@ ran examples.backtest_and_live.live on hgraph: 3 publications
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-capabilities]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
+[core-collections]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [core-formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md

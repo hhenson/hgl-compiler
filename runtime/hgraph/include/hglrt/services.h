@@ -88,6 +88,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -597,6 +598,13 @@ void check_timeout(duration timeout);
 void served(std::string_view name, Instance& instance, hgraph::WiringPortRef output,
             const hgraph::WiringInstance* reads);
 
+/// Adds `builder` with its input endpoint built from `inputs`, without
+/// interning it against another node (CSVC-14, SVC-51, EXPR-9). Defined in
+/// `services.cpp` so this header does not bring in hgraph's full wiring front
+/// end (`graph_wiring.h`).
+hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, hgraph::NodeBuilder builder,
+                                 std::span<const hgraph::WiringPortRef> inputs, hgraph::Value scalars);
+
 /// Adds the node `N`, one that hgraph interns with no other: two equal calls
 /// are two clients (CSVC-14). `arguments` are its hook's, in order.
 template <class N, class... Arguments>
@@ -621,8 +629,8 @@ hgraph::WiringPortRef add(hgraph::Wiring& wiring, const Arguments&... arguments)
     [&]<std::size_t... I>(std::index_sequence<I...>) {
         (assign.template operator()<std::tuple_element_t<I, parameters>>(arguments), ...);
     }(std::index_sequence_for<Arguments...>{});
-    return wiring.add_unique_node(typeid(N), hgraph::graph_wiring_detail::build_node_builder<N>(),
-                                  std::span<const hgraph::WiringPortRef>{inputs}, std::move(scalars));
+    return add_unique(wiring, typeid(N), hgraph::graph_wiring_detail::build_node_builder<N>(),
+                      std::span<const hgraph::WiringPortRef>{inputs}, std::move(scalars));
 }
 
 } // namespace detail

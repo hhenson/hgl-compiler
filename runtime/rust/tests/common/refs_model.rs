@@ -71,7 +71,7 @@ teller!(
     |input| format!("ref {} {}", input.valid(), input.modified())
 );
 
-fn seen(input: In<'_, i64>) -> String {
+pub(super) fn seen(input: In<'_, i64>) -> String {
     match input.value() {
         Some(value) if input.modified() => value.to_string(),
         Some(_) => "woken for nothing".to_owned(),
@@ -82,7 +82,7 @@ fn seen(input: In<'_, i64>) -> String {
 
 /// Lines are in the order of the cycles when they are sorted. No order inside a
 /// cycle is promised.
-fn line(now: Time, at: i64, letter: char, what: &str) -> String {
+pub(super) fn line(now: Time, at: i64, letter: char, what: &str) -> String {
     format!("{now:05} {at:03} {letter} {what}")
 }
 
@@ -139,20 +139,20 @@ node! {
 // --- The model ---
 
 /// The values that sources write, by their place in [`World::values`].
-const BID: usize = 0;
+pub(super) const BID: usize = 0;
 const ASK: usize = 1;
 const FLAG: usize = 2;
 const OTHER_FLAG: usize = 3;
 const TAKE: usize = 4;
-const KEY: usize = 5;
+pub(super) const KEY: usize = 5;
 const VALUES: usize = 6;
 
 /// The keys of `d` are 1 to this.
-const KEYS: u64 = 6;
+pub(super) const KEYS: u64 = 6;
 
 /// What a reference names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Endpoint {
+pub(super) enum Endpoint {
     Nothing,
     Value(usize),
     /// One life of a key.
@@ -170,7 +170,7 @@ struct Held {
 
 /// All that the sources hold in one cycle.
 #[derive(Default)]
-struct World {
+pub(super) struct World {
     values: [Option<i64>; VALUES],
     ticked: [bool; VALUES],
     held: BTreeMap<i64, Held>,
@@ -178,8 +178,54 @@ struct World {
 }
 
 impl World {
+    /// No value ticks yet in this cycle.
+    pub(super) fn begin(&mut self) {
+        self.ticked = [false; VALUES];
+        for held in self.held.values_mut() {
+            held.ticked = false;
+        }
+    }
+
+    pub(super) fn value(&self, nth: usize) -> Option<i64> {
+        self.values[nth]
+    }
+
+    /// Writes a value, or takes it away.
+    pub(super) fn write(&mut self, nth: usize, value: Option<i64>) {
+        self.values[nth] = value;
+        self.ticked[nth] = value.is_some();
+    }
+
+    /// Does something to `d` at random. Gives the acts.
+    pub(super) fn change(&mut self, random: &mut Random) -> Vec<Act> {
+        let key = |random: &mut Random| random.below(KEYS) + 1;
+        let acts = acts(random, key, |random| 100 + random.below(100));
+        // A key that is there before and after the evaluation never left.
+        let lives: BTreeMap<_, _> = self.held.iter().map(|(k, h)| (*k, h.life)).collect();
+        for act in &acts {
+            match *act {
+                Clear => self.held.clear(),
+                Remove(key) => drop(self.held.remove(&key)),
+                Set(key, value) => {
+                    let life = lives.get(&key).copied().unwrap_or_else(|| {
+                        self.lives += 1;
+                        self.lives
+                    });
+                    let ticked = true;
+                    let held = Held {
+                        value,
+                        life,
+                        ticked,
+                    };
+                    self.held.insert(key, held);
+                }
+            }
+        }
+        acts
+    }
+
     /// A value that ticks now, or that a graph sees for the first time.
-    fn told(&self, value: usize, first: bool) -> Option<i64> {
+    pub(super) fn told(&self, value: usize, first: bool) -> Option<i64> {
         self.values[value].filter(|_| first || self.ticked[value])
     }
 
@@ -209,13 +255,13 @@ impl World {
 
 /// A reference, and what follows it.
 #[derive(Default)]
-struct Reference {
+pub(super) struct Reference {
     /// What its node said last.
     said: Option<Endpoint>,
     names: Option<Endpoint>,
     /// Whether a follower of the reference wakes in this cycle.
-    moved: bool,
-    shown: Option<i64>,
+    pub(super) moved: bool,
+    pub(super) shown: Option<i64>,
 }
 
 impl Reference {
@@ -227,9 +273,22 @@ impl Reference {
         }
     }
 
+    /// Its node takes the reference away (END-4). Gives whether there was one, which
+    /// wakes a follower, and a value, whose loss wakes a reader.
+    pub(super) fn lose(&mut self) -> (bool, bool) {
+        self.moved = false;
+        self.said = None;
+        (self.names.take().is_some(), self.shown.take().is_some())
+    }
+
     /// One cycle, in which its node says `said` or nothing. Tells what its reader
     /// sees and when its follower wakes.
-    fn cycle(&mut self, world: &World, said: Option<Endpoint>, mut tell: impl FnMut(&str)) {
+    pub(super) fn cycle(
+        &mut self,
+        world: &World,
+        said: Option<Endpoint>,
+        mut tell: impl FnMut(&str),
+    ) {
         self.said = said.or(self.said);
         let Some(named) = self.said else { return };
         let mut names = world.find(named);
@@ -381,6 +440,29 @@ fn acts(
     (0..=count).map(|_| act(random)).collect()
 }
 
+/// Does something at random to the numbers of the outer members. Gives the acts,
+/// and in `written` the keys that got a number.
+pub(super) fn renumber(
+    random: &mut Random,
+    numbers: &mut BTreeMap<i64, i64>,
+    written: &mut BTreeSet<i64>,
+) -> Vec<Act> {
+    // Three digits, so that some have fewer.
+    let number = |random: &mut Random| (0..3).fold(0, |n, _| n * 10 + random.below(8));
+    let acts = acts(random, |random| random.below(5), number);
+    for act in &acts {
+        match *act {
+            Clear => numbers.clear(),
+            Remove(key) => drop(numbers.remove(&key)),
+            Set(key, number) => {
+                numbers.insert(key, number);
+                written.insert(key);
+            }
+        }
+    }
+    acts
+}
+
 /// A member of the outer `map`, as the model has it.
 #[derive(Default)]
 struct Member {
@@ -401,7 +483,7 @@ pub fn random_refs(seed: u64, steps: Time) {
     let mut members: BTreeMap<i64, Member> = BTreeMap::new();
     let mut expected = Vec::new();
     for now in 0..steps {
-        world.ticked = [false; VALUES];
+        world.begin();
         for (nth, script) in values.iter_mut().enumerate() {
             let often = if nth <= ASK { 2 } else { 4 };
             if random.below(often) != 0 {
@@ -414,53 +496,15 @@ pub fn random_refs(seed: u64, steps: Time) {
                 _ => Some(random.below(2)),
             };
             script.push((now, value));
-            world.values[nth] = value;
-            world.ticked[nth] = value.is_some();
-        }
-        for held in world.held.values_mut() {
-            held.ticked = false;
+            world.write(nth, value);
         }
         if random.below(2) == 0 {
-            let key = |random: &mut Random| random.below(KEYS) + 1;
-            let acts = acts(&mut random, key, |random| 100 + random.below(100));
-            // A key that is there before and after the evaluation never left.
-            let lives: BTreeMap<_, _> = world.held.iter().map(|(k, h)| (*k, h.life)).collect();
-            for act in &acts {
-                match *act {
-                    Clear => world.held.clear(),
-                    Remove(key) => drop(world.held.remove(&key)),
-                    Set(key, value) => {
-                        let life = lives.get(&key).copied().unwrap_or_else(|| {
-                            world.lives += 1;
-                            world.lives
-                        });
-                        let ticked = true;
-                        let held = Held {
-                            value,
-                            life,
-                            ticked,
-                        };
-                        world.held.insert(key, held);
-                    }
-                }
-            }
+            let acts = world.change(&mut random);
             d.push((now, acts));
         }
         let mut written = BTreeSet::new();
         if random.below(3) == 0 {
-            // Three digits, so that some have fewer.
-            let number = |random: &mut Random| (0..3).fold(0, |n, _| n * 10 + random.below(8));
-            let acts = acts(&mut random, |random| random.below(5), number);
-            for act in &acts {
-                match *act {
-                    Clear => numbers.clear(),
-                    Remove(key) => drop(numbers.remove(&key)),
-                    Set(key, number) => {
-                        numbers.insert(key, number);
-                        written.insert(key);
-                    }
-                }
-            }
+            let acts = renumber(&mut random, &mut numbers, &mut written);
             who.push((now, acts));
         }
 

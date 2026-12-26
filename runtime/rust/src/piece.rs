@@ -7,10 +7,16 @@
 
 use std::marker::PhantomData;
 
+use crate::activity::Activity;
+use crate::given::{Clock, Given};
 use crate::hints::{Hint, Hints};
+use crate::log::Logger;
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
+use crate::plan::Plan;
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
+use crate::store::Store;
+use crate::wakes::Timer;
 use crate::wants::{Want, Wanted, Wants};
 use crate::wiring::{Edges, Sources, Wire};
 
@@ -49,11 +55,29 @@ pub struct NodeDesc {
     pub at: Place,
 }
 
+/// What the type of a node says of its bodies, for what they ask of a [`Cx`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Says {
+    clocked: bool,
+    drops: bool,
+}
+
+impl Says {
+    pub(crate) const fn of<P: Piece>() -> Self {
+        Says {
+            clocked: P::CLOCKED,
+            drops: P::DROPS,
+        }
+    }
+}
+
 /// The run, as the body of a node sees it.
 pub struct Cx<'r> {
     now: Time,
     /// The `seq` of the node whose body runs.
     pub(crate) node: u32,
+    /// What that node says of itself. Its record tells it before each body.
+    pub(crate) says: Says,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
     /// Whether this is inside a cycle, and not between two.
@@ -64,6 +88,9 @@ pub struct Cx<'r> {
     /// The member that the graph is of its host, and the wants of all of these.
     /// `None` for a graph that is in no other.
     host: Option<(u32, &'r mut Wants)>,
+    /// The graph's plan, and what the run is given. `None` only where a test of the
+    /// engine calls a record that is in no graph.
+    of: Option<(&'r Plan, &'r Given)>,
 }
 
 impl<'r> Cx<'r> {
@@ -86,11 +113,19 @@ impl<'r> Cx<'r> {
         Cx {
             now,
             node: 0,
+            says: Says::default(),
             woken: false,
             in_cycle: false,
             run: None,
             host: None,
+            of: None,
         }
+    }
+
+    /// The same for a node of a graph with that plan, in a run that is given `given`.
+    pub(crate) fn of(self, plan: &'r Plan, given: &'r Given) -> Self {
+        let of = Some((plan, given));
+        Cx { of, ..self }
     }
 
     /// The same for a member, which can ask its host for keys.
@@ -116,10 +151,43 @@ impl<'r> Cx<'r> {
         }
     }
 
-    /// The time of the cycle. In `start` it is the time at which the graph
-    /// starts, and in `stop` that of the last cycle.
+    /// The time of the cycle, HGL's `clock.evaluation_time`. In `start` it is the
+    /// time at which the graph starts, and in `stop` that of the last cycle.
     pub fn now(&self) -> Time {
         self.now
+    }
+
+    /// What the run is given. It outlives the body.
+    pub(crate) fn given(&self) -> &'r Given {
+        self.graph().1
+    }
+
+    fn graph(&self) -> (&'r Plan, &'r Given) {
+        self.of.expect("a body runs in a graph")
+    }
+
+    /// `clock`
+    pub fn clock(&self) -> Clock<'r> {
+        Clock::new(self.now, self.says.clocked, self.given())
+    }
+
+    /// `logger`
+    pub fn logger(&self) -> Logger<'r> {
+        let (plan, given) = self.graph();
+        Logger::new(given, plan, self.node, self.now)
+    }
+
+    /// `global_state`: the store of the run.
+    pub fn global_state(&self) -> &'r Store {
+        &self.given().store
+    }
+
+    /// The node asks for a wake with `at`, which can be dropped.
+    pub(crate) fn may_drop(&self) {
+        assert!(
+            self.says.drops,
+            "a node that asks for a wake at a time says so in `Piece::DROPS`"
+        );
     }
 }
 
@@ -133,11 +201,25 @@ pub trait Piece: Stored + Sized {
     /// The inputs that are passive by declaration, one bit for each position
     /// of [`In`](Self::In), the first lowest. They wake nothing (TIME-3).
     const PASSIVE: u64 = 0;
+    /// The inputs that it may switch on and off as it runs (TIME-9), as bits in the
+    /// same way. It then has an [`activity`](Self::activity). One that is also in
+    /// [`PASSIVE`](Self::PASSIVE) starts passive. A node that switches another input
+    /// panics at the call.
+    const SWITCHED: u64 = 0;
     /// Whether it has a [`start`](Self::start). One that is written is not
     /// called where this is false.
     const STARTS: bool = false;
     /// Whether it has a [`stop`](Self::stop), in the same way.
     const STOPS: bool = false;
+    /// Whether it may ask its [`Scheduler`](crate::Scheduler) or its
+    /// [`Alarm`](crate::Alarm) for a wake with `at`. Such a wake can be dropped, and how
+    /// many were is logged as the node stops (CAP-4). A node that does not say so panics
+    /// at the call.
+    const DROPS: bool = false;
+    /// Whether it may read the [`now`](Clock::now) or the
+    /// [`cycle_time`](Clock::cycle_time) of its clock. Where no node does, a simulation
+    /// reads no clock. A node that does not say so panics at the read.
+    const CLOCKED: bool = false;
     /// Whether it is kept though nothing reads it: a node with no result
     /// (FN-3).
     const SINK: bool = false;
@@ -158,9 +240,23 @@ pub trait Piece: Stored + Sized {
     /// that needs a `drop` is made anew for each.
     fn init(consts: &Self::Consts) -> Result<Self, Fault>;
 
-    /// The node's wake, if it has a timer: a field of the struct. The engine
-    /// asks for it around each body, and when a hint of the node comes first.
+    /// The wake of a source, if it has one: a field of the struct. A node with
+    /// another timer writes [`timer`](Self::timer) in place of this.
     fn wakes(&mut self) -> Option<&mut Wakes> {
+        None
+    }
+
+    /// The node's timer, if it has one: a field of the struct. The engine asks
+    /// for it around each body, and when a hint of the node comes first.
+    fn timer(&mut self) -> Option<Timer<'_>> {
+        self.wakes().map(Timer::Wakes)
+    }
+
+    /// Which of its inputs are active, if it switches them: a field of the struct. The
+    /// engine asks for it as the node is made, before each body and before `stop`. A
+    /// node that has it runs only where an active input ticked or lost its value, or
+    /// where its timer is due.
+    fn activity(&mut self) -> Option<&mut Activity> {
         None
     }
 
@@ -173,7 +269,8 @@ pub trait Piece: Stored + Sized {
     /// Evaluates the node.
     ///
     /// The engine does not say why: an input ticked or lost its value, or the
-    /// node was woken. The body decides by what it finds in its inputs.
+    /// node was woken. The body decides by what it finds in its inputs. One that
+    /// switches them asks its [`Activity`] first.
     fn run(
         &mut self,
         consts: &Self::Consts,
@@ -223,6 +320,10 @@ pub trait Inputs: sealed::Sealed {
     /// Makes the views of one evaluation.
     #[doc(hidden)]
     fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c>;
+    /// Whether one of the inputs in `active`, a bit for each, ticked or lost its
+    /// value, so that it wakes the node (TIME-3).
+    #[doc(hidden)]
+    fn woke(views: &Self::Views<'_>, active: u16) -> bool;
 }
 
 /// What a node may read in one evaluation, and when that is.
@@ -265,6 +366,8 @@ mod sealed {
         fn wire(wire: Self::Wire, to: &mut Edges<'_>);
         fn link(from: &mut Sources<'_>) -> Self::Links;
         fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c>;
+        /// Whether it wakes a node in which it is active.
+        fn woke(view: &Self::View<'_>) -> bool;
     }
 
     impl<T: Stored> Input for T {
@@ -282,6 +385,10 @@ mod sealed {
 
         fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
             reader.view(*link)
+        }
+
+        fn woke(view: &In<'_, T>) -> bool {
+            view.modified() || view.lost()
         }
     }
 
@@ -303,6 +410,10 @@ mod sealed {
         fn view<'c>(links: &[Link<T>; N], reader: Reader<'_, 'c>) -> [In<'c, T>; N] {
             links.map(|link| reader.view(link))
         }
+
+        fn woke(views: &[In<'_, T>; N]) -> bool {
+            views.iter().any(T::woke)
+        }
     }
 
     impl<T: Stored> Input for Named<T> {
@@ -320,6 +431,10 @@ mod sealed {
 
         fn view<'c>(link: &NamedLink<T>, reader: Reader<'_, 'c>) -> Named<T> {
             link.view(reader.lower, reader.now)
+        }
+
+        fn woke(view: &Named<T>) -> bool {
+            view.modified() || view.lost()
         }
     }
 
@@ -339,6 +454,10 @@ mod sealed {
         fn view<'c>(link: &KeyedLink<T>, reader: Reader<'_, 'c>) -> KeyedIn<'c, T> {
             link.view(reader.lower, reader.now)
         }
+
+        fn woke(view: &KeyedIn<'_, T>) -> bool {
+            Dict::<T>::woke(&view.dict)
+        }
     }
 }
 
@@ -349,7 +468,7 @@ macro_rules! inputs {
             for ($($first, $($rest,)*)?) {}
 
         #[allow(non_snake_case, reason = "a value has the name of its type")]
-        #[allow(clippy::unused_unit, unused_variables, reason = "the empty tuple")]
+        #[allow(clippy::unused_unit, unused_variables, unused_mut, reason = "the empty tuple")]
         impl<$($first: sealed::Input, $($rest: sealed::Input),*)?> Inputs
             for ($($first, $($rest,)*)?)
         {
@@ -373,6 +492,17 @@ macro_rules! inputs {
             fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c> {
                 let ($($first, $($rest,)*)?) = links;
                 ($($first::view($first, reader), $($rest::view($rest, reader),)*)?)
+            }
+
+            fn woke(views: &Self::Views<'_>, mut active: u16) -> bool {
+                let ($($first, $($rest,)*)?) = views;
+                false $(
+                    || (active & 1 != 0 && $first::woke($first))
+                    $(|| {
+                        active >>= 1;
+                        active & 1 != 0 && $rest::woke($rest)
+                    })*
+                )?
             }
         }
 

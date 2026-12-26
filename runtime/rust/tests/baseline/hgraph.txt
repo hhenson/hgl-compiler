@@ -1,4 +1,166 @@
 target hgraph
+test bench.activity::switches
+eval 152
+cell 0 10
+cell 1 10
+cell 3 20
+cell 4 30
+ended
+passed
+test bench.activity::counts
+eval 153
+cell 0 11
+cell 1 11
+cell 3 11
+cell 4 21
+cell 5 21
+cell 6 31
+ended
+passed
+test bench.activity::counts_losses
+eval 154
+cell 0 11
+cell 1 11
+cell 3 10
+cell 4 10
+cell 7 20
+ended
+passed
+test bench.activity::asks
+eval 155
+cell 0 1
+cell 1 3
+cell 3 3
+cell 4 2
+cell 5 3
+cell 6 1
+ended
+passed
+test bench.activity::swaps
+eval 156
+cell 0 1
+cell 2 2
+cell 4 4
+ended
+passed
+test bench.activity::loses
+eval 157
+cell 0 11
+cell 1 20
+cell 2 31
+cell 3 41
+cell 6 50
+cell 7 61
+cell 8 70
+ended
+passed
+test bench.activity::one_output
+eval 158
+cell 0 11
+cell 1 22
+cell 3 33
+ended
+passed
+test bench.activity::only_once
+eval 159
+cell 0 1
+ended
+passed
+test bench.activity::alarms
+eval 160
+cell 0 1
+cell 1 102
+cell 3 3
+cell 4 4
+cell 5 5
+cell 7 1
+ended
+passed
+test bench.activity::schedules
+eval 161
+cell 0 1
+cell 1 -100
+cell 2 -200
+cell 3 305
+cell 4 -400
+cell 5 506
+cell 6 -600
+cell 7 -700
+ended
+passed
+test bench.activity::late_alarm
+eval 162
+cell 1 11
+cell 2 10
+ended
+passed
+test bench.activity::late_scheduler
+eval 163
+cell 1 11
+cell 2 10
+cell 3 11
+cell 4 10
+cell 5 11
+ended
+passed
+test bench.activity::in_stop
+eval 164
+cell 0 1
+cell 1 2
+ended
+passed
+test bench.activity::in_members
+eval 165
+cell 1 delta<dict<str, i64>>(updated: ["a": -5, "b": -5], removed: []), holding ["a": -5, "b": -5]
+cell 3 delta<dict<str, i64>>(updated: ["a": 306], removed: []), holding ["a": 306, "b": -5]
+cell 4 delta<dict<str, i64>>(updated: ["a": -7], removed: []), holding ["a": -7, "b": -5]
+cell 5 delta<dict<str, i64>>(updated: [], removed: ["a"]), holding ["b": -5]
+cell 7 delta<dict<str, i64>>(updated: ["a": 409], removed: []), holding ["a": 409, "b": -5]
+cell 8 delta<dict<str, i64>>(updated: ["a": -10], removed: []), holding ["a": -10, "b": -5]
+ended
+passed
+test bench.activity::behind_a_key
+eval 166
+cell 0 1
+cell 1 1
+cell 5 4
+cell 6 5
+ended
+passed
+test bench.activity::members_by_key
+eval 167
+cell 0 delta<dict<str, i64>>(updated: ["a": 1, "b": 2], removed: []), holding ["a": 1, "b": 2]
+cell 1 delta<dict<str, i64>>(updated: ["a": 1], removed: []), holding ["a": 1, "b": 2]
+cell 2 delta<dict<str, i64>>(updated: ["b": 4], removed: []), holding ["a": 1, "b": 4]
+cell 4 delta<dict<str, i64>>(updated: [], removed: ["b"]), holding ["a": 1]
+cell 5 delta<dict<str, i64>>(updated: ["a": 5], removed: []), holding ["a": 5]
+cell 6 delta<dict<str, i64>>(updated: ["a": 7], removed: []), holding ["a": 7]
+cell 7 delta<dict<str, i64>>(updated: ["b": 6], removed: []), holding ["a": 7, "b": 6]
+ended
+passed
+test bench.activity::members_begin_anew
+eval 168
+cell 0 delta<dict<str, i64>>(updated: ["a": 1, "b": 1], removed: []), holding ["a": 1, "b": 1]
+cell 2 delta<dict<str, i64>>(updated: [], removed: ["a"]), holding ["b": 1]
+cell 3 delta<dict<str, i64>>(updated: ["a": 3], removed: []), holding ["a": 3, "b": 1]
+ended
+passed
+test bench.activity::references
+eval 169
+cell 0 1
+cell 3 5
+cell 4 6
+cell 5 5
+ended
+passed
+test bench.activity::lists
+eval 170
+cell 0 11
+cell 1 11
+cell 4 22
+cell 5 25
+ended
+passed
 test bench.children::life_5
 eval 69
 cell 0 delta<dict<str, i64>>(updated: ["a": 111], removed: []), holding ["a": 111]
@@ -75,6 +237,144 @@ test bench.children::failing_member
 eval 79
 cell 0 delta<dict<str, i64>>(updated: ["a": 12], removed: []), holding ["a": 12]
 broke numeric.division_by_zero
+passed
+test bench.given::clock_properties
+eval 127
+cell 0 7
+cell 2 7
+ended
+passed
+test bench.given::store_in_order
+eval 128
+cell 0 -1
+cell 1 7
+cell 3 9
+ended
+passed
+test bench.given::store_wakes_nobody
+eval 129
+cell 0 1
+cell 2 7
+cell 4 8
+ended
+passed
+test bench.given::store_absent
+eval 130
+cell 0 1
+broke value.missing_key
+passed
+test bench.given::store_in_stop
+eval 131
+cell 0 7
+ended
+passed
+test bench.given::store_in_stop_fails
+eval 132
+cell 0 7
+cell 1 0
+broke numeric.division_by_zero
+passed
+test bench.given::store_from_wiring
+eval 133
+cell 0 101
+cell 1 102
+ended
+passed
+test bench.given::store_of_members
+eval 134
+cell 0 -1
+cell 1 -1
+cell 3 1
+cell 6 3
+ended
+passed
+test bench.given::wall_clock_in_simulation
+eval 135
+cell 0 3
+cell 1 -1
+cell 3 1
+cell 4 0
+cell 5 2
+cell 7 -2
+ended
+passed
+test bench.given::dropped
+eval 136
+cell 0 1
+cell 1 0
+cell 2 2
+ended
+passed
+test bench.given::dropped_once
+eval 137
+cell 0 1
+ended
+passed
+test bench.given::dropped_alarm
+eval 138
+cell 0 1
+cell 1 0
+cell 2 2
+ended
+passed
+test bench.given::dropped_in_members
+eval 139
+cell 0 delta<dict<str, i64>>(updated: ["a": 1, "b": 1], removed: []), holding ["a": 1, "b": 1]
+cell 1 delta<dict<str, i64>>(updated: ["a": 2], removed: []), holding ["a": 2, "b": 1]
+cell 2 delta<dict<str, i64>>(updated: [], removed: ["a"]), holding ["b": 1]
+cell 3 delta<dict<str, i64>>(updated: ["a": 3], removed: []), holding ["a": 3, "b": 1]
+ended
+passed
+test bench.given::logged
+eval 140
+cell 0 1
+ended
+passed
+test bench.given::bounds_length
+eval 141
+cell 0 1
+cell 1 2
+ended
+passed
+test bench.given::bounds_start_and_end
+eval 142
+cell 0 1
+cell 1 2
+ended
+passed
+test bench.given::bounds_nothing
+eval 143
+ended
+passed
+test bench.given::bounds_end_before_start
+eval 144
+ended
+passed
+test bench.given::bounds_negative
+eval 145
+ended
+passed
+test bench.given::bounds_both
+eval 146
+broke run.end_and_length
+passed
+test bench.given::bounds_never
+eval 147
+broke run.bounds
+passed
+test bench.given::bounds_forever
+eval 148
+broke run.bounds
+passed
+test bench.given::bounds_past_the_end
+eval 149
+broke run.bounds
+passed
+test bench.given::bounds_last
+eval 150
+cell 0 1
+cell 1 2
+ended
 passed
 test bench.keyed::control_100
 eval 108
@@ -2192,4 +2492,110 @@ passed
 test bench.timed::failing_start
 eval 69
 broke numeric.division_by_zero
+passed
+test bench.waits::book_moved
+eval 88
+cell 0 100
+cell 1 200
+cell 2 1
+cell 5 0
+ended
+passed
+test bench.waits::book_tag_cancelled
+eval 89
+cell 0 100
+cell 2 300
+cell 3 1
+cell 5 0
+ended
+passed
+test bench.waits::book_reset
+eval 90
+cell 0 100
+cell 2 500
+ended
+passed
+test bench.waits::book_with_input
+eval 91
+cell 0 100
+cell 3 11
+cell 5 0
+ended
+passed
+test bench.waits::past_scheduler
+eval 92
+cell 0 1
+cell 1 -1
+cell 4 -1
+ended
+passed
+test bench.waits::present_scheduler
+eval 93
+cell 0 1
+cell 1 0
+cell 4 -1
+ended
+passed
+test bench.waits::past_of_alarm
+eval 94
+cell 0 1
+cell 1 -1
+cell 4 -1
+ended
+passed
+test bench.waits::earliest_stays
+eval 95
+cell 0 5
+cell 1 1
+cell 2 -1
+cell 3 9
+cell 12 -1
+ended
+passed
+test bench.waits::earliest_with_input
+eval 96
+cell 0 3
+cell 3 4
+cell 7 -1
+ended
+passed
+test bench.waits::quiet_in_members
+eval 97
+cell 0 delta<dict<str, i64>>(updated: ["a": 1, "b": 2], removed: []), holding ["a": 1, "b": 2]
+cell 1 delta<dict<str, i64>>(updated: ["a": 3], removed: []), holding ["a": 3, "b": 2]
+cell 2 delta<dict<str, i64>>(updated: [], removed: ["b"]), holding ["a": 3]
+cell 4 delta<dict<str, i64>>(updated: ["a": -3], removed: []), holding ["a": -3]
+cell 5 delta<dict<str, i64>>(updated: ["b": 5], removed: []), holding ["a": -3, "b": 5]
+cell 8 delta<dict<str, i64>>(updated: ["b": -5], removed: []), holding ["a": -3, "b": -5]
+ended
+passed
+test bench.waits::quiet_by_key
+eval 98
+cell 0 delta<dict<i64, i64>>(updated: [1: 1, 2: 2, 3: 1], removed: []), holding [1: 1, 2: 2, 3: 1]
+cell 1 delta<dict<i64, i64>>(updated: [1: 3, 3: 3], removed: []), holding [1: 3, 2: 2, 3: 3]
+cell 3 delta<dict<i64, i64>>(updated: [2: -3], removed: []), holding [1: 3, 2: -3, 3: 3]
+cell 4 delta<dict<i64, i64>>(updated: [3: -3], removed: [1]), holding [2: -3, 3: -3]
+cell 6 delta<dict<i64, i64>>(updated: [2: -100, 3: -100], removed: []), holding [2: -100, 3: -100]
+cell 9 delta<dict<i64, i64>>(updated: [2: 0, 3: 0], removed: []), holding [2: 0, 3: 0]
+cell 10 delta<dict<i64, i64>>(updated: [2: 9, 3: 9], removed: []), holding [2: 9, 3: 9]
+cell 13 delta<dict<i64, i64>>(updated: [2: -9, 3: -9], removed: []), holding [2: -9, 3: -9]
+ended
+passed
+test bench.waits::polled_by_key
+eval 99
+cell 2 delta<dict<i64, i64>>(updated: [1: 1], removed: []), holding [1: 1]
+cell 3 delta<dict<i64, i64>>(updated: [2: 1], removed: []), holding [1: 1, 2: 1]
+cell 4 delta<dict<i64, i64>>(updated: [1: 1], removed: []), holding [1: 1, 2: 1]
+cell 5 delta<dict<i64, i64>>(updated: [2: 1], removed: []), holding [1: 1, 2: 1]
+cell 6 delta<dict<i64, i64>>(updated: [1: 1], removed: []), holding [1: 1, 2: 1]
+cell 7 delta<dict<i64, i64>>(updated: [2: 1], removed: []), holding [1: 1, 2: 1]
+cell 8 delta<dict<i64, i64>>(updated: [1: 1], removed: []), holding [1: 1, 2: 1]
+cell 9 delta<dict<i64, i64>>(updated: [2: 1], removed: []), holding [1: 1, 2: 1]
+ended
+passed
+test bench.waits::alarm_by_key
+eval 100
+cell 0 delta<dict<i64, i64>>(updated: [1: 1, 2: 2], removed: []), holding [1: 1, 2: 2]
+cell 3 delta<dict<i64, i64>>(updated: [1: 0, 2: -1], removed: []), holding [1: 0, 2: -1]
+ended
 passed

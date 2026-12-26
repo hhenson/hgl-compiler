@@ -1,7 +1,8 @@
 //! Lift a form that core or the language calls over connections where the
-//! source writes no call: an enum's constructor (TYPE-7), and a set or a
+//! source writes no call: an enum's constructor (TYPE-7), a set or a
 //! dictionary written out that is core's `make_set_` or `make_dict_`
-//! (EXPR-33). Each is lowered as the lifted call of a value function whose
+//! (EXPR-33), and an element of a `str`, a `bytes` or a window, which have
+//! no child to select (GEN-21a, condition 7). Each is lowered as the lifted call of a value function whose
 //! body is the form and whose parameters are its parts. "Lifted, a pair is
 //! supplied ... where its key and its value would each be as arguments of
 //! their own", so a pair is two of them (FN-11).
@@ -10,7 +11,7 @@ use hgl_analyser::hir::{
     AnonymousFunction, AnonymousSpecialization, Argument, Body, Callee, Expr, ExprKind, Form,
     Local, Stmt, Value, ValueCategory,
 };
-use hgl_analyser::{FunctionParameter, FunctionType, LocalKind, Type};
+use hgl_analyser::{FunctionParameter, FunctionType, LocalKind, Scalar, Type};
 
 use super::{Builder, Operand, Unwritten};
 
@@ -76,6 +77,22 @@ impl Builder<'_, '_> {
                 declaration: *declaration,
                 value: Box::new(parts.part(from, &from.ty)),
             },
+            (ExprKind::Index { base, index }, _) => {
+                let base_ty = match &base.ty {
+                    Type::Scalar(Scalar::Str | Scalar::Bytes) => base.ty.clone(),
+                    // TYPE-11, FN-11: a window is given as its list, once it
+                    // is all valid.
+                    Type::RollingWindow { value, .. } => Type::List {
+                        element: value.clone(),
+                        size: None,
+                    },
+                    _ => return None,
+                };
+                ExprKind::Index {
+                    base: Box::new(parts.part(base, &base_ty)),
+                    index: Box::new(parts.part(index, &index.ty)),
+                }
+            }
             (ExprKind::Sequence(entries), Type::Set(element)) => ExprKind::Sequence(
                 entries
                     .iter()

@@ -17,7 +17,7 @@ use hgl_source::FileId;
 use crate::body::{OwnerId, Site, TermKey};
 use crate::instance::CheckedInstance;
 use crate::program::{Binding, LocalKind, Program};
-use crate::types::{Argument, Detail, GenericKind, GenericParameter, Type};
+use crate::types::{Argument, Detail, Type};
 use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::whole;
 use crate::values::operands::ungrouped;
@@ -50,8 +50,7 @@ impl Typer<'_> {
         let map: Vec<_> = given.iter().map(|(at, argument)| (*at, argument)).collect();
         let none = PackTypes::new(&[], &[]);
         let packs = self.env.inputs.type_packs.unwrap_or(&none);
-        let generics = &self.env.signature.generics;
-        let reports = faults(program, (owner, generics), written, within, (&map, packs));
+        let reports = faults(program, owner, written, within, (&map, packs));
         for report in reports.as_slice() {
             self.results.diagnostics.emit(report.clone());
         }
@@ -79,10 +78,10 @@ impl Typer<'_> {
 }
 
 /// The first kind of fault in the types that `written` holds, of a branch of
-/// `owner`, with what an instance gives the generic parameters `generics`.
+/// `owner`, with what an instance gives its generic parameters.
 fn faults(
     program: &Program,
-    (owner, generics): (OwnerId, &[GenericParameter]),
+    owner: OwnerId,
     written: &BranchTypes<'_>,
     within: impl Fn(TermKey) -> bool,
     (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
@@ -91,13 +90,7 @@ fn faults(
     let mut reports = Diagnostics::new();
     crate::type_values::written_deltas(program, owner, &within, project, &mut reports);
     if !reports.has_errors() {
-        let type_packs: Vec<Location> = generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|generic| generic.at)
-            .collect();
-        let given = (map, &type_packs[..]);
-        instance_types::written_types(program, written.each(), given, project, &mut reports);
+        instance_types::branch_types(program, written.each(), (map, packs), project, &mut reports);
     }
     if !reports.has_errors() {
         crate::key_types::written_keys(program, owner, &within, project, &mut reports);
@@ -295,16 +288,12 @@ impl InstanceBranches {
         packs: &PackTypes<'_>,
     ) -> Diagnostics {
         let unit = &program.modules[module];
-        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
-            return Diagnostics::new();
-        };
         let name = &unit.declarations[declaration].name;
         for (branch, pass) in &self.selected {
             let map = &with_pass(map, pass)[..];
             let within = program.written_in_branch(*branch);
             let written = program.types_in_branch(*branch, &within);
-            let of = (branch.owner, &signature.generics[..]);
-            let mut reports = faults(program, of, &written, &within, (map, packs));
+            let mut reports = faults(program, branch.owner, &written, &within, (map, packs));
             if !reports.has_errors()
                 && let Some(report) = (written.types.iter())
                     .find_map(|(_, written)| sizes::branch_size(program, written, map, name))
@@ -336,7 +325,7 @@ impl InstanceBranches {
         let scope = scope.or(made.test_candidates);
         if let Some(read) = read.filter(|_| self.needs_reading()) {
             for (at, ty) in &read.branch_types {
-                applied_in(ty, *at, scope, discovered);
+                applied_in(program, ty, *at, scope, discovered);
             }
         }
         for (branch, pass) in &self.selected {
@@ -346,7 +335,7 @@ impl InstanceBranches {
                 if let Ok(ty) = packs.project(ty, &map)
                     && followed(&ty)
                 {
-                    applied_in(&ty, at, scope, discovered);
+                    applied_in(program, &ty, at, scope, discovered);
                 }
             }
         }
@@ -480,7 +469,7 @@ pub(in crate::values) fn made_in_branches(
     let scope = crate::TestCandidateScope::of(program, unit, test_only).or(test_candidates);
     for (written, ty) in types {
         let first = discovered.len();
-        applied_in(ty, at, scope, discovered);
+        applied_in(program, ty, at, scope, discovered);
         for made in &mut discovered[first..] {
             let call = MakingCall::new(program, made.callee, &made.generics, &[], *written);
             made.via = Some(MakingPath::new(call, Some(Rc::clone(here))));

@@ -1,43 +1,17 @@
 //! Core's native value candidates for `len`, `has` of a dictionary and of a
 //! set, and `remove` (`COLL-1` to `COLL-5`, hgl-compiler#1337).
 //!
-//! The pinned core does not declare `hgl/native/collection_operations.hgl` yet
-//! (hgl_core#281). These tests add that part to the bundled core and verify
-//! the exact C++ symbols emitted for all nine candidates, lifted `len`/`has`,
-//! and `remove` on a `var` local and a node `state`.
+//! These tests verify the exact C++ symbols emitted for all nine candidates,
+//! lifted `len`/`has`, and `remove` on a `var` local and a node `state`.
 
 use hgl_diagnostics::render;
 
 use crate::{read_program, transpile_for};
 
-/// Stand-in declarations matching `hgl_core#281`'s `hgl/native/collection_operations.hgl`.
-const COLLECTION_OPERATIONS: &str = r#"module core part collection_operations
-
-export operator len<C>(values: C) -> i64
-native impl const fn len<T>(values: list<T>) -> i64
-native impl const fn len<T>(values: set<T>) -> i64
-native impl const fn len<K, V>(values: dict<K, V>) -> i64
-native impl const fn len(values: str) -> i64
-native impl const fn len(values: bytes) -> i64
-
-native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool
-native impl const fn has<T>(store: set<T>, key: T) -> bool
-
-export operator remove<C, K>(values: C, key: K)
-native impl const fn remove<K, V>(var values: dict<K, V>, key: K)
-native impl const fn remove<T>(var values: set<T>, key: T)
-"#;
-
-/// The C++ of module `m`, whose text is `source`, with stand-in core
-/// declarations for `len`, `has` (dict/set) and `remove`.
+/// The C++ of module `m`, whose text is `source`.
 #[track_caller]
 fn written(source: &str) -> String {
-    let files = std::iter::once(("m.hgl", source))
-        .chain(std::iter::once((
-            "<core>/native/collection_operations.hgl",
-            COLLECTION_OPERATIONS,
-        )))
-        .chain(hgl_analyser::CORE_FILES.iter().copied());
+    let files = std::iter::once(("m.hgl", source)).chain(hgl_analyser::CORE_FILES.iter().copied());
     let (sources, program, mut diagnostics) = read_program(files);
     assert!(
         !diagnostics.has_errors(),

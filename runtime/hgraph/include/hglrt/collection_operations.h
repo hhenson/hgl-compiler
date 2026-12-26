@@ -37,6 +37,16 @@ namespace detail {
     return static_cast<i64>(count);
 }
 
+/// Fails with `key.unstable` where `key` holds an `any` that holds an `f64`
+/// (TYPE-1), at `where`, the call's own place (ERR-1). `key_hash` checks a key
+/// only where the container hashes it, which one with no entry need not do.
+template <class K>
+void check_stable_key(const K& key, std::source_location where) {
+    if (has_unstable_any(key)) {
+        fail(codes::key_unstable, "an `any` holding an `f64` cannot be a set element or dictionary key", where);
+    }
+}
+
 } // namespace detail
 
 /// `len<T>(values: list<T>) -> i64` (COLL-1, NUM-2): the number of entries of
@@ -96,14 +106,18 @@ template <class K, class V>
 /// `has<K, V>(store: dict<K, V>, key: K) -> bool` (COLL-2): whether the
 /// dictionary has `key`, including a key whose nullable value holds null.
 template <class K, class V>
-[[nodiscard]] bool has_dict_K__V__K(const dict<K, V>& store, const std::type_identity_t<K>& key) {
+[[nodiscard]] bool has_dict_K__V__K(const dict<K, V>& store, const std::type_identity_t<K>& key,
+                                    std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     return store.contains(key);
 }
 
 /// `has<T>(store: set<T>, key: T) -> bool` (COLL-3): whether the set has `key`
 /// as a member.
 template <class T>
-[[nodiscard]] bool has_set_T__T(const set<T>& store, const std::type_identity_t<T>& key) {
+[[nodiscard]] bool has_set_T__T(const set<T>& store, const std::type_identity_t<T>& key,
+                                std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     return store.contains(key);
 }
 
@@ -111,7 +125,9 @@ template <class T>
 /// of `key` from the place `values`; an absent key leaves it unchanged and is
 /// no failure.
 template <class K, class V>
-void remove_dict_K__V__K(dict<K, V>& values, const std::type_identity_t<K>& key) {
+void remove_dict_K__V__K(dict<K, V>& values, const std::type_identity_t<K>& key,
+                         std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     values.erase(key);
 }
 
@@ -119,7 +135,9 @@ void remove_dict_K__V__K(dict<K, V>& values, const std::type_identity_t<K>& key)
 /// from the place `values`; an absent member leaves it unchanged and is no
 /// failure.
 template <class T>
-void remove_set_T__T(set<T>& values, const std::type_identity_t<T>& key) {
+void remove_set_T__T(set<T>& values, const std::type_identity_t<T>& key,
+                     std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
     values.erase(key);
 }
 
