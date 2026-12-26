@@ -343,9 +343,19 @@ impl Typer<'_> {
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
     pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {
+        self.projection_base_with_hint(base, None)
+    }
+
+    /// GEN-2b/e, GEN-8, EXPR-5/9: the written owner supplies context
+    /// for literals, constructors and calls before their types are inferred.
+    pub(super) fn projection_base_with_hint(
+        &mut self,
+        base: Written<'_>,
+        hint: Option<&Type>,
+    ) -> Expr {
         let (value, source) = self.expression_with_fit(
             &base.retain(),
-            None,
+            hint,
             ValueUse::Required,
             ExpressionFit::Value,
         );
@@ -599,7 +609,8 @@ impl<'a> Typer<'a> {
         // V": an `atomic<Quote>` holds whole quotes, and its field is
         // the field of each, itself an atomic of the field's type, as
         // complete as the quote it is read from.
-        let (whole, atomic) = match &base.ty {
+        // TYPE-14: omission belongs to the input, not its published atomic.
+        let (whole, atomic) = match base.ty.omission_removed() {
             Type::Atomic(payload) => (&**payload, true),
             other => (other, false),
         };
@@ -841,18 +852,12 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         // ERR-15, ERR-12: what an index is read from expects the T: a
         // result's, and a nullable's of a type that brackets read.
-        let base = self.received(base, index_collection);
+        let base = self.index_receiver(base);
         self.check_index_base(&base.ty, base.at);
         self.check_element_read(&base);
-        let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
         let (mut value, source) = match read {
             Some(value) => (value, index.used),
-            None => self.expression_with_fit(
-                &index.retain(),
-                Some(expected),
-                ValueUse::Required,
-                ExpressionFit::Value,
-            ),
+            None => self.index_key(index, &base.ty),
         };
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
@@ -860,7 +865,7 @@ impl<'a> Typer<'a> {
         let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
-            self.check_list_index(&base.ty, &value, Some(index));
+            self.check_list_index(&base.ty, &mut value, Some(index));
             index_result(&base.ty, None)
                 .cloned()
                 .unwrap_or(Type::Unknown)
@@ -871,6 +876,22 @@ impl<'a> Typer<'a> {
             index: Box::new(value),
         };
         (kind, ty)
+    }
+
+    /// EXPR-1/2, EXPR-7: keep the source the key resolves to, even
+    /// when a named key is read before the container.
+    pub(super) fn index_key(
+        &mut self,
+        index: Written<'_>,
+        collection: &Type,
+    ) -> (Expr, crate::body::Use) {
+        let expected = index_operand(collection).map_or(&Type::Unknown, |(ty, _)| ty);
+        self.expression_with_fit(
+            &index.retain(),
+            Some(expected),
+            ValueUse::Required,
+            ExpressionFit::Value,
+        )
     }
 
     /// EXPR-7: the index `value` as `collection` takes it.
@@ -1147,6 +1168,25 @@ impl<'a> Typer<'a> {
     /// None of the three has a child for the graph to select instead. A
     /// proved binding is a T already, so `base` holds no such read of it.
     pub(super) fn check_element_read(&mut self, base: &Expr) {
+        // TYPE-9, ERR-12: an atomic of a nullable composite publishes the
+        // null itself. It has no child to select through the nullable.
+        if let Type::Atomic(payload) = base.ty.omission_removed()
+            && let Type::Nullable(inner) = &**payload
+            && index_collection(inner)
+            && self.composes(base)
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                base.at,
+                format!(
+                    "an element of `{}` needs a non-null payload: read it in a node",
+                    base.ty
+                ),
+                "GEN-19",
+            ));
+            return;
+        }
         let given = match &base.kind {
             ExprKind::NullRead { value, .. } => value,
             ExprKind::Raised { result, .. } => result,
@@ -1184,15 +1224,29 @@ impl<'a> Typer<'a> {
     pub(super) fn check_list_index(
         &mut self,
         base: &Type,
-        index: &Expr,
+        index: &mut Expr,
         written: Option<Written<'_>>,
     ) {
-        if let Type::List {
-            size: Some(size), ..
-        } = index_base_shape(base)
+        let Type::List { size, .. } = index_base_shape(base) else {
+            return;
+        };
+        // GEN-19d, GEN-21a, IDX-6: carry the proven position through
+        // either spelling so lowering can select a child directly. The
+        // constant reader leaves overflowing arithmetic to NUM-2.
+        let fold =
+            self.in_composition() && matches!(base, Type::List { .. }) && index.ty == *INTEGER;
+        if size.is_none() && !fold {
+            return;
+        }
+        let Ok(ConstantValue::Int(position)) = self.constant_index(index, written) else {
+            return;
+        };
+        if fold {
+            index.kind = ExprKind::Literal(Value::Int(position));
+        }
+        if let Some(size) = size
             && let ConstantValue::Int(length) = size.value
             && length >= 0
-            && let Ok(ConstantValue::Int(position)) = self.constant_index(index, written)
             && !(-length..length).contains(&position)
         {
             self.results.diagnostics.emit(error(
