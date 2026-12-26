@@ -754,6 +754,32 @@ fn a_direct_law_requirement_uses_the_function_given_at_the_call() {
 }
 
 #[test]
+fn a_selected_zero_operand_operator_declares_neither_law() {
+    // GEN-18 conditions 2–4, GEN-9 condition 4: a selected operator with
+    // no property clauses gives a definite false for either predicate.
+    let source = |law, negation| {
+        format!(
+            "module m\n\
+             operator g<T>() -> i64 requires T == i64\n\
+             impl const fn g() -> i64 => 1\n\
+             const fn query(f: const fn() -> i64) -> i64 requires {negation}{law}(f) => f()\n\
+             const fn use_law() -> i64 => query(g<i64>)\n"
+        )
+    };
+    for law in ["associative", "commutative"] {
+        let accepted = check(&[("m.hgl", &source(law, "!"))]);
+        assert!(!accepted.rejected, "{law}: {}", accepted.report);
+        let rejected = check(&[("m.hgl", &source(law, ""))]);
+        assert_eq!(
+            rejected.summary(),
+            ["m.hgl:5:30 constraint/requires.unmet GEN-3"],
+            "{law}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
 fn a_law_default_is_a_bool_and_other_defaults_cannot_read_formal_arguments() {
     // GEN-18, UNIT-7, UNIT-8: only the specified law default has this scope.
     let rejected = check(&[(

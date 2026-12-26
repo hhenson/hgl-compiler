@@ -1,0 +1,22 @@
+module m
+
+# TIME-3. Only the timer can wake an empty selector.
+@suppress_warning("node.no_activation")
+fn dormant(value: i64) -> i64 {
+    when modified([]) { return value }
+}
+fn wake(value: i64) -> bool {
+    inject scheduler
+    start { schedule(scheduler, 1us) }
+    when modified([]) { return modified([]) }
+}
+# TIME-3, TIME-9. scheduled() alone admits no input by default.
+fn due(value: i64) -> bool {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return true }
+}
+# TIME-3. The meaning of the mixed selectors remains open.
+fn mixed(value: i64) -> i64 {
+    when modified([]) && modified(value) { return value }
+}
