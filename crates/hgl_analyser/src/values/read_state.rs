@@ -530,15 +530,16 @@ impl WrittenStep {
 }
 
 /// TIME-1, GEN-7: true where a guard on the child at `guard` can admit the
-/// read of the one at `read`, both written from one entry: the read begins
-/// with that path. A child known only when the program runs is checked then.
+/// read of the one at `read`, both written from one entry. Either path
+/// may extend the other: a child proves its ancestors valid (TIME-9), and
+/// the fitted shape decides what a longer read requires. A child known
+/// only when the program runs is checked then.
 pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
     read.contains(&WrittenStep::Runtime)
-        || read.len() >= guard.len()
-            && read
-                .iter()
-                .zip(guard)
-                .all(|(read, guard)| read.may_be(guard))
+        || read
+            .iter()
+            .zip(guard)
+            .all(|(read, guard)| read.may_be(guard))
 }
 
 /// The input and path captured by an inferred `let` (ERR-14). A path
@@ -548,6 +549,8 @@ pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
     pub(super) entry: Option<EntryKey>,
     pub(super) steps: Option<Vec<Step>>,
+    /// GEN-7, ERR-14: a pack child whose steps await the entry's type.
+    pub(super) deferred: Option<Vec<WrittenStep>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
     /// `xs` of `xs[i]`. `None` for the input itself.

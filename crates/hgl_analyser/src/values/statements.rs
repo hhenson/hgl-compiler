@@ -673,7 +673,8 @@ impl<'a> Typer<'a> {
     /// outside the hooks, and hold values too (TIME-5, TIME-6).
     fn ordinary_local(&mut self, ty: Type, kind: LocalKind, at: Location) -> Type {
         let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
-        if !kept && self.modes.hook().is_none() {
+        // SOURCE-1: ordinary locals in a source hold values too.
+        if !kept && self.modes.hook().is_none() && !self.modes.generating() {
             return ty;
         }
         let Some(structure) = struct_with_a_window(self.env.program, &ty) else {
@@ -762,7 +763,11 @@ impl<'a> Typer<'a> {
         // Its initializer evaluates the receiver and index, and every
         // read of the payload is represented at the consuming use.
         let child = binds_child
-            .then(|| self.child_origin(value.as_ref()?))
+            .then(|| {
+                let value = value.as_ref()?;
+                self.child_origin(value)
+                    .or_else(|| self.deferred_child_origin(value))
+            })
             .flatten();
         let value = value.map(|value| {
             if child.is_some() {
@@ -787,17 +792,25 @@ impl<'a> Typer<'a> {
         // is declared with no value ... it is assigned from there". Asked of
         // the type written, whether or not a local may have it.
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
-        // An untyped `let` can hold the endpoint, which is passed on (ERR-14).
-        let holds_value = annotation.is_some() || kind != LocalKind::Let;
-        let ty = if holds_value {
+        // ERR-14, TIME-7: only the input or child itself is an endpoint.
+        // An expression computed from it (an if, a list) holds a value.
+        let endpoint = child.is_some()
+            || binds_child
+                && value.as_ref().is_some_and(|value| {
+                    value
+                        .named_local()
+                        .or_else(|| self.pack_endpoint_selection(value).map(|entry| entry.pack))
+                        .is_some_and(|input| self.is_temporal_input(input))
+                });
+        let ty = if endpoint {
+            ty
+        } else {
             let written = binder
                 .annotation
                 .and_then(|written| node.child(written))
                 .map(|written| written.at());
             let at = written.or_else(|| value.as_ref().map(|value| value.at));
             self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
-        } else {
-            ty
         };
         let at = Location::new(self.env.file, name.span);
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
