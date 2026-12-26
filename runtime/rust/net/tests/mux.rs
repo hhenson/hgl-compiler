@@ -1,5 +1,7 @@
 //! #3530. Constant-rate, ordered carrier with virtual time.
-use hgl_net::mux::{ABORT_BYTES, Event, Fill, HEADER, Mux, Offer, Settings, Size, record_channel};
+use hgl_net::mux::{
+    ABORT_BYTES, Event, Fill, HEADER, Mux, Offer, Settings, Size, UrgentSlots, record_channel,
+};
 use hgl_net::{ChannelId, ProcessId, SessionId, Time};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -48,6 +50,16 @@ fn load(large: usize) {
     let block = s.block_bytes;
     let bound = s.queue_bytes + large * block + SMALL * (HEADER + 32);
     assert!(bound < PERIOD);
+    // Each small stream owns one slot. The measured byte bound must
+    // return it before that stream's next scheduled arrival.
+    let slots = UrgentSlots {
+        count: SMALL as u32,
+        drain: Duration::from_nanos(bound as u64 * 16),
+        extra: Duration::ZERO,
+    };
+    slots
+        .admit(SMALL as u32, Duration::from_nanos(PERIOD as u64 * 16))
+        .unwrap();
     let pattern: Vec<_> = (0..large)
         .map(|i| {
             (0..65536 + block)
@@ -1312,4 +1324,218 @@ fn heartbeat_waits_for_the_head_even_with_control_space() {
     idle(&mut a);
     checked(&mut b, &msg, Event::Data(id, &[9; 8]));
     checked(&mut b, &out, Event::Opened(y));
+}
+
+// #3530.5. Closing never makes a raw channel eligible for sized controls.
+#[test]
+fn raw_close_cannot_consume_the_serial_of_an_offer() {
+    let (mut a, mut b) = pair(small());
+    let raw = connect(&mut a, &mut b);
+    let sibling = connect(&mut a, &mut b);
+    b.close(NOW, raw).unwrap();
+    a.ready(NOW, sibling).unwrap();
+    let valid = data(&mut a, sibling, b"ok", false);
+    let mut wrong = valid[..HEADER].to_vec();
+    wrong[0] = 10;
+    wrong[17..25].copy_from_slice(&raw.0.to_be_bytes());
+    wrong.extend_from_slice(&[0; 12]);
+    assert!(b.receive(NOW, &wrong).is_err());
+    checked(&mut b, &valid, Event::Data(sibling, b"ok"));
+}
+
+fn receipt_record(m: &mut Mux) -> Vec<u8> {
+    let mut out = [0; HEADER + 12];
+    let n = m
+        .poll(NOW, &mut out, |_, _| panic!("expected control"))
+        .unwrap()
+        .unwrap();
+    out[..n].to_vec()
+}
+
+fn receive_progress(m: &mut Mux, msg: &[u8]) {
+    for cut in 0..msg.len() {
+        assert!(m.receive_with_receipts(NOW, &msg[..cut]).is_err());
+    }
+    let mut wrong = msg.to_vec();
+    *wrong.last_mut().unwrap() ^= 1;
+    assert!(m.receive_with_receipts(NOW, &wrong).is_err());
+    assert_eq!(m.receive_with_receipts(NOW, msg), Ok(None));
+    assert!(m.receive_with_receipts(NOW, msg).is_err());
+}
+
+fn round_trip(a: &mut Mux, b: &mut Mux) {
+    for m in [&mut *a, &mut *b] {
+        m.request_progress(NOW).unwrap();
+        m.request_progress(NOW).unwrap();
+        assert!(m.poll(NOW, &mut [0; HEADER], |_, _| panic!()).is_err());
+    }
+    // Both queries must be committed before either answer.
+    for _ in 0..2 {
+        let left = receipt_record(a);
+        let right = receipt_record(b);
+        receive_progress(a, &right);
+        receive_progress(b, &left);
+    }
+}
+
+// #3530, hgl_std#134 review 14225. No local drain or byte credit return.
+// Six ordinary entries, a query and an answer in each direction. Try
+// both tight slots and the proposed eight 512-byte slots with envelopes.
+#[test]
+fn cumulative_receipts_unblock_six_offers_each_way() {
+    assert!(
+        Mux::new(
+            Settings {
+                receipt_slots: 8,
+                ..assembly()
+            },
+            SessionId(9),
+            ProcessId(1),
+            ProcessId(2)
+        )
+        .is_err()
+    );
+    for (envelope, control) in [(0, 8 * (HEADER + 12)), (38, 4096)] {
+        let block = HEADER + 12 + envelope;
+        let s = Settings {
+            control_bytes: control,
+            block_bytes: block,
+            queue_bytes: block + control,
+            receipt_slots: 8,
+            envelope_bytes: envelope,
+            ..assembly()
+        };
+        let (mut a, mut b) = pair(s);
+        let raw = a.open(NOW).unwrap();
+        let ids: Vec<_> = (0..7).map(|_| a.open_sized(NOW).unwrap()).collect();
+        for (i, id) in std::iter::once(&raw).chain(&ids).enumerate() {
+            if i == 6 {
+                round_trip(&mut a, &mut b);
+            }
+            assert_eq!(
+                b.receive_with_receipts(NOW, &receipt_record(&mut a)),
+                Ok(Some(Event::Opened(*id)))
+            );
+            assert_eq!(
+                a.receive_with_receipts(NOW, &receipt_record(&mut b)),
+                Ok(Some(Event::Accepted(*id)))
+            );
+        }
+        round_trip(&mut a, &mut b);
+        for m in [&mut a, &mut b] {
+            assert!(m.drained(NOW, 1).is_err());
+            m.ready(NOW, raw).unwrap();
+        }
+        let left = undrained(&mut a, raw, 8, 1);
+        let right = undrained(&mut b, raw, 8, 2);
+        checked(&mut a, &right, Event::Data(raw, &[2; 8]));
+        checked(&mut b, &left, Event::Data(raw, &[1; 8]));
+        let mut pending = vec![];
+        for &id in &ids {
+            for m in [&mut a, &mut b] {
+                m.offer(NOW, id, offer(8, 8)).unwrap();
+            }
+            if pending.len() < 6 {
+                pending.push((receipt_record(&mut a), receipt_record(&mut b)));
+            }
+        }
+        for (&id, (left, right)) in ids.iter().zip(pending) {
+            checked(&mut a, &right, Event::Declined(id));
+            checked(&mut b, &left, Event::Declined(id));
+        }
+        let answer = HEADER + 8 + envelope;
+        for m in [&mut a, &mut b] {
+            idle(m);
+            assert_eq!(m.queued(), answer + HEADER + 8 + envelope + 6 * block);
+        }
+        round_trip(&mut a, &mut b);
+        for m in [&mut a, &mut b] {
+            assert_eq!(m.queued(), answer);
+            assert_eq!(record_channel(&receipt_record(m)), Ok(ids[6]));
+        }
+    }
+}
+
+// #3530.3, hgl_std#134 review 14225. Model delayed slot turnover
+// independently of plentiful byte credit. All 20 are due at the burst
+// start and the single slot is already held. Reuse only on receipt.
+#[test]
+fn delayed_urgent_slot_reuse_is_a_separate_admission_limit() {
+    let ms = Duration::from_millis;
+    let mut budget = UrgentSlots::default();
+    assert_eq!(budget.admit(20, ms(500)).unwrap(), ms(441));
+    budget.drain = Duration::from_micros(50);
+    budget.extra = Duration::from_micros(950);
+    assert!(budget.admit(20, ms(4)).is_err());
+    assert!(UrgentSlots { count: 0, ..budget }.admit(1, ms(20)).is_err());
+    assert!(
+        UrgentSlots {
+            extra: Duration::MAX,
+            ..budget
+        }
+        .admit(1, ms(20))
+        .is_err()
+    );
+    let period = ms(20);
+    let bound = budget.admit(20, period).unwrap();
+    let (mut a, mut b) = pair(Settings::default());
+    let ids: Vec<_> = (0..20).map(|_| connect(&mut a, &mut b)).collect();
+    let mut free = NOW.after(ms(1));
+    let mut longest = Duration::ZERO;
+    for batch in 0..10 {
+        let due = NOW.after(period * batch);
+        for &id in &ids {
+            a.ready(free, id).unwrap();
+            let mut out = [0; 16384];
+            let n = a
+                .poll(free, &mut out, |chosen, buf| {
+                    assert_eq!(chosen, id);
+                    buf[..32].fill(batch as u8);
+                    Fill {
+                        written: 32,
+                        more: false,
+                    }
+                })
+                .unwrap()
+                .unwrap();
+            let last = free.after(budget.drain);
+            assert_eq!(
+                b.receive(last, &out[..n]),
+                Ok(Event::Data(id, &[batch as u8; 32]))
+            );
+            longest = longest.max(last.since(due));
+            assert!(last.since(due) <= bound);
+            free = last.after(budget.extra);
+            a.drained(free, n).unwrap();
+            b.taken(free, id, 32).unwrap();
+            assert_eq!(
+                a.receive(free, &control(&mut b, free).unwrap()),
+                Ok(Event::Credit(id))
+            );
+        }
+    }
+    assert_eq!(longest, bound);
+}
+
+// #3530.5. Repeated peer queries share the burst limit when data fits.
+// The second answer still leaves after the intervening data block.
+#[test]
+fn progress_uses_control_turns_while_data_fits() {
+    let (mut a, mut b) = pair(Settings {
+        receipt_slots: 8,
+        control_burst: 1,
+        ..small()
+    });
+    let id = a.open(NOW).unwrap();
+    checked(&mut b, &receipt_record(&mut a), Event::Opened(id));
+    checked(&mut a, &receipt_record(&mut b), Event::Accepted(id));
+    a.ready(NOW, id).unwrap();
+    b.request_progress(NOW).unwrap();
+    receive_progress(&mut a, &receipt_record(&mut b));
+    receive_progress(&mut b, &receipt_record(&mut a));
+    b.request_progress(NOW).unwrap();
+    receive_progress(&mut a, &receipt_record(&mut b));
+    let msg = undrained(&mut a, id, 8, 9);
+    checked(&mut b, &msg, Event::Data(id, &[9; 8]));
+    receive_progress(&mut b, &receipt_record(&mut a));
 }
