@@ -19,6 +19,7 @@ use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::pieces::{Found, Used, blocked};
+use hgl_lower::runs::bare_refusal;
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, unsupported};
@@ -233,8 +234,8 @@ fn written_test(
     let mut test = Piece::default();
     let mut statements = Vec::new();
     match lowered.runs.bare(lowered.program, module, index) {
-        Err(refused) => {
-            test = Piece::left_out(refused.at, refused.what);
+        Err(at) => {
+            test = Piece::left_out(at, bare_refusal(lowered.program, module, index, at));
         }
         Ok(planned) => {
             for (at, plan) in planned {

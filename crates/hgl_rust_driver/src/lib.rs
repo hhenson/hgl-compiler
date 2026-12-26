@@ -24,7 +24,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Category, Diagnostics, Severity};
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::case_outcome::{CaseOutcome, place};
 use hgl_driver::cases::{Action, NativeTest, TestCase};
@@ -65,7 +65,11 @@ impl TargetDriver for HglRust {
         out: &Path,
     ) -> ExitCode {
         let lowered = lower(program, &mut diagnostics);
-        if diagnostics.has_errors() {
+        // RUN-2: a build error can belong to an admitted run.
+        let rejected = diagnostics.as_slice().iter().any(|diagnostic| {
+            diagnostic.severity == Severity::Error && diagnostic.category != Category::Build
+        });
+        if rejected {
             progress::end();
             println!("nothing written: the program is rejected");
             return print_diagnostics(sources, diagnostics);
@@ -152,7 +156,7 @@ fn transpiled(program: &Program, diagnostics: &mut Diagnostics) -> Output {
     hgl_rust::transpile(&lower(program, diagnostics), diagnostics)
 }
 
-/// Lowers the program and reports its language and admission errors.
+/// Lowers the program and collects language, admission and build diagnostics.
 fn lower<'a>(program: &'a Program, diagnostics: &mut Diagnostics) -> Lowered<'a> {
     progress::begin(Phase::Lowering);
     hgl_lower::lower(program, CALLABLE_LIMITS, RETURNING_PASSES, diagnostics)

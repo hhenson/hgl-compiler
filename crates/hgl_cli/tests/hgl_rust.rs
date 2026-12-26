@@ -4,8 +4,9 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use common::{argument, hgl_in, scratch, text, write};
@@ -46,6 +47,18 @@ impl Demo {
         );
         let set = [("HGL_NATIVE_CACHE", &*cache), ("PATH", &*path)];
         hgl_in(arguments, &set, &[])
+    }
+
+    /// Runs `hgl emit` for the Rust target.
+    fn emit(&self, source: &str, out: &Path) -> Output {
+        self.hgl(&[
+            "emit",
+            source,
+            "--target",
+            "hgl-rust",
+            "--out",
+            &argument(out),
+        ])
     }
 }
 
@@ -125,15 +138,7 @@ fn a_test_that_binds_is_not_run() {
 fn a_program_is_not_emitted() {
     let demo = Demo::new("emit");
     let out = demo.directory.join("out");
-    let written_to = argument(&out);
-    let output = demo.hgl(&[
-        "emit",
-        &demo.source,
-        "--target",
-        "hgl-rust",
-        "--out",
-        &written_to,
-    ]);
+    let output = demo.emit(&demo.source, &out);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(&output.stdout),
@@ -158,14 +163,7 @@ fn emit_attributes_an_unbound_service_to_program_rejection() {
          test unbound { eval client(1) }\n",
     );
     let out = demo.directory.join("out");
-    let output = demo.hgl(&[
-        "emit",
-        &source,
-        "--target",
-        "hgl-rust",
-        "--out",
-        &argument(&out),
-    ]);
+    let output = demo.emit(&source, &out);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(&output.stdout),
@@ -178,6 +176,92 @@ fn emit_attributes_an_unbound_service_to_program_rejection() {
     );
     assert!(!said.contains("target.unsupported"), "{said}");
     assert!(!out.exists());
+}
+
+/// SVC-39: a run whose cycle is decided during wiring passes admission.
+#[test]
+fn emit_reports_wired_service_timing_as_a_build_error() {
+    let demo = Demo::new("wired_timing");
+    let source = write(
+        &demo.directory,
+        "wired_timing.hgl",
+        "module timing
+feed a() -> i64
+fn one() -> i64 { when { return 1 } }
+const fn deep() -> bool {
+    var n = 0
+    while n < 1_000_000 { n += 1 }
+    return n > 5
+}
+adaptor x{deep: bool} serves a { a = if deep { a() } else { one() } }
+test t {
+    bind x{deep: deep()}
+    eval one()
+}
+",
+    );
+    let out = demo.directory.join("out");
+    let output = demo.emit(&source, &out);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "nothing written: the hgl-rust target does not write all of the program yet\n"
+    );
+    let said = text(&output.stderr);
+    assert!(
+        said.contains("error[build/services.wired_timing]"),
+        "{said}"
+    );
+    assert!(said.contains("error[build/target.unsupported]"), "{said}");
+    assert!(!out.exists());
+}
+
+/// A filtered run keys its cache by the complete source inventory (TST-15).
+#[test]
+fn a_filtered_run_keys_its_workspace_by_the_source_inventory() {
+    let demo = Demo::new("workspace_key");
+    let root = demo.directory.join("src");
+    let source = write(
+        &root,
+        "m.hgl",
+        "module m\nfn kept(x: i64) -> i64 => x\ntest runs { eval kept([1]) }\n",
+    );
+    let roots = argument(&root);
+    let workspaces = || {
+        let output = demo.hgl(&[
+            "test",
+            &roots,
+            "--target",
+            "hgl-rust",
+            "--test-path",
+            &source,
+        ]);
+        let said = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{said}\n{}",
+            text(&output.stderr)
+        );
+        assert!(said.contains("not run  executable  m::runs"), "{said}");
+        // The workspace is written before the driver looks for Cargo.
+        fs::read_dir(demo.cache.join("hgl-rust"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.join("Cargo.toml").is_file())
+            .collect::<BTreeSet<_>>()
+    };
+    let first = workspaces();
+    assert_eq!(first.len(), 1);
+    write(
+        &root,
+        "extra.hgl",
+        "module extra\nfn added(x: i64) -> i64 => x\n",
+    );
+    let changed = workspaces();
+    assert_eq!(changed.len(), 2);
+    assert!(first.is_subset(&changed));
+    assert_eq!(workspaces(), changed);
 }
 
 /// The commands that the target has not got yet say so, with status 2, and

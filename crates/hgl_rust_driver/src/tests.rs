@@ -430,9 +430,10 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
         .unwrap()
         .write(&checked.output)
         .unwrap();
-    // Nor does Cargo or the compiler warn of anything.
-    assert_eq!(cargo_by_hand(directory.path(), "test"), "");
+    // Build the program from a fresh workspace before running its tests.
+    assert_eq!(built_by_hand(directory.path()), "");
     assert!(directory.path().join("target/debug").is_dir());
+    assert_eq!(cargo_by_hand(directory.path(), "test"), "");
 
     let broken = checked.with(SCALAR, "const FILE: &str", "const FILE: i64");
     let reason = checked.run(&broken).unwrap_err();
