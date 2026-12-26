@@ -956,7 +956,7 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        let Some((_, condition)) = required(self.env.program, callee) else {
+        let Some((parameters, condition)) = required(self.env.program, callee) else {
             return false;
         };
         let mut conjuncts = Vec::new();
@@ -968,16 +968,23 @@ impl<'a> Typer<'a> {
         }) {
             return false;
         }
+        let raw_generics = generics;
         let generics: Vec<_> = generics
             .iter()
             .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let cycles_before = self.solver.cycles();
-        let Some((condition, Some(false), _)) =
-            self.requires_told_with_packs(callee, &generics, type_packs, None)
-        else {
-            return false;
-        };
+        let direct_false = matches!(
+            self.requires_told_with_packs(callee, &generics, type_packs, None),
+            Some((_, Some(false), _))
+        );
+        if !direct_false {
+            let declared = &self.env.program.modules[callee.0].declarations[callee.1];
+            let mut trial = raw_generics.to_vec();
+            if !self.bind_value_conjuncts(declared, parameters, type_packs, &mut trial, true) {
+                return false;
+            }
+        }
         // GEN-16: a cycle found under the test is its rejection,
         // already reported where the test began.
         if self.solver.cycles() > cycles_before {
@@ -991,6 +998,63 @@ impl<'a> Typer<'a> {
             self.reject(report, callee, &generics, type_packs);
         }
         true
+    }
+
+    /// Evaluates whether `declaration`'s `requires` holds (`Some(true)`), is
+    /// refuted (`Some(false)`), or remains open (`None`) under a trial
+    /// generic binding `found` and `packs` without mutating solver state
+    /// (GEN-3c, GEN-10b).
+    fn condition_holds_for_binding(
+        &self,
+        target: (usize, usize),
+        condition: &SourceUse,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        found: &[Option<Argument>],
+    ) -> Option<bool> {
+        let program = self.env.program;
+        let arguments: Vec<Argument> = generics
+            .iter()
+            .zip(found)
+            .map(|(parameter, bound)| {
+                bound.clone().unwrap_or_else(|| match parameter.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .map(solving::resolved_argument)
+            .collect();
+        // Leave named calls to admission. A trial only discards a
+        // witness that the known arguments already rule out.
+        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
+            self.source_constant(node, ty).ok()
+        };
+        let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
+            equal_operands((left, right), generics, given, (program, &self.constants))
+        };
+        let caller_pack = |pack: Location| self.stated_pack(pack);
+        let unvalued = Cell::new(None);
+        requires_holds(
+            program,
+            target,
+            &arguments,
+            condition,
+            &Told {
+                stated: &[],
+                value_types: &[],
+                used_value_type: None,
+                options: &[],
+                constant: &constant,
+                equal: &equal,
+                callable: &|_| None,
+                quantified: &|_, _, _| None,
+                unvalued: &unvalued,
+                open_alternatives: false,
+                type_packs: packs,
+                caller_pack: &caller_pack,
+                member_fault: None,
+            },
+        )
     }
 
     /// Each member of `combination`, by the generic parameter it is of:
@@ -1156,7 +1220,7 @@ impl<'a> Typer<'a> {
                 callee,
                 at,
                 condition,
-                "the analyser's limit on combinations of stated requirements was reached",
+                TRIAL_LIMIT,
             ));
             return !reflected;
         }
@@ -1209,7 +1273,7 @@ impl<'a> Typer<'a> {
                     callee,
                     at,
                     condition,
-                    "the analyser's limit on combinations of stated requirements was reached",
+                    TRIAL_LIMIT,
                 ));
                 return !reflected;
             };
@@ -4024,6 +4088,18 @@ pub(super) fn declared_requirement(
     )
 }
 
+/// Locates `(module_index, declaration_index)` for `target` in `program`.
+fn declaration_index(program: &Program, target: &Declaration) -> Option<(usize, usize)> {
+    program.modules.iter().enumerate().find_map(|(m, unit)| {
+        unit.declarations
+            .iter()
+            .position(|d: &Declaration| {
+                std::ptr::eq(d, target) || (d.at == target.at && d.name == target.name)
+            })
+            .map(|d| (m, d))
+    })
+}
+
 /// Whether `condition`, the `requires` of `declaration` of `module`,
 /// holds with `generics` for the declaration's generic parameters
 /// (GEN-3). `None` when it cannot be told: a generic argument is not
@@ -4119,6 +4195,17 @@ fn requires_holds(
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
+        // GEN-10b, GEN-15a: inside a quantifier, keep a bare value
+        // parameter on the constant comparison path. Its written name
+        // alone is not a symbolic type.
+        if !keys.is_empty()
+            && let Type::Parameter { at, .. } = &read.ty
+            && parameters
+                .iter()
+                .any(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
+        {
+            return None;
+        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
@@ -4202,7 +4289,7 @@ fn requires_holds(
     // GEN-7c: a few forms are read by every instance. Any other condition is
     // read below, all of it.
     let packs = (pack_types.bindings(), &pack as &_);
-    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs) {
+    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map) {
         return held;
     }
     holds_with_packs(
@@ -4285,6 +4372,10 @@ fn answered(
     }
     laws
 }
+
+/// GEN-7c.2: no proof when the search cannot cover the admitted choices.
+pub(super) const TRIAL_LIMIT: &str =
+    "the analyser's limit on combinations of stated requirements was reached";
 
 /// Why a condition is not told for want of a law (GEN-18b).
 const LAW_UNKNOWN: &str = "the function's declared law is not known for this call";
@@ -4457,7 +4548,7 @@ fn unjudged(
 
 /// A condition that cannot be judged has the diagnostic of an unmet
 /// requirement and says why this compiler cannot tell whether it holds.
-fn untold_with_reason(
+pub(super) fn untold_with_reason(
     program: &Program,
     (module, declaration): (usize, usize),
     at: Location,
