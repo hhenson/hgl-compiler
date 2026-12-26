@@ -122,15 +122,16 @@ impl Files {
 
     fn scan(roots: BTreeSet<PathBuf>, toolchain: Option<PathBuf>) -> Result<Self, String> {
         let mut scanned = ScannedFiles::default();
-        let mut outputs = BuildOutputs {
-            // The cache prefix can be a symlink. Resolve it without giving a
-            // symlink at the entry itself ownership of its target.
-            selected_toolchain: toolchain.as_ref().and_then(|entry| {
-                let parent = fs::canonicalize(entry.parent()?).ok()?;
-                Some(parent.join(entry.file_name()?))
-            }),
-            ..BuildOutputs::default()
-        };
+        let mut outputs = BuildOutputs::default();
+        // Resolve the cache prefix for sibling ownership checks (#2543).
+        // A symlink at the selected entry itself must not own its target.
+        if let Some(entry) = &toolchain
+            && let Some(parent) = entry.parent()
+            && let Ok(root) = fs::canonicalize(parent)
+        {
+            outputs.selected_toolchain = entry.file_name().map(|name| root.join(name));
+            outputs.toolchains_root = Some(root);
+        }
         for root in roots.iter().filter(|root| root.is_dir()) {
             read_directory(
                 root,
@@ -1281,6 +1282,61 @@ mod tests {
 
         assert!(!without_selection.unchanged().unwrap());
         assert!(selected.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #2543: another build can prepare a sibling toolchain
+    /// between the provider scan and validation, visible through two aliases.
+    #[cfg(unix)]
+    #[test]
+    fn linked_cache_siblings_keep_provider_inputs_stable() {
+        use std::os::unix::fs::symlink;
+
+        let project = tempdir().unwrap();
+        let root = project.path().join("native/hgraph");
+        let cache = project.path().join("cache");
+        let store = project.path().join("store");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&cache).unwrap();
+        fs::create_dir(&store).unwrap();
+        symlink("../..", root.join("up")).unwrap();
+        symlink("../store", cache.join("toolchains")).unwrap();
+        let locked = |key: &str| {
+            let entry = store.join(key);
+            fs::create_dir(&entry).unwrap();
+            fs::write(entry.join(LOCK), "").unwrap();
+            entry
+        };
+        let header = locked("1111111111111111").join("config.h");
+        fs::write(&header, "first").unwrap();
+        let selected = sdk::toolchain_directory(&cache, "2222222222222222");
+        let scan = || Files::scan(BTreeSet::from([root.clone()]), Some(selected.clone())).unwrap();
+        let cold = scan();
+
+        let marked = locked("3333333333333333");
+        fs::write(
+            marked.join(".hgl-toolchain"),
+            "HGL hgraph toolchain cache\n",
+        )
+        .unwrap();
+        fs::write(marked.join("runtime.a"), "in progress").unwrap();
+        cold.validate().unwrap();
+        let prepared = locked("4444444444444444");
+        fs::write(
+            prepared.join("description.json"),
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        )
+        .unwrap();
+        cold.validate().unwrap();
+
+        let warm = scan();
+        let paths: Vec<_> = warm.input_paths().map(|input| &input.path).collect();
+        let expected = ["up/cache/toolchains", "up/store"]
+            .map(|alias| root.join(alias).join("1111111111111111/config.h"));
+        assert_eq!(paths, expected.each_ref());
+        fs::write(marked.join("runtime.a"), "finished").unwrap();
+        warm.validate().unwrap();
+        fs::write(header, "second").unwrap();
+        assert!(warm.validate().is_err());
     }
 
     /// NATIVE-7, #3477: generation rechecks the snapshot after toolchain
