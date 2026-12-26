@@ -33,6 +33,7 @@
 //! - [`Ref`] is a result that names an endpoint, and [`Wiring::follow`] what
 //!   leads its readers there (`refs`). A member of a `map` that follows a key of
 //!   a dictionary around it wakes for that key alone (`wants`).
+//! - [`Source`] drives a source body from one [`Yield`] to the next.
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
 //!   of a list, each at its time (`replay`). A test gives its traces so.
 //!
@@ -90,6 +91,7 @@ mod replay;
 mod run;
 mod sched;
 mod scheduler;
+mod source;
 mod store;
 #[allow(unsafe_code, reason = "establishes which types may lie in a frame")]
 mod stored;
@@ -120,6 +122,7 @@ pub use refs::{Keyed, Named, Ref};
 pub use run::Run;
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
+pub use source::{Source, Yield};
 pub use store::Store;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
