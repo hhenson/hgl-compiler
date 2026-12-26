@@ -1803,9 +1803,13 @@ pub(in crate::values) fn unjudged_candidate(
     }: Unjudged,
     at: Location,
 ) -> Diagnostic {
-    let condition = program.modules[module].declarations[declaration]
-        .requirement(program)
-        .expect("only a candidate that states a `requires` is not judged");
+    let condition = program.modules[module].declarations[declaration].requirement(program);
+    // ERR-9: an option can fail before the candidate's guard is tested,
+    // including when it has no guard to supply a related location.
+    if condition.is_none() && unvalued == Some(Unvalued::FailedOption) {
+        return Unvalued::failed_option(at);
+    }
+    let condition = condition.expect("a condition is required to report an unjudged guard");
     match unvalued {
         Some(why) => why.report(program, (module, declaration), at, &condition),
         None => unjudged(program, (module, declaration), at, &condition),

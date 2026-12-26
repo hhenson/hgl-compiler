@@ -5,9 +5,9 @@
 use super::{OperatorRef, RequirementType, SourceUse, names_value_parameter};
 use crate::body::{TokenSite, terms::Role as InputRole};
 use crate::constant::{Fault, Typed};
-use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, Phase, Program};
 use crate::program_tables::{Given, Key, OptionReadings};
+use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Scalar, Signature,
     Type,
@@ -20,6 +20,38 @@ use crate::values::requirement_solver::{Asking, RequiredOption};
 use crate::{TestCandidateScope, codes, error};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
+
+/// EXPR-9, GEN-2b: use the common type of a written list's entries
+/// when no place was given. Preserve the raw values for R3, and let
+/// fitting reject entries that cannot take the inferred type.
+fn option_input_type(value: &Typed) -> Option<Type> {
+    let mut ty = value.ty()?.clone();
+    if value.parts.is_empty() || whole(&ty) {
+        return Some(ty);
+    }
+    match &mut ty {
+        Type::List { element, .. } => {
+            let entries: Vec<_> = value.parts.iter().filter_map(option_input_type).collect();
+            let known: Vec<_> = entries.iter().collect();
+            let null = value
+                .parts
+                .iter()
+                .any(|part| matches!(part.value, ConstantValue::Null));
+            if let Some(common) = crate::values::lifting::sequence_element(&known, null) {
+                **element = common;
+            }
+        }
+        Type::Tuple(types) => {
+            for (ty, part) in types.iter_mut().zip(&value.parts) {
+                if let Some(actual) = option_input_type(part) {
+                    *ty = actual;
+                }
+            }
+        }
+        _ => {}
+    }
+    Some(ty)
+}
 
 impl RequiredOption {
     /// The argument a call that gives this option has for it. `public` and
@@ -45,6 +77,9 @@ pub(super) enum Declared {
     Nowhere,
 }
 
+/// GEN-16i: the type of an option under the other stated bindings.
+type StatedPlace<'a> = dyn Fn(&Signature, usize) -> Option<Type> + 'a;
+
 /// How `operator` and its candidates, of either kind, declare the option
 /// `name` (GEN-16h, conditions 2 and 4).
 pub(super) fn declared(
@@ -52,7 +87,7 @@ pub(super) fn declared(
     scope: Option<TestCandidateScope>,
     operator: OperatorRef,
     name: &str,
-    stated: Option<(&Typer<'_>, &[Type], Option<&Type>)>,
+    stated: Option<&StatedPlace<'_>>,
 ) -> Declared {
     let Some(Detail::Callable(public)) = program.modules[operator.module]
         .details
@@ -70,9 +105,7 @@ pub(super) fn declared(
                     && let GenericKind::Value(ty) = &signature.generics[index].kind
                 {
                     let ty = stated
-                        .and_then(|(typer, operands, arrow)| {
-                            typer.stated_option_type(signature, ty, operands, arrow)
-                        })
+                        .and_then(|place| place(signature, index))
                         .unwrap_or_else(|| ty.clone());
                     if !types.contains(&ty) {
                         types.push(ty);
@@ -210,7 +243,7 @@ pub(super) fn check_options(
                 let read = crate::constant::typed((given.owner, given.used), Some(ty), &context);
                 // EXPR-5, ERR-9: an open slot may still select float
                 // arithmetic. Report failure only in a settled context.
-                if !names_parameter(ty) && read.as_ref().is_ok_and(Typed::evaluation_failed) {
+                if !mentions_any(ty) && read.as_ref().is_ok_and(Typed::evaluation_failed) {
                     failed = true;
                     continue;
                 }
@@ -289,11 +322,14 @@ impl Typer<'_> {
     fn stated_option_type(
         &self,
         signature: &Signature,
-        pattern: &Type,
-        operands: &[Type],
-        arrow: Option<&Type>,
+        index: usize,
+        (operands, arrow): (&[Type], Option<&Type>),
+        siblings: &[(String, Type)],
     ) -> Option<Type> {
-        if !names_parameter(pattern) {
+        let GenericKind::Value(pattern) = &signature.generics[index].kind else {
+            return None;
+        };
+        if !mentions_any(pattern) {
             return None;
         }
         let mut found = vec![None; signature.generics.len()];
@@ -301,9 +337,18 @@ impl Typer<'_> {
         crate::values::requests::from_place(signature, arrow, &mut found);
         let inputs = requirement_inputs(signature, operands, &[]);
         self.infer_operator_inputs(signature, &mut found, &inputs);
+        // GEN-12: earlier declared options bind first, even if the
+        // requirement writes them in reverse order.
+        for sibling in &signature.generics[..index] {
+            if let GenericKind::Value(ty) = &sibling.kind
+                && let Some((_, actual)) = siblings.iter().find(|(name, _)| *name == sibling.name)
+            {
+                crate::values::unification::infer(ty, actual, &signature.generics, &mut found);
+            }
+        }
         let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
         let ty = crate::values::inference::generic_value_place(pattern, &own, &found);
-        (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+        (whole(&ty) && !mentions_any(&ty)).then_some(ty)
     }
 
     /// GEN-16c, EXPR-5: a use can widen to a stated type. Read literal
@@ -330,6 +375,7 @@ impl Typer<'_> {
                 (&supplied.given, &expected.given),
                 (Argument::Type(_), Argument::Type(_))
             ) && (self.admits(&expected.ty, &supplied.ty)
+                || crate::values::fit::fixed_list_for_parameter(&expected.ty, &supplied.ty)
                 || given.iter().any(|argument| {
                     argument.key.name() == Some(supplied.name.as_str())
                         && (argument.by_place || is_integer_literal(&argument.value))
@@ -367,7 +413,7 @@ impl Typer<'_> {
             .filter(|read| !read.evaluation_failed())
             .and_then(|value| {
                 Some((
-                    value.ty()?.clone(),
+                    option_input_type(&value)?,
                     Constant {
                         text: text.clone(),
                         value: value.value,
@@ -378,7 +424,7 @@ impl Typer<'_> {
         let mut failed = Vec::new();
         for ty in types {
             let Ok(value) = read(Some(&ty)) else { continue };
-            if value.evaluation_failed() && !names_parameter(&ty) {
+            if value.evaluation_failed() && !mentions_any(&ty) {
                 failed.push(ty);
                 continue;
             }
@@ -394,7 +440,7 @@ impl Typer<'_> {
         }
         let scope = fits
             .iter()
-            .any(|(ty, _)| names_parameter(ty) || !whole(ty))
+            .any(|(ty, _)| mentions_any(ty) || !whole(ty))
             .then(|| {
                 parameters
                     .iter()
@@ -431,14 +477,29 @@ impl Typer<'_> {
     ) -> Option<Asking> {
         let program = self.env.program;
         let mut options = Vec::new();
-        for (name, node) in written_options(call) {
+        let written_options = written_options(call);
+        let mut siblings = Vec::new();
+        if stated.is_some() && written_options.len() > 1 {
+            for (name, node) in &written_options {
+                if let Some((ty, _)) = self
+                    .required_option_readings(node, Vec::new(), parameters, bound)
+                    .original
+                {
+                    siblings.push((name.text.to_string(), ty));
+                }
+            }
+        }
+        let place = |signature: &Signature, index| {
+            self.stated_option_type(signature, index, stated?, &siblings)
+        };
+        for (name, node) in written_options {
             let mut readings = None;
             let (given, ty) = match declared(
                 program,
                 self.env.test_candidates,
                 operator,
                 &name.text,
-                stated.map(|(types, arrow)| (self, types, arrow)),
+                Some(&place),
             ) {
                 Declared::Constant(types) => {
                     let read = self.required_option_readings(&node, types, parameters, bound);
@@ -660,7 +721,7 @@ impl Typer<'_> {
         Some(read.and_then(|read| {
             let failed = read.evaluation_failed();
             let value = crate::constant::fit(read, expected, self.env.program)?;
-            if failed && expected.is_some_and(|ty| whole(ty) && !names_parameter(ty)) {
+            if failed && expected.is_some_and(|ty| whole(ty) && !mentions_any(ty)) {
                 return Err(Fault::Failed);
             }
             Ok(value)

@@ -39,7 +39,7 @@ use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
-pub(super) use omitted_arguments::Omitted;
+pub(super) use omitted_arguments::{Omitted, resolve_option_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
@@ -2937,12 +2937,14 @@ pub(super) fn result_for_inputs<'a>(
         .filter_map(|(parameter, operand)| Some((&parameter.ty, operand?)))
         .filter(|(pattern, _)| {
             matches!(
-                pattern,
-                Type::List { .. }
-                    | Type::Set(_)
-                    | Type::Dict { .. }
-                    | Type::Tuple(_)
-                    | Type::Named { .. }
+                super::fit::not_null(Some(pattern)),
+                Some(
+                    Type::List { .. }
+                        | Type::Set(_)
+                        | Type::Dict { .. }
+                        | Type::Tuple(_)
+                        | Type::Named { .. }
+                )
             )
         })
         .collect();
@@ -3751,6 +3753,17 @@ pub(super) struct Condition<'c> {
 }
 
 impl Unvalued {
+    /// ERR-9: a failed option can belong to an unguarded candidate.
+    fn failed_option(at: Location) -> Diagnostic {
+        error(
+            Category::Type,
+            codes::CONSTANT_FAILURE,
+            at,
+            "evaluating an option in the requirement fails for these arguments".to_string(),
+            "ERR-9",
+        )
+    }
+
     /// ERR-9, GEN-8c: a known failure precedes candidate admission.
     fn report(
         self,
@@ -3760,14 +3773,8 @@ impl Unvalued {
         condition: &SourceUse,
     ) -> Diagnostic {
         if self == Self::FailedOption {
-            error(
-                Category::Type,
-                codes::CONSTANT_FAILURE,
-                at,
-                "evaluating an option in the requirement fails for these arguments".to_string(),
-                "ERR-9",
-            )
-            .with_related(condition.at(), "the requirement that gives the option")
+            Self::failed_option(at)
+                .with_related(condition.at(), "the requirement that gives the option")
         } else {
             untold(program, callee, at, condition)
         }

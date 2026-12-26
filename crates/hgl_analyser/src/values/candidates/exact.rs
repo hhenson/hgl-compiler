@@ -28,6 +28,13 @@ impl<'a> Typer<'a> {
                     // TYPE-14: a parameter's `?` that marks omission is
                     // no part of what it takes.
                     let (left, right) = (left.omission_removed(), right.omission_removed());
+                    if matches!(left_place, Place::Generic(_))
+                        && matches!(right_place, Place::Generic(_))
+                        && let Some(node) = &argument.node
+                        && node.view().ungrouped().aggregate().is_some()
+                    {
+                        return order.and(option_entry_match(node.view(), left, right));
+                    }
                     // FN-3: a candidate that takes an ordinary value as it
                     // is outranks one that has it wired into an atomic; two
                     // that wire it rank by what their atomics hold.
@@ -82,13 +89,14 @@ impl<'a> Typer<'a> {
         if !whole(expected) {
             return None;
         }
-        if argument.by_place {
-            // GEN-5l, condition 6: a `.member` is of the type it is given
-            // to, and a `?` on that type widens it (TYPE-7).
-            let member = || argument.node.as_ref().is_some_and(writes_member);
+        // GEN-5l.6, TYPE-7: a `.member` takes its enum from each place.
+        // A requirement witness has the source but no literal HIR.
+        let member = (argument.by_place || argument.constant.is_some())
+            && argument.node.as_ref().is_some_and(writes_member);
+        if argument.by_place || member {
             return self
                 .written_widening(&argument.value, expected, widening)
-                .or_else(|| member().then_some(matches!(expected, Type::Nullable(_))));
+                .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))));
         }
         // GEN-5d: lifting passes an atomic as its payload and a window as
         // the list it reads as, and neither is a widening (TYPE-9, TYPE-11).
@@ -179,6 +187,40 @@ impl<'a> Typer<'a> {
             || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
+    }
+}
+
+/// GEN-5l.2,6: once both candidates admit an aggregate, each written
+/// entry compares its own places. Integer-to-float is settled by R3/R7.
+fn option_entry_match(node: crate::values::Written<'_>, left: &Type, right: &Type) -> Specific {
+    use crate::body::terms::Aggregate;
+    let node = node.ungrouped();
+    let widened = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Scalar(Scalar::Any));
+    let order = match (widened(left), widened(right)) {
+        (true, false) => Specific::Less,
+        (false, true) => Specific::More,
+        _ => Specific::Same,
+    };
+    match (
+        node.aggregate(),
+        not_null(Some(left)),
+        not_null(Some(right)),
+    ) {
+        (
+            Some(Aggregate::Sequence),
+            Some(Type::List { element: a, .. }),
+            Some(Type::List { element: b, .. }),
+        ) => node.entries().fold(order, |order, entry| {
+            order.and(option_entry_match(entry, a, b))
+        }),
+        (Some(Aggregate::Product), Some(Type::Tuple(a)), Some(Type::Tuple(b))) => node
+            .entries()
+            .zip(a)
+            .zip(b)
+            .fold(order, |order, ((entry, a), b)| {
+                order.and(option_entry_match(entry, a, b))
+            }),
+        _ => order,
     }
 }
 

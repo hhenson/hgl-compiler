@@ -1936,10 +1936,7 @@ impl<'a> Typer<'a> {
         }
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        resolve_option_defaults(&public.generics, &mut found, |index, generic, found| {
-            let constant = self.default_constant(declaration, generic)?;
-            defaulted_argument(self.env.program, constant, index, &own, found)
-        });
+        self.resolve_public_defaults(declaration, public, &own, &mut found);
         public
             .generics
             .iter()
@@ -2439,7 +2436,7 @@ impl<'a> Typer<'a> {
         let untold = admitted.untold || !pending.is_empty();
         let unjudged = pending.iter().find_map(|chosen| chosen.unjudged);
         if widening && selected.len() > 1 {
-            Self::prefer_widened(&mut selected, given);
+            self.prefer_widened(&mut selected, given);
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
@@ -2496,7 +2493,7 @@ impl<'a> Typer<'a> {
     /// `selected` is the tied candidates, and is left as it is where
     /// they differ in anything else, or no one of them widens every
     /// literal.
-    fn prefer_widened(selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
+    fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
         if selected
             .iter()
             .any(|chosen| chosen.taken.result != selected[0].taken.result)
@@ -2504,8 +2501,8 @@ impl<'a> Typer<'a> {
             return;
         }
         // GEN-5h.4: ignore places on which all candidates agree. A
-        // requirement has no literal HIR, but each chosen instance
-        // records the value fitted to its generic option.
+        // generic option has a fitted value in each chosen instance,
+        // both for a written call and for a requirement without HIR.
         let mut widest: Vec<usize> = (0..selected.len()).collect();
         for (position, argument) in given.iter().enumerate() {
             let types: Vec<_> = selected
@@ -2517,7 +2514,7 @@ impl<'a> Typer<'a> {
             if types.iter().all(|ty| *ty == types[0]) {
                 continue;
             }
-            if argument.constant.is_some() {
+            if matches!(selected[0].bound[position], Place::Generic(_)) {
                 // GEN-5h.2,4: a winning reading must take every differing
                 // entry as float. Comparing the fitted trees also handles
                 // crossed tuples, where no candidate widens every entry.
@@ -2548,7 +2545,13 @@ impl<'a> Typer<'a> {
                 return;
             }
         }
-        if let [only] = widest[..] {
+        // GEN-5e.3: a literal preference cannot reverse opposite
+        // exact matches. Compare just the proposed winner with its peers.
+        if let [only] = widest[..]
+            && selected.iter().all(|other| {
+                self.exact_match(&selected[only], other, given, true) == Specific::Same
+            })
+        {
             let chosen = selected.swap_remove(only);
             selected.clear();
             selected.push(chosen);
@@ -2975,6 +2978,17 @@ impl<'a> Typer<'a> {
         if matches!(place, Place::Generic(_))
             && let Some(readings) = &given.constant
         {
+            // TYPE-10: a name keeps its declared list sizes at every
+            // depth. Only a written aggregate can take new entry places.
+            if given
+                .node
+                .as_ref()
+                .is_some_and(|node| node.ungrouped().is_name())
+                && let Some((actual, _)) = &readings.original
+                && !self.admits(ty, actual)
+            {
+                return false;
+            }
             let value = match self.option_constant(given, Some(ty)) {
                 Some(Ok(value)) => value,
                 Some(Err(Fault::Failed)) => return true,
@@ -4727,30 +4741,6 @@ fn instance<'s>(
     Some(trial)
 }
 
-/// GEN-2d.3,5: a default can name a later parameter. Resolve each
-/// available default once. A cycle leaves its slots unresolved.
-fn resolve_option_defaults(
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-    mut resolve: impl FnMut(usize, &GenericParameter, &[Option<Argument>]) -> Option<Argument>,
-) {
-    loop {
-        let mut changed = false;
-        for (index, generic) in generics.iter().enumerate() {
-            if found[index].is_none()
-                && matches!(generic.kind, GenericKind::Value(_))
-                && let Some(value) = resolve(index, generic, found)
-            {
-                found[index] = Some(value);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-}
-
 /// GEN-2d, GEN-6f, GEN-16h: fit written options before resolving defaults.
 /// Return the defaulted slots and whether a written option failed (ERR-9).
 fn fit_option_values(
@@ -4783,7 +4773,7 @@ fn fit_option_values(
             .iter()
             .position(|place| *place == Place::Generic(index))
             && given[position].node.is_some()
-            && (names_parameter(ty)
+            && (crate::type_facts::mentions_any(ty)
                 || given[position]
                     .constant
                     .as_ref()
@@ -4794,11 +4784,14 @@ fn fit_option_values(
             // the type found by the candidate's output and operands.
             match typer.option_constant(argument, Some(&expected()))? {
                 Ok(value) => value,
+                // UNIT-13: written calls keep their own diagnostics, including
+                // a failure at the declaration of a named constant. Only a
+                // requirement witness can expose a new ERR-9 here.
+                Err(_) if argument.constant.is_none() => continue,
                 Err(Fault::Failed) => {
                     failed_option = true;
                     continue;
                 }
-                Err(_) if argument.constant.is_none() => continue,
                 Err(_) => return None,
             }
         } else {
@@ -4809,7 +4802,7 @@ fn fit_option_values(
         };
         option.value = value;
     }
-    resolve_option_defaults(generics, found, |index, generic, found| {
+    super::requirements::resolve_option_defaults(generics, found, |index, generic, found| {
         let (default, fails) = defaults(generic, found)?;
         if fails
             && let Some(bound) =
@@ -4850,6 +4843,45 @@ fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a T
             Some(destination)
         }
         _ => None,
+    }
+}
+
+/// GEN-2b, GEN-12: after the result and operands, each generic
+/// option can bind types and sizes in its own pattern. Follow declaration
+/// order even where the call names the options in another order.
+fn infer_option_bindings(
+    generics: &[GenericParameter],
+    (given, bound): (&[Given], &[Place]),
+    callback: Option<&CallbackRequest<'_>>,
+    found: &mut [Option<Argument>],
+) {
+    for (index, generic) in generics.iter().enumerate() {
+        let GenericKind::Value(ty) = &generic.kind else {
+            continue;
+        };
+        if let Some(position) = bound
+            .iter()
+            .position(|&place| place == Place::Generic(index))
+        {
+            let option = &given[position];
+            let actual = if option.constant.is_some()
+                && let Some(node) = &option.node
+            {
+                let mut actual = option.ty().clone();
+                super::inference::counted_option(ty, node.view(), &mut actual);
+                actual
+            } else {
+                super::inference::counted(ty, &option.value, option.ty().clone())
+            };
+            infer(ty, &actual, generics, found);
+        } else if let Some(option) = callback.and_then(|request| {
+            request
+                .values
+                .iter()
+                .find(|option| option.name == generic.name)
+        }) {
+            infer(ty, &option.ty, generics, found);
+        }
     }
 }
 
@@ -5107,33 +5139,12 @@ fn candidate_bindings(
         found[slot] = Some(Argument::Type(Type::Unknown));
     }
     type_packs.sort_by_key(|pack| pack.parameter);
-    // A generic value parameter's own type may name a type parameter:
-    // the `T` of `<T, const fallback: T>`. What the call gives it says
-    // what that is where the result and the parameters, which are
-    // declared to take the call's arguments, have not.
-    // GEN-12: in the order they are declared, whatever order the call
-    // writes them in.
-    for (index, generic) in generics.iter().enumerate() {
-        let GenericKind::Value(ty) = &generic.kind else {
-            continue;
-        };
-        let argument_type = bound
-            .iter()
-            .position(|&place| place == Place::Generic(index))
-            .map(|position| given[position].ty())
-            .or_else(|| {
-                wanted
-                    .callback
-                    .as_ref()?
-                    .values
-                    .iter()
-                    .find(|option| option.name == generic.name)
-                    .map(|option| &option.ty)
-            });
-        if let Some(actual) = argument_type {
-            infer(ty, actual, generics, &mut found);
-        }
-    }
+    infer_option_bindings(
+        generics,
+        (given, bound),
+        wanted.callback.as_ref(),
+        &mut found,
+    );
     // GEN-6: "An option that selects among candidates is a generic
     // value parameter". One that neither the call nor an argument's
     // type says anything of takes its default (GEN-2). GEN-6: "a
