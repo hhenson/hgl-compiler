@@ -12,6 +12,8 @@
 #include <chrono>
 #include <limits>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -49,6 +51,79 @@ tenor business(i64 count) {
 /// The text of `value` (TEN-9).
 std::string text(const tenor& value) {
     return hglrt::convert_tenor(value);
+}
+
+// The same operands and expected results as hgl_value_rules/src/tests/tenors.rs.
+constexpr const char* shared_cases =
+#include "tenor_cases.inc"
+    ;
+
+tenor read_tenor(const std::string& raw) {
+    if (raw.starts_with('B')) {
+        return business(std::stoll(raw.substr(1)));
+    }
+    const auto comma = raw.find(',');
+    if (comma == std::string::npos) {
+        throw std::invalid_argument("invalid tenor: " + raw);
+    }
+    return months(std::stoll(raw.substr(0, comma)), std::stoll(raw.substr(comma + 1)));
+}
+
+// Check counts independently of the TEN-9 conversion under test.
+std::string counts(const tenor& value) {
+    if (value.is_business()) {
+        return "B" + std::to_string(value.business());
+    }
+    return std::to_string(value.months()) + "," + std::to_string(value.days());
+}
+
+date read_date(const std::string& raw) {
+    return date{std::chrono::sys_days{std::chrono::days{std::stoi(raw)}}};
+}
+
+std::string result_of(const std::string& op, const std::string& a, const std::string& b) {
+    if (op == "add") {
+        return counts(hglrt::add__tenor_tenor(read_tenor(a), read_tenor(b)));
+    }
+    if (op == "sub") {
+        return counts(hglrt::sub__tenor_tenor(read_tenor(a), read_tenor(b)));
+    }
+    if (op == "neg") {
+        return counts(hglrt::neg__tenor(read_tenor(a)));
+    }
+    if (op == "mul") {
+        return counts(hglrt::mul__tenor_i64(read_tenor(a), std::stoll(b)));
+    }
+    if (op == "compare") {
+        switch (hglrt::compare__tenor_tenor(read_tenor(a), read_tenor(b))) {
+        case CmpResult::less:
+            return "less";
+        case CmpResult::equivalent:
+            return "equivalent";
+        case CmpResult::greater:
+            return "greater";
+        case CmpResult::unordered:
+            return "unordered";
+        }
+    }
+    if (op == "convert") {
+        return text(read_tenor(a));
+    }
+    if (op == "business_days") {
+        const auto count = hglrt::fn_business_days(read_tenor(a));
+        return count ? std::to_string(*count) : "null";
+    }
+    if (op == "moved") {
+        const auto day = hglrt::fn_moved(read_date(a), read_tenor(b));
+        return std::to_string(std::chrono::sys_days{day}.time_since_epoch().count());
+    }
+    if (op == "weekend") {
+        return hglrt::fn_weekend(read_date(a)) ? "true" : "false";
+    }
+    if (op == "same_month") {
+        return hglrt::fn_same_month(read_date(a), read_date(b)) ? "true" : "false";
+    }
+    throw std::invalid_argument("invalid operation: " + op);
 }
 
 // Core's calendar candidates (`hgl/core/calendar.hgl`), as the compiler is
@@ -159,6 +234,30 @@ date roll(Rolling rule, C calendar, date day) {
 }
 
 } // namespace
+
+TEST_CASE("shared tenors and calendar primitives (TEN-1 to TEN-5, TEN-8, TEN-9)") {
+    std::istringstream lines{shared_cases};
+    int rows = 0;
+    for (std::string line; std::getline(lines, line);) {
+        if (line.empty() || line.starts_with('#')) {
+            continue;
+        }
+        CAPTURE(line);
+        std::istringstream row{line};
+        std::string op, a, b, expected, extra;
+        REQUIRE(static_cast<bool>(row >> op >> a));
+        if (op != "neg" && op != "convert" && op != "business_days" && op != "weekend") {
+            REQUIRE(static_cast<bool>(row >> b));
+        }
+        REQUIRE(static_cast<bool>(row >> expected));
+        REQUIRE_FALSE(static_cast<bool>(row >> extra));
+        std::string found;
+        const auto code = code_raised([&] { found = result_of(op, a, b); });
+        CHECK(code.value_or(found) == expected);
+        ++rows;
+    }
+    CHECK(rows > 500);
+}
 
 TEST_CASE("a tenor is its counts, and its arithmetic is count by count (TYPE-17, TEN-2)") {
     // core's case a_tenor_is_its_counts.
