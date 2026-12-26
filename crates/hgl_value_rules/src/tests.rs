@@ -4,7 +4,9 @@
 use super::*;
 
 /// Dates, times and durations.
+mod numbers;
 mod temporal;
+mod tenors;
 /// The texts, and what `write` writes.
 mod text;
 

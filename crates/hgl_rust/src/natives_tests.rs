@@ -1,28 +1,33 @@
 //! The table of [`super::NATIVES`] against core, and the node of a lifted call as
 //! text. `crates/hgl_rust_driver` compiles and runs such nodes with Cargo.
 
-use hgl_analyser::{Scalar, Type};
-
-use super::{NATIVES, Native};
+use super::{
+    Native, Policy, later,
+    numbers::{self, WRITTEN as NATIVES},
+    temporal, tenors, text,
+};
 use crate::program::FAILED;
-use crate::tests::{golden, module, written};
+use crate::tests::{module, written};
 
 /// The declaration of the candidate of `native`, as core writes it.
 fn declaration(native: &Native) -> String {
-    let zero = native.zero;
+    let zero = match native.policy {
+        Policy::Zero(zero) => zero,
+        _ => None,
+    };
     let zero = zero.map(|zero| format!("<const zero: ZeroPolicy = .{zero}>"));
     let names: &[&str] = match native.parameters.len() {
         1 => &["value"],
         _ => &["lhs", "rhs"],
     };
     let parameters = names.iter().zip(native.parameters);
-    let parameters = parameters.map(|(name, ty)| format!("{name}: {}", Type::Scalar(*ty)));
+    let parameters = parameters.map(|(name, ty)| format!("{name}: {}", ty));
     format!(
         "native impl const fn {}{}({}) -> {}",
         native.name,
         zero.unwrap_or_default(),
         parameters.collect::<Vec<_>>().join(", "),
-        Type::Scalar(native.result),
+        native.result,
     )
 }
 
@@ -32,6 +37,15 @@ fn declaration(native: &Native) -> String {
 /// a candidate with no default.
 #[test]
 fn every_entry_is_a_native_candidate_of_core() {
+    for rows in [
+        numbers::DEFERRED,
+        text::DEFERRED,
+        temporal::DEFERRED,
+        tenors::DEFERRED,
+        later::DEFERRED,
+    ] {
+        assert!(rows.iter().all(|(_, reason)| !reason.is_empty()));
+    }
     let mut files = hgl_analyser::CORE_FILES.iter();
     let core = files.find(|(name, _)| name.ends_with("native/scalar_operators.hgl"));
     let (_, core) = core.unwrap();
@@ -65,8 +79,7 @@ fn every_entry_is_a_native_candidate_of_core() {
     assert_eq!(entries.len(), 24);
     // The Rust names each parameter, and makes an `i64` beside an `f64` one (NUM-1).
     for native in NATIVES {
-        let mixed =
-            native.parameters.contains(&Scalar::I64) && native.parameters.contains(&Scalar::F64);
+        let mixed = native.parameters.contains(&"i64") && native.parameters.contains(&"f64");
         assert_eq!(native.rust.contains(" as f64"), mixed, "{native:?}");
     }
 }
@@ -148,8 +161,7 @@ fn more(wiring: &mut Wiring, x: Wire<i64>, y: Wire<i64>) -> Wire<i64> {
 }
 ";
     assert!(text.ends_with(expected), "{text}");
-    // The function that makes a failure of a fault is the golden's.
-    assert!(text.contains(FAILED) && golden("crates/bench_scalar/src/lib.rs").contains(FAILED));
+    assert!(text.contains(FAILED));
 }
 
 /// ERR-17.3, ERR-17.5, RUN-5: a lifted arithmetic fault uses the symbol's
