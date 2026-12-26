@@ -2,6 +2,11 @@
 //! and recheck, with the two socket operations and the wait separate.
 //! Two blocks allow an old hint to race the next arm. A crash closes
 //! the socket at any writer step, including between exchange and wake.
+//!
+//! With one-way traffic the same steps publish consumed slots. Writer
+//! then means the peer releasing space and Reader the blocked sender.
+//! Its data check is always empty. A full ring including control needs
+//! two releases before another bulk send, so the first wake can rearm.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -32,6 +37,7 @@ struct State {
     hints: u8,
     committed: u8,
     read: u8,
+    required: u8,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,10 +71,14 @@ impl State {
         };
     }
 
+    fn ready(self) -> bool {
+        self.committed - self.read >= self.required
+    }
+
     fn read(&mut self, variant: Variant) {
         self.reader = match self.reader {
-            Reader::Look if self.read < self.committed => {
-                self.read += 1;
+            Reader::Look if self.ready() => {
+                self.read += self.required;
                 Reader::Look
             }
             Reader::Look => Reader::Drain,
@@ -81,7 +91,7 @@ impl State {
                 Reader::Check
             }
             Reader::Check if variant != Variant::SkipCheck => {
-                if self.read < self.committed {
+                if self.ready() {
                     Reader::Clear
                 } else {
                     Reader::Wait
@@ -109,7 +119,7 @@ fn visit(state: State, variant: Variant, depth: usize, counts: &mut Counts) {
     assert!(depth <= 32);
     assert!(state.read <= state.committed);
     let closed = state.writer == Writer::Gone;
-    if state.read == 2 || (closed && state.read == state.committed) {
+    if state.read == 2 || (closed && !state.ready()) {
         counts.completed += 1;
         return;
     }
@@ -137,12 +147,13 @@ fn visit(state: State, variant: Variant, depth: usize, counts: &mut Counts) {
     }
 }
 
-fn explore(variant: Variant) -> Counts {
+fn explore(variant: Variant, required: u8) -> Counts {
     let mut counts = Counts::default();
     for hints in 0..=1 {
         visit(
             State {
                 hints,
+                required,
                 ..State::default()
             },
             variant,
@@ -155,10 +166,19 @@ fn explore(variant: Variant) -> Counts {
 
 #[test]
 fn all_orders_of_two_commits_arming_drain_wait_and_death() {
-    let counts = explore(Variant::Normal);
+    check_orders(1);
+}
+
+#[test]
+fn two_releases_and_a_writer_rearming_after_the_first() {
+    check_orders(2);
+}
+
+fn check_orders(required: u8) {
+    let counts = explore(Variant::Normal, required);
     println!("{counts:?}");
     assert_eq!(counts.stuck, 0);
     for mutant in [Variant::SkipCheck, Variant::SkipNotify] {
-        assert!(explore(mutant).stuck > 0);
+        assert!(explore(mutant, required).stuck > 0);
     }
 }

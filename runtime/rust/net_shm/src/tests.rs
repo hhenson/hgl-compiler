@@ -2,6 +2,7 @@
 use super::*;
 use hgl_net::link::{Action, Link, Message, Settings};
 use hgl_net::{ProcessId, Time};
+use std::sync::atomic::Ordering::Release;
 use std::time::Duration;
 
 fn pair() -> (Endpoint, Endpoint) {
@@ -220,4 +221,90 @@ fn a_commit_wakes_once_and_a_stale_hint_does_not_count_as_input() {
         assert_eq!(b.receive(&mut out).unwrap().unwrap(), [8]);
         assert!(b.receive(&mut out).unwrap().is_none());
     }
+}
+
+// #3548.2,4. The reader never writes a reply. Releasing one block
+// before or after the writer arms must let it resume without a timer.
+#[test]
+fn release_before_or_after_arming_unblocks_a_one_way_writer() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    for control in [false, true] {
+        for release_first in [false, true] {
+            let (mut writer, mut reader) = pair();
+            let mut out = [0; BLOCK];
+            let capacity = if control { SLOTS } else { SLOTS - 1 };
+            for n in 0..capacity {
+                assert!(writer.send(&[n as u8], control).unwrap());
+            }
+            assert!(!writer.send(b"held", control).unwrap());
+            if release_first {
+                reader.receive(&mut out).unwrap().unwrap();
+                assert!(writer.arm_for_space(control).unwrap().is_none());
+            } else {
+                let fd = writer.arm_for_space(control).unwrap().unwrap();
+                let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+                assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 0);
+                reader.receive(&mut out).unwrap().unwrap();
+                assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 1);
+                assert!(writer.arm_for_space(control).unwrap().is_none());
+            }
+            assert!(writer.receive(&mut out).unwrap().is_none());
+            assert!(writer.send(b"held", control).unwrap());
+            for n in 1..capacity {
+                assert_eq!(reader.receive(&mut out).unwrap().unwrap(), [n as u8]);
+            }
+            assert_eq!(reader.receive(&mut out).unwrap().unwrap(), b"held");
+            assert!(reader.arm().unwrap().is_some());
+        }
+    }
+}
+
+#[test]
+fn a_space_wait_checks_ack_bounds_and_still_wakes_for_data() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    let (mut a, mut b) = pair();
+    for _ in 0..SLOTS {
+        assert!(a.send(&[1], true).unwrap());
+    }
+    let fd = a.arm_for_space(false).unwrap().unwrap();
+    let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+    assert!(b.send(&[2], true).unwrap());
+    assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 1);
+    assert!(a.arm_for_space(false).unwrap().is_none());
+    assert_eq!(a.receive(&mut [0; BLOCK]).unwrap().unwrap(), [2]);
+    b.receive(&mut [0; BLOCK]).unwrap().unwrap();
+    // Only control fits so far.
+    assert!(a.arm_for_space(false).unwrap().is_some());
+    assert!(a.arm_for_space(true).unwrap().is_none());
+    b.incoming().consumed.store(0, SeqCst);
+    assert!(a.arm_for_space(true).is_err());
+    b.incoming().consumed.store(u64::MAX, SeqCst);
+    assert!(a.arm_for_space(true).is_err());
+}
+
+// #3548.4. A wake for the first release can leave only the control
+// slot free. Draining that hint and rearming must not lose the second.
+#[test]
+fn a_bulk_writer_can_rearm_while_only_control_fits() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    let (mut writer, mut reader) = pair();
+    for _ in 0..SLOTS {
+        assert!(writer.send(&[1], true).unwrap());
+    }
+    let mut out = [0; BLOCK];
+    for released in 1..=2 {
+        let fd = writer.arm_for_space(false).unwrap().unwrap();
+        let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+        assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 0);
+        reader.receive(&mut out).unwrap().unwrap();
+        assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 1);
+        assert_eq!(writer.send(b"bulk", false).unwrap(), released == 2);
+    }
+    // A data-only waiter must stay armed across a release.
+    let fd = writer.arm().unwrap().unwrap();
+    let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+    reader.receive(&mut out).unwrap().unwrap();
+    assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 0);
+    assert!(reader.send(b"reply", false).unwrap());
+    assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 1);
 }

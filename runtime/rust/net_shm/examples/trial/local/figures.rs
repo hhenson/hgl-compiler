@@ -1,6 +1,6 @@
 //! #3548.5. One outstanding request. Busy caller, busy or sleeping
 //! responder. Time on the caller alone, CPU charged to both ends.
-use super::{BLOCK, Endpoint, LIMIT, Launch, command, reap, receive};
+use super::{BLOCK, Endpoint, Launch, command, receive};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::sys::resource::{UsageWho, getrusage};
 use nix::sys::time::TimeValLike;
@@ -168,9 +168,9 @@ pub(super) fn measure() {
                     "shm" => {
                         let mut launch = Launch::default();
                         cmd.arg(kind);
-                        let peer = launch.start(cmd, 1, LIMIT).unwrap();
+                        let peer = launch.start(cmd, 1, None).unwrap();
                         time(Path::Ring(peer), size, sleep);
-                        assert!(reap(&mut launch));
+                        assert!(launch.wait().unwrap().success());
                     }
                     "tcp" => {
                         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

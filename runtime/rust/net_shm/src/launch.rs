@@ -10,6 +10,7 @@ use std::net::{Shutdown, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Relaxed, Release};
 use std::time::Duration;
 
@@ -32,11 +33,12 @@ impl Launch {
     /// Try a private mapping first. If either end refuses, dial TCP
     /// before handing the connection to link. Supply a fresh nonzero
     /// generation and a trusted child that calls [Endpoint::inherit].
+    /// Use the same setup timeout as [Self::start].
     pub fn connect(
         &mut self,
         command: Command,
         generation: u64,
-        timeout: Duration,
+        timeout: impl Into<Option<Duration>>,
         tcp: impl FnOnce() -> io::Result<TcpStream>,
     ) -> io::Result<Carrier<'_>> {
         match self.start(command, generation, timeout) {
@@ -46,12 +48,13 @@ impl Launch {
     }
 
     /// Start only the shared path. A failed handshake still occupies
-    /// this slot until the exact child has exited.
+    /// this slot until the exact child has exited. A duration limits the
+    /// handshake read. None waits for the answer or closure without a timer.
     pub fn start(
         &mut self,
         mut command: Command,
         generation: u64,
-        timeout: Duration,
+        timeout: impl Into<Option<Duration>>,
     ) -> io::Result<&mut Endpoint> {
         if self.active.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -60,7 +63,7 @@ impl Launch {
         map.layout().version.store(VERSION, Relaxed);
         map.layout().generation.store(generation, Release);
         let (signal, remote) = UnixStream::pair()?;
-        signal.set_read_timeout(Some(timeout))?;
+        signal.set_read_timeout(timeout.into())?;
         let endpoint = Endpoint::open(map, signal, generation, 0)?;
         endpoint.signal.set_nonblocking(false)?;
         let child = command.stdin(file).stdout(OwnedFd::from(remote)).spawn()?;
@@ -100,6 +103,15 @@ impl Launch {
         self.active.as_mut().ok_or_else(invalid)?.0.kill()
     }
 
+    /// Block until this child exits and release its slot. Use outside
+    /// the graph loop, which calls [Self::reap] instead.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        let (child, _) = self.active.as_mut().ok_or_else(invalid)?;
+        let status = child.wait()?;
+        self.active = None;
+        Ok(status)
+    }
+
     /// Check the actual child handle without waiting. An exit status
     /// proves death even if the pid has already been reused.
     pub fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -118,7 +130,15 @@ impl Endpoint {
     /// Child startup only. Reserve stdin and stdout for the mapping and
     /// wake socket. Do not forward them or the mapping to descendants.
     /// The expected generation comes from the trusted launch request.
+    /// The one call consumes the claim, including on failure or drop.
     pub fn inherit(generation: u64) -> io::Result<Self> {
+        // #3548.1. Each launch execs one fresh child. A process-local
+        // static survives endpoint drop and cannot be reset by the peer.
+        // Only mutual exclusion is needed, so the atomic swap is relaxed.
+        static CLAIMED: AtomicBool = AtomicBool::new(false);
+        if CLAIMED.swap(true, Relaxed) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         // Do not leak these capabilities on a later exec. Direct children
         // must also agree not to fork with the mapping or pass it on.
         for fd in [io::stdin().as_fd(), io::stdout().as_fd()] {
