@@ -1289,12 +1289,35 @@ fn membership_offers(
     (offers, complete)
 }
 
+/// Start a type-only search for the test function `pick` with empty slots.
+#[cfg(test)]
+fn pick_witnesses<'a>(
+    program: &'a Program,
+    pack: &'a TypePackArgument,
+) -> (Witnesses<'a, 'a>, SourceUse, State) {
+    let module = program.module("m").unwrap();
+    let index = module.scope["pick"][0];
+    let declaration = &module.declarations[index];
+    let crate::types::Detail::Callable(signature) = &module.details[index] else {
+        panic!("expected a function");
+    };
+    let search = Witnesses {
+        program,
+        declaration,
+        generics: &signature.generics,
+        packs: std::slice::from_ref(pack),
+        held: &[],
+        typer: None,
+    };
+    let condition = declaration.written_condition(program).unwrap();
+    (search, condition, vec![None; signature.generics.len()])
+}
+
 /// GEN-3c.2, GEN-3d, GEN-10b.2–5: count complete tuples in a small
 /// connected search. A genuine rank conflict must stay unresolved.
 #[test]
 fn only_one_complete_joint_witness_is_tested() {
     use crate::Scalar;
-    use crate::types::Detail;
     use std::cell::Cell;
 
     for (extra, first) in [
@@ -1343,26 +1366,12 @@ fn only_one_complete_joint_witness_is_tested() {
              const fn pick<A, B, C, D, ...Ts>(xs: ...Ts) -> i64
                  requires {conditions} && (A == B || C == D){extra} => 1",
         ));
-        let module = program.module("m").unwrap();
-        let index = module.scope["pick"][0];
-        let declaration = &module.declarations[index];
-        let Detail::Callable(signature) = &module.details[index] else {
-            panic!("expected a function");
-        };
         let mut types = vec![Type::Scalar(Scalar::I64)];
         if !extra.is_empty() {
             types.extend([Scalar::Str, Scalar::Bool].map(Type::Scalar));
         }
-        let search = Witnesses {
-            program: &program,
-            declaration,
-            generics: &signature.generics,
-            packs: &[TypePackArgument::positional(4, types)],
-            held: &[],
-            typer: None,
-        };
-        let condition = declaration.written_condition(&program).unwrap();
-        let mut found = vec![None; signature.generics.len()];
+        let pack = TypePackArgument::positional(4, types);
+        let (search, condition, mut found) = pick_witnesses(&program, &pack);
         let trials = Cell::new(0);
         let int = Some(Argument::Type(Type::Scalar(Scalar::I64)));
         search.settle(&condition, &mut found, &|_| {}, &|term, state| {
@@ -1381,7 +1390,7 @@ fn only_one_complete_joint_witness_is_tested() {
             // GEN-10b.5: stop before closing the third complete trial,
             // even when the first two have already supplied winners.
             let built = Cell::new(0);
-            let mut limited = vec![None; signature.generics.len()];
+            let mut limited = vec![None; found.len()];
             let previous = TEST_LIMIT.replace(2);
             let call = Allowance::enter(&program);
             TEST_LIMIT.set(previous);
@@ -1504,7 +1513,6 @@ fn eval_exhaustion_cannot_select_defaults() {
 #[test]
 fn last_slot_filters_spend_the_witness_allowance() {
     use crate::Scalar;
-    use crate::types::Detail;
 
     let program = crate::body::tests::analyse_callback(
         "module m
@@ -1513,23 +1521,9 @@ fn last_slot_filters_spend_the_witness_allowance() {
                   && any Y in types(Ts) { Y in {i64, A} }
                   && !(A == i64) && !(A == str) => 1",
     );
-    let module = program.module("m").unwrap();
-    let index = module.scope["pick"][0];
-    let declaration = &module.declarations[index];
-    let Detail::Callable(signature) = &module.details[index] else {
-        panic!("expected a function")
-    };
     let types = [Scalar::I64, Scalar::Str, Scalar::Bool].map(Type::Scalar);
-    let search = Witnesses {
-        program: &program,
-        declaration,
-        generics: &signature.generics,
-        packs: &[TypePackArgument::positional(1, types.to_vec())],
-        held: &[],
-        typer: None,
-    };
-    let condition = declaration.written_condition(&program).unwrap();
-    let mut found = vec![None; signature.generics.len()];
+    let pack = TypePackArgument::positional(1, types.to_vec());
+    let (search, condition, mut found) = pick_witnesses(&program, &pack);
     let first_filter = search
         .groups(&condition, &found)
         .into_iter()
