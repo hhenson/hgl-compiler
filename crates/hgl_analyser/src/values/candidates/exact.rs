@@ -18,8 +18,8 @@ impl<'a> Typer<'a> {
         given.iter().zip(&left.bound).zip(&right.bound).fold(
             Specific::Same,
             |order, ((argument, &left_place), &right_place)| {
-                let left_type = parameter_type(&left.taken, &left.type_packs, left_place);
-                let right_type = parameter_type(&right.taken, &right.type_packs, right_place);
+                let left_type = argument_place_type(&left.taken, &left.type_packs, left_place);
+                let right_type = argument_place_type(&right.taken, &right.type_packs, right_place);
                 let preference = if argument.by_function {
                     let left = (left, left_place, left_type);
                     let right = (right, right_place, right_type);
@@ -28,6 +28,13 @@ impl<'a> Typer<'a> {
                     // TYPE-14: a parameter's `?` that marks omission is
                     // no part of what it takes.
                     let (left, right) = (left.omission_removed(), right.omission_removed());
+                    if matches!(left_place, Place::Generic(_))
+                        && matches!(right_place, Place::Generic(_))
+                        && let Some(node) = &argument.node
+                        && node.view().ungrouped().aggregate().is_some()
+                    {
+                        return order.and(option_entry_match(node.view(), left, right));
+                    }
                     // FN-3: a candidate that takes an ordinary value as it
                     // is outranks one that has it wired into an atomic; two
                     // that wire it rank by what their atomics hold.
@@ -82,13 +89,14 @@ impl<'a> Typer<'a> {
         if !whole(expected) {
             return None;
         }
-        if argument.by_place {
-            // GEN-5l, condition 6: a `.member` is of the type it is given
-            // to, and a `?` on that type widens it (TYPE-7).
-            let member = || argument.node.as_ref().is_some_and(writes_member);
+        // GEN-5l.6, TYPE-7: a `.member` takes its enum from each place.
+        // A requirement witness has the source but no literal HIR.
+        let member = (argument.by_place || argument.constant.is_some())
+            && argument.node.as_ref().is_some_and(writes_member);
+        if argument.by_place || member {
             return self
                 .written_widening(&argument.value, expected, widening)
-                .or_else(|| member().then_some(matches!(expected, Type::Nullable(_))));
+                .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))));
         }
         // GEN-5d: lifting passes an atomic as its payload and a window as
         // the list it reads as, and neither is a widening (TYPE-9, TYPE-11).
@@ -105,8 +113,13 @@ impl<'a> Typer<'a> {
             }
             _ => argument.ty(),
         };
-        let literal =
-            widening && argument.explicit.is_none() && is_integer_literal(&argument.value);
+        // GEN-5l.3,6: a requirement witness has no literal expression.
+        // Admission already verified that the integer fits this float slot.
+        let literal = widening && argument.explicit.is_none()
+            && (is_integer_literal(&argument.value)
+                || argument.constant.as_ref().is_some_and(|read| {
+                    matches!(&read.original, Some((_, value)) if matches!(value.value, ConstantValue::Int(_)))
+                }));
         self.type_widening(actual, expected, literal)
     }
 
@@ -177,6 +190,40 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// GEN-5l.2,6: once both candidates admit an aggregate, each written
+/// entry compares its own places. Integer-to-float is settled by R3/R7.
+fn option_entry_match(node: crate::values::Written<'_>, left: &Type, right: &Type) -> Specific {
+    use crate::body::terms::Aggregate;
+    let node = node.ungrouped();
+    let widened = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Scalar(Scalar::Any));
+    let order = match (widened(left), widened(right)) {
+        (true, false) => Specific::Less,
+        (false, true) => Specific::More,
+        _ => Specific::Same,
+    };
+    match (
+        node.aggregate(),
+        not_null(Some(left)),
+        not_null(Some(right)),
+    ) {
+        (
+            Some(Aggregate::Sequence),
+            Some(Type::List { element: a, .. }),
+            Some(Type::List { element: b, .. }),
+        ) => node.entries().fold(order, |order, entry| {
+            order.and(option_entry_match(entry, a, b))
+        }),
+        (Some(Aggregate::Product), Some(Type::Tuple(a)), Some(Type::Tuple(b))) => node
+            .entries()
+            .zip(a)
+            .zip(b)
+            .fold(order, |order, ((entry, a), b)| {
+                order.and(option_entry_match(entry, a, b))
+            }),
+        _ => order,
+    }
+}
+
 /// TYPE-16: a delta that takes a value of another type: a `delta<V?>`, its
 /// atomic twin `delta<atomic<W?>>`, or a tuple's, which a tuple of its
 /// positions' deltas widens to (GEN-5d).
@@ -200,4 +247,121 @@ fn writes_member(node: &SourceUse) -> bool {
             .any(|branch| writes_member(&branch)),
         _ => node.implied(),
     }
+}
+
+/// GEN-5 and FN-17: a candidate can take an inferred callback's inputs
+/// without widening and keep the value of its unwritten result.
+fn callback_match(
+    (left, left_place, left_type): (&Chosen, Place, Option<&Type>),
+    (right, right_place, right_type): (&Chosen, Place, Option<&Type>),
+    given: &[Given],
+) -> Specific {
+    let (
+        Some(Type::Function(left_type)),
+        Some(Type::Function(right_type)),
+        Some(left_index),
+        Some(right_index),
+    ) = (
+        left_type,
+        right_type,
+        left_place.parameter(),
+        right_place.parameter(),
+    )
+    else {
+        return Specific::Same;
+    };
+    let result = if right_type.result.is_none()
+        && left.valued_anonymous_parameters.contains(&left_index)
+    {
+        Specific::More
+    } else if left_type.result.is_none() && right.valued_anonymous_parameters.contains(&right_index)
+    {
+        Specific::Less
+    } else {
+        Specific::Same
+    };
+    let (Type::Function(left_written), Type::Function(right_written)) = (
+        &left.declared.parameters[left_index].ty,
+        &right.declared.parameters[right_index].ty,
+    ) else {
+        return result;
+    };
+    let fits_without_widening = |(plain, written, chosen): (
+        &FunctionType,
+        &FunctionType,
+        &Chosen,
+    ),
+                                 widened: &FunctionType| {
+        let arity = plain.ordinary_parameters().count();
+        arity == widened.ordinary_parameters().count()
+                && arity == written.ordinary_parameters().count()
+                && plain
+                    .ordinary_parameters()
+                    .zip(widened.ordinary_parameters())
+                    .zip(written.ordinary_parameters())
+                    .all(|((plain, widened), written)| {
+                        plain.ty() == widened.ty()
+                            || matches!(widened.ty(), Type::Nullable(inner) if inner.as_ref() == plain.ty())
+                                && callback_input_from_arguments(chosen, given, written.ty())
+                    })
+    };
+    let left_exact = fits_without_widening((left_type, left_written, left), right_type);
+    let right_exact = fits_without_widening((right_type, right_written, right), left_type);
+    let reflected = reflected_match((left, left_index), (right, right_index));
+    result.and(reflected).and(match (left_exact, right_exact) {
+        (true, false) => Specific::More,
+        (false, true) => Specific::Less,
+        _ => Specific::Same,
+    })
+}
+
+/// GEN-5e, GEN-5m: compare the same written argument in each trial.
+/// Different exact readings tie only at that argument.
+fn reflected_match(left: (&Chosen, usize), right: (&Chosen, usize)) -> Specific {
+    use InputMatch::{Exact, Widened};
+
+    fn inputs<'a>((chosen, slot): (&'a Chosen, usize)) -> Option<&'a InferredInputs> {
+        chosen
+            .inferred_inputs
+            .as_deref()
+            .filter(|inputs| inputs.slot == slot)
+    }
+    let (Some(left), Some(right)) = (inputs(left), inputs(right)) else {
+        return Specific::Same;
+    };
+    let mut order = Specific::Same;
+    for pair in left.supplied.iter().zip(&right.supplied) {
+        order = order.and(match pair {
+            (Some(Exact(a)), Some(Widened(b))) if a == b => Specific::More,
+            (Some(Widened(a)), Some(Exact(b))) if a == b => Specific::Less,
+            _ => Specific::Same,
+        });
+    }
+    order
+}
+
+/// A callback input's type variable also occurs in an ordinary parameter
+/// whose argument supplies its type, including inside a structured type
+/// and when the supplied argument widens into the candidate's nullable
+/// slot (GEN-5, #879): the callback takes the argument as supplied.
+pub(super) fn callback_input_from_arguments(
+    chosen: &Chosen,
+    given: &[Given],
+    input: &Type,
+) -> bool {
+    bare_parameter(input, &chosen.declared.generics).is_some()
+        && given.iter().zip(&chosen.bound).any(|(argument, &place)| {
+            !argument.by_function
+                && parameter_type(&chosen.taken, &chosen.type_packs, place).is_some_and(
+                    |parameter| {
+                        parameter == argument.ty()
+                            || matches!(
+                                parameter,
+                                Type::Nullable(inner) if inner.as_ref() == argument.ty()
+                            )
+                    },
+                )
+                && parameter_type(chosen.declared, &chosen.type_packs, place)
+                    .is_some_and(|parameter| parameter.any_part(&|part| part == input, &|_| false))
+        })
 }

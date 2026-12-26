@@ -251,6 +251,29 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2d, GEN-8d: a public guard and an output request read the
+    /// same defaults in the inferred places, including forward references.
+    pub(super) fn resolve_public_defaults(
+        &self,
+        declaration: &crate::program::Declaration,
+        public: &Signature,
+        own: &[Location],
+        found: &mut [Option<Argument>],
+    ) {
+        super::requirements::resolve_option_defaults(
+            &public.generics,
+            found,
+            |index, generic, found| {
+                let GenericKind::Value(ty) = &generic.kind else {
+                    return None;
+                };
+                let default = generic_default(self.env.program, declaration, generic)?;
+                let read = self.read_default(&default, ty, (own, found));
+                defaulted_argument(self.env.program, read.constant, index, own, found)
+            },
+        );
+    }
+
     /// Builds the request from the generic arguments known so far and the types
     /// of the inputs. A default that cannot stand is the request's `unfit`
     /// (GEN-5, GEN-8, GEN-13).
@@ -291,25 +314,33 @@ impl<'a> Typer<'a> {
             if found[index].is_none()
                 && let Some(default) = generic_default(program, operator_declaration, generic)
             {
-                if let Some(constant) = self.default_constant(operator_declaration, generic) {
-                    // GEN-2d: the output requested is of its value.
-                    if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at]))
-                        && default_fails(&constant, &own_generics, &found)
-                    {
-                        return Requested::rejected(Unfit::Fails {
-                            generic: index,
-                            text: constant.text,
-                        });
-                    }
-                    let Some(argument) =
-                        defaulted_argument(program, constant, index, &own_generics, &found)
-                    else {
-                        return Requested::rejected(Unfit::Unresolved { generic: index });
-                    };
-                    found[index] = Some(argument);
-                }
                 asked = true;
                 defaulted.push((index, default));
+            }
+        }
+        if !defaulted.is_empty() {
+            self.resolve_public_defaults(operator_declaration, public, &own_generics, &mut found);
+        }
+        for (index, default) in &defaulted {
+            let generic = &public.generics[*index];
+            let GenericKind::Value(ty) = &generic.kind else {
+                continue;
+            };
+            if found[*index].is_none() {
+                return Requested::rejected(Unfit::Unresolved { generic: *index });
+            }
+            if public
+                .result
+                .as_ref()
+                .is_some_and(|ty| mentions(ty, &[generic.at]))
+            {
+                let read = self.read_default(default, ty, (&own_generics, &found));
+                if default_fails(&read.constant, &own_generics, &found) {
+                    return Requested::rejected(Unfit::Fails {
+                        generic: *index,
+                        text: read.constant.text,
+                    });
+                }
             }
         }
 
@@ -486,20 +517,16 @@ impl<'a> Typer<'a> {
             }
         }
         self.infer_operator_inputs(public, &mut requested, &fixed);
-        let mut request = self.request_output(
+        // GEN-6g, UNIT-8: a default in a generic body also waits for
+        // the candidate to fit these inputs before inferring its types.
+        self.request_output(
             operator,
             public,
             found,
             &supplied,
             said,
             OutputInputs::Value(requested),
-        );
-        if !self.env.signature.generics.is_empty() {
-            // UNIT-8: retain generic configuration-default metadata. GEN-7
-            // changes the requested result here, not those defaults.
-            request.call_generics = request.generics.clone();
-        }
-        request
+        )
     }
 
     /// GEN-4: keep the original members so a selection report can

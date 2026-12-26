@@ -4735,13 +4735,50 @@ pub(super) fn tuple_pack_bindings(
     packs
 }
 
-/// The number of `entries` written out, as a list's size.
-fn entry_count(entries: &[Expr]) -> Option<Constant> {
-    let count = i64::try_from(entries.len()).ok()?;
+/// The number of entries written out, as a list's size (TYPE-10).
+fn entry_count(length: usize) -> Option<Constant> {
+    let count = i64::try_from(length).ok()?;
     Some(Constant {
         text: count.to_string(),
         value: ConstantValue::Int(count),
     })
+}
+
+/// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
+/// written entries are available from the source before HIR exists.
+pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Type) {
+    use crate::body::terms::Aggregate;
+    let node = node.ungrouped();
+    match (
+        node.aggregate(),
+        super::fit::not_null(Some(pattern)),
+        actual,
+    ) {
+        (
+            Some(Aggregate::Sequence),
+            Some(Type::List {
+                element: item,
+                size: wanted,
+            }),
+            Type::List { element, size },
+        ) => {
+            if wanted.is_some() && size.is_none() {
+                *size = entry_count(node.entries().count());
+            }
+            if let Some(nested) = node
+                .entries()
+                .find(|entry| entry.ungrouped().aggregate().is_some())
+            {
+                counted_option(item, nested, element);
+            }
+        }
+        (Some(Aggregate::Product), Some(Type::Tuple(patterns)), Type::Tuple(types)) => {
+            for ((ty, pattern), entry) in types.iter_mut().zip(patterns).zip(node.entries()) {
+                counted_option(pattern, entry, ty);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `actual`, the type `value` was read with where nothing was expected of
@@ -4778,12 +4815,15 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
                 Some(entry) => counted(pattern, entry, *element),
                 None => *element,
             };
-            Type::list(element, size.as_ref().and_then(|_| entry_count(entries)))
+            Type::list(
+                element,
+                size.as_ref().and_then(|_| entry_count(entries.len())),
+            )
         }
         // Entries that give no one type of their own, `[]` or two structs
         // of one abstract, are counted all the same.
         (Type::List { size: Some(_), .. }, hir::ExprKind::Sequence(entries), Type::Unknown) => {
-            Type::list(Type::Unknown, entry_count(entries))
+            Type::list(Type::Unknown, entry_count(entries.len()))
         }
         // CTRL-10: a block is its value, and an `if` its branches, each
         // held to the place when it is read again.
