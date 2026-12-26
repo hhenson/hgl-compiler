@@ -2,7 +2,7 @@
 //! verifier borrow the trees. The program retains the frozen store.
 //! The entry points that run the passes over them are in `pipeline`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use hgl_parser::SyntaxNode;
 use hgl_parser::documentation::RunnableExample;
@@ -13,6 +13,8 @@ use crate::body;
 /// One parsed file: what the analyser is given for each source file.
 #[derive(Debug, Clone)]
 pub struct ParsedFile {
+    /// Present only on an explicit attachment of a bundled parse.
+    pub(super) bundled: Option<Arc<CoreInput>>,
     /// The file.
     pub file: FileId,
     /// The root of its syntax tree, as `hgl_parser::parse` gives it for a
@@ -54,6 +56,7 @@ impl ParsedFile {
     /// A file with nothing left out.
     pub fn new(file: FileId, parse: &hgl_parser::Parse) -> ParsedFile {
         ParsedFile {
+            bundled: None,
             file,
             root: parse.syntax(),
             comparisons: parse.comparisons.clone(),
@@ -76,6 +79,60 @@ impl ParsedFile {
     pub fn with_shared_source(mut self, source: Arc<hgl_source::SourceFile>) -> ParsedFile {
         self.source = Some(source);
         self
+    }
+}
+
+/// One silent parser result for the bundled core (UNIT-11). Only the green
+/// tree crosses threads. Each attachment has its own root and file ID.
+#[derive(Debug)]
+pub struct CoreInput {
+    source: Arc<hgl_source::SourceFile>,
+    parsed: hgl_parser::Parse,
+    omit: Vec<Span>,
+    verified: OnceLock<super::verify::Stats>,
+}
+
+impl CoreInput {
+    /// Freeze one supplied file with its TST-14 omissions.
+    pub fn new(source: hgl_source::SourceFile, parsed: hgl_parser::Parse, omit: Vec<Span>) -> Self {
+        Self {
+            source: Arc::new(source),
+            parsed,
+            omit,
+            verified: OnceLock::new(),
+        }
+    }
+
+    /// Pass this base explicitly through the parser input, including when
+    /// the runner clones the file for TST-13. Plain `ParsedFile::new` has none.
+    pub fn attach(self: &Arc<Self>, file: FileId) -> ParsedFile {
+        let mut input = ParsedFile::new(file, &self.parsed).with_shared_source(self.source.clone());
+        input.compiler_supplied = true;
+        input.omit.clone_from(&self.omit);
+        input.bundled = Some(self.clone());
+        input
+    }
+}
+
+impl ParsedFile {
+    /// True only for an unchanged attachment. A path or the supplied flag
+    /// alone must never let a custom core skip verification.
+    pub fn shares_core(&self) -> bool {
+        self.verification().is_some()
+    }
+
+    pub(super) fn verification(&self) -> Option<&OnceLock<super::verify::Stats>> {
+        let base = self.bundled.as_ref()?;
+        (self.compiler_supplied
+            && !self.rejection_owner
+            && self.supplied_configuration.is_none()
+            && self.examples.is_empty()
+            && self.omit == base.omit
+            && Arc::ptr_eq(self.source.as_ref()?, &base.source)
+            && self.root.parent().is_none()
+            && std::ptr::eq(self.root.green(), base.parsed.syntax().green())
+            && self.comparisons == base.parsed.comparisons)
+            .then_some(&base.verified)
     }
 }
 
