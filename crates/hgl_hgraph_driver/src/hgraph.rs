@@ -16,6 +16,7 @@ mod sdk;
 mod stamp;
 
 use std::collections::BTreeSet;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
