@@ -1307,9 +1307,13 @@ fn equal_zeros_keep_the_first_type_witness() {
     let mut source = String::from("struct Scaled<const k: f64> { value: f64 }\n");
     let mut cases = Vec::new();
     let bind = "any T in types(Ts) { T == Scaled<f> }";
-    for test in ["f == 0.0", "f == -0.0", "f == f + 0.0"] {
-        let key = format!("any p in arg_keys(Ts) {{ {test} }}");
-        for (a, b) in [(bind, key.as_str()), (key.as_str(), bind)] {
+    let literals = ["f == 0.0", "f == -0.0"];
+    let quantified = literals
+        .into_iter()
+        .chain(["f == f + 0.0"])
+        .map(|test| format!("any p in arg_keys(Ts) {{ {test} }}"));
+    for test in literals.map(String::from).into_iter().chain(quantified) {
+        for (a, b) in [(bind, test.as_str()), (test.as_str(), bind)] {
             let pick = format!("pick{}", cases.len());
             source.push_str(&format!(
                 "const fn {pick}<const f: f64, ...Ts>(xs: ...Ts) -> i64 requires {a} && {b} => 1\n"

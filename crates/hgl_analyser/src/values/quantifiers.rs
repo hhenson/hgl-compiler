@@ -116,7 +116,7 @@ struct Offers {
 
 /// UNIT-13, NUM-5: a zero's sign matters to constant identity,
 /// including in the elementwise comparisons of lists and tuples.
-fn contains_float_zero(value: &ConstantValue) -> bool {
+pub(super) fn contains_float_zero(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Float(f) => *f == 0.0,
         ConstantValue::List(items) | ConstantValue::Tuple(items) => {
@@ -327,6 +327,15 @@ fn body_mentions_generic(program: &Program, body: &SourceUse, target: Location) 
         return true;
     }
     right.constraint_set() && right.parts().any(|part| mentions_node(&part))
+}
+
+/// GEN-3c.4, UNIT-13: a type pattern can distinguish identities
+/// that compare equal in a plain or quantified value predicate.
+pub(super) fn type_witness_mentions(program: &Program, term: &SourceUse, at: Location) -> bool {
+    binding_any(term)
+        && term
+            .iteration_body()
+            .is_some_and(|body| body_mentions_generic(program, &body, at))
 }
 
 /// Evidence shared by the type-only callback pass and the full GEN-3c
@@ -794,9 +803,7 @@ impl Witnesses<'_, '_> {
                     // GEN-10b: a shorter list of equal numbers must not
                     // displace a type witness's first fitting identity.
                     && !(tied_identity && anys.iter().any(|other| {
-                        other.iteration_body().is_some_and(|body| {
-                            body_mentions_generic(self.program, &body, self.generics[*slot].at)
-                        })
+                        type_witness_mentions(self.program, other, self.generics[*slot].at)
                     }))
                 {
                     // GEN-10b.5: only a complete view can raise its

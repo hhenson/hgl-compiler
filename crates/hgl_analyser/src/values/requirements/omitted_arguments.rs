@@ -392,13 +392,28 @@ impl Typer<'_> {
         };
         let mut terms = Vec::new();
         quantifiers::positive(&condition, &mut terms);
-        for term in terms {
+        for term in &terms {
             if term.relation()
                 && let Some((slot, Some(value))) =
-                    self.value_equality(declaration, generics, &term, found, &[])
+                    self.value_equality(declaration, generics, term, found, &[])
                 && found[slot].is_none()
                 && !held.contains(&generics[slot].at)
             {
+                // GEN-3c.4, GEN-10b.1, UNIT-13: either sign passes the
+                // equality. Let the first fitting type supply the identity
+                // and check this conjunct as a filter on its offer.
+                if let Argument::Constant(constant) = &value
+                    && quantifiers::contains_float_zero(&constant.value)
+                    && terms.iter().any(|other| {
+                        quantifiers::type_witness_mentions(
+                            self.env.program,
+                            other,
+                            generics[slot].at,
+                        ) && self.witness_can_supply_value(other, generics, slot)
+                    })
+                {
+                    continue;
+                }
                 found[slot] = Some(value);
             }
         }
