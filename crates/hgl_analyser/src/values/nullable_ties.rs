@@ -95,6 +95,7 @@ impl AsRead {
     /// where the key is written or a quantifier pass binds it, and the
     /// read changes the pack. The key names the entry by `Ps`'s own keys.
     fn member(&self, pack: Location, key: &ConstantValue) -> Option<&Type> {
+        let pack = self.packs.iter().find(|read| read.at == pack)?;
         let key = match key {
             ConstantValue::Parameter { at, .. } => (self.members.iter())
                 .find(|(name, _)| name == at)?
@@ -102,11 +103,15 @@ impl AsRead {
                 .clone(),
             ConstantValue::Str(name) => hir::PackKey::Name(name.clone()),
             ConstantValue::Int(position) => {
-                hir::PackKey::Position(usize::try_from(*position).ok()?)
+                let resolved = if pack.positional {
+                    hir::resolve_index(*position, pack.length)?
+                } else {
+                    usize::try_from(*position).ok()?
+                };
+                hir::PackKey::Position(resolved)
             }
             _ => return None,
         };
-        let pack = self.packs.iter().find(|read| read.at == pack)?;
         let position = pack.keys.iter().position(|entry| *entry == key)?;
         pack.read.as_ref()?.get(position)
     }
@@ -376,11 +381,13 @@ fn packs_once_read(
                 }
                 _ => None,
             };
+            let generic = generics.get(pack.parameter)?;
             Some(PackAsRead {
-                at: generics.get(pack.parameter)?.at,
+                at: generic.at,
                 length: pack.types.len(),
                 read: types.filter(|types| *types != pack.types),
                 keys: pack.keys.clone(),
+                positional: !generic.keyed_by_name,
             })
         })
         .collect()
@@ -540,13 +547,15 @@ fn public_packs_as_read(
     (whole.iter())
         .filter_map(|pack| {
             let read = read.iter().find(|read| read.parameter == pack.parameter);
+            let generic = public.generics.get(pack.parameter)?;
             Some(PackAsRead {
-                at: public.generics.get(pack.parameter)?.at,
+                at: generic.at,
                 length: pack.types.len(),
                 read: read
                     .filter(|read| read.types.len() == pack.types.len() && read.types != pack.types)
                     .map(|read| read.types.clone()),
                 keys: pack.keys.clone(),
+                positional: !generic.keyed_by_name,
             })
         })
         .collect()
@@ -1065,11 +1074,13 @@ impl<'t> Proof<'t> {
         };
         let packs = (trial.type_packs.iter())
             .filter_map(|pack| {
+                let generic = trial.declared.generics.get(pack.parameter)?;
                 Some(PackAsRead {
-                    at: trial.declared.generics.get(pack.parameter)?.at,
+                    at: generic.at,
                     length: pack.types.len(),
                     read: None,
                     keys: pack.keys.clone(),
+                    positional: !generic.keyed_by_name,
                 })
             })
             .collect();

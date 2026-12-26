@@ -297,3 +297,35 @@ fn the_walk_of_the_parents_ends() {
     let cycle = cycle.filter(|finding| finding.code.ends_with("struct.inheritance_cycle"));
     assert_eq!(cycle.count(), 1, "{}", checked.report);
 }
+
+/// GEN-3e, GEN-7b, GEN-7c: a recursive generic candidate keeps substituted
+/// compound types when judging `requires ... is S`, accepting inherited
+/// compound types while rejecting unrelated ones (#3063).
+#[test]
+fn a_recursive_candidate_is_requires_keeps_substituted_compound_types() {
+    shapes(
+        "struct Wrap<X> : Shape { value: X }\n\
+         struct Plain<X> { value: X }\n\
+         operator inspect<V>(value: V, n: i64) -> i64\n\
+         impl const fn inspect<V>(value: V, n: i64) -> i64 requires V is Shape {\n\
+             if n <= 0 { return 1 }\n\
+             return inspect(Wrap(name: \"w\", value: value), n - 1)\n\
+         }\n\
+         operator wrapped<V>(value: V, n: i64) -> i64\n\
+         impl const fn wrapped<V>(value: V, n: i64) -> i64 requires Wrap<V> is Shape {\n\
+             if n <= 0 { return 1 }\n\
+             return wrapped(Wrap(name: \"w\", value: value), n - 1)\n\
+         }\n\
+         operator bad_inspect<V>(value: V, n: i64) -> i64\n\
+         impl const fn bad_inspect<V>(value: V, n: i64) -> i64 requires V is Shape {\n\
+             if n <= 0 { return 1 }\n\
+             return bad_inspect(Plain(value: value), n - 1) #! operator/operator.no_candidate GEN-5\n\
+         }\n\
+         operator unsupplied_shape<T, U>(x: T, n: i64) -> U?\n\
+         impl const fn unsupplied_shape<T, U>(x: T, n: i64) -> U? requires U is Shape {\n\
+             if n <= 0 { return null }\n\
+             let ignored = unsupplied_shape(x, n - 1) #! operator/operator.no_candidate GEN-5\n\
+             return null\n\
+         }\n",
+    );
+}

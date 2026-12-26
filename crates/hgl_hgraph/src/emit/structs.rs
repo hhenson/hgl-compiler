@@ -943,11 +943,14 @@ impl Family for Structs {
             emitter.unsupported(*at, "this assignment to a part of `out`");
             return true;
         }
-        if super::windows::refuses_whole(emitter, value) {
+        let ty = child_type(emitter, scope, place);
+        if super::nullables::refuses_tuple_delta(emitter, &ty, &value.ty, value.at)
+            || super::losses::refuses_lost_field(emitter, &ty, value)
+            || super::windows::refuses_whole(emitter, value)
+        {
             return true;
         }
         let written = emitter.expression(scope, value);
-        let ty = child_type(emitter, scope, place);
         let written = match super::endpoints::constant_path(place) {
             Some(path) => emitter.admitted_part(&view, &path, &written),
             None => emitter.admitted(&view, &written),

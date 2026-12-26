@@ -831,8 +831,12 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
+        /// A slice, `x[a:b:c]`, which this compiler parses and does not
+        /// type yet (EXPR-35, #2936).
+        pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 24] = [
+        pub const ALL: [&str; 25] = [
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
@@ -857,6 +861,7 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
+            SLICE_UNSUPPORTED,
         ];
     }
 }

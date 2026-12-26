@@ -21,6 +21,7 @@ mod programs;
 mod refs;
 mod timed;
 mod timers;
+mod traces;
 mod unused;
 mod waits;
 mod waking;

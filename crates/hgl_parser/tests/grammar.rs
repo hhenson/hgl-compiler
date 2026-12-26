@@ -330,6 +330,7 @@ fn body(
     let failure = error(message: "bad")
     let next = fn(v: i64) -> i64 => v + 1
     let found = other::helper(x)[0].time
+    let first = values[0:2]
     let ratio = x /{zero: .error} y
     start { count = 0 }
     stop { count = 0 }
