@@ -25,10 +25,12 @@ use crate::store::Store;
 
 mod lifted;
 mod map;
+mod reduce;
 mod refs;
 
 use map::Outer;
 pub use map::Splits;
+pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.

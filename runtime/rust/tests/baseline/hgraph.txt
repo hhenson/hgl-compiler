@@ -420,6 +420,16 @@ cell 4 delta<dict<i64, i64>>(updated: [2: 7], removed: []), holding [0: 6, 1: 5,
 cell 5 delta<dict<i64, i64>>(updated: [1: 9], removed: []), holding [0: 6, 1: 9, 2: 7]
 ended
 passed
+test bench.keyed::tree_8
+eval 115
+cell 12 322177405
+ended
+passed
+test bench.keyed::ordered_5
+eval 116
+cell 12 165823813
+ended
+passed
 test bench.scalar::control_1000
 eval 105
 cell 1000 943450445

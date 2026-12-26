@@ -127,3 +127,4 @@ pub use store::Store;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};
+pub use wiring::{ReduceStep, Reduction};
