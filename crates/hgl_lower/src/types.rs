@@ -3,21 +3,14 @@
 //! read whole only where it is all valid. Part of lowering: a transpiler
 //! asks it what a type is before it writes the type's form.
 
-use hgl_analyser::{Constant, ConstantValue, Detail, Member, NamedKind, Program, Type};
+use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Member, NamedKind, Program, Type};
 
-/// True where another struct of the program inherits from the struct
-/// `declaration` of `module`: a value of that type may be of the other
-/// struct, with fields this one has not.
-pub fn inherited(program: &Program, module: usize, declaration: usize) -> bool {
-    program.modules.iter().any(|module_of| {
-        module_of.details.iter().any(|detail| {
-            matches!(detail, Detail::Struct(other) if other.parents.iter().any(|parent| {
-                matches!(parent, Type::Named { module: parent_module, declaration: parent_declaration, .. }
-                    if *parent_module == module && *parent_declaration == declaration)
-            }))
-        })
-    })
-}
+mod structs;
+
+pub use structs::{
+    ancestors, holds_itself, inherited, inherits, parent_structs, recursive_struct, structs_in,
+    visit_structs,
+};
 
 /// The field at `member` among those a struct has, for a value of the
 /// type `ty`. `None` where the type is no struct: a native type has
@@ -128,6 +121,62 @@ pub fn empty_struct(program: &Program, ty: &Type) -> bool {
     matches!(program.modules[*module].details.get(*declaration),
         Some(Detail::Struct(read)) if read.members.is_empty())
         && !inherited(program, *module, *declaration)
+}
+
+/// The type of the property of a struct's delta for a field of type
+/// `field` (TYPE-16): "of type `delta<F>?`: null where the field did not
+/// change", one `?` where the delta is a nullable already, as the
+/// analyser types the property.
+pub fn property_type(field: &Type) -> Type {
+    match Type::delta(field.clone()) {
+        nullable @ Type::Nullable(_) => nullable,
+        delta => Type::Nullable(Box::new(delta)),
+    }
+}
+
+/// TYPE-9: whether `ty` names an atomic at the root or in a component type.
+pub fn holds_atomic(ty: &Type) -> bool {
+    any_type(ty, &mut |part| matches!(part, Type::Atomic(_)))
+}
+
+/// TYPE-11: whether `ty` names a window at the root or in a component type.
+pub fn holds_window(ty: &Type) -> bool {
+    any_type(ty, &mut |part| matches!(part, Type::RollingWindow { .. }))
+}
+
+/// Visit a field type, then its components and type arguments in order.
+/// Named declarations are leaves apart from their arguments. A window
+/// is a leaf here too (TYPE-6, TYPE-11).
+pub fn walk_types(ty: &Type, visit: &mut dyn FnMut(&Type)) {
+    // Returning false keeps the search going after every visit.
+    any_type(ty, &mut |part| {
+        visit(part);
+        false
+    });
+}
+
+/// Stop at the first type that satisfies `test`.
+fn any_type(ty: &Type, test: &mut dyn FnMut(&Type) -> bool) -> bool {
+    if test(ty) {
+        return true;
+    }
+    match ty {
+        Type::Named { arguments, .. } => arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::Type(inner) if any_type(inner, test))),
+        Type::Nullable(inner)
+        | Type::List { element: inner, .. }
+        | Type::Set(inner)
+        | Type::Delta(inner)
+        | Type::Atomic(inner) => any_type(inner, test),
+        Type::Dict { key, value }
+        | Type::Result {
+            value: key,
+            error: value,
+        } => any_type(key, test) || any_type(value, test),
+        Type::Tuple(positions) => positions.iter().any(|part| any_type(part, test)),
+        _ => false,
+    }
 }
 
 /// The fields of the struct `ty` ([`hgl_analyser::call_inputs::fields_of`]).
