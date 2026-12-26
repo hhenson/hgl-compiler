@@ -340,6 +340,8 @@ fn idle_writer_rejects_invalid_lengths_and_ranges_and_can_start_again() {
 
 #[test]
 fn two_channels_replenish_credit_before_either_message_completes() {
+    // The simulated sender debits frame payload only. This exercises the
+    // reader's progress reports with a frame payload window.
     const WINDOW: usize = 64 * 1024;
     const MESSAGE: usize = 1024 * 1024;
     const BLOCK: usize = 16 * 1024 - HEADER_LEN;

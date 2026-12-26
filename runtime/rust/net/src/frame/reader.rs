@@ -72,10 +72,10 @@ impl Reader {
     }
 
     /// Consumes input like [`Self::read`] and reports each positive payload
-    /// copy with its validated message head and byte count. A partial body
-    /// reports progress before the fragment or message completes, so the
-    /// caller can return channel byte credit as the assembly fills. Header
-    /// bytes and empty payloads do not report progress.
+    /// copy with its validated message head and byte count, including copies
+    /// from partial bodies. The returned input count includes frame headers.
+    /// The caller maps either count to byte credit after admission, using the
+    /// same byte unit as the original debit.
     ///
     /// # Errors
     /// The same errors as [`Self::read`]. A later header in the same input can
