@@ -14,6 +14,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -24,7 +25,20 @@ namespace {
 
 constexpr const char* selector_name = "hgl.capture_key";
 
+// Hosts embedded directly in an SDK executor have no testing::run
+// observer. Tie their observer to the selector's graph lifetime.
+struct LocalHosts final : InitialHosts {
+    hgraph::GraphValue* owner = nullptr;
+    void on_after_stop_graph(const hgraph::GraphView& graph) override {
+        if (graph.node_count() && graph.node_at(0).graph_value() == owner) {
+            graph.lifecycle_observers().remove(this);
+        }
+    }
+};
+
 struct Attempt {
+    std::unique_ptr<LocalHosts> local;
+    hgraph::DateTime ended_at{};
     hgraph::GraphValue* part = nullptr;
     i64 key = 0;
     bool initial = true;
@@ -36,17 +50,17 @@ struct Attempt {
     std::map<std::size_t, std::string> origins;
     std::optional<error> replacement;
 
-    void remember_origin(hgraph::GraphValue* graph, const error& failure, hgraph::DateTime now) {
+    void remember_origin(hgraph::GraphValue* graph, const error& failure, hgraph::DateTime now,
+                         const std::optional<CaptureRun::Raised>& event) {
         replacement.reset();
-        const auto* run = CaptureRun::active;
         // An inner graph owns its own slots. Never attribute its failure
         // to a similarly named node of this graph.
-        if (!run || run->failed.graph != graph || propagated_failure() ||
+        if (!event || event->operation.graph != graph || event->propagated ||
             !failure.context || failure.context->evaluation_time != now) {
             return;
         }
         const auto& identity = failure.context->node;
-        const auto& first = origins.try_emplace(run->failed.slot, identity).first->second;
+        const auto& first = origins.try_emplace(event->operation.slot, identity).first->second;
         if (first != identity) {
             replacement = failure;
             replacement->context->node = first;
@@ -91,10 +105,13 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
     if (run && run->escaping) {
         std::rethrow_exception(run->escaping);
     }
-    if ((run && run->failed.hook) ||
-        (!propagated_failure() && raised.context && raised.context->phase != "evaluate")) {
+    const auto event = run ? run->pending : std::nullopt;
+    const bool propagated = event ? event->propagated : !run && propagated_failure();
+    if ((event && event->operation.hook) ||
+        (!propagated && raised.context && raised.context->phase != "evaluate")) {
         if (run) {
-            run->escaping = std::make_exception_ptr(Failure{raised, run->where});
+            const auto where = event ? event->where : std::source_location{};
+            run->escaping = std::make_exception_ptr(Failure{raised, where});
             std::rethrow_exception(run->escaping);
         }
         throw hgraph::ExecutionFailure{raised};
@@ -102,11 +119,17 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
     auto& attempt = Attempt::of(selector);
     if (auto* part = std::exchange(attempt.part, nullptr)) {
         attempt.ended = true;
-        attempt.remember_origin(part, raised, now);
+        attempt.ended_at = now;
+        attempt.remember_origin(part, raised, now, event);
+        if (run) {
+            // The evaluation failure is caught. A stop failure now
+            // starts a separate, escaping operation (ERR-17).
+            run->pending.reset();
+        }
         try {
             part->view().stop();
         } catch (...) {
-            if (run) {
+            if (run && !run->escaping) {
                 run->escaping = std::current_exception();
             }
             throw;
@@ -146,16 +169,13 @@ struct CaptureResult {
         auto& attempt = Attempt::of(selector);
         // Once the initial part has stopped, its host is never a source
         // again, even when a later input wakes the old SDK boundary.
-        if (attempt.initial && attempt.ended) {
+        if (attempt.initial && attempt.ended && attempt.ended_at != now) {
             return;
         }
         const auto source = inputs.indexed_child_at(attempt.initial ? 0 : 2);
         const auto output = node.output(now);
         if (output.schema()->kind == hgraph::TSTypeKind::TS) {
             if (source.valid() && source.modified()) {
-                if (attempt.initial) {
-                    finish(selector, source.value().checked_as<error>(), now);
-                }
                 publish_error(output, source, key, now);
             }
             return;
@@ -163,9 +183,6 @@ struct CaptureResult {
         const auto failure = source.indexed_child_at(1);
         const bool failed = failure.valid() && failure.modified();
         if (failed) {
-            if (attempt.initial) {
-                finish(selector, failure.value().checked_as<error>(), now);
-            }
             publish_error(output.indexed_child_at(1), failure, key, now);
         }
         if (key.modified()) {
@@ -188,7 +205,7 @@ struct CaptureResult {
             state.following = true;
         } else if (!failed && state.following && !value.valid()) {
             keyed_detail::forward_map_entry(held, value);
-        } else if ((state.following || (!held.valid() && !attempt.ended)) &&
+        } else if ((state.following || attempt.initial) &&
                    keyed_detail::holds_dictionary(*value.schema())) {
             // SET-1: the initial membership exists even when every member
             // is silent. Only a valid successor may replace a held result.
@@ -214,6 +231,34 @@ hgraph::NodeView selector_of(const hgraph::GraphView& branch, hgraph::DateTime n
 
 } // namespace
 
+void InitialHosts::on_after_node_evaluation(const hgraph::NodeView& node) {
+    const auto found = results.find(node.data());
+    if (found == results.end()) {
+        return;
+    }
+    const auto graph = node.graph();
+    const auto now = graph.evaluation_time();
+    const auto inputs = graph.node_at(found->second).input(now);
+    const auto source = inputs.indexed_child_at(0);
+    const auto selector = inputs.indexed_child_at(1).bound_output().owner_node();
+    const auto& attempt = Attempt::of(selector);
+    if (!attempt.initial || attempt.ended) {
+        return;
+    }
+    const auto failure = source.schema()->kind == hgraph::TSTypeKind::TS
+                             ? inputs.indexed_child_at(0) : source.indexed_child_at(1);
+    if (failure.valid() && failure.modified()) {
+        // stop() unregisters this host, so do not retain its iterator.
+        finish(selector, failure.value().checked_as<error>(), now);
+    }
+}
+
+void CapturePart::stop(hgraph::NodeView node) {
+    if (auto* run = CaptureRun::active) {
+        run->results.erase(node.graph().as_nested().parent_node().data());
+    }
+}
+
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
     // The initial host feeds the result directly. A successor instead
@@ -225,7 +270,16 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
         if (schema && schema->display_name && std::string_view{schema->display_name} == result_name) {
             const auto inputs = result.input(now);
             if (inputs.indexed_child_at(0).bound_output().output() == boundary.output(now).output()) {
-                Attempt::of(inputs.indexed_child_at(1).bound_output().owner_node()).part = node.graph_value();
+                auto& attempt = Attempt::of(inputs.indexed_child_at(1).bound_output().owner_node());
+                attempt.part = node.graph_value();
+                InitialHosts* hosts = CaptureRun::active;
+                if (!hosts) {
+                    attempt.local = std::make_unique<LocalHosts>();
+                    attempt.local->owner = boundary.graph_value();
+                    hosts = attempt.local.get();
+                    graph.lifecycle_observers().add(hosts);
+                }
+                hosts->results[boundary.data()] = i;
                 return;
             }
         }

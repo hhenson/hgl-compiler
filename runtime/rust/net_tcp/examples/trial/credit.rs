@@ -2,11 +2,11 @@
 //! link estimate. This setup connection closes before the first condition.
 use super::{Options, TcpStream, exchange, io};
 use crate::traffic::HOLD;
-use hgl_net_tcp::{BLOCK, QUEUE};
+use hgl_net_tcp::{BLOCK, CONTROL, QUEUE};
 use std::time::Instant;
 
 // hgl_std#134 §4. Leave one urgent block and 4 KiB of control untouched.
-const MAX_BLOCKS: usize = (QUEUE - BLOCK - 4096) / BLOCK;
+const MAX_BLOCKS: usize = (QUEUE - BLOCK - CONTROL) / BLOCK;
 
 #[derive(Clone, Copy)]
 pub(super) struct Credit {
@@ -97,6 +97,10 @@ mod tests {
         assert_eq!(automatic(440, 440), 2);
         assert_eq!(automatic(u64::MAX, 1), 4);
         // hgl_std#134 §4, first byte after admission at 4 KiB/ms.
-        assert_eq!((MAX_BLOCKS * BLOCK + 4096).div_ceil(4096), 17);
+        assert_eq!(hgl_net_tcp::SOCKET_LIMIT + BLOCK + CONTROL, 68 * 1024);
+        assert_eq!(
+            (hgl_net_tcp::SOCKET_LIMIT + BLOCK + CONTROL).div_ceil(4096),
+            17
+        );
     }
 }

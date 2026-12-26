@@ -73,10 +73,11 @@ the first second got answers. The 16 KiB rotation and two-piece window
 allowed concurrent replies and limited unread image data to 32,634 bytes.
 This run gives no reason to enlarge the block.
 
-The 84 KiB setting is a ceiling. The driver retains at most one 16 KiB
-block and requests a 32 KiB socket send buffer. It checks the kernel's
-reported size against the remaining 68 KiB. It never tried to queue
-84 KiB in user space. The loop checks time between operations and limits
+Those runs used an 84 KiB ceiling. The driver retained one 16 KiB
+block and requested a 32 KiB socket send buffer. It accepted a reported
+size up to 68 KiB, leaving no separate urgent reservation at the limit.
+The [revised budget](#writer-and-reader-controls-after-3652) follows below.
+The loop checks time between operations and limits
 each turn to four reads and four writes. A running operation or a descheduled
 process can cross 1 ms. The four session runs crossed it twice at the caller
 and three times at the server. Plain TCP crossed it 81 and 93 times respectively.
@@ -131,7 +132,7 @@ and returning credit.
 
 The two-piece limit explains the scale of the drop. The 84 KiB writer
 budget has no pacing timer and would allow 186 MiB/s at 0.44 ms if used
-as a window. The requested socket send buffer is only 32 KiB. These runs
+as a window. The requested socket send buffer was only 32 KiB. These runs
 apply the same credit and socket limits to plain TCP, so they cannot
 separate socket backpressure from credit waits or establish cable capacity.
 
@@ -243,29 +244,54 @@ blocks and selects four, or 65,268 payload bytes. At the observed
 at that same turnover would give 103.4 MiB/s. The larger window can
 itself change turnover. This estimate awaits a wired comparison.
 
-The writer budget stays at 84 KiB per direction (hgl_std#134 §4). Four
-bulk blocks including headers take 64 KiB. Allow 4 KiB for control and
-reserve 16 KiB for an urgent block. At a guaranteed 4 KiB/ms, at most
-68 KiB ahead means **17 ms to start after admission**. This conditional
-bound excludes waiting for admission, stalls and peer processing. The
-trial does not guarantee a TCP drain rate or an end-to-end deadline.
-
 Before the matrix, both roles check settings on one setup connection.
 For automatic sizing with images the caller times nine 32-byte echoes
 on its monotonic clock and shares the median, rounded up to µs. The
 connection closes before measurement. Both carriers use the same choice
 for images and held images throughout the run. The session's mux applies
 one initial byte limit to every channel in those conditions. Plain TCP
-counts image blocks. The reader still retains only two image slots. With
-the reader held, the sender waits for actual credit before piece three
-even if four blocks fit.
+counts image blocks.
 
 On macOS loopback, two-second checks of all eight conditions selected
 two blocks at 53 µs with the default target and four at 76 µs with
 `--block-us 1`. The latter suppressed every hundredth echo. Both roles
 agreed on credit, byte counts and order outcomes and allocated nothing
-after warm-up. Fixed windows of two, three and four passed the hold
-check on both carriers. These short runs check accounting and progress.
+after warm-up. Fixed windows of two, three and four passed the old hold
+check on both carriers. The producer stopped after two pieces, so those
+runs did not exhaust the wider windows.
+
+### Writer and reader controls after #3652
+
+The previous driver could put 68 KiB in the socket and stage another
+16 KiB ahead of an ordinary order. Local write completion frees mux
+space while TCP may still hold the bytes. The new driver requests
+24 KiB on Linux (which doubles the request) and 32 KiB on macOS.
+Both carriers reject a reported send buffer over 48 KiB. The session
+gives the mux the remaining 36 KiB of the 84 KiB budget (hgl_std#134 §4).
+
+| Ahead of one credited urgent order | Maximum |
+| --- | ---: |
+| Reported socket buffer | 48 KiB |
+| Unwritten suffix of one staged block, including headers | 16 KiB |
+| Intervening controls (at most eight, each at most 79 bytes) | 4 KiB allowance |
+| Total ahead, leaving 16 KiB for urgent work | 68 KiB |
+
+With prompt service and a guaranteed drain of 4 KiB/ms, this gives
+**17 ms to start after admission**. It excludes older orders awaiting
+admission, credit waits, stalls and peer processing. The session reserves
+one urgent slot for a 32-byte order in each direction. Its 1 ms turnover
+is a trial target. Draining 84 KiB at 4 KiB/ms takes 21 ms, so that
+rate alone cannot guarantee the target. TCP guarantees neither rate here.
+
+The held reader now retains the full window for one second after warm-up.
+The producer stays ready. Only mux byte credit or plain TCP slot credit
+stops piece `window + 1`. Orders continue during the hold. A listener
+with a stalled write or overdue delta awaiting credit waits for socket
+progress or its next protocol or stop deadline.
+
+Scripted tests cover these changes. **All eight wired conditions above
+with 16 outstanding orders missed the 99.9% target.** No new measurement
+is included. A quiet two-machine comparison remains outstanding.
 
 ## Repeat
 

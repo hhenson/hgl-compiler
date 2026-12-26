@@ -465,6 +465,11 @@ void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputV
         }
     } else {
         withdraw_missing(target, source);
+        if (is_dictionary(schema) && !target.valid()) {
+            // SET-1, ERR-8.5: even an invalid slot can own silent keys
+            // from the previous part. Retire them at handover.
+            drop_absent(target, source.as_dict());
+        }
         hgraph::reconcile_current_state(target, source, {
             .scope = hgraph::TSCurrentReconcileScope::Sample,
             .sample_all = true,

@@ -18,7 +18,15 @@
 
 namespace hglrt::detail {
 
-struct CaptureRun final : hgraph::LifecycleObserver {
+// ERR-8.1: the initial try host starts with its parent. Consume its
+// error at the end of that node's evaluation, before any parent sibling
+// can run. Only the public result copy waits for key observers.
+struct InitialHosts : hgraph::LifecycleObserver {
+    std::map<const void*, std::size_t> results;
+    void on_after_node_evaluation(const hgraph::NodeView& node) override;
+};
+
+struct CaptureRun final : InitialHosts {
     struct Operation {
         hgraph::GraphValue* graph = nullptr;
         std::size_t slot = 0;
@@ -29,11 +37,16 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     CaptureRun* previous = std::exchange(active, this);
     bool needed = false;
     Operation current;
-    Operation failed;
-    std::source_location where;
-    // ERR-17: a restart can leave the executor directly as a canonical
-    // error. A later failure during cleanup must not replace its site.
-    std::optional<Failure> first_hook;
+    // ERR-17.6: cleanup can raise again before the SDK returns the
+    // original error. Record its operation and location as one event.
+    struct Raised {
+        Operation operation;
+        bool propagated;
+        std::source_location where;
+    };
+    std::optional<Raised> pending;
+    const int in_flight = std::uncaught_exceptions();
+
     // The SDK error stream cannot carry the HGL exception chain. A hook
     // or deferred construction failure escapes every surrounding boundary.
     std::exception_ptr escaping;
@@ -51,10 +64,10 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         if (retiring.empty() || graph.node_count() == 0) {
             return;
         }
-        auto pending = retiring.extract(graph.node_at(0).graph_value());
-        if (!pending.empty()) {
-            for (const auto slot : pending.mapped()) {
-                pending.key()->view().schedule_node(slot, graph.evaluation_time());
+        auto due = retiring.extract(graph.node_at(0).graph_value());
+        if (!due.empty()) {
+            for (const auto slot : due.mapped()) {
+                due.key()->view().schedule_node(slot, graph.evaluation_time());
             }
         }
     }

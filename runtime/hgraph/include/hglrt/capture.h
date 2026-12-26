@@ -119,6 +119,7 @@ struct CaptureWiring {
 struct CapturePart {
     static constexpr auto name = "hgl.capture_part";
     static void start(hgraph::NodeView node, hgraph::DateTime now);
+    static void stop(hgraph::NodeView node);
     static void eval(hgraph::DateTime) {}
 };
 

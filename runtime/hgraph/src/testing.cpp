@@ -521,10 +521,11 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
             // ERR-8, ERR-17: a failed switch start can bypass the error
             // stream entirely. Preserve the SDK's node, phase and time
             // while restoring the HGL location lost in that conversion.
-            if (captures.first_hook && !raised_at(escaped)) {
+            if (captures.pending && captures.pending->operation.hook &&
+                captures.pending->where.line() != 0 && !raised_at(escaped)) {
                 auto carried = carried_error(escaped);
-                if (carried && *carried == captures.first_hook->error()) {
-                    std::throw_with_nested(Failure{std::move(*carried), captures.first_hook->where()});
+                if (carried) {
+                    std::throw_with_nested(Failure{std::move(*carried), captures.pending->where});
                 }
             }
         } catch (...) {
@@ -556,7 +557,7 @@ void mark_deferred_composition() noexcept {
     try {
         testing::rethrow_as_construction(failure, graph, when, false);
     } catch (...) {
-        if (CaptureRun::active) {
+        if (CaptureRun::active && !CaptureRun::active->escaping) {
             CaptureRun::active->escaping = std::current_exception();
         }
         throw;

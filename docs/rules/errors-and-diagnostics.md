@@ -187,8 +187,9 @@ lowering: done
 
 hgraph: partial
 
-- The failure ends the part in that cycle. A selector in the enclosing graph
-  starts a fresh part on the next input tick unless restart is disabled.
+- The host stops the failed part before its next sibling runs (TIME-2).
+  A selector in the enclosing graph starts a fresh part on the next input
+  tick unless restart is disabled.
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
@@ -198,6 +199,7 @@ hgraph: partial
 - `capture(map, f, xs)` includes the keyed map and all its members in the
   part. A fresh result replaces retained window history, keys and fields.
   Key-set notifications follow membership even before a first value (SET-1).
+  A silent successor leaves those keys in place until it has a value.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
   The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs

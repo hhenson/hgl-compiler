@@ -25,12 +25,17 @@ std::uint64_t failures_raised() noexcept {
     return raised;
 }
 
-void count_failure(bool propagated) noexcept {
-    if (auto* run = detail::CaptureRun::active) {
-        run->failed = run->current;
-    }
+static void record_failure(bool propagated, std::source_location where) noexcept {
     ++raised;
     propagated_origin = propagated;
+    if (auto* run = detail::CaptureRun::active; run && !run->pending && !run->escaping &&
+        std::uncaught_exceptions() == run->in_flight) {
+        run->pending = detail::CaptureRun::Raised{run->current, propagated, where};
+    }
+}
+
+void count_failure(bool propagated) noexcept {
+    record_failure(propagated, {});
 }
 
 bool propagated_failure() noexcept {
@@ -39,13 +44,7 @@ bool propagated_failure() noexcept {
 
 Failure::Failure(hglrt::error failure, std::source_location where)
     : hgraph::ExecutionFailure(std::move(failure)), where_(where) {
-    count_failure(error().context.has_value());
-    if (auto* run = detail::CaptureRun::active) {
-        run->where = where;
-        if (run->failed.hook && !run->first_hook) {
-            run->first_hook.emplace(*this);
-        }
-    }
+    record_failure(error().context.has_value(), where);
 }
 
 void fail(std::string_view code, std::string message, std::source_location where) {
