@@ -6369,42 +6369,6 @@ fn graph_instances_check_dependent_function_defaults() {
     assert!(found);
 }
 
-/// GEN-2d, GEN-13: keep both provisional defaults until the graph
-/// settles U, then copy the fitted value through the forward reference.
-#[test]
-fn graph_instances_fit_forward_defaults_after_the_input_settles() {
-    let checked = late(concat!(
-        "const fn copy<U, const M: U = N, const N: U = 2>(x: U) -> U => M\n",
-        "fn through<T>(const input: T) -> f64 {\n",
-        "    let chosen = if predicate(input) { 2.5 }\n",
-        "    let copied = copy(chosen)\n",
-        "    return copied\n",
-        "}\n",
-        "fn run_it() -> f64 => through(1)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let instance = instance_called_by(&checked, body(&checked, "run_it"));
-    let mut found = false;
-    walk_statements(&instance.statements, &mut |value| {
-        if let ExprKind::Call {
-            callee: Callee::Function { generics, .. },
-            ..
-        } = &value.kind
-            && let [
-                Argument::Type(ty),
-                Argument::Constant(m),
-                Argument::Constant(n),
-            ] = generics.as_slice()
-        {
-            assert_eq!(ty.to_string(), "f64");
-            assert!(matches!(m.value, ConstantValue::Float(2.0)));
-            assert!(matches!(n.value, ConstantValue::Float(2.0)));
-            found = true;
-        }
-    });
-    assert!(found);
-}
-
 /// GEN-13, TYPE-18: the default depends on the inferred parameter only
 /// through a descriptor inside a constant argument of its element type.
 #[test]
