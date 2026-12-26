@@ -50,13 +50,14 @@ use hgl_analyser::hir::{
     ValueCategory, remap_locals, walk_statement_nodes_mut,
 };
 use hgl_analyser::{
-    Argument, Detail, InterfaceKind, LocalKind, Parameter, Program, Scalar, Signature, Type,
-    interface_signature, interface_value, response_reply,
+    Argument, CHANNEL_RESET, Detail, InterfaceKind, LocalKind, Parameter, Program, Scalar,
+    Signature, Type, interface_signature, interface_value, response_reply,
 };
 use hgl_diagnostics::Location;
 
 use super::beside;
 use super::{ChannelCall, Id, Received, Sites};
+use crate::wire::Call;
 
 /// The types of an instance of an interface (SVC-9, SVC-42): what its
 /// clients and what serves it are declared with.
@@ -90,24 +91,114 @@ impl ServiceTypes {
             .kind
             .interface()?;
         let signature = interface_signature(program, interface, generics, type_packs)?;
+        Some(Self::from_signature(program, kind, &signature))
+    }
+
+    /// Use the same instantiated types at both ends of a channel (SVC-12, SVC-14).
+    fn from_signature(program: &Program, kind: InterfaceKind, signature: &Signature) -> Self {
         let result = signature.result.clone();
         let value = match kind {
             InterfaceKind::Channel => {
-                let given = (generics, type_packs);
-                program.interface_member(interface, given, ServiceMember::Sent)
+                channel_send(signature).map(|place| signature.parameters[place].ty.clone())
             }
             // SVC-51, SVC-54: the parameter's type, an `atomic` one too.
             InterfaceKind::Publish => signature.parameters.first().map(|sent| sent.ty.clone()),
-            _ => interface_value(&signature).cloned(),
+            _ => interface_value(signature).cloned(),
         };
         let reply = result
             .as_ref()
             .and_then(|result| response_reply(program, result));
-        Some(ServiceTypes {
+        ServiceTypes {
             kind,
             value,
             reply: reply.cloned(),
             result,
+        }
+    }
+}
+
+/// SVC-14, SVC-15: only a non-configuration parameter carries a send.
+fn channel_send(signature: &Signature) -> Option<usize> {
+    signature.parameters.iter().position(|p| !p.configuration)
+}
+
+/// The place of a channel call in its adaptor (SVC-13 item 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelSite {
+    /// No site in this body matches the call.
+    Missing,
+    /// The only call of this channel.
+    Single,
+    /// Its zero-based position among calls of this channel.
+    Alternative(usize),
+}
+
+impl Sites {
+    /// The position of a known call in [`Sites::channels`] among the
+    /// alternatives of its channel, or none for a single call (SVC-13).
+    pub fn alternative(&self, call: usize) -> Option<usize> {
+        self.alternatives(call)
+            .iter()
+            .position(|&other| other == call)
+    }
+
+    fn channel_site(&self, at: Location) -> ChannelSite {
+        let Some(place) = self.channels.iter().position(|call| call.at == at) else {
+            return ChannelSite::Missing;
+        };
+        self.alternative(place)
+            .map_or(ChannelSite::Single, ChannelSite::Alternative)
+    }
+}
+
+/// A wired channel call after lowering separates a send made outside
+/// a temporal child (SVC-25, SVC-40).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ChannelWiring {
+    /// The channel's declared ends, even when this call only takes arrivals.
+    pub types: ServiceTypes,
+    /// The original site, shared by a hoisted send and its receiving call.
+    pub site: ChannelSite,
+    /// True for the send beside the child, which has no wake.
+    pub beside: bool,
+    /// Whether this part of the call has the send input (SVC-14).
+    pub sends: bool,
+    /// Whether this part of the call has the reset input (SVC-47).
+    pub reset: bool,
+}
+
+impl ChannelWiring {
+    /// The types and inputs of the channel call at `at` in `sites`.
+    /// A missing site still has types, so a target can report it separately.
+    pub fn of(program: &Program, sites: Option<&Sites>, at: Location, call: &Call) -> Option<Self> {
+        let callee = &call.callee;
+        let channel = callee.declaration()?;
+        let kind = program.modules[channel.0].declarations[channel.1]
+            .kind
+            .interface()?;
+        if kind != InterfaceKind::Channel {
+            return None;
+        }
+        let signature =
+            interface_signature(program, channel, callee.generics(), callee.type_packs())?;
+        let types = ServiceTypes::from_signature(program, kind, &signature);
+        let site = sites.map_or(ChannelSite::Missing, |sites| sites.channel_site(at));
+        let given = |place| call.inputs.iter().any(|input| input.parameter == place);
+        let reset = signature
+            .parameters
+            .iter()
+            .position(|p| p.configuration && p.name == CHANNEL_RESET);
+        // SVC-12: name_instance appends these inputs in ChannelInput::ALL order.
+        let wake = (signature.parameters.len()..)
+            .zip(ChannelInput::ALL)
+            .any(|(place, input)| input == ChannelInput::Wake && given(place));
+        Some(Self {
+            types,
+            site,
+            beside: !wake,
+            sends: channel_send(&signature).is_some_and(given),
+            reset: reset.is_some_and(given),
         })
     }
 }

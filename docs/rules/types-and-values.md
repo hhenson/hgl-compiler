@@ -713,6 +713,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Window storage distinguishes an arriving null from no arrival. Emitting
   window deltas and propagating them to parents remain open.
 

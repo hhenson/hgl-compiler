@@ -15,7 +15,8 @@ use crate::wakes::Wakes;
 ///
 /// `on_wall_clock` times a wake of a run in real time on its wall clock, and changes
 /// nothing in a simulation. Either way it is a wake at an evaluation time that is known
-/// when it is asked for. Such a request reads the clock once.
+/// when it is asked for. A wall-clock request in real time reads UTC once,
+/// after the duration check (CAP-4, TIME-8).
 ///
 /// It allocates nothing before the first wake is asked for. What it then has it
 /// uses again.
@@ -74,7 +75,7 @@ impl Scheduler {
         place: Place,
     ) -> Result<(), Fault> {
         let now = cx.now();
-        let from = wall_clock(on_wall_clock, cx).map_or(now, |clock| clock.max(now));
+        let from = || wall_clock(on_wall_clock, cx).map_or(now, |clock| clock.max(now));
         let time = self.wakes.time_after(delay, from, now, place)?;
         self.ask(time, tag);
         Ok(())

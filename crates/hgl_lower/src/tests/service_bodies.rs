@@ -2,13 +2,18 @@
 //! hgl-compiler#1999, hgl-compiler#2001). A call of a service is in the
 //! golden `service_calls`.
 
-use hgl_analyser::hir::{Callee, Expr, ExprKind, ServiceMember, Stmt, walk_statements};
-use hgl_analyser::{Detail, Program, Type};
+use hgl_analyser::hir::{
+    Callee, Expr, ExprKind, ReceivingForm, ServiceMember, Stmt, walk_statements,
+};
+use hgl_analyser::{Detail, Program, Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
+use super::service_plans::LIMITS;
 use super::{PASSES, body, declaration, program};
-use crate::instances::CallableLimits;
-use crate::services::{AdaptorBody, BodyId, Received};
+use crate::selection::Step;
+use crate::services::{AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, Sites};
+use crate::statement::Statement;
+use crate::wire::Wired;
 
 /// The adaptor `name` of module `m` as a graph.
 fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
@@ -17,14 +22,9 @@ fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
     let Some(Detail::Callable(signature)) = program.modules[at].details.get(index) else {
         panic!("{name} has a signature");
     };
-    let limits = CallableLimits {
-        size: 1000,
-        depth: 64,
-        growth: 4,
-    };
     // One that no run binds, or whose channel nothing serves, has its sites
     // all the same.
-    let lowered = crate::lower(program, limits, PASSES, &mut Diagnostics::new());
+    let lowered = crate::lower(program, LIMITS, PASSES, &mut Diagnostics::new());
     AdaptorBody::of(
         program,
         (at, index),
@@ -173,6 +173,150 @@ fn calling(statements: &str) -> AdaptorBody {
     graph(&program, "calls").expect("a graph")
 }
 
+/// Read the actual wired calls, including both sides of a hoist and
+/// the alternatives in an ordinary choice (SVC-13, SVC-25, SVC-40).
+fn wiring<const N: usize>(
+    lowered: &crate::Lowered,
+    name: &str,
+) -> [(ChannelWiring, Option<ReceivingForm>); N] {
+    fn calls(
+        program: &Program,
+        sites: &Sites,
+        body: &[Statement],
+        found: &mut Vec<(ChannelWiring, Option<ReceivingForm>)>,
+    ) {
+        for step in body.iter().flat_map(|statement| &statement.steps) {
+            match step {
+                Step::Wire(wire) => {
+                    if let Wired::Call { call } = &wire.what
+                        && let Some(wiring) = ChannelWiring::of(program, Some(sites), wire.at, call)
+                    {
+                        // The same location in a body with no such site is not a single call.
+                        let missing =
+                            ChannelWiring::of(program, Some(&Sites::default()), wire.at, call)
+                                .unwrap();
+                        assert_eq!(missing.site, ChannelSite::Missing);
+                        found.push((wiring, call.received));
+                    }
+                }
+                Step::Selection(selection) => {
+                    for branch in &selection.branches {
+                        calls(program, sites, &branch.body.body, found);
+                    }
+                }
+                Step::Choice(choice) => {
+                    for arm in &choice.arms {
+                        calls(program, sites, &arm.body, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let program = lowered.program;
+    let module = program.module_index("m").unwrap();
+    let id = BodyId::Declared((module, declaration(&program.modules[module], name)));
+    let body = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+    let mut found = Vec::new();
+    calls(
+        program,
+        lowered.services.sites(id).unwrap(),
+        &body.graph.body,
+        &mut found,
+    );
+    found.try_into().unwrap()
+}
+
+/// SVC-12 to SVC-16, SVC-47: an absent end, an omitted reset and a
+/// different receiving form each change only their own part of the call.
+#[test]
+fn channel_ends_and_inputs_are_independent() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+channel wire(send: i64) -> i64
+channel sink(send: i64)
+channel inbound() -> i64
+feed heard() -> i64
+fn open() -> bool { when { return true } }
+fn total(taken: atomic<list<i64>>) -> i64 { when { } }
+adaptor plain serves heard { heard = wire(1) }
+adaptor again serves heard { heard = wire{reset: open()}(1) }
+adaptor latest serves heard { heard = conflate(wire(1)) }
+adaptor many serves heard { heard = total(burst(wire(1))) }
+adaptor one_way serves heard {
+    sink(1)
+    heard = inbound()
+}
+"#,
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let int = Some(Type::Scalar(Scalar::I64));
+    for (name, reset, form) in [
+        ("plain", false, None),
+        ("again", true, None),
+        ("latest", false, Some(ReceivingForm::Conflate)),
+        ("many", false, Some(ReceivingForm::Burst)),
+    ] {
+        let [(call, received)] = wiring(&lowered, name);
+        assert_eq!(call.site, ChannelSite::Single);
+        assert_eq!(call.types.value, int);
+        assert_eq!(call.types.result, int);
+        assert!(call.sends && !call.beside);
+        assert_eq!((call.reset, received), (reset, form));
+    }
+    let [(sink, _), (inbound, _)] = wiring(&lowered, "one_way");
+    assert_eq!(sink.types.value, int);
+    assert!(sink.types.result.is_none() && sink.sends && !sink.beside);
+    assert_eq!(inbound.types.result, int);
+    assert!(inbound.types.value.is_none() && !inbound.sends && !inbound.beside);
+}
+
+/// SVC-12, SVC-30, GEN-2: the caller and the native adaptor agree on
+/// both instantiated ends.
+#[test]
+fn a_native_adaptor_and_its_caller_share_channel_types() {
+    let program = program(&[
+        (
+            "m.hgl",
+            r#"module m
+channel wire<S, R>(send: S) -> R
+feed heard() -> i64
+export adaptor linked serves heard { heard = wire<str, i64>("a") }
+export native adaptor socket serves wire<str, i64>
+export fn read() -> i64 => heard()
+"#,
+        ),
+        (
+            "live.hgl",
+            "application live
+use m as m
+bind m::linked
+bind m::socket
+run m::read()
+",
+        ),
+    ]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (_, _, plan) = lowered.services.plans().next().unwrap();
+    let instance = plan
+        .graphs
+        .iter()
+        .find(|graph| plan.bindings[graph.binding].native)
+        .unwrap()
+        .serves[0]
+        .instance;
+    assert_eq!(plan.sends[0].instance, instance);
+    let types = lowered.services.types(&program, instance).unwrap();
+    assert_eq!(types.value, Some(Type::Scalar(Scalar::Str)));
+    assert_eq!(types.result, Some(Type::Scalar(Scalar::I64)));
+    let [(call, _)] = wiring(&lowered, "linked");
+    assert_eq!(call.types.value, types.value);
+    assert_eq!(call.types.result, types.result);
+}
+
 /// SVC-12, SVC-17, SVC-33: the graph of an adaptor that calls a channel is
 /// given its instance: its name, its wake, and the members the body reads.
 #[test]
@@ -252,6 +396,10 @@ adaptor either{on: bool} serves heard {
 adaptor plain serves heard { heard = told(wire(7), wire.status) }
 ",
     )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let [(first, _), (second, _)] = wiring(&lowered, "either");
+    assert_eq!(first.site, ChannelSite::Alternative(0));
+    assert_eq!(second.site, ChannelSite::Alternative(1));
     let either = graph(&program, "either").expect("a graph");
     let [chosen] = &either.chosen[..] else {
         panic!("one member: {:?}", either.chosen);
@@ -326,6 +474,33 @@ fn what_is_made_outside_a_child_is_sent_beside_it() {
     ] {
         assert_eq!(shapes(statements), expected, "{statements}");
     }
+}
+
+/// SVC-25, SVC-40, SVC-47: the call beside a child sends once. Only
+/// the call in the child takes a wake and the written reset.
+#[test]
+fn a_hoisted_send_leaves_the_reset_with_the_wake() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+channel wire(send: i64) -> i64
+feed heard() -> i64
+feed gate() -> bool
+feed ticks() -> i64
+adaptor calls serves heard {
+    let x = ticks()
+    heard = if gate() { wire{reset: gate()}(x) }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let [(send, _), (take, _)] = wiring(&lowered, "calls");
+    assert_eq!(send.site, ChannelSite::Single);
+    assert_eq!(send.site, take.site);
+    assert!(send.beside && send.sends && !send.reset);
+    assert!(!take.beside && !take.sends && take.reset);
+    assert_eq!(send.types.value, take.types.value);
+    assert_eq!(send.types.result, take.types.result);
 }
 
 /// SVC-9, SVC-32, SVC-49: the graph is given what is sent on a channel that

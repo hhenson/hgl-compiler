@@ -73,6 +73,67 @@ fn ninja_state_cannot_replace_sources() {
     native_output_collision("ninja-deps", ".ninja_deps", false, false);
 }
 
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn ninja_lock_cannot_replace_sources() {
+    native_output_collision("ninja-lock", ".ninja_lock", false, false);
+}
+
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn ninja_build_log_compaction_cannot_replace_sources() {
+    native_output_collision("ninja-log-recompact", ".ninja_log.recompact", false, false);
+}
+
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn ninja_dependency_log_compaction_cannot_replace_sources() {
+    native_output_collision(
+        "ninja-deps-recompact",
+        ".ninja_deps.recompact",
+        false,
+        false,
+    );
+}
+
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn ninja_cannot_follow_an_initially_unresolved_output_link() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("ninja-unresolved-output-link");
+    let ninja = NinjaTrace::new(&root);
+    let source = write(&root, "stamped.hgl", SOURCE);
+    let app = write(&root, "app.hgl", APP);
+    fs::create_dir(&ninja.workspace).unwrap();
+    let log = ninja.workspace.join(".ninja_log");
+    // Ninja creates obj/ before it opens the log to append its first record.
+    let target = Path::new("obj/../../app.hgl");
+    symlink(target, &log).unwrap();
+    assert!(!log.exists());
+    assert!(!ninja.workspace.join("obj").exists());
+
+    let failed = build_in(&root, &ninja, "app.hgl").output().unwrap();
+    let stderr = text(&failed.stderr);
+    assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+    assert!(
+        fs::read(&app).is_ok_and(|bytes| bytes == APP.as_bytes()),
+        "{app} changed or disappeared\n{stderr}"
+    );
+    assert_eq!(fs::read_link(&log).unwrap(), target);
+    assert_eq!(failed.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains(log.to_str().unwrap()), "{stderr}");
+    assert!(stderr.contains("unresolved symlink"), "{stderr}");
+    assert_eq!(ninja.calls(), 0);
+
+    fs::remove_file(&log).unwrap();
+    success(build_in(&root, &ninja, "app.hgl").output().unwrap());
+    assert_eq!(ninja.calls(), 1);
+    assert_eq!(fs::read(source).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(app).unwrap(), APP.as_bytes());
+}
+
 fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
     if !sdk_named() {
         return;
@@ -83,6 +144,15 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
         let source = write(&root, "stamped.hgl", SOURCE);
         let relative = format!("workspace/{output}");
         let collision = write(&root, &relative, APP);
+        if output == ".ninja_log.recompact" {
+            // Ninja compacts a build log when it has enough redundant records.
+            let records = "0\t1\t0\tobj/modules/mod-demo-stamped.o\t0\n".repeat(101);
+            write(
+                &root,
+                "workspace/.ninja_log",
+                &format!("# ninja log v7\n{records}"),
+            );
+        }
         let input = match alias {
             "symlink" => {
                 fs::create_dir(root.join("src")).unwrap();
@@ -97,6 +167,7 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
         };
         let build = |input: &str, flags: &[&str]| {
             build_in(&root, &ninja, input)
+                .env_remove("NINJA_STATUS")
                 .args(["--format", "json"])
                 .args(flags)
                 .output()
@@ -108,7 +179,16 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
             assert_eq!(json(build(input, &[]))["reused"], true);
             assert_eq!(ninja.calls(), 1);
         }
-        let flags: &[_] = if export { &["--compile-commands"] } else { &[] };
+        let progress: &[_] = if output == ".ninja_lock" {
+            &["--progress", "plain"]
+        } else {
+            &[]
+        };
+        let flags: &[_] = if export {
+            &["--compile-commands"]
+        } else {
+            progress
+        };
         let failed = build(input, flags);
         let stderr = text(&failed.stderr);
         assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
@@ -125,6 +205,7 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
         assert!(stderr.contains(&collision), "{stderr}");
         assert!(stderr.contains("would overwrite input"), "{stderr}");
         assert_eq!(ninja.calls(), usize::from(warm));
+        assert_eq!(ninja.calls_to("dry-run"), 0, "{name} {alias}: collision");
         assert_eq!(ninja.calls_to("compdb"), 0);
         if warm {
             assert_eq!(json(build(input, &[]))["reused"], true);
@@ -134,8 +215,13 @@ fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
 
         let app = root.join("app.hgl");
         fs::rename(&collision, &app).unwrap();
-        let control = json(build("app.hgl", &[]));
+        let control = json(build("app.hgl", progress));
         assert_eq!(control["reused"], false);
+        assert_eq!(
+            ninja.calls_to("dry-run"),
+            usize::from(!progress.is_empty()),
+            "{name} {alias}: cold recovery"
+        );
         assert_eq!(json(build("app.hgl", &[]))["reused"], true);
         let exported = json(build("app.hgl", &["--compile-commands"]));
         assert_eq!(exported["reused"], true);

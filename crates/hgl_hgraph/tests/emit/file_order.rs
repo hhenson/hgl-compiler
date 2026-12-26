@@ -8,8 +8,7 @@ const EXTRA: (&str, &str) = ("extra.hgl", "module unrelated\n");
 /// TST-13: omit rejection cases just as the driver does. Compare even
 /// partial output for programs that reach an unsupported target form.
 fn written(files: &[(&str, &str)]) -> Vec<File> {
-    let (sources, parsed, front_end) =
-        parse_files(files.iter().copied().chain(hgl_analyser::CORE_FILES));
+    let (sources, parsed, front_end) = parse_files(files);
     let mut diagnostics = Diagnostics::new();
     let program = hgl_runner::surviving_program(
         &sources,

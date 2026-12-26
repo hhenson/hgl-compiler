@@ -20,12 +20,20 @@ pub(crate) fn of(output: &Output, sources: &BTreeMap<&str, &str>) -> Vec<File> {
         manifest(&made.name, None, uses, sources)
     });
     let carried = CRATES.iter().map(|made| {
-        manifest(
+        let mut file = manifest(
             made.name,
             Some(OLDEST_RUST),
             made.uses.iter().copied(),
             sources,
-        )
+        );
+        // Cargo checks cfg(feature = ...) even for switches left off (#3580).
+        if !made.features.is_empty() {
+            file.text.push_str("\n[features]\n");
+            for feature in made.features {
+                let _ = writeln!(file.text, "{} = []", quoted(feature));
+            }
+        }
+        file
     });
     generated.chain(carried).chain([root(output)]).collect()
 }
