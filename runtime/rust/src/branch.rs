@@ -342,7 +342,9 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
                 let (news, valid) = tell(&frame.read(), now, child.report());
                 if first {
                     unseen[port] = (!valid).then_some(*source);
-                } else if valid {
+                } else if valid || news == News::Value {
+                    // A passive input may have returned without waking us.
+                    // A reported loss proves it held a value (END-5, TIME-3).
                     unseen[port] = None;
                 }
                 for &reader in plan.ports[port].hearing(news) {

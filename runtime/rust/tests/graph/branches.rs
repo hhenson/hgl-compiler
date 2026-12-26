@@ -112,6 +112,35 @@ fn check_loss_at_stop<T: hgl_engine::Stored>(
     }
 }
 
+/// CTRL-2, END-4/5, TIME-3. A passive value can return without waking
+/// the branch. Its loss on a later walk still counts when the key ticks.
+#[test]
+fn passive_loss_after_entry() {
+    let mut w = Wiring::new();
+    let key = w.node::<Play>(1, ());
+    let x = w.node::<Play>(2, ());
+    let result = w.switch(SWITCH, key, |cases| {
+        cases.case(1, |a| {
+            let key = a.outer(key);
+            let x = a.outer(x);
+            a.node::<crate::nodes::Aside>(3, (key, x))
+        });
+    });
+    w.result(result);
+    let mut run = Run::start(w.plan());
+    let (key, x) = (key.node(), x.node());
+    run.walk(10, &[x], &[(2, Write(7))]);
+    run.walk(10, &[key, x], &[(1, Write(1)), (2, Lose)]);
+    assert_eq!(run.walk(10, &[key], &[(1, Write(1))]), ["run 3 1 new -"]);
+    assert!(run.walk(10, &[x], &[(2, Write(8))]).is_empty());
+    assert_eq!(
+        run.walk(10, &[key, x], &[(1, Write(1)), (2, Lose)]),
+        ["run 3 1 new - lost"]
+    );
+    run.0.stop().unwrap();
+    log();
+}
+
 /// CTRL-2, END-4. Two inputs can have identical loss stamps but differ in
 /// whether the branch ever held them. A publication after entry counts too.
 #[test]
