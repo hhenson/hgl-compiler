@@ -208,6 +208,8 @@ pub(crate) struct CheckedInstance {
     pub(crate) expectations: Option<Expectations>,
     /// The instance read the body from its store root with concrete types.
     pub(crate) reread_body: bool,
+    /// Written expressions the concrete reading drops (ERR-10).
+    pub(crate) dropped: Vec<Location>,
     /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
     pub(crate) selected_pack_branches: Vec<Location>,
     /// The types written in the branches that a test of a type selects here,

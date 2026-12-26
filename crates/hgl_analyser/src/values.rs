@@ -49,7 +49,7 @@ pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
 use env::{BodyKind, Env, InstanceInputs};
-use read_results::{BranchRead, ResolvedWritten};
+use read_results::{InstanceFact, ResolvedWritten};
 use read_state::Anonymous;
 use selection::Candidate;
 pub(crate) use tables::selected_branches;
@@ -383,6 +383,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -408,6 +409,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -442,6 +444,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -514,10 +517,22 @@ pub(crate) fn check(
                     // UNIT-8: a condition's directly invoked anonymous
                     // function keeps its body, as a body's does, so the
                     // cycle check reads the calls in it.
-                    let lines =
+                    let facts = RefCell::new(Vec::new());
+                    let mut typer =
                         Typer::bare(program, module, declaration, signature, found, diagnostics)
-                            .record_direct_anonymous(&direct)
-                            .expectations(module.phases.get(position).copied().flatten());
+                            .record_direct_anonymous(&direct);
+                    typer.results.collect_instance_facts(&facts);
+                    let lines = typer.expectations(module.phases.get(position).copied().flatten());
+                    // FN-20, ERR-10: some calls use these conditions unchanged.
+                    module
+                        .warning_reads
+                        .borrow_mut()
+                        .extend(condition_drops(facts).map(|at| {
+                            crate::program::WarningRead::ConditionDrop {
+                                declaration: position,
+                                at,
+                            }
+                        }));
                     // GEN-7: the candidate a condition's call selects in an
                     // instance is no call of the body's: the lines keep
                     // their own, which each instance selects as it places
@@ -771,6 +786,8 @@ pub(crate) fn check(
 pub(crate) struct InstanceRead {
     /// The checked expressions and statements.
     pub(crate) body: hir::Body,
+    /// Expressions read as statements before grouping or selection (ERR-10).
+    pub(crate) dropped: Vec<Location>,
     /// The arms selected by this instance (CTRL-16).
     pub(crate) branches: Vec<Location>,
     /// The types written in the branches that a test of a type selects in
@@ -811,13 +828,26 @@ pub(crate) fn reread_instance_body(
     )
 }
 
+/// FN-20, ERR-10: the written statements dropped by a condition, after
+/// tentative reads have been taken back.
+fn condition_drops(facts: RefCell<Vec<InstanceFact>>) -> impl Iterator<Item = Location> {
+    facts
+        .into_inner()
+        .into_iter()
+        .filter_map(|fact| match fact {
+            InstanceFact::Dropped(at) => Some(at),
+            _ => None,
+        })
+}
+
 /// FN-20, GEN-7: the `expect` lines of `declaration` read again with
 /// the concrete types and inputs of an instance, as
 /// [`reread_instance_body`] reads its body: what only the instance
 /// decides is read and judged there, the type a selected candidate gives
 /// and each use of it (I3), the failure type of its result, a dependent
 /// pattern, the labels of a `switch` and a pack's entries. What reading
-/// them so reports is put in `diagnostics`, and gives `None`.
+/// them so reports is put in `diagnostics`, and gives `None`. Independent
+/// drops still count when another statement rejects (ERR-9, ERR-10).
 pub(crate) fn reread_instance_expectations(
     program: &Program,
     (module, declaration): (usize, usize),
@@ -825,6 +855,7 @@ pub(crate) fn reread_instance_expectations(
     inputs: crate::InstanceInputs<'_>,
     project: &dyn Fn(&Type) -> Type,
     diagnostics: &mut Diagnostics,
+    dropped: &mut Vec<Location>,
 ) -> Option<hir::Expectations> {
     let phase = program.modules[module]
         .phases
@@ -839,13 +870,26 @@ pub(crate) fn reread_instance_expectations(
         project,
         |env, found, _| {
             let mut reports = Diagnostics::new();
-            let lines = Typer::from_env(env, found.selecting, &mut reports).expectations(phase);
-            let failed = reports.has_errors();
+            let facts = RefCell::new(Vec::new());
+            let mut typer = Typer::from_env(env, found.selecting, &mut reports);
+            typer.results.collect_instance_facts(&facts);
+            let lines = typer.expectations(phase);
+            let failed = typer.results.diagnostics.has_errors();
+            if failed {
+                // ERR-9, UNIT-12: the rejected lines will be discarded, but
+                // another binding can still have a known type.
+                typer.results.record_warning_reads(&lines.locals, |visit| {
+                    for line in &lines.lines {
+                        line.condition.walk(visit);
+                    }
+                });
+            }
             for report in reports.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
                     diagnostics.emit(report.clone());
                 }
             }
+            dropped.extend(condition_drops(facts));
             (!failed).then_some(lines)
         },
     )
@@ -1095,8 +1139,8 @@ fn read_instance_body<'e>(
         .map(|scope| (scope, Reports::default()));
     let mut typer = Typer::read(env, found.selecting, diagnostics)
         .report_calls(comparison.as_ref().map(|(_, reports)| reports), Part::Body);
-    let selected = RefCell::new(Vec::new());
-    typer.results.collect_pack_branches(&selected);
+    let facts = RefCell::new(Vec::new());
+    typer.results.collect_instance_facts(&facts);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
     // reading could not visit. Use this instance's actual callback bindings.
     let (body, sources) = if owner.phases[declaration] == Some(Phase::Graph) {
@@ -1105,8 +1149,8 @@ fn read_instance_body<'e>(
         let (body, _) = typer.graph();
         if open && typer.selection.unsettled_callback_pair() {
             typer.check_open_pair_reports(found, before);
-            // The independent reading supplies both the branches and the uses.
-            selected.borrow_mut().clear();
+            // Only the independent reading supplies the instance's facts.
+            facts.borrow_mut().clear();
             typer.independent_callback_body(found)
         } else {
             (body, typer.sources)
@@ -1124,14 +1168,17 @@ fn read_instance_body<'e>(
     }
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();
-    for read in selected.into_inner() {
+    let mut dropped = Vec::new();
+    for read in facts.into_inner() {
         match read {
-            BranchRead::Arm(at) => branches.push(at),
-            BranchRead::Type(at, ty) => branch_types.push((at, ty)),
+            InstanceFact::Arm(at) => branches.push(at),
+            InstanceFact::Dropped(at) => dropped.push(at),
+            InstanceFact::Type(at, ty) => branch_types.push((at, ty)),
         }
     }
     Some(InstanceRead {
         body: body?,
+        dropped,
         branches,
         branch_types,
         sources,
