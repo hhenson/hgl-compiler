@@ -169,3 +169,79 @@ fn shared_nullable_layouts_are_visited_once_even_with_a_back_edge() {
         assert!(types(&source).contains("struct Root_hgl\n{"));
     }
 }
+
+/// TYPE-6, TYPE-16: the delta of Box<T> uses delta_t<T> even when the
+/// application passes a plain value type as its template argument.
+#[test]
+fn applied_members_propagate_recursive_delta_dependencies() {
+    let header = types(concat!(
+        "module m\n",
+        "struct Box<T> { value: T }\n",
+        "struct A { x: Box<B>? = null }\n",
+        "struct B { y: A? = null }\n",
+        "struct Link { b: Box<Link?>? = null }\n",
+        "struct Node { tail: Node? = null }\n",
+        "struct Holder { b: Box<Node> }\n",
+        "struct Plain { b: Box<Box<i64>> }\n",
+        "abstract struct Base<T> { value: T }\n",
+        "struct Other: Base<i64> { other: Base<Other>? = null }\n",
+    ));
+    for name in ["A", "B", "Link", "Node", "Holder", "Other"] {
+        assert!(header.contains(&format!("struct {name}_hgl\n{{")));
+        assert!(!header.contains(&format!("// delta<{name}> (TYPE-16)")));
+    }
+    for name in ["Box", "Plain", "Base"] {
+        assert!(header.contains(&format!("// delta<{name}> (TYPE-16)")));
+    }
+}
+
+/// TYPE-16: the template itself is available, but this specialization
+/// would use the primary delta_of<Link> and publish a whole Link.
+#[test]
+fn a_delta_request_checks_the_arguments_of_the_root_application() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "struct Box<T> { value: T }\n",
+            "const fn d(change: delta<Box<Link>>) -> bool => true\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        ["m.hgl:4:12 the hgraph target does not write the type `delta<Box<Link>>` yet"]
+    );
+}
+
+/// TYPE-6, TYPE-16: the ordinary field itself requests the missing delta.
+#[test]
+fn a_delta_field_closing_a_cycle_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct A { d: delta<B>? = null }\n",
+            "struct B { a: A? = null }\n",
+        ),
+    )]);
+    assert_eq!(
+        emitted.reported,
+        ["m.hgl:2:12 the hgraph target does not write the type `delta<B>?` yet"]
+    );
+}
+
+/// TYPE-16: the two fields at each level require the same applied delta.
+/// Rewalking each path would take more than 2^40 visits.
+#[test]
+fn shared_applied_delta_dependencies_are_visited_once() {
+    let mut source = String::from("module m\nstruct D0<T> { value: T }\n");
+    for level in 1..=40 {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct D{level}<T> {{\n    left: D{prev}<T>\n    right: D{prev}<T>\n}}\n"
+        ));
+    }
+    source.push_str("struct Root { d: D40<i64> }\n");
+    assert!(types(&source).contains("// delta<Root> (TYPE-16)"));
+}

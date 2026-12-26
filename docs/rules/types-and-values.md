@@ -146,7 +146,9 @@ hgraph: partial
   (TYPE-16). For example, `struct Link { tail: Link? = null }` would need
   its own delta as a property. Neither `Link` nor a struct that requires
   its delta, such as `struct Holder { link: Link }`, gets a delta or
-  temporal bundle.
+  temporal bundle. This also applies through a generic field such as
+  `Box<Link>` when `Box<T>` stores a `T`. An ordinary field declared
+  as `delta<Link>?` itself requires the missing delta and is reported.
   A result publishes whole, and set elements and dictionary keys need
   only values, so these uses of `Link` preserve the holder's delta.
 - Left: Reports uses of the missing delta or bundle and unsupported

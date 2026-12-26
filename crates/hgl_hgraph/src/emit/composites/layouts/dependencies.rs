@@ -4,41 +4,60 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
 
-use super::{Decl, changes_whole, indirect_payload, structs_in};
+use super::{ApplicationEntry, Decl, changes_whole, indirect_payload, structs_in};
+
+type Application = (Decl, Vec<Argument>);
 
 /// TYPE-16. A cycle anywhere among required delta properties leaves the
 /// owner without a delta, even when its own value layout is acyclic.
-pub(super) fn recursive_delta(program: &Program, owner: Decl) -> bool {
-    // Postorder leaves only the current path active. A second edge to a
-    // finished node shares its answer, while a back edge ends the search.
+/// A generic declaration starts with its parameters unbound. A use of its
+/// delta must also account for the fields of that particular application.
+pub(super) fn recursive_delta(program: &Program, owner: Decl, arguments: &[Argument]) -> bool {
     enum Step {
-        Enter(Decl),
-        Finish(Decl),
+        Enter(Application),
+        Finish(Decl, usize),
     }
-    let mut active = HashSet::new();
-    let mut finished = HashSet::new();
-    let mut pending = vec![Step::Enter(owner)];
+    enum Visit {
+        Active,
+        Finished,
+    }
+    // Group applications by declaration as in template_keeps. A second
+    // edge to the same application can reuse its finished walk, but an
+    // edge to an application still on the path closes a by-value cycle.
+    let mut visits: HashMap<Decl, Vec<ApplicationEntry<Visit>>> = HashMap::new();
+    let mut pending = vec![Step::Enter((owner, arguments.to_vec()))];
     let mut required = Vec::new();
     while let Some(step) = pending.pop() {
         match step {
-            Step::Enter(at) => {
-                if finished.contains(&at) {
+            Step::Enter((at, arguments)) => {
+                let entries = visits.entry(at).or_default();
+                if let Some((_, visit)) = entries.iter().find(|(given, _)| *given == arguments) {
+                    match visit {
+                        Visit::Active => return true,
+                        Visit::Finished => continue,
+                    }
+                }
+                let Some(Detail::Struct(read)) = program.modules[at.0].details.get(at.1) else {
                     continue;
-                }
-                if !active.insert(at) {
-                    return true;
-                }
-                pending.push(Step::Finish(at));
-                if let Some(Detail::Struct(read)) = program.modules[at.0].details.get(at.1) {
-                    for member in &read.members {
+                };
+                for member in &read.members {
+                    // Even a plain argument can be needed by delta_t<T>
+                    // in a member. A phantom parameter adds no such edge.
+                    if !arguments.is_empty()
+                        && let Some(field) =
+                            program.checked_struct_type(read, &arguments, &member.ty)
+                    {
+                        delta_structs_in(&field, &mut required);
+                    } else {
                         delta_structs_in(&member.ty, &mut required);
                     }
-                    pending.extend(required.drain(..).map(Step::Enter));
                 }
+                pending.push(Step::Finish(at, entries.len()));
+                entries.push((arguments, Visit::Active));
+                pending.extend(required.drain(..).map(Step::Enter));
             }
-            Step::Finish(at) => {
-                active.remove(&at);
-                finished.insert(at);
+            Step::Finish(at, index) => {
+                visits.get_mut(&at).expect("entered application")[index].1 = Visit::Finished;
             }
         }
     }
@@ -49,7 +68,7 @@ pub(super) fn recursive_delta(program: &Program, owner: Decl) -> bool {
 /// whole. Sets and dictionary keys need only values. Lists and dictionary
 /// values can always use the library default in a declaration, even when
 /// member_delta first tries an explicit delta for a generic member.
-fn delta_structs_in(ty: &Type, required: &mut Vec<Decl>) {
+fn delta_structs_in(ty: &Type, required: &mut Vec<Application>) {
     match ty {
         Type::Named {
             module,
@@ -58,7 +77,7 @@ fn delta_structs_in(ty: &Type, required: &mut Vec<Decl>) {
             kind: NamedKind::Struct,
             ..
         } => {
-            required.push((*module, *declaration));
+            required.push(((*module, *declaration), arguments.clone()));
             for argument in arguments {
                 if let Argument::Type(inner) = argument
                     && changes_whole(inner)
@@ -67,7 +86,9 @@ fn delta_structs_in(ty: &Type, required: &mut Vec<Decl>) {
                 }
             }
         }
-        Type::Nullable(inner) => delta_structs_in(inner, required),
+        // A delta that is a type of its own publishes itself. Its layout
+        // still needs the underlying delta, including in an ordinary field.
+        Type::Nullable(inner) | Type::Delta(inner) => delta_structs_in(inner, required),
         Type::Tuple(parts) => {
             for part in parts {
                 delta_structs_in(part, required);

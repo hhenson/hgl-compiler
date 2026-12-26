@@ -720,6 +720,7 @@ const NO_SPLITS: Splits<'static> = [Split::NONE; MOST_SPLITS];
 fn up(host: Lower<'_>) -> Up<'_> {
     Up {
         host,
+        parent: None,
         splits: &NO_SPLITS,
         slots: &[],
         valid: 0,
@@ -890,7 +891,7 @@ fn a_node_reads_the_entry_of_its_key() {
             up: Some(&in_root),
             ..lower
         };
-        tell(dict.link().entry(0))(&lower, 12)
+        tell(dict.link().entry(0))(&lower, 12, None)
     };
     assert_eq!(news(LEFT, 5), (News::Keys, false));
     assert_eq!(news(LEFT, 12), (News::None, false));

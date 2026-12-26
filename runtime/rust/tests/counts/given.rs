@@ -71,7 +71,7 @@ impl Uses {
             Use::Stores => {
                 let store = cx.global_state();
                 store.put("count", self.count, at)?;
-                assert!(store.has("count") && !store.has("another"));
+                assert!(store.has("count", at)? && !store.has("another", at)?);
                 assert_eq!(store.get("count", at), Ok(self.count));
             }
         }

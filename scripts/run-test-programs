@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Run workspace test programs side by side, continuing after failures.
+
+With Cargo, pass --locked, --features and --config as to cargo test. With a
+v3 pack or a CI shard, --packed reads the program list without calling Cargo.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tarfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass
+from tempfile import TemporaryFile
+from time import monotonic
+
+
+# tests/analyser/total.rs measures elapsed time against a deadline. Give this
+# harness the machine to itself. The SDK timing tests are ignored here and
+# have their own steps. No workspace tests bind a fixed port.
+SERIAL = "analyser_declarations"
+
+
+@dataclass(frozen=True)
+class Program:
+    """The same fields for Cargo artifacts and the tester's programs.json."""
+
+    crate: str
+    kind: str
+    name: str
+    label: str
+    program: str
+
+    @property
+    def key(self):
+        # Cargo's executable hash and a packed program's location can change.
+        return f"{self.crate}/{self.kind}/{self.name}"
+
+    def header(self):
+        if self.kind == "doc":
+            return f"   {self.label}\n"
+        return f"     Running {self.label} ({self.program})\n"
+
+
+def artifacts(lines, show_json):
+    """Return the harnesses and every executable they may need (including hgl)."""
+    programs, binaries = [], []
+    for line in lines:
+        if show_json:
+            print(line, end="")
+        message = json.loads(line)
+        if message["reason"] == "compiler-message" and not show_json:
+            print(message["message"]["rendered"], file=sys.stderr, end="")
+        if message["reason"] != "compiler-artifact" or not message["executable"]:
+            continue
+        path = Path(message["executable"])
+        if path.is_relative_to(Path.cwd()):
+            path = path.relative_to(Path.cwd())
+        path = str(path)
+        binaries.append(path)
+        if not message["profile"]["test"]:
+            continue
+        target = message["target"]
+        crate = os.path.relpath(os.path.dirname(message["manifest_path"]))
+        kind = target["kind"][0]
+        shown = os.path.relpath(target["src_path"], crate)
+        label = shown if kind == "test" else f"unittests {shown}"
+        programs.append(Program(crate, kind, target["name"], label, path))
+    return programs, binaries
+
+
+def status(code):
+    """Represent termination by a signal as the shell does."""
+    return code if code >= 0 else 128 - code
+
+
+def build(cargo, show_json):
+    with subprocess.Popen(
+        [*cargo, "--no-run", "--message-format=json"], stdout=subprocess.PIPE, text=True
+    ) as child:
+        programs, binaries = artifacts(child.stdout, show_json)
+    if child.returncode:
+        sys.exit(status(child.returncode))
+    if not programs:
+        sys.exit("error: Cargo built no test programs")
+    return programs, binaries
+
+
+def budget(jobs, programs, threads):
+    """Leave room for parallel tests inside the long analyser harnesses."""
+    if programs is None:
+        programs = jobs // threads if threads else min(2, jobs)
+    if threads is None:
+        threads = jobs // programs
+    if not programs or not threads or programs * threads > jobs:
+        raise ValueError("programs × test threads exceeds the job budget")
+    return programs, threads
+
+
+def read_times(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if isinstance(v, (int, float)) and v >= 0}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def order(programs, times):
+    """Run measured programs longest first, then new ones largest first."""
+    def priority(p):
+        if p.key in times:
+            return (0, -times[p.key], p.key)
+        size = os.path.getsize(p.program) if p.program else 0
+        return (1, -size, p.key)
+
+    return sorted(programs, key=priority)
+
+
+class Children:
+    """Track live test processes so SIGTERM can stop all workers together."""
+
+    def __init__(self):
+        self.active = set()
+        self.interrupted = False
+
+    def interrupt(self, signum, frame):
+        # The step is already out of time. Even a test ignoring SIGTERM must
+        # release its worker before the supervisor kills the runner.
+        self.interrupted = True
+        for child in self.active.copy():
+            child.kill()
+
+    def capture(self, command, cwd, env):
+        # A descendant can hold a pipe open after the test dies. A file lets
+        # us read the output already written without waiting for pipe EOF.
+        with TemporaryFile() as log:
+            with subprocess.Popen(
+                command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT
+            ) as child:
+                self.active.add(child)
+                try:
+                    if self.interrupted:  # SIGTERM during Popen or registration
+                        child.kill()
+                    code = child.wait()
+                finally:
+                    self.active.remove(child)
+            log.seek(0)
+            return status(code), log.read()
+
+
+def run(program, threads, cargo, children):
+    """Collect both streams together. Cargo itself prints the doc-test headers."""
+    if children.interrupted:
+        return None
+    env = dict(os.environ, RUST_TEST_THREADS=str(threads), CARGO_BUILD_JOBS=str(threads))
+    if program.program:
+        path = os.path.abspath(program.program)
+        if program.kind == "doc":
+            env["RUSTDOC_DOCTEST_BIN_PATH"] = path
+        command = [path]
+        header = os.fsencode(program.header())
+    else:
+        command = [*cargo, "--doc"]
+        header = b""
+    start = monotonic()
+    try:
+        code, output = children.capture(command, program.crate, env)
+    except OSError as error:
+        code, output = 1, os.fsencode(f"error: {error}\n")
+    if children.interrupted:
+        code = status(-signal.SIGTERM)
+        if not program.program and b"Doc-tests " not in output:
+            header = b"   Doc-tests workspace\n"
+        output += os.fsencode(f"\nerror: {program.key} interrupted by SIGTERM\n")
+    elif code:
+        output += os.fsencode(f"\nerror: {program.key} failed (exit status: {code})\n")
+    return program.key, code, header + output, monotonic() - start
+
+
+def schedule(programs, serial, slots, threads, exclusive_threads, execute, out):
+    """Only the main thread prints. Drain the pool before any exclusive run."""
+    times, result = {}, 0
+
+    def report(completed):
+        nonlocal result
+        if completed is None:  # queued when SIGTERM arrived
+            return
+        key, code, output, elapsed = completed
+        out.write(output)
+        out.flush()
+        result = result or code
+        times[key] = elapsed
+
+    with ThreadPoolExecutor(max_workers=slots) as pool:
+        shared = (p for p in programs if p.name not in serial)
+        for future in as_completed(pool.submit(execute, p, threads) for p in shared):
+            report(future.result())
+    for program in programs:
+        if program.name in serial:
+            report(execute(program, exclusive_threads))
+    return result, times
+
+
+def archive(path, programs, binaries):
+    """The hosted shards have the same checkout path. Keep modes and Cargo's paths."""
+    manifest = Path("target/programs.json")
+    manifest.write_text(json.dumps({
+        "root": os.getcwd(), "programs": [asdict(p) for p in programs]
+    }), encoding="utf-8")
+    with tarfile.open(path, "w") as tar:
+        tar.add(manifest)
+        for binary in sorted(set(binaries)):
+            tar.add(Path(binary).resolve().relative_to(Path.cwd()))
+
+
+def positive(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be positive")
+    return n
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    limits = [os.environ[k] for k in ("RUST_TEST_THREADS", "CARGO_BUILD_JOBS") if k in os.environ]
+    try:
+        default = min(map(positive, limits)) if limits else os.cpu_count() or 1
+    except (ValueError, argparse.ArgumentTypeError):
+        parser.error("RUST_TEST_THREADS and CARGO_BUILD_JOBS must be positive integers")
+    parser.add_argument("--jobs", type=positive, default=default, help="total job budget")
+    parser.add_argument("--programs", type=positive, help="parallel programs (default two if jobs permit)")
+    parser.add_argument("--test-threads", type=positive, help="threads per program (default jobs/programs)")
+    parser.add_argument("--serial", default=SERIAL,
+                        help="exclusive target names, comma-separated (default %(default)s, '' for none)")
+    parser.add_argument("--timings", type=Path, help="last-run seconds, keyed by crate/kind/target")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--packed", type=Path, help="run programs listed in programs.json")
+    mode.add_argument("--archive", type=Path, help="run docs here and pack executables for hosted shards")
+    parser.add_argument("--shard", type=positive, default=1, help="one-based packed shard number")
+    parser.add_argument("--shards", type=positive, default=1, help="number of packed shards")
+    parser.add_argument("--message-format", choices=["json"], help="keep Cargo build JSON for the farm")
+    parser.add_argument("--locked", action="store_true")
+    parser.add_argument("--no-fail-fast", action="store_true", help="always enabled")
+    parser.add_argument("--features")
+    parser.add_argument("--config", action="append", default=[])
+    args = parser.parse_args(argv)
+    args.target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+    if args.archive and args.target != Path.cwd() / "target":
+        parser.error("--archive requires the workspace target directory")
+    if args.shard > args.shards or (args.shards > 1 and not args.packed):
+        parser.error("shards require --packed and 1 <= shard <= shards")
+    try:
+        args.slots, args.threads = budget(args.jobs, args.programs, args.test_threads)
+    except ValueError as error:
+        parser.error(str(error))
+    return args
+
+
+def packed(path, shard, shards):
+    """Divide a common manifest before sorting by each host's own timings."""
+    pack = json.loads(path.read_text(encoding="utf-8"))
+    if pack.get("root", os.getcwd()) != os.getcwd():
+        sys.exit("error: the checkout path differs from the build's")
+    programs = [Program(**p) for p in pack["programs"][shard - 1::shards]]
+    if not programs:
+        sys.exit("error: no packed test programs")
+    return programs
+
+
+def main():
+    args = arguments()
+    target = Path("target") if args.packed else args.target
+    path = args.timings or target.with_name(target.name + ".test-times.json")
+    times = read_times(path)
+    cargo = ["cargo", "test", "--workspace", "--no-fail-fast"]
+    if args.locked:
+        cargo.append("--locked")
+    if args.features:
+        cargo.extend(["--features", args.features])
+    for config in args.config:
+        cargo.extend(["--config", config])
+    if args.packed:
+        programs = packed(args.packed, args.shard, args.shards)
+    else:
+        os.environ["CARGO_BUILD_JOBS"] = str(args.jobs)
+        # Tests repeatedly analyse core. Keep the faster profile here so
+        # an incremental cargo test of a single case stays cheap (#3220).
+        os.environ.setdefault("CARGO_PROFILE_DEV_OPT_LEVEL", "1")
+        programs, binaries = build(cargo, args.message_format == "json")
+        if args.archive:
+            archive(args.archive, order(programs, times), binaries)
+            programs = []
+        programs.append(Program(".", "doc", "workspace", "Doc-tests", ""))
+
+    programs = order(programs, times)
+    sys.stdout.flush()
+    children = Children()
+    previous = signal.signal(signal.SIGTERM, children.interrupt)
+    try:
+        result, elapsed = schedule(
+            programs, set(args.serial.split(",")), args.slots, args.threads,
+            args.test_threads or args.jobs, lambda p, n: run(p, n, cargo, children), sys.stdout.buffer,
+        )
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    if children.interrupted:
+        return status(-signal.SIGTERM)
+    try:
+        path.write_text(json.dumps({**times, **elapsed}, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as error:
+        print(f"warning: cannot save test timings: {error}", file=sys.stderr)
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

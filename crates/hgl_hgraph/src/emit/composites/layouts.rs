@@ -52,22 +52,22 @@ pub(crate) struct Layout {
 }
 
 type Decl = (usize, usize);
-type KeepsEntry<T> = (Vec<GenericArgument>, T);
+type ApplicationEntry<T> = (Vec<GenericArgument>, T);
 
 /// Shared memo and cycle-tracking state for [`template_keeps`] across
 /// recursive type checks and delta probes (#2800).
 pub(in crate::emit) struct Keeps {
     /// Final `template_keeps` answers that did not depend on an active
     /// ancestor, grouped by struct declaration `(module, declaration)`.
-    results: HashMap<Decl, Vec<KeepsEntry<bool>>>,
+    results: HashMap<Decl, Vec<ApplicationEntry<bool>>>,
     /// Applications currently on the recursion stack, mapped to their stack
     /// depth, grouped by struct declaration.
-    active: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    active: HashMap<Decl, Vec<ApplicationEntry<usize>>>,
     /// Tentative `true` results that assumed an active ancestor at the stored
     /// depth (`dep < depth_when_checked`), reused within the cycle and either
     /// promoted to `results` if the ancestor closes cleanly or discarded if it
     /// fails.
-    tentative: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    tentative: HashMap<Decl, Vec<ApplicationEntry<usize>>>,
     /// Insertion order of `tentative` entries by declaration, so a frame can
     /// promote or discard the suffix created inside its subtree in O(1) each.
     tentative_stack: Vec<Decl>,
@@ -132,7 +132,7 @@ pub(super) fn struct_delta_type(
 ) -> Option<String> {
     let declared = &program.modules[module].declarations[declaration];
     // Keep references in sync with the layouts written by struct_declaration.
-    if recursive_delta(program, (module, declaration)) {
+    if recursive_delta(program, (module, declaration), arguments) {
         return None;
     }
     if program
@@ -1400,7 +1400,7 @@ impl Emitter<'_> {
         // The ordinary nullable representation and the availability of
         // the delta layout are independent (TYPE-6, TYPE-16).
         let self_holding = holds_itself(program, owner);
-        let recursive_properties = recursive_delta(program, owner);
+        let recursive_properties = recursive_delta(program, owner, &[]);
         let has_delta = !recursive_properties && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let value = Declaring {
