@@ -479,8 +479,8 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
             (139_712, 2, 1),
         ]
     };
-    for &(keys, splits, children) in cases {
-        let [(base_clear, base_bytes), (clear, bytes)] = [false, true].map(|map| {
+    let measure = |keys: i64, splits: usize, children: i64| {
+        let [(base_fill, base_held, base_clear), (fill, held, clear)] = [false, true].map(|map| {
             let mut wiring = Wiring::new();
             let all = |value| (0..keys).map(|key| Set(key, value)).collect();
             let source = dict(&mut wiring, vec![(1, all(1)), (2, all(0))]);
@@ -499,30 +499,58 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
             };
             wiring.result(result);
             let plan = Arc::new(wiring.plan());
-            let ((mut run, clear), held) = counted(|| {
+            let ((mut run, fill), held) = counted(|| {
                 let mut run = Run::start(&plan, 8, FOREVER).unwrap();
-                run.cycle(9).unwrap();
-                let (_, clear) = counted(|| run.cycle(10).unwrap());
-                (run, clear)
+                let (_, fill) = counted(|| run.cycle(9).unwrap());
+                (run, fill)
             });
+            let (_, clear) = counted(|| run.cycle(10).unwrap());
             let result = run.root().result::<Dict<i64>>().unwrap();
             assert_eq!(result.keys().count() as i64, keys);
             if !map {
                 assert_eq!(result.removed().count() as i64, keys);
             }
             run.end().unwrap();
-            (clear, held.bytes)
+            (fill, held, clear)
         });
+        let made = (fill - base_fill).allocations;
+        let bytes = (held - base_held).bytes;
         // The start time and due word are shared by all children.
         let size = 16 + children * (MEMBER - 16);
         let frame = (size as u64).next_multiple_of(16) as i64;
-        let host = (bytes - base_bytes) as f64 / keys as f64 - (frame + 8) as f64;
+        let host = bytes as f64 / keys as f64 - (frame + 8) as f64;
         let extra = clear - base_clear;
         println!(
-            "{keys} keys, splits={splits}, {frame} B frame, {extra:?} on clear, {host:.2} bytes beside key and frame"
+            "{keys} keys, splits={splits}, {frame} B frame, {made} allocations on fill, {bytes} B held, {extra:?} on clear, {host:.2} bytes beside key and frame"
         );
         assert_eq!(extra, NOTHING);
+        (made, bytes, host)
+    };
+    // Tiny maps already exceeded G2. Bound both first-fill
+    // allocations and total retained bytes by the host before split history.
+    for (sizes, allocations, retained) in [
+        (1..=3, 13, 1716),
+        (4..=4, 14, 1784),
+        (5..=7, 21, 2232),
+        (8..=8, 22, 2368),
+        (9..=14, 31, 3280),
+        (15..=16, 32, 3552),
+    ] {
+        for keys in sizes {
+            let (made, bytes, _) = measure(keys, 1, 1);
+            assert!(made <= allocations, "{made} allocations for {keys} keys");
+            assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
+        }
+    }
+    for &(keys, splits, children) in cases {
+        let (made, bytes, host) = measure(keys, splits, children);
         assert!(host <= 96.0, "{host} bytes for a member of {keys}");
+        if keys == 641 {
+            // Include both staggered list reallocations in the first fill.
+            let retained = if children == 1 { 114_144 } else { 147_984 };
+            assert!(made <= 104, "{made} allocations for {keys} keys");
+            assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
+        }
     }
 }
 

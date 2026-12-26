@@ -144,9 +144,7 @@ pub(crate) struct State {
     /// For each member, the slot of its key in each dictionary, or [`ABSENT`],
     /// [`GONE`] or [`LEFT`].
     slots: Vec<u32>,
-    /// Member slots with a split that lost a key or changed validity this cycle.
-    /// One bit covers all splits and walks, even if every slot changes (G2, G4).
-    changed_splits: Due,
+    /// Members to walk and slots with a split to remember at the next turn.
     due: Due,
     /// The slots for which step 2 has to look whether a member stops or starts.
     look: Vec<u32>,
@@ -171,7 +169,7 @@ registered! {
     [] State {
         Self {
             turn, gathered, walking, changed, begun, there, splits, by_key,
-            publications, members, member_hosts, unseen, slots, changed_splits, due,
+            publications, members, member_hosts, unseen, slots, due,
             look, ended, raised, hints, wakes, wants, failed, unstopped,
         }
     }
@@ -194,7 +192,6 @@ impl State {
             member_hosts: Vec::new(),
             unseen: Vec::new(),
             slots: Vec::new(),
-            changed_splits: Due::new(),
             due: Due::new(),
             look: Vec::new(),
             ended: Vec::new(),
@@ -212,7 +209,7 @@ impl State {
     fn advance_splits(&mut self, splits: usize) {
         #[cfg(test)]
         let mut last = None;
-        while let Some(slot) = self.changed_splits.take() {
+        while let Some(slot) = self.due.take_changed() {
             #[cfg(test)]
             assert!(
                 last.replace(slot).is_none_or(|prior| prior < slot),
@@ -543,7 +540,7 @@ impl Template {
         if valid != (member.flags & bit != 0) {
             member.flags ^= bit;
             if member.live() {
-                own.changed_splits.add(slot);
+                own.due.mark_changed(slot);
             }
         }
         if !had {
@@ -578,7 +575,7 @@ impl Template {
             (LEFT, News::Keys)
         };
         own.slots[place] = mark;
-        own.changed_splits.add(slot);
+        own.due.mark_changed(slot);
         member.flags &= !(1 << split);
         member.flags -= Member::ONE_SOURCE;
         look_at(&mut own.look, member, slot);
@@ -613,7 +610,6 @@ impl Template {
                 own.unseen.resize(members * self.sources.len(), None);
             }
             own.slots.resize(members * splits, ABSENT);
-            own.changed_splits.grow(members);
             own.due.grow(members);
         }
     }
@@ -1157,9 +1153,9 @@ impl<V: Stored> Host<V> {
         own.slots.clear();
         own.look.clear();
         own.by_key.clear();
-        while own.changed_splits.take().is_some() {}
         own.ended.clear();
         while own.due.take().is_some() {}
+        while own.due.take_changed().is_some() {}
         while own.hints.len() != 0 {
             own.hints.drop_first();
         }
@@ -1168,7 +1164,6 @@ impl<V: Stored> Host<V> {
         swap(&mut own.unseen, &mut saved.unseen);
         swap(&mut own.slots, &mut saved.slots);
         swap(&mut own.by_key, &mut saved.by_key);
-        swap(&mut own.changed_splits, &mut saved.changed_splits);
         swap(&mut own.look, &mut saved.look);
         swap(&mut own.ended, &mut saved.ended);
         swap(&mut own.due, &mut saved.due);
