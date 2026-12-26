@@ -84,6 +84,40 @@ fn the_record_of_the_arithmetic_is_hgraphs() {
     assert_eq!(fs::read_to_string(results).unwrap(), expected.concat());
 }
 
+/// FN-3, FN-6, ERR-17.5: even if only the second result is used, the
+/// failure belongs to the first call in wiring.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn equal_calls_fail_at_the_first_call() {
+    let source = "module m
+fn f(x: i64) -> i64 {
+    let first = 12 // x
+    return 12 // x
+}
+test zero { eval f(x: [0]) }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let arguments = arguments(&file, &directory.path().join("w"));
+    let (sources, prepared) = Checked::prepare(&arguments);
+    let checked = Checked {
+        output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
+        report: prepared.report,
+        sources,
+        arguments,
+    };
+    let (_, ran) = checked.run(&checked.output).unwrap();
+    assert_eq!(ran.len(), 1);
+    assert_eq!(
+        said(&ran[0].0),
+        format!(
+            "{}: m.hgl:3: numeric.division_by_zero, in run of `floordiv_`",
+            checked.place(0)
+        )
+    );
+}
+
 /// The gate G1 on generated code, and the value of every native that gives an `f64`,
 /// by zero too: `counts.rs` says which.
 #[test]
