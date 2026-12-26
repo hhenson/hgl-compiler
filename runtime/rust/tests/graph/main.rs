@@ -28,3 +28,19 @@ mod traces;
 mod unused;
 mod waits;
 mod waking;
+
+/// Print each case just before running it, in table order.
+fn run_cases(cases: &[(&str, fn())]) {
+    for (name, run) in cases {
+        println!("{name}");
+        run();
+    }
+}
+
+/// Each of four tests runs a consecutive range of seeds for its model.
+fn run_model(part: u64, run: impl Fn(u64, i64)) {
+    let (seeds, steps) = if cfg!(miri) { (1, 25) } else { (15, 2000) };
+    for seed in part * seeds..(part + 1) * seeds {
+        run(seed, steps);
+    }
+}

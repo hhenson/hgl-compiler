@@ -1555,6 +1555,87 @@ fn unstable_float_keys_and_set_elements_are_rejected() {
     );
 }
 
+/// TYPE-1, TYPE-16a,c: a struct delta stores a window's arrival or an
+/// atomic field's whole payload, including a selected pack member (#3421).
+#[test]
+fn struct_delta_keys_include_window_and_atomic_updates() {
+    let checked = module(concat!(
+        "struct Recent { prices: rolling_window<f64, 2> }\n",
+        "struct Batch { prices: atomic<list<f64>> }\n",
+        "struct Pick<const i: i64, ...Ts> { prices: atomic<list<Ts[i]>> }\n",
+        "struct Counts { sizes: rolling_window<i64, 2>\n ids: atomic<list<i64>> }\n",
+        "fn check_updates(\n",
+        "    a: set<delta<Recent>>,\n",
+        "    b: dict<delta<Recent>, i64>,\n",
+        "    c: set<delta<Batch>>,\n",
+        "    d: dict<delta<Batch>, i64>,\n",
+        "    e: set<delta<Pick<0, f64, i64>>>,\n",
+        "    f: set<delta<Pick<1, f64, i64>>>,\n",
+        "    g: set<delta<Counts>>,\n",
+        "    h: dict<delta<Counts>, i64>,\n",
+        ") {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:12 type/key.unstable TYPE-1",
+            "m.hgl:9:13 type/key.unstable TYPE-1",
+            "m.hgl:10:12 type/key.unstable TYPE-1",
+            "m.hgl:11:13 type/key.unstable TYPE-1",
+            "m.hgl:12:12 type/key.unstable TYPE-1",
+        ]
+    );
+}
+
+/// TYPE-1, TYPE-14: the same key rules hold through 31 or 32 wrappers,
+/// with an unrelated parameter still free, and after 255 siblings (#3422).
+#[test]
+fn generic_fields_cannot_hide_an_invalid_key() {
+    use std::fmt::Write;
+
+    let mut source = String::from("module m\nstruct W0<T> { items: set<T> }\n");
+    for n in 1..=32 {
+        writeln!(source, "struct W{n}<T> {{ part: W{}<T> }}", n - 1).unwrap();
+    }
+    source.push_str(
+        r#"fn deep(
+    a: W31<f64>, #! type/key.unstable TYPE-1
+    b: W32<f64>, #! type/key.unstable TYPE-1
+    c: W31<i64?>, #! type/nullable.key TYPE-14
+    d: W32<i64?>, #! type/nullable.key TYPE-14
+    e: W32<i64>,
+) {}
+struct Bag<K, V> { items: set<K>
+    other: V }
+struct Wrap<K, V> { bag: Bag<K, V> }
+fn direct<U>(x: Bag<f64, U>) {} #! type/key.unstable TYPE-1
+fn nested<U>(x: Wrap<f64, U>) {} #! type/key.unstable TYPE-1
+fn safe<U>(x: Bag<i64, U>, y: Wrap<i64, U>) {}
+struct Link<A, B> { next: Link<B, A>? = null
+    items: set<A> }
+fn swapped(x: Link<i64, f64>) {} #! type/key.unstable TYPE-1
+fn cycle(x: Link<i64, str>) {}
+struct Pad<T, const N: i64> { value: T }
+struct Index<T> { entries: dict<T, i64> }
+struct Wide<T> {
+"#,
+    );
+    for n in 0..255 {
+        writeln!(source, "    pad{n}: Pad<T, {n}>").unwrap();
+    }
+    source.push_str(
+        r#"    last: Index<T>
+}
+fn wide(
+    a: Wide<f64>, #! type/key.unstable TYPE-1
+    b: Wide<i64?>, #! type/nullable.key TYPE-14
+    c: Wide<i64>,
+) {}
+"#,
+    );
+    common::marked(&[("m.hgl", &source)]);
+}
+
 /// TYPE-1: generic structs, generic calls, operators, `instantiate`,
 /// generic bodies, and inferred braced sets/dictionaries reject unstable
 /// `f64`-containing keys and elements while accepting integer keys.

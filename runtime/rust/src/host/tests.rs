@@ -30,15 +30,30 @@ fn with_waits(seed: u64, mut run: impl FnMut()) {
     trial::wait_one_in(None, 0);
 }
 
-#[test]
-fn waits_do_not_change_the_small_programs() {
+/// Run each named case in table order for every seed.
+fn named_cases(cases: &[(&str, fn())]) {
     let seeds = if cfg!(miri) { 1 } else { 50 };
     for seed in 0..seeds {
-        for (name, runs) in SMALL {
+        for (name, runs) in cases {
             println!("{name} with seed {seed}");
             with_waits(seed, runs);
         }
     }
+}
+
+/// Each of four tests runs a consecutive group of seeds for its model.
+fn random_cases<T>(part: u64, model: fn(u64, i64) -> T) {
+    let (seeds, steps) = if cfg!(miri) { (1, 15) } else { (5, 1500) };
+    for seed in 100 + part * seeds..100 + (part + 1) * seeds {
+        with_waits(seed, || {
+            model(seed, steps);
+        });
+    }
+}
+
+#[test]
+fn waits_do_not_change_the_small_programs() {
+    named_cases(&SMALL);
 }
 
 /// How many seeds, and how many cycles of each.
