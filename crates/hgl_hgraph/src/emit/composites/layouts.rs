@@ -1034,13 +1034,12 @@ fn lacks_delta_for_recursion(program: &Program, of: (usize, usize)) -> bool {
 }
 
 /// The structs whose own `delta<S>` layout is required when writing `delta<ty>`
-/// (TYPE-16, `composites::delta_type`):
-/// - `atomic<...>`, `rolling_window<...>`, `result<...>`, `set<...>`, and
-///   dictionary keys publish whole or name only value types and need no nested
-///   struct delta.
-/// - `list<V>` and `dict<K, V>` values need `delta<V>` only where
-///   `changes_whole(V)` asks `member_delta` to write it explicitly; likewise a
-///   generic struct's type argument only needs `delta<A>` where
+/// inside a struct's declaration (TYPE-16, `composites::delta_type`):
+/// - `atomic<...>`, `rolling_window<...>`, `result<...>`, `set<...>`,
+///   `list<...>`, and `dict<...>` never prevent a struct's delta layout from
+///   being emitted (`member_delta` falls back to `hglrt::delta_t` when
+///   `within.is_some()`, e.g. `Forest<T> { trees: list<Tree<T>> }`).
+/// - A generic struct's type argument needs `delta<A>` only where
 ///   `changes_whole(A)` asks `delta_argument` to write `applied_t<A, delta<A>>`.
 fn delta_structs_in(ty: &Type) -> Vec<(usize, usize)> {
     fn collect(ty: &Type, found: &mut Vec<(usize, usize)>) {
@@ -1049,6 +1048,8 @@ fn delta_structs_in(ty: &Type) -> Vec<(usize, usize)> {
             | Type::RollingWindow { .. }
             | Type::Result { .. }
             | Type::Set(_)
+            | Type::List { .. }
+            | Type::Dict { .. }
             | Type::Delta(_) => {}
             Type::Named {
                 module,
@@ -1074,16 +1075,6 @@ fn delta_structs_in(ty: &Type) -> Vec<(usize, usize)> {
                     Type::Atomic(_) | Type::RollingWindow { .. } | Type::Signal
                 ) {
                     collect(inner, found);
-                }
-            }
-            Type::List { element, .. } => {
-                if changes_whole(element) {
-                    collect(element, found);
-                }
-            }
-            Type::Dict { value, .. } => {
-                if changes_whole(value) {
-                    collect(value, found);
                 }
             }
             Type::Tuple(positions) => {
@@ -1122,21 +1113,15 @@ fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     false
 }
 
-/// Memoized completeness check for nullable fields of one owner struct `of`
-/// (TYPE-6). Caches finalized `(decl, arguments)` results so shared acyclic
-/// DAGs stay O(V + E), tracks active stack depth so cycles never poison the
-/// cache, and indexes abstract structs lazily once per owner.
+/// Reachability check for nullable fields of one owner struct `of` (TYPE-6).
+/// Because any hit on `self.of` terminates the whole declaration check, one
+/// visited set per owner handles shared acyclic DAGs and cyclic diamonds alike
+/// in O(V + E), and indexes abstract structs lazily once per owner.
 struct CompleteCheck {
     /// The struct whose definition is being checked for incomplete self-use.
     of: Decl,
-    /// Finalized answers per struct declaration and applied generic arguments.
-    completed: HashMap<Decl, Vec<KeepsEntry<bool>>>,
-    /// Struct applications currently on the active DFS stack with their depth.
-    active: HashMap<Decl, Vec<KeepsEntry<usize>>>,
-    /// Current recursion depth in `active`.
-    depth: usize,
-    /// Shallowest active depth depended on by the current frame, or `usize::MAX`.
-    dep_depth: usize,
+    /// Struct applications already visited for `self.of` without a hit.
+    visited: HashMap<Decl, Vec<Vec<GenericArgument>>>,
     /// Lazily built set of structs that have at least one inheriting child.
     abstracts: Option<BTreeSet<Decl>>,
 }
@@ -1145,10 +1130,7 @@ impl CompleteCheck {
     fn new(of: Decl) -> Self {
         Self {
             of,
-            completed: HashMap::new(),
-            active: HashMap::new(),
-            depth: 0,
-            dep_depth: usize::MAX,
+            visited: HashMap::new(),
             abstracts: None,
         }
     }
@@ -1204,41 +1186,16 @@ impl CompleteCheck {
                 if self.is_abstract(program, target) {
                     return false;
                 }
-                if let Some(cached) = self
-                    .completed
-                    .get(&target)
-                    .and_then(|entries| {
-                        entries
-                            .iter()
-                            .find(|(given, _)| given.as_slice() == arguments.as_slice())
-                    })
-                    .map(|(_, needs)| *needs)
+                let entries = self.visited.entry(target).or_default();
+                if entries
+                    .iter()
+                    .any(|seen| seen.as_slice() == arguments.as_slice())
                 {
-                    return cached;
-                }
-                if let Some(depth) = self
-                    .active
-                    .get(&target)
-                    .and_then(|entries| {
-                        entries
-                            .iter()
-                            .find(|(given, _)| given.as_slice() == arguments.as_slice())
-                    })
-                    .map(|(_, depth)| *depth)
-                {
-                    self.dep_depth = self.dep_depth.min(depth);
                     return false;
                 }
-                let my_depth = self.depth;
-                let outer_dep = self.dep_depth;
-                self.depth += 1;
-                self.dep_depth = usize::MAX;
-                self.active
-                    .entry(target)
-                    .or_default()
-                    .push((arguments.clone(), my_depth));
+                entries.push(arguments.clone());
 
-                let needs = program.modules[*module]
+                program.modules[*module]
                     .details
                     .get(*declaration)
                     .is_some_and(|detail| {
@@ -1257,29 +1214,7 @@ impl CompleteCheck {
                                 }),
                             }
                         })
-                    });
-
-                if let Some(entries) = self.active.get_mut(&target) {
-                    entries.pop();
-                }
-                self.depth -= 1;
-                let my_dep = self.dep_depth;
-                if needs {
-                    self.completed
-                        .entry(target)
-                        .or_default()
-                        .push((arguments.clone(), true));
-                    self.dep_depth = outer_dep;
-                } else if my_dep >= my_depth {
-                    self.completed
-                        .entry(target)
-                        .or_default()
-                        .push((arguments.clone(), false));
-                    self.dep_depth = outer_dep;
-                } else {
-                    self.dep_depth = outer_dep.min(my_dep);
-                }
-                needs
+                    })
             }
             // `atomic<T>` has the same C++ layout as `T` (TYPE-9).
             Type::Atomic(inner) => self.requires_complete(program, inner),

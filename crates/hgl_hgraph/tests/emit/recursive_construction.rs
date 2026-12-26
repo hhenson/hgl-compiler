@@ -495,12 +495,17 @@ fn whole_published_holders_of_recursive_structs_keep_their_deltas() {
             "struct DictValBox { entries: dict<str, Link> }\n",
             "struct ListBox { items: list<Link> }\n",
             "struct AtomicBox { link: atomic<Link> }\n",
+            "struct Tree<T> { value: T\n next: Tree<T>? = null }\n",
+            "struct Forest<T> { trees: list<Tree<T>> }\n",
+            "struct Woods<T> { trees: dict<str, Tree<T>> }\n",
             "const fn d_reply() -> delta<Reply> => delta<Reply>()\n",
             "const fn d_set() -> delta<SetBox> => delta<SetBox>()\n",
             "const fn d_key() -> delta<DictKeyBox> => delta<DictKeyBox>()\n",
             "const fn d_val() -> delta<DictValBox> => delta<DictValBox>()\n",
             "const fn d_list() -> delta<ListBox> => delta<ListBox>()\n",
             "const fn d_atomic() -> delta<AtomicBox> => delta<AtomicBox>()\n",
+            "const fn d_forest() -> delta<Forest<i64>> => delta<Forest<i64>>()\n",
+            "const fn d_woods() -> delta<Woods<i64>> => delta<Woods<i64>>()\n",
             "test t {\n",
             "    assert d_reply().outcome == null\n",
             "    assert d_set().items == null\n",
@@ -508,6 +513,8 @@ fn whole_published_holders_of_recursive_structs_keep_their_deltas() {
             "    assert d_val().entries == null\n",
             "    assert d_list().items == null\n",
             "    assert d_atomic().link == null\n",
+            "    assert d_forest().trees == null\n",
+            "    assert d_woods().trees == null\n",
             "}\n",
         ),
     )]);
@@ -526,6 +533,8 @@ fn whole_published_holders_of_recursive_structs_keep_their_deltas() {
         "DictValBox_hgl",
         "ListBox_hgl",
         "AtomicBox_hgl",
+        "Forest_hgl<T_p_>",
+        "Woods_hgl<T_p_>",
     ] {
         assert!(
             types
@@ -556,28 +565,56 @@ fn whole_published_holders_of_recursive_structs_keep_their_deltas() {
     );
 }
 
-/// TYPE-6 (#3172, #2800): `CompleteCheck::requires_complete` memoizes
-/// completed struct applications so a 40-level diamond DAG under a nullable
-/// field finishes in linear time instead of visiting `D0` 2^40 times.
+/// TYPE-6 (#3172, #2800): `CompleteCheck::requires_complete` uses a single
+/// visited set per owner so both a 40-level shared acyclic DAG and a 40-level
+/// cyclic diamond with a back edge finish in linear time instead of visiting
+/// `D0` 2^40 times.
 #[test]
-fn nullable_field_completeness_check_handles_shared_acyclic_dag_linearly() {
+fn nullable_field_completeness_check_handles_shared_acyclic_and_cyclic_dags_linearly() {
     let depth = 40;
-    let mut source = String::from("module m\nstruct D0 { n: i64 }\n");
+    let mut acyclic = String::from("module m\nstruct D0 { n: i64 }\n");
     for level in 1..=depth {
         let prev = level - 1;
-        source.push_str(&format!(
+        acyclic.push_str(&format!(
             "struct D{level} {{\n\
              \x20   left: dict<str, D{prev}>\n\
              \x20   right: dict<str, D{prev}>\n\
              }}\n"
         ));
     }
-    source.push_str(&format!(
+    acyclic.push_str(&format!(
         "struct Root {{ d: D{depth}? = null }}\n\
          const fn empty() -> bool => Root().d == null\n\
          test t {{ assert empty() }}\n"
     ));
-    let emitted = emit(&[("m.hgl", &source)]);
+    let emitted = emit(&[("m.hgl", &acyclic)]);
     assert_eq!(emitted.reported, Vec::<String>::new());
     assert_eq!(emitted.blocked("t"), None);
+
+    // Cyclic diamond with a back edge from `D0` to `D40` under `atomic<D40>?`:
+    // every `D0` reaches active `D40`, so without a single visited set per
+    // owner `D0`..`D39` would pop uncached and repeat 2^40 times.
+    let mut cyclic = format!(
+        "module m\n\
+         struct D0 {{\n\
+         \x20   back: atomic<dict<str, D{depth}>> = []\n\
+         }}\n"
+    );
+    for level in 1..=depth {
+        let prev = level - 1;
+        cyclic.push_str(&format!(
+            "struct D{level} {{\n\
+             \x20   left: atomic<dict<str, D{prev}>> = []\n\
+             \x20   right: atomic<dict<str, D{prev}>> = []\n\
+             }}\n"
+        ));
+    }
+    cyclic.push_str(&format!(
+        "struct Root {{ d: atomic<D{depth}>? = null }}\n\
+         const fn empty() -> bool => Root().d == null\n\
+         test t {{ assert empty() }}\n"
+    ));
+    let cyclic_emitted = emit(&[("m.hgl", &cyclic)]);
+    assert_eq!(cyclic_emitted.reported, Vec::<String>::new());
+    assert_eq!(cyclic_emitted.blocked("t"), None);
 }
