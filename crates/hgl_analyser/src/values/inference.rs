@@ -27,7 +27,7 @@ use super::shared_packs::{
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
     without_partial_packs,
 };
-use super::slots::{Assigned, Slot, Takes, takes_any_size};
+use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
 use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
@@ -1793,9 +1793,10 @@ impl<'a> Typer<'a> {
             // as a field loop's for another field, keeps its own
             // ([`Typer::check_selected_callback`], #1786).
             for position in unchecked {
-                let value = &mut placed.arguments[position].value;
-                if matches!(value.kind, hir::ExprKind::StaticCallable(_)) {
-                    value.kind = hir::ExprKind::Unread;
+                if let Some(argument) = &mut placed.arguments[position]
+                    && matches!(argument.value.kind, hir::ExprKind::StaticCallable(_))
+                {
+                    argument.value.kind = hir::ExprKind::Unread;
                 }
             }
         }
@@ -1803,6 +1804,7 @@ impl<'a> Typer<'a> {
             .assigned
             .iter()
             .zip(&placed.arguments)
+            .filter_map(|(assigned, argument)| Some((assigned, argument.as_ref()?)))
             .any(|(assigned, argument)| self.leaves_type_unknown(places, assigned, argument));
         // GEN-2, GEN-17: move the accepted prefixes out of the complete
         // bindings. The caller fills in the remaining types from values.
@@ -1814,7 +1816,7 @@ impl<'a> Typer<'a> {
         // supplies the forwarded pack in declaration order.
         packs.bound.dedup_by_key(|pack| pack.parameter);
         Inferred {
-            arguments: placed.arguments,
+            arguments: placed.arguments.into_iter().flatten().collect(),
             checked: placed.checked,
             found: learned.found,
             unknown,
@@ -2780,21 +2782,30 @@ impl<'a> Typer<'a> {
             contextual: Vec::new(),
             missing_pack_context: Vec::new(),
         };
+        let mut kept = 0;
         for (position, assigned) in given.assigned.iter().enumerate() {
-            placed.checked.push(Some(&assigned.value));
+            let contextual = placed.contextual.len();
             let value = given.values[position].take();
             let argument = match (assigned.slot, value) {
                 (Some(index), value) => {
                     let read = (value, given.unfitted[position]);
                     self.place_argument(&placing, (position, index), read, &mut placed)
                 }
-                (None, Some(value)) => hir::Argument {
+                (None, Some(value)) => Some(hir::Argument {
                     parameter: None,
                     pack: None,
                     value,
-                },
-                (None, None) => self.argument(None, &assigned.value, None, takes),
+                }),
+                (None, None) => Some(self.argument(None, &assigned.value, None, takes)),
             };
+            if argument.is_some() {
+                placed.checked.push(Some(&assigned.value));
+                // Contextual replay indexes the arguments that survive omission.
+                for source in &mut placed.contextual[contextual..] {
+                    source.position = kept;
+                }
+                kept += 1;
+            }
             placed.arguments.push(argument);
         }
         placed
@@ -2808,7 +2819,7 @@ impl<'a> Typer<'a> {
         (position, index): (usize, usize),
         (value, unfitted): (Option<Expr>, bool),
         placed: &mut PlacedArguments,
-    ) -> hir::Argument {
+    ) -> Option<hir::Argument> {
         let places = placing.places;
         let Assigned {
             pack,
@@ -2821,23 +2832,31 @@ impl<'a> Typer<'a> {
         let reflected_trace = matches!(pattern, Type::Trace { cell, .. }
             if cell.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false));
         let written_type = self.written_pack_type(placing, position, index);
+        let declared = &places.slots[index];
+        let may_omit = placing.takes == Takes::Parameters
+            && forwarded.is_none()
+            && !declared.constant
+            && declared.pack.is_none()
+            && !declared.required
+            && written_null(node);
         let ty = self.placed_type(
             placing,
             (position, pattern),
-            (written_type.as_ref(), places.slots[index].type_pack),
+            (written_type.as_ref(), declared.type_pack),
             reflected_trace,
-        );
+            may_omit,
+        )?;
         // GEN-2b: a pack the call writes decides its inputs before any
         // argument is read, as a type it writes does.
         let written_here = places
             .written_pack
-            .is_some_and(|(written, _)| places.slots[index].type_pack == Some(written));
-        let any_size = places.slots[index].any_size
-            || written_here && written_type.as_ref().is_some_and(takes_any_size);
+            .is_some_and(|(written, _)| declared.type_pack == Some(written));
+        let any_size =
+            declared.any_size || written_here && written_type.as_ref().is_some_and(takes_any_size);
         let slot = Slot {
             ty,
             any_size,
-            ..places.slots[index]
+            ..*declared
         };
         let depends_on_instance = self.depends_on_instance(placing, position, pattern, &slot);
         // A place whose type names a parameter nothing resolved
@@ -2941,7 +2960,7 @@ impl<'a> Typer<'a> {
                 (facts, offers),
             ));
         }
-        argument
+        Some(argument)
     }
 
     /// GEN-2b, condition 3: reports `value`, a list of a fixed size, in the
@@ -3028,14 +3047,15 @@ impl<'a> Typer<'a> {
 
     /// The type of the place written `pattern` that the argument at
     /// `position` takes: what was found put in, and the type its pack gives
-    /// it, `written`, where it has one.
+    /// it, `written`, where it has one. `None` if a written null omits it.
     fn placed_type(
         &mut self,
         placing: &Placing,
         (position, pattern): (usize, &Type),
         (written, type_pack): (Option<&Type>, Option<usize>),
         reflected_trace: bool,
-    ) -> Type {
+        may_omit: bool,
+    ) -> Option<Type> {
         let Assigned {
             pack, value: node, ..
         } = &placing.assigned[position];
@@ -3049,22 +3069,32 @@ impl<'a> Typer<'a> {
                 });
             placed(self.env.program.resolve_instance_type(ty), placing.own)
         };
-        let ty = match (written, pattern) {
-            (Some(ty), Type::Endpoint(_)) => Type::Endpoint(Box::new(ty.clone())),
+        let (ty, form_trace) = match (written, pattern) {
+            (Some(ty), Type::Endpoint(_)) => (Type::Endpoint(Box::new(ty.clone())), false),
             (None, Type::Endpoint(_)) if type_pack.is_some() => {
-                Type::Endpoint(Box::new(Type::Unknown))
+                (Type::Endpoint(Box::new(Type::Unknown)), false)
             }
-            (Some(ty), Type::Trace { .. }) => trace_input_type(ty.clone()),
-            (Some(ty), _) => ty.clone(),
+            (Some(ty), Type::Trace { .. }) => (ty.clone(), true),
+            (Some(ty), _) => (ty.clone(), false),
             // TST-5 and GEN-17: form the publication type after a
             // pack input or a reflected member type is substituted.
             (None, Type::Trace { cell, .. })
                 if reflected_trace || pack.is_some() && names_parameter(cell) =>
             {
-                trace_input_type(resolved_type(cell))
+                (resolved_type(cell), true)
             }
-            (None, _) => resolved_type(pattern),
+            (None, _) => (resolved_type(pattern), false),
         };
+        // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
+        // distinguish ordinary null from omission. A reflected window's
+        // trace cell then has only the arrival type (GEN-17b).
+        if may_omit
+            && whole(&ty)
+            && (marks_omission(&ty) || ty.trace_payload().as_ref().is_some_and(marks_omission))
+        {
+            return None;
+        }
+        let ty = if form_trace { trace_input_type(ty) } else { ty };
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body
@@ -3072,12 +3102,12 @@ impl<'a> Typer<'a> {
             && let Type::Result { value, error } = pattern
             && has_tuple_equation(pattern, placing.places.generics)
         {
-            Type::Result {
+            Some(Type::Result {
                 value: Box::new(resolved_type(value)),
                 error: Box::new(resolved_type(error)),
-            }
+            })
         } else {
-            ty
+            Some(ty)
         }
     }
 
@@ -4291,7 +4321,8 @@ struct ArgumentPlace<'r> {
 
 /// The arguments in their places, as [`Inferred`] gives them on.
 struct PlacedArguments {
-    arguments: Vec<hir::Argument>,
+    /// Preserve source positions for deferred checks until omission is applied.
+    arguments: Vec<Option<hir::Argument>>,
     checked: super::arguments::CheckedArguments,
     contextual: Vec<hir::ContextualArgument>,
     missing_pack_context: Vec<usize>,
@@ -4704,13 +4735,50 @@ pub(super) fn tuple_pack_bindings(
     packs
 }
 
-/// The number of `entries` written out, as a list's size.
-fn entry_count(entries: &[Expr]) -> Option<Constant> {
-    let count = i64::try_from(entries.len()).ok()?;
+/// The number of entries written out, as a list's size (TYPE-10).
+fn entry_count(length: usize) -> Option<Constant> {
+    let count = i64::try_from(length).ok()?;
     Some(Constant {
         text: count.to_string(),
         value: ConstantValue::Int(count),
     })
+}
+
+/// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
+/// written entries are available from the source before HIR exists.
+pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Type) {
+    use crate::body::terms::Aggregate;
+    let node = node.ungrouped();
+    match (
+        node.aggregate(),
+        super::fit::not_null(Some(pattern)),
+        actual,
+    ) {
+        (
+            Some(Aggregate::Sequence),
+            Some(Type::List {
+                element: item,
+                size: wanted,
+            }),
+            Type::List { element, size },
+        ) => {
+            if wanted.is_some() && size.is_none() {
+                *size = entry_count(node.entries().count());
+            }
+            if let Some(nested) = node
+                .entries()
+                .find(|entry| entry.ungrouped().aggregate().is_some())
+            {
+                counted_option(item, nested, element);
+            }
+        }
+        (Some(Aggregate::Product), Some(Type::Tuple(patterns)), Type::Tuple(types)) => {
+            for ((ty, pattern), entry) in types.iter_mut().zip(patterns).zip(node.entries()) {
+                counted_option(pattern, entry, ty);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `actual`, the type `value` was read with where nothing was expected of
@@ -4747,12 +4815,15 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
                 Some(entry) => counted(pattern, entry, *element),
                 None => *element,
             };
-            Type::list(element, size.as_ref().and_then(|_| entry_count(entries)))
+            Type::list(
+                element,
+                size.as_ref().and_then(|_| entry_count(entries.len())),
+            )
         }
         // Entries that give no one type of their own, `[]` or two structs
         // of one abstract, are counted all the same.
         (Type::List { size: Some(_), .. }, hir::ExprKind::Sequence(entries), Type::Unknown) => {
-            Type::list(Type::Unknown, entry_count(entries))
+            Type::list(Type::Unknown, entry_count(entries.len()))
         }
         // CTRL-10: a block is its value, and an `if` its branches, each
         // held to the place when it is read again.

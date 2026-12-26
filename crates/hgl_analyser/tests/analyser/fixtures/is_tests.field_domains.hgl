@@ -1,0 +1,152 @@
+module is_tests.field_domains
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point {
+    x: i64
+    y: i64
+}
+struct Wrap { child: Point }
+struct Box<V> { v: V }
+
+const POINT: Point = Point(x: 1, y: 2)
+const fn point() -> Point => POINT
+
+# GEN-8: the request may leave the layout open.
+const fn layout<S, T>(row: S) -> i64 requires S in struct {
+    for name, value in row {
+        if name == "x" { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate layout<_, Round>
+instantiate layout<Round, Round>
+# expect-error(type, "key.unstable")
+instantiate layout<Point, Round>
+
+# CTRL-16: none of these loops has run at the declaration.
+const fn by_call<T, const key: str>() -> i64 {
+    if T is Shape {
+        for name, value in point() {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate by_call<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate by_call<Round, "x">
+
+const fn by_construct<T, const key: str>() -> i64 {
+    if T is Shape {
+        for name, value in Point(x: 1, y: 2) {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate by_construct<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate by_construct<Round, "y">
+
+const fn by_box<T, const key: str>() -> i64 {
+    if T is Shape {
+        for name, value in Box<i64>(v: 1) {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate by_box<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate by_box<Round, "v">
+
+const fn by_projection<T, const key: str>(wrap: Wrap) -> i64 {
+    if T is Shape {
+        for name, value in wrap.child {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate by_projection<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate by_projection<Round, "y">
+
+const fn by_local<T, const key: str>() -> i64 {
+    if T is Shape {
+        let p = POINT
+        for name, value in p {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate by_local<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate by_local<Round, "x">
+
+const fn by_result<T, const key: str>(row: result<Point, error>) -> i64 {
+    if T is Shape {
+        for name, value in row {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate by_result<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate by_result<Round, "x">
+
+# TIME-4, CTRL-15: a one-name hook loop reads a child endpoint's fields.
+fn hook<T, const key: str>(inp: Wrap, tick: i64) -> i64 {
+    when valid(tick) {
+        for name in inp.child {
+            if name == key { if T is Shape { let s: set<T>? = null } }
+        }
+        return 0
+    }
+}
+
+instantiate hook<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate hook<Round, "x">
+
+# GEN-17: the type of a member may still be open.
+const FIRST: i64 = 0
+const fn packed<T, ...Ps{1}>(row: Ps[FIRST]) -> i64 requires each P in types(Ps) { P in struct } {
+    if T is Shape {
+        for name, value in row {
+            if name == "x" { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate packed<Round, _>
+instantiate packed<Round, Round>
+# expect-error(type, "key.unstable")
+instantiate packed<Round, Point>
+
+# GEN-7j: the inner domain is the field selected in the outer pass.
+const fn inner<S, T, const key: str>(row: S) -> i64 requires S in struct {
+    for name, value in row {
+        if name == "child" {
+            for sub in value {
+                if sub == key { if T is Round { let s: set<T>? = null } }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate inner<Wrap, Round, "z">
+# expect-error(type, "key.unstable")
+instantiate inner<Wrap, Round, "x">

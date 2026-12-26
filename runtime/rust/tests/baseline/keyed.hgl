@@ -112,3 +112,5 @@ test mapped_100 { eval mapped(n: 1000, keys: 100) }
 test mapped_5000 { eval mapped(n: 1000, keys: 5000) }
 test mapped_dense_100 { eval mapped_dense(n: 1000, keys: 100) }
 test mapped_out_3 { eval mapped_out(n: 5, keys: 3) }
+test tree_8 { eval reduced_8(n: 12) }
+test ordered_5 { eval folded(n: 12, size: 5) }

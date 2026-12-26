@@ -7,11 +7,20 @@ use std::sync::Arc;
 
 use crate::config::Bounds;
 use crate::failure::{Failure, Failures};
-use crate::given::Given;
+use crate::given::{CLOCK, Given};
 use crate::instance::Instance;
 use crate::plan::Plan;
 use crate::sched::{Driver, Next, Sched};
 use crate::views::Time;
+
+/// Which wall clocks a real-time driver can wait on (CRUN-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockSource {
+    /// The driver uses absolute deadlines on the operating system clock.
+    System,
+    /// The driver shares the run's clock, including a supplied one.
+    Run,
+}
 
 /// A run of a graph.
 ///
@@ -51,6 +60,20 @@ impl Run {
         let mut sched = Sched::with(start, end, given.stored(plan));
         let root = Instance::start(plan, start, &mut sched)?;
         Ok(Run { root, sched })
+    }
+
+    /// The wall clock for the caller of [`Driver::RealTime`] (CRUN-5).
+    /// A simulation or an incompatible clock gives no time and reads no
+    /// clock. As in a cycle, a clock panic ends the run (CRUN-6).
+    pub fn wall_clock(&mut self, source: ClockSource) -> Result<Option<Time>, Failures> {
+        use crate::failure::{Phase, caught};
+        if source == ClockSource::System && !self.sched.given().uses_system_clock() {
+            return Ok(None);
+        }
+        caught(|| self.sched.given().wall_clock()).map_err(|said| {
+            let first = Failure::panicked(said, CLOCK, Phase::Run);
+            Failures::new(first, self.end())
+        })
     }
 
     /// What follows: see [`Sched::next`]. An ended run stays ended (CRUN-6).
