@@ -277,3 +277,43 @@ fn omitted_types_leave_operator_results_open() {
         include_str!("fixtures/is_tests.open_results.hgl"),
     );
 }
+
+/// FN-14/17, UNIT-10, GEN-17: restore the lambda's own inputs and
+/// distinguish an ordinary function called types from a pack view.
+#[test]
+fn deferred_callbacks_and_named_domains_keep_their_types() {
+    as_annotated(
+        "is_tests.callback_domains.hgl",
+        include_str!("fixtures/is_tests.callback_domains.hgl"),
+    );
+}
+
+/// EXPR-6, ERR-12, CTRL-6: use the path to the right operand and type
+/// each switch label in the scope that supplies its locals (TYPE-18).
+#[test]
+fn right_operands_and_switch_labels_restore_local_proofs() {
+    as_annotated(
+        "is_tests.operand_proofs.hgl",
+        include_str!("fixtures/is_tests.operand_proofs.hgl"),
+    );
+}
+
+/// TIME-1, TYPE-9/18, GEN-8: a hook reads the input payload and an
+/// explicit request supplies the result of its own deferred query.
+#[test]
+fn hook_domains_and_boolean_requests_select_their_arms() {
+    as_annotated(
+        "is_tests.operand_modes.hgl",
+        include_str!("fixtures/is_tests.operand_modes.hgl"),
+    );
+}
+
+/// CTRL-15/16, GEN-7j: unused loop names cannot multiply trials. A
+/// referenced name still has its own value throughout a nested selection.
+#[test]
+fn nested_passes_skip_unused_keys_but_correlate_named_keys() {
+    as_annotated(
+        "is_tests.deep_passes.hgl",
+        include_str!("fixtures/is_tests.deep_passes.hgl"),
+    );
+}

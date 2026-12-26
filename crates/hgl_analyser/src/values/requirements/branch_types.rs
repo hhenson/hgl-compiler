@@ -14,8 +14,10 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
+use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    Head, Hook as BodyHook, IterationKind, Match, Operand, Policy, Predicate, Primitive,
+    CoreName, Head, Hook as BodyHook, IterationKind, Match, Operand, Policy, Predicate, Primitive,
+    Role,
 };
 use crate::body::walk::Edge;
 use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
@@ -149,8 +151,46 @@ pub(in crate::values) fn branches_left_out(
     // has the same status as a hole. In particular it cannot select
     // an operator's generic fallback just because it still has a name.
     let unknown = Argument::Type(Type::Unknown);
+    let unit = &program.modules[callee.0];
     let mut given = map.to_vec();
-    if let Some(Detail::Callable(signature)) = program.modules[callee.0].details.get(callee.1) {
+    let resolved;
+    if let Some(Detail::Callable(signature)) = unit.details.get(callee.1) {
+        // GEN-8, TYPE-18: key checking precedes materialization. A
+        // request's own query is read in its owner, outside the callee.
+        resolved = map
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (at, arg))| {
+                let Argument::Constant(constant) = arg else {
+                    return None;
+                };
+                let ConstantValue::DeferredTypeQuery(site) = constant.value else {
+                    return None;
+                };
+                let operand = program.at_site(program.retained_operand(site)?)?;
+                let parameter = signature.generics.iter().find(|param| param.at == *at)?;
+                let expected = match &parameter.kind {
+                    GenericKind::Value(ty) => Some(crate::declared::substitute_within(ty, map)),
+                    _ => None,
+                };
+                let scope = crate::constant::Scope {
+                    program,
+                    file: site.file,
+                    parameter: &|_| None,
+                    arguments: &[],
+                    type_packs: &[],
+                    constants: &Default::default(),
+                };
+                let mut result = constant.clone();
+                result.value =
+                    crate::constant::read((operand.owner, operand.used), expected.as_ref(), &scope)
+                        .ok()?;
+                Some((index, Argument::Constant(result)))
+            })
+            .collect::<Vec<_>>();
+        for (index, value) in &resolved {
+            given[*index].1 = value;
+        }
         for parameter in &signature.generics {
             if parameter.kind == GenericKind::Type && !map.iter().any(|(at, _)| *at == parameter.at)
             {
@@ -225,8 +265,8 @@ impl Selects {
 
 /// The loops and ordinary guards on the way to a type test (CTRL-16).
 enum Enclosing {
-    Loop(SourceUse),
-    Guard(SourceUse, bool),
+    Loop(SourceUse, bool),
+    Guard(SourceUse, bool, Vec<SourceUse>),
 }
 
 impl InstanceBranches {
@@ -326,28 +366,32 @@ impl InstanceBranches {
             let Some(guard) = conditional.guard().map(ungrouped) else {
                 continue;
             };
-            for pass in reader.passes(&conditional, &branches) {
+            let arms = [true, false].map(|holds| {
+                let branch = conditional.branch(holds)?;
+                Some((holds, tables::branch_site(program, owner, branch.used)))
+            });
+            let arms = arms.into_iter().flatten();
+            let loop_named = arms.clone().any(|(_, branch)| in_loop_named(branch));
+            reader.visit_passes(&conditional, &mut branches, |pass, branches| {
                 if !branches.reaches(program, site, &pass) {
-                    continue;
+                    return true;
                 }
-                let arms = [true, false].map(|holds| {
-                    let branch = conditional.branch(holds)?;
-                    Some((holds, tables::branch_site(program, owner, branch.used)))
-                });
-                let arms = arms.into_iter().flatten();
-                if arms.clone().any(|(_, branch)| in_loop_named(branch)) {
-                    branches.loop_named.extend(arms.map(|(_, branch)| branch));
-                    break;
+                if loop_named {
+                    branches
+                        .loop_named
+                        .extend(arms.clone().map(|(_, branch)| branch));
+                    return false;
                 }
                 let selects = reader.read(&pass, None, |typer, given| {
                     typer.selects(&guard, given, packs)
                 });
-                for (holds, branch) in arms {
+                for (holds, branch) in arms.clone() {
                     if selects.admits(holds) {
                         branches.selected.push((branch, pass.clone()));
                     }
                 }
-            }
+                true
+            });
         }
         // One that the declaration judged is not judged again.
         let unjudged = std::mem::take(&mut branches.left_out);
@@ -556,7 +600,13 @@ impl BranchReader<'_> {
 
     /// CTRL-16: walk from outside in. A guard sees only loops that enclose
     /// that guard. An unselected arm never needs its inner loop's domain.
-    fn passes(&self, test: &SourceUse, branches: &InstanceBranches) -> Vec<Pass> {
+    /// Stop when the visitor has all it needs, as for a loop-named test.
+    fn visit_passes(
+        &self,
+        test: &SourceUse,
+        branches: &mut InstanceBranches,
+        mut visit: impl FnMut(Pass, &mut InstanceBranches) -> bool,
+    ) {
         let program = self.env.program;
         let parents = std::iter::successors(test.parent_edge(), |(node, _)| node.parent_edge());
         let mut path = Vec::new();
@@ -564,7 +614,10 @@ impl BranchReader<'_> {
             match edge {
                 Edge::Body => {
                     if let Some(node) = self.loops.get(&parent.used.term) {
-                        path.push(Enclosing::Loop(node.clone()));
+                        // CTRL-15/16: an unused binding still puts us in a
+                        // pass, but all its entries give the same reading.
+                        let used = self.uses_binding(node);
+                        path.push(Enclosing::Loop(node.clone(), used));
                     }
                 }
                 Edge::ArmBody(index) => {
@@ -575,46 +628,72 @@ impl BranchReader<'_> {
                         || !tables::selects_branch(program, guard.owner, guard.used)
                     {
                         // The true arm comes first, followed by the default.
-                        path.push(Enclosing::Guard(guard, index == 0));
+                        let mut queries = Vec::new();
+                        crate::values::type_queries::outermost_type_queries(&guard, &mut queries);
+                        path.push(Enclosing::Guard(guard, index == 0, queries));
                     }
                 }
                 _ => {}
             }
         }
-        let mut passes = vec![Pass::new()];
-        for step in path.into_iter().rev() {
-            match step {
-                Enclosing::Guard(guard, holds) => {
-                    let mut queries = Vec::new();
-                    crate::values::type_queries::outermost_type_queries(&guard, &mut queries);
-                    passes.retain(|pass| {
+        // Depth first: keep only the siblings still to visit at each
+        // enclosing loop, never the product of all their domains.
+        path.reverse();
+        let mut pending = vec![(0, Pass::new())];
+        'next: while let Some((start, pass)) = pending.pop() {
+            for (index, step) in path.iter().enumerate().skip(start) {
+                match step {
+                    Enclosing::Guard(guard, holds, queries) => {
                         if guard.predicate() != Some(Predicate::Membership)
                             && !pass.iter().any(PassBinding::unrolled)
                         {
-                            return true;
+                            continue;
                         }
-                        self.read(pass, (!queries.is_empty()).then_some(&guard), |typer, _| {
-                            typer.pass_selects(&guard, &queries).admits(holds)
-                        })
-                    });
-                }
-                Enclosing::Loop(node) => {
-                    let mut next = Vec::new();
-                    for pass in passes {
-                        if branches.reaches(program, node.site(), &pass) {
-                            self.expand(&node, pass, &mut next);
+                        if !self.read(&pass, (!queries.is_empty()).then_some(guard), |typer, _| {
+                            typer.pass_selects(guard, queries).admits(*holds)
+                        }) {
+                            continue 'next;
                         }
                     }
-                    passes = next;
+                    Enclosing::Loop(node, used) => {
+                        if branches.reaches(program, node.site(), &pass) {
+                            let mut children = Vec::new();
+                            self.expand(node, pass, *used, &mut children);
+                            pending
+                                .extend(children.into_iter().rev().map(|child| (index + 1, child)));
+                        }
+                        continue 'next;
+                    }
                 }
             }
+            if !visit(pass, branches) {
+                break;
+            }
         }
-        passes
+    }
+
+    /// A use in a nested initializer, guard, domain or written type can
+    /// distinguish two passes. Look up the binding, not just the spelling.
+    fn uses_binding(&self, node: &SourceUse) -> bool {
+        let Term::Iterate { binders, body, .. } = node.term() else {
+            return true;
+        };
+        walk::references(node.body(), *body).any(|reference| {
+            let Some(Binding::Local { at, .. }) =
+                self.env.program.binding_of(node.owner, reference)
+            else {
+                return false;
+            };
+            binders
+                .iter()
+                .filter_map(|binder| binder.name.as_ref())
+                .any(|name| Location::new(self.env.file, name.span) == *at)
+        })
     }
 
     /// GEN-17, CTRL-12/15: give each pass its bindings, including the
     /// key or field name where known. An open domain supplies no passes.
-    fn expand(&self, node: &SourceUse, pass: Pass, next: &mut Vec<Pass>) {
+    fn expand(&self, node: &SourceUse, pass: Pass, used: bool, next: &mut Vec<Pass>) {
         let Term::Iterate {
             kind: IterationKind::Each,
             binders,
@@ -634,7 +713,11 @@ impl BranchReader<'_> {
             ))
         };
         let Some(name) = binding(0) else { return };
-        if pack_operand(&domain).is_some() {
+        // UNIT-10, GEN-17: the resolver distinguishes an ordinary
+        // function called types from a pack view in a for statement.
+        if self.env.program.is_pack_key_loop(node.owner, node.used)
+            || (node.pack_comprehension() && pack_operand(&domain).is_some())
+        {
             self.read(&pass, None, |typer, _| {
                 if let Some(pack) = typer.iterable_pack(&domain) {
                     for key in &pack.keys {
@@ -644,6 +727,9 @@ impl BranchReader<'_> {
                         let mut inner = pass.clone();
                         inner.push(PassBinding::PackKey(name, argument, key.clone()));
                         next.push(inner);
+                        if !used {
+                            break;
+                        }
                     }
                 }
             });
@@ -652,7 +738,7 @@ impl BranchReader<'_> {
         // CTRL-17, GEN-7e: even a single recorded sequence may come
         // from a provisional call. Read the domain in this instance.
         self.read(&pass, Some(&domain), |typer, given| {
-            let mut sequence = typer.in_type_query(|typer| typer.loop_iterable(&domain));
+            let mut sequence = typer.lexical_read(|typer| typer.loop_iterable(&domain));
             let Ok(ty) = self.packs.project(&sequence.ty, given) else {
                 return;
             };
@@ -695,6 +781,9 @@ impl BranchReader<'_> {
                     inner.push(PassBinding::FieldValue(value, Argument::Type(ty)));
                 }
                 next.push(inner);
+                if !used {
+                    break;
+                }
             }
         });
     }
@@ -768,9 +857,11 @@ impl BranchReader<'_> {
         };
         references(node.used, &mut needed);
         let (path, hook) = self.path(node, needed, references);
-        for step in path.into_iter().rev() {
-            step.restore(typer, pass);
-        }
+        typer.with_position(Modes::HOOK, hook, |typer| {
+            for step in path.into_iter().rev() {
+                step.restore(typer, pass);
+            }
+        });
         hook
     }
 
@@ -811,10 +902,15 @@ impl BranchReader<'_> {
                         replay.push(Replay::Guard(guard, index == 0));
                     } else if let Term::Select {
                         subject: Some(subject),
-                        ..
+                        arms,
                     } = parent.term()
                     {
                         references(*subject, &mut needed);
+                        for arm in arms {
+                            if let Match::Label(label) = arm.test {
+                                references(label, &mut needed);
+                            }
+                        }
                         replay.push(Replay::Case(parent, index));
                     }
                 }
@@ -829,9 +925,38 @@ impl BranchReader<'_> {
                         }
                     }
                     Term::Iterate { .. } => replay.push(Replay::Loop(parent)),
+                    Term::Lambda { params, .. } => {
+                        // GEN-2, FN-17: another argument may supply the
+                        // callback's input through a generic parameter.
+                        if params.iter().any(|p| p.annotation.is_none())
+                            && let Some((call, Edge::Input(_))) = parent.parent_edge()
+                        {
+                            for (_, arg) in crate::values::operands::arguments_of(&call) {
+                                if !arg.lambda() {
+                                    references(arg.used, &mut needed);
+                                }
+                            }
+                        }
+                        replay.push(Replay::Lambda(parent));
+                    }
                     _ => {}
                 },
-                Edge::Input(_) => {
+                Edge::Input(index) => {
+                    // EXPR-6, ERR-12: the right operand is reached on
+                    // the true side of && and the false side of ||.
+                    if let Term::Apply {
+                        head: Head::Identity(CoreName::Binary(op)),
+                        inputs,
+                    } = parent.term()
+                        && matches!(op, BinaryOperator::And | BinaryOperator::Or)
+                        && !parent.configured()
+                        && matches!(inputs[index].role, Role::Operand(Operand::Right))
+                        && let Some(left) = parent.operand(Operand::Left)
+                    {
+                        references(left.used, &mut needed);
+                        replay.push(Replay::Guard(left, *op == BinaryOperator::And));
+                        continue;
+                    }
                     let Term::Apply {
                         head: Head::Primitive(Primitive::Hook(kind)),
                         ..
@@ -905,6 +1030,7 @@ enum Replay {
     Preceding(SourceUse),
     Guard(SourceUse, bool),
     Case(SourceUse, usize),
+    Lambda(SourceUse),
     Loop(SourceUse),
 }
 
@@ -923,12 +1049,14 @@ impl Replay {
                     _ => None,
                 };
                 if initializer.is_some() {
-                    typer.with_position(Modes::INITIALIZER, initializer, |typer| {
-                        typer.local(&local)
+                    typer.with_position(Modes::HOOK, None, |typer| {
+                        typer.with_position(Modes::INITIALIZER, initializer, |typer| {
+                            typer.local(&local)
+                        })
                     });
                 } else {
                     // FN-19: a let can alias a pack through another alias.
-                    typer.in_type_query(|typer| typer.append_statement(&local, &mut Vec::new()));
+                    typer.lexical_read(|typer| typer.append_statement(&local, &mut Vec::new()));
                 }
             }
             Self::Preceding(statement) => {
@@ -937,7 +1065,7 @@ impl Replay {
                 let mark = typer.mark();
                 let frame = typer.flow.present().len();
                 let locals = typer.flow.locals().len();
-                typer.in_type_query(|typer| typer.statement(&statement));
+                typer.lexical_read(|typer| typer.statement(&statement));
                 let facts = typer.flow.proved_since(frame);
                 typer.take_back(mark, false);
                 typer.flow.prove(facts.into_iter().filter(
@@ -946,7 +1074,7 @@ impl Replay {
             }
             Self::Guard(guard, holds) => {
                 let mark = typer.mark();
-                let condition = typer.in_type_query(|typer| typer.condition(&guard));
+                let condition = typer.lexical_read(|typer| typer.condition(&guard));
                 let (yes, no) = typer.null_tests(&condition);
                 typer.take_back(mark, false);
                 typer.flow.prove(if holds { yes } else { no });
@@ -956,14 +1084,124 @@ impl Replay {
                     Self::Guard(guard, holds).restore(typer, pass);
                 }
             }
+            Self::Lambda(function) => {
+                // FN-14/17: a deferred callback has no declaration locals.
+                // Bind its own names before replaying aliases in the body.
+                let parameters = typer.anonymous_parameters(&function);
+                let context = parameters
+                    .iter()
+                    .any(|(_, ty)| ty.is_none())
+                    .then(|| callback_context(typer, &function))
+                    .flatten();
+                for (index, (name, written)) in parameters.into_iter().enumerate() {
+                    let at = Location::new(typer.env.file, name.span);
+                    let ty = written.or_else(|| {
+                        context
+                            .as_ref()?
+                            .parameters
+                            .get(index)
+                            .map(|p| p.ty().clone())
+                    });
+                    // Keep a recorded binding if the contextual input
+                    // cannot be recovered from this call.
+                    if ty.is_some() || !typer.flow.declared().contains_key(&at) {
+                        typer.declare(
+                            &name.text,
+                            at,
+                            LocalKind::Parameter,
+                            ty.unwrap_or(Type::Unknown),
+                            true,
+                        );
+                    }
+                }
+            }
             Self::Loop(node) => enter_pass(typer, &node, pass),
         }
     }
 }
 
+/// FN-17: the fixed callback slot of a positional or named argument
+/// supplies the types the anonymous function leaves unwritten.
+fn callback_context(
+    typer: &mut Typer<'_>,
+    function: &SourceUse,
+) -> Option<Box<crate::types::FunctionType>> {
+    let (call, Edge::Input(_)) = function.parent_edge()? else {
+        return None;
+    };
+    // GEN-8/14: an explicit application owns the name and arguments.
+    // Its constructor arm can be the immediate parent of the lambda.
+    let target = call
+        .parent_edge()
+        .map(|(node, _)| node)
+        .filter(|node| node.construction().used.term == call.used.term)
+        .unwrap_or_else(|| call.clone());
+    let explicit = typer.env.call_of(target.owner, target.used);
+    let (module, declaration) = if explicit.is_some() {
+        let (module, declarations) = typer.named_declarations(&target)?;
+        (module, *declarations.first()?)
+    } else {
+        typer.function_name(&call.callee()?)?
+    };
+    let program = typer.env.program;
+    let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    let args = typer.call_arguments(&call);
+    let slot = |index: usize| match &args[index].0 {
+        Some(label) => signature
+            .parameters
+            .iter()
+            .find(|p| p.name == label.text.as_ref()),
+        None => Some(signature.positional_parameters().nth(index)?.1),
+    };
+    let index = args
+        .iter()
+        .position(|(_, arg)| arg.used.term == function.used.term)?;
+    let parameter = slot(index)?;
+    let generics = &signature.generics;
+    let mut found = vec![None; generics.len()];
+    if !generics.is_empty() {
+        if let Some(explicit) = explicit {
+            for (i, (_, arg)) in signature
+                .written_generics()
+                .into_iter()
+                .zip(&explicit.arguments)
+            {
+                found[i] = Some(arg.clone());
+            }
+        }
+        for (i, (_, arg)) in args.iter().enumerate() {
+            if found.iter().all(Option::is_some) {
+                break;
+            }
+            if i == index || arg.lambda() {
+                continue;
+            }
+            if let Some(other) = slot(i) {
+                let mark = typer.mark();
+                let value = typer.lexical_read(|t| t.read_offer(arg, (&other.ty, generics), None));
+                typer.take_back(mark, false);
+                crate::values::inference::infer_complete(
+                    &other.ty, &value.ty, generics, &mut found,
+                );
+            }
+        }
+    }
+    let map: Vec<_> = generics
+        .iter()
+        .zip(&found)
+        .filter_map(|(p, arg)| Some((p.at, arg.as_ref()?)))
+        .collect();
+    let Type::Function(template) = crate::declared::substitute_within(&parameter.ty, &map) else {
+        return None;
+    };
+    Some(template)
+}
+
 /// CTRL-6, ERR-3: a Boolean case proves the corresponding side of the
 /// selector. A default can prove only the one side the labels leave out.
-fn case_guard(typer: &Typer<'_>, node: &SourceUse, index: usize) -> Option<(SourceUse, bool)> {
+fn case_guard(typer: &mut Typer<'_>, node: &SourceUse, index: usize) -> Option<(SourceUse, bool)> {
     let Term::Select {
         subject: Some(subject),
         arms,
@@ -971,9 +1209,13 @@ fn case_guard(typer: &Typer<'_>, node: &SourceUse, index: usize) -> Option<(Sour
     else {
         return None;
     };
-    let label = |used| match typer.source_constant(&node.child(used)?, Some(&BOOL)) {
-        Ok(ConstantValue::Bool(value)) => Some(value),
-        _ => None,
+    let mut label = |used| {
+        let value = node.child(used)?;
+        typer.remember_type_queries_in(&value);
+        match typer.source_constant(&value, Some(&BOOL)) {
+            Ok(ConstantValue::Bool(value)) => Some(value),
+            _ => None,
+        }
     };
     let holds = match arms.get(index)?.test {
         Match::Label(used) => label(used)?,
@@ -1033,6 +1275,16 @@ fn followed(ty: &Type) -> bool {
 }
 
 impl Typer<'_> {
+    /// TIME-1, TYPE-9: domains and initializers in a hook read payloads.
+    /// Only the operand of a nested type query leaves that hook (TYPE-18).
+    fn lexical_read<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        if self.modes.hook().is_some() {
+            read(self)
+        } else {
+            self.in_type_query(read)
+        }
+    }
+
     /// GEN-8, CTRL-16: an initializer in a partial instance may depend
     /// on a retained constant. Joining its arms as for a runtime condition
     /// would give a cold query a result before the instance can select it.
