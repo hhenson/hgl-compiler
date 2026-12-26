@@ -1259,24 +1259,92 @@ fn late_graph_callback_decides_size() {
     settled_graph(&check("same<list<f64>>(make, xs)"));
 }
 
-/// EXPR-9, TYPE-14: a whole sibling in either position supplies the
-/// nullable place while another position waits for the instance.
+/// EXPR-9: check the inferred column types as well as acceptance.
+fn assert_dictionary(body: &Body, entries: &str, expected: &str) {
+    let dictionary = body
+        .locals
+        .iter()
+        .find(|local| local.name == "d")
+        .expect("local d");
+    assert_eq!(dictionary.ty.to_string(), expected, "{entries}");
+}
+
+/// EXPR-9, TYPE-14: a whole sibling supplies a nested null's place
+/// anywhere in the column, even after an incomplete first tuple.
 #[test]
 fn late_graph_dictionary_tuple_context() {
     for entries in [
         "1: exemplar, 2: (chosen, null)",
         "1: (chosen, null), 2: exemplar",
+        "1: (chosen, maybe), 2: exemplar, 3: (chosen, null)",
+        "1: (chosen, null), 2: exemplar, 3: (chosen, maybe)",
     ] {
         let checked = late_graph(
             "",
             "i64",
             &format!(
                 "let exemplar: tuple<i64, i64?> = (1, null)\n\
+                      let maybe: i64? = null\n\
                       let d = {{{entries}}}\n\
                       return chosen"
             ),
         );
-        settled_graph(&checked);
+        assert_dictionary(
+            &settled_graph(&checked),
+            entries,
+            "dict<i64, tuple<i64, i64?>>",
+        );
+    }
+}
+
+/// EXPR-9, TYPE-14: a complete sibling supplies the nullable position
+/// in either order even when there is no graph input to wait for.
+#[test]
+fn direct_dictionary_tuple_context() {
+    for entries in ["1: exemplar, 2: (1, null)", "1: (1, null), 2: exemplar"] {
+        let checked = super::module(&format!(
+            "const fn direct() -> i64 {{\n\
+                let exemplar: tuple<i64, i64?> = (1, null)\n\
+                let d = {{{entries}}}\n\
+                return 0\n\
+            }}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
+        let direct = body(&checked, "direct");
+        assert_settled(direct, entries);
+        assert_dictionary(direct, entries, "dict<i64, tuple<i64, i64?>>");
+    }
+}
+
+/// EXPR-5, EXPR-9, TYPE-14: a null typed inside a call or another
+/// dictionary leaves the later literal free to widen in the instance.
+#[test]
+fn late_graph_dictionary_call_context() {
+    let numeric = "dict<i64, tuple<f64, i64>>";
+    for (declaration, entries, result) in [
+        (
+            "const fn tag(x: i64?) -> i64 => 0",
+            "1: (chosen, tag(null)), 2: (1, 0)",
+            numeric,
+        ),
+        (
+            "const fn tag<T>(x: T, y: T?) -> i64 => 0",
+            "1: (chosen, tag(chosen, null)), 2: (1, 0)",
+            numeric,
+        ),
+        (
+            "",
+            "1: (chosen, {1: 0, 2: null}), 2: (1, {1: 0, 2: null})",
+            "dict<i64, tuple<f64, dict<i64, i64?>>>",
+        ),
+    ] {
+        let checked = super::late_graph_body(
+            declaration,
+            "1.5",
+            "i64",
+            &format!("let d = {{{entries}}}\nreturn 0"),
+        );
+        assert_dictionary(&settled_graph(&checked), entries, result);
     }
 }
 
