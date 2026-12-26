@@ -29,6 +29,8 @@
 //! receipt-only carrier set [Settings::receipt_slots] on both ends, use
 //! [Mux::receive_with_receipts] and call [Mux::request_progress] when
 //! blocked. Each query and answer has a dedicated entry in both directions.
+//! Report actual write progress with [Mux::cancel_heartbeat] and the end of
+//! all current writes with [Mux::writer_idle]. Neither releases receipt charges.
 //!
 //! Control gets first choice and reserved bytes, even when data is full.
 //! Only records already handed to the writer are irrevocable. Limit consecutive
@@ -47,9 +49,10 @@
 //! only once. Use smaller turn sizes when known. No finite time follows
 //! during a stall or without credit. The byte bound assumes bounded local
 //! completion. For cumulative receipts include progress traffic and receipt
-//! delay. Before queue eligibility, check [UrgentSlots::admit] independently.
-//! If K earlier blocks share one slot, allow (K+1) full turnovers plus
-//! one drain from the scheduled arrival through the last byte.
+//! delay. For ordinary turns also include any intervening urgent traffic.
+//! [UrgentSlots::admit] reserves queue bytes and turns for [Mux::ready_urgent].
+//! If K earlier blocks share one slot, allow (K+1) full turnovers plus one
+//! drain from the scheduled arrival through the last byte.
 //!
 //! For example, at 62,500 bytes/ms with default limits, two bulk senders,
 //! twenty 32-byte messages and controls only in the reverse direction, the
@@ -107,6 +110,7 @@ fn control_extra(kind: u8) -> usize {
 }
 
 mod urgent;
+use urgent::Urgent;
 pub use urgent::UrgentSlots;
 mod progress;
 use progress::Progress;
@@ -286,6 +290,7 @@ pub struct Mux {
     queued: usize,
     dead: bool,
     progress: Progress,
+    urgent: Urgent,
 }
 
 impl Mux {
@@ -326,6 +331,7 @@ impl Mux {
             queued: 0,
             dead: false,
             progress: Progress::default(),
+            urgent: Urgent::default(),
         })
     }
 
@@ -491,7 +497,8 @@ impl Mux {
 
     fn withdraw(&mut self, id: ChannelId) {
         self.ready.retain(|&other| other != id);
-        if self.ready.is_empty() {
+        self.urgent.pending.retain(|&other| other != id);
+        if self.ready.is_empty() && self.urgent.pending.is_empty() {
             self.streak = 0;
         }
     }
@@ -524,6 +531,8 @@ impl Mux {
 
     /// Queue one idle heartbeat when requested by the connection owner.
     /// It stays retractable until the ordered writer has no earlier bytes.
+    /// If all ordinary receipt slots are charged, the next idle record is
+    /// a progress query. As with any write, cancel the pending beat on progress.
     ///
     /// # Errors
     /// The session has ended.
@@ -561,6 +570,7 @@ impl Mux {
             .queued
             .checked_sub(bytes)
             .ok_or(Error::Unexpected("excess drain"))?;
+        self.progress.retired += bytes as u128;
         Ok(())
     }
 
@@ -620,20 +630,30 @@ impl Mux {
     ) -> Result<Option<usize>, Error> {
         self.live()?;
         let room = self.s.queue_bytes - self.queued;
-        let data_fits =
-            room + self.progress.occupied(self.s) >= self.s.block_bytes + self.s.control_bytes;
+        let free = room - self.urgent.reserve(self.progress.retired);
+        let bulk_fits =
+            free + self.progress.occupied(self.s) >= self.s.block_bytes + self.s.control_bytes;
+        let busy = self.queued != 0 && (self.s.receipt_slots == 0 || self.progress.writer_busy);
+        // With every ordinary entry charged, use the reserved query as
+        // idle traffic. Its answer also makes space for the next heartbeat.
+        let probe = !busy
+            && !self.progress.available(self.s.receipt_slots)
+            && self.controls.contains(&(BEAT, ChannelId(0)));
         loop {
+            let urgent = self.urgent.next();
+            let data_waiting = urgent.is_some() || !self.ready.is_empty();
+            let data_fits = urgent.is_some() || (bulk_fits && !self.ready.is_empty());
             // Progress bypasses a blocked offer. Charge its turn whenever
             // there is room for data so a stream of queries cannot starve it.
-            if (!data_fits || self.ready.is_empty() || self.streak < self.s.control_burst)
-                && let Some(n) = self.poll_progress(out)?
+            if (!data_fits || self.streak < self.s.control_burst)
+                && let Some(n) = self.poll_progress(out, probe)?
             {
-                if data_fits && !self.ready.is_empty() {
+                if data_fits {
                     self.streak += 1;
                 }
                 return Ok(Some(n));
             }
-            if self.ready.is_empty() && self.controls.is_empty() {
+            if !data_waiting && self.controls.is_empty() {
                 return Ok(None);
             }
             let serial = self
@@ -648,23 +668,21 @@ impl Mux {
             }
             // #3546.5. An older write can still reset the silence timer.
             // Pass the single pending beat so it never blocks other controls.
-            if self.queued != 0 && self.controls.front() == Some(&(BEAT, ChannelId(0))) {
+            if busy && self.controls.front() == Some(&(BEAT, ChannelId(0))) {
                 self.controls.rotate_left(1);
             }
             if let Some(&(kind, id)) = self.controls.front()
                 && self.progress.available(self.s.receipt_slots)
-                && (kind != BEAT || self.queued == 0)
-                && (self.ready.is_empty() || self.streak < self.s.control_burst)
+                && (kind != BEAT || !busy)
+                && (!data_waiting || self.streak < self.s.control_burst)
+                && free >= self.s.header().saturating_add(control_extra(kind))
             {
                 let extra = control_extra(kind);
-                if room < self.s.header().saturating_add(extra) {
-                    return Ok(None);
-                }
                 if out.len() < HEADER + extra {
                     return Err(Error::Short);
                 }
                 self.controls.pop_front();
-                if !self.ready.is_empty() {
+                if data_waiting {
                     self.streak += 1;
                 }
                 let value = self.control(kind, id, out)?;
@@ -677,10 +695,13 @@ impl Mux {
             if !data_fits {
                 return Ok(None);
             }
-            let Some(&id) = self.ready.front() else {
+            let (id, payload) = if let Some((id, size)) = urgent {
+                (id, size - self.s.header())
+            } else if let Some(&id) = self.ready.front() {
+                (id, self.s.payload())
+            } else {
                 return Ok(None);
             };
-            let payload = self.s.payload();
             let c = self.channel(id)?;
             let max = (c.send as usize).min(payload);
             let max = match &c.slot {
@@ -689,7 +710,7 @@ impl Mux {
             };
             let buf = out.get_mut(HEADER..HEADER + max).ok_or(Error::Short)?;
             let Fill { written, more } = fill(id, buf);
-            if written > max {
+            if written > max || (urgent.is_some() && written > 0 && more) {
                 return Err(Error::Unexpected("excess fill"));
             }
             let kind = if let Some(slot) = &mut c.slot {
@@ -701,7 +722,11 @@ impl Mux {
                 written > 0 && more && c.slot.as_ref().is_none_or(|slot| slot.remaining() > 0);
             c.send -= written as u32;
             let rotate = c.eligible();
-            self.ready.pop_front();
+            if urgent.is_some() {
+                self.urgent.pending.pop_front();
+            } else {
+                self.ready.pop_front();
+            }
             self.streak = 0;
             if written == 0 {
                 continue;
@@ -709,7 +734,14 @@ impl Mux {
             if rotate {
                 self.ready.push_back(id);
             }
-            return Ok(Some(self.submit(out, serial, kind, id, written as u32)));
+            let n = self.submit(out, serial, kind, id, written as u32);
+            if urgent.is_some() {
+                self.urgent.submitted(
+                    self.progress.retired + self.queued as u128,
+                    n + self.s.envelope_bytes,
+                );
+            }
+            return Ok(Some(n));
         }
     }
 
@@ -734,6 +766,7 @@ impl Mux {
                 _ => control_extra(kind),
             };
         self.queued += size + self.s.envelope_bytes;
+        self.progress.writer_busy = self.s.receipt_slots != 0;
         size
     }
 
@@ -843,6 +876,7 @@ impl Mux {
     pub fn broken<R>(&mut self, _now: Time, reason: &R, mut end: impl FnMut(ChannelId, &R)) {
         self.dead = true;
         self.progress = Progress::default();
+        self.urgent = Urgent::default();
         self.ready.clear();
         self.controls.clear();
         self.queued = 0;
