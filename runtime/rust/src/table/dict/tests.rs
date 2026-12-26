@@ -21,22 +21,22 @@ fn absent_invalidation_preserves_the_last_generation() {
     let mut d = Dict::<i64, i64>::default();
     d.evaluate(1, |out| out.set(7, 1)).unwrap();
     let at = d.table.find(&7).unwrap();
-    d.table.words[at].state |= !MARKS - GENERATION;
+    d.table.slots[at].word.state |= !MARKS - GENERATION;
     let old = d.table.id(at);
     d.evaluate(2, |out| out.remove(&7));
-    assert_eq!(d.table.words[at].generation(), old.generation + 1);
+    assert_eq!(d.table.slots[at].word.generation(), old.generation + 1);
     d.evaluate(2, |out| {
         out.invalidate_entry(7);
         assert_eq!(out.set(7, 2), ERROR);
     });
-    assert_eq!(d.table.words[at].state & RETIRED, 0);
+    assert_eq!(d.table.slots[at].word.state & RETIRED, 0);
     assert!(d.entry(&7, 2).held_before());
     assert!(d.delta(2).unwrap().eq([Removed(&7)]));
     d.evaluate(3, |out| out.set(8, 3)).unwrap();
     assert_eq!(d.table.find(&8), Some(at));
     assert_eq!(d.table.resolve(old), None);
     d.evaluate(4, |out| out.remove(&8));
-    assert_ne!(d.table.words[at].state & RETIRED, 0);
+    assert_ne!(d.table.slots[at].word.state & RETIRED, 0);
 }
 
 /// END-10. A designation can be taken even between an add and a
@@ -66,7 +66,7 @@ fn explicit_invalidation_bars_only_the_invalidated_place() {
         assert_eq!(out.set(1, 3), ERROR);
     });
     assert!(!d.valid() && !d.keys(1).valid());
-    assert_eq!(d.table.words[0].generation(), 0);
+    assert_eq!(d.table.slots[0].word.generation(), 0);
     d.evaluate(2, |out| out.replace(&[(1, 5), (2, 8)])).unwrap();
     d.evaluate(3, |out| {
         out.invalidate_entry(1);
@@ -192,10 +192,10 @@ fn retirement_rewalk_and_drain() {
     let long = Str::from("a removed payload longer than the inline space");
     d.evaluate(1, |out| out.set(1, long.clone())).unwrap();
     let at = d.table.find(&1).unwrap();
-    d.table.words[at].state |= !MARKS;
+    d.table.slots[at].word.state |= !MARKS;
     let id = d.table.id(at);
     d.evaluate(2, |out| out.remove(&1));
-    assert!(d.cells[at].value.as_ref().unwrap().equal(&long));
+    assert!(d.table.slots[at].entry.value.as_ref().unwrap().equal(&long));
     assert!(d.entry(&1, 2).held_before());
     d.evaluate(2, |out| out.enter(1)).unwrap();
     assert!(d.entry(&1, 2).held_before());
@@ -211,13 +211,13 @@ fn retirement_rewalk_and_drain() {
     );
     assert_eq!(d.delta(2).unwrap().count(), 1);
     d.evaluate(3, |out| out.remove(&1));
-    assert!(d.cells[at].value.is_none());
-    let slots = d.cells.len();
+    assert!(d.table.slots[at].entry.value.is_none());
+    let slots = d.table.slots.len();
     d.evaluate(4, |out| {
         out.set(9, long).unwrap();
         assert_eq!(out.read().entry(&9, 4).last_modified(), None);
     });
-    assert_eq!(d.cells.len(), slots);
+    assert_eq!(d.table.slots.len(), slots);
     assert!(!d.entry(&9, 4).held_before());
 }
 
@@ -254,4 +254,99 @@ fn slot_numbers_extend_beyond_24_bits() {
 #[should_panic(expected = "table slot limit exceeded")]
 fn the_first_reserved_number_fails_by_name() {
     check_slot(crate::outer::LEFT);
+}
+
+/// END-10, TIME-7, MAP-10. Bound writes preserve the key plane and must
+/// never target a foreign table, an absent member or a recycled slot.
+#[test]
+fn bound_writes_check_identity_and_invalidation() {
+    let mut d = Dict::<i64, i64>::default();
+    let mut other = Dict::<i64, i64>::default();
+    other.evaluate(1, |out| out.set(1, 9)).unwrap();
+    assert_eq!(d.id(&1), None);
+    d.evaluate(1, |out| out.enter(1)).unwrap();
+    let id = d.id(&1).unwrap();
+    d.evaluate(2, |out| {
+        assert_eq!(out.set_at(other.id(&1).unwrap(), 5), Ok(false));
+        assert_eq!(out.set_at(id, 7), Ok(true));
+        assert_eq!(out.read().entry(&1, 2).last_modified(), None);
+        out.remove(&1);
+        assert_eq!(out.set_at(id, 8), Ok(false));
+        out.enter(1).unwrap();
+        assert_eq!(out.set_at(id, 9), Ok(true));
+    });
+    assert!(d.delta(2).unwrap().eq([Updated(&1, &9)]));
+    assert!(!d.keys(2).modified());
+    assert_eq!(d.entry(&1, 2).last_modified(), Some(2));
+    d.evaluate(2, |out| {
+        out.invalidate_entry(1);
+        assert_eq!(out.set_at(id, 8), Err("value.write_after_invalidate"));
+    });
+    d.evaluate(3, |out| {
+        assert_eq!(out.set_at(id, 8), Ok(true));
+        out.remove(&1);
+    });
+    d.evaluate(4, |out| {
+        out.set(2, 10).unwrap();
+        assert_eq!(out.read().id(&2).unwrap().slot, id.slot);
+        assert_eq!(out.set_at(id, 11), Ok(false));
+        assert_eq!(out.read().entry(&2, 4).value(), Some(&10));
+        out.invalidate();
+        assert_eq!(out.set_at(id, 12), Err("value.write_after_invalidate"));
+    });
+}
+
+/// END-5, MAP-10. Once splits settle, the writer, drain and delta reader
+/// need no index access for a live member bound by identity.
+#[cfg(feature = "table-reads")]
+#[test]
+fn bound_update_skips_index() {
+    use crate::table::reads;
+    let mut d = Dict::<i64, i64>::default();
+    for k in 0..1000 {
+        d.evaluate(k + 1, |out| out.set(k, k)).unwrap();
+    }
+    assert!(!d.table.index.growing());
+    let id = d.id(&123).unwrap();
+    reads::start();
+    d.evaluate(1001, |out| out.set(123, 42)).unwrap();
+    assert!(d.delta(1001).unwrap().eq([Updated(&123, &42)]));
+    let [_, keys, values, stamps, index, touched, _] = reads::totals();
+    assert_eq!((keys, values, stamps, touched), (2, 1, 1, 3));
+    assert!(index > 0);
+    reads::start();
+    d.evaluate(1002, |out| assert_eq!(out.set_at(id, 43), Ok(true)));
+    assert!(d.delta(1002).unwrap().eq([Updated(&123, &43)]));
+    let [_, keys, values, stamps, index, touched, _] = reads::totals();
+    assert_eq!((keys, values, stamps, index, touched), (1, 1, 1, 0, 3));
+}
+
+/// END-10. A bound write skips lookup but still pays for a pending split.
+#[cfg(feature = "table-reads")]
+#[test]
+fn bound_update_counts_split_reads() {
+    use crate::table::reads;
+
+    let mut d = Dict::<i64, i64>::default();
+    // All 17 members lie in bucket zero on both sides of the first split.
+    let keys = (0_i64..).filter(|k| hash(k) & 3 == 0).take(17);
+    d.evaluate(1, |out| {
+        for k in keys {
+            out.set(k, k).unwrap();
+        }
+    });
+    assert!(d.table.index.growing());
+    let id = d.id(&0).unwrap();
+    let before = d.table.index.moves;
+    reads::start();
+    d.evaluate(2, |out| assert_eq!(out.set_at(id, 42), Ok(true)));
+    let [words, keys, _, _, index, _, _] = reads::totals();
+    let moved = (d.table.index.moves - before) as u64;
+    assert_eq!(moved, 4);
+    // Five overflow links on promotion, three already moved. Each move
+    // reads the pending bucket, a slot hash and the destination bucket.
+    assert_eq!(index, 2 * moved + 2);
+    assert_eq!(keys, 0);
+    assert_eq!(words, 17 + 3 + moved); // drain, resolve/edit/finish, split
+    assert!(d.delta(2).unwrap().eq([Updated(&0, &42)]));
 }

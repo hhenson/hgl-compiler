@@ -33,3 +33,7 @@ name = "table"
 harness = false
 # Run the allocation assertions under cargo test too. Only --bench times them.
 test = true
+
+[features]
+# Count logical table reads separately from the timed benchmark.
+table-reads = []
