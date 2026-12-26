@@ -486,7 +486,7 @@ export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
 [ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-plain"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca"
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-plain
 '''
@@ -520,7 +520,7 @@ export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
 [ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-sanitize"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca" -DHGLRT_SANITIZE=ON
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca" -DHGLRT_SANITIZE=ON
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-sanitize
 '''
@@ -545,7 +545,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-plain"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-plain
@@ -578,7 +578,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-sanitize"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-sanitize
