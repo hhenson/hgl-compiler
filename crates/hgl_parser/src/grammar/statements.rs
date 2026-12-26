@@ -112,13 +112,21 @@ impl Parser<'_> {
     ///
     /// Parses nothing when no statement starts at the cursor.
     pub(crate) fn statement(&mut self) {
+        self.statement_in(false);
+    }
+
+    /// Only a statement directly in a switch arm can end at the next label.
+    fn statement_in(&mut self, switch_arm: bool) {
         match self.current() {
             KwLet | KwVar => self.local_decl(),
             KwReturn => {
                 // `return_statement = "return", [ expression ] ;`
                 self.start(ReturnStmt);
                 self.bump();
-                if !(self.nl() || matches!(self.current(), RBrace | Eof | Semicolon)) {
+                if !(self.nl()
+                    || matches!(self.current(), RBrace | Eof | Semicolon)
+                    || switch_arm && self.label_after_return())
+                {
                     self.expression();
                 }
                 self.finish();
@@ -519,7 +527,7 @@ impl Parser<'_> {
                     "a statement",
                     "LEX-6",
                     |parser| parser.at_switch_label(),
-                    |parser| parser.statement(),
+                    |parser| parser.statement_in(true),
                 );
                 parser.finish();
             }
@@ -537,5 +545,40 @@ impl Parser<'_> {
     /// switch body starts.
     fn at_switch_label(&self) -> bool {
         self.at_word("case") || (self.at_word("default") && self.nth(1) == Colon)
+    }
+
+    /// LEX-6, LEX-10: a label may follow a bare return on the same line.
+    /// Leave `return case` alone when the name itself precedes a label,
+    /// as in `return case\ndefault:`.
+    fn label_after_return(&mut self) -> bool {
+        if !self.complete_switch_label() {
+            return false;
+        }
+        if !self.at_word("case") {
+            return true;
+        }
+        let before = self.snapshot();
+        self.bump();
+        let next_is_label = self.complete_switch_label();
+        self.rollback(&before);
+        !next_is_label
+    }
+
+    /// `case.member` and `case - 1` can be values. Read through the
+    /// expression to tell whether a label's colon follows (CTRL-6).
+    fn complete_switch_label(&mut self) -> bool {
+        if !self.at_word("case") {
+            return self.at_switch_label();
+        }
+        self.choose(Choice::CaseLabel, |parser| {
+            parser.bump();
+            let errors = parser.errors;
+            parser.expression();
+            if parser.errors == errors && parser.eat(Colon) {
+                Verdict::Yes
+            } else {
+                Verdict::No
+            }
+        }) == Verdict::Yes
     }
 }

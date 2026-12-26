@@ -63,7 +63,7 @@ Rules for every stage:
 | `hgl_net` | What two processes that share services do with each message, time and loss, in `runtime/rust/net` (hgl_std#127). It is no stage, only its tests use other crates, and it has no socket, clock or thread of its own. |
 | `hgl_net_tcp` | Nonblocking TCP for the engine loop on Linux and macOS. Its on-demand trial drives `hgl_net` and counts requests with `hgl_alloc_count`. |
 | `rustix` | Safe nonblocking connect, socket limits, readiness and process CPU time for `hgl_net_tcp`. |
-| `hgl_alloc_count` | How often a piece of code asks for memory, in `runtime/rust/alloc_count`. For tests only, with the `unsafe` that an allocator needs. |
+| `hgl_alloc_count` | Allocation counts and peak requested heap bytes, in `runtime/rust/alloc_count`. For tests only, with the `unsafe` that an allocator needs. |
 
 A crate is created when its stage is built, not before.
 [rules.md](rules.md) lists each rule of the specification against the stage
@@ -183,9 +183,9 @@ the job the way the design needs is dropped.
 | Crate | Used by | For |
 | --- | --- | --- |
 | `clap` | `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text, with `HGL_PROGRESS` read as `--progress` |
-| `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool` | documentation, built test records and release metadata |
+| `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool` | documentation, generated source records, built test records and release metadata |
 | `serde_json` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_build_tool` | check diagnostics, progress events, API documentation, native build records, what Cargo says of a build and release metadata as JSON |
-| `blake3` | `hgl_hgraph_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse and stable filenames for long documentation module names |
+| `blake3` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse, cleanup of generated Rust sources and stable filenames for long documentation module names |
 | `regex` | `hgl_build_tool` | runner case rows and the release's path and binary checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
@@ -200,6 +200,7 @@ the job the way the design needs is dropped.
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`'s and `hgl_manifest`'s tests | temporary files and atomic staging for documentation, builds, releases, fetched library trees, the lock and tests |
 | `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
+| `same-file` | `hgl_driver` on Windows | compares the open test record with a host results file by file identity |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
