@@ -67,6 +67,7 @@ use crate::wire::{
 };
 
 mod services;
+mod tests;
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;
@@ -168,6 +169,7 @@ pub fn lowered(lowered: &Lowered) -> String {
         let printer = Printer::new(program)
             .with_instances(instances)
             .with_locals(locals);
+        printer.test_statements(&mut out, &lowered.runs, module, test);
         for (_, plan) in plans {
             out.push_str(&printer.plan(plan));
         }

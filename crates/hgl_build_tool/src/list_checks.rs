@@ -61,6 +61,14 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
+        krate: "hgl_net",
+        program: Program::Test("layers"),
+        tests: &[
+            "each_layer_names_only_those_below_it",
+            "the_table_has_every_layer",
+        ],
+    },
+    Check {
         krate: "hgl_analyser",
         program: Program::Test("layers"),
         tests: &["the_analyser_matches_its_layer_table"],
@@ -373,10 +381,10 @@ fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool
 
 /// Finds a check's crate in the workspace, including the Rust runtime.
 fn crate_dir(root: &Path, krate: &str) -> PathBuf {
-    if krate == "hgl_engine" {
-        root.join("runtime/rust")
-    } else {
-        root.join("crates").join(krate)
+    match krate {
+        "hgl_engine" => root.join("runtime/rust"),
+        "hgl_net" => root.join("runtime/rust/net"),
+        _ => root.join("crates").join(krate),
     }
 }
 

@@ -535,6 +535,134 @@
 === readers
 === runs 2
 --- m test 0 `ordinary_switch_binds_before_temporal_choice` @0:618..662 line 19
+  @0:669..752 assert run @0:676..732 == cells list<i64, 2> [0] @0:736..752
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Sequence(
+                  [
+                    Expr {
+                      kind: Literal(Int(3)),
+                      ty: Scalar(I64),
+                      at: @0:738..739,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(5)),
+                      ty: Scalar(I64),
+                      at: @0:741..742,
+                      category: Value,
+                      widened: false,
+                    },
+                  ],
+                ),
+                ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
+                at: @0:737..743,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Sequence(
+                  [
+                    Expr {
+                      kind: Literal(Int(6)),
+                      ty: Scalar(I64),
+                      at: @0:746..747,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(8)),
+                      ty: Scalar(I64),
+                      at: @0:749..750,
+                      category: Value,
+                      widened: false,
+                    },
+                  ],
+                ),
+                ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
+                at: @0:745..751,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  @0:757..847 assert run @0:764..827 == cells list<i64, 2> [0] @0:831..847
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Sequence(
+                  [
+                    Expr {
+                      kind: Literal(Int(4)),
+                      ty: Scalar(I64),
+                      at: @0:833..834,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(6)),
+                      ty: Scalar(I64),
+                      at: @0:836..837,
+                      category: Value,
+                      widened: false,
+                    },
+                  ],
+                ),
+                ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
+                at: @0:832..838,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Sequence(
+                  [
+                    Expr {
+                      kind: Literal(Int(6)),
+                      ty: Scalar(I64),
+                      at: @0:841..842,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(8)),
+                      ty: Scalar(I64),
+                      at: @0:844..845,
+                      category: Value,
+                      widened: false,
+                    },
+                  ],
+                ),
+                ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
+                at: @0:840..846,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
 run @0:676..732 sequenced simulation
   bounds none
   in#0 = replay list<i64, 2> core.replay`list_i64__2_` cells [0] @0:690..706

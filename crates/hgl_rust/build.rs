@@ -1,12 +1,11 @@
-//! Puts the Rust sources that every generated program needs into the crate,
-//! and the oldest Rust that builds them.
+//! Puts the Rust sources and test fixtures into the crate, and records the
+//! oldest Rust that builds them.
 //!
 //! An installed `hgl` has no checkout of the repository and builds with no
 //! network, so it carries them, as `hgl_hgraph` carries `runtime/hgraph`. This
 //! writes `runtime_files.rs` into Cargo's output directory, which
-//! `src/runtime.rs` includes: each source file's path in a generated workspace,
-//! and its text. The manifests there are not those of this repository, which
-//! take fields from its workspace: the build driver writes them.
+//! `src/runtime.rs` includes: the path and text of each file in a generated
+//! workspace. The build driver writes its manifests.
 
 use std::env;
 use std::fmt::Write as _;
@@ -28,26 +27,19 @@ fn main() {
     for (name, directory) in CARRIED {
         let sources = root.join(directory).join("src");
         println!("cargo::rerun-if-changed={}", sources.display());
-        collect(&sources, &format!("runtime/{name}/src"), &mut files);
+        collect(&sources, &format!("runtime/{name}/src"), ".rs", &mut files);
     }
     // The engine's unit tests share these helpers with its integration tests.
     let helpers = root.join("runtime/rust/tests/common");
     println!("cargo::rerun-if-changed={}", helpers.display());
-    collect(&helpers, "runtime/engine/tests/common", &mut files);
+    collect(&helpers, "runtime/engine/tests/common", ".rs", &mut files);
 
-    // The value-rule tests share these cases with hgraph's C++ tests. Keep
-    // their paths relative to `crates/hgl_value_rules/src` in the emitted tree.
-    for suite in ["scalar", "temporal", "text"] {
-        let path = format!("runtime/hgraph/tests/{suite}_cases.inc");
-        let source = root.join(&path);
-        println!("cargo::rerun-if-changed={}", source.display());
-        files.push((
-            path,
-            source
-                .canonicalize()
-                .expect("the shared test cases are there"),
-        ));
-    }
+    // The value-rule tests share these tables with hgraph's C++ tests. Keep
+    // their paths for `include_str!` and watch the directory for new tables.
+    let cases = "runtime/hgraph/tests";
+    let sources = root.join(cases);
+    println!("cargo::rerun-if-changed={}", sources.display());
+    collect(&sources, cases, "_cases.inc", &mut files);
     files.sort();
     let mut text = String::from("&[\n");
     for (path, source) in &files {
@@ -79,15 +71,18 @@ fn pinned(toolchain: &str) -> &str {
     channel
 }
 
-/// Every Rust file under `directory`, with its path under `to`.
-fn collect(directory: &Path, to: &str, files: &mut Vec<(String, PathBuf)>) {
-    for entry in fs::read_dir(directory).expect("the carried sources are readable") {
-        let path = entry.expect("the carried sources are readable").path();
-        let name = path.file_name().expect("an entry has a name");
-        let to = format!("{to}/{}", name.to_string_lossy());
+/// Every file under `directory` whose name ends in `suffix`, with its path under `to`.
+fn collect(directory: &Path, to: &str, suffix: &str, files: &mut Vec<(String, PathBuf)>) {
+    for entry in fs::read_dir(directory).expect("the carried files are readable") {
+        let path = entry.expect("the carried files are readable").path();
+        let name = path
+            .file_name()
+            .expect("an entry has a name")
+            .to_string_lossy();
+        let to = format!("{to}/{name}");
         if path.is_dir() {
-            collect(&path, &to, files);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            collect(&path, &to, suffix, files);
+        } else if name.ends_with(suffix) {
             let path = fs::canonicalize(&path).expect("the file is there");
             files.push((to, path));
         }
