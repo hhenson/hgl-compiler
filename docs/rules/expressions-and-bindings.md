@@ -504,9 +504,9 @@ analyser: planned
 
 ## EXPR-35
 
-parser: planned
+parser: done
 
-- `x[a:b:c]` in an index (#2936).
+- `x[a:b:c]` in an index is a slice, each part of which may be left out. A slice is no place to assign to.
 
 analyser: planned
 
