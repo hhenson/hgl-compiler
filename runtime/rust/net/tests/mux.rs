@@ -358,8 +358,8 @@ fn short_fills_rotate_and_blocked_work_can_collapse() {
 fn reserved_controls_follow_the_frozen_prefix_and_precede_new_bulk() {
     let s = Settings {
         window: 16,
-        control_bytes: 4 * HEADER,
-        queue_bytes: 5 * HEADER + 8,
+        control_bytes: 3 * HEADER,
+        queue_bytes: 4 * HEADER + 8,
         ..small()
     };
     let (mut a, mut b) = pair(s);
@@ -378,21 +378,21 @@ fn reserved_controls_follow_the_frozen_prefix_and_precede_new_bulk() {
     let z = a.open(NOW).unwrap();
     a.close(NOW, x).unwrap();
     a.close(NOW, x).unwrap();
-    let mut records = [[0; HEADER]; 4];
+    let mut records = [[0; HEADER]; 3];
     for record in &mut records {
         assert_eq!(a.poll(NOW, record, |_, _| panic!()), Ok(Some(HEADER)));
     }
     assert_eq!(a.queued(), s.queue_bytes - 1);
     idle(&mut a);
     assert_eq!(b.receive(NOW, &first), Ok(Event::Data(x, &[1; 8])));
-    for (record, event) in records.iter().zip([
-        Event::Heartbeat,
-        Event::Credit(y),
-        Event::Opened(z),
-        Event::Closed(x),
-    ]) {
+    for (record, event) in
+        records
+            .iter()
+            .zip([Event::Credit(y), Event::Opened(z), Event::Closed(x)])
+    {
         assert_eq!(b.receive(NOW, record), Ok(event));
     }
+    a.cancel_heartbeat(NOW);
     a.drained(NOW, a.queued()).unwrap();
     accept(&mut a, &mut b, z);
     assert_eq!(
@@ -614,10 +614,10 @@ fn carrier_envelopes_count_until_the_last_byte_drains() {
     a.drained(NOW, 1).unwrap();
     let record = undrained(&mut a, id, 4, 3);
     assert_eq!(b.receive(NOW, &record), Ok(Event::Data(id, &[3; 4])));
-    a.heartbeat(NOW).unwrap();
+    a.open(NOW).unwrap();
     assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
     assert_eq!(a.queued(), s.queue_bytes);
-    a.heartbeat(NOW).unwrap();
+    a.open(NOW).unwrap();
     a.drained(NOW, h - 1).unwrap();
     idle(&mut a);
     a.drained(NOW, 1).unwrap();
@@ -1220,4 +1220,96 @@ fn insufficient_abort_space_leaves_raw_work_ready() {
             Ok(Event::Data(x, b"still"))
         );
     }
+}
+
+// #3530, hgl_std#134. LAST transfers ownership. Both close orders must
+// keep a complete assembly charged until the application releases it.
+#[test]
+fn final_delivery_survives_both_close_orders_and_abort() {
+    for local_first in [false, true] {
+        for abort in [false, true] {
+            let (mut a, mut b) = pair(assembly());
+            let x = sized(&mut a, &mut b);
+            let y = sized(&mut a, &mut b);
+            let full = offer(8, 56);
+            a.offer(NOW, x, full).unwrap();
+            exchange(&mut a, &mut b, Event::Offered(x, full));
+            exchange(&mut b, &mut a, Event::Granted(x));
+            a.ready(NOW, x).unwrap();
+            let msg = data(&mut a, x, b"complete", false);
+            checked(&mut b, &msg, Event::Last(x, b"complete"));
+            b.taken(NOW, x, 8).unwrap();
+            exchange(&mut b, &mut a, Event::Credit(x));
+            if local_first {
+                b.close(NOW, x).unwrap();
+            }
+            let end = if abort {
+                a.abort(NOW, x, REASON).unwrap();
+                Event::Aborted(x, REASON)
+            } else {
+                a.close(NOW, x).unwrap();
+                Event::Closed(x)
+            };
+            if local_first {
+                exchange(&mut b, &mut a, Event::Closed(x));
+            }
+            exchange(&mut a, &mut b, end);
+            assert_eq!(b.reserved(), 64);
+            if !local_first {
+                exchange(&mut b, &mut a, Event::Closed(x));
+            }
+            assert_eq!(b.reserved(), 64);
+            a.offer(NOW, y, full).unwrap();
+            exchange(&mut a, &mut b, Event::Declined(y));
+            exchange(&mut b, &mut a, Event::Refused(y));
+            b.release(NOW, x).unwrap();
+            assert!(b.release(NOW, x).is_err());
+            assert_eq!(b.reserved(), 0);
+            idle(&mut b);
+            a.offer(NOW, y, full).unwrap();
+            exchange(&mut a, &mut b, Event::Offered(y, full));
+        }
+    }
+}
+
+// #3530, hgl_std#134. Before the first byte either bound can shrink to
+// make room for growth of the other, even when no spare byte exists.
+#[test]
+fn redistribute_an_unused_grant_before_the_first_byte() {
+    let (mut a, mut b) = pair(assembly());
+    let id = sized(&mut a, &mut b);
+    for size in [offer(8, 56), offer(9, 55), offer(7, 57)] {
+        a.offer(NOW, id, size).unwrap();
+        exchange(&mut a, &mut b, Event::Offered(id, size));
+        assert_eq!(b.reserved(), 64);
+        exchange(&mut b, &mut a, Event::Granted(id));
+        a.ready(NOW, id).unwrap();
+    }
+    checked(&mut b, &data(&mut a, id, b"x", true), Event::Data(id, b"x"));
+    assert!(a.offer(NOW, id, offer(8, 56)).is_err());
+}
+
+// #3530.5, #3546.5. A free control slot cannot make a heartbeat due
+// behind an older write. Other controls still use that space.
+#[test]
+fn heartbeat_waits_for_the_head_even_with_control_space() {
+    let (mut a, mut b) = pair(Settings {
+        queue_bytes: 66,
+        control_bytes: HEADER,
+        ..small()
+    });
+    let id = connect(&mut a, &mut b);
+    a.ready(NOW, id).unwrap();
+    let msg = undrained(&mut a, id, 8, 9);
+    a.heartbeat(NOW).unwrap();
+    idle(&mut a);
+    let y = a.open(NOW).unwrap();
+    let mut out = [0; HEADER];
+    assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
+    a.drained(NOW, 1).unwrap();
+    a.cancel_heartbeat(NOW);
+    a.drained(NOW, a.queued()).unwrap();
+    idle(&mut a);
+    checked(&mut b, &msg, Event::Data(id, &[9; 8]));
+    checked(&mut b, &out, Event::Opened(y));
 }
