@@ -25,7 +25,6 @@
 #include <concepts>
 #include <cstddef>
 #include <exception>
-#include <memory>
 #include <optional>
 #include <source_location>
 #include <type_traits>
@@ -236,18 +235,15 @@ inline i64 designated_position(i64 index, std::size_t size,
 }
 
 /// A forwarding child watched by a dictionary selector (TIME-10, IDX-6).
-/// The input path survives rebinding even when the new dictionary has no
-/// such slot. Keep its view for passivation only, never to read old data.
-/// The node state is copyable while the SDK's input view is move-only.
+/// Slots can move or be reused between evaluations. Only the key survives
+/// removal and rebinding as the identity of the input path to passivate.
 struct EntryWatch {
-    std::size_t slot{hgraph::TS_DATA_NO_CHILD_ID};
-    std::shared_ptr<hgraph::TSInputView> child;
+    std::optional<hgraph::Value> key;
 
-    void clear() {
-        if (child) {
-            child->make_passive();
-            child.reset();
-            slot = hgraph::TS_DATA_NO_CHILD_ID;
+    void clear(hgraph::TSDInputView& entries) {
+        if (key) {
+            entries.make_passive_at(key->view());
+            key.reset();
         }
     }
 };
@@ -257,7 +253,7 @@ namespace detail {
 /// Select a logical dictionary entry through a structural input. A
 /// forwarding slot without a binding has to be observed until it binds.
 /// A node's held key also follows later changes to a forwarding binding.
-template <class Out>
+template <class K, class Out>
 void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted,
                   EntryWatch& watch, const Out& out, bool follow_rebinding = false) {
     // TIME-10, IDX-6: only a valid key watches for an entry to appear.
@@ -267,8 +263,9 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
         entries.base().make_key_active(wanted);
         slot = entries.find_slot(wanted);
     }
-    if (watch.slot != slot) {
-        watch.clear();
+    // Resolve both keys in this evaluation so the dictionary decides equality.
+    if (watch.key && (slot == hgraph::TS_DATA_NO_CHILD_ID || entries.find_slot(watch.key->view()) != slot)) {
+        watch.clear(entries);
     }
     if (!wanted.valid()) {
         entries.make_passive();
@@ -285,13 +282,12 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
             return position.bound() && position.forwarding();
         }();
         if (watch_binding) {
-            entry.make_active();
-            if (!watch.child) {
-                watch.child = std::make_shared<hgraph::TSInputView>(std::move(entry));
-                watch.slot = slot;
+            if (!watch.key) {
+                watch.key.emplace(wanted.checked_as<K>());
             }
+            entry.make_active();
         } else {
-            watch.clear();
+            watch.clear(entries);
         }
     }
     // TIME-10: hgraph suppresses repeats, but the first write over an
@@ -326,7 +322,8 @@ template <class Dictionary, class Key, class Out>
 void select_entry(Dictionary& dictionary, const Key& key, EntryWatch& pending, const Out& out) {
     using S = schema_of<Key>;
     if constexpr (detail::leaf_schema<S>::value) {
-        detail::select_entry(dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
+        detail::select_entry<typename Dictionary::key_type>(
+            dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
     } else {
         // TIME-1: a struct, a tuple or a list names an entry once it can be
         // read whole, and none while it cannot.
@@ -334,7 +331,7 @@ void select_entry(Dictionary& dictionary, const Key& key, EntryWatch& pending, c
         if (std::optional<schema_value_t<S>> held = whole<S>::read(key)) {
             wanted = hgraph::Value{*std::move(held)};
         }
-        detail::select_entry(dictionary, wanted.view(), pending, out);
+        detail::select_entry<typename Dictionary::key_type>(dictionary, wanted.view(), pending, out);
     }
 }
 
@@ -349,7 +346,7 @@ struct KeyDesignation {
 /// change. A missing key can receive a binding without running user code.
 template <class Dictionary, class Out>
 void refresh_key_designation(Dictionary& dictionary, KeyDesignation& held, const Out& out) {
-    detail::select_entry(dictionary, held.key.view(), held.watch, out, true);
+    detail::select_entry<typename Dictionary::key_type>(dictionary, held.key.view(), held.watch, out, true);
 }
 
 /// A `return` or `out =` chooses a key once, then follows that logical
