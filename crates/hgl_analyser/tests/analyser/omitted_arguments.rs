@@ -1148,17 +1148,21 @@ fn independent_witnesses_with_a_filter() {
         .map(|name| format!("any X in types(Ts) {{ X == {name} }}"))
         .collect::<Vec<_>>()
         .join(" && ");
-    assert_locals(
-        &format!(
-            "const fn pick<A, B, C, D, E, F, G, H, ...Ts>(xs: ...Ts) -> tuple<list<A>, list<H>>
-            requires {conditions} && !(A == Size<17>) => ([], [])
+    // The second filter connects all eight slots. Their first ranks
+    // still agree, so no later combination can win (GEN-10b.5).
+    for extra in ["", " && (A == B || C == D || E == F || G == H)"] {
+        assert_locals(
+            &format!(
+                "const fn pick<A, B, C, D, E, F, G, H, ...Ts>(xs: ...Ts) -> tuple<list<A>, list<H>>
+            requires {conditions} && !(A == Size<17>){extra} => ([], [])
          const fn f() -> i64 {{
              let a = pick({arguments})
              return 1
          }}"
-        ),
-        &["a: tuple<list<Size<1>>, list<Size<1>>>"],
-    );
+            ),
+            &["a: tuple<list<Size<1>>, list<Size<1>>>"],
+        );
+    }
 }
 
 /// GEN-8d: the operator's reflected pack binds N before its default.

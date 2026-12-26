@@ -39,7 +39,7 @@ const fn shown<...As{1:*}>(values: ...As) -> str
     requires each arg in arg_keys(As) { As[arg] in {i64, str} } => format("{}", values[0])
 
 # GEN-10b, GEN-17b. A positional pack starts with key 0.
-const fn first_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
+const fn first_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } => n
 
 # GEN-3c, GEN-10b. Skip the header at position zero.
@@ -48,7 +48,7 @@ const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
 
 test operators_and_packs {
     assert first_data_key("header", 7, 8) == 1
-    assert first_key(7) == 0
+    assert first_key(7, 8) == 0
     assert combined(1, 2) == 3 && combined("a", "b") == "ab"
     assert regrouped(combined, 1, 2) == 3
     assert grouped(combined, 1, 2, 3) == 6

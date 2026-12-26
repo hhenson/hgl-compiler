@@ -292,8 +292,16 @@ impl Witnesses<'_, '_> {
         };
         for (i, generic) in open() {
             if let GenericKind::Value(ty) = &generic.kind {
+                // GEN-2d.3: a filter on a default can also depend on
+                // the witness that supplies one of its inputs.
+                let default =
+                    super::operands::generic_default(self.program, self.declaration, generic);
                 for (j, other) in open() {
-                    if super::inference::mentions(ty, &[other.at]) {
+                    if super::inference::mentions(ty, &[other.at])
+                        || default.as_ref().is_some_and(|value| {
+                            value.generic_reads(self.program).any(|at| at == other.at)
+                        })
+                    {
                         links.union(i, j);
                     }
                 }
@@ -466,7 +474,7 @@ impl Witnesses<'_, '_> {
         let mut work = vec![base.to_vec()];
         let mut exhaustive = true;
         let mut progress = false;
-        let mut ordered = false;
+        let mut first_ranks = Vec::new();
         'trial: while let Some(state) = work.pop() {
             let mut strict: Option<(usize, Vec<AnyOffer>)> = None;
             let mut other = Vec::new();
@@ -516,6 +524,12 @@ impl Witnesses<'_, '_> {
                     && exact.is_none()
                     && let [slot] = open.as_slice()
                 {
+                    // GEN-10b.5: a complete view with just this open
+                    // slot fixes its value uniquely at every rank. Record
+                    // the best possible rank before branching.
+                    if !progress {
+                        first_ranks.push((offers[0].element, offers[0].alternative));
+                    }
                     if strict
                         .as_ref()
                         .is_none_or(|(i, old)| (offers.len(), slot) < (old.len(), i))
@@ -530,14 +544,13 @@ impl Witnesses<'_, '_> {
                     }
                 }
             }
-            // A sole strict offer list fixes one slot in increasing
-            // rank order. No later trial can tie its first survivor.
-            if !progress {
-                ordered = anys.len() == 1 && strict.is_some();
-            }
             if strict.is_none() && unchanged {
-                let ranked = ranks.iter().all(|rank| rank.0 != usize::MAX);
-                if visit(&state, ranks) && ordered && ranked {
+                // A single strict list is visited in order. With several,
+                // stop only if every list gave its unique first offer and
+                // the joint trial survived the filters.
+                let best = ranks == first_ranks
+                    || (anys.len() == 1 && first_ranks.len() == 1 && ranks[0].0 != usize::MAX);
+                if visit(&state, ranks) && best {
                     break;
                 }
             }

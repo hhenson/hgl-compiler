@@ -538,7 +538,7 @@ fn an_equality_can_take_its_value_from_the_quantifier_key() {
 }
 
 /// GEN-3c.3, GEN-10b.1: key zero can supply n, but only key one
-/// satisfies the whole condition. GEN-2d takes defaults last.
+/// satisfies the whole condition, including with a default (GEN-2d).
 #[test]
 fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
     let offer = "any p in arg_keys(Ts) { n == p }";
@@ -546,6 +546,12 @@ fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
         ("", format!("{offer} && !(n == 0)")),
         ("", format!("!(n == 0) && {offer}")),
         ("const m: i64, ", format!("{offer} && m == n && !(m == 0)")),
+        // GEN-2d.3: read the default with each trial's n.
+        ("const m: i64 = n, ", format!("{offer} && !(m == 0)")),
+        (
+            "const m: i64 = 1, ",
+            format!("{offer} && !(n == 0 && m == 1)"),
+        ),
     ] {
         let source = [" = 1", " = 0", ""]
             .iter()
@@ -558,28 +564,79 @@ fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
                 )
             })
             .collect::<String>();
-        let checked = module(&source);
-        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
-        for i in 0..3 {
-            let caller = body(&checked, &format!("key{i}"));
-            let values = constant_arguments(&checked, caller, &format!("first{i}"));
-            assert_eq!(values.len(), if extra.is_empty() { 1 } else { 2 });
+        check_key_calls(&source, 3, if extra.is_empty() { &[1] } else { &[1, 1] });
+    }
+}
+
+/// GEN-2d.2, GEN-10b.1: a matching default does not outrank key zero.
+/// A sibling can still rule out that first key.
+#[test]
+fn a_key_binds_before_a_satisfying_default() {
+    let checked = module(
+        "const fn first<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } => n\n\
+         const fn later<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } && n != 0 => n\n\
+         const fn key() -> i64 => first(7, 8) + later(7, 8)\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let caller = body(&checked, "key");
+    for (name, expected) in [("first", 0), ("later", 1)] {
+        let values = constant_arguments(&checked, caller, name);
+        assert!(
+            matches!(values.as_slice(), [ConstantValue::Int(n)] if *n == expected),
+            "{name}: {values:?}"
+        );
+    }
+}
+
+/// GEN-2d, GEN-3c.3, GEN-10b.1,5: neither key is decided in isolation.
+/// The same pair wins with matching, conflicting or absent defaults.
+#[test]
+fn two_key_witnesses_satisfy_the_whole_condition_in_either_order() {
+    let n = "any p in arg_keys(Ts) { n == p }";
+    let m = "any q in arg_keys(Ts) { m == q }";
+    for (first, second) in [(n, m), (m, n)] {
+        let cases = [(" = 1", " = 0"), (" = 0", " = 1"), (" = 0", ""), ("", "")];
+        let source = cases
+            .into_iter()
+            .enumerate()
+            .map(|(i, (a, b))| {
+                format!(
+                    "const fn first{i}<const n: i64{a}, const m: i64{b}, ...Ts>(xs: ...Ts) -> i64 \
+                     requires {first} && {second} && !(n == 0 && m == 0) && !(m == 1) => n\n\
+                     const fn key{i}() -> i64 => first{i}(7, 8)\n"
+                )
+            })
+            .collect::<String>();
+        check_key_calls(&source, cases.len(), &[1, 0]);
+    }
+}
+
+/// GEN-3c.3: inspect the selected arguments, then remove the only
+/// satisfying key and check that each call rejects.
+fn check_key_calls(source: &str, calls: usize, expected: &[i64]) {
+    let checked = module(source);
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    for i in 0..calls {
+        let caller = body(&checked, &format!("key{i}"));
+        let values = constant_arguments(&checked, caller, &format!("first{i}"));
+        assert_eq!(values.len(), expected.len(), "{source}: {values:?}");
+        for (value, &wanted) in values.iter().zip(expected) {
             assert!(
-                values
-                    .iter()
-                    .all(|value| matches!(value, ConstantValue::Int(1))),
+                matches!(value, ConstantValue::Int(n) if *n == wanted),
                 "{source}: {values:?}"
             );
         }
-        let rejected = module(&source.replace("7, 8", "7"));
-        assert_eq!(rejected.findings.len(), 3, "{}", rejected.report);
-        for finding in &rejected.findings {
-            assert_eq!(
-                finding.code, "constraint/requires.unmet",
-                "{source}: {}",
-                rejected.report
-            );
-        }
+    }
+    let rejected = module(&source.replace("7, 8", "7"));
+    assert_eq!(rejected.findings.len(), calls, "{}", rejected.report);
+    for finding in &rejected.findings {
+        assert_eq!(
+            finding.code, "constraint/requires.unmet",
+            "{source}: {}",
+            rejected.report
+        );
     }
 }
 

@@ -277,11 +277,71 @@ impl Typer<'_> {
             typer: Some(self),
         };
         search.settle(&condition, found, &close, &|term, state| {
-            target.is_some_and(|callee| {
-                self.condition_holds_for_binding(callee, term, generics, known, state)
-                    == Some(false)
-            })
+            let Some(callee) = *target else { return false };
+            let holds = |trial: &[Option<Argument>]| {
+                self.condition_holds_for_binding(callee, term, generics, known, trial)
+            };
+            match holds(state) {
+                Some(verdict) => !verdict,
+                None => self
+                    .trial_defaults(declaration, generics, held, state, &close)
+                    .is_some_and(|trial| holds(&trial) == Some(false)),
+            }
         })
+    }
+
+    /// GEN-2d.2–4, GEN-3c.3: an otherwise open sibling can rule out
+    /// this witness once it takes its default. Test only known defaults
+    /// in a private copy. Actual default selection and diagnostics stay
+    /// with the caller, after the witnesses agree.
+    fn trial_defaults(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        held: &[Location],
+        state: &[Option<Argument>],
+        close: &dyn Fn(&mut [Option<Argument>]),
+    ) -> Option<Vec<Option<Argument>>> {
+        let program = self.env.program;
+        let any = quantifiers::positive_anys(program, declaration);
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let mut trial = state.to_vec();
+        let mut taken = false;
+        take_defaults(
+            &mut trial,
+            |index, found| {
+                let generic = &generics[index];
+                let GenericKind::Value(ty) = &generic.kind else {
+                    return None;
+                };
+                if held.contains(&generic.at) {
+                    return None;
+                }
+                let default =
+                    crate::values::operands::generic_default(program, declaration, generic)?;
+                // A pending view can still bind this slot before a default.
+                if any
+                    .iter()
+                    .any(|term| term.generic_reads(program).any(|at| at == generic.at))
+                {
+                    return None;
+                }
+                let place = crate::values::inference::generic_value_place(ty, &own, found);
+                if !crate::values::fit::whole(&place) || crate::type_facts::mentions_any(&place) {
+                    return None;
+                }
+                let read = self.read_default(&default, ty, (&own, found));
+                let argument = defaulted_argument(program, read.constant, index, &own, found)?;
+                let Argument::Constant(value) = &argument else {
+                    return None;
+                };
+                value.value.known_after_substitution(&|_| None)?;
+                taken = true;
+                Some(argument)
+            },
+            close,
+        );
+        taken.then_some(trial)
     }
 
     /// GEN-3c: close only plain equalities here. Quantified equalities
