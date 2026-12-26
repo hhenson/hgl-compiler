@@ -1,7 +1,7 @@
 //! TST-16: the C++ and refusals for trace bindings, including the
 //! statements the value writer transforms before emitting them.
 
-use super::{analysed, emit_with};
+use super::{analysed, module};
 use hgl_hgraph::{CALLABLE_LIMITS, RETURNING_PASSES, runtime, transpile_for};
 
 fn source(test: &str) -> String {
@@ -9,15 +9,7 @@ fn source(test: &str) -> String {
 }
 
 fn written(test: &str) -> String {
-    let emitted = emit_with(&[("m.hgl", &source(test))], &runtime::provides);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    emitted
-        .output
-        .files
-        .into_iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .expect("the module's unit")
-        .text
+    module(&source(test))
 }
 
 /// CTRL-12, TYPE-18, TST-4, TST-16: both the replay and the expected
