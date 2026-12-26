@@ -378,9 +378,9 @@ fn atomic_save_during_compiler_probe_preserves_manifest_input() {
     let root = scratch("probe-atomic-save");
     let ninja = NinjaTrace::new(&root);
     let source = write(&root, "stamped.hgl", SOURCE);
-    let app = write(&root, "workspace/build.ninja", APP);
+    let manifest = "workspace/build.ninja";
+    write(&root, manifest, APP);
     let edited = APP.replace("51", "52");
-    let saved = write(&root, "saved", &edited);
     let compiler = root.join("bin/save-on-probe");
     super::publish_executable(
         &compiler,
@@ -393,20 +393,52 @@ exec "$HGL_TEST_REAL_CXX" "$@"
         .as_bytes(),
         fs::Permissions::from_mode(0o755),
     );
-    let failed = build_in(&root, &ninja, "workspace/build.ninja")
-        .env("CXX", compiler)
-        .env("HGL_TEST_REAL_CXX", super::real_cxx())
-        .env("HGL_TEST_SAVE", &saved)
-        .env("HGL_TEST_INPUT", &app)
-        .env("HGL_TEST_BUILD_FAIL", "1")
-        .output()
-        .unwrap();
-    assert!(!Path::new(&saved).exists(), "{}", text(&failed.stderr));
-    assert_eq!(fs::read(source).unwrap(), SOURCE.as_bytes());
-    assert_eq!(fs::read_to_string(app).unwrap(), edited);
-    assert!(!failed.status.success());
-    assert!(text(&failed.stderr).contains("changed during the build"));
+    let save_during_probe = |input: &str| {
+        let app = root.join(input);
+        let saved = write(&root, "saved", &edited);
+        let calls = ninja.calls();
+        let failed = build_in(&root, &ninja, input)
+            .env("CXX", &compiler)
+            .env("HGL_TEST_REAL_CXX", super::real_cxx())
+            .env("HGL_TEST_SAVE", &saved)
+            .env("HGL_TEST_INPUT", &app)
+            .env("HGL_TEST_BUILD_FAIL", "1")
+            .output()
+            .unwrap();
+        assert!(!Path::new(&saved).exists(), "{}", text(&failed.stderr));
+        assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+        assert_eq!(fs::read_to_string(app).unwrap(), edited);
+        assert!(!failed.status.success());
+        assert!(text(&failed.stderr).contains("changed during the build"));
+        assert_eq!(ninja.calls(), calls);
+    };
+    save_during_probe(manifest);
     assert_eq!(ninja.calls(), 0);
+
+    // A failed warm build must withdraw reuse even when the original APP
+    // and compiler are restored before the next invocation.
+    let build = || {
+        let output = build_in(&root, &ninja, "app.hgl")
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&success(output)).unwrap()
+    };
+    let app = root.join("app.hgl");
+    fs::rename(root.join(manifest), &app).unwrap();
+    fs::write(&app, APP).unwrap();
+    assert_eq!(build()["reused"], false);
+    let stamp = ninja.workspace.join(".hgl-built.json");
+    assert!(stamp.is_file());
+    let calls = ninja.calls();
+    save_during_probe("app.hgl");
+    assert!(!stamp.exists());
+    assert!(ninja.workspace.join(".hgl-previous-build.json").is_file());
+    fs::write(&app, APP).unwrap();
+    assert_eq!(build()["reused"], false);
+    assert!(stamp.is_file());
+    assert_eq!(build()["reused"], true);
+    assert_eq!(ninja.calls(), calls + 1);
 }
 
 /// #3476: the optional sources for a checked case bypass the native plan.

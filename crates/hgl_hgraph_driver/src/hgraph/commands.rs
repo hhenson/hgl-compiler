@@ -128,7 +128,7 @@ impl<'a> BuildRequest<'a> {
             Err(status) => status,
         };
         if let Some(workspace) = workspace {
-            super::PreviousBuild::discovery_failed(workspace, self.roots).map_err(build_error)?;
+            super::PreviousBuild::withdraw_if_safe(workspace).map_err(build_error)?;
         }
         Err(status)
     }

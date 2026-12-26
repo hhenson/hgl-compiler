@@ -335,6 +335,8 @@ pub(super) struct Workspace {
     pub(super) cache: PathBuf,
     /// The lock, let go when it is dropped.
     _lock: fs::File,
+    /// Revisit these roots if discovery or input identity validation fails.
+    pub(super) roots: Vec<SourcePath>,
     /// Source identities shared by clean, stamp invalidation and generation.
     pub(super) inputs: SourceIndex,
 }
@@ -375,6 +377,7 @@ impl Workspace {
             directory,
             cache: cache.to_owned(),
             _lock: lock,
+            roots: roots.to_vec(),
             inputs,
         })
     }
