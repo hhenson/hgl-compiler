@@ -52,6 +52,9 @@ impl Endpoint for Protocol {
         self.traffic.done
     }
     fn receive(&mut self, mut input: &[u8]) -> io::Result<()> {
+        if let Some(probe) = &mut self.traffic.probe {
+            probe.next_read();
+        }
         while !input.is_empty() {
             let now = Time(self.epoch.elapsed());
             let mut taken = None;
@@ -65,6 +68,13 @@ impl Endpoint for Protocol {
                             taken = Some((id, bytes.len()));
                         }
                     }
+                    mux::Event::Credit(ORDER) if self.traffic.caller && self.traffic.warmed() => {
+                        if let Some(probe) = &mut self.traffic.probe
+                            && !probe.echo_first
+                        {
+                            probe.start(Instant::now());
+                        }
+                    }
                     mux::Event::Credit(_)
                     | mux::Event::Accepted(_)
                     | mux::Event::Opened(_)
@@ -75,7 +85,11 @@ impl Endpoint for Protocol {
             result?;
             self.events(now)?;
             if let Some((id, n)) = taken {
-                self.session.taken(now, id, n).map_err(invalid)?;
+                // In the isolated echo-first control, retain the request
+                // until its echo is staged. Warm-up and finish stay unchanged.
+                if !self.traffic.defer_credit(id) {
+                    self.session.taken(now, id, n).map_err(invalid)?;
+                }
             }
             input = &input[n..];
         }
@@ -100,13 +114,22 @@ impl Endpoint for Protocol {
                 }
             }
         }
+        let mut release = 0;
         let n = self
             .session
             .prepare(t, self.attempt, block, |id: ChannelId, out| {
-                self.traffic.fill(id, out)
+                let deferred = self.traffic.defer_credit(id);
+                let fill = self.traffic.fill(id, out);
+                if deferred {
+                    release = fill.written;
+                }
+                fill
             })
             .map_err(invalid)?;
         self.events(t)?;
+        if release != 0 {
+            self.session.taken(t, ORDER, release).map_err(invalid)?;
+        }
         Ok(n)
     }
 

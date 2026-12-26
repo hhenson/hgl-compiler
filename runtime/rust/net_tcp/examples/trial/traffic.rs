@@ -1,6 +1,7 @@
 //! The same application load and planned issue times on both carriers.
 //! Channel numbers are assigned in order by the lower process.
 use super::orders::Orders;
+use super::probe::Probe;
 use hgl_net::{ChannelId, frame, mux};
 use hgl_net_tcp::BLOCK;
 use std::io;
@@ -48,6 +49,7 @@ pub(super) struct Traffic {
     control: Option<u64>,
     echoed: bool,
     pub orders: Orders,
+    pub probe: Option<Probe>,
     pub deltas: u64,
     pub images: u64,
     // Actual retained slots. Withhold byte credit for exactly these pieces.
@@ -68,6 +70,7 @@ impl Traffic {
             control: caller.then_some(0),
             echoed: false,
             orders,
+            probe: None,
             deltas: 0,
             images: 0,
             slots: vec![0; 2 * PIECE].into_boxed_slice(),
@@ -149,6 +152,13 @@ impl Traffic {
         }
     }
 
+    pub fn defer_credit(&self, id: ChannelId) -> bool {
+        id == ORDER
+            && !self.caller
+            && self.orders.pending()
+            && self.probe.as_ref().is_some_and(|p| p.echo_first)
+    }
+
     pub fn fill(&mut self, id: ChannelId, out: &mut [u8]) -> mux::Fill {
         let n = size(id).unwrap();
         // The remaining window might be shorter than a single delta.
@@ -170,6 +180,19 @@ impl Traffic {
             }
             _ => unreachable!(),
         };
+        if let Some(probe) = &mut self.probe
+            && id == ORDER
+            && seq != 0
+            && seq != FINISH
+        {
+            let now = Instant::now();
+            if self.caller {
+                let planned = self.start.unwrap() + MS * (seq - 1) as u32;
+                probe.request(planned, now);
+            } else {
+                probe.finish(now);
+            }
+        }
         message(&mut out[..n], id, seq);
         if seq == FINISH && !self.caller {
             out[9..17].copy_from_slice(&self.deltas.to_be_bytes());
@@ -204,7 +227,12 @@ impl Traffic {
                     self.stopping = true;
                     self.control = Some(FINISH);
                 }
-                _ if self.start.is_some() && seq != FINISH => self.orders.echo(seq)?,
+                _ if self.start.is_some() && seq != FINISH => {
+                    self.orders.echo(seq)?;
+                    if let Some(probe) = &mut self.probe {
+                        probe.start(now);
+                    }
+                }
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
             return Ok(());
@@ -221,6 +249,9 @@ impl Traffic {
             }
             ORDER if seq != 0 && seq != FINISH => {
                 let start = self.start.ok_or(io::ErrorKind::InvalidData)?;
+                if let Some(probe) = &mut self.probe {
+                    probe.finish(now);
+                }
                 let elapsed = now - start;
                 if self.orders.answer(seq, elapsed)?
                     && !self.released

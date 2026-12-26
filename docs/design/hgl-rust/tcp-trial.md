@@ -94,9 +94,92 @@ its session state, reported the failed attempt and used the link layer's
 retry timer with a fixed midpoint sample (375 ms). The supervisor supplied
 the new peer identity after restart. There was no service discovery.
 
+## Wired pair, one order outstanding
+
+The operator ran `fdb057a3` for 100 s per condition on a wired LAN, with
+a Mac listening and Linux calling while running three builds. Average ping
+was 0.44 ms. Of 100,000 planned slots per row, all issued orders received
+answers. No deltas were lost and neither end allocated after warm-up.
+The old program counted skipped, unanswered and late together as misses.
+With no unanswered orders, subtracting skipped gives the replies over 5 ms.
+
+| Carrier and load | Scheduled p50 (µs) | Skipped | Late | Slowest answer (ms) | Image MiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Session, orders | 470 | 1,923 | 7 | 24.5 | — |
+| Session, deltas | 380 | 1,610 | 10 | 21.7 | — |
+| Session, images | 495 | 1,309 | 7 | 10.4 | 52.7 |
+| Session, held | 513 | 1,123 | 2 | 9.1 | 50.5 |
+| Plain, orders | 372 | 189 | 0 | 4.8 | — |
+| Plain, deltas | 350 | 1,578 | 1 | 5.1 | — |
+| Plain, images | 416 | 3,444 | 6 | 9.3 | 59.3 |
+| Plain, held | 420 | 5,139 | 9 | 10.0 | 57.6 |
+
+### Why about 50 MiB/s?
+
+Both carriers allow two image pieces in flight. A piece has to arrive in
+full and its credit has to come back before that slot can be reused.
+
+`2 × 16,317 B / 0.00044 s / 1,048,576 B per MiB = 70.7 MiB/s`
+
+That estimate uses ping as a proxy. At the 495 µs median order round trip
+during images, the same calculation gives 62.9 MiB/s. Sustaining 52.7 MiB/s
+uses one window every 591 µs on average, compared with 525 µs for plain
+TCP at 59.3 MiB/s and 32.7 µs for the session on loopback at 952.43 MiB/s.
+These are equivalent turnover times derived from throughput. Neither ping
+nor an order includes the same work as sending a full piece, consuming it
+and returning credit.
+
+The two-piece limit explains the scale of the drop. The 84 KiB writer
+budget has no pacing timer and would allow 186 MiB/s at 0.44 ms if used
+as a window. The requested socket send buffer is only 32 KiB. These runs
+apply the same credit and socket limits to plain TCP, so they cannot
+separate socket backpressure from credit waits or establish cable capacity.
+
+### Where the order delay can enter
+
+Session minus plain scheduled medians were 98, 30, 79 and 93 µs in table
+order. They include the caller waking to issue the request. The trials ran
+successively under changing load, with different skipped slots.
+
+For an isolated order, the listener returns credit as soon as it consumes
+the request. The mux selects that control before the ready echo. Each
+`Session::prepare` stages one frame, so the driver normally writes 67 bytes
+of credit, then 99 bytes of echo. Plain TCP writes one 32-byte reply.
+Both session frames can leave in one driver turn. The caller may get them
+in one read, two reads or with another poll between them. No extra round
+trip is required. The original run did not time those steps.
+
+The optional `--probe` repeats isolated orders with one outstanding and
+no loss. It runs credit first, echo first and plain in order. The middle run
+returns credit after staging the echo. That changes the order of the
+two writes while keeping both frames and copies. The caller measures
+planned time to request fill and fill to reply separately. For credit
+first it also measures the interval between decoding credit and seeing
+the echo, counting replies that required another socket read or an
+intervening poll. A poll can return immediately. The listener times
+request delivery to echo fill, including the credit write when it goes
+first. Intervals overlap and their medians cannot be added.
+
+In three 10 s runs per condition on shared macOS loopback, the listener's
+median request-to-fill interval was 6.25–7.42 µs with credit first,
+0.67–0.83 µs with echo first and 0.33–0.46 µs for plain TCP. In each
+session run the listener wrote 166 bytes per issued order plus 627 bytes
+for warm-up and termination. Of 24,472 credit-first replies, 5,947 needed
+another read and 1,380 had a poll in between. Median credit-to-echo time
+was 0.21–0.29 µs. Neither end allocated during measurement.
+
+This identifies an extra write on the reply path. On loopback its local
+cost was a few microseconds. Median planned-to-fill delay varied from
+9 to 302 µs across the nine samples as load changed. We cannot assign
+the wired gap to copies or wake-ups from those runs. Repeat `--probe`
+on the wired pair with the same roles. A long credit-to-echo interval
+with frequent polls and a shorter fill-to-echo time after reversing the
+writes would implicate separate arrival of the two frames. Compare
+planned-to-fill separately to check for scheduling delay.
+
 ## Repeat
 
-The table above used a single outstanding order. The trial now allows
+Both sets of 100 s runs used a single outstanding order. The trial now allows
 16 by default. Use `--outstanding 1` to restrict it to the original window.
 
 ```sh
@@ -132,6 +215,12 @@ a delayed wake is never issued. Only answers past the deadline are
 all slots, with `null` for a rank beyond the last answer. Each end counts
 its own socket bytes from warm-up through finish, excluding setup and
 the report exchange.
+
+For the diagnostic alone use `loop 10 --probe` or run
+`listen "$ADDR" 10 --probe` and `dial "$ADDR" 10 --probe` on the pair.
+Each role prints three lines. The two session lines differ in
+`echo_first`. Only the credit-first caller reports `credit_to_echo_us`,
+`another_read` and `polled` observations.
 
 Use `loop 2` for a smoke run. Loopback collects both roles' lines, then
 prints a recovery record for both faults. Use `recovery` for that record

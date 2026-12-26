@@ -2,6 +2,7 @@
 use super::carrier::{Plain, Protocol, Trial, invalid};
 use super::options::{Carrier, Cli, Options, Role};
 use super::orders::Orders;
+use super::probe::Probe;
 use super::traffic::{Load, MS, PIECE, Traffic};
 use clap::Parser;
 use hgl_net::{
@@ -61,6 +62,9 @@ fn drive(
             } else {
                 wait
             };
+            if let Some(probe) = &mut endpoint.traffic().probe {
+                probe.poll();
+            }
             driver.wait(wait)?;
         }
     }
@@ -162,10 +166,10 @@ fn agree(
     let mut record = [0; 24];
     let settings = [
         config.seconds,
-        config.outstanding,
+        config.window(),
         config.loss_every,
         deadline.as_millis() as u32,
-        carrier as u32,
+        carrier as u32 | (u32::from(config.probe) << 16),
         load as u32,
     ];
     for (field, value) in record.as_chunks_mut::<4>().0.iter_mut().zip(settings) {
@@ -280,8 +284,10 @@ fn report(
     let condition = json!({
         "role":if t.caller {"dial"} else {"listen"},
         "carrier":if carrier==Carrier::Plain {"plain"} else {"session"},
+        "echo_first": carrier==Carrier::EchoFirst,
+        "probe": t.probe.as_mut().map(|p| p.report(t.caller)),
         "condition":format!("{load:?}").to_lowercase(),
-        "seconds":config.seconds,"deadline_ms":deadline.as_millis(),"outstanding":config.outstanding,
+        "seconds":config.seconds,"deadline_ms":deadline.as_millis(),"outstanding":config.window(),
         "loss":if config.loss_every==0 {"none"} else {"listener suppresses every Nth application echo"},
         "loss_every":config.loss_every,
         "orders":stats, "deltas":t.deltas,"pieces":t.images,"held_replies":t.held_replies,
@@ -308,12 +314,15 @@ fn suite(
             } else {
                 0
             };
-            let orders = Orders::new(
-                count,
-                config.outstanding as usize,
-                config.loss_every as usize,
-            );
-            let traffic = Traffic::new(caller, load, orders);
+            let orders = Orders::new(count, config.window() as usize, config.loss_every as usize);
+            let mut traffic = Traffic::new(caller, load, orders);
+            if config.probe {
+                traffic.probe = Some(Probe::new(
+                    config.seconds as usize * 1000,
+                    caller,
+                    carrier == Carrier::EchoFirst,
+                ));
+            }
             if carrier == Carrier::Plain {
                 let mut stream = if let Some(l) = listener {
                     accept(l)?

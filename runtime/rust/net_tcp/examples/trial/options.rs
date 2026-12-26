@@ -52,6 +52,9 @@ pub(super) struct Options {
     /// Override the 2 ms loopback or 5 ms network deadline.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     pub deadline_ms: Option<u32>,
+    /// Compare credit-first, echo-first and plain with one isolated order at a time.
+    #[arg(long, conflicts_with_all = ["carrier", "load", "loss_every", "outstanding"])]
+    pub probe: bool,
     /// Limit the run to one carrier. The default exercises both.
     #[arg(long)]
     pub carrier: Option<Carrier>,
@@ -64,6 +67,8 @@ pub(super) struct Options {
 pub(super) enum Carrier {
     Session,
     Plain,
+    #[value(skip)]
+    EchoFirst,
 }
 
 impl Options {
@@ -73,15 +78,54 @@ impl Options {
             .unwrap_or(if addr.ip().is_loopback() { 2 } else { 5 })
     }
 
+    pub fn window(&self) -> u32 {
+        if self.probe { 1 } else { self.outstanding }
+    }
+
     pub fn conditions(&self) -> impl Iterator<Item = (Carrier, Load)> {
-        [Carrier::Session, Carrier::Plain]
+        [Carrier::Session, Carrier::EchoFirst, Carrier::Plain]
             .into_iter()
+            .filter(|&carrier| self.probe || carrier != Carrier::EchoFirst)
             .filter(|&carrier| self.carrier.is_none_or(|c| c == carrier))
             .flat_map(|carrier| {
                 [Load::Orders, Load::Deltas, Load::Images, Load::Held]
                     .into_iter()
+                    .filter(|&load| !self.probe || load == Load::Orders)
                     .filter(|&load| self.load.is_none_or(|l| l == load))
                     .map(move |load| (carrier, load))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_is_separate_from_the_eight_normal_conditions() {
+        for probe in [false, true] {
+            let mut args = vec!["trial", "loop"];
+            if probe {
+                args.push("--probe");
+            }
+            let Role::Loop(opts) = Cli::try_parse_from(args).unwrap().role else {
+                unreachable!()
+            };
+            if probe {
+                assert_eq!(opts.window(), 1);
+                assert_eq!(
+                    opts.conditions().collect::<Vec<_>>(),
+                    [
+                        (Carrier::Session, Load::Orders),
+                        (Carrier::EchoFirst, Load::Orders),
+                        (Carrier::Plain, Load::Orders),
+                    ]
+                );
+            } else {
+                assert_eq!(opts.window(), 16);
+                assert_eq!(opts.conditions().count(), 8);
+            }
+        }
+        assert!(Cli::try_parse_from(["trial", "loop", "--probe", "--loss-every", "2"]).is_err());
     }
 }
