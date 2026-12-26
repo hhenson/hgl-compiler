@@ -342,3 +342,58 @@ fn an_atomic_element_only_marks_omission_when_it_stays_atomic() {
         assert_eq!(widened, Some(true), "{name}");
     }
 }
+
+/// TYPE-9, TYPE-14, GEN-3a, GEN-3b, GEN-3e, GEN-7d: a hook's inferred
+/// local takes null only if every admitted held value permits it.
+#[test]
+fn a_hook_assignment_of_null_requires_a_nullable_value_in_every_instance() {
+    let checked = common::module(concat!(
+        "abstract struct Shape {}\n",
+        "struct Quote: Shape { bid: i64 }\n",
+        "fn category<T>(x: atomic<T>?) -> bool requires T in struct {\n",
+        "    when valid(x) {\n",
+        "        var held = x\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
+        "fn bounded<T>(x: atomic<T>?) -> bool requires T is Shape {\n",
+        "    when valid(x) {\n",
+        "        var held = x\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
+        "fn mixed<T>(x: atomic<T>?) -> bool requires T in {Quote, i64} {\n",
+        "    when valid(x) {\n",
+        "        var held = x\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
+        "fn excluded<T>(x: atomic<T>?) -> bool requires T in {Quote, i64} && T != Quote {\n",
+        "    when valid(x) {\n",
+        "        var held = x\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
+        "fn annotated<T>(x: atomic<T>?) -> bool requires T in {Quote, i64} {\n",
+        "    when valid(x) {\n",
+        "        var held: T? = x\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:16 type/type.mismatch TYPE-14",
+            "m.hgl:14:16 type/type.mismatch TYPE-14",
+            "m.hgl:21:16 type/type.mismatch TYPE-14",
+        ],
+        "{}",
+        checked.report
+    );
+}

@@ -437,7 +437,7 @@ impl<'a> Typer<'a> {
         if takes != Takes::Parameters || !self.composes(value) {
             return value.ty.clone();
         }
-        let given = value.ty.omission_removed();
+        let given = self.omission_removed(&value.ty);
         if listed && matches!(given, Type::RollingWindow { .. }) {
             return window_value(given);
         }
@@ -488,7 +488,7 @@ impl<'a> Typer<'a> {
     ) -> bool {
         takes == Takes::Parameters
             && listed
-            && match ordinary_place(self.env.program, value.ty.omission_removed()) {
+            && match ordinary_place(self.env.program, self.omission_removed(&value.ty)) {
                 // GEN-5d: the atomics stand at any depth but in a `delta`.
                 Cow::Owned(payload) => self.admits(ty, &payload),
                 Cow::Borrowed(_) => false,

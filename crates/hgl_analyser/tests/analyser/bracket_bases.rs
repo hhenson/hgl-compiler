@@ -786,11 +786,16 @@ fn an_atomic_connection_is_a_key_in_a_generic_graphs_instance() {
         "fn use_dictionary(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => of_dictionary(d, k)\n",
         "fn use_packed(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => packed(d, k)\n",
         "fn use_callback(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => each(fn(p) => d[p], k)\n",
-        "struct Quote { bid: i64 }\n",
-        "struct Trade { size: i64 }\n",
+        "abstract struct Shape {}\n",
+        "struct Quote: Shape { bid: i64 }\n",
+        "struct Trade: Shape { size: i64 }\n",
         "fn optional<K>(d: dict<K, i64>, k: atomic<K>?) -> i64 requires K in {Quote, Trade} => d[k]\n",
         "fn use_quote(d: dict<Quote, i64>, k: atomic<Quote>) -> i64 => optional(d, k)\n",
         "fn use_trade(d: dict<Trade, i64>, k: atomic<Trade>) -> i64 => optional(d, k)\n",
+        "fn category<K>(d: dict<K, i64>, k: atomic<K>?) -> i64 requires K in struct => d[k]\n",
+        "fn inherits<K>(d: dict<K, i64>, k: atomic<K>?) -> i64 requires K is Shape => d[k]\n",
+        "fn use_category(d: dict<Quote, i64>, k: atomic<Quote>) -> i64 => category(d, k)\n",
+        "fn use_bound(d: dict<Trade, i64>, k: atomic<Trade>) -> i64 => inherits(d, k)\n",
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }

@@ -3,12 +3,13 @@
 //! pack members. Each admitted assignment is tried once per equality class.
 
 use super::{
-    MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
-    pack_view, solving::resolved_argument, strip_null_where_resolved,
+    Categories, MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, category_holds,
+    conjoined_relations, pack_view, solving::resolved_argument, strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::Binding;
+use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
 use crate::values::fit::whole;
@@ -22,37 +23,60 @@ impl Typer<'_> {
     /// all non-ordinary has an omission marker, including during checking
     /// of the generic body.
     pub(in crate::values) fn omission_removed<'t>(&self, ty: &'t Type) -> &'t Type {
-        let ty = ty.omission_removed();
+        let ty = ty.omission_removed_with(&|payload| {
+            let shape = match payload {
+                Type::Nullable(inner) => inner.as_ref(),
+                other => other,
+            };
+            stays_atomic(payload)
+                || category_holds(self.env.program, shape, Categories::ANY_STRUCT) == Some(true)
+        });
         let Type::Nullable(payload) = ty else {
             return ty;
         };
-        if !payload.any_part(
-            &|part| matches!(part, Type::Atomic(inner) if names_parameter(inner)),
-            &|_| false,
-        ) {
-            return ty;
-        }
-        let domains = self.finite_domains();
-        let memberships: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(at, _)| mentions(payload, &[*at]))
-            .collect();
-        if memberships.is_empty() {
-            return ty;
-        }
-        let trials = self.admitted_trials(&domains, &memberships);
-        if (1..=crate::INSTANCES).contains(&trials.len())
-            && trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, argument)| (*at, argument)).collect();
-                let projected = substitute_within(ty, &map);
-                projected.omission_removed() != &projected
-            })
+        let projections = self.atomic_input_projections(ty);
+        if !projections.is_empty()
+            && projections
+                .iter()
+                .all(|projected| projected.omission_removed() != projected)
         {
             payload
         } else {
             ty
         }
+    }
+
+    /// GEN-7d: projected shapes for an optional atomic input under each
+    /// admitted finite choice. No shapes where the proof is unavailable.
+    pub(in crate::values) fn atomic_input_projections(&self, ty: &Type) -> Vec<Type> {
+        if !matches!(ty, Type::Nullable(_))
+            || !ty.any_part(
+                &|part| matches!(part, Type::Atomic(inner) if names_parameter(inner)),
+                &|_| false,
+            )
+        {
+            return Vec::new();
+        }
+        let domains = self.finite_domains();
+        let memberships: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| mentions(ty, &[*at]))
+            .collect();
+        if memberships.is_empty() {
+            return Vec::new();
+        }
+        let trials = self.admitted_trials(&domains, &memberships);
+        if trials.len() > crate::INSTANCES {
+            return Vec::new();
+        }
+        trials
+            .iter()
+            .map(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, argument)| (*at, argument)).collect();
+                substitute_within(ty, &map)
+            })
+            .collect()
     }
 
     /// The finite choices that hold throughout this declaration's requirements.

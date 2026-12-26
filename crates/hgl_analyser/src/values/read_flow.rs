@@ -1,7 +1,7 @@
 //! Local bindings, facts and control state of a typing read. A speculative
 //! read snapshots the whole value so each field participates in rollback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::Location;
 
@@ -57,6 +57,9 @@ pub(super) struct Flow {
     /// Inferred bindings of a generic value parameter of no one known
     /// type, each with where that is declared (GEN-7d).
     untyped_locals: HashMap<LocalId, Location>,
+    /// Inferred hook locals whose held value is non-nullable in at least
+    /// one admitted instance (TYPE-14, GEN-7d).
+    held_null_rejections: HashSet<Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under
@@ -304,6 +307,7 @@ impl Flow {
         self.locals.clear();
         self.declared.clear();
         self.assigned.clear();
+        self.held_null_rejections.clear();
     }
 
     /// Hands over the locals at the end of a read.
@@ -357,6 +361,16 @@ impl Flow {
     /// of no one known type (GEN-7d).
     pub(super) fn record_untyped(&mut self, local: LocalId, parameter: Location) {
         self.untyped_locals.insert(local, parameter);
+    }
+
+    /// A written null does not fit this held value in every instance.
+    pub(super) fn record_held_null_rejection(&mut self, local: LocalId) {
+        self.held_null_rejections.insert(self.locals[local].at);
+    }
+
+    /// Whether some instance rejects a null assigned to this held value.
+    pub(super) fn rejects_held_null(&self, local: LocalId) -> bool {
+        self.held_null_rejections.contains(&self.locals[local].at)
     }
 
     /// The local names a pack (FN-19).
