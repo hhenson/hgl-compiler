@@ -8,6 +8,8 @@
 //! session. The mux block includes the exact frame header (#3530, #3529).
 //! Use [Session::prepare] and [Session::written] for partial carrier writes.
 //! Only actual progress frees queue space and advances link state (#3528).
+//! Keep one unsent handshake record for the link's single choice. Once
+//! live, answer repeats only when the mux has no turn ready (#3642).
 //!
 //! Link decides admission, liveness and retry. Only its Live action creates
 //! a mux. Only the matching attempt may use it. Frame and mux errors are
@@ -111,7 +113,7 @@ pub struct Session {
     peer: ProcessId,
     link: link::Link,
     paths: Vec<Path>,
-    controls: VecDeque<(Attempt, Message)>,
+    handshake: Option<(Attempt, Message)>,
     mux: Option<mux::Mux>,
     block: Box<[u8]>,
     events: VecDeque<Event>,
@@ -146,7 +148,7 @@ impl Session {
             peer,
             link,
             paths: vec![],
-            controls: VecDeque::new(),
+            handshake: None,
             mux: None,
             block: vec![0; payload].into_boxed_slice(),
             events: VecDeque::new(),
@@ -180,7 +182,13 @@ impl Session {
                 // Leave the request in Link until the writer has no other work.
                 Action::Send(_, Message::Heartbeat(_)) => continue,
                 Action::Send(a, m) => {
-                    self.controls.push_back((a, m));
+                    // #3528.2, #3642. Link closes a superseded choice before
+                    // selecting another. Coalesce repeats on this choice.
+                    // A repeated Choose must never displace the Confirmed
+                    // whose final byte makes the higher peer live.
+                    if !matches!(self.handshake, Some((_, Message::Confirmed(_)))) {
+                        self.handshake = Some((a, m));
+                    }
                     continue;
                 }
                 Action::Live(a, id) => {
@@ -197,7 +205,9 @@ impl Session {
                 }
                 Action::Dead(a, id) => Event::Dead(a, id),
                 Action::Close(a) => {
-                    self.controls.retain(|&(path, _)| path != a);
+                    if self.handshake.is_some_and(|(path, _)| path == a) {
+                        self.handshake = None;
+                    }
                     self.paths.retain(|p| p.attempt != a);
                     Event::Close(a)
                 }
@@ -422,14 +432,7 @@ impl Session {
                 frame::Kind::Control
                     if msg.head.session == SessionId(0) && msg.head.channel == ChannelId(0) =>
                 {
-                    let control = Message::decode(msg.bytes)?;
-                    // Bound replies when a peer repeats controls into a stalled writer.
-                    if self.controls.len()
-                        >= self.settings.mux.control_bytes / (frame::HEADER_LEN + 9)
-                    {
-                        return Err(Error::Unexpected("link control backlog"));
-                    }
-                    self.link.receive(now, a, control)?;
+                    self.link.receive(now, a, Message::decode(msg.bytes)?)?;
                 }
                 frame::Kind::Data if live == Some((a, msg.head.session)) => {
                     if mux::record_channel(msg.bytes)? != msg.head.channel {
@@ -491,21 +494,25 @@ impl Session {
             return Err(Error::Unexpected("outstanding write"));
         }
         if p.writer.pending_bytes() == 0 {
-            if let Some(&(path, m)) = self.controls.front()
-                && path == a
-            {
-                self.controls.pop_front();
-                p.start(now, Some(m), SessionId(0), &m.encode())?;
-            } else if let Some((_, session)) = live {
+            // #3546.3, #3642. On a live stream, retries can use idle
+            // space but cannot add a burst ahead of an admitted turn.
+            let reply = self.handshake.filter(|&(path, _)| path == a);
+            if let Some((_, session)) = live {
                 let mux = self.mux.as_mut().ok_or(Error::Unexpected("missing mux"))?;
                 let mut size = mux.poll(now, &mut self.block, &mut fill)?;
-                if size.is_none() && self.link.heartbeat_due(now, a) {
+                if size.is_none() && reply.is_none() && self.link.heartbeat_due(now, a) {
                     mux.heartbeat(now)?;
                     size = mux.poll(now, &mut self.block, fill)?;
                 }
                 if let Some(n) = size {
                     p.start(now, None, session, &self.block[..n])?;
                 }
+            }
+            if p.writer.pending_bytes() == 0
+                && let Some((_, m)) = reply
+            {
+                p.start(now, Some(m), SessionId(0), &m.encode())?;
+                self.handshake = None;
             }
         }
         p.outstanding = p.writer.write(now, out);
