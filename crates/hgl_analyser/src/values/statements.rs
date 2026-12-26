@@ -775,13 +775,7 @@ impl<'a> Typer<'a> {
         let value = value.map(|value| {
             if child.is_some() {
                 let (ty, at) = (Type::Endpoint(Box::new(value.ty.clone())), value.at);
-                Expr {
-                    kind: ExprKind::ChildEndpointOf(Box::new(value)),
-                    ty,
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                }
+                Expr::unsettled(ExprKind::ChildEndpointOf(Box::new(value)), ty, at)
             } else {
                 value
             }
