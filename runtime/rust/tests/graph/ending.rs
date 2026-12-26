@@ -58,7 +58,7 @@ fn begin(sched: &mut Sched, held: &mut Held) -> Option<Time> {
     let Next::Cycle(now) = sched.next(held, Driver::Simulation) else {
         return None;
     };
-    sched.begin(held, now);
+    sched.begin(held, now).expect("no clock is read");
     Some(now)
 }
 
@@ -233,7 +233,7 @@ fn a_part_that_starts_before_the_run_leaves_the_wakes_of_others() {
     let mut held = Held(vec![start(50, 10), start(70, 1)]);
     assert_eq!(sched.hints(), 2);
     assert_eq!(sched.next(&mut held, Driver::Simulation), Next::Cycle(100));
-    sched.begin(&mut held, 100);
+    sched.begin(&mut held, 100).expect("no clock is read");
     for held in &mut held.0 {
         assert!(held.is_due());
         held.cycle(100, &mut sched).expect("no node fails");

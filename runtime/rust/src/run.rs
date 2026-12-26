@@ -58,10 +58,11 @@ impl Run {
         self.sched.next(&mut self.root, driver)
     }
 
-    /// Runs the cycle at `now`. If a node fails, the graph is ended.
+    /// Runs the cycle at `now`. If a node fails, or the clock of the run, the graph is
+    /// ended.
     pub fn cycle(&mut self, now: Time) -> Result<(), Failures> {
-        self.sched.begin(&mut self.root, now);
-        let done = self.root.cycle(now, &mut self.sched);
+        let begun = self.sched.begin(&mut self.root, now);
+        let done = begun.and_then(|()| self.root.cycle(now, &mut self.sched));
         done.map_err(|first| Failures::new(first, self.end()))
     }
 

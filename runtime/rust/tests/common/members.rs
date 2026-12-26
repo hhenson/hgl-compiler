@@ -301,7 +301,7 @@ pub fn drive_given<T: Stored>(
     while let Next::Cycle(now) = sched.next(&mut run, driver) {
         assert!(now < start + 1_000_000, "a wake follows each wake");
         before(now - start);
-        sched.begin(&mut run, now);
+        sched.begin(&mut run, now).expect("the clock is right");
         for walk in 0.. {
             assert!(walk < 100_000, "the cycle does not end");
             if let Err(first) = run.cycle(now, &mut sched) {

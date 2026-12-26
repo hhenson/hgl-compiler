@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use common::given::Script;
 use common::keyed::{self, checked, every_key, one_key};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
@@ -248,20 +249,17 @@ const GIVEN: &[Case] = &[
         None,
     ),
     ("bounds_negative", |w| waited(w, given::each, "1"), None),
-    (
-        "bounds_both",
-        |w| waited(w, given::each, "1"),
-        Some("run.end_and_length"),
-    ),
-    ("bounds_never", |w| waited(w, given::each, "1"), REFUSED),
-    ("bounds_forever", |w| waited(w, given::each, "1"), REFUSED),
-    (
-        "bounds_past_the_end",
-        |w| waited(w, given::each, "1"),
-        REFUSED,
-    ),
+    ("bounds_both", refused, Some("run.end_and_length")),
+    ("bounds_never", refused, REFUSED),
+    ("bounds_forever", refused, REFUSED),
+    ("bounds_past_the_end", refused, REFUSED),
     ("bounds_last", |w| waited(w, given::each, "1 2 3"), None),
 ];
+
+/// CRUN-1: the bounds of a run are checked before its wiring.
+fn refused(_: &mut Wiring) {
+    unreachable!("a run with these bounds is refused before it is wired");
+}
 
 fn stored_sample(wiring: &mut Wiring, x: &str, probe: &str) {
     let made = given::stored_sample(wiring, x, probe);
@@ -646,15 +644,18 @@ fn time_of(text: &str) -> Time {
     }
 }
 
-/// What [`simulate`] does, for a run with a configuration. It gives the code of the
-/// failure.
+/// What [`simulate`] does, for a run with a configuration, whose clock is a script. It
+/// gives the code of the failure. The graph is wired once the configuration is right.
 fn simulate_in(
     config: RunConfig,
-    plan: &Arc<Plan>,
+    wired: impl FnOnce() -> Arc<Plan>,
     mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), &'static str> {
-    let given = Simulated::simulation();
+    let clock = Script::default();
+    clock.times().steps = 1;
+    let given = Simulated::simulation().clock(clock);
     let bounds = config.bounds(&given)?;
+    let plan = &wired();
     let code = |failed: Failures| failed.first.code;
     let mut run = Run::start_with(plan, bounds, given).map_err(code)?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
@@ -676,17 +677,21 @@ fn record(name: &str, cases: &[Case], record: &mut String) {
             .find(|(text, _)| text.starts_with(&start))
             .unwrap_or_else(|| panic!("{name}.hgl has no test {test}"));
         writeln!(record, "test bench.{name}::{test}\neval {line}").unwrap();
-        let mut wiring = Wiring::new();
-        wire(&mut wiring);
+        let wired = || {
+            let mut wiring = Wiring::new();
+            wire(&mut wiring);
+            Arc::new(wiring.plan())
+        };
         let cycled = |time: Time, run: &Run| {
             for text in published(run).into_iter().chain(PUBLISHED.take()) {
                 writeln!(record, "cell {time} {text}").unwrap();
             }
         };
-        let plan = Arc::new(wiring.plan());
-        let ended = match configured(text) {
-            Some(config) => simulate_in(config, &plan, cycled),
-            None => simulate(&plan, cycled).map_err(|failed| failed.first.code),
+        // A node of `given` may read the clock, and that is no computer's here.
+        let config = configured(text).or((name == "given").then(RunConfig::default));
+        let ended = match config {
+            Some(config) => simulate_in(config, wired, cycled),
+            None => simulate(&wired(), cycled).map_err(|failed| failed.first.code),
         };
         let code = ended.err();
         match code {

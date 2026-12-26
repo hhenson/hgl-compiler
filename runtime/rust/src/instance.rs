@@ -49,10 +49,13 @@ impl Instance {
     /// What the wiring put in the store is not put there again: it is the run that
     /// begins with it ([`Given::stored`]).
     ///
-    /// Panics if `now` is no time of a run (CRUN-3).
+    /// Panics if `now` is no time of a run (CRUN-3), and in the middle of a cycle also if
+    /// a node reads how long that takes and [`Sched::may_hold`] did not say so before.
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
         assert!(now > NEVER, "a graph starts at a time above 0");
         assert!(now < FOREVER, "a graph starts before `forever`");
+        let timed = sched.starts(plan);
+        timed.map_err(|first| Failures::new(first, Ok(())))?;
         let made = graph::make(plan, |inits| {
             Frame::start(&plan.layout, now, |start| inits.run(start))
         });
@@ -60,9 +63,6 @@ impl Instance {
         let id = sched.number();
         let in_cycle = sched.began(now);
         let (hints, given) = sched.shared();
-        if plan.clocked {
-            given.times_cycles(in_cycle);
-        }
         let mut cx = Cx::new(now, id, hints, in_cycle).of(plan, given);
         graph::start(plan, &mut frame.write(), &mut cx)?;
         // Such a node makes that cycle (TIME-10). In the one that is under way it

@@ -102,9 +102,9 @@ pub struct Plan { layout: Arc<Layout>, records: Records, levels: Levels, owners:
 pub struct Header { started: Time, due: [u64] }          // head of every frame, the root's too; started == now says "started in this cycle"
 pub struct Slab { layout: Arc<Layout>, image: Option<Block>, blocks: Vec<Block>, made: Vec<bool> }  // the frames of a host's members, by slot
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
-pub struct Cx<'r> { now: Time, node: u32, woken: bool, in_cycle: bool, run: Option<(InstanceId, &'r mut Hints)> /* None in the end of an instance */,
+pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its type */, woken: bool, in_cycle: bool, run: Option<(InstanceId, &'r mut Hints)> /* None in the end of an instance */,
                     of: Option<(&'r Plan, &'r Given)> /* None in a test of the engine alone */ }  // the Hints are the run's, or for a member its host's; later: first_start
-pub struct Given { real_time: bool, clock: Box<dyn HostClock>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
+pub struct Given { real_time: bool, clock: RunClock /* the computer's, or a Box<dyn HostClock> */, timed: Cell<bool>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
                                                          // what a run is given, in its Sched; every body and every `stop` reaches it, shared
 pub trait HostClock: Send { fn utc(&self) -> Time; fn steady(&self) -> Time; }  // the computer's, or a test's
 pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` and `inject logger` give: `Copy` views from Cx
@@ -257,7 +257,7 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - Hints of one time are one list, and only the times are in a heap: a burst costs the same for each. Freed places are used
   again, so a queue that has grown allocates nothing.
 - T is one pure function of the driver (`Simulation`, `RealTime` with the clock's time, `Step`), the first live hint, the
-  first time allowed and the end. The engine reads no clock and does not sleep: `Next::Wait` tells the caller to.
+  first time allowed and the end. To choose T the engine reads no clock, and it does not sleep: `Next::Wait` tells the caller to.
 - In an instance that starts inside a cycle, a wake that `start` asks for at that time sets the due bit of its node and
   makes no hint, so it runs in that cycle. A cycle lasts from `Sched::begin` until `Sched::next` is asked again.
 
@@ -317,11 +317,15 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   simulation the option is not looked at, so a time that has passed is dropped there and here not. One request reads the clock once.
 - **`now`** is the clock's UTC in real time; in a simulation it is the evaluation time and the `cycle_time` (CAP-8).
   `cycle_time` is measured with a steady clock, so UTC may be set back. The beginning of each cycle is noted only where the
-  plan is `clocked`, that is where a node in use, or in a graph of a `map`, says `Piece::CLOCKED`. Elsewhere no clock is read.
+  plan is `clocked`, that is where a node in use, or in a graph of a `map`, says `Piece::CLOCKED`. Elsewhere a simulation reads
+  no clock, not even as it is made. A graph that starts in the middle of a cycle counts from where that began: whoever holds it
+  says so before (`Sched::may_hold`). A clock that panics as a cycle begins fails the run, and every `stop` runs (CRUN-6).
 - **A wake that is dropped** is counted in the node's timer. The first since the start warns; how many more there were is
-  logged after the `stop` hook, however that and the run ended. Only a call with a `datetime` can drop one, and `Piece::DROPS`
-  says that a node has such a call: it is then in the plan's list of stops, hook or not. No other node pays for it.
-- What a node does without saying so panics, and names the constant: a fault of the emitter gives no wrong answer.
+  logged after the `stop` hook, however that and the run ended. A log that fails there does not hide a failure of the hook. Only a
+  call with a `datetime` can drop one, and `Piece::DROPS` says that a node has such a call: it is then in the plan's list of
+  stops, hook or not. No other node pays for it.
+- What a node does without saying so panics at the call, and names the constant, whatever other nodes say: a fault of the
+  emitter gives no wrong answer. Its record tells `Cx` before each body what its type says.
 - **The engine writes no text of its own.** A record says what happened, and the caller words it. A record below the level does not
   reach the caller, and what the level lets through costs no allocation. The name of a node is looked up only then.
 - **`Store`:** the first `get` or `put` of a key binds its type, also a `get` that fails; `has` binds nothing (CAP-6). It wakes

@@ -10,7 +10,7 @@ use hgl_engine::{
     Run, Scheduler, Timer, Wiring, stored,
 };
 
-use super::common::given::Script;
+use super::common::given::{Clocked as Gives, Script};
 use super::common::members::{Act, MAP, dict};
 use super::common::{START, Ticking, every};
 use super::{NOTHING, counted, walk};
@@ -35,7 +35,8 @@ const HELD: i64 = if cfg!(miri) { 10 } else { 1000 };
 const FAR: i64 = 1 << 40;
 
 thread_local! {
-    /// How often the calls of the nodes allocated, but for those of a first evaluation.
+    /// How often the calls of the nodes allocated, but for those that make the first wake or
+    /// the first value of a key.
     static MADE: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -115,7 +116,7 @@ impl Piece for Uses {
             }
         }
         let (done, made) = counted(|| self.act(how, cx));
-        if self.count > 1 {
+        if self.count > 1 || !matches!(how, Use::Wakes | Use::Stores) {
             MADE.set(MADE.get() + made.allocations);
         }
         done
@@ -231,11 +232,23 @@ const CYCLES: i64 = if cfg!(miri) { 20 } else { 1000 };
 fn a_simulation_reads_no_clock_that_no_node_reads() {
     let unused = ticked(|wiring, tick| {
         wiring.node::<Uses>(How { how: 0 }, (tick,));
+        wiring.node::<Gives>((), (tick,));
         let d = dict(wiring, vec![(0, vec![Act::Set(1, 1)])]);
         wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
-            // The sink of a member keeps its `map`, so this one has none.
+            // A sink in a member keeps its `map`, and this one is none.
+            inner.node::<Gives>((), (v,))
+        });
+    });
+    assert_eq!(reads(&unused, Given::simulation(), CYCLES), (0, 0));
+    // One in a member whose `map` is used, and no other node of it.
+    let unused = ticked(|wiring, tick| {
+        wiring.node::<Uses>(How { how: 0 }, (tick,));
+        let d = dict(wiring, vec![(0, vec![Act::Set(1, 1)])]);
+        let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+            inner.node::<Gives>((), (v,));
             inner.node::<super::common::Step>(0, (v,))
         });
+        wiring.result(made);
     });
     assert_eq!(reads(&unused, Given::simulation(), CYCLES), (0, 0));
     for how in ALL {
@@ -307,8 +320,9 @@ fn a_record_a_drop_and_a_value_allocate_nothing() {
             MADE.set(0);
             walk(&mut run, 2);
             let ((), made) = counted(|| walk(&mut run, CYCLES));
-            run.end().expect("it stops");
-            assert_eq!((MADE.get(), made), (0, NOTHING));
+            let (ended, told) = counted(|| run.end());
+            ended.expect("it stops");
+            assert_eq!((MADE.get(), made, told), (0, NOTHING, NOTHING));
         }
     }
 }

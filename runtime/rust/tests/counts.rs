@@ -160,9 +160,7 @@ fn a_start_allocates_the_same_at_every_size() {
     };
     for &length in lengths {
         let plan = Arc::new(chain(length));
-        // The run has one for its clock.
-        let sched = Sched::new(START, FOREVER);
-        let (run, made) = counted(|| Alone::start_in(sched, &plan, START));
+        let (run, made) = counted(|| Alone::start(&plan, START));
         assert_eq!(made.allocations, 1, "of {length} steps");
         // It is a block of whole 16 bytes.
         assert!(made.bytes < plan.frame_bytes() as i64 + 16, "{made:?}");

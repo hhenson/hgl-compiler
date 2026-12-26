@@ -41,6 +41,9 @@ pub struct Times {
     pub steps: Time,
     pub utc_reads: usize,
     pub steady_reads: usize,
+    /// From the question for the steady time with this number on, the first being 1, it
+    /// panics. 0 is never.
+    pub broken_from: usize,
 }
 
 /// A clock that says what a test wrote. A copy of it is the same clock.
@@ -71,6 +74,10 @@ impl HostClock for Script {
         times.steady_reads += 1;
         let now = times.steady;
         times.steady += times.steps;
+        let broken = times.broken_from != 0 && times.steady_reads >= times.broken_from;
+        // A test asks the script afterwards.
+        drop(times);
+        assert!(!broken, "the clock is broken");
         now
     }
 }
@@ -161,7 +168,10 @@ fn simulated<T: Shown>(wire: impl FnOnce(&mut Wiring) -> Wire<T>) -> Ran {
     let mut wiring = Wiring::new();
     let made = wire(&mut wiring);
     wiring.result(made);
-    run_in::<T>(Driver::Simulation, FROM_1, Script::default(), wiring)
+    let clock = Script::default();
+    // Time goes on between two reads.
+    clock.times().steps = 1;
+    run_in::<T>(Driver::Simulation, FROM_1, clock, wiring)
 }
 
 /// Compares the row of a program that does not fail.
@@ -728,6 +738,63 @@ node! {
     }
 }
 
+node! {
+    /// core's `clock_properties`: a bit for each entry of its list.
+    ClockProperties, 31, {},
+    (_value: i64) -> i64,
+    |_own, out, cx| {
+        let clock = cx.clock();
+        let opening = clock.evaluation_time();
+        let spent = clock.cycle_time();
+        let now = clock.now();
+        let next = clock.next_cycle_evaluation_time();
+        let bits = [
+            opening == clock.evaluation_time(),
+            spent >= 0,
+            now >= opening + spent,
+            next == opening + 1,
+        ];
+        out.write(bits.iter().rev().fold(0, |all, bit| 2 * all + i64::from(*bit)));
+    }
+    const CLOCKED: bool = true;
+}
+
+node! {
+    /// core's `logged_at_every_level`. It gives its input.
+    LoggedAtEveryLevel, 32, {},
+    (value: i64) -> i64,
+    |_own, out, cx| {
+        let logger = cx.logger();
+        logger.message(Level::Debug, "debug record");
+        logger.message(Level::Info, "info record");
+        logger.message(Level::Warning, "warning record");
+        logger.message(Level::Error, "error record");
+        logger.message(Level::Info, "record at a given level");
+        out.write(*value.value().expect("it ticks"));
+    }
+}
+
+node! {
+    /// core's `logger_level_is_declared`
+    LoggerLevelIsDeclared, 33, {},
+    (_value: i64) -> i64,
+    |_own, out, cx| {
+        let number = cx.logger().level() as i64;
+        out.write(i64::from((0..=3).contains(&number)));
+    }
+}
+
+node! {
+    /// core's `logged_at_the_current_level`. It gives its input.
+    LoggedAtTheCurrentLevel, 34, {},
+    (value: i64) -> i64,
+    |_own, out, cx| {
+        let logger = cx.logger();
+        logger.message(logger.level(), "record at the logger's level");
+        out.write(*value.value().expect("it ticks"));
+    }
+}
+
 // --- Cases ---
 
 /// All cases, by name. They hold also where a walk is left in the middle.
@@ -816,10 +883,13 @@ fn opens(expected: &str, wire: impl FnOnce(&mut Wiring) -> Wire<i64>) {
 /// Those of `capability_members.hgl`, but for the two that need a branch or a list. The
 /// one on how levels are declared is in `tests/graph/given.rs`.
 fn core_members() {
-    // `a_record_at_each_level_changes_no_publication`, `the_logger_level_is_one_of_the_levels`
-    shows("1 _ 1 1", |w| logs(w, "1 _ 2 2"));
+    // `a_record_at_each_level_changes_no_publication`
+    shows("1 _ 2 2", |w| over::<LoggedAtEveryLevel>(w, "1 _ 2 2"));
+    // `the_logger_level_is_one_of_the_levels`
+    shows("1 _ 1", |w| over::<LoggerLevelIsDeclared>(w, "1 _ 2"));
+    shows("3 _ 4", |w| over::<LoggedAtTheCurrentLevel>(w, "3 _ 4"));
     // `the_clock_properties_follow_their_definitions`
-    shows("7 _ 7", |w| clocked(w, "1 _ 2"));
+    shows("15 _ 15", |w| over::<ClockProperties>(w, "1 _ 2"));
     // `the_evaluation_time_is_one_instant_for_a_cycle`
     opens("1 _ 1", |w| {
         let (left, right) = (

@@ -23,7 +23,7 @@ use crate::flow::{Flow, Job};
 use crate::memory::{
     Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time,
 };
-use crate::piece::{Cx, Fault, Inputs, Piece, Reader};
+use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
 use crate::views::{NEVER, News};
 use crate::wakes::Timer;
@@ -148,6 +148,7 @@ impl<P: Piece> Called for Record<P> {
             Job::Start(frame, cx) => {
                 let own = &mut frame.split(*at).1.own;
                 phase = Phase::Start;
+                cx.says = Says::of::<P>();
                 let now = cx.now();
                 if let Some(timer) = own.timer() {
                     timer.wakes().starts(now);
@@ -165,6 +166,7 @@ impl<P: Piece> Called for Record<P> {
             Job::Run(frame, cx) => {
                 // All that the node reads lies below it, and only its own
                 // struct is exclusive.
+                cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                 let mut out = Out::new(out, cx.now());
@@ -178,6 +180,7 @@ impl<P: Piece> Called for Record<P> {
             }
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
+                cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 if let Some(timer) = own.timer() {
                     timer.wakes().stops(cx.now());
@@ -189,11 +192,15 @@ impl<P: Piece> Called for Record<P> {
                     let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                     own.stop(consts, inputs, In::new(out, cx.now()), cx)
                 });
-                // Also where that failed or panicked.
-                if let Some(drops) = own.timer().and_then(Timer::drops) {
-                    drops.tell(cx);
+                // Also where that failed or panicked. What the log does then does not
+                // hide it: the first failure is the one to report.
+                let drops = own.timer().and_then(Timer::drops);
+                let told = drops.map_or(Ok(()), |drops| caught(|| drops.tell(cx)));
+                let done = stopped.unwrap_or_else(|said| resume_unwind(said));
+                if done.is_ok() {
+                    told.unwrap_or_else(|said| resume_unwind(said));
                 }
-                stopped.unwrap_or_else(|said| resume_unwind(said))
+                done
             }
             Job::Find(frame, hint, found) => {
                 if let Some(timer) = frame.split(*at).1.own.timer() {

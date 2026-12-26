@@ -103,10 +103,6 @@ impl Drops {
     /// One more, that was asked for at `time`. The log is told of the first.
     #[cold]
     pub(crate) fn add(&mut self, time: Time, cx: &Cx<'_>) {
-        assert!(
-            cx.is_stopped(),
-            "a node that asks for a wake at a time says so in `Piece::DROPS`"
-        );
         if self.0 == 0 {
             cx.logger().write(Level::Warning, Said::Dropped(time));
         }

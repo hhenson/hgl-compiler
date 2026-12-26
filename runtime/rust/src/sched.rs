@@ -3,11 +3,15 @@
 //!
 //! A caller asks [`Sched::next`] for the time of a cycle, tells with
 //! [`Sched::begin`] that it runs, and then walks the instances
-//! ([`Instance::cycle`]). No clock is read here: the caller gives its time.
+//! ([`Instance::cycle`]). To choose the time of a cycle no clock is read: the caller
+//! gives its time. Only where a node reads how long a cycle takes is the clock of the run
+//! read as each begins.
 
+use crate::failure::{Failure, Phase};
 use crate::given::Given;
 use crate::hints::{Hint, Hints};
 use crate::instance::Instance;
+use crate::plan::Plan;
 use crate::views::{NEVER, Time};
 use crate::wakes::Found;
 
@@ -146,6 +150,16 @@ impl Sched {
         &self.given
     }
 
+    /// Says that a graph of this plan may start in a cycle to come. Whoever starts one in
+    /// the middle of a cycle calls this before that begins: if a node of it reads how long
+    /// a cycle takes (CAP-8), the beginning of each cycle is noted from now on. For a
+    /// graph that starts between two cycles there is no need to.
+    pub fn may_hold(&mut self, plan: &Plan) {
+        if plan.clocked {
+            self.given.times_cycles();
+        }
+    }
+
     /// How many hints it holds. A node has at most one that counts. One that
     /// is out of date is still held here until its time comes.
     pub fn hints(&self) -> usize {
@@ -161,6 +175,24 @@ impl Sched {
     /// Whether the cycle at `now` is under way.
     pub(crate) fn began(&self, now: Time) -> bool {
         self.began == Some(now)
+    }
+
+    /// A graph of this plan starts now. Between two cycles its start is the time that it
+    /// counts from. A cycle that is under way, at whatever time, keeps its own beginning.
+    pub(crate) fn starts(&mut self, plan: &Plan) -> Result<(), Failure> {
+        if !plan.clocked {
+            return Ok(());
+        }
+        if self.began.is_some() {
+            assert!(
+                self.given.is_timed(),
+                "a graph that reads how long a cycle takes starts in the middle of one: \
+                 `Sched::may_hold` was to say so before"
+            );
+            return Ok(());
+        }
+        self.given.times_cycles();
+        self.given.begins(Phase::Start)
     }
 
     /// What the nodes of an instance use: the queue, for their wakes, and what the run is
@@ -180,8 +212,11 @@ impl Sched {
 
     /// Begins the cycle at `now`: makes each node due whose wake has come. The
     /// caller then walks the instances. Panics if a cycle may not be then.
+    ///
+    /// It fails where the clock of the run panics. The caller then ends all that it holds,
+    /// as after a cycle that failed, and runs no other.
     #[inline]
-    pub fn begin(&mut self, held: &mut impl Instances, now: Time) {
+    pub fn begin(&mut self, held: &mut impl Instances, now: Time) -> Result<(), Failure> {
         assert!(self.earliest <= now, "a cycle lies before the last one");
         assert!(
             now < self.end,
@@ -189,12 +224,13 @@ impl Sched {
         );
         self.earliest = now + 1;
         self.began = Some(now);
-        self.given.cycle_begins();
+        self.given.begins(Phase::Run)?;
         while let Some(hint) = self.hints.take_due(now, |at, hint| find(held, at, hint)) {
             if let Some(instance) = held.instance(hint.instance) {
                 instance.add_due(hint.node);
             }
         }
+        Ok(())
     }
 }
 

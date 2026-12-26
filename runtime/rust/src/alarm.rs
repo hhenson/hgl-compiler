@@ -30,11 +30,12 @@ impl Alarm {
     }
 
     /// `schedule(alarm, at)` with a `datetime`. The node says that it calls this in
-    /// [`Piece::DROPS`](crate::Piece::DROPS), or a wake that is dropped panics.
+    /// [`Piece::DROPS`](crate::Piece::DROPS), or this panics.
     ///
     /// A time that has passed is dropped, with a warning in the log, and so is the present
     /// one, but in `start` that is the first evaluation.
     pub fn at(&mut self, time: Time, cx: &Cx<'_>) {
+        cx.may_drop();
         if self.wakes.takes(time) {
             self.ask(time);
         } else {

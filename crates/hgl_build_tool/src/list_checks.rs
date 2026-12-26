@@ -94,6 +94,11 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
+        krate: "hgl_build_tool",
+        program: Program::Test("baseline"),
+        tests: &["the_configurations_are_those_of_the_program"],
+    },
+    Check {
         krate: "hgl_cli",
         program: Program::Test("rule_table"),
         tests: &[

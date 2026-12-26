@@ -6,10 +6,12 @@
 //! is always shared: a node may hold its clock while it writes a log record, and what
 //! changes lies in cells. The engine keeps nothing of the kind in a global.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::failure::{Failure, Phase, caught};
 use crate::log::{Level, LogRecord};
+use crate::piece::{NodeDesc, Place};
 use crate::plan::Plan;
 use crate::store::Store;
 use crate::views::Time;
@@ -22,22 +24,18 @@ pub trait HostClock: Send {
     fn steady(&self) -> Time;
 }
 
-/// The clock of the computer. A run has it unless it is given another.
+/// The clock of the computer. A run has it unless it is given another. To make one reads
+/// nothing.
+#[derive(Default)]
 pub struct ComputerClock {
-    since: Instant,
+    /// The first time that it was asked for its steady time, which counts from there.
+    since: OnceCell<Instant>,
 }
 
 impl ComputerClock {
-    /// The steady time counts from now.
+    /// One that was not asked yet.
     pub fn new() -> Self {
-        let since = Instant::now();
-        ComputerClock { since }
-    }
-}
-
-impl Default for ComputerClock {
-    fn default() -> Self {
-        Self::new()
+        ComputerClock::default()
     }
 }
 
@@ -55,9 +53,35 @@ impl HostClock for ComputerClock {
     }
 
     fn steady(&self) -> Time {
-        micros(self.since.elapsed())
+        let now = Instant::now();
+        micros(now.duration_since(*self.since.get_or_init(|| now)))
     }
 }
+
+/// The clock of a run. That of the computer lies here, so that a run which reads none
+/// allocates nothing for it.
+enum RunClock {
+    Computer(ComputerClock),
+    Other(Box<dyn HostClock>),
+}
+
+impl RunClock {
+    fn get(&self) -> &dyn HostClock {
+        match self {
+            RunClock::Computer(clock) => clock,
+            RunClock::Other(clock) => &**clock,
+        }
+    }
+}
+
+/// What a report names where the clock itself panics, outside any node.
+const CLOCK: &NodeDesc = &NodeDesc {
+    name: "clock",
+    at: Place {
+        file: "<run>",
+        line: 0,
+    },
+};
 
 /// See the module. It is made for one run.
 ///
@@ -70,9 +94,11 @@ impl HostClock for ComputerClock {
 /// ```
 pub struct Given {
     real_time: bool,
-    clock: Box<dyn HostClock>,
-    /// The steady time at which the last cycle began. `None` in a run where no node
-    /// reads the time since: there the clock is left alone.
+    clock: RunClock,
+    /// Whether it notes when a cycle begins. Where no node reads the time since then, it
+    /// does not, and the clock is left alone.
+    timed: Cell<bool>,
+    /// The steady time at which the last cycle began that it noted.
     began: Cell<Option<Time>>,
     pub(crate) level: Level,
     pub(crate) log: Option<Box<Log>>,
@@ -88,7 +114,8 @@ impl Given {
     pub fn simulation() -> Self {
         Given {
             real_time: false,
-            clock: Box::new(ComputerClock::new()),
+            clock: RunClock::Computer(ComputerClock::new()),
+            timed: Cell::new(false),
             began: Cell::new(None),
             level: Level::Info,
             log: None,
@@ -108,7 +135,7 @@ impl Given {
     /// With another clock.
     #[must_use]
     pub fn clock(self, clock: impl HostClock + 'static) -> Self {
-        let clock = Box::new(clock);
+        let clock = RunClock::Other(Box::new(clock));
         Given { clock, ..self }
     }
 
@@ -130,24 +157,30 @@ impl Given {
 
     /// The time on the wall clock, or `None` in a simulation, where there is none.
     pub(crate) fn wall_clock(&self) -> Option<Time> {
-        self.real_time.then(|| self.clock.utc())
+        self.real_time.then(|| self.clock.get().utc())
     }
 
-    /// From now on it notes when a cycle begins, as a graph that starts asks for that
-    /// time. The start of a run is such a time too. In the middle of a cycle it is the
-    /// one that was noted, if there is one.
-    pub(crate) fn times_cycles(&self, in_cycle: bool) {
-        if !in_cycle || self.began.get().is_none() {
-            self.began.set(Some(self.clock.steady()));
-        }
+    /// From now on it notes when a cycle begins.
+    pub(crate) fn times_cycles(&self) {
+        self.timed.set(true);
     }
 
-    /// A cycle begins.
+    /// Whether it knows when the cycle began that is under way, or the last one.
+    pub(crate) fn is_timed(&self) -> bool {
+        self.timed.get() && self.began.get().is_some()
+    }
+
+    /// A cycle begins, or a graph starts between two, which `phase` says. A panic of the
+    /// clock is a failure here: the nodes that started have still to stop (CRUN-6).
     #[inline]
-    pub(crate) fn cycle_begins(&self) {
-        if self.began.get().is_some() {
-            self.began.set(Some(self.clock.steady()));
+    pub(crate) fn begins(&self, phase: Phase) -> Result<(), Failure> {
+        if !self.timed.get() {
+            return Ok(());
         }
+        let now = caught(|| self.clock.get().steady());
+        let now = now.map_err(|said| Failure::panicked(said, CLOCK, phase))?;
+        self.began.set(Some(now));
+        Ok(())
     }
 }
 
@@ -155,12 +188,18 @@ impl Given {
 #[derive(Clone, Copy)]
 pub struct Clock<'c> {
     now: Time,
+    /// Whether the node says [`Piece::CLOCKED`](crate::Piece::CLOCKED).
+    clocked: bool,
     given: &'c Given,
 }
 
 impl<'c> Clock<'c> {
-    pub(crate) fn new(now: Time, given: &'c Given) -> Self {
-        Clock { now, given }
+    pub(crate) fn new(now: Time, clocked: bool, given: &'c Given) -> Self {
+        Clock {
+            now,
+            clocked,
+            given,
+        }
     }
 
     /// The time of the cycle: [`Cx::now`](crate::Cx::now).
@@ -170,8 +209,9 @@ impl<'c> Clock<'c> {
 
     /// The time on the wall clock. In a simulation it is the evaluation time and the
     /// [`cycle_time`](Self::cycle_time) (CAP-8). Each call reads the clock. The node says
-    /// so in [`Piece::CLOCKED`](crate::Piece::CLOCKED), or a simulation panics.
+    /// so in [`Piece::CLOCKED`](crate::Piece::CLOCKED), or this panics.
     pub fn now(self) -> Time {
+        self.is_said();
         let wall_clock = self.given.wall_clock();
         wall_clock.unwrap_or_else(|| self.now.saturating_add(self.cycle_time()))
     }
@@ -183,13 +223,53 @@ impl<'c> Clock<'c> {
     /// Each call reads the clock. The node says so in
     /// [`Piece::CLOCKED`](crate::Piece::CLOCKED), or this panics.
     pub fn cycle_time(self) -> Time {
+        self.is_said();
         let began = self.given.began.get();
-        let began = began.expect("a node that reads the time says so in `Piece::CLOCKED`");
-        self.given.clock.steady().saturating_sub(began).max(0)
+        let began = began.expect("a plan with such a node is timed");
+        self.given.clock.get().steady().saturating_sub(began).max(0)
+    }
+
+    /// It is the node itself that has to say it, whatever the others of its run say.
+    fn is_said(self) {
+        assert!(
+            self.clocked,
+            "a node that reads the time says so in `Piece::CLOCKED`"
+        );
     }
 
     /// The first time that the next cycle may have.
     pub fn next_cycle_evaluation_time(self) -> Time {
         self.now + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Given, RunClock};
+    use crate::common::{START, Ticking, every};
+    use crate::{FOREVER, Instance, Sched, Wiring};
+
+    /// The clock that a run has by default is not read either, not even as it is made.
+    #[test]
+    fn the_clock_of_the_computer_is_left_alone() {
+        let unread = |given: &Given| match &given.clock {
+            RunClock::Computer(clock) => clock.since.get().is_none(),
+            RunClock::Other(_) => false,
+        };
+        assert!(unread(&Given::simulation()) && unread(&Given::real_time()));
+        let mut wiring = Wiring::new();
+        let tick = wiring.node::<Ticking>(every(1, 3), ());
+        wiring.result(tick);
+        let plan = Arc::new(wiring.plan());
+        let mut sched = Sched::new(START, FOREVER);
+        let mut run = Instance::start(&plan, START, &mut sched).expect("it starts");
+        for now in START..START + 5 {
+            sched.begin(&mut run, now).expect("no clock is read");
+            run.cycle(now, &mut sched).expect("no node fails");
+        }
+        run.end(sched.given()).expect("it stops");
+        assert!(unread(sched.given()));
     }
 }

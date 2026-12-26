@@ -54,11 +54,29 @@ pub struct NodeDesc {
     pub at: Place,
 }
 
+/// What the type of a node says of its bodies, for what they ask of a [`Cx`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Says {
+    clocked: bool,
+    drops: bool,
+}
+
+impl Says {
+    pub(crate) const fn of<P: Piece>() -> Self {
+        Says {
+            clocked: P::CLOCKED,
+            drops: P::DROPS,
+        }
+    }
+}
+
 /// The run, as the body of a node sees it.
 pub struct Cx<'r> {
     now: Time,
     /// The `seq` of the node whose body runs.
     pub(crate) node: u32,
+    /// What that node says of itself. Its record tells it before each body.
+    pub(crate) says: Says,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
     /// Whether this is inside a cycle, and not between two.
@@ -94,6 +112,7 @@ impl<'r> Cx<'r> {
         Cx {
             now,
             node: 0,
+            says: Says::default(),
             woken: false,
             in_cycle: false,
             run: None,
@@ -148,7 +167,7 @@ impl<'r> Cx<'r> {
 
     /// `clock`
     pub fn clock(&self) -> Clock<'r> {
-        Clock::new(self.now, self.given())
+        Clock::new(self.now, self.says.clocked, self.given())
     }
 
     /// `logger`
@@ -162,9 +181,12 @@ impl<'r> Cx<'r> {
         &self.given().store
     }
 
-    /// Whether the node is called when its graph ends.
-    pub(crate) fn is_stopped(&self) -> bool {
-        self.graph().0.stops.binary_search(&self.node).is_ok()
+    /// The node asks for a wake with `at`, which can be dropped.
+    pub(crate) fn may_drop(&self) {
+        assert!(
+            self.says.drops,
+            "a node that asks for a wake at a time says so in `Piece::DROPS`"
+        );
     }
 }
 
@@ -185,11 +207,12 @@ pub trait Piece: Stored + Sized {
     const STOPS: bool = false;
     /// Whether it may ask its [`Scheduler`](crate::Scheduler) or its
     /// [`Alarm`](crate::Alarm) for a wake with `at`. Such a wake can be dropped, and how
-    /// many were is logged as the node stops (CAP-4).
+    /// many were is logged as the node stops (CAP-4). A node that does not say so panics
+    /// at the call.
     const DROPS: bool = false;
     /// Whether it may read the [`now`](Clock::now) or the
     /// [`cycle_time`](Clock::cycle_time) of its clock. Where no node does, a simulation
-    /// reads no clock.
+    /// reads no clock. A node that does not say so panics at the read.
     const CLOCKED: bool = false;
     /// Whether it is kept though nothing reads it: a node with no result
     /// (FN-3).

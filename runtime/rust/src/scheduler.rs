@@ -37,14 +37,15 @@ impl Scheduler {
 
     /// `schedule(scheduler, at, tag: .., on_wall_clock: ..)` with a `datetime`. It
     /// replaces the pending wake of the tag. Without a tag, two for one time are one. The
-    /// node says that it calls this in [`Piece::DROPS`](crate::Piece::DROPS), or a wake
-    /// that is dropped panics.
+    /// node says that it calls this in [`Piece::DROPS`](crate::Piece::DROPS), or this
+    /// panics.
     ///
     /// A time that has passed is dropped, with a warning in the log, and so is the present
     /// one, but in `start` that is the first evaluation. What is pending then stays. On
     /// the wall clock nothing is dropped: what is due there already comes as soon as it
     /// can, and not before the clock's time.
     pub fn at(&mut self, time: Time, tag: Option<&str>, on_wall_clock: bool, cx: &Cx<'_>) {
+        cx.may_drop();
         let time = match wall_clock(on_wall_clock, cx) {
             Some(clock) => time.max(clock).max(self.wakes.earliest()),
             None => time,

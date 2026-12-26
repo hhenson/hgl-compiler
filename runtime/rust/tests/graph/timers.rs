@@ -191,7 +191,7 @@ fn a_wake_is_delivered_to_one_evaluation() {
     let mut sched = hgl_engine::Sched::new(10, 100);
     let mut made = hgl_engine::Instance::start(&plan, 10, &mut sched).expect("it starts");
     log();
-    sched.begin(&mut made, 15);
+    sched.begin(&mut made, 15).expect("no clock is read");
     made.cycle(15, &mut sched).expect("no node fails");
     made.wake(once.node());
     made.cycle(15, &mut sched).expect("no node fails");
