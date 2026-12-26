@@ -30,7 +30,13 @@ static void record_failure(bool propagated, std::source_location where) noexcept
     propagated_origin = propagated;
     if (auto* run = detail::CaptureRun::active; run && !run->pending && !run->escaping &&
         std::uncaught_exceptions() == run->in_flight) {
-        run->pending = detail::CaptureRun::Raised{run->current, propagated, where};
+        run->pending = detail::CaptureRun::Raised{raised, run->current, propagated, where};
+    }
+}
+
+void discard_handled_failure(std::uint64_t before) noexcept {
+    if (auto* run = detail::CaptureRun::active; run && run->pending && run->pending->sequence > before) {
+        run->pending.reset();
     }
 }
 

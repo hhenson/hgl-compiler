@@ -676,8 +676,8 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
 }
 
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
-    // ERR-8: both hosts can contain clients. The initial part stops in
-    // the result node, so service books must also close after that node.
+    // ERR-8: both hosts can contain clients. The result follows both
+    // hosts, so service books can close after it regardless of activation.
     const auto* result = child;
     const auto* successor = hglrt::detail::capture_host(child, true);
     child = hglrt::detail::capture_host(child);

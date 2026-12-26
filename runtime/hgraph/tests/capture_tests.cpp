@@ -4,6 +4,7 @@
 // keeps what it saw in a list of the test's, which the test then reads.
 #include "core_nodes.h"
 
+#include <hglrt/capabilities.h>
 #include <hglrt/capture.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
@@ -14,6 +15,7 @@
 
 #include <chrono>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <utility>
 #include <vector>
@@ -176,6 +178,38 @@ TEST_CASE("a capture of a call with no result is its error alone, with where it 
     CHECK(errors[1].context->node == errors[0].context->node);
 }
 
+struct PreparedCheck {
+    static constexpr auto name = "test::prepared_check";
+    static void start() {
+        hglrt::prepare_store_key([]() -> hglrt::str {
+            hglrt::fail(hglrt::codes::unset_read, "no key yet");
+        }, std::source_location::current());
+    }
+    static void eval(hgraph::DateTime) {}
+};
+
+struct CheckAfterPreparation {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        hgraph::wire<PreparedCheck>(wiring);
+        CapturedCheck::compose(wiring, value);
+    }
+};
+
+TEST_CASE("a handled key read leaves the next evaluation failure capturable (CAP-6, ERR-4, ERR-8)") {
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto input = replayed(wiring, Dense<i64>{0, 0});
+        hgraph::wire<KeepErrors>(wiring, hglrt::capture<CheckAfterPreparation>(wiring, input));
+    });
+    REQUIRE(errors.size() == 2);
+    for (const auto& failure : errors) {
+        CHECK(failure.code == "numeric.division_by_zero");
+        REQUIRE(failure.context.has_value());
+        CHECK(failure.context->phase == "evaluate");
+    }
+    CHECK(errors.front().context->node == errors.back().context->node);
+}
+
 struct KeepPair {
     static constexpr auto name = "test::keep_pair";
     static void eval(hgraph::In<"left", hgraph::TS<hglrt::error>> left,
@@ -316,6 +350,26 @@ struct CapturedStop {
     }
 };
 
+struct Competitor {
+    static constexpr auto name = "test::competitor";
+    inline static bool ran = false;
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Out<hgraph::TS<i64>>) {
+        ran = true;
+        hglrt::fail(hglrt::codes::out_of_range, "late sibling ran");
+    }
+};
+
+// TIME-2.2: force an observable evaluation between host and result.
+// The stop failure inside the host must prevent this node from running.
+void compete(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& input,
+             const hgraph::WiringInstance* result) {
+    Competitor::ran = false;
+    const auto other = hgraph::wire<Competitor>(wiring, input);
+    wiring.add_rank_dependency(other.node(), hglrt::detail::capture_host(result));
+    wiring.add_rank_dependency(result, other.node());
+    hglrt::keep(wiring, other);
+}
+
 template <class Graph>
 void check_hook_escape(const Dense<i64>& values, bool competing = false) {
     errors.clear();
@@ -324,12 +378,7 @@ void check_hook_escape(const Dense<i64>& values, bool competing = false) {
             const auto input = replayed(wiring, values);
             const auto boundary = hglrt::capture<Graph>(wiring, input);
             if (competing) {
-                // TIME-2.2: an uncaught evaluation between host and result
-                // must already have been preempted by the failed stop.
-                const auto other = hgraph::wire<Attempt>(wiring, input);
-                wiring.add_rank_dependency(other.node(), hglrt::detail::capture_host(boundary.node()));
-                wiring.add_rank_dependency(boundary.node(), other.node());
-                hglrt::keep(wiring, other);
+                compete(wiring, input, boundary.node());
             }
             hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
         });
@@ -356,7 +405,9 @@ TEST_CASE("a failed stop also escapes a standalone SDK executor (ERR-8, ERR-17)"
     errors.clear();
     Attempt::stops.clear();
     hgraph::Wiring wiring;
-    const auto boundary = hglrt::capture<CapturedStop>(wiring, replayed(wiring, Dense<i64>{-1, 2}));
+    const auto input = replayed(wiring, Dense<i64>{-1, 2});
+    const auto boundary = hglrt::capture<CapturedStop>(wiring, input);
+    compete(wiring, input, boundary.node());
     hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
     hgraph::GraphExecutorBuilder builder;
     builder.graph_builder(std::move(wiring).finish()).start_time(start).end_time(start + 2us);
@@ -369,12 +420,14 @@ TEST_CASE("a failed stop also escapes a standalone SDK executor (ERR-8, ERR-17)"
         REQUIRE(escaped.has_value());
         CHECK(escaped->code == "numeric.division_by_zero");
     }
+    CHECK_FALSE(Competitor::ran);
     CHECK(errors.empty());
     CHECK(Attempt::stops == std::vector<datetime>{start});
 }
 
 TEST_CASE("the initial host stops the failed part at its own rank (TIME-2, ERR-17)") {
     check_hook_escape<CapturedStop>({-1}, true);
+    CHECK_FALSE(Competitor::ran);
     CHECK(errors.empty());
 }
 

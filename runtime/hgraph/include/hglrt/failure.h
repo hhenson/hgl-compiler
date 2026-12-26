@@ -126,6 +126,10 @@ class Failure : public hgraph::ExecutionFailure {
 /// have ended before the node since (ERR-8).
 [[nodiscard]] std::uint64_t failures_raised() noexcept;
 
+/// ERR-4, ERR-17: discard a locally handled raise without disturbing
+/// a failure already pending when the handled operation began.
+void discard_handled_failure(std::uint64_t before) noexcept;
+
 /// Counts a failure that is raised as hgraph's own exception and not as a
 /// `Failure`, which counts itself.
 void count_failure(bool propagated = false) noexcept;

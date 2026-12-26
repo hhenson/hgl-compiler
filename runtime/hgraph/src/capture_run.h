@@ -9,6 +9,7 @@
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <map>
 #include <optional>
@@ -18,25 +19,11 @@
 
 namespace hglrt::detail {
 
-// ERR-8.1: the initial try host starts with its parent. Consume its
-// error at the end of that node's evaluation, before any parent sibling
-// can run. Only the public result copy waits for key observers.
-struct InitialHosts : hgraph::LifecycleObserver {
-    std::map<const void*, std::size_t> results;
-    // ERR-17: SDK lifecycle notifications do not propagate exceptions.
-    // Keep the first escaping failure until an ordinary node can throw it.
+struct CaptureRun final : hgraph::LifecycleObserver {
+    // ERR-17: preserve the first escaping exception across enclosing
+    // try hosts, whose error streams cannot carry its exception chain.
     std::exception_ptr escaping;
 
-    void rethrow_if_failed() const {
-        if (escaping) {
-            std::rethrow_exception(escaping);
-        }
-    }
-
-    void on_after_node_evaluation(const hgraph::NodeView& node) override;
-};
-
-struct CaptureRun final : InitialHosts {
     struct Operation {
         hgraph::GraphValue* graph = nullptr;
         std::size_t slot = 0;
@@ -50,6 +37,7 @@ struct CaptureRun final : InitialHosts {
     // ERR-17.6: cleanup can raise again before the SDK returns the
     // original error. Record its operation and location as one event.
     struct Raised {
+        std::uint64_t sequence;
         Operation operation;
         bool propagated;
         std::source_location where;
