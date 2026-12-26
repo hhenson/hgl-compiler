@@ -175,7 +175,11 @@ impl<'a> Typer<'a> {
             (local, None)
         } else {
             let selection = self.pack_endpoint_selection(value)?;
-            (selection.pack, selection.key.map(EntryKey::Key))
+            let entry = selection
+                .key
+                .map(EntryKey::Key)
+                .or_else(|| self.entry_key(selection.pack, self.selected_entry(value.at)?.view()));
+            (selection.pack, entry)
         };
         self.is_temporal_input(input).then_some(ChildOrigin {
             input,
@@ -2095,7 +2099,8 @@ impl<'a> Typer<'a> {
     /// `Fact::DeferredPackGuard`; an impossible concrete key (such as a
     /// negative integer on a named pack or a string key on a positional pack)
     /// proves nothing; only an unresolved generic/dependent constant key
-    /// emits `Fact::DeferredPackGuard`.
+    /// emits `Fact::DeferredPackGuard`. A parameter also records the
+    /// selector so a value projection can recognize the same root.
     pub(super) fn direct_pack_guard_facts(
         &self,
         operation: EndpointOperation,
@@ -2150,10 +2155,20 @@ impl<'a> Typer<'a> {
                             Vec::new()
                         }
                     }
+                    Ok(ConstantValue::Parameter { at, .. }) => {
+                        let mut facts = child_facts(
+                            operation,
+                            ChildPath::pack_entry(pack, EntryKey::Parameter(at)),
+                        );
+                        facts.push(Fact::DeferredPackGuard {
+                            pack,
+                            all_valid: operation == EndpointOperation::AllValid,
+                        });
+                        facts
+                    }
                     Ok(
                         ConstantValue::Unknown
                         | ConstantValue::Unevaluated
-                        | ConstantValue::Parameter { .. }
                         | ConstantValue::Named { .. }
                         | ConstantValue::Constructed { .. }
                         | ConstantValue::Field(..)

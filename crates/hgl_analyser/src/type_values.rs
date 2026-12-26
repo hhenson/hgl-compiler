@@ -544,11 +544,7 @@ impl TypeStorage {
                         let ConstantValue::Int(index) = key.value else {
                             return None;
                         };
-                        let slice = held(at)?;
-                        match slice.get(crate::hir::resolve_index(index, slice.len())?)? {
-                            Argument::Type(ty) => Some(ty.clone()),
-                            _ => None,
-                        }
+                        program.stored_pack_member(index, held(at)?)
                     };
                     let weight = arguments
                         .iter()

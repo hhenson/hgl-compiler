@@ -251,6 +251,30 @@ fn positional_pack_negative_indices() {
     );
 }
 
+/// GEN-17a and TYPE-1: a negative position counts the expanded members,
+/// including when a projection supplies a set key or a delta's fields.
+#[test]
+fn negative_type_pack_indices_wait_for_forwarded_entries() {
+    accepts(
+        r#"module m
+struct Pick<const K: i64, ...Ts> { value: Ts[K] }
+const fn check_keys<...Us{2}>(s: set<Pick<-2, f64, ...Us>>) -> i64 => 0
+const fn projected<...Us{2}>(s: Pick<-2, f64, ...Us>) -> i64 => s.value
+const fn changes<...Us{2}>(s: delta<Pick<-2, Type, ...Us>>) -> i64 => 0
+const fn use_keys(s: set<Pick<-2, f64, i64, bool>>) -> i64 => check_keys<i64, bool>(s)
+const fn use_projected(s: Pick<-2, f64, i64, bool>) -> i64 => projected<i64, bool>(s)
+const fn use_changes(s: delta<Pick<-2, Type, i64, bool>>) -> i64 => changes<i64, bool>(s)
+"#,
+    );
+    rejects(
+        r#"module m
+struct Pick<const K: i64, ...Ts> { value: Ts[K] }
+const fn bad(s: set<Pick<-2, i64, f64, bool>>) -> i64 => 0
+"#,
+        "type/key.unstable",
+    );
+}
+
 /// GEN-17a condition 5: a pack declared with braces (`...{...}` or
 /// `...{As for f}`) or made by a loop (FN-19a) never counts negative indices
 /// from the end, even when given only positional arguments: a key stays a key.

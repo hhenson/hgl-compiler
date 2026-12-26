@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
-use super::read_state::{DeferredProof, EntryKey, WrittenStep};
+use super::read_state::{DeferredProof, EntryKey, WrittenStep, opposite_sign_possible_length};
 use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
@@ -859,8 +859,8 @@ fn gives_entry(found: Option<&EntryKey>, wanted: Option<&EntryKey>) -> bool {
     found == wanted || matches!(found, None | Some(EntryKey::Parameter(_)))
 }
 
-/// GEN-7a: like a pack selector, a parameter in a child index can
-/// support the fixed index on another branch, subject to fitting.
+/// GEN-7a: a parameter or an opposite-sign index can match a fixed
+/// child index after the arguments or the collection length are known.
 fn gives_path(guard: &[WrittenStep], path: &[WrittenStep]) -> bool {
     guard.len() == path.len()
         && guard.iter().zip(path).all(|(given, wanted)| {
@@ -871,6 +871,13 @@ fn gives_path(guard: &[WrittenStep], path: &[WrittenStep]) -> bool {
                         WrittenStep::Constant(ConstantValue::Parameter { .. }),
                         WrittenStep::Constant(_)
                     )
+                )
+                || matches!(
+                    (given, wanted),
+                    (
+                        WrittenStep::Constant(ConstantValue::Int(a)),
+                        WrittenStep::Constant(ConstantValue::Int(b))
+                    ) if opposite_sign_possible_length(*a, *b)
                 )
         })
 }
@@ -915,23 +922,32 @@ fn gives_deferred_child(
     }
 }
 
-/// TIME-4, GEN-7a: with `all_valid(items[0].q) || valid(items[K].q.bid)`,
-/// neither branch spells out the common candidate `items[0].q.bid`.
-/// Try the child at the parent's fixed entry. Every branch must still
-/// support that candidate, and the instance checks the actual K.
+/// TIME-4, GEN-7a: one alternative may supply a fixed entry while
+/// another supplies a more specific child path. Try their combination.
+/// Every branch must support the candidate, and fitting checks the
+/// actual entries and paths again.
 fn deferred_children_at_fixed_entries(paths: &[&[Fact]]) -> Vec<Fact> {
     let facts = paths.iter().copied().flatten();
     let mut candidates = Vec::new();
     for fact in facts.clone() {
-        let Fact::DeferredChildGuard {
-            pack,
-            key: Some(entry @ (EntryKey::Key(_) | EntryKey::FromEnd(_))),
-            path: parent,
-            proof: DeferredProof::AllValid,
-        } = fact
-        else {
-            continue;
+        let (pack, entry, fixed, proof) = match fact {
+            Fact::DeferredChildGuard {
+                pack,
+                key: Some(entry),
+                path,
+                proof: proof @ (DeferredProof::Valid | DeferredProof::AllValid),
+            } => (*pack, entry, path.as_slice(), *proof),
+            Fact::AllValid(parent) if parent.steps.is_empty() => {
+                let Some(entry) = parent.entry.as_ref() else {
+                    continue;
+                };
+                (parent.input, entry, &[][..], DeferredProof::AllValid)
+            }
+            _ => continue,
         };
+        if matches!(entry, EntryKey::Parameter(_)) {
+            continue;
+        }
         for child in facts.clone() {
             if let Fact::DeferredChildGuard {
                 pack: input,
@@ -939,13 +955,17 @@ fn deferred_children_at_fixed_entries(paths: &[&[Fact]]) -> Vec<Fact> {
                 path,
                 proof: DeferredProof::Valid,
             } = child
-                && input == pack
-                && path
-                    .split_last()
-                    .is_some_and(|(_, prefix)| prefix == parent)
+                && *input == pack
+                && match proof {
+                    DeferredProof::Valid => gives_path(fixed, path),
+                    DeferredProof::AllValid => {
+                        path.split_last().is_some_and(|(_, prefix)| prefix == fixed)
+                    }
+                    DeferredProof::Collection => false,
+                }
             {
                 candidates.push(Fact::DeferredChildGuard {
-                    pack: *pack,
+                    pack,
                     key: Some(entry.clone()),
                     path: path.clone(),
                     proof: DeferredProof::Valid,
@@ -981,6 +1001,16 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
         {
             parent.input == child.input && gives_entry(parent.entry.as_ref(), child.entry.as_ref())
         }
+        // GEN-7a: keep the fixed constraint when an unresolved alternative
+        // may admit the same whole entry. A fitted join compares real keys.
+        (Fact::DeferredPackGuard { pack, .. }, Fact::ChildValid(child))
+        | (
+            Fact::DeferredPackGuard {
+                pack,
+                all_valid: true,
+            },
+            Fact::AllValid(child),
+        ) => *pack == child.input && child.entry.is_some() && child.steps.is_empty(),
         (Fact::ChildValid(known), Fact::ChildAdmitted(child)) => known == child,
         // TIME-1: the fitted path must have the very same parent.
         (Fact::AllValid(parent), Fact::ChildValid(child) | Fact::ChildAdmitted(child)) => {
