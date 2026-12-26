@@ -32,7 +32,6 @@ use std::collections::{HashMap, HashSet};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Local, Node, Stmt, walk_statement_nodes};
 use hgl_analyser::{Detail, LocalKind, NamedKind, Program, Scalar, Type};
 
-use crate::graphs::always_returns;
 use crate::types::inherited;
 
 /// What one body's `let`s and loop names are bound to.
@@ -394,7 +393,7 @@ impl Copies {
                     // block. Only arms that can continue see writes after the
                     // switch. All arms still see writes before their own return.
                     for arm in cases.iter().map(|case| &case.body).chain(default) {
-                        let continues = !always_returns(program, arm);
+                        let continues = can_continue(arm);
                         let after_arm = |place| continues && changes_later(place);
                         self.statements(program, locals, arm, &after_arm, loops);
                     }
@@ -474,6 +473,39 @@ impl Copies {
                 }
             }
         }
+    }
+}
+
+/// CTRL-5, CTRL-6: can a path through these statements reach the next
+/// statement? A switch miss without a default fails with `switch.unmatched`.
+/// It ends the path even though it supplies no return for graph coverage.
+fn can_continue(statements: &[Stmt]) -> bool {
+    statements.iter().all(|statement| match statement {
+        Stmt::Return { .. } => false,
+        Stmt::Switch { cases, default, .. } => cases
+            .iter()
+            .map(|case| &case.body)
+            .chain(default)
+            .any(|arm| can_continue(arm)),
+        Stmt::Expr(expr) => expression_can_continue(expr),
+        _ => true,
+    })
+}
+
+/// CTRL-5, CTRL-10: a block must reach the end of its final expression.
+/// An `if` can continue through either branch, including an omitted `else`.
+fn expression_can_continue(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block { statements, value } => {
+            can_continue(statements) && value.as_deref().is_none_or(expression_can_continue)
+        }
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            expression_can_continue(then)
+                || otherwise.as_deref().is_none_or(expression_can_continue)
+        }
+        _ => true,
     }
 }
 
