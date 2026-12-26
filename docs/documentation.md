@@ -37,8 +37,12 @@ appears in the site (SDOC-8). Markdown link and image destinations appear
 as text after their labels. HTTP and HTTPS link labels are clickable.
 Image descriptions appear as text. The pages and stylesheet
 use relative paths and open offline. The index searches declaration names
-using a local search index. Inline formulas and `math` fences use the
-bundled KaTeX renderer. `mermaid` fences use the bundled Mermaid renderer.
+using a local search index. Nested candidates share the operator's result.
+With `--private`, a named test's standalone candidate has its own result
+under `module.path::test_name::candidate_name`.
+
+Inline formulas and `math` fences use the bundled KaTeX renderer.
+`mermaid` fences use the bundled Mermaid renderer.
 If a formula or diagram cannot be rendered, its source stays visible.
 A site includes each renderer and its notices when one of its pages
 uses that renderer.
@@ -61,7 +65,9 @@ core prelude. Each interface lists its exported declarations. An
 operator lists its candidates with their own signatures, locations and
 comments, including candidates declared in another module. A candidate
 has `"exported": false` because it is reached through its operator
-(UNIT-3). A member records the export status of its containing type.
+(UNIT-3). An application's candidates appear only with `--private`, even
+when their operator is exported (UNIT-14). A member records the export
+status of its containing type.
 `--private` also lists private declarations, named tests and module or
 application error codes (`errorCodes`). A declaration
 without a comment has `"documentation": null`.

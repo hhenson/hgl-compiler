@@ -15,6 +15,11 @@ use hgl_runner::{CaseKind, Executor, Outcome, Selection};
 /// No lines.
 const NONE: [&str; 0] = [];
 
+/// Run one source file with the default selection.
+fn run_cases(text: &str) -> common::Ran {
+    run_all(&[("cases.hgl", text)])
+}
+
 // ---- TST-12: annotations and owners ----
 
 /// TST-12: an annotation "applies to the next physical source line that
@@ -23,41 +28,38 @@ const NONE: [&str; 0] = [];
 /// case".
 #[test]
 fn an_annotation_applies_to_the_next_line_and_its_item_owns_the_case() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module examples.rejection\n",
-            // An import owns a case.
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "use lib::{}\n",
-            "\n",
-            // A declaration, with the annotation directly before it.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn one() -> str => \"a\\q\"\n",
-            "\n",
-            // Two errors on one line take two annotations.
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "\t#expect-error( parse ,\t\"string.unclosed\" )\t\n",
-            "const fn two() -> str => \"a\\q\" + \"b\n",
-            "\n",
-            // The annotation stands inside its owner, before the line.
-            "const fn three() -> str {\n",
-            "    let fine = \"a\"\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    return \"a\\q\"\n",
-            "}\n",
-            "\n",
-            // A named test owns a case, and so does a helper in a context.
-            "test rejected {\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    assert \"a\\q\" == \"a\"\n",
-            "}\n",
-            "test {\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    const fn helper() -> str => \"a\\q\"\n",
-            "}\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module examples.rejection\n",
+        // An import owns a case.
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "use lib::{}\n",
+        "\n",
+        // A declaration, with the annotation directly before it.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn one() -> str => \"a\\q\"\n",
+        "\n",
+        // Two errors on one line take two annotations.
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "\t#expect-error( parse ,\t\"string.unclosed\" )\t\n",
+        "const fn two() -> str => \"a\\q\" + \"b\n",
+        "\n",
+        // The annotation stands inside its owner, before the line.
+        "const fn three() -> str {\n",
+        "    let fine = \"a\"\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    return \"a\\q\"\n",
+        "}\n",
+        "\n",
+        // A named test owns a case, and so does a helper in a context.
+        "test rejected {\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    assert \"a\\q\" == \"a\"\n",
+        "}\n",
+        "test {\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    const fn helper() -> str => \"a\\q\"\n",
+        "}\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
@@ -81,52 +83,49 @@ fn an_annotation_applies_to_the_next_line_and_its_item_owns_the_case() {
 /// `doc.unattached`.
 #[test]
 fn an_annotation_before_a_declarations_documentation_applies_to_the_declaration() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            // The specification's illustration.
-            "# expect-error(type, \"constant.failure\")\n",
-            "/** A constant whose division has a zero divisor. */\n",
-            "export const ZERO: i64 = 7 // 0\n",
-            "\n",
-            // A comment of several lines, and two annotations.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "/**\n",
-            " * Two errors on one line.\n",
-            " */\n",
-            "const fn two() -> str => \"a\\q\" + \"b\\q\"\n",
-            "\n",
-            // A field, an enum member and a declaration inside a named
-            // test: documented, indented, and none an owner.
-            "struct Point {\n",
-            "    # expect-error(parse, \"syntax.unexpected_character\")\n",
-            "    /** The first coordinate. */\n",
-            "    x: f64 $\n",
-            "}\n",
-            "enum Colour {\n",
-            "    # expect-error(parse, \"syntax.unexpected_character\")\n",
-            "\t/** The first colour. */\n",
-            "    Red $\n",
-            "}\n",
-            "test documented {\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    /** A helper. */\n",
-            "    const fn helper() -> str => \"a\\q\"\n",
-            "    assert helper() == \"a\"\n",
-            "}\n",
-            // A comment and its declaration on one line.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "/** One line. */ const fn one() -> str => \"a\\q\"\n",
-            // The wrong line still fails, against the declaration's first
-            // line and not the comment's.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "/** Its error is on a later line. */\n",
-            "const fn later() -> str =>\n",
-            "    \"a\\q\"\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        // The specification's illustration.
+        "# expect-error(type, \"constant.failure\")\n",
+        "/** A constant whose division has a zero divisor. */\n",
+        "export const ZERO: i64 = 7 // 0\n",
+        "\n",
+        // A comment of several lines, and two annotations.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "/**\n",
+        " * Two errors on one line.\n",
+        " */\n",
+        "const fn two() -> str => \"a\\q\" + \"b\\q\"\n",
+        "\n",
+        // A field, an enum member and a declaration inside a named
+        // test: documented, indented, and none an owner.
+        "struct Point {\n",
+        "    # expect-error(parse, \"syntax.unexpected_character\")\n",
+        "    /** The first coordinate. */\n",
+        "    x: f64 $\n",
+        "}\n",
+        "enum Colour {\n",
+        "    # expect-error(parse, \"syntax.unexpected_character\")\n",
+        "\t/** The first colour. */\n",
+        "    Red $\n",
+        "}\n",
+        "test documented {\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    /** A helper. */\n",
+        "    const fn helper() -> str => \"a\\q\"\n",
+        "    assert helper() == \"a\"\n",
+        "}\n",
+        // A comment and its declaration on one line.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "/** One line. */ const fn one() -> str => \"a\\q\"\n",
+        // The wrong line still fails, against the declaration's first
+        // line and not the comment's.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "/** Its error is on a later line. */\n",
+        "const fn later() -> str =>\n",
+        "    \"a\\q\"\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
@@ -152,20 +151,17 @@ fn an_annotation_before_a_declarations_documentation_applies_to_the_declaration(
 /// to that line.
 #[test]
 fn an_annotation_before_other_documentation_applies_as_before() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "/** The module. */\n",
-            "module m\n",
-            "# expect-error(parse, \"doc.unattached\")\n",
-            "/** Documents nothing. */\n",
-            "\n",
-            "# expect-error(parse, \"doc.repeated\")\n",
-            "/** The earlier. */\n",
-            "/** The later. */\n",
-            "fn a() {}\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "/** The module. */\n",
+        "module m\n",
+        "# expect-error(parse, \"doc.unattached\")\n",
+        "/** Documents nothing. */\n",
+        "\n",
+        "# expect-error(parse, \"doc.repeated\")\n",
+        "/** The earlier. */\n",
+        "/** The later. */\n",
+        "fn a() {}\n",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -181,32 +177,26 @@ fn an_annotation_before_other_documentation_applies_as_before() {
 
     // An annotation between a comment and its declaration: the comment
     // is unattached, an error of the surviving source, and no case runs.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "/** A constant whose division has a zero divisor. */\n",
-            "# expect-error(type, \"constant.failure\")\n",
-            "const ZERO: i64 = 7 // 0\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "/** A constant whose division has a zero divisor. */\n",
+        "# expect-error(type, \"constant.failure\")\n",
+        "const ZERO: i64 = 7 // 0\n",
+    ));
     assert_eq!(ran.stopped, ["cases.hgl:2:1 parse/doc.unattached"]);
     assert_eq!(ran.cases, NONE);
 
     // A line of code that ends in a documentation comment is a line of
     // code: the annotations apply to it, and the comment there documents
     // nothing.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "const fn one() -> str {\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    # expect-error(parse, \"doc.unattached\")\n",
-            "    return \"a\\q\" /** Documents nothing. */\n",
-            "}\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "const fn one() -> str {\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    # expect-error(parse, \"doc.unattached\")\n",
+        "    return \"a\\q\" /** Documents nothing. */\n",
+        "}\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(ran.cases, ["passed rejection cases.hgl:2 const fn one"]);
 }
@@ -217,22 +207,19 @@ fn an_annotation_before_other_documentation_applies_as_before() {
 /// prevent execution."
 #[test]
 fn invalid_metadata_stops_the_run() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse \"string.unclosed\")\n",
-            "fn a() {}\n",
-            "# expect-error(parse, \"no.such_code\")\n",
-            "fn b() {}\n",
-            "fn c() {} # expect-error(parse, \"string.unclosed\")\n",
-            "# expect-error (parse, \"string.unclosed\")\n",
-            "fn d() {}\n",
-            // An ordinary comment that mentions the word is no annotation.
-            "# see expect-error(parse, \"string.unclosed\") above\n",
-            "test survives { assert true }\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse \"string.unclosed\")\n",
+        "fn a() {}\n",
+        "# expect-error(parse, \"no.such_code\")\n",
+        "fn b() {}\n",
+        "fn c() {} # expect-error(parse, \"string.unclosed\")\n",
+        "# expect-error (parse, \"string.unclosed\")\n",
+        "fn d() {}\n",
+        // An ordinary comment that mentions the word is no annotation.
+        "# see expect-error(parse, \"string.unclosed\") above\n",
+        "test survives { assert true }\n",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -253,24 +240,21 @@ fn invalid_metadata_stops_the_run() {
 /// blank or comment line."
 #[test]
 fn an_annotation_with_no_owner_stops_the_run() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "\n",
-            "fn a() {}\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "# an ordinary comment is a line, and no item\n",
-            "fn b() {}\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "test {\n",
-            "    fn helper() {}\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "}\n",
-            "# expect-error(parse, \"syntax.expected_token\")",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "\n",
+        "fn a() {}\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "# an ordinary comment is a line, and no item\n",
+        "fn b() {}\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "test {\n",
+        "    fn helper() {}\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "}\n",
+        "# expect-error(parse, \"syntax.expected_token\")",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -296,22 +280,19 @@ fn an_annotation_with_no_owner_stops_the_run() {
 /// its own and it owns no case.
 #[test]
 fn an_item_on_a_line_with_its_contexts_braces_owns_no_case() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "test { const fn one() -> str => \"a\\q\" }\n",
-            "test {\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    const fn two() -> str => \"a\\q\" }\n",
-            "test {\n",
-            // On lines of its own, the helper owns its case.
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    const fn three() -> str => \"a\\q\"\n",
-            "}\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "test { const fn one() -> str => \"a\\q\" }\n",
+        "test {\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    const fn two() -> str => \"a\\q\" }\n",
+        "test {\n",
+        // On lines of its own, the helper owns its case.
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    const fn three() -> str => \"a\\q\"\n",
+        "}\n",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -333,15 +314,12 @@ fn an_item_on_a_line_with_its_contexts_braces_owns_no_case() {
 /// holds for an item on the `module` line.
 #[test]
 fn items_that_share_a_line_own_no_case() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "fn removed() {} const fn surviving() -> str => \"bad\\q\"\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "fn removed() {} const fn surviving() -> str => \"bad\\q\"\n",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -357,17 +335,14 @@ fn items_that_share_a_line_own_no_case() {
 
     // An item that shares a line with an unannotated `module` line owns
     // no case either (TST-12).
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m const fn first() -> str {\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    return \"bad\\q\"\n",
-            "}\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn alone() -> str => \"bad\\q\"\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m const fn first() -> str {\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    return \"bad\\q\"\n",
+        "}\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn alone() -> str => \"bad\\q\"\n",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -387,39 +362,30 @@ fn items_that_share_a_line_own_no_case() {
 /// is still there.
 #[test]
 fn an_error_beside_an_owner_is_the_surviving_sources() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "fn removed() {} 42\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "fn removed() {} 42\n",
+    ));
     assert_eq!(ran.stopped, ["cases.hgl:3:17 parse/syntax.expected_token"]);
     assert_eq!(ran.cases, NONE);
 
     // With no space between them the error still starts after the item.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "fn removed() {}42\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "fn removed() {}42\n",
+    ));
     assert_eq!(ran.stopped, ["cases.hgl:3:16 parse/syntax.expected_token"]);
     assert_eq!(ran.cases, NONE);
 
     // Nor is a documentation comment that documents nothing, after the
     // file's last item: the item is whole, and the comment is beside it.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn last() -> str => \"a\\q\" /** Documents nothing. */\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn last() -> str => \"a\\q\" /** Documents nothing. */\n",
+    ));
     assert_eq!(ran.stopped.len(), 1, "{:?}", ran.stopped);
     assert!(
         ran.stopped[0].starts_with("cases.hgl:3:33 parse/doc."),
@@ -430,16 +396,13 @@ fn an_error_beside_an_owner_is_the_surviving_sources() {
 
     // Something missing after an item's last token is the item's: the
     // parser reports it at the item's end.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "fn cut_short() ->\n",
-            "\n",
-            "test survives { assert true }\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "fn cut_short() ->\n",
+        "\n",
+        "test survives { assert true }\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
@@ -457,15 +420,12 @@ fn an_error_beside_an_owner_is_the_surviving_sources() {
 /// item's.
 #[test]
 fn an_open_contexts_error_is_not_its_last_items() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "test {\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "fn helper() {}",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "test {\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "fn helper() {}",
+    ));
     assert_eq!(ran.stopped, ["cases.hgl:4:15 parse/syntax.expected_token"]);
     assert_eq!(ran.cases, NONE);
 
@@ -475,7 +435,7 @@ fn an_open_contexts_error_is_not_its_last_items() {
         let text = format!(
             "module m\nfn open() {{\n# expect-error(parse, \"syntax.expected_token\")\nstep(){ending}"
         );
-        let ran = run_all(&[("cases.hgl", text.as_str())]);
+        let ran = run_cases(&text);
         assert_eq!(ran.stopped, NONE, "{ending:?}");
         // With a line break the error is on the line after `step()`,
         // and the annotation applies to the line of `step()`.
@@ -540,32 +500,29 @@ fn each_owner_is_checked_alone_beside_the_surviving_source() {
 /// valid cases continue."
 #[test]
 fn errors_and_annotations_match_one_to_one() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            // The wrong code.
-            "# expect-error(parse, \"string.unclosed\")\n",
-            "const fn code() -> str => \"a\\q\"\n",
-            // The wrong line: the error is on the line after.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn line() -> str =>\n",
-            "    \"a\\q\"\n",
-            // One error, expected twice.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn twice() -> str => \"a\\q\"\n",
-            // Two errors, one expected.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn more() -> str => \"a\\q\" + \"b\\q\"\n",
-            // Nothing wrong with it.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn accepted() -> str => \"a\"\n",
-            // And one that is right, after the others.
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn right() -> str => \"a\\q\"\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        // The wrong code.
+        "# expect-error(parse, \"string.unclosed\")\n",
+        "const fn code() -> str => \"a\\q\"\n",
+        // The wrong line: the error is on the line after.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn line() -> str =>\n",
+        "    \"a\\q\"\n",
+        // One error, expected twice.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn twice() -> str => \"a\\q\"\n",
+        // Two errors, one expected.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn more() -> str => \"a\\q\" + \"b\\q\"\n",
+        // Nothing wrong with it.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn accepted() -> str => \"a\"\n",
+        // And one that is right, after the others.
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn right() -> str => \"a\\q\"\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
@@ -728,17 +685,14 @@ fn an_error_of_the_analyser_must_meet_an_annotation_of_its_owner() {
 /// annotation, in an item that owns no case, is one.
 #[test]
 fn an_error_in_the_surviving_source_stops_the_run() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn expected() -> str => \"a\\q\"\n",
-            "const fn stray() -> str => \"b\\q\"\n",
-            "fn twice() {}\n",
-            "fn twice() {}\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn expected() -> str => \"a\\q\"\n",
+        "const fn stray() -> str => \"b\\q\"\n",
+        "fn twice() {}\n",
+        "fn twice() {}\n",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -756,15 +710,12 @@ fn an_error_in_the_surviving_source_stops_the_run() {
 fn an_error_at_the_end_of_the_file_is_on_its_last_line() {
     // The block is never closed: the parser reports the missing `}` at
     // the end of the file, which is the empty line after the annotation.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "test survives { assert true }\n",
-            "fn open() {\n",
-            "    # expect-error(parse, \"syntax.expected_token\")\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "test survives { assert true }\n",
+        "fn open() {\n",
+        "    # expect-error(parse, \"syntax.expected_token\")\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
@@ -776,15 +727,12 @@ fn an_error_at_the_end_of_the_file_is_on_its_last_line() {
 
     // The primary range's first character: a comment that never closes
     // is reported where it opens, though it runs to the end of the file.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"comment.unclosed\")\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "fn open() { /* never closed",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"comment.unclosed\")\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "fn open() { /* never closed",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(ran.cases, ["passed rejection cases.hgl:4 fn open"]);
 }
@@ -798,31 +746,25 @@ fn an_error_at_the_end_of_the_file_is_on_its_last_line() {
 fn the_end_of_the_file_belongs_to_the_item_that_ends_the_file() {
     // The context is left open after an annotated function. Its missing
     // `}` is an error of the surviving source, not one of the function's.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn f() -> str => \"a\\q\"\n",
-            "test {\n",
-            "    fn helper() {}\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn f() -> str => \"a\\q\"\n",
+        "test {\n",
+        "    fn helper() {}\n",
+    ));
     assert_eq!(ran.stopped, ["cases.hgl:6:1 parse/syntax.expected_token"]);
     assert_eq!(ran.cases, NONE);
 
     // An annotation cannot give that line to the function either.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"string.unknown_escape\")\n",
-            "const fn f() -> str => \"a\\q\"\n",
-            "test {\n",
-            "    fn helper() {}\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"string.unknown_escape\")\n",
+        "const fn f() -> str => \"a\\q\"\n",
+        "test {\n",
+        "    fn helper() {}\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+    ));
     assert_eq!(
         ran.stopped,
         [
@@ -836,29 +778,23 @@ fn the_end_of_the_file_belongs_to_the_item_that_ends_the_file() {
     // Nor does a helper left open inside the context own it: the
     // context is open as well, and which of the two the end of the
     // file cut short is not for the runner to guess.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "test {\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    const fn helper() -> str => \"a\\q\"\n",
-            "    fn open() {\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "test {\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    const fn helper() -> str => \"a\\q\"\n",
+        "    fn open() {\n",
+    ));
     assert_eq!(ran.stopped, ["cases.hgl:6:1 parse/syntax.expected_token"]);
     assert_eq!(ran.cases, NONE);
 
     // A complete item that ends the file owns the last line, so an
     // annotation there is read, and fails: nothing is wrong with it.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "fn whole() {}\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "fn whole() {}\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
@@ -1152,7 +1088,7 @@ fn lines_are_counted_alike_under_every_line_break() {
     ];
     for line_break in ["\n", "\r\n", "\r"] {
         let text = text.replace('\n', line_break);
-        let ran = run_all(&[("cases.hgl", text.as_str())]);
+        let ran = run_cases(&text);
         assert_eq!(ran.stopped, NONE, "{line_break:?}");
         assert_eq!(ran.cases, expected, "{line_break:?}");
     }
@@ -1423,7 +1359,7 @@ fn an_unclosed_comment_matches_its_eof_error_at_its_opening_line() {
             ),
             ending = ending
         );
-        let ran = run_all(&[("cases.hgl", text.as_str())]);
+        let ran = run_cases(&text);
         assert_eq!(ran.stopped, NONE, "{ending:?}");
         assert_eq!(
             ran.cases,
@@ -1450,7 +1386,7 @@ fn an_unclosed_comment_matches_its_eof_error_at_its_opening_line() {
             ),
             tail = tail
         );
-        let ran = run_all(&[("cases.hgl", text.as_str())]);
+        let ran = run_cases(&text);
         assert_eq!(ran.stopped, NONE, "{tail:?}");
         assert_eq!(
             ran.cases,
@@ -1461,29 +1397,23 @@ fn an_unclosed_comment_matches_its_eof_error_at_its_opening_line() {
 
     // TST-13: a comment after a whole item, closed or not, is not inside
     // the item and stays the surviving source's error.
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"comment.unclosed\")\n",
-            "const A: i64 = 1 /* never closed\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"comment.unclosed\")\n",
+        "const A: i64 = 1 /* never closed\n",
+    ));
     assert_eq!(ran.stopped, ["cases.hgl:3:18 parse/comment.unclosed"]);
     assert_eq!(ran.cases, NONE);
 
     // A closed multi-line comment at EOF does not contain EOF: the
     // missing `}` is matched at EOF's own line (line 3), not the
     // comment's opening line (line 2).
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "fn open() { /* closed\n",
-            "*/",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module m\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "fn open() { /* closed\n",
+        "*/",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
@@ -1971,25 +1901,22 @@ fn a_file_owned_case_is_declaration_owned() {
 /// expects.
 #[test]
 fn a_services_construct_owns_a_case() {
-    let ran = run_all(&[(
-        "cases.hgl",
-        concat!(
-            "module examples.services\n",
-            "# expect-error(parse, \"syntax.expected_token\")\n",
-            "export feed ticks( -> i64\n",
-            "\n",
-            "const fn one() -> i64 => 1\n",
-            "\n",
-            "test stubbed {\n",
-            "    adaptor echo serves other {\n",
-            "        other = 1\n",
-            "    }\n",
-            "    bind echo\n",
-            "    # expect-error(parse, \"string.unknown_escape\")\n",
-            "    assert \"a\\q\" == \"a\"\n",
-            "}\n",
-        ),
-    )]);
+    let ran = run_cases(concat!(
+        "module examples.services\n",
+        "# expect-error(parse, \"syntax.expected_token\")\n",
+        "export feed ticks( -> i64\n",
+        "\n",
+        "const fn one() -> i64 => 1\n",
+        "\n",
+        "test stubbed {\n",
+        "    adaptor echo serves other {\n",
+        "        other = 1\n",
+        "    }\n",
+        "    bind echo\n",
+        "    # expect-error(parse, \"string.unknown_escape\")\n",
+        "    assert \"a\\q\" == \"a\"\n",
+        "}\n",
+    ));
     assert_eq!(ran.stopped, NONE);
     assert_eq!(
         ran.cases,
