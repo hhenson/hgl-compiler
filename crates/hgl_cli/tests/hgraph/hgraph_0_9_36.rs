@@ -384,7 +384,7 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 /// A library another configuration imports or maps to, NOCONFIG's where no
 /// build type is given among them, is refused at configure, and a library
 /// linked to another SDK's since the last build is refused when the runtime
-/// links again; a versioned library's link in its own `lib` is taken, built
+/// links again; a versioned library's link in its own `lib` is selected
 /// with a build type, without one, and by a multi-config generator.
 /// Each SDK it configures from is a private copy, and the caller's SDK,
 /// named through a symlink, is left as it was. Ninja is the dependency
@@ -640,16 +640,13 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         assert!(!directories.is_empty(), "{name} links no hgraph library");
         directories
     };
-    // Builds the runtime library in a configured build directory, in
-    // `config` where the generator is multi-config. How many jobs is the
-    // caller's to say, `CMAKE_BUILD_PARALLEL_LEVEL`: a `--parallel` with no
-    // number has Ninja start one for each processor.
-    let build = |name: &str, config: Option<&str>| {
+    // Only the relink check needs a real build. Leave parallelism to the
+    // caller (Ninja jobserver or CMAKE_BUILD_PARALLEL_LEVEL).
+    let build = || {
         std::process::Command::new(&cmake)
             .arg("--build")
-            .arg(root.join(format!("build-{name}")))
+            .arg(root.join("build-relinked"))
             .args(["--target", "hglrt"])
-            .args(config.iter().flat_map(|config| ["--config", config]))
             .output()
             .expect("CMake runs")
     };
@@ -789,22 +786,28 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     };
     let versioned = private_sdk(&root.join("versioned"), &pinned);
     version_links(&versioned);
+    // Check the exact files used by PRE_LINK, including the selected
+    // configuration of the multi-config generator (#3259).
+    let expected = format!(
+        "{0}/lib/libhgraph_runtime{suffix}\n{0}/lib/libhgraph_wiring{suffix}\n",
+        versioned.display()
+    );
     for (name, extra, config) in [
-        ("versioned-none", vec![], None),
+        ("versioned-none", vec![], ""),
         (
             "versioned-Release",
             vec!["-DCMAKE_BUILD_TYPE=Release".to_string()],
-            None,
+            "Release",
         ),
         (
             "versioned-Debug",
             vec!["-DCMAKE_BUILD_TYPE=Debug".to_string()],
-            None,
+            "Debug",
         ),
         (
             "versioned-multi",
             vec!["-GNinja Multi-Config".to_string()],
-            Some("Release"),
+            "Release",
         ),
     ] {
         let output = configure(name, &versioned, &deps, &extra);
@@ -817,8 +820,8 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             std::collections::BTreeSet::from([versioned.join("lib")]),
             "{name}"
         );
-        let output = build(name, config);
-        assert!(output.status.success(), "{name}: {}", text(&output.stdout));
+        let files = root.join(format!("build-{name}/hgraph-linked-{config}.txt"));
+        assert_eq!(std::fs::read_to_string(files).unwrap(), expected, "{name}");
     }
 
     // A NOCONFIG mapping to a configuration whose name CMake's `if` takes as
@@ -884,11 +887,11 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     let debug = ["-DCMAKE_BUILD_TYPE=Debug".to_string()];
     let output = configure("relinked", &relinked, &deps, &debug);
     assert!(output.status.success(), "{}", text(&output.stderr));
-    let output = build("relinked", None);
+    let output = build();
     assert!(output.status.success(), "{}", text(&output.stdout));
     let runtime = hglrt_file("relinked", "Debug");
     std::fs::remove_file(&runtime).unwrap();
-    let output = build("relinked", None);
+    let output = build();
     assert!(output.status.success(), "again: {}", text(&output.stdout));
     let library = relinked.join(format!("lib/libhgraph_runtime{suffix}"));
     std::fs::remove_file(&library).unwrap();
@@ -903,7 +906,7 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         .unwrap();
     assert!(older.success());
     std::fs::remove_file(&runtime).unwrap();
-    let output = build("relinked", None);
+    let output = build();
     let said = text(&output.stdout)
         .split_whitespace()
         .collect::<Vec<_>>()

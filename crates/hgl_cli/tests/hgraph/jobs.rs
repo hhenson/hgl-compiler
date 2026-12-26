@@ -28,7 +28,19 @@ if [ "$1" = -C ] && [ "$3" != -t ]; then
     printf '%s\n' "$*" >>"$HGL_TEST_JOBS_TRACE"
     if [ -n "$HGL_TEST_JOBS_FAIL" ]; then exit 1; fi
 fi
-exec "$HGL_TEST_REAL_TOOL" "$@"
+# The trace above sees the requested number. Real work (including a cold
+# runtime build through CMake) only has this case's one reserved slot.
+skip=
+for arg do
+    shift
+    if [ -n "$skip" ]; then skip=; continue; fi
+    case "$arg" in
+        -j) skip=yes ;;
+        -j[0-9]*) ;;
+        *) set -- "$@" "$arg" ;;
+    esac
+done
+exec "$HGL_TEST_REAL_TOOL" -j1 "$@"
 "#;
 
 /// Records the runtime library's build, and fails it.
@@ -80,6 +92,8 @@ impl Traced {
             .args(arguments)
             .env(super::common::PROGRESS, "off")
             .env_remove(VARIABLE)
+            .env_remove("MAKEFLAGS")
+            .env_remove("HGL_TEST_JOBS_FAIL")
             .env("PATH", &self.path)
             .env("HGL_TEST_REAL_TOOL", &self.real)
             .env("HGL_TEST_JOBS_TRACE", &self.trace);
