@@ -197,3 +197,13 @@ fn branch_guards_and_domains_use_the_instance_inputs() {
         include_str!("fixtures/is_tests.branch_inputs.hgl"),
     );
 }
+
+/// GEN-8, GEN-17, FN-19, TYPE-18: an open entry defers selection. The
+/// element type of a homogeneous pack is known even without call inputs.
+#[test]
+fn pack_entries_defer_open_keys_and_keep_homogeneous_types() {
+    as_annotated(
+        "is_tests.partial_packs.hgl",
+        include_str!("fixtures/is_tests.partial_packs.hgl"),
+    );
+}

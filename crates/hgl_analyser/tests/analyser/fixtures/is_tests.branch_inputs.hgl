@@ -131,6 +131,7 @@ const fn entry_alias<T, ...Ts{1}>(args: ...Ts) -> i64 {
     return 0
 }
 
+instantiate entry_alias<Round>
 instantiate entry_alias<Round, i64>
 # expect-error(type, "key.unstable")
 instantiate entry_alias<Round, str>

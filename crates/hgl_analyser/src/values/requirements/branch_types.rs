@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::terms::{IterationKind, Predicate};
+use crate::body::terms::{IterationKind, Operand, Predicate};
 use crate::body::walk::Edge;
 use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
 use crate::hir::{FIELD_LOOP_LOCAL_PREFIX, Local, PackInput, PackKey, TypePackArgument};
@@ -530,7 +530,9 @@ impl BranchReader<'_> {
                             // type on every pass, or leave it open (GEN-8).
                             let mut open = false;
                             for query in &queries {
-                                let (ty, _) = typer.type_query_operand(query);
+                                let (ty, _) = typer.with_entry_types(query, |typer| {
+                                    typer.type_query_operand(query)
+                                });
                                 open |= !followed(&ty);
                             }
                             typer.pass_selects(&guard, open).admits(holds)
@@ -596,7 +598,9 @@ impl BranchReader<'_> {
             Some(ty)
         } else {
             self.read(&pass, Some(&domain), |typer, given| {
-                let ty = typer.in_type_query(|typer| typer.loop_iterable(&domain).ty);
+                let ty = typer.with_entry_types(&domain, |typer| {
+                    typer.in_type_query(|typer| typer.loop_iterable(&domain).ty)
+                });
                 self.packs.project(&ty, given).ok()
             })
         };
@@ -725,7 +729,9 @@ impl BranchReader<'_> {
             }
         }
         for local in replay.iter().rev() {
-            typer.in_type_query(|typer| typer.local(local));
+            typer.with_entry_types(local, |typer| {
+                typer.in_type_query(|typer| typer.local(local))
+            });
         }
     }
 }
@@ -736,6 +742,38 @@ fn followed(ty: &Type) -> bool {
 }
 
 impl Typer<'_> {
+    /// FN-19, GEN-8: without a supplied entry or a settled key, read
+    /// brackets as in the declaration. That leaves a type-pack member
+    /// open but preserves the element type of a homogeneous pack.
+    /// Keep the pack inputs for folding the surrounding guard (GEN-17).
+    fn with_entry_types<R>(&mut self, node: &SourceUse, read: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(inputs) = self.env.inputs.pack_inputs else {
+            return read(self);
+        };
+        let deferred = node.operations().any(|part| {
+            let (Some(base), Some(key)) = (part.operand(Operand::Base), part.operand(Operand::Key))
+            else {
+                return false;
+            };
+            let Some(local) = self.source_local(&base.ungrouped()) else {
+                return false;
+            };
+            let pack = self.pack_origin(local);
+            self.parameter_pack(pack).is_some()
+                && (!inputs.values.iter().any(|entry| entry.parameter == pack)
+                    || self
+                        .typed_value(key.view(), None)
+                        .is_ok_and(|key| key.value.names_one_of(&self.env.generic_locations())))
+        });
+        if deferred {
+            let mut env = (*self.env).clone();
+            env.inputs.pack_inputs = None;
+            self.with_env(env, read)
+        } else {
+            read(self)
+        }
+    }
+
     /// CTRL-16, GEN-7j: a symbolic constant waits for an instance. An
     /// ordinary runtime value requires both branches even beside an open pack.
     fn pass_selects(&self, guard: &SourceUse, open_query: bool) -> Selects {
