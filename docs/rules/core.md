@@ -830,6 +830,11 @@ hgraph: partial
   `value.write_after_invalidate`, read with what the result then holds (TIME-7).
 - Left: a write and then an invalidation wake a reader of some results that were not valid (#2026). Unsupported output shapes follow TYPE-9.
 
+hgl-rust: partial
+
+- A hand-wired count window hides its history on loss and starts afresh
+  at the next arrival. Invalidation of window children remains open.
+
 ## END-5
 
 analyser: partial
@@ -846,7 +851,8 @@ hgraph: partial
 hgl-rust: partial
 
 - Repeated writes to a window at one time retain the last arrival and displace
-  at most one value by count. Subscriber notification remains open.
+  at most one value by count. Count windows notify active readers even below
+  the minimum. Duration window notifications remain open.
 
 ## END-6
 
@@ -931,7 +937,9 @@ hgl-rust: partial
 
 - The ring retains arrivals in order, lends departures and tracks validity,
   minimum span or count, last change and next exit. The caller requests exits.
-  Reader samples, wakes and checked reads remain open.
+  In `bench.collections::count_window`, arrivals wake the reader, which
+  borrows the held values oldest first once `all_valid` holds.
+  Reader samples, duration wakes and checked reads remain open.
 
 ## END-10
 

@@ -2,7 +2,7 @@
 
 use hgl_engine::{NodeDesc, Place};
 
-/// Dictionary cases of the W107 baseline.
+/// Window and dictionary cases of the W107 baseline.
 pub(super) const COLLECTIONS: &[crate::Case] = collections::CASES;
 /// Scalar cycle cases of the W107 baseline.
 pub(super) const CYCLES: &[crate::Case] = cycles::CASES;
@@ -18,21 +18,75 @@ const fn at(file: &'static str, name: &'static str, line: u32) -> NodeDesc {
 }
 
 mod collections {
-    //! Dictionary updates and removal as seen by the baseline recorder.
+    //! Window arrivals and dictionary changes as seen by the baseline recorder.
 
+    use std::sync::Arc;
+
+    use hgl_engine::window::CountWindow;
     use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Piece, Wiring, stored};
+    use hgl_test_host::{published, simulate};
 
     use crate::common::members::{Act, dict};
     use crate::{Case, NUMBERS, Published};
 
-    /// Cases that have a dictionary endpoint on the engine.
+    /// Cases of `collections.hgl` in source order.
     pub(super) const CASES: &[Case] = &[
+        ("count_window", count_window, None),
         ("dictionary_delta", dictionary_delta, None),
         ("empty_and_removed_entries", empty_and_removed_entries, None),
     ];
 
     const fn desc(name: &'static str, line: u32) -> NodeDesc {
         super::at("collections.hgl", name, line)
+    }
+
+    node! {
+        /// TYPE-11, END-9. Each input tick contributes one arrival.
+        LastTwo, 4, {}, (value: i64) -> CountWindow<i64, 2>,
+        |_own, out, _cx| {
+            if let Some(&value) = value.value() {
+                out.arrive(value);
+            }
+        }
+    }
+
+    node! {
+        /// END-9. Read the held list only after the second arrival.
+        Digits, 8, { first: bool = true }, (window: CountWindow<i64, 2, 2>) -> i64,
+        |own, out, _cx| {
+            // The first arrival must wake this reader even though it emits nothing.
+            assert!(window.modified());
+            assert_eq!(window.all_valid(), !own.first);
+            own.first = false;
+            if window.all_valid() {
+                let mut values = window.values().expect("ready window");
+                let tens = values.next().expect("oldest digit");
+                let units = values.next().expect("newest digit");
+                out.write(10 * tens + units);
+            }
+        }
+    }
+
+    fn count_window(wiring: &mut Wiring) {
+        let input = wiring.replay(vec![(0, 2), (1, 4), (3, 7)]);
+        let window = wiring.node::<LastTwo>((), (input,));
+        let digits = wiring.node::<Digits>((), (window,));
+        wiring.result(digits);
+    }
+
+    /// TYPE-11, END-9. No result below the minimum or during the gap.
+    #[test]
+    fn count_window_publishes_only_ready_pairs() {
+        let mut wiring = Wiring::new();
+        count_window(&mut wiring);
+        let mut cells = Vec::new();
+        simulate(&Arc::new(wiring.plan()), |time, run| {
+            if let Some(value) = published::<i64>(run) {
+                cells.push((time, value));
+            }
+        })
+        .expect("the count window runs to completion");
+        assert_eq!(cells, [(1, "24".to_owned()), (3, "47".to_owned())]);
     }
 
     node! {
