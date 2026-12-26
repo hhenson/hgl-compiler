@@ -166,6 +166,8 @@ pub(crate) enum Choice {
     Relation,
     /// A statement that starts with a name is an assignment.
     Assignment,
+    /// A contextual `case` starts a complete switch label (LEX-10).
+    CaseLabel,
     /// A brace and `for` start a pack comprehension instead of a block (FN-19).
     PackComprehension,
     /// A braced operand contains comma- or colon-delimited entries (EXPR-9).
