@@ -6,6 +6,7 @@
 //! its tentative inference into the entry that follows.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use super::SourceUse;
 use crate::body::terms::{CollectionMode, Predicate};
@@ -19,12 +20,86 @@ use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, Declaration, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
 
+/// Local work limit per call, independent of the number of declarations
+/// instantiated (GEN-13). All GEN-10b witness groups share it.
+const WITNESS_LIMIT: usize = 65_536;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(WITNESS_LIMIT) };
+}
+
+/// Nested calls have their own allowance. Restore the enclosing search
+/// even when a tentative read exits early.
+struct Allowance<'a> {
+    program: &'a Program,
+    outer: Option<usize>,
+}
+
+impl<'a> Allowance<'a> {
+    fn enter(program: &'a Program) -> Self {
+        #[cfg(test)]
+        let limit = TEST_LIMIT.get();
+        #[cfg(not(test))]
+        let limit = WITNESS_LIMIT;
+        // None means outside a call. Reserve zero to distinguish an
+        // attempted extra path from exactly using the allowance.
+        let outer = program.witness_paths.replace(Some(limit + 1));
+        Self { program, outer }
+    }
+}
+
+impl Drop for Allowance<'_> {
+    fn drop(&mut self) {
+        self.program.witness_paths.set(self.outer);
+    }
+}
+
+fn start_path(program: &Program) -> bool {
+    let left = program
+        .witness_paths
+        .get()
+        .expect("a scoped witness search");
+    let left = left.saturating_sub(1);
+    program.witness_paths.set(Some(left));
+    left != 0
+}
+
+impl super::Typer<'_> {
+    /// GEN-10b, ERR-9: an incomplete search gives no result. Report it
+    /// once at the call, replacing any tentative inference diagnostics.
+    pub(super) fn with_witness_limit<T>(
+        &mut self,
+        at: Location,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let _call = Allowance::enter(self.env.program);
+        let before = self.results.diagnostics.len();
+        let answer = read(self);
+        if self.env.program.witness_paths.get() != Some(0) {
+            return Some(answer);
+        }
+        self.results.diagnostics.truncate(before);
+        self.results.diagnostics.emit(crate::error(
+            hgl_diagnostics::Category::Type,
+            crate::codes::GENERIC_UNRESOLVED,
+            at,
+            "too many combinations of types to decide this call; write the type arguments out"
+                .to_string(),
+            "GEN-10b",
+        ));
+        None
+    }
+}
+
 /// Keep the written alternative index so ranking and inference use exactly
 /// the same matching rules (GEN-10b). An equality has index zero.
 struct AnyOffer {
     element: usize,
     alternative: usize,
-    state: Vec<Option<Argument>>,
+    // GEN-3c: one offer fills at most one open slot. Queue only
+    // this change, so no sibling trial is built before it is charged.
+    binding: Option<(usize, Argument)>,
 }
 
 /// GEN-10a: complete enumeration alone cannot refute a category
@@ -37,12 +112,15 @@ struct Offers {
     refuted: bool,
 }
 
-/// Inference only fills empty slots. Compare those slots because an
-/// unknown constant already present in both states is unequal to itself.
-fn extends(base: &[Option<Argument>], trial: &[Option<Argument>]) -> bool {
-    base.iter()
-        .zip(trial)
-        .any(|(old, new)| old.is_none() && new.is_some())
+/// GEN-3c: keep only the new binding from a private unification.
+fn offered_binding(base: &[Option<Argument>], trial: State) -> Option<(usize, Argument)> {
+    trial.into_iter().enumerate().find_map(|(slot, value)| {
+        if base[slot].is_none() {
+            value.map(|value| (slot, value))
+        } else {
+            None
+        }
+    })
 }
 
 /// Resolve the single unknown generic of a positive equality or `any`.
@@ -360,6 +438,17 @@ impl Witnesses<'_, '_> {
         if !may_bind(self.program, self.declaration) {
             return false;
         }
+        // Evidence collected outside a call still has a bounded search.
+        // During a call, retries and type-only probes share its counter.
+        let _standalone = self
+            .program
+            .witness_paths
+            .get()
+            .is_none()
+            .then(|| Allowance::enter(self.program));
+        if self.program.witness_paths.get() == Some(0) {
+            return false;
+        }
         let mut chosen = found.to_vec();
         let mut offered = false;
         let mut exhaustive = true;
@@ -394,6 +483,11 @@ impl Witnesses<'_, '_> {
                     winners.consider(state, ranks);
                     true
                 });
+            // Never publish a prefix winner or turn exhaustion into
+            // proof that the requirement is false.
+            if self.program.witness_paths.get() == Some(0) {
+                return false;
+            }
             offered |= progress;
             exhaustive &= complete;
             let Some(best) = winners.first.or(winners.common) else {
@@ -465,15 +559,14 @@ impl Witnesses<'_, '_> {
                         }
                     }
                 }
-                let mut trial = state.to_vec();
-                if state[index].is_none() && !self.held.contains(&self.generics[index].at) {
-                    trial[index] = Some(value);
-                }
+                let binding = (state[index].is_none()
+                    && !self.held.contains(&self.generics[index].at))
+                .then_some((index, value));
                 (
                     vec![AnyOffer {
                         element,
                         alternative: 0,
-                        state: trial,
+                        binding,
                     }],
                     true,
                 )
@@ -504,7 +597,10 @@ impl Witnesses<'_, '_> {
             complete &= checked;
             for mut offer in matches {
                 offer.element = element;
-                if !offers.iter().any(|old: &AnyOffer| old.state == offer.state) {
+                if !offers
+                    .iter()
+                    .any(|old: &AnyOffer| old.binding == offer.binding)
+                {
                     offers.push(offer);
                 }
             }
@@ -564,7 +660,14 @@ impl Witnesses<'_, '_> {
         prune: &impl Fn(usize, &[Option<Argument>]) -> bool,
         visit: &mut impl FnMut(&[Option<Argument>], Vec<Rank>) -> bool,
     ) -> (bool, bool) {
-        let mut work = vec![base.to_vec()];
+        // Reserve one path before constructing its first state. The
+        // first child continues that path unless the parent itself was
+        // visited. Every other child starts a new path, including those
+        // eventually refuted. Keep unvisited siblings as pending offers.
+        if !start_path(self.program) {
+            return (false, false);
+        }
+        let mut work = vec![(Rc::new(base.to_vec()), None, false)];
         let mut exhaustive = true;
         let mut progress = false;
         let sole = self.sole_sources(terms, base);
@@ -573,7 +676,16 @@ impl Witnesses<'_, '_> {
         let mut fixed = vec![false; base.len()];
         let mut single_strict = false;
         let mut all_views_known = true;
-        'trial: while let Some(state) = work.pop() {
+        'trial: while let Some((prefix, binding, new_path)) = work.pop() {
+            if new_path && !start_path(self.program) {
+                return (false, false);
+            }
+            // The last sibling can reuse the prefix's allocation.
+            let mut state = Rc::unwrap_or_clone(prefix);
+            if let Some((slot, value)) = binding {
+                state[slot] = Some(value);
+                close(&mut state);
+            }
             let mut strict: Option<(usize, Vec<AnyOffer>)> = None;
             let mut other = Vec::new();
             let mut ranks = Vec::new();
@@ -598,7 +710,7 @@ impl Witnesses<'_, '_> {
                     continue 'trial;
                 }
                 exhaustive &= complete;
-                let exact = offers.iter().find(|o| !extends(&state, &o.state));
+                let exact = offers.iter().find(|o| o.binding.is_none());
                 ranks.push(exact.map_or((usize::MAX, usize::MAX), |o| (o.element, o.alternative)));
                 let body = any
                     .iteration_body()
@@ -620,7 +732,7 @@ impl Witnesses<'_, '_> {
                         required[i] |= can_bind(i);
                     }
                 }
-                if !offers.iter().any(|o| extends(&state, &o.state)) {
+                if !offers.iter().any(|o| o.binding.is_some()) {
                     if exact.is_some() && open.iter().copied().any(can_bind) {
                         exhaustive = false;
                     }
@@ -635,7 +747,16 @@ impl Witnesses<'_, '_> {
                     // bound past an unavailable alternative. A sole
                     // source with a pending alternative keeps its bound.
                     if anys.len() > 1 {
-                        offers.retain(|offer| !prune(*slot, &offer.state));
+                        // Test the prefix in place, without constructing
+                        // a complete sibling state or closing equalities.
+                        offers.retain(|offer| {
+                            let (index, value) =
+                                offer.binding.as_ref().expect("a strict offer binds");
+                            state[*index] = Some(value.clone());
+                            let rejected = prune(*slot, &state);
+                            state[*index] = None;
+                            !rejected
+                        });
                         if offers.is_empty() {
                             progress = true;
                             continue 'trial;
@@ -657,13 +778,16 @@ impl Witnesses<'_, '_> {
                     }
                 } else {
                     for offer in offers {
-                        if extends(&state, &offer.state) && !other.contains(&offer.state) {
-                            other.push(offer.state);
+                        if let Some(binding) = offer.binding
+                            && !other.contains(&binding)
+                        {
+                            other.push(binding);
                         }
                     }
                 }
             }
-            if strict.is_none() && unchanged {
+            let visited = strict.is_none() && unchanged;
+            if visited {
                 // A single complete list is visited in order. Otherwise
                 // stop only when all ranks are optimal and together they
                 // determine every slot the witnesses could supply.
@@ -676,13 +800,15 @@ impl Witnesses<'_, '_> {
                 }
             }
             let next = match strict {
-                Some((_, offers)) => offers.into_iter().map(|o| o.state).collect(),
+                Some((_, offers)) => offers.into_iter().filter_map(|o| o.binding).collect(),
                 None => other,
             };
-            progress |= !next.is_empty();
-            for mut trial in next.into_iter().rev() {
-                close(&mut trial);
-                work.push(trial);
+            if !next.is_empty() {
+                progress = true;
+                let prefix = Rc::new(state);
+                for (index, binding) in next.into_iter().enumerate().rev() {
+                    work.push((Rc::clone(&prefix), Some(binding), visited || index != 0));
+                }
             }
         }
         (progress, exhaustive)
@@ -891,7 +1017,7 @@ fn body_offers(
                 vec![AnyOffer {
                     element: 0,
                     alternative: 0,
-                    state: trial,
+                    binding: offered_binding(found, trial),
                 }],
                 true,
             );
@@ -1043,7 +1169,7 @@ fn membership_offers(
                     offers.push(AnyOffer {
                         element: 0,
                         alternative: index,
-                        state: found.to_vec(),
+                        binding: None,
                     });
                 }
             }
@@ -1066,15 +1192,15 @@ fn membership_offers(
                 {
                     continue;
                 }
-                let next = if held.contains(&unresolved[0]) {
-                    found.to_vec()
+                let binding = if held.contains(&unresolved[0]) {
+                    None
                 } else {
-                    trial
+                    offered_binding(found, trial)
                 };
                 offers.push(AnyOffer {
                     element: 0,
                     alternative: index,
-                    state: next,
+                    binding,
                 });
             }
             // Another conjunct could resolve one of these parameters.
@@ -1172,10 +1298,79 @@ fn only_one_complete_joint_witness_is_tested() {
         });
         let Some(first) = first else {
             assert_eq!(found[0], None);
+
+            // GEN-10b.5: stop before closing the third complete trial,
+            // even when the first two have already supplied winners.
+            let built = Cell::new(0);
+            let mut limited = vec![None; signature.generics.len()];
+            let previous = TEST_LIMIT.replace(2);
+            let call = Allowance::enter(&program);
+            TEST_LIMIT.set(previous);
+            let rejected = search.settle(
+                &condition,
+                &mut limited,
+                &|trial| {
+                    if trial[..4].iter().all(Option::is_some) {
+                        built.set(built.get() + 1);
+                    }
+                },
+                &|_, _| false,
+            );
+            assert!(!rejected);
+            assert_eq!(built.get(), 2);
+            assert_eq!(program.witness_paths.get(), Some(0));
+            assert!(limited.iter().all(Option::is_none));
+            drop(call);
             continue;
         };
         assert_eq!(trials.get(), 1, "{extra}");
         assert_eq!(found[0], Some(Argument::Type(Type::Scalar(first))));
         assert_eq!(found[1..4], vec![int; 3]);
     }
+}
+
+/// GEN-10b, ERR-9: three independent groups share the allowance.
+/// The next call gets its own two paths. Explicit arguments still work.
+#[test]
+fn witness_limit_reports_one_call_error() {
+    let source = "module m
+        const fn pick<A, B, C, ...Ts>(xs: ...Ts) -> i64
+            requires any X in types(Ts) { X == A }
+                  && any Y in types(Ts) { Y == B }
+                  && any Z in types(Ts) { Z == C } => 1
+        const fn key() -> i64 => pick(7, true)
+        const fn single<A, ...Ts>(xs: ...Ts) -> i64
+            requires any X in types(Ts) { X == A } => 1
+        const fn next() -> i64 => single(7, true)
+        const fn explicit() -> i64 => pick<i64, i64, i64>(7, true)";
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", source).unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let old = TEST_LIMIT.replace(2);
+    let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+    TEST_LIMIT.set(old);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}")
+    };
+    assert_eq!(error.code.as_str(), crate::codes::GENERIC_UNRESOLVED);
+    assert_eq!(
+        error.message,
+        "too many combinations of types to decide this call; write the type arguments out"
+    );
+    assert_eq!(
+        error.primary.span.start as usize,
+        source.find("pick(7").unwrap()
+    );
+    let module = program.module("m").unwrap();
+    let body = module.bodies[module.scope["key"][0]].as_ref().unwrap();
+    let [
+        crate::hir::Stmt::Return {
+            value: Some(value), ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        panic!("expected a returned call")
+    };
+    assert_eq!(value.ty, Type::Unknown);
+    assert!(matches!(value.kind, crate::hir::ExprKind::Unread));
 }

@@ -98,6 +98,9 @@ impl ReportedParts {
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// GEN-10b: allowance for the current call's witness searches.
+    /// Type-only callback probes also read the program by shared reference.
+    pub(crate) witness_paths: std::cell::Cell<Option<usize>>,
     /// A declaration contains an overload-dependent static type query (TYPE-18).
     pub(crate) has_dependent_type_queries: bool,
     /// Generic bodies whose fit accepted an unresolved TYPE-18 identity.
