@@ -16,7 +16,7 @@
 //! A format string is read where the call is compiled (FMT-3), so a program
 //! never reads a specifier: the compiler calls [`Spec::read`] and gives the
 //! program the [`Spec`]. The specifiers of `date`, `time`, `datetime` and
-//! `duration` are not here yet (#2929).
+//! `duration` are in [`mod@crate::pattern`].
 
 use std::fmt::Write;
 
@@ -138,17 +138,7 @@ impl Spec {
             spec.kind = Kind::Quoted;
             return (of == Of::Str).then_some(spec);
         }
-        let mut rest = text;
-        let mut characters = text.chars();
-        let (first, second) = (characters.next(), characters.next());
-        if let (Some(fill), Some(align)) = (first, second.and_then(alignment)) {
-            spec.fill = fill;
-            spec.align = Some(align);
-            rest = &rest[fill.len_utf8() + 1..];
-        } else if let Some(align) = first.and_then(alignment) {
-            spec.align = Some(align);
-            rest = &rest[1..];
-        }
+        let mut rest = spec.read_alignment(text);
         for (letter, sign) in [('-', Sign::Minus), ('+', Sign::Plus), (' ', Sign::Space)] {
             if let Some(after) = rest.strip_prefix(letter) {
                 if !number {
@@ -201,6 +191,23 @@ impl Spec {
         spec.upper = rest.starts_with(|letter: char| letter.is_ascii_uppercase());
         Some(spec)
     }
+
+    /// Takes the fill and the alignment that `text` may begin with. Gives what
+    /// is after them.
+    pub(crate) fn read_alignment<'t>(&mut self, text: &'t str) -> &'t str {
+        let mut characters = text.chars();
+        let (first, second) = (characters.next(), characters.next());
+        if let (Some(fill), Some(align)) = (first, second.and_then(alignment)) {
+            self.fill = fill;
+            self.align = Some(align);
+            &text[fill.len_utf8() + 1..]
+        } else if let Some(align) = first.and_then(alignment) {
+            self.align = Some(align);
+            &text[1..]
+        } else {
+            text
+        }
+    }
 }
 
 /// The alignment `letter` writes.
@@ -216,7 +223,7 @@ fn alignment(letter: char) -> Option<Align> {
 /// The digits `text` begins with, as a number, and what is after them. It is
 /// `None` where the library refuses them: a number above the greatest `int`,
 /// or more digits than that one has, 10, though the first ones be zeros.
-fn count(text: &str) -> Option<(Option<usize>, &str)> {
+pub(crate) fn count(text: &str) -> Option<(Option<usize>, &str)> {
     let end = text
         .find(|letter: char| !letter.is_ascii_digit())
         .unwrap_or(text.len());
@@ -477,7 +484,7 @@ fn pad_number(out: &mut String, start: usize, digits: usize, spec: &Spec) {
 }
 
 /// Fills the field that begins at `start` and holds `length` characters.
-fn pad(out: &mut String, start: usize, length: usize, unless_told: Align, spec: &Spec) {
+pub(crate) fn pad(out: &mut String, start: usize, length: usize, unless_told: Align, spec: &Spec) {
     let left_over = spec.width.saturating_sub(length);
     if left_over == 0 {
         return;

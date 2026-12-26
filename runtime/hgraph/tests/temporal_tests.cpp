@@ -1,6 +1,8 @@
 // Unit tests of core's native scalar operators of the temporal types
 // (temporal.h), against the observations core's scalar contract lists
-// (`spec/scalar-operators.md`, OPS-10) and the ends of each type's range.
+// (`spec/scalar-operators.md`, OPS-10) and the ends of each type's range, and by
+// a table shared with Rust.
+#include <hglrt/conversions.h>
 #include <hglrt/temporal.h>
 #include <hglrt/value_text.h>
 
@@ -10,13 +12,18 @@
 
 #include <spdlog/sinks/ostream_sink.h>
 
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <format>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -57,7 +64,122 @@ hglrt::civil_datetime civil(year_month_day day, int hour = 0, int minute = 0) {
     return hglrt::civil_datetime{day, hour, minute};
 }
 
+/// The cases shared with the Rust crate `hgl_value_rules`, as one string. The
+/// file says what a row is.
+constexpr const char* shared_cases =
+#include "temporal_cases.inc"
+    ;
+
+/// A value as a row writes it: the count of a date, a time, an instant or a
+/// duration, or the bits of an `f64`, any NaN as `nan`.
+std::string written(i64 count) {
+    return std::to_string(count);
+}
+std::string written(duration value) {
+    return written(i64{value.count()});
+}
+std::string written(hglrt::date value) {
+    return written(i64{sys_days{value}.time_since_epoch().count()});
+}
+std::string written(hglrt::datetime value) {
+    return written(duration{value.time_since_epoch()});
+}
+std::string written(const hglrt::civil_datetime& value) {
+    return written(value.epoch_microseconds());
+}
+std::string written(f64 value) {
+    return std::isnan(value) ? "nan" : std::format("0x{:016x}", std::bit_cast<std::uint64_t>(value));
+}
+
+/// The result of a row's operation on its operands, or the name that the table
+/// gives its failure.
+std::string result_of(const std::string& operation, const std::string& left, const std::string& right) {
+    const auto count = [](const std::string& text) { return i64{std::stoll(text)}; };
+    const auto real = [](const std::string& text) { return std::bit_cast<f64>(std::stoull(text, nullptr, 16)); };
+    const auto time = [&](const std::string& text) { return duration{count(text)}; };
+    const auto date = [&](const std::string& text) {
+        return hglrt::date{sys_days{days{static_cast<int>(count(text))}}};
+    };
+    const auto instant = [&](const std::string& text) { return hglrt::datetime{time(text)}; };
+    const auto local = [&](const std::string& text) {
+        return hglrt::civil_datetime::from_epoch_microseconds(count(text));
+    };
+    const auto apply = [&]() -> std::string {
+        if (operation == "negate") return written(hglrt::neg__duration(time(left)));
+        if (operation == "add") return written(hglrt::add__duration_duration(time(left), time(right)));
+        if (operation == "subtract") return written(hglrt::sub__duration_duration(time(left), time(right)));
+        if (operation == "multiply") return written(hglrt::mul__duration_i64(time(left), count(right)));
+        if (operation == "multiply_f64") return written(hglrt::mul__duration_f64(time(left), real(right)));
+        if (operation == "divide") return written(hglrt::div__duration_i64(time(left), count(right)));
+        if (operation == "divide_f64") return written(hglrt::div__duration_f64(time(left), real(right)));
+        if (operation == "ratio") return written(hglrt::div__duration_duration(time(left), time(right)));
+        if (operation == "floor_divide") {
+            return written(hglrt::floordiv__duration_duration(time(left), time(right)));
+        }
+        if (operation == "modulo") return written(hglrt::mod__duration_duration(time(left), time(right)));
+        if (operation == "datetime_add") {
+            return written(hglrt::add__datetime_duration(instant(left), time(right)));
+        }
+        if (operation == "datetime_subtract") {
+            return written(hglrt::sub__datetime_duration(instant(left), time(right)));
+        }
+        if (operation == "datetime_since") {
+            return written(hglrt::sub__datetime_datetime(instant(left), instant(right)));
+        }
+        if (operation == "civil_add") {
+            return written(hglrt::add__civil_datetime_duration(local(left), time(right)));
+        }
+        if (operation == "civil_subtract") {
+            return written(hglrt::sub__civil_datetime_duration(local(left), time(right)));
+        }
+        if (operation == "civil_since") {
+            return written(hglrt::sub__civil_datetime_civil_datetime(local(left), local(right)));
+        }
+        if (operation == "date_add") return written(hglrt::add__date_duration(date(left), time(right)));
+        if (operation == "date_subtract") return written(hglrt::sub__date_duration(date(left), time(right)));
+        if (operation == "date_since") return written(hglrt::sub__date_date(date(left), date(right)));
+        if (operation == "date_at") {
+            return written(hglrt::add__date_time(date(left), hglrt::time{count(right)}));
+        }
+        if (operation == "date_in_utc") return written(hglrt::convert_date<hglrt::datetime>(date(left)));
+        if (operation == "datetime_date") {
+            return written(hglrt::convert_datetime<hglrt::date>(instant(left)));
+        }
+        throw std::invalid_argument("no operation of a row: " + operation);
+    };
+    std::string found;
+    const auto code = code_raised([&] { found = apply(); });
+    if (code == "numeric.out_of_range") {
+        return "OutOfRange";
+    }
+    if (code == "numeric.division_by_zero") {
+        return "ZeroDivisor";
+    }
+    return code.value_or(found);
+}
+
 } // namespace
+
+TEST_CASE("the shared cases hold (OPS-1, OPS-4, OPS-10, OPS-13)") {
+    std::istringstream lines{shared_cases};
+    int rows = 0;
+    for (std::string line; std::getline(lines, line);) {
+        if (line.empty() || line.starts_with('#')) {
+            continue;
+        }
+        // The operation, one operand or two, and the result.
+        std::istringstream row{line};
+        std::vector<std::string> words;
+        for (std::string word; row >> word;) {
+            words.push_back(word);
+        }
+        CAPTURE(line);
+        REQUIRE((words.size() == 3 || words.size() == 4));
+        CHECK(result_of(words[0], words[1], words.size() == 4 ? words[2] : "") == words.back());
+        ++rows;
+    }
+    CHECK(rows > 500);
+}
 
 TEST_CASE("a duration's arithmetic is exact and checked (OPS-1, OPS-10)") {
     CHECK(hglrt::add__duration_duration(5min, 30s) == 330s);

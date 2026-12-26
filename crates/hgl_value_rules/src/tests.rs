@@ -3,6 +3,8 @@
 
 use super::*;
 
+/// Dates, times and durations.
+mod temporal;
 /// The texts, and what `write` writes.
 mod text;
 
