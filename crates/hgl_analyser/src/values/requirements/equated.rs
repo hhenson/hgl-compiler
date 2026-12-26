@@ -31,8 +31,8 @@ impl Typer<'_> {
     }
 
     /// GEN-3: what each positive equality of the `requires` of `declaration`,
-    /// whose parameters are `generics`, lets settle: a value parameter that is
-    /// one side of it, with the parameters that the other side names.
+    /// whose parameters are `generics`, lets settle: a lone value parameter
+    /// or one inferred inside a type pattern, with all the inputs it needs.
     pub(in crate::values) fn equated_parameters(
         &self,
         declaration: &Declaration,
@@ -55,15 +55,37 @@ impl Typer<'_> {
                 continue;
             };
             for (follows, other) in [(&left, &right), (&right, &left)] {
-                let Some(index) = follows.named_type().then(|| parameter(follows)).flatten() else {
+                if let Some(index) = follows.named_type().then(|| parameter(follows)).flatten() {
+                    let mut sources = Vec::new();
+                    other.visit(|part| {
+                        sources.extend(parameter(part));
+                        true
+                    });
+                    equated.push((index, sources));
+                    continue;
+                }
+                // GEN-3c: S == Box<flag> can give flag once S is known.
+                // Match the pattern with itself to identify just the slots
+                // unification can infer, excluding computed expressions.
+                let written = |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
+                let (Some(pattern), Some(actual)) = (written(follows), written(other)) else {
                     continue;
                 };
-                let mut sources = Vec::new();
-                other.visit(|part| {
-                    sources.extend(parameter(part));
-                    true
-                });
-                equated.push((index, sources));
+                let mut inferred = vec![None; generics.len()];
+                super::super::unification::infer(&pattern.ty, &pattern.ty, generics, &mut inferred);
+                let mentions = super::super::inference::mentions;
+                for (index, value) in inferred.into_iter().enumerate() {
+                    if value.is_none() {
+                        continue;
+                    }
+                    // The opposite side must be known, and the pattern may
+                    // have just one missing slot (quantifiers::equality).
+                    let inputs = (0..generics.len()).filter(|&i| {
+                        let at = [generics[i].at];
+                        mentions(&actual.ty, &at) || i != index && mentions(&pattern.ty, &at)
+                    });
+                    equated.push((index, inputs.collect()));
+                }
             }
         }
         equated

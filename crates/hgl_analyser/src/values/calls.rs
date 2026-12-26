@@ -31,7 +31,7 @@ use super::inference::{
 };
 use super::lifting::{fill_type, settle_type};
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
-use super::unification::{bare_parameter, is_unsaid, tuple_pack_cardinality, type_pack};
+use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -109,8 +109,9 @@ struct ReadCall<'c> {
     result_fallback: Option<(&'c Type, &'c Type)>,
     /// The default of each generic value parameter that has one (GEN-2).
     defaults: Vec<Option<Constant>>,
-    /// The parameters that are left to their own defaults, so far.
-    taken: Vec<usize>,
+    /// GEN-2d: what the call and its requirements bound before any
+    /// defaults, kept only when a law is unstated.
+    bound: Vec<bool>,
     /// The defaults that rest on a law the call leaves unstated (GEN-18b).
     unstated: Vec<usize>,
     /// What was inferred, before a call that waits puts its defaults
@@ -142,6 +143,16 @@ struct Unstated {
     left: Vec<usize>,
     /// These wait: a default is last of all (GEN-8d).
     waiting: Vec<usize>,
+}
+
+/// GEN-2d: an equality that used a default is itself a fallback. Keep
+/// these apart from bindings that can prevent a default being taken.
+fn before_defaults(found: &[Option<Argument>], fallback: &[bool]) -> Vec<bool> {
+    found
+        .iter()
+        .zip(fallback)
+        .map(|(value, fallback)| value.is_some() && !fallback)
+        .collect()
 }
 
 /// What a generic call has yet to wait for before it is judged.
@@ -443,10 +454,13 @@ impl<'a> Typer<'a> {
         }
         let taken = read.omitted.defaults();
         let unstated = self.unstated_laws(call.callee, signature, &read.arguments, &taken);
-        let inferred = if unstated.is_empty() {
-            Vec::new()
+        let (inferred, bound) = if unstated.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            read.found.clone()
+            (
+                read.found.clone(),
+                before_defaults(&read.found, &read.omitted.fallback),
+            )
         };
         let read = ReadCall {
             read,
@@ -456,7 +470,7 @@ impl<'a> Typer<'a> {
             written_pack,
             result_fallback,
             defaults,
-            taken,
+            bound,
             unstated,
             inferred,
             late,
@@ -672,18 +686,11 @@ impl<'a> Typer<'a> {
                 &mut read.read.found,
             );
         }
-        let arguments = read.read.arguments;
         if computed && !read.faulty && self.results.diagnostics.len() == read.reported {
-            let resolved = &*read.read.omitted.resolved;
-            let known = (&*read.read.found, &*read.inferred, resolved);
-            let laws = (&*read.unstated, &*read.taken);
-            let place = (read.late, true);
-            let left = self
-                .unstated_left(callee, signature, &arguments, laws, known, place)
-                .left;
-            self.report_unstated_defaults(name, callee, signature, &arguments, &left);
+            let left = self.unstated_left(call, &read, read.late, true).left;
+            self.report_unstated_defaults(name, callee, signature, &read.read.arguments, &left);
         }
-        (unread_call_kind(arguments), Type::Unknown)
+        (unread_call_kind(read.read.arguments), Type::Unknown)
     }
 
     /// The phases of a generic call whose arguments are read: its type
@@ -954,6 +961,10 @@ impl<'a> Typer<'a> {
             }
         }
         let omitted = settle(self, &defaults, found);
+        if !read.unstated.is_empty() {
+            // A pack may have supplied another binding before defaults.
+            read.bound = before_defaults(found, &omitted.fallback);
+        }
         let mut defaulted = omitted.defaults();
         self.function_law_defaults(call.callee, signature, arguments, &defaulted, found);
         // GEN-18b, condition 5: a law that the body does not state has no
@@ -984,9 +995,6 @@ impl<'a> Typer<'a> {
         defaulted.extend(omitted.defaults());
         defaulted.sort_unstable();
         defaulted.dedup();
-        read.taken.clone_from(&defaulted);
-        read.taken
-            .retain(|&index| omitted.defaulted[index] || !omitted.resolved[index]);
         self.generic_values(name, callee, generics, (&[], &defaulted), found);
     }
 
@@ -1060,28 +1068,14 @@ impl<'a> Typer<'a> {
         read: &mut ReadCall<'_>,
         waits: Waits,
     ) -> Unstated {
-        let judged = |read: &ReadCall<'_>, late| {
-            self.unstated_left(
-                call.callee,
-                call.signature,
-                &read.read.arguments,
-                (&read.unstated, &read.taken),
-                (
-                    &read.read.found,
-                    &read.inferred,
-                    &read.read.omitted.resolved,
-                ),
-                (late, false),
-            )
-        };
         if !read.unstated.is_empty() && !(waits.pack || waits.values) {
-            for index in judged(read, false).waiting {
+            for index in self.unstated_left(call, read, false, false).waiting {
                 if read.read.found[index].is_none() {
                     read.read.found[index] = read.inferred[index].clone();
                 }
             }
         }
-        let unstated = judged(read, read.late);
+        let unstated = self.unstated_left(call, read, read.late, false);
         // GEN-8: what follows such a law is as unresolved as the law is.
         for &index in &unstated.left {
             read.read.found[index] = None;
@@ -2655,85 +2649,25 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// GEN-18b, condition 5: which of [`Self::unstated_laws`] the call leaves
-    /// so for good, of a call where `taken` are left to their own defaults. A
-    /// default is last of all (GEN-8d), so one is left out that an equality of
-    /// the callee's `requires` settles, or that something still to be known may
-    /// settle: the place, where the result names the parameter; an argument
-    /// that waits for the types of an instance, or that a spread still
-    /// `computed` may give, where its pattern does; or a parameter so open that
-    /// an equality makes it follow.
-    ///
-    /// With them is each parameter whose one value is such a law's: `k` of
-    /// `law == k`, or of `const k: bool = law`. `resolved` is what the
-    /// `requires` and the defaults gave, not the call. Those that something may
-    /// still settle, or that follow such a one, are [`Unstated::waiting`].
+    /// GEN-18b condition 5, GEN-8: the laws and their dependents that no
+    /// later binding can settle. A computed spread or a place still open
+    /// may supply an argument before any default is taken (GEN-8d).
     fn unstated_left(
         &self,
-        callee: (usize, usize),
-        signature: &Signature,
-        arguments: &[hir::Argument],
-        (unstated, taken): (&[usize], &[usize]),
-        (found, inferred, resolved): (&[Option<Argument>], &[Option<Argument>], &[bool]),
-        (place_unknown, computed): (bool, bool),
+        call: FunctionCall<'_, 'a>,
+        read: &ReadCall<'_>,
+        place_unknown: bool,
+        computed: bool,
     ) -> Unstated {
-        if unstated.is_empty() {
+        if read.unstated.is_empty() {
             return Unstated::default();
         }
+        let FunctionCall {
+            callee, signature, ..
+        } = call;
+        let arguments = &read.read.arguments;
         let generics = &signature.generics;
         let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
-        let mut found: Vec<_> = found
-            .iter()
-            .zip(inferred)
-            .map(|(found, inferred)| found.clone().or_else(|| inferred.clone()))
-            .collect();
-        self.function_law_defaults(callee, signature, arguments, taken, &mut found);
-        // What each parameter may take its value from: the other side of an
-        // equality, or what its own default reads.
-        let mut sources = self.equated_parameters(declaration, generics);
-        let equalities = sources.len();
-        for &index in taken {
-            if let Some(default) = generic_default(self.env.program, declaration, &generics[index])
-            {
-                let reads = default.generic_reads(self.env.program);
-                let read = reads.filter_map(|at| generics.iter().position(|own| own.at == at));
-                sources.push((index, read.collect()));
-            }
-        }
-        // The unknown value of a law that is now without one is no value of
-        // what followed it, which would give it back to the law. One that the
-        // call gives, or that a type still to be known does, stays (ERR-9).
-        let provisional = |index: usize, value: &Option<Argument>| {
-            resolved.get(index) == Some(&true)
-                && matches!(value, Some(Argument::Constant(constant))
-                    if matches!(constant.value, ConstantValue::Unknown) && !is_unsaid(constant))
-        };
-        let mut valueless = vec![false; generics.len()];
-        for &index in unstated {
-            // An equality may already have given the law back its own
-            // unknown value through a default. Retry it below (#3187).
-            if provisional(index, &found[index]) {
-                found[index] = None;
-            }
-            valueless[index] = found[index].is_none();
-        }
-        // Each pass follows one more link of a chain, `law == k && k == j`.
-        for _ in 0..sources.len() {
-            for (index, (follows, from)) in sources.iter().enumerate() {
-                // GEN-8d: where k took its own default, only that default
-                // can have read the law. `law == k` may bind the law from k.
-                if index < equalities && taken.contains(follows) {
-                    continue;
-                }
-                if provisional(*follows, &found[*follows])
-                    && from.iter().any(|&source| valueless[source])
-                {
-                    found[*follows] = None;
-                    valueless[*follows] = true;
-                }
-            }
-        }
-        self.generic_value_equalities(declaration, generics, &mut found);
         let in_instance = !self.env.signature.generics.is_empty();
         let late = |slot: usize| {
             let mut given = arguments
@@ -2746,31 +2680,79 @@ impl<'a> Typer<'a> {
                         || in_instance && waiting_for_part(self, &argument.value)
                 })
         };
-        let mut unsettled: Vec<bool> = generics
-            .iter()
-            .map(|generic| {
-                let own = [generic.at];
-                let result = signature.result.as_ref();
-                let mut parameters = signature.parameters.iter().enumerate();
-                place_unknown && result.is_some_and(|result| mentions(result, &own))
-                    || parameters
-                        .any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot))
-            })
-            .collect();
-        // GEN-8d, GEN-18b: an equality or default can settle a parameter
-        // later only if every input it still lacks can be supplied. A wait
-        // for one input cannot supply another, or break a cycle (#3187).
-        for _ in 0..sources.len() {
-            for (follows, from) in &sources {
-                unsettled[*follows] |= from.iter().any(|&source| unsettled[source])
-                    && from
-                        .iter()
-                        .all(|&source| found[source].is_some() || unsettled[source]);
+        let mut possible = read.bound.clone();
+        for (generic, bound) in generics.iter().zip(&mut possible) {
+            let own = [generic.at];
+            let result = signature.result.as_ref();
+            let mut parameters = signature.parameters.iter().enumerate();
+            *bound |= place_unknown && result.is_some_and(|result| mentions(result, &own))
+                || parameters.any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot));
+        }
+
+        // GEN-3c: an equality needs every operand. A cycle cannot supply
+        // its own first binding. Equalities with no inputs have already
+        // been judged when the arguments were read.
+        let mut sources = self.equated_parameters(declaration, generics);
+        sources.retain(|(_, inputs)| !inputs.is_empty());
+        loop {
+            let mut changed = false;
+            for (slot, inputs) in &sources {
+                if !possible[*slot] && inputs.iter().all(|&i| possible[i]) {
+                    possible[*slot] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // GEN-2d.2-4: reserve every default together, including one blocked
+        // on another input. After this point an equality can only supply
+        // a parameter without a default. Keep its other links for GEN-8
+        // so a cycle beside an unstated law is reported with that law.
+        let mut affected = vec![false; generics.len()];
+        for &index in &read.unstated {
+            affected[index] = !read.bound[index];
+        }
+        let equalities = sources.len();
+        let mut defaulted = vec![false; generics.len()];
+        for (index, generic) in generics.iter().enumerate() {
+            if possible[index] {
+                continue;
+            }
+            if let Some(default) = generic_default(self.env.program, declaration, generic) {
+                defaulted[index] = true;
+                if !affected[index] {
+                    let reads = default.generic_reads(self.env.program);
+                    let inputs =
+                        reads.filter_map(|at| generics.iter().position(|own| own.at == at));
+                    sources.push((index, inputs.collect()));
+                }
+            }
+        }
+        loop {
+            let mut changed = false;
+            for (index, (slot, inputs)) in sources.iter().enumerate() {
+                if !possible[*slot]
+                    && (index >= equalities || !defaulted[*slot])
+                    && inputs.iter().all(|&i| possible[i])
+                {
+                    possible[*slot] = true;
+                    changed = true;
+                }
+                if !affected[*slot] && !read.bound[*slot] && inputs.iter().any(|&i| affected[i]) {
+                    affected[*slot] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         let (left, waiting) = (0..generics.len())
-            .filter(|&index| valueless[index] || unstated.contains(&index))
-            .partition(|&index| valueless[index] && found[index].is_none() && !unsettled[index]);
+            .filter(|&index| affected[index])
+            .partition(|&index| !possible[index]);
         Unstated { left, waiting }
     }
 

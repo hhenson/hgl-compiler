@@ -366,33 +366,94 @@ fn a_law_cannot_wait_for_an_equality_with_an_unbound_operand() {
     assert!(given.findings.is_empty(), "{}", given.report);
 }
 
-/// GEN-7a, GEN-8d, GEN-18b condition 5: knowing `m` cannot break a cycle
-/// between a default and the equality that would give the law (#3187).
+/// GEN-3c, GEN-8d: the instance gives both k and S, and matching S
+/// against Box<other> then gives the last operand of the equality (#3187).
 #[test]
-fn a_law_cannot_wait_for_its_own_dependent_default() {
-    let source = format!(
+fn a_law_can_wait_for_a_binding_inside_a_type_pattern() {
+    for equality in ["S == Box<other>", "Box<other> == S"] {
+        let source = format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool, const other: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool \
+                requires law == (k && other) && {equality} => k\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n\
+             const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+             const fn from_int() -> bool => outer(sub, 1)\n\
+             const fn from_text() -> bool => outer(sub, \"a\")\n"
+        );
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    }
+}
+
+/// GEN-7a, GEN-8, GEN-18b condition 5: what a later argument cannot
+/// settle in an uncalled generic body is reported there (#3187).
+fn waiting_default(default: &str, requires: &str, argument: &str) -> String {
+    format!(
         "{WAITING}const fn f<const m: bool, const law: bool = associative(op), \
-            const k: bool = if m {{ law }} else {{ !law }}>(\
-            op: const fn(i64, i64) -> i64, b: Box<m>) -> i64 requires law == k => 1\n\
+            const k: bool = {default}>(op: const fn(i64, i64) -> i64, b: Box<{argument}>) \
+            -> i64{requires} => 1\n\
          const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> i64 \
             requires T in {{i64, str}} => f(op, wrap(x))\n"
-    );
+    )
+}
+
+/// GEN-2d.2, GEN-8d, GEN-18b.5: an independent default for k is taken
+/// together with law's default. Only an earlier binding can supply law.
+#[test]
+fn an_equality_cannot_replace_a_law_with_a_sibling_default() {
+    let default = "if m { true } else { false }";
+    let source = waiting_default(default, " requires law == k", "m");
     let checked = module(&source);
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/generic.unresolved");
     assert!(
-        checked.report.contains("leaves `law`, `k` unresolved"),
+        checked.report.contains("leaves `law` unresolved"),
         "{}",
         checked.report
     );
 
-    // GEN-8d: a default independent of the law can supply it through
-    // the same equality, both at the declaration and in an instance.
-    let independent = source.replace("if m { law } else { !law }", "if m { true } else { false }");
-    let given = module(&format!(
-        "{independent}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
-         const fn from_int() -> i64 => outer(sub, 1)\n\
-         const fn from_text() -> i64 => outer(sub, \"a\")\n"
-    ));
-    assert!(given.findings.is_empty(), "{}", given.report);
+    // Giving k directly or through the argument binds law before defaults.
+    for (given, from_text) in [
+        (
+            source.replace("f(op,", "f{k: true}(op,"),
+            [false, true, true],
+        ),
+        (
+            waiting_default(default, " requires law == k", "k").replace("f(op,", "f{m: true}(op,"),
+            [true, false, false],
+        ),
+    ] {
+        let checked = module(&format!(
+            "{given}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+             const fn from_int() -> i64 => outer(sub, 1)\n\
+             const fn from_text() -> i64 => outer(sub, \"a\")\n"
+        ));
+        assert!(checked.findings.is_empty(), "{given}: {}", checked.report);
+        for (caller, expected) in [("from_int", [true; 3]), ("from_text", from_text)] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            assert_eq!(flags(&checked, &instance, "f"), expected, "{given}");
+        }
+    }
+}
+
+/// GEN-2d.3, GEN-8, GEN-18b.5: knowing m cannot break either cycle.
+/// A blocked default that reads law also lacks a value before it is taken.
+#[test]
+fn a_law_and_a_cyclic_or_blocked_default_are_both_unresolved() {
+    for (default, requires) in [
+        ("if m { law } else { !law }", " requires law == k"),
+        ("if m { k } else { !k }", " requires law == k"),
+        ("(m == law)", ""),
+    ] {
+        let source = waiting_default(default, requires, "m");
+        let checked = module(&source);
+        assert_eq!(checked.findings.len(), 1, "{source}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+        assert!(
+            checked.report.contains("leaves `law`, `k` unresolved"),
+            "{source}: {}",
+            checked.report
+        );
+    }
 }
