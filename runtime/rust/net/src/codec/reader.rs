@@ -33,7 +33,7 @@ struct Node<'a> {
 #[derive(Clone, Copy)]
 enum State {
     Start,
-    Custom,
+    Custom(usize),
     Header(usize),
     Body(usize),
     Marker,
@@ -61,7 +61,7 @@ pub struct Reader<'a> {
     work: Workspace<Node<'a>>,
     head: [u8; 8],
     have: usize,
-    valid: bool,
+    error_offset: Option<usize>,
 }
 
 impl<'a> Reader<'a> {
@@ -72,7 +72,7 @@ impl<'a> Reader<'a> {
             work: Workspace::new(schema),
             head: [0; 8],
             have: 0,
-            valid: false,
+            error_offset: None,
         };
         reader.reset(mode);
         reader
@@ -83,29 +83,40 @@ impl<'a> Reader<'a> {
         self.work.reset();
         self.work.stack.push(Node::new(self.schema.root, mode));
         self.have = 0;
-        self.valid = true;
+        self.error_offset = None;
+    }
+
+    /// Zero-based byte offset in the whole message after a failed read
+    /// or finish (#3614). Points to the rejected marker, primitive, index,
+    /// UTF-8 sequence or custom item. End checks use the last byte, excess
+    /// input uses the first excess byte and truncation uses the EOF offset.
+    /// The first failure survives further calls until [Self::reset].
+    pub fn error_offset(&self) -> Option<usize> {
+        self.error_offset
     }
 
     /// Require an exact message boundary before publishing the result.
     pub fn finish(&mut self) -> Result<(), Error> {
-        if !self.valid {
+        if self.error_offset.is_some() {
             return Err(Error::Malformed("failed read"));
         }
         if self.work.stack.is_empty() {
             Ok(())
         } else {
-            self.valid = false;
+            self.error_offset = Some(self.work.total);
             Err(Error::Short)
         }
     }
 
     /// Accept the whole fragment. Reject excess bytes even in a later call.
     pub fn read(&mut self, bytes: &[u8], target: &mut dyn Target) -> Result<Progress, Error> {
-        if !self.valid {
+        if self.error_offset.is_some() {
             return Err(Error::Unexpected("failed read"));
         }
-        self.valid = false;
         let settings = self.schema.settings;
+        // Set the location before each fallible step so even an early
+        // return through `?` leaves the original error and its place intact.
+        self.error_offset = Some(settings.message_bytes);
         limit(
             self.work.total.saturating_add(bytes.len()),
             settings.message_bytes,
@@ -114,6 +125,13 @@ impl<'a> Reader<'a> {
         while !self.work.stack.is_empty() {
             let i = self.work.stack.len() - 1;
             let node = &mut self.work.stack[i];
+            let at = self.work.total;
+            self.error_offset = Some(match node.state {
+                State::Custom(start) => start,
+                State::Header(_) | State::Index(_) => at - self.have,
+                State::Key(_) | State::End => at.saturating_sub(1),
+                _ => at,
+            });
             match node.state {
                 State::End => {
                     target.event(Event::End)?;
@@ -134,7 +152,7 @@ impl<'a> Reader<'a> {
                     self.work.keys[i].previous.clear();
                     node.state = if self.schema.lookup(node.ty).is_some() {
                         self.work.scratch.fill(0);
-                        State::Custom
+                        State::Custom(at)
                     } else {
                         match node.ty {
                             Type::Bool => State::Header(1),
@@ -145,7 +163,7 @@ impl<'a> Reader<'a> {
                         }
                     };
                 }
-                State::Custom => {
+                State::Custom(_) => {
                     let codec = self
                         .schema
                         .lookup(node.ty)
@@ -177,7 +195,12 @@ impl<'a> Reader<'a> {
                     input = rest;
                     let left = left - chunk.len();
                     if node.ty == Type::Text {
-                        utf8(chunk, &mut self.head, &mut self.have, left == 0)?;
+                        let start = at - self.have;
+                        if let Err(offset) = utf8(chunk, &mut self.head, &mut self.have, left == 0)
+                        {
+                            self.error_offset = Some(start + offset);
+                            return Err(Error::Malformed("text"));
+                        }
                     }
                     target.event(Event::Chunk(chunk))?;
                     node.state = if left == 0 {
@@ -208,9 +231,10 @@ impl<'a> Reader<'a> {
             }
         }
         if !input.is_empty() {
+            self.error_offset = Some(self.work.total);
             return Err(Error::Malformed("trailing bytes"));
         }
-        self.valid = true;
+        self.error_offset = None;
         Ok(Progress {
             used: bytes.len(),
             done: self.work.stack.is_empty(),
@@ -305,8 +329,10 @@ impl<'a> Reader<'a> {
 }
 
 // Finish a split character first. Only an incomplete suffix (at most
-// three bytes) can remain after validating the rest in one pass.
-fn utf8(mut input: &[u8], buf: &mut [u8; 8], have: &mut usize, end: bool) -> Result<(), Error> {
+// three bytes) can remain after validating the rest in one pass. Count
+// error offsets from the start of the carried prefix, even across blocks.
+fn utf8(mut input: &[u8], buf: &mut [u8; 8], have: &mut usize, end: bool) -> Result<(), usize> {
+    let bytes = *have + input.len();
     while *have != 0 && !input.is_empty() {
         buf[*have] = input[0];
         *have += 1;
@@ -314,19 +340,19 @@ fn utf8(mut input: &[u8], buf: &mut [u8; 8], have: &mut usize, end: bool) -> Res
         match std::str::from_utf8(&buf[..*have]) {
             Ok(_) => *have = 0,
             Err(e) if e.error_len().is_none() => {}
-            Err(_) => return Err(Error::Malformed("text")),
+            Err(_) => return Err(0),
         }
     }
     if let Err(e) = std::str::from_utf8(input) {
         if e.error_len().is_some() {
-            return Err(Error::Malformed("text"));
+            return Err(bytes - input.len() + e.valid_up_to());
         }
         let tail = &input[e.valid_up_to()..];
         buf[..tail.len()].copy_from_slice(tail);
         *have = tail.len();
     }
     if end && *have != 0 {
-        return Err(Error::Malformed("text"));
+        return Err(bytes - *have);
     }
     Ok(())
 }

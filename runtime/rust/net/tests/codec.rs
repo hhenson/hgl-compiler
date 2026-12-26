@@ -41,6 +41,84 @@ fn open_compares_structure_in_declaration_order() {
 }
 
 #[test]
+fn qualified_identity_is_checked_at_open_only() {
+    // #3614, hgl_std#127 (190475, 190556). Hold fields and codec fixed.
+    use Type::*;
+    const FIELDS: &[(&str, Type<'_>)] = &[("ticks", I64)];
+    let price = |module, name| QualifiedStruct {
+        module,
+        name,
+        fields: FIELDS,
+    };
+    let local = price("shop.fx", "Price");
+    for (other, expected) in [
+        (price("shop.fx", "Price"), None),
+        (price("market", "Price"), Some("market.Price")),
+        (price("shop.fx", "Delay"), Some("shop.fx.Delay")),
+        (Struct(FIELDS), Some("struct()")),
+    ] {
+        for custom in [false, true] {
+            let left = [(local, &Ticks("ticks", 1) as &dyn Codec)];
+            let right = [(other, &Ticks("ticks", 1) as &dyn Codec)];
+            let a = Schema::new(
+                Optional(&local),
+                if custom { &left } else { &[] },
+                Settings::default(),
+            )
+            .unwrap();
+            let b = Schema::new(
+                Optional(&other),
+                if custom { &right } else { &[] },
+                Settings::default(),
+            )
+            .unwrap();
+            if let Some(expected) = expected {
+                let diff = a
+                    .compare(b.descriptor(a.fingerprint()).unwrap())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(diff.path, "$.item");
+                assert!(diff.local.contains("shop.fx.Price"));
+                assert!(diff.remote.contains(expected));
+            } else {
+                assert_eq!(a.fingerprint(), b.fingerprint());
+                assert_eq!(a.compare(b.descriptor([0; 8]).unwrap()), Ok(None));
+            }
+        }
+    }
+    let extended = schema(QualifiedStruct {
+        module: "shop.fx",
+        name: "Price",
+        fields: &[("ticks", I64), ("ask", Optional(&I64))],
+    });
+    let s = schema(local);
+    for (a, b) in [(&s, &extended), (&extended, &s)] {
+        let diff = a
+            .compare(b.descriptor(a.fingerprint()).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(diff.path, "$.ask");
+        assert!([diff.local.as_str(), diff.remote.as_str()].contains(&"<missing>"));
+    }
+    for bad in [
+        price("", "Price"),
+        price("shop", ""),
+        price("shop", "fx.Price"),
+        price("shop.", "Price"),
+    ] {
+        assert!(Schema::new(bad, &[], Settings::default()).is_err());
+    }
+    for mode in [Mode::Value, Mode::Delta] {
+        let value = fields([V::Int(7)]);
+        assert_eq!(
+            encode(&s, mode, value.clone(), 1),
+            encode(&schema(Struct(FIELDS)), mode, value.clone(), 1)
+        );
+        every_block(&s, mode, value);
+    }
+}
+
+#[test]
 fn canonical_fingerprints_and_bounded_fallback() {
     for (ty, expected) in [
         (Type::Bool, 0x7543_44f8_f6f4_b7ec_u64),
@@ -204,7 +282,10 @@ impl Target for Tree {
     fn event(&mut self, event: Event<'_>) -> Result<(), Error> {
         match event {
             Event::Begin(ty, _) => self.stack.push(match ty {
-                Type::Struct(_) | Type::List(..) | Type::Optional(_) => Build::Slots(vec![]),
+                Type::Struct(_)
+                | Type::QualifiedStruct { .. }
+                | Type::List(..)
+                | Type::Optional(_) => Build::Slots(vec![]),
                 Type::Set(_) | Type::Dict(..) => Build::Map(vec![], None),
                 Type::Text | Type::Bytes => Build::String(ty == Type::Text, vec![]),
                 _ => Build::Leaf(None),
@@ -291,9 +372,12 @@ fn decode(s: &Schema<'_>, mode: Mode, bytes: &[u8], chunk: usize) -> V {
 }
 
 fn every_block(s: &Schema<'_>, mode: Mode, value: V) {
+    // #3614. Factor 1 before the first write, including custom codecs.
+    let bound = s.encoded_len(mode, value.clone()).unwrap();
     let expected = encode(s, mode, value.clone(), 16 * 1024);
     for n in 1..=300 {
         let bytes = encode(s, mode, value.clone(), n);
+        assert_eq!(bytes.len(), bound, "block {n}");
         assert_eq!(bytes, expected);
         assert_eq!(decode(s, mode, &bytes, 301 - n), value);
     }
@@ -535,6 +619,8 @@ fn no_allocation_in_either_direction_after_setup() {
     let mut block = [0; 257];
     let ((), calls) = hgl_alloc_count::allocations(|| {
         for mode in [Mode::Value, Mode::Delta].into_iter().cycle().take(32) {
+            let bound = s.encoded_len(mode, value.clone()).unwrap();
+            let mut sent = 0;
             match mode {
                 Mode::Value => writer.start(value.clone()),
                 Mode::Delta => writer.take_delta(&mut Some(value.clone())).unwrap(),
@@ -542,12 +628,14 @@ fn no_allocation_in_either_direction_after_setup() {
             reader.reset(mode);
             loop {
                 let p = writer.write(&mut block).unwrap();
+                sent += p.used;
                 assert_eq!(reader.read(&block[..p.used], &mut target), Ok(p));
                 if p.done {
                     break;
                 }
             }
             reader.finish().unwrap();
+            assert_eq!(sent, bound);
         }
     });
     assert_eq!(target.bytes, 32 * 36_000);
@@ -588,6 +676,9 @@ impl Codec for Ticks {
     }
     fn format(&self) -> u32 {
         self.1
+    }
+    fn encoded_len(&self, _: Mode, _: &dyn Any) -> Result<Option<usize>, Error> {
+        Ok(Some(4))
     }
     fn write(&self, value: &dyn Any, state: &mut [u8], out: &mut [u8]) -> Result<Progress, Error> {
         Self::emit(value, state, out, 0)
@@ -769,6 +860,10 @@ fn stall_short_fill_and_overrun_are_terminal_errors() {
         let broken = Broken(used);
         let table = [(Type::I64, &broken as &dyn Codec)];
         let s = Schema::new(Type::I64, &table, Settings::default()).unwrap();
+        assert_eq!(
+            s.encoded_len(Mode::Value, V::Price(42)),
+            Err(Error::Malformed("missing codec size"))
+        );
         let mut w = Writer::new(&s);
         w.start(V::Price(42));
         let mut r = Reader::new(&s, Mode::Value);
@@ -784,6 +879,129 @@ fn stall_short_fill_and_overrun_are_terminal_errors() {
         assert_eq!(r.read(&[0; 2], &mut Counter::default()), error);
         assert!(r.finish().is_err());
         assert!(w.write(&mut [0; 3]).is_err());
+    }
+}
+
+#[test]
+fn size_metadata_is_checked_before_and_during_writes() {
+    // #3614. Deliberately give the writer one byte too few or too many.
+    struct SizedTicks(usize);
+    impl Codec for SizedTicks {
+        fn name(&self) -> &str {
+            "sized"
+        }
+        fn format(&self) -> u32 {
+            1
+        }
+        fn encoded_len(&self, mode: Mode, _: &dyn Any) -> Result<Option<usize>, Error> {
+            Ok(Some(if mode == Mode::Delta { self.0 } else { 4 }))
+        }
+        fn write(
+            &self,
+            value: &dyn Any,
+            state: &mut [u8],
+            out: &mut [u8],
+        ) -> Result<Progress, Error> {
+            Ticks::emit(value, state, out, 0)
+        }
+        fn read(
+            &self,
+            _: Mode,
+            _: &mut [u8],
+            _: &[u8],
+            _: &mut dyn Target,
+        ) -> Result<Progress, Error> {
+            unreachable!()
+        }
+    }
+    for n in [0, 3, 5, usize::MAX] {
+        let codec = SizedTicks(n);
+        let table = [(Type::I64, &codec as &dyn Codec)];
+        let s = Schema::new(Type::I64, &table, Settings::default()).unwrap();
+        assert_eq!(s.encoded_len(Mode::Value, V::Price(42)), Ok(4));
+        let size = s.encoded_len(Mode::Delta, V::Price(42));
+        if n == usize::MAX {
+            assert!(matches!(size, Err(Error::TooLong { .. })));
+            continue;
+        }
+        if n == 0 {
+            assert_eq!(size, Err(Error::Malformed("codec size")));
+        } else {
+            assert_eq!(size, Ok(n));
+        }
+        for split in 1..=5 {
+            let mut writer = Writer::new(&s);
+            writer.take_delta(&mut Some(V::Price(42))).unwrap();
+            let mut bytes = [0x55; 6];
+            let result = writer
+                .write(&mut bytes[..split])
+                .and_then(|p| writer.write(&mut bytes[p.used..]));
+            assert_eq!(result, Err(Error::Malformed("codec size")));
+            assert_eq!(bytes[n], 0x55);
+        }
+    }
+}
+
+#[test]
+fn rejected_bytes_have_absolute_offsets_at_every_split() {
+    // #3614. Same Malformed("bool"), distinct locations even in a single read.
+    use Type::*;
+    for (ty, bytes, expected, offset) in [
+        (
+            List(2, &Bool),
+            &[1, 2, 1, 0, 0][..],
+            Error::Malformed("bool"),
+            1,
+        ),
+        (
+            List(2, &Bool),
+            &[1, 0, 1, 2, 0],
+            Error::Malformed("bool"),
+            3,
+        ),
+        (
+            List(2, &Bool),
+            &[1, 0, 7],
+            Error::Malformed("entry marker"),
+            2,
+        ),
+        (Bool, &[1, 1], Error::Malformed("trailing bytes"), 1),
+        (
+            List(1, &Enum(&["a"])),
+            &[1, 0, 0, 0, 2],
+            Error::Malformed("enum case"),
+            1,
+        ),
+        (
+            Text,
+            &[0, 0, 0, 5, 0xe2, 0x82, 0xac, 0xc3, 0],
+            Error::Malformed("text"),
+            7,
+        ),
+        (
+            Text,
+            &[0, 0, 0, 3, b'a', 0xf0, 0x9f],
+            Error::Malformed("text"),
+            5,
+        ),
+        (I64, &[0, 1], Error::Short, 2),
+        (I64, &[], Error::Short, 0),
+    ] {
+        let s = schema(ty);
+        let mut r = Reader::new(&s, Mode::Value);
+        for split in 0..=bytes.len() {
+            r.reset(Mode::Value);
+            assert_eq!(r.error_offset(), None);
+            let mut target = Counter::default();
+            let result = r
+                .read(&bytes[..split], &mut target)
+                .and_then(|_| r.read(&bytes[split..], &mut target))
+                .and_then(|_| r.finish());
+            assert_eq!(result, Err(expected.clone()));
+            assert!(r.finish().is_err());
+            assert!(r.read(&[], &mut target).is_err());
+            assert_eq!(r.error_offset(), Some(offset), "{ty:?} at split {split}");
+        }
     }
 }
 
@@ -854,6 +1072,29 @@ fn limits_apply_before_untrusted_lengths_can_grow_state() {
         .is_err()
     );
     let s = Schema::new(Set(&Text), &[], small).unwrap();
+    let set = |text: &str| V::Map(Rc::new(vec![entry(V::Text(text.into()), Add, None)]));
+    assert_eq!(s.encoded_len(Mode::Value, set("a")), Ok(7));
+    assert_eq!(
+        s.encoded_len(Mode::Value, set("ab")),
+        Err(Error::TooLong { asked: 6, limit: 5 })
+    );
+    assert_eq!(
+        s.encoded_len(Mode::Value, set("abcd")),
+        Err(Error::TooLong { asked: 4, limit: 3 })
+    );
+    let tiny = Schema::new(
+        Set(&Text),
+        &[],
+        Settings {
+            message_bytes: 6,
+            ..small
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        tiny.encoded_len(Mode::Value, set("a")),
+        Err(Error::TooLong { asked: 7, limit: 6 })
+    );
     for (bytes, asked, limit) in [
         (&[1, 0, 0, 0, 2, 1, 2, 0][..], 6, 5),
         (&[1, 0, 0, 0, 0, 1], 2, 1),
@@ -969,6 +1210,8 @@ fn seeded_schedules_cuts_loss_replay_and_late_bytes() {
             row(round, fields([V::Text("€".repeat(step()).into())])),
             row(round + 1, fields([])),
         ]));
+        // #3614. Check the same bound with nonuniform output blocks.
+        let bound = s.encoded_len(mode, v.clone()).unwrap();
         let bytes = encode(&s, mode, v.clone(), 16384);
         let mut out = [0; 17];
         match mode {
@@ -982,16 +1225,20 @@ fn seeded_schedules_cuts_loss_replay_and_late_bytes() {
             assert!(p.done || p.used == n);
             assert_eq!(&out[..p.used], &bytes[sent..sent + p.used]);
             sent += p.used;
+            assert!(sent <= bound);
             if p.done {
                 break;
             }
         }
         assert_eq!(sent, bytes.len());
+        assert_eq!(sent, bound);
         // Every possible cut, including a wholly lost message.
         for cut in 0..bytes.len() {
             reader.reset(mode);
             reader.read(&bytes[..cut], &mut Counter::default()).unwrap();
+            assert_eq!(reader.error_offset(), None);
             assert_eq!(reader.finish(), Err(Error::Short));
+            assert_eq!(reader.error_offset(), Some(cut));
         }
         for _ in 0..2 {
             reader.reset(mode);
