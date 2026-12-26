@@ -13,6 +13,7 @@ const BLOCK: usize = 192;
 const HEADER: usize = frame::HEADER_LEN + mux::HEADER;
 // The largest control is an offer with three further u32 fields.
 const CONTROL: usize = HEADER + 12;
+const URGENT: usize = 32;
 const IDLE: u32 = 20;
 
 fn settings() -> Settings {
@@ -36,7 +37,7 @@ fn settings() -> Settings {
             block_bytes: BLOCK,
             channels: 8,
             window: 1024,
-            queue_bytes: BLOCK + CONTROL,
+            queue_bytes: BLOCK + CONTROL + HEADER + URGENT,
             control_bytes: CONTROL,
             ..Default::default()
         },
@@ -380,7 +381,7 @@ fn recover_and_transfer(seed: u64) {
     }
 }
 
-// #3546.3 and #3530.3. From eligibility, Q plus at most one turn
+// #3546.3 and #3530.3. Without a dedicated slot, Q plus at most one turn
 // per predecessor plus the entire small turn. Control is in reverse.
 // With one tick in flight, the last byte written in tick t is read at
 // t+1. The first write is in tick zero, so ceil(bytes/rate) includes it.
@@ -415,6 +416,98 @@ fn urgent(seed: u64) {
         assert!(pair.peers[0].streams[&id].remaining > 0);
     }
     assert!(receiver.beats.is_empty());
+}
+
+// #3546.3, hgl_std#134 §4. Use the actual mux admission bound for
+// scheduled blocks. Seven competing turns take longer than the bound.
+// With one tick of transit, a write in tick t arrives at t+1.
+fn periodic(seed: u64) {
+    let config = network::Settings {
+        spread: 0,
+        ..carrier()
+    };
+    let mut pair = Pair::new(seed, config);
+    pair.run(16);
+    let a = pair.connected();
+    let now = pair.net.now();
+    let sender = &mut pair.peers[0];
+    let drain = MS * settings().mux.queue_bytes.div_ceil(config.rate) as u32;
+    let slots = mux::UrgentSlots {
+        count: 1,
+        drain,
+        extra: Duration::ZERO,
+    };
+    let period = 2 * drain;
+    let bound = sender
+        .session
+        .admit_urgent(slots, 1, period, URGENT)
+        .unwrap();
+    assert_eq!(bound, period);
+    let small = sender.open(now);
+    for _ in 1..settings().mux.channels {
+        let id = sender.open(now);
+        sender.send(now, id, 1 << 20);
+    }
+    pair.run(32 + seed as usize % 12);
+    assert!(pair.peers[0].streams.values().all(|s| s.accepted));
+    for turn in 1..=3 {
+        let due = pair.net.now();
+        let sender = &mut pair.peers[0];
+        sender.streams.get_mut(&small).unwrap().remaining = URGENT;
+        sender.session.ready_urgent(due, small).unwrap();
+        pair.run(bound.as_millis() as usize);
+        pair.deliver();
+        assert_eq!(pair.peers[1].streams[&small].received, turn * URGENT);
+    }
+    assert_eq!(pair.connected(), a);
+    for (&id, stream) in &pair.peers[0].streams {
+        if id != small {
+            assert!(stream.remaining > 0 && pair.peers[1].streams[&id].received > 0);
+        }
+    }
+}
+
+#[test]
+fn admitted_turns_meet_the_scheduled_bound() {
+    replay(periodic);
+}
+
+// #3528.4, #3546.1, hgl_std#134 §3. The higher peer missed choice 2.
+// A late authenticated retry still retires 1 and its staged channel bytes.
+#[test]
+fn expired_retry_retires_the_channel_and_its_staged_write() {
+    for through in [2, u64::MAX] {
+        let mut pair = Pair::new(0, carrier());
+        pair.run(90);
+        let old = pair.connected();
+        let now = pair.net.now();
+        let high = &mut pair.peers[1];
+        let (_, session) = high.session.live().unwrap();
+        let id = high.open(now);
+        let s = &mut high.session;
+        let mut bytes = [0; BLOCK];
+        let n = s.prepare(now, old, &mut bytes, |_, _| panic!()).unwrap();
+        assert_eq!(n, HEADER);
+        let retry = link::Attempt {
+            from: high.other,
+            to: high.id,
+            number: 2,
+            replaces: Some(hgl_net::SessionId(through)),
+        };
+        s.opened(now, retry, Time::default()).unwrap();
+        assert_eq!(s.poll(), Some(Event::End(id, Reason::Replaced)));
+        assert_eq!(s.poll(), Some(Event::Dead(old, session)));
+        assert_eq!(s.poll(), Some(Event::Close(old)));
+        assert_eq!(s.poll(), Some(Event::Close(retry)));
+        if through == u64::MAX {
+            assert_eq!(s.poll(), Some(Event::Renew));
+            assert_eq!(s.deadline(), None);
+        }
+        assert_eq!(s.poll(), None);
+        assert!(s.written(now, old, n).is_err());
+        assert!(s.prepare(now, retry, &mut bytes, |_, _| panic!()).is_err());
+        assert_eq!(s.live(), None);
+    }
 }
 
 // #3546.5. The carrier can take an entire heartbeat in one tick.
