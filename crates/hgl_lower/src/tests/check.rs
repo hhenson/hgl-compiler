@@ -619,13 +619,8 @@ fn the_debug_check_panics_on_a_broken_run() {
     check::debug_run(&Ok(run), &site, 0);
 }
 
-/// Break each node invariant separately, starting from the same checked
-/// node (FN-3, TIME-3, TIME-4, FN-20, GEN-2, ERR-15).
-#[test]
-fn a_broken_node_fails_at_the_changed_fact() {
-    use crate::nodes::{Demand, Node, Selects, Work};
-
-    let program = program(&[("m.hgl", include_str!("fixtures/nodes/m.hgl"))]);
+fn checked_node(source: &str, name: &str) -> crate::nodes::Node {
+    let program = program(&[("m.hgl", source)]);
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let lowered = crate::lower(
         &program,
@@ -643,10 +638,20 @@ fn a_broken_node_fails_at_the_changed_fact() {
         .iter()
         .find(|node| {
             let (module, index) = node.of.declaration;
-            program.modules[module].declarations[index].name == "total"
+            program.modules[module].declarations[index].name == name
         })
         .unwrap();
     assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
+    node.clone()
+}
+
+/// Break each node invariant separately, starting from the same checked
+/// node (FN-3, TIME-3, TIME-4, FN-20, GEN-2, ERR-15).
+#[test]
+fn a_broken_node_fails_at_the_changed_fact() {
+    use crate::nodes::{Demand, Node, Selects, Work};
+
+    let node = checked_node(include_str!("fixtures/nodes/m.hgl"), "total");
     let breaks = |reason, change: fn(&mut Node)| {
         let mut copy = node.clone();
         change(&mut copy);
@@ -663,7 +668,7 @@ fn a_broken_node_fails_at_the_changed_fact() {
     });
     breaks("wrong admission", |node| {
         let Work::Handlers(handlers) = &mut node.work;
-        handlers[0].required.clear();
+        handlers[0].guards.clear();
     });
     breaks("selector names a non-input", |node| {
         let Work::Handlers(handlers) = &mut node.work;
@@ -671,7 +676,9 @@ fn a_broken_node_fails_at_the_changed_fact() {
     });
     breaks("invalid validity requirement", |node| {
         let Work::Handlers(handlers) = &mut node.work;
-        handlers[0].required.push(node.settings[0]);
+        handlers[0]
+            .guards
+            .push(crate::nodes::Guard::Valid(node.settings[0]));
     });
     breaks("check names a non-input", |node| {
         node.checks[0].reads.push(node.settings[0])
@@ -687,4 +694,130 @@ fn a_broken_node_fails_at_the_changed_fact() {
         check::nodes(&[node.clone(), node.clone()]),
         Err((1, "duplicate node id"))
     );
+}
+
+/// TYPE-8, TIME-3, CTRL-10. Both conditions reach lowering as `any`.
+#[test]
+fn any_conditions_survive_handler_checks() {
+    use crate::code::StatementKind;
+    use crate::nodes::{Guard, Work};
+    use hgl_analyser::{Scalar, Type};
+
+    let node = checked_node(
+        "module m
+fn choose(x: i64, const enabled: any, const take: any) -> i64 {
+    when enabled {
+        if take { return x }
+        return 0
+    }
+}
+",
+        "choose",
+    );
+    let Work::Handlers(handlers) = &node.work;
+    let handler = &handlers[0];
+    let Some(Guard::Holds(guard)) = handler.guards.last() else {
+        panic!("missing when condition")
+    };
+    let StatementKind::If(choice) = &handler.body.code.statements[0].kind else {
+        panic!("missing hook if")
+    };
+    assert_eq!(guard.typed().ty, Type::Scalar(Scalar::Any));
+    assert_eq!(choice.cond.typed().ty, Type::Scalar(Scalar::Any));
+}
+
+/// TYPE-8, EXPR-3, CTRL-10. Joining two `any` arms currently gives
+/// Unknown (#2122). The inferred local stays open when used as a condition.
+#[test]
+fn an_inferred_open_condition_survives_handler_checks() {
+    use crate::code::StatementKind;
+    use crate::nodes::Work;
+    use hgl_analyser::Type;
+
+    let node = checked_node(
+        "module m
+fn choose(x: bool, const p: any, const q: any) -> i64 {
+    when {
+        let c = if x { p } else { q }
+        if c { return 1 }
+        return 0
+    }
+}
+",
+        "choose",
+    );
+    let Work::Handlers(handlers) = &node.work;
+    let statements = &handlers[0].body.code.statements;
+    let StatementKind::Let { value, .. } = &statements[0].kind else {
+        panic!("missing inferred let")
+    };
+    let StatementKind::If(choice) = &statements[1].kind else {
+        panic!("missing hook if")
+    };
+    assert_eq!(value.typed().ty, Type::Unknown);
+    assert_eq!(choice.cond.typed().ty, Type::Unknown);
+}
+
+/// TIME-3, TIME-4, EXPR-3, CTRL-10, FN-7. Corrupt one lowered fact
+/// at a time, including actions in a nested branch.
+#[test]
+fn a_broken_handler_fails_at_the_changed_action() {
+    use crate::code::{StatementKind, Value};
+    use crate::nodes::{Guard, Handler, Wake, Work};
+    use hgl_analyser::{Scalar, Type};
+
+    let node = checked_node(include_str!("fixtures/nodes/code/m.hgl"), "describe");
+    let breaks = |reason, change: fn(&mut Handler)| {
+        let mut copy = node.clone();
+        let Work::Handlers(handlers) = &mut copy.work;
+        change(&mut handlers[0]);
+        assert_eq!(check::nodes(&[copy]), Err((0, reason)));
+    };
+    breaks("missing wake guard", |h| {
+        h.guards.remove(0);
+    });
+    breaks("wrong wake guard", |h| {
+        h.guards[0] = Guard::Woken(Wake::Timer)
+    });
+    breaks("late validity guard", |h| h.guards.swap(1, 4));
+    breaks("modification names a non-input", |h| {
+        h.guards[4] = Guard::Modified(vec![3])
+    });
+    breaks("non-boolean guard", |h| {
+        let Guard::Holds(Value::Typed(value)) = &mut h.guards[5] else {
+            panic!()
+        };
+        value.ty = Type::Scalar(Scalar::I64);
+    });
+    breaks("wrong condition count", |h| {
+        h.guards.pop();
+    });
+    breaks("invalid let local", |h| {
+        let StatementKind::Let { local, .. } = &mut h.body.code.statements[0].kind else {
+            panic!()
+        };
+        *local = 0;
+    });
+    fn choice(h: &mut Handler) -> &mut crate::code::Choice {
+        let StatementKind::If(choice) = &mut h.body.code.statements[2].kind else {
+            panic!()
+        };
+        choice
+    }
+    breaks("non-boolean if", |h| {
+        let Value::Typed(cond) = &mut choice(h).cond;
+        cond.ty = Type::Scalar(Scalar::I64);
+    });
+    breaks("invalid else if", |h| {
+        choice(h).otherwise = None;
+    });
+    breaks("invalid publication", |h| {
+        let StatementKind::Publish { to, .. } = &mut choice(h).then.statements[0].kind else {
+            panic!()
+        };
+        to.root = Some(0);
+    });
+    breaks("return missing leave", |h| {
+        choice(h).then.statements.pop();
+    });
 }

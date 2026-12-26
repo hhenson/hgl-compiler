@@ -1,6 +1,6 @@
 //! Lower each written node after instancing and collecting readers. A
 //! target sees the hooks that can run and their aggregate requirements.
-//! Typed bodies stay in the program or instance that owns them (#3002).
+//! Each hook keeps its code and the position of its typed source (#3002, #3296).
 
 use hgl_analyser::hir::{
     Body, EndpointOperation, Expectation, Expectations, Expr, ExprKind, Header, Hook, LocalId,
@@ -12,6 +12,8 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::{Timer, guard_inputs, is_input, is_reference};
+use crate::code::{Block, Lower, Value};
+use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::wire::{Read, ReadKind, Reading, readers::Readers};
 
@@ -54,11 +56,11 @@ pub struct Node {
     /// The node's preconditions in written order (FN-20).
     pub checks: Vec<Check>,
     /// The hook after initialisation, if written (TIME-5).
-    pub start: Option<Typed>,
+    pub start: Option<HookBody>,
     /// What an evaluation runs.
     pub work: Work,
     /// The last hook, if written (TIME-5).
-    pub stop: Option<Typed>,
+    pub stop: Option<HookBody>,
     /// First unlowerable statement, reported when the target reaches it.
     pub refusal: Option<Refusal>,
 }
@@ -182,7 +184,7 @@ pub enum Work {
 }
 
 /// A position in the owning body's top-level statements. This avoids
-/// copying whole hooks and borrowing another field of Lowered.
+/// borrowing another field of Lowered for later typed walks.
 #[derive(Debug, Clone, Copy)]
 pub struct Typed {
     /// The hook or cell declaration's location.
@@ -211,19 +213,60 @@ impl Typed {
     }
 }
 
+/// A written hook and its executable block (TIME-5). Typed walks for
+/// capability use and observers still consult the original body.
+#[derive(Debug, Clone)]
+pub struct HookBody {
+    /// Where the hook is written.
+    pub source: Typed,
+    /// Statements in execution order.
+    pub code: Block,
+}
+
+impl HookBody {
+    fn of(source: Typed, lower: &Lower) -> Self {
+        Self {
+            source,
+            code: lower.block(source.block(lower.body).0),
+        }
+    }
+}
+
+/// What must have woken the node (TIME-3, TIME-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    /// At least one active input.
+    Input,
+    /// The injected scheduler or alarm.
+    Timer,
+}
+
+/// One test on entry to a handler (TIME-3, TIME-4).
+#[derive(Debug, Clone)]
+pub enum Guard {
+    /// Test the cause saved on entry to the evaluation.
+    Woken(Wake),
+    /// Include even inputs already required by the node.
+    Valid(LocalId),
+    /// A publication on any of these inputs.
+    Modified(Vec<LocalId>),
+    /// A remaining condition evaluated here.
+    Holds(Value),
+}
+
 /// A handler that can run (TIME-3).
 #[derive(Debug, Clone)]
 pub struct Handler {
     /// The header's modification selector.
     pub selects: Selects,
-    /// Inputs and possibly out required valid, in test order.
-    pub required: Vec<LocalId>,
+    /// Entry tests in execution order.
+    pub guards: Vec<Guard>,
     /// The header explicitly asks for a scheduled wake.
     pub scheduled: bool,
     /// Positions of the remaining guards in the typed conjunction.
     pub conditions: Vec<usize>,
     /// The hook, including its place.
-    pub body: Typed,
+    pub body: HookBody,
 }
 
 /// Which publications the handler subscribes to (TIME-3).
@@ -237,13 +280,13 @@ pub enum Selects {
     None,
 }
 
-/// A handler with its typed guards and body borrowed for printing.
+/// A handler with the original expressions and statements for observer walks.
 pub struct When<'a> {
     /// The lowered handler.
     pub header: &'a Handler,
     /// Remaining conditions in header order.
     pub conditions: Vec<&'a Expr>,
-    /// The statements to execute.
+    /// The original statements for target-specific observations.
     pub body: &'a [Stmt],
 }
 
@@ -252,7 +295,7 @@ impl Handler {
     pub fn typed<'a>(&'a self, owner: &'a Body) -> When<'a> {
         let Stmt::Hook {
             condition, body, ..
-        } = &owner.statements[self.body.statement]
+        } = &owner.statements[self.body.source.statement]
         else {
             unreachable!("a handler position")
         };
@@ -266,6 +309,14 @@ impl Handler {
                 .collect(),
             body,
         }
+    }
+
+    /// All validity tests, in written order, before node-wide elision (TIME-4).
+    pub fn required(&self) -> impl Iterator<Item = LocalId> + '_ {
+        self.guards.iter().filter_map(|guard| match guard {
+            Guard::Valid(local) => Some(*local),
+            _ => None,
+        })
     }
 
     /// Whether this handler subscribes to the given input (TIME-4).
@@ -356,11 +407,25 @@ impl Nodes {
                         instance: instance.map(str::to_owned),
                         reads: None,
                     };
-                    let node = Node::lower(id, written.at, signature, body, checks);
+                    let copies = Copies::of(program, body);
+                    let mut add_variant = |number, reads: &[Reading]| {
+                        let lower = Lower {
+                            program,
+                            signature,
+                            body,
+                            copies: &copies,
+                            reads,
+                        };
+                        let of = NodeId {
+                            reads: number,
+                            ..id.clone()
+                        };
+                        nodes.push(Node::lower(of, written.at, &lower, checks));
+                    };
+                    add_variant(None, &[]);
                     for (number, reads) in readers.declared(module, index, instance).enumerate() {
-                        nodes.push(node.variant(number, reads));
+                        add_variant(Some(number), reads);
                     }
-                    nodes.push(node);
                 };
                 if !instances.instanced(program, module, index)
                     && let Some(Detail::Callable(signature)) = unit.details.get(index)
@@ -385,34 +450,9 @@ impl Nodes {
 }
 
 impl Node {
-    // ERR-15. A failing read (#2157) stays with the original readers.
-    fn variant(&self, number: usize, reads: &[Reading]) -> Self {
-        let mut variant = self.clone();
-        variant.of.reads = Some(number);
-        for reading in reads {
-            if let Some(input) = variant
-                .inputs
-                .iter_mut()
-                .find(|input| input.local == reading.parameter)
-            {
-                input.reads = reading
-                    .reads
-                    .iter()
-                    .filter(|read| matches!(read.kind, ReadKind::OrNull | ReadKind::Tagged))
-                    .cloned()
-                    .collect();
-            }
-        }
-        variant
-    }
-
-    fn lower(
-        of: NodeId,
-        at: Location,
-        signature: &Signature,
-        body: &Body,
-        expectations: Option<&Expectations>,
-    ) -> Self {
+    fn lower(of: NodeId, at: Location, lower: &Lower, expectations: Option<&Expectations>) -> Self {
+        let body = lower.body;
+        let signature = lower.signature;
         let mut settings = Vec::new();
         let mut inputs = Vec::new();
         let locals = body
@@ -495,10 +535,10 @@ impl Node {
                 }
                 Stmt::Hook {
                     hook: Hook::Start, ..
-                } => start = Some(typed),
+                } => start = Some(HookBody::of(typed, lower)),
                 Stmt::Hook {
                     hook: Hook::Stop, ..
-                } => stop = Some(typed),
+                } => stop = Some(HookBody::of(typed, lower)),
                 Stmt::Hook {
                     hook: Hook::When,
                     header: Some(header),
@@ -513,8 +553,14 @@ impl Node {
                         });
                         continue;
                     }
-                    let handler = Handler::of(header, condition.as_ref(), typed, body, signature);
-                    if timer.is_some() || !handler.needs_timer(!inputs.is_empty()) {
+                    if let Some(handler) = Handler::of(
+                        header,
+                        condition.as_ref(),
+                        typed,
+                        lower,
+                        &inputs,
+                        timer.is_some(),
+                    ) {
                         handlers.push(handler);
                     }
                 }
@@ -545,7 +591,7 @@ impl Node {
                 let required = !handlers.is_empty()
                     && handlers
                         .iter()
-                        .all(|handler| handler.required.contains(&local))
+                        .all(|handler| handler.required().any(|required| required == local))
                     && checks
                         .iter()
                         .all(|check| check.reads.is_empty() || check.reads.contains(&local));
@@ -560,7 +606,15 @@ impl Node {
                     } else {
                         Demand::None
                     },
-                    reads: Vec::new(),
+                    // ERR-15. Failing reads stay with the original readers (#2157).
+                    reads: lower
+                        .reads
+                        .iter()
+                        .filter(|reading| reading.parameter == local)
+                        .flat_map(|reading| &reading.reads)
+                        .filter(|read| matches!(read.kind, ReadKind::OrNull | ReadKind::Tagged))
+                        .cloned()
+                        .collect(),
                 }
             })
             .collect();
@@ -588,9 +642,10 @@ impl Handler {
         header: &Header,
         condition: Option<&Expr>,
         typed: Typed,
-        owner: &Body,
-        signature: &Signature,
-    ) -> Self {
+        lower: &Lower,
+        inputs: &[LocalId],
+        timer: bool,
+    ) -> Option<Self> {
         // TIME-3. Naming all inputs explicitly differs from modified().
         let parts = condition.map(Expr::conjuncts).unwrap_or_default();
         let mut selects = if header.selects {
@@ -598,7 +653,7 @@ impl Handler {
         } else {
             Selects::Every
         };
-        for part in parts {
+        for part in &parts {
             if let ExprKind::Endpoint {
                 operation: EndpointOperation::Modified,
                 inputs,
@@ -615,15 +670,41 @@ impl Handler {
         // admission, but valid(target) requires a designation.
         let mut required = header.required.clone();
         if !header.asks_valid {
-            required.retain(|&local| !is_reference(&owner.locals, Some(signature), local));
+            required
+                .retain(|&local| !is_reference(&lower.body.locals, Some(lower.signature), local));
         }
-        Self {
+        let mut handler = Self {
             selects,
-            required,
+            guards: Vec::new(),
             scheduled: header.scheduled,
             conditions: header.conditions.clone(),
-            body: typed,
+            body: HookBody::of(typed, lower),
+        };
+        let needs_timer = handler.needs_timer(!inputs.is_empty());
+        if timer {
+            handler.guards.push(Guard::Woken(if needs_timer {
+                Wake::Timer
+            } else {
+                Wake::Input
+            }));
+        } else if needs_timer {
+            return None;
         }
+        // TIME-4. The emitter can elide only the checks it actually made.
+        handler
+            .guards
+            .extend(required.into_iter().map(Guard::Valid));
+        for &position in &header.conditions {
+            let part = parts[position];
+            handler.guards.push(match &part.kind {
+                ExprKind::Endpoint {
+                    operation: EndpointOperation::Modified,
+                    inputs: named,
+                } => Guard::Modified(named.as_deref().unwrap_or(inputs).to_vec()),
+                _ => Guard::Holds(Value::of(part)),
+            });
+        }
+        Some(handler)
     }
 }
 

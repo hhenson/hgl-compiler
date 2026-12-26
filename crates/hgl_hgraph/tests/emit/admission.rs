@@ -161,3 +161,20 @@ fn mixed(x: i64) -> i64 {
         );
     }
 }
+
+/// TIME-3, TIME-4, FN-16 (#3296). Following inputs defers even the
+/// common validity tests to the handler, in header order.
+#[test]
+fn a_followed_result_preserves_written_validity_order() {
+    let unit = keyed_unit(
+        include_str!("../../../hgl_lower/src/tests/fixtures/nodes/code/m.hgl"),
+        "pick",
+    );
+    let pick = unit.split_once("// pick(").unwrap().1;
+    assert!(
+        pick.contains(
+            "::hglrt::fn_valid(b_hgl) && ::hglrt::fn_valid(a_hgl) && ::hglrt::fn_modified(side_hgl)"
+        ),
+        "{pick}"
+    );
+}

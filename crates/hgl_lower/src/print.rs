@@ -71,6 +71,8 @@ mod nodes;
 mod services;
 mod tests;
 
+#[cfg(test)]
+pub(crate) use nodes::node_headers;
 pub use nodes::nodes;
 
 /// The spaces each level of a child graph adds.
