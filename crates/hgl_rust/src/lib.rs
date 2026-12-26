@@ -126,9 +126,8 @@ pub struct Test {
     /// The first form the test needs that the target does not write yet.
     /// `None` for a test that can be run.
     pub blocked: Option<Diagnostic>,
-    /// Where each of its statements starts, in their order. The generated code
-    /// tells the test host the line of the statement it runs, a line of the HGL
-    /// source, and a failure is reported at the statement there.
+    /// Where each statement starts, in order. The generated test tells
+    /// the host its statement number, counting from one (ERR-1, TST-3).
     pub statements: Vec<Location>,
 }
 
