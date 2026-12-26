@@ -86,6 +86,7 @@ impl Emitter<'_> {
         let Some(field_types) = program.field_types(&value.ty) else {
             return self.missing_reason(value.at, &reasons::STRUCT_CONSTRUCTION);
         };
+        let one_field = read.members.len() == 1;
         let mut given = Vec::new();
         for argument in arguments {
             let Some(slot) = argument.parameter.filter(|&slot| slot < read.members.len()) else {
@@ -98,7 +99,9 @@ impl Emitter<'_> {
                 return "0".to_string();
             };
             let is_null = matches!(argument.value.kind, ExprKind::Literal(Value::Null));
-            let Some((text, wrapped_ty)) = self.adapt_recursive_field(
+            let Some((text, wrapped_ty)) = self.adapt_struct_field(
+                &value.ty,
+                one_field,
                 &field_types[slot],
                 &argument.value.ty,
                 is_null,
@@ -140,7 +143,7 @@ impl Emitter<'_> {
                         return "0".to_string();
                     };
                     self.expanding.push(key);
-                    let made = self.field_default(&default, field_type);
+                    let made = self.field_default(&value.ty, one_field, &default, field_type);
                     self.expanding.pop();
                     let Some(made) = made else {
                         return "0".to_string();
@@ -195,7 +198,13 @@ impl Emitter<'_> {
 
     /// TYPE-5: write the applied default in its own scope (UNIT-7).
     /// Empty collections and null also have the field type available here.
-    fn field_default(&mut self, value: &DefaultValue<'_>, field_type: &Type) -> Option<String> {
+    fn field_default(
+        &mut self,
+        struct_ty: &Type,
+        one_field: bool,
+        value: &DefaultValue<'_>,
+        field_type: &Type,
+    ) -> Option<String> {
         if !self.check_any_type(field_type, &value.ty, null_only(value), value.at) {
             return None;
         }
@@ -212,9 +221,48 @@ impl Emitter<'_> {
             return Some("::std::nullopt".to_string());
         }
         let written = self.write_default(value)?;
-        let (written, _) =
-            self.adapt_recursive_field(field_type, &value.ty, false, value.at, written)?;
+        let (written, _) = self.adapt_struct_field(
+            struct_ty, one_field, field_type, &value.ty, false, value.at, written,
+        )?;
         Some(written)
+    }
+
+    /// Adapts a C++ expression `text` of HGL type `arg_ty` for a field of
+    /// `struct_ty` whose HGL type is `field_type`.
+    ///
+    /// - TYPE-6, TYPE-4, TYPE-3: delegates `::hglrt::recursive<P>` fields to
+    ///   [`Emitter::adapt_recursive_field`].
+    /// - TYPE-4, TYPE-5, TYPE-8 (#3172): for a non-recursive one-field
+    ///   aggregate (such as `struct BoxAny { item: any }` or
+    ///   `struct OptAny { item: any? = null }`), wraps an argument of the
+    ///   struct's own value type in the field's C++ type so C++
+    ///   `[dcl.init.list]/3.2` aggregate-initialises the field instead of
+    ///   invoking the struct's copy/move constructor.
+    ///
+    /// Returns `(text, Some(cpp_ty))` when wrapped so [`Emitter::made_in_order`]
+    /// holds the temporary by value as `cpp_ty`.
+    #[allow(clippy::too_many_arguments)]
+    fn adapt_struct_field(
+        &mut self,
+        struct_ty: &Type,
+        one_field: bool,
+        field_type: &Type,
+        arg_ty: &Type,
+        is_null_literal: bool,
+        at: Location,
+        text: String,
+    ) -> Option<(String, Option<String>)> {
+        if recursive_payload(self.program, field_type).is_some() {
+            return self.adapt_recursive_field(field_type, arg_ty, is_null_literal, at, text);
+        }
+        if !one_field || is_null_literal {
+            return Some((text, None));
+        }
+        if *value_type(arg_ty) == *value_type(struct_ty) {
+            let field_cpp = self.written_type(field_type, at)?;
+            return Some((format!("{field_cpp}{{{text}}}"), Some(field_cpp)));
+        }
+        Some((text, None))
     }
 
     /// Adapts a C++ expression `text` of HGL type `arg_ty` for a struct field
