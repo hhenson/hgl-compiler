@@ -20,7 +20,7 @@ the mechanism is free. "(inference)" marks what no rule states. Section 9 names 
 | Rank order, one pass (6) | Kept; the assembler gives `seq` at start: rank first, then the order of wiring | The engine has no order of its own (G2) |
 | Every node visited each cycle (6) | A bitset by `seq`: only due pieces | 2.7 ns for each node present (E1): cost 4 |
 | A write calls its subscribers | Subscriber lists in the plan, marked after the body | The marks see the net change; one list serves every child |
-| Activity on the reader (15) | Kept; an input passive by declaration is not subscribed | A wasted visit costs a node visit (P2-5) |
+| Activity on the reader (15) | Kept; an input passive by declaration and never switched is not subscribed. One that is switched is, and the reader filters | A wasted visit costs a node visit (P2-5) |
 | Three times a node; a child's next time in four places (6, 25) | No child clock: one bit a level, one hint a node | Cost 4 |
 | A child made by builders, its inputs bound one by one (24, 26) | An image and constants of the template; nothing is bound | Costs 1 and 2 |
 | A fixed child starts inside its host's start (10) | Kept (G3, A2); of a `capture` only the first part | A failure ends the part, and a later one starts in the host's turn |

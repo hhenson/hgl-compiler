@@ -184,3 +184,27 @@ TEST_CASE("a value's text is that of the shared cases (FMT-4, FMT-5, OPS-6)") {
     }
     CHECK(rows > 500);
 }
+
+TEST_CASE("a precision has at most ten digits (FMT-4)") {
+    CHECK(by_library(".0000000001f", 0.5) == "0.5");
+    CHECK_THROWS_AS(by_library(".00000000001f", 0.5), fmt::format_error);
+    CHECK_THROWS_AS(by_library(".00000000001", std::string{"ab"}), fmt::format_error);
+}
+
+// FMT-4 wants as many digits as the precision says. fmt 12.1 makes at most 767,
+// from the first that is not zero on, and then adds too few zeros: a gap of this
+// target (docs/rules/core.md, FMT-4). hgl_value_rules gives them all.
+TEST_CASE("more than 767 digits are too few of them in fmt 12.1") {
+    const auto places = [](const std::string& specifier, f64 value) {
+        const auto text = by_library(specifier, value);
+        return text.substr(0, text.find('e')).size() - text.find('.') - 1;
+    };
+    CHECK(places(".767f", 0.5) == 767);
+    CHECK(places(".768f", 0.5) == 767);
+    CHECK(places(".766f", 1.5) == 766);
+    CHECK(places(".767f", 1.5) == 766);
+    CHECK(places(".800f", 1.5) == 799);
+    CHECK(places(".800f", 0.0) == 800);
+    CHECK(places(".800e", 1.5) == 800);
+    CHECK(places("#.768g", 0.5) == 767);
+}

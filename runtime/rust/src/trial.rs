@@ -38,9 +38,6 @@ thread_local! {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
         })
     };
-    /// The nodes that a test woke itself, and that did not run since: see
-    /// [`wakes_by_hand`].
-    static BY_HAND: RefCell<Vec<(InstanceId, u32)>> = const { RefCell::new(Vec::new()) };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };
     /// The state of the random numbers, and one of how many nodes waits.
@@ -63,33 +60,17 @@ pub(crate) fn counts() -> Counts {
     COUNTS.take()
 }
 
-/// Notes that the test itself wakes a node: that wake has no news. The next evaluation
-/// of the node is the one that is not asked.
-pub(crate) fn wakes_by_hand(instance: InstanceId, node: u32) {
-    BY_HAND.with_borrow_mut(|woken| woken.push((instance, node)));
-}
-
-/// An instance starts. Another run may have had one with its number.
-pub(crate) fn forgets_wakes_by_hand(instance: InstanceId) {
-    BY_HAND.with_borrow_mut(|woken| woken.retain(|(of, _)| *of != instance));
-}
-
 /// Asks a node that is due what a node that switches its inputs asks: whether one that
 /// is not passive has news, or its timer is due. For one that switches none the answer
 /// is yes, as it would not be due otherwise. So each kind of input whose news the
 /// filter does not know is found here. A node that only asks for its activity switches
-/// none.
+/// none. One that the test woke itself (`by_hand`) has no news, and is not asked.
 pub(crate) fn was_woken(
-    at: Option<(InstanceId, u32)>,
+    by_hand: bool,
     node: &NodeDesc,
     switches: bool,
     woke: impl FnOnce() -> bool,
 ) {
-    let by_hand = BY_HAND.with_borrow_mut(|woken| {
-        let before = woken.len();
-        woken.retain(|woken| Some(*woken) != at);
-        woken.len() < before
-    });
     if by_hand {
         return;
     }
@@ -175,4 +156,67 @@ pub(crate) fn starts(number: InstanceId) {
 /// The numbers of the members that started since the last call.
 pub(crate) fn numbers() -> Vec<InstanceId> {
     NUMBERS.take()
+}
+
+mod tests {
+    use std::sync::Arc;
+
+    use crate::common::given::WritesOnUpdate;
+    use crate::common::members::Act::Set;
+    use crate::common::members::{MAP, dict};
+    use crate::common::{Alone, Ticks, chained};
+    use crate::{FOREVER, Instance, Join, Sched, Wiring};
+
+    /// The first instances of two runs have one number. A wake by hand in one of them is
+    /// kept while the other starts and runs, and excuses no node of that one.
+    #[test]
+    fn a_wake_by_hand_is_of_its_run() {
+        let mut wiring = Wiring::new();
+        let source = wiring.node::<Ticks>(9, ());
+        let last = chained(&mut wiring, source, 3);
+        wiring.result(last);
+        let plan = Arc::new(wiring.plan());
+        let (source, last) = (source.node(), last.node());
+        let start = || {
+            let mut sched = Sched::new(5, FOREVER);
+            let made = Instance::start(&plan, 5, &mut sched);
+            (made.expect("it starts"), sched)
+        };
+
+        let (mut first, mut of_first) = start();
+        first.wake(source);
+        let (mut second, mut of_second) = start();
+        assert_eq!(first.id(), second.id());
+        second.wake(source);
+        second.cycle(6, &mut of_second).expect("the test woke it");
+        first.cycle(6, &mut of_first).expect("the test woke it");
+
+        first.wake(last);
+        second.add_due(plan.seq(last).expect("it is used"));
+        let failure = second.cycle(7, &mut of_second);
+        let said = failure.expect_err("nothing woke it").panic;
+        assert_eq!(said.as_deref(), Some("nothing woke `step`"));
+        first.cycle(7, &mut of_first).expect("the test woke it");
+    }
+
+    /// The members of a `map` have numbers of their own, and the second has that of the
+    /// first instance of a run. It runs before `last`, and has a node with the `seq` of
+    /// that.
+    #[test]
+    fn a_wake_by_hand_is_of_no_member() {
+        let mut wiring = Wiring::new();
+        let acts = vec![Set(0, 1), Set(1, 2), Set(2, 3)];
+        let who = dict(&mut wiring, vec![(0, acts)]);
+        let made = wiring.map(MAP, Join::Inner, (who,), |inner, (x,)| {
+            chained(inner, x, 20)
+        });
+        wiring.result(made);
+        let source = wiring.node::<Ticks>(9, ());
+        let last = chained(&mut wiring, source, 6);
+        wiring.node::<WritesOnUpdate>((), (last,));
+        let mut run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+        run.wake(who.node());
+        run.wake(last.node());
+        run.cycle(5).expect("the test woke both");
+    }
 }

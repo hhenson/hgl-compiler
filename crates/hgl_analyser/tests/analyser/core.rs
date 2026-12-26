@@ -44,6 +44,26 @@ fn formatting_rejects_integer_character_specifier() {
     );
 }
 
+/// FMT-4: the fmt library reads a precision of up to ten digits, zeros before
+/// it among them, and refuses an eleventh.
+#[test]
+fn formatting_rejects_a_precision_of_eleven_digits() {
+    let checked = with_core(concat!(
+        "const fn ten() -> str => format(\"{:.0000000001f}\", 0.5)\n",
+        "const fn eleven() -> str => format(\"{:.00000000001f}\", 0.5)\n",
+        "const fn text() -> str => format(\"{:.00000000001}\", \"ab\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:39 type/format.specifier FMT-4",
+            "m.hgl:4:37 type/format.specifier FMT-4",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
 /// FMT-4 rejects the zero flag on bool and str, including once GEN-7
 /// supplies the argument type at the call outside the generic body.
 #[test]

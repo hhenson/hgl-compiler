@@ -2,8 +2,16 @@
 //! `i64`, `f64`, `bool` and `str`.
 //!
 //! FMT-4 takes its specifiers from the fmt library. Here is what version 12.1
-//! of it, which the hgraph target uses, writes for each;
-//! `runtime/hgraph/tests/text_cases.inc` holds both to the same texts.
+//! of it, which the hgraph target uses, writes;
+//! `runtime/hgraph/tests/text_cases.inc` holds both to the same texts. Two
+//! forms of an `f64` are the rule's here and not that library's:
+//!
+//! - `#` with neither a letter nor a precision leaves the FMT-5 text.
+//! - A precision is given in full. The library makes at most 767 digits from
+//!   the first that is not zero on. Where more are asked for it adds too few
+//!   zeros with `f`, and with `#` and `g` for a number below 1.
+//!
+//! And [`Spec::read`] says what is not read.
 //!
 //! A format string is read where the call is compiled (FMT-3), so a program
 //! never reads a specifier: the compiler calls [`Spec::read`] and gives the
@@ -206,7 +214,8 @@ fn alignment(letter: char) -> Option<Align> {
 }
 
 /// The digits `text` begins with, as a number, and what is after them. It is
-/// `None` where the number is above that library's greatest, of an `int`.
+/// `None` where the library refuses them: a number above the greatest `int`,
+/// or more digits than that one has, 10, though the first ones be zeros.
 fn count(text: &str) -> Option<(Option<usize>, &str)> {
     let end = text
         .find(|letter: char| !letter.is_ascii_digit())
@@ -214,6 +223,9 @@ fn count(text: &str) -> Option<(Option<usize>, &str)> {
     let (digits, after) = text.split_at(end);
     if digits.is_empty() {
         return Some((None, after));
+    }
+    if digits.len() > 10 {
+        return None;
     }
     let number = digits.parse::<i32>().ok()?;
     Some((usize::try_from(number).ok(), after))
@@ -283,8 +295,9 @@ pub fn format_str(out: &mut String, value: &str, spec: &Spec) {
 /// `u16::MAX`.
 const MOST_DECIMALS: usize = 1074;
 
-/// Adds `value` as `spec` says. Each form with a precision is the exact
-/// value rounded once, a tie to the even digit.
+/// Adds `value` as `spec` says. With a precision it is the exact value rounded
+/// once: a tie goes to the even digit, but in the hexadecimal form away from
+/// zero.
 pub fn format_f64(out: &mut String, value: f64, spec: &Spec) {
     let start = out.len();
     let default = spec.kind == Kind::Default && spec.precision.is_none();

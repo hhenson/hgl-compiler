@@ -28,9 +28,11 @@ pub fn write(text: &str, stream: Stream, flush: bool) {
 
 /// [`write`] to any stream: a test gives one it can read.
 pub(crate) fn put(to: &mut impl Write, text: &str, flush: bool) {
-    let written = to.write_all(text.as_bytes());
-    if flush && written.is_ok() {
-        // As above: nothing is there to be told of a failure.
+    // As above: nothing is there to be told of a failure.
+    let _ = to.write_all(text.as_bytes());
+    if flush {
+        // Also where that failed: the stream may hold a part of this text,
+        // and what was written to it before.
         let _ = to.flush();
     }
 }

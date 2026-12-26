@@ -110,6 +110,7 @@ test text_layout {
     assert format("{:0^7}", infinity) == "00inf00"
     assert format("{:0<6}", infinity) == "inf000"
     assert format("{:>6.1f}", 3.0) == "   3.0"
+    assert format("{:.0000000001f}", 0.5) == "0.5"
 }
 
 # FMT-4 and OPS-6: a sign or zero flag applies to the default f64

@@ -122,7 +122,7 @@ pub struct Wakes { pending: Time, hint: Time /* or a mark: delivered now */, ear
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
 pub struct Scheduler { wakes: Wakes, pending: Option<Box<Pending>>, drops: Drops }  // of one with a `scheduler`, 40 B; Pending: made by the first ask
 pub enum Timer<'n> { Wakes(&'n mut Wakes), Scheduler(&'n mut Scheduler), Alarm(&'n mut Alarm) }
-pub struct Activity { active: u16, switched: u16, input_woke: bool }  // in the struct of a node that switches inputs, 8 B in its frame; Piece::activity gives it
+pub struct Activity { active: u16, switched: u16, input_woke: bool }  // in the struct of a node that switches inputs or asks `is_active`, 8 B in its frame; Piece::activity gives it
 pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Box<Failure>), Waits }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
 pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Vec<Step>, panic: Option<String> }  // later: check_at
@@ -176,8 +176,8 @@ link (active, passive, a candidate of a reference), leaves out what it does not 
 place in the frame and no hook, and the running engine knows nothing of it. For each node kept the assembler gives `seq` (rank first by
 TIME-2, then order of wiring [S]; push sources lowest), places the piece's struct after its last input, depth first, so
 that the pieces of one event are neighbours (storage order is apart from `seq`: 36 against 73 ns a warm node), writes
-its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration,
-and records hooks, `init`s and drops. Links are typed (`Off<T>`); where HGL widens, the assembler writes a widening and
+its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration
+and that its node never switches, and records hooks, `init`s and drops. Links are typed (`Off<T>`); where HGL widens, the assembler writes a widening and
 checks it by layout id. A nested graph's plan is assembled once per call site; its members share it.
 
 **As built (R1a.2, hgl-compiler#3025).**

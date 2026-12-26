@@ -32,6 +32,9 @@ pub struct Instance {
     /// and has not had that cycle.
     begins: bool,
     ended: bool,
+    /// The nodes that a test woke with [`Instance::wake`], and that did not run since.
+    #[cfg(test)]
+    by_hand: Vec<u32>,
 }
 
 impl Instance {
@@ -61,8 +64,6 @@ impl Instance {
         });
         let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
         let id = sched.number();
-        #[cfg(test)]
-        crate::trial::forgets_wakes_by_hand(id);
         let in_cycle = sched.began(now);
         let (hints, given) = sched.shared();
         let mut cx = Cx::new(now, id, hints, in_cycle).of(plan, given);
@@ -82,6 +83,8 @@ impl Instance {
             now,
             begins,
             ended: false,
+            #[cfg(test)]
+            by_hand: Vec::new(),
         })
     }
 
@@ -98,7 +101,7 @@ impl Instance {
     pub fn wake(&mut self, node: NodeId) {
         if let Some(seq) = self.plan.seq(node) {
             #[cfg(test)]
-            crate::trial::wakes_by_hand(self.id, seq);
+            self.by_hand.push(seq);
             self.add_due(seq);
         }
     }
@@ -150,7 +153,13 @@ impl Instance {
         self.begins = false;
         let (hints, given) = sched.shared();
         let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
-        match graph::walk(&self.plan, &mut self.frame.write(), &mut cx) {
+        #[cfg(test)]
+        std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
+        // Those that the walk did not reach wait for the next one.
+        #[cfg(test)]
+        std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        match walked {
             Ok(Walked::Done | Walked::Waits) => Ok(()),
             Err(failure) => Err(*failure),
         }

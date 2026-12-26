@@ -160,6 +160,8 @@ fn a_specifier_of_another_type_is_none() {
         "005",
         "2147483648",
         ".2147483648f",
+        // Eleven digits, which the library refuses whatever they say.
+        ".00000000001f",
         "#+",
         "5#",
         "dd",
@@ -168,12 +170,14 @@ fn a_specifier_of_another_type_is_none() {
         assert_eq!(Spec::read(text, Of::F64), None, "`{text}`");
         assert_eq!(Spec::read(text, Of::I64), None, "`{text}`");
     }
+    assert_eq!(Spec::read(".00000000001", Of::Str), None);
     // Open in the specification (hgl_core#150).
     assert_eq!(Spec::read(">5?", Of::Str), None);
 }
 
 /// FMT-4 sets no bound on a precision, and Rust's own form does: digits past
-/// the last an `f64` can have are zeros.
+/// the last an `f64` can have are zeros. The fmt library gives fewer of them
+/// (`formatting_tests.cpp`), so the shared table has no such row.
 #[test]
 fn a_precision_past_the_last_digit_adds_zeros() {
     let of = |specifier: &str, value: f64| {
@@ -181,6 +185,15 @@ fn a_precision_past_the_last_digit_adds_zeros() {
         format_f64(&mut out, value, &spec(specifier, Of::F64));
         out
     };
+    for places in [767, 768, 800] {
+        for (value, text) in [(0.5, "0.5"), (1.5, "1.5"), (5.0, "5.0")] {
+            assert_eq!(
+                of(&format!(".{places}f"), value),
+                format!("{text}{}", "0".repeat(places - 1))
+            );
+        }
+    }
+    assert_eq!(of("#.768g", 0.5), format!("0.5{}", "0".repeat(767)));
     assert_eq!(of(".70000f", 0.5), format!("0.5{}", "0".repeat(69_999)));
     assert_eq!(of(".70000e", 0.5), format!("5.{}e-01", "0".repeat(70_000)));
     assert_eq!(of("#.70000g", 5.0), format!("5.{}", "0".repeat(69_999)));
@@ -231,17 +244,39 @@ fn write_adds_nothing_and_flushes_when_asked() {
     );
 }
 
-/// OUT-1 gives `write` no result: a stream that takes nothing is no failure.
+/// OUT-1, OUT-2: a stream that fails after a part of the text is no failure,
+/// as `write` gives no result, and is flushed all the same: it holds that part
+/// and what came before.
 #[test]
-fn write_to_a_closed_stream_is_no_failure() {
-    struct Closed;
-    impl std::io::Write for Closed {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::BrokenPipe.into())
+fn a_stream_that_fails_is_flushed_all_the_same() {
+    /// It has room for a few more bytes, and holds them until its flush.
+    struct Full {
+        room: usize,
+        held: Vec<u8>,
+        seen: Vec<u8>,
+    }
+    impl std::io::Write for Full {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let taken = bytes.len().min(self.room);
+            if taken == 0 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.room -= taken;
+            self.held.extend_from_slice(&bytes[..taken]);
+            Ok(taken)
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            panic!("nothing was written, so nothing is flushed")
+            self.seen.append(&mut self.held);
+            Ok(())
         }
     }
-    put(&mut Closed, "text", true);
+    let mut full = Full {
+        room: 5,
+        held: Vec::new(),
+        seen: Vec::new(),
+    };
+    put(&mut full, "abc", false);
+    assert_eq!(full.seen, b"");
+    put(&mut full, "defg", true);
+    assert_eq!(full.seen, b"abcde");
 }

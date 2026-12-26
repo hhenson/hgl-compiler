@@ -181,7 +181,7 @@ impl<P: Piece> Called for Record<P> {
                     timer.before(cx.now());
                 }
                 #[cfg(test)]
-                crate::trial::was_woken(cx.at(), P::DESC, P::SWITCHED != 0, || {
+                crate::trial::was_woken(cx.woken_by_hand(), P::DESC, P::SWITCHED != 0, || {
                     let active = !crate::activity::bits(P::PASSIVE);
                     P::In::woke(&inputs, active) || is_due(own)
                 });
