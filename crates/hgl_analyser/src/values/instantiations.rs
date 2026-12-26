@@ -820,31 +820,7 @@ fn bind_candidate_generics(
             slot.take_if(|argument| mentions_any(argument, open));
         }
     }
-    let mut defaulted = fill_defaults(typer, implementation, request, &mut found);
-    let mut completed = request.public_arguments(typer, implementation, &found);
-    let mut copied_public = false;
-    for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
-        if slot.is_none()
-            && matches!(generic.kind, GenericKind::Value(_))
-            && !request.retains(&generic.name)
-        {
-            // GEN-2d: the operator's `requires` may bind it from a default.
-            if let Some(given) = (public.generics.iter().zip(&completed))
-                .find(|(theirs, given)| theirs.name == generic.name && is_concrete_argument(given))
-                .map(|(_, given)| given.clone())
-            {
-                *slot = Some(given);
-                copied_public = true;
-            }
-        }
-    }
-    if copied_public {
-        defaulted.extend(fill_defaults(typer, implementation, request, &mut found));
-        defaulted.sort_unstable();
-        defaulted.dedup();
-        completed = request.public_arguments(typer, implementation, &found);
-    }
-
+    let (completed, defaulted) = complete_candidate(typer, implementation, request, &mut found);
     // Every generic parameter of the candidate must now be concretely bound
     // and free of open operator parameters.
     let generics: Vec<Argument> = found.iter().cloned().collect::<Option<Vec<_>>>()?;
@@ -892,6 +868,47 @@ fn bind_candidate_generics(
         public: completed,
         failed,
     })
+}
+
+/// GEN-2d, GEN-3c: finish the public and candidate bindings together,
+/// retaining the candidate defaults that admission still needs to judge.
+fn complete_candidate(
+    typer: &Typer<'_>,
+    implementation: Implementation<'_>,
+    request: &Requested<'_>,
+    found: &mut [Option<Argument>],
+) -> (Vec<Argument>, Vec<usize>) {
+    let ((_, cand_sig), (_, public)) = implementation;
+    // GEN-2d, GEN-3c: a candidate binding can unlock a public equality
+    // and conversely. Each exchange fills at least one empty candidate slot.
+    let mut defaulted = Vec::new();
+    let completed = loop {
+        defaulted.extend(fill_defaults(typer, implementation, request, found));
+        let completed = request.public_arguments(typer, implementation, found);
+        let mut copied_public = false;
+        for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
+            if slot.is_none()
+                && matches!(generic.kind, GenericKind::Value(_))
+                && !request.retains(&generic.name)
+            {
+                // GEN-2d: the operator's `requires` may bind it from a default.
+                if let Some(given) = (public.generics.iter().zip(&completed))
+                    .find(|(theirs, given)| {
+                        theirs.name == generic.name && is_concrete_argument(given)
+                    })
+                    .map(|(_, given)| given.clone())
+                {
+                    *slot = Some(given);
+                    copied_public = true;
+                }
+            }
+        }
+        if !copied_public {
+            break completed;
+        }
+    };
+    defaulted.sort_unstable();
+    (completed, defaulted)
 }
 
 /// Gives each generic value parameter of the candidate that nothing has

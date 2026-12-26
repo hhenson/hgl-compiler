@@ -985,37 +985,16 @@ impl<'a> Typer<'a> {
         if self.solver.cycles() > cycles_before {
             return false;
         }
-        let exhausted_false = !direct_false && {
-            let declared = &self.env.program.modules[callee.0].declarations[callee.1];
-            let (candidates, exhaustive) =
-                self.offered_requirement_bindings(declared, parameters, raw_generics, type_packs);
-            exhaustive
-                && !candidates.is_empty()
-                && candidates.iter().all(|cand| {
-                    let args: Vec<_> = cand
-                        .iter()
-                        .zip(parameters)
-                        .map(|(bound, generic)| {
-                            bound.clone().unwrap_or_else(|| match generic.kind {
-                                GenericKind::Value(_) => Argument::Constant(unsaid()),
-                                _ => Argument::Type(Type::Unknown),
-                            })
-                        })
-                        .collect();
-                    let mark = self.mark();
-                    let before = self.solver.cycles();
-                    let verdict = self.requires_told_with_packs(callee, &args, type_packs, None);
-                    let cycled = self.solver.cycles() > before;
-                    let _ = self.take_back(mark, false);
-                    !cycled && matches!(verdict, Some((_, Some(false), _)))
-                })
-        };
-        if !direct_false && !exhausted_false {
-            // GEN-3c.3: a key equality can exhaust its value offers
-            // independently of the type and membership trials above.
+        if !direct_false {
             let declared = &self.env.program.modules[callee.0].declarations[callee.1];
             let mut trial = raw_generics.to_vec();
-            if !self.bind_value_conjuncts(declared, parameters, type_packs, &[], &mut trial, true) {
+            if !self.offered_requirement_bindings(
+                declared,
+                parameters,
+                (type_packs, &[]),
+                type_packs,
+                &mut trial,
+            ) {
                 return false;
             }
         }
@@ -1042,16 +1021,7 @@ impl<'a> Typer<'a> {
         found: &[Option<Argument>],
     ) -> Option<bool> {
         let program = self.env.program;
-        let arguments: Vec<Argument> = generics
-            .iter()
-            .zip(found)
-            .map(|(parameter, bound)| {
-                bound.clone().unwrap_or_else(|| match parameter.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .collect();
+        let arguments = solving::trial_arguments(generics, found);
         let arguments = solving::resolved_arguments(&arguments);
         // GEN-16: decide named calls using this witness, including calls
         // under negation and inside quantifiers. Keep the active chain so

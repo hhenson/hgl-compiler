@@ -575,7 +575,7 @@ fn independent_witnesses_each_choose_the_first_pack_entry() {
             "",
             "chosen: tuple<list<Size<1>>, list<Size<1>>, list<Size<1>>>",
         ),
-        // A sibling test forces the general search through 343 assignments.
+        // Only the group for B needs to skip its first offer.
         (
             7,
             " && B != Size<1>",
@@ -1117,5 +1117,92 @@ fn a_skipped_membership_alternative_leaves_the_generic_open() {
             "}\n",
         ),
         &["m.hgl:11:19 type/generic.unresolved GEN-8"],
+    );
+}
+
+/// GEN-3c, GEN-10b.1, GEN-17a: key zero loses to the common list size.
+#[test]
+fn keys_and_types_offer_the_same_slot() {
+    assert_locals(
+        "const fn pick<const N: i64, ...Ts>(xs: ...Ts) -> Size<N>
+            requires any T in types(Ts) { T == list<i64, N> } && any p in arg_keys(Ts) { N == p } => Size<N>(v: 1)
+         const fn reverse<const N: i64, ...Ts>(xs: ...Ts) -> Size<N>
+            requires any p in arg_keys(Ts) { N == p } && any T in types(Ts) { T == list<i64, N> } => Size<N>(v: 1)
+         const fn f(xs: list<i64, 1>) -> i64 {
+             let a = pick(xs, 7)
+             let b = reverse(xs, 7)
+             return 1
+         }",
+        &["xs: list<i64, 1>", "a: Size<1>", "b: Size<1>"],
+    );
+}
+
+/// GEN-10b.5: a filter on A does not require enumerating 16^8 tuples.
+#[test]
+fn independent_witnesses_with_a_filter() {
+    let arguments = (1..=16)
+        .map(|n| format!("Size<{n}>(v: 1)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let conditions = ('A'..='H')
+        .map(|name| format!("any X in types(Ts) {{ X == {name} }}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    assert_locals(
+        &format!(
+            "const fn pick<A, B, C, D, E, F, G, H, ...Ts>(xs: ...Ts) -> tuple<list<A>, list<H>>
+            requires {conditions} && !(A == Size<17>) => ([], [])
+         const fn f() -> i64 {{
+             let a = pick({arguments})
+             return 1
+         }}"
+        ),
+        &["a: tuple<list<Size<1>>, list<Size<1>>>"],
+    );
+}
+
+/// GEN-8d: the operator's reflected pack binds N before its default.
+#[test]
+fn a_public_default_waits_for_callback_reflection() {
+    assert_locals(
+        "operator width<...Ps, const N: i64 = 3>(callback: const fn(...{Ps}) -> i64) -> i64
+            requires any T in types(Ps) { T == list<i64, N> }
+         impl const fn width<...Ps, const N: i64>(callback: const fn(...{Ps}) -> i64) -> i64
+            requires any T in types(Ps) { T == list<i64, N> } => N
+         const fn five(xs: list<i64, 5>) -> i64 => 1
+         const fn f() -> i64 {
+             let a = width(five)
+             return a
+         }",
+        &["a: i64"],
+    );
+}
+
+/// GEN-2d, GEN-3c: candidate c completes public d on the second exchange.
+#[test]
+fn instantiate_alternates_public_and_candidate_equalities() {
+    let checked = module(
+        "operator step<T, const a: i64 = 1, const b: i64, const c: i64, const d: i64>(x: T) -> i64
+            requires b == a + 1 && d == c + 1
+         impl const fn step<T, const a: i64, const b: i64, const c: i64, const d: i64>(x: T) -> i64
+            requires c == b + 1 => d
+         instantiate step<i64>",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let requests = &checked.modules()[0].instantiation_requests;
+    assert_eq!(requests.len(), 1);
+    assert!(
+        matches!(&requests[0].generics[4], hgl_analyser::Argument::Constant(c) if matches!(c.value, hgl_analyser::ConstantValue::Int(4)))
+    );
+}
+
+/// GEN-3c.3, GEN-10b.5: keys prefer 1 and types prefer 2. Neither wins.
+#[test]
+fn keys_and_types_can_rank_witnesses_differently() {
+    assert_reports(
+        "const fn pick<const N: i64, ...Ts>(xs: ...Ts) -> i64
+            requires any T in types(Ts) { T == list<i64, N> } && any p in arg_keys(Ts) { N == p } => N
+         const fn f(x: list<i64, 2>, y: list<i64, 1>) -> i64 => pick(x, y, 7)",
+        &["m.hgl:9:65 type/generic.unresolved GEN-8"],
     );
 }

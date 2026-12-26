@@ -79,7 +79,7 @@ pub(in crate::values) type Implementation<'c> = (
 impl Typer<'_> {
     /// FN-8, GEN-17: apply only defaults that decide which arguments
     /// reflection excludes. The remaining generics may depend on the pack.
-    pub(super) fn arguments_for_reflection(
+    pub(in crate::values) fn arguments_for_reflection(
         &self,
         owner: &crate::Module,
         declaration: &Declaration,

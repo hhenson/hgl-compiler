@@ -1937,7 +1937,7 @@ impl<'a> Typer<'a> {
         }
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        self.resolve_public_defaults(declaration, public, &own, &mut found);
+        self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
         public
             .generics
             .iter()

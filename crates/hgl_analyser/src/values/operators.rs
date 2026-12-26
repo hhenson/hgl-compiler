@@ -923,15 +923,31 @@ impl<'a> Typer<'a> {
             callback.call = trial_call.clone();
         }
 
+        let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
             among,
             origins,
-            generics: operator_generics,
             call_generics,
-            type_packs: mut operator_type_packs,
+            type_packs: operator_type_packs,
             unfit,
-        } = self.argument_output_requested(operator, public, found, given, said);
+            ..
+        } = if !dependent_callback && reflects(unit, public) {
+            match self.reflected_operator_call(
+                (operator, public, request.dependent),
+                (name, list),
+                (found, said),
+                given,
+            ) {
+                Ok(reflected) => reflected,
+                Err(fitting) => {
+                    self.reject_reflected_callbacks(public, given, &fitting);
+                    return None;
+                }
+            }
+        } else {
+            self.argument_output_requested(operator, public, found, given, said)
+        };
         // IDX-4: the fallback form gives the payload type a caller
         // writes. ERR-6: a plain read still requests the whole result of
         // that payload.
@@ -952,26 +968,6 @@ impl<'a> Typer<'a> {
             }
             None => None,
         };
-        let unit = &self.env.program.modules[operator.module];
-        if !dependent_callback && pending_default.is_none() && reflects(unit, public) {
-            match self.reflected_operator_call(
-                (operator, public, request.dependent),
-                (name, list),
-                &operator_generics,
-                given,
-            ) {
-                Ok(reflected) => {
-                    if let Some(projected) = reflected.projected {
-                        requested = Some(projected);
-                    }
-                    operator_type_packs = reflected.packs;
-                }
-                Err(fitting) => {
-                    self.reject_reflected_callbacks(public, given, &fitting);
-                    return None;
-                }
-            }
-        }
         Some(OperatorOutput {
             requested,
             among,

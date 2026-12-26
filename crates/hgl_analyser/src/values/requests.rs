@@ -24,7 +24,7 @@ use crate::declared::{agree, substitute_with_packs, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::ReflectedCall;
-use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Signature, Type};
+use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
@@ -117,16 +117,10 @@ impl Unfit {
 }
 
 /// How the output request uses the inferred public bindings.
-pub(super) enum OutputInputs {
+pub(super) enum OutputInputs<'a> {
     Inferred,
-    Value(Vec<Option<Argument>>),
+    Value(Vec<Option<Argument>>, &'a [hir::TypePackArgument]),
     DeclarationWitness,
-}
-
-/// The result projection and keyed packs from one public reflection pass.
-pub(super) struct ReflectedOperatorCall {
-    pub(super) projected: Option<Type>,
-    pub(super) packs: Vec<hir::TypePackArgument>,
 }
 
 /// An operator's `result` with the arguments of `map` in place, and each
@@ -258,10 +252,11 @@ impl<'a> Typer<'a> {
         declaration: &crate::program::Declaration,
         public: &Signature,
         own: &[Location],
+        packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
-        self.bind_by_requirement(declaration, &public.generics, &[], found);
+        self.bind_by_requirement(declaration, &public.generics, packs, found);
         super::requirements::take_defaults(
             found,
             |index, found| {
@@ -275,7 +270,7 @@ impl<'a> Typer<'a> {
                 defaulted.push(index);
                 Some(value)
             },
-            |found| self.bind_by_requirement(declaration, &public.generics, &[], found),
+            |found| self.bind_by_requirement(declaration, &public.generics, packs, found),
         );
         defaulted
     }
@@ -290,18 +285,18 @@ impl<'a> Typer<'a> {
         mut found: Vec<Option<Argument>>,
         supplied: &[Option<&Type>],
         said: bool,
-        inputs: OutputInputs,
+        inputs: OutputInputs<'_>,
     ) -> Requested {
         let program = self.env.program;
         // GEN-5, GEN-6, GEN-8: a generic value default is a request for
         // that value, not for every input-derived type. Public checks below
         // still use every argument. Written types and the expected place
         // constrain a value call's result independently of input spelling.
-        let value_call = matches!(inputs, OutputInputs::Value(_));
+        let value_call = matches!(inputs, OutputInputs::Value(..));
         let witness = matches!(inputs, OutputInputs::DeclarationWitness);
-        let requested_types = match inputs {
-            OutputInputs::Value(types) => types,
-            _ => found.clone(),
+        let (requested_types, packs) = match inputs {
+            OutputInputs::Value(types, packs) => (types, packs),
+            _ => (found.clone(), &[][..]),
         };
         self.infer_operator_inputs(public, &mut found, supplied);
         let operator_declaration =
@@ -313,8 +308,13 @@ impl<'a> Typer<'a> {
         let before: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own_generics: Vec<Location> =
             public.generics.iter().map(|generic| generic.at).collect();
-        let taken =
-            self.resolve_public_defaults(operator_declaration, public, &own_generics, &mut found);
+        let taken = self.resolve_public_defaults(
+            operator_declaration,
+            public,
+            &own_generics,
+            packs,
+            &mut found,
+        );
         let mut asked = said;
         let mut defaulted = Vec::new();
         for (index, generic) in public.generics.iter().enumerate() {
@@ -508,6 +508,20 @@ impl<'a> Typer<'a> {
         given: &[Given],
         said: bool,
     ) -> Requested {
+        self.argument_output_with_packs(operator, public, found, given, said, &[])
+    }
+
+    /// GEN-8d: a reflected call completes its public request with the
+    /// callback's packs before judging any default it would take.
+    fn argument_output_with_packs(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        found: Vec<Option<Argument>>,
+        given: &[Given],
+        said: bool,
+        packs: &[hir::TypePackArgument],
+    ) -> Requested {
         let supplied = public_inputs(public, given);
         // GEN-2: a typed argument still decides its generic. Only literal,
         // contextual and callback readings wait for the candidate; an
@@ -534,7 +548,7 @@ impl<'a> Typer<'a> {
             found,
             &supplied,
             said,
-            OutputInputs::Value(requested),
+            OutputInputs::Value(requested, packs),
         )
     }
 
@@ -564,11 +578,22 @@ impl<'a> Typer<'a> {
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
         (name, list): (&TokenSite, &SourceUse),
-        operator_generics: &[Argument],
+        (initial, said): (Vec<Option<Argument>>, bool),
         given: &mut [Given],
-    ) -> Result<ReflectedOperatorCall, Vec<usize>> {
+    ) -> Result<Requested, Vec<usize>> {
         let program = self.env.program;
         let unit = &program.modules[operator.module];
+        // GEN-8d, FN-8: only exclusions need a provisional default.
+        // Keep the original request for the final, post-reflection pass.
+        let mut inferred = initial.clone();
+        self.infer_operator_inputs(public, &mut inferred, &public_inputs(public, given));
+        let provisional = self.arguments_for_reflection(
+            unit,
+            &unit.declarations[operator.declaration],
+            public,
+            &inferred,
+        );
+        let operator_generics = provisional.as_slice();
         // GEN-6: candidate-only options do not supply a public slot.
         // The candidate still receives them when the call is selected.
         let public_entries = given
@@ -748,62 +773,36 @@ impl<'a> Typer<'a> {
         resolved.packs = held;
         let at = Location::new(self.env.file, name.span);
         let packs = PackTypes::new(&public.generics, &resolved.packs);
-        // GEN-10: an `any` on the operator declaration binds an
-        // unresolved generic from the reflected packs, as one on a
-        // candidate does: the first pack entry for which its equality
-        // (or one of its membership's alternatives) can hold. The
-        // binding is this call's, so the declaration's `requires` and
-        // its result are read with it in place.
-        let declaration = &unit.declarations[operator.declaration];
-        let mut found: Vec<Option<Argument>> = operator_generics
+        let mut request = self.argument_output_with_packs(
+            operator,
+            public,
+            initial,
+            given,
+            said,
+            &resolved.packs,
+        );
+        if request.unfit.is_some() {
+            return Ok(request);
+        }
+        let generics = &request.generics;
+        // GEN-10: a newly resolved result is a request even without
+        // a written generic argument or expected result type.
+        let newly_bound: Vec<_> = public
+            .generics
             .iter()
-            .map(|argument| match argument {
-                Argument::Type(Type::Unknown) => None,
-                // An unsaid value argument (GEN-2) is nothing either:
-                // a positive equality may still bind it.
-                Argument::Constant(constant)
-                    if constant.text == "_" && matches!(constant.value, ConstantValue::Unknown) =>
-                {
-                    None
-                }
-                argument => Some(argument.clone()),
-            })
-            .collect();
-        self.bind_by_requirement(declaration, &public.generics, &resolved.packs, &mut found);
-        // A result the binding has completed is the output the call
-        // requests: `keyed(scaled, prices, two)` in an unannotated
-        // `let` is a `dict<str, f64>`, K being `str` (GEN-10).
-        let newly_bound: Vec<Location> = found
-            .iter()
-            .zip(operator_generics)
-            .zip(&public.generics)
-            .filter_map(|((bound, given), generic)| {
-                (bound.is_some()
-                    && (matches!(given, Argument::Type(Type::Unknown))
-                        || matches!(
-                            given,
-                            Argument::Constant(constant)
-                                if constant.text == "_"
-                                    && matches!(constant.value, ConstantValue::Unknown)
-                        )))
-                .then_some(generic.at)
-            })
-            .collect();
-        let generics: Vec<Argument> = found
-            .into_iter()
-            .zip(&public.generics)
-            .map(|(argument, generic)| {
-                argument.unwrap_or_else(|| match generic.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
+            .zip(&inferred)
+            .zip(generics)
+            .filter_map(|((generic, before), value)| {
+                (before.is_none() && !matches!(value, Argument::Type(Type::Unknown))
+                    && !matches!(value, Argument::Constant(c) if matches!(c.value, crate::types::ConstantValue::Unknown)))
+                    .then_some(generic.at)
             })
             .collect();
         let map: Vec<_> = public
             .generics
             .iter()
             .map(|generic| generic.at)
-            .zip(&generics)
+            .zip(generics)
             .collect();
         if let Some(missing) =
             packs.written_member_fault(self.env.program, unit, operator.declaration, &map)
@@ -815,7 +814,7 @@ impl<'a> Typer<'a> {
         self.pack_requires_met(
             at,
             (operator.module, operator.declaration),
-            &generics,
+            generics,
             &resolved.packs,
         );
         if self.results.diagnostics.len() != before {
@@ -826,12 +825,7 @@ impl<'a> Typer<'a> {
                 || (!newly_bound.is_empty() && mentions(result, &newly_bound)))
         {
             match packs.project(result, &map) {
-                Ok(ty) if whole(&ty) => {
-                    return Ok(ReflectedOperatorCall {
-                        projected: Some(ty),
-                        packs: resolved.packs,
-                    });
-                }
+                Ok(ty) if whole(&ty) => request.place = Some(ty),
                 Ok(_) => {}
                 Err(missing) => {
                     self.pack_member_fault(at, &missing);
@@ -839,10 +833,8 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        Ok(ReflectedOperatorCall {
-            projected: None,
-            packs: resolved.packs,
-        })
+        request.type_packs = resolved.packs;
+        Ok(request)
     }
 
     /// Read the public request and reflected keys using this trial's callback.
@@ -853,31 +845,24 @@ impl<'a> Typer<'a> {
         call: &ReflectedCall,
         given: &mut [Given],
     ) -> Result<Requested, ()> {
-        let mut request =
-            self.argument_output_requested(operator, public, call.found.clone(), given, call.said);
+        let unit = &self.env.program.modules[operator.module];
+        let mut request = if reflects(unit, public) {
+            self.reflected_operator_call(
+                (operator, public, dependent_slot(unit, public)),
+                (&call.name, &call.list),
+                (call.found.clone(), call.said),
+                given,
+            )
+            .map_err(drop)?
+        } else {
+            self.argument_output_requested(operator, public, call.found.clone(), given, call.said)
+        };
         if let Some(unfit) = request.unfit.take() {
             self.results
                 .diagnostics
                 .emit(unfit.diagnostic(public, Location::new(self.env.file, call.name.span)));
             return Err(());
         }
-        let unit = &self.env.program.modules[operator.module];
-        if !reflects(unit, public) {
-            return Ok(request);
-        }
-        let dependent = dependent_slot(unit, public);
-        let reflected = self
-            .reflected_operator_call(
-                (operator, public, dependent),
-                (&call.name, &call.list),
-                &request.generics,
-                given,
-            )
-            .map_err(drop)?;
-        if let Some(projected) = reflected.projected {
-            request.place = Some(projected);
-        }
-        request.type_packs = reflected.packs;
         Ok(request)
     }
 
