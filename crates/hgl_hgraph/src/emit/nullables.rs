@@ -19,8 +19,8 @@
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds |
 //!
 //! A nullable of a struct with an optional struct field or a list field (at
-//! any depth, including behind an atomic field), a nullable of an empty
-//! tuple or of one with a collection position, a nullable of any other type, and a
+//! any depth, including behind an atomic field), a nullable of a tuple with
+//! a collection or an atomic position, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
 //! a type that is no ordinary value marks a parameter that may be left
@@ -192,11 +192,11 @@ fn nullable_struct_field(
 /// than `timezone`, `zoned_time` and `any`, an enum, an optional of such a
 /// scalar or of an enum, a struct with a native bundle (`structs::bundled`, at every depth)
 /// whose fields a nullable struct may hold ([`nullable_struct_field`]), or a
-/// nested tuple of such positions. An empty tuple is declined, as is one that
-/// is a list, a set or a dictionary (`hglrt::detail::apply_part`
-/// applies no collection delta to a held value), and an atomic one, whose
-/// wrapper C++ erases, so that the library would derive a struct's delta where
-/// TYPE-16 has the whole value.
+/// nested tuple of such positions (including the empty tuple `tuple<>`,
+/// TYPE-9, TYPE-14). A position that is a list, a set or a dictionary
+/// (`hglrt::detail::apply_part` applies no collection delta to a held value),
+/// or an atomic one (whose wrapper C++ erases, so that the library would
+/// derive a struct's delta where TYPE-16 has the whole value), is declined.
 fn nullable_tuple_positions(program: &Program, ty: &Type) -> bool {
     nullable_tuple_positions_cached(program, ty, &mut Vec::new(), &mut 0)
 }
@@ -212,33 +212,28 @@ fn nullable_tuple_positions_cached(
     let Type::Tuple(positions) = ty else {
         return false;
     };
-    !positions.is_empty()
-        && positions.iter().all(|position| match position {
-            Type::Tuple(_) => {
-                nullable_tuple_positions_cached(program, position, checked, expansions)
-            }
-            Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) | Type::Atomic(_) => {
-                false
-            }
-            // TYPE-14: the optional of such a scalar has no temporal form
-            // either, in a tuple as alone.
-            Type::Nullable(inner)
-                if matches!(
-                    **inner,
-                    Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
-                ) =>
-            {
-                false
-            }
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } => {
-                bundled(program, position).is_some()
-                    && nullable_struct_field(program, position, checked, expansions, None)
-            }
-            _ => nullable_struct_field(program, position, checked, expansions, None),
-        })
+    positions.iter().all(|position| match position {
+        Type::Tuple(_) => nullable_tuple_positions_cached(program, position, checked, expansions),
+        Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) | Type::Atomic(_) => false,
+        // TYPE-14: the optional of such a scalar has no temporal form
+        // either, in a tuple as alone.
+        Type::Nullable(inner)
+            if matches!(
+                **inner,
+                Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
+            ) =>
+        {
+            false
+        }
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => {
+            bundled(program, position).is_some()
+                && nullable_struct_field(program, position, checked, expansions, None)
+        }
+        _ => nullable_struct_field(program, position, checked, expansions, None),
+    })
 }
 
 /// True where `given`, the type of a value published to an output of
@@ -268,15 +263,11 @@ pub(super) fn tuple_delta(program: &Program, result: &Type, given: &Type) -> boo
     delta && holds_nullable_tuple(program, result)
 }
 
-/// True where `ty` is a nullable tuple or holds one at any depth
-/// ([`holds_part`]).
+/// True where `ty` is a nullable non-empty tuple or holds one at any depth
+/// ([`holds_part`]). `tuple<>?` is exempt because `delta<tuple<>>` is
+/// `tuple<>` (TYPE-16), so `delta<tuple<>?>` publishes whole.
 fn holds_nullable_tuple(program: &Program, ty: &Type) -> bool {
-    holds_part(
-        program,
-        ty,
-        &|part| matches!(part, Type::Nullable(inner) if matches!(**inner, Type::Tuple(_))),
-        &mut Vec::new(),
-    )
+    holds_part(program, ty, &nullable_tuple, &mut Vec::new())
 }
 
 /// True where `wanted` holds of `ty` or of a part of it at any depth: a
@@ -379,9 +370,14 @@ fn nullable_struct(ty: &Type) -> bool {
     )
 }
 
-/// True where `ty` is a nullable of a tuple.
+/// True where `ty` is a nullable of a non-empty tuple, whose delta is a
+/// `tuple_delta` rather than the tuple itself (TYPE-16).
 fn nullable_tuple(ty: &Type) -> bool {
-    matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Tuple(_)))
+    matches!(
+        ty,
+        Type::Nullable(inner)
+            if matches!(inner.as_ref(), Type::Tuple(positions) if !positions.is_empty())
+    )
 }
 
 /// The parameter position where `value` names a nullable temporal input.
@@ -471,9 +467,11 @@ impl Family for Nullables {
         // trace gives its cells: the analyser records it as whole.
         let delta = publication.is_delta();
         let value = emitter.expression(scope, value);
-        // A struct's or a tuple's delta is no optional of its payload, so
-        // its cell is a `Cell<S?>` of the delta, or of the whole value
-        // written (TST-5).
+        // A struct's or a non-empty tuple's delta is no optional of its
+        // payload, so its cell is a `Cell<S?>` of the delta, or of the whole
+        // value written (TST-5). For `tuple<>?`, `delta<tuple<>>` is `tuple<>`
+        // (TYPE-16), so `publishes_whole` holds and `Cell<std::optional<std::tuple<>>>`
+        // is the optional itself.
         if nullable_struct(ty) || nullable_tuple(ty) {
             let testing = names::testing("");
             let testing = testing.trim_end_matches("::");

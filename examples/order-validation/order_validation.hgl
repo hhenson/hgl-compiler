@@ -38,11 +38,21 @@ export const fn checked(order: Order) -> result<i64, error> {
     return ok(order.quantity // lot)
 }
 
+/** `()` when an order passes `checked`, and null when it is refused. */
+const fn ack_of(order: Order) -> tuple<>? =>
+    if is_ok(checked(order)) { () } else { null }
+
 /** Each outcome as data: a refusal is published as an `err` and fails nothing. */
 export fn outcomes(order: atomic<Order>) -> result<i64, error> => checked(order)
 
 /** The lots of each accepted order, and null for one refused. */
 export fn lots_or_null(order: atomic<Order>) -> i64? => checked(order)
+
+/** An acknowledgement with no payload: `()` for an accepted order, and null for one refused. */
+export fn acknowledged(order: atomic<Order>) -> tuple<>? => ack_of(order)
+
+/** Whether an acknowledgement arrived rather than a refusal. */
+export fn was_acknowledged(ack: tuple<>?) -> bool => ack != null
 
 /** The lots of each accepted order; a refusal fails the node. */
 export fn accepted(order: atomic<Order>) -> i64 => checked(order)
@@ -171,6 +181,15 @@ test a_nullable_read_publishes_null {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, null, 2]
+}
+
+test an_acknowledgement_publishes_empty_tuple_or_null {
+    assert eval acknowledged(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [(), null, ()]
+    assert eval was_acknowledged(ack: [(), null, ()]) == [true, false, true]
 }
 
 test a_filter_keeps_one_side {
