@@ -87,6 +87,14 @@ impl<'c> Split<'c> {
     pub(crate) fn keys(&self) -> Option<&'c Keys> {
         self.keys
     }
+
+    /// A failure can end the graph before the host sees a replacement.
+    /// Its old slot might now belong to another key or be out of range.
+    pub(crate) fn slot_at_stop(&self, key: i64, valid: bool) -> u32 {
+        self.keys
+            .and_then(|keys| keys.find(key).filter(|at| keys.held(*at)))
+            .unwrap_or(if valid { GONE } else { LEFT })
+    }
 }
 
 impl<'c> Lower<'c> {

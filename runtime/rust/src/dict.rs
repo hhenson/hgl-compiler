@@ -106,6 +106,40 @@ pub(crate) struct Keys {
     /// How many slots have marks that tick, and that are a change of keys.
     ticks: u32,
     keyed: u32,
+    /// How many of this cycle's ticks a host has already reported (TIME-2).
+    reported: u32,
+}
+
+/// What a host has already gathered from one dictionary. A new dictionary
+/// can occupy the same place without an intervening absence (TYPE-16).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seen {
+    since: Time,
+    read: usize,
+}
+
+impl Seen {
+    /// The first write to an empty placeholder is incremental. A dictionary
+    /// already populated before it arrived needs a full read too.
+    pub(crate) fn replaced(&self, keys: &Keys, now: Time) -> bool {
+        self.since != keys.since && (self.since != NEVER || keys.since != now)
+    }
+
+    /// Whether this replaces a previous dictionary, and the part of this
+    /// cycle's list that the host has yet to read.
+    pub(crate) fn gather<'a>(
+        &mut self,
+        keys: &'a Keys,
+        now: Time,
+        again: bool,
+    ) -> (bool, &'a [u32]) {
+        let replaced = self.replaced(keys, now);
+        let touched = keys.touched(now);
+        let skip = if again && !replaced { self.read } else { 0 };
+        self.since = keys.since;
+        self.read = touched.len();
+        (replaced, &touched[skip..])
+    }
 }
 
 impl Keys {
@@ -125,6 +159,7 @@ impl Keys {
             valid: 0,
             ticks: 0,
             keyed: 0,
+            reported: 0,
         }
     }
 
@@ -141,6 +176,7 @@ impl Keys {
         self.at = self.at();
         self.open = now;
         (self.ticks, self.keyed) = (0, 0);
+        self.reported = 0;
         while let Some(at) = self.touched.pop() {
             let (key, marks) = (&self.keys[at as usize], &mut self.marks[at as usize]);
             let left = *marks & (HELD | WAS_HELD) == WAS_HELD;
@@ -271,7 +307,10 @@ impl Keys {
     /// Whether that entry is still there. It may be one of an earlier dictionary,
     /// which had more slots.
     pub(crate) fn holds(&self, entry: EntryId) -> bool {
-        entry.since == self.since && self.held(entry.slot) && self.id(entry.slot) == entry
+        entry.since == self.since
+            && entry.slot < self.slots()
+            && self.held(entry.slot)
+            && self.id(entry.slot) == entry
     }
 
     /// The slots that the evaluation at `now` touched: none if there was none.
@@ -343,8 +382,9 @@ pub(crate) enum Entries<V> {
 
 /// A dictionary with keys of `i64`, as the output of a node.
 ///
-/// A node writes one with [`Out::set`] and [`Out::remove`], and never replaces
-/// it as a whole. [`Wiring::map`](crate::Wiring::map) gives one too.
+/// A node writes one with [`Out::set`] and [`Out::remove`]. Where an entry
+/// is itself a dictionary, `set` replaces it whole (TYPE-16).
+/// [`Wiring::map`](crate::Wiring::map) gives one too.
 pub struct Dict<V> {
     pub(crate) keys: Keys,
     pub(crate) entries: Entries<V>,
@@ -440,9 +480,23 @@ impl<V: Stored> Out<'_, Dict<V>> {
     /// Stamps the dictionary with what this evaluation did so far, and gives
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
+        let ticks = self.inside().keys.ticks > 0;
+        self.settle_with(ticks)
+    }
+
+    /// A completed walk already woke its value readers. Keep the marks for
+    /// readers of the whole cycle, but report only new ticks (TIME-2, MAP-10).
+    pub(crate) fn settle_host(&mut self) -> News {
+        let keys = &mut self.inside().keys;
+        let ticks = keys.ticks != keys.reported;
+        keys.reported = keys.ticks;
+        self.settle_with(ticks)
+    }
+
+    fn settle_with(&mut self, ticks: bool) -> News {
         let was = self.was_valid();
         let keys = &self.inside().keys;
-        let (valid, ticks, keyed) = (keys.valid(), keys.ticks > 0, keys.keyed > 0);
+        let (valid, keyed) = (keys.valid(), keys.keyed > 0);
         if valid && (ticks || !was) {
             self.publish();
             News::Value

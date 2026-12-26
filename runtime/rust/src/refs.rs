@@ -372,18 +372,23 @@ impl<T: Stored + Copy> Resolver<T> {
         let had = name.value().map(|had| had.to);
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
         let target = found.and_then(|found| self.target(lower, now, found));
-        // Two designations may be of one endpoint: `pick(flag, x, x)`. To come
-        // from one to the other is no change (TIME-10).
+        // Aliases such as `pick(flag, x, x)` are quiet (TIME-10). A split port
+        // and an entry can share a place but only the entry expires (END-10).
         let moved = found != had
-            && {
-                let before = had.and_then(|had| self.target(lower, now, had));
-                !matches!((before, target), (Some(before), Some(target)) if std::ptr::eq(before, target))
+            && match (had, found) {
+                (Some(before @ To::At(_)), Some(To::At(_)))
+                | (Some(before @ To::Entry { .. }), Some(To::Entry { .. })) => {
+                    let before = self.target(lower, now, before);
+                    !matches!((before, target), (Some(a), Some(b)) if std::ptr::eq(a, b))
+                }
+                _ => true,
             };
         match found {
             // No write: the followers hear nothing.
             Some(To::Expired) => name.inside().to = To::Expired,
             Some(found) if moved => name.write(Ref::new(found)),
-            Some(_) => {}
+            // A passive ref parameter samples the current path (FN-16).
+            Some(found) => name.inside().to = found,
             None => name.invalidate(),
         }
         // An endpoint that is new to the readers ticks with what it holds.

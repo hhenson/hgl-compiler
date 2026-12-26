@@ -457,3 +457,57 @@ fn a_plan_is_shared_by_two_runs() {
         run.end().expect("it stops");
     }
 }
+
+node! {
+    /// Counts notifications of the whole result (TIME-3).
+    CountModified, 90, {},
+    (rows: Dict<Dict<i64>>) -> (),
+    |_own, _out, _cx| {
+        assert!(rows.modified());
+        crate::common::members::say(Dict::whole(rows));
+    }
+    const SINK: bool = true;
+}
+
+/// MAP-10, TIME-2, TIME-3. One row publishes a value. Another gains a
+/// key without a value at the same time. Only the splitter hears of it.
+#[test]
+fn a_second_walk_delivers_only_the_new_keys() {
+    use crate::common::Alone;
+    use crate::common::members::Row;
+    use crate::common::refs::Item;
+
+    let mut graph = Wiring::new();
+    let a = dict(
+        &mut graph,
+        vec![(0, vec![Set(1, 1), Set(2, 1)]), (1, vec![Set(1, 5)])],
+    );
+    let b = dict(&mut graph, vec![(1, vec![Set(2, 10)])]);
+    let rows = graph.map(OUTER, Join::Outer, (a, b), |outer, (a, b)| {
+        // Each nonzero digit gives a key. Only digits of a give values.
+        let [a, b] = [a, b].map(|v| outer.node::<Row>((), (v,)));
+        outer.map(INNER, Join::Outer, (a, b), |inner, (digit, _)| {
+            inner.node::<Item>((), (digit,))
+        })
+    });
+    graph.node::<CountModified>((), (rows,));
+    let keys = graph.map(MAP, Join::Inner, (rows,), |outer, (row,)| {
+        outer.map(INNER, Join::Inner, (row,), |inner, _| inner.key())
+    });
+    graph.result(keys);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    run.wake(a.node());
+    run.cycle(9).unwrap();
+    said();
+    run.wake(a.node());
+    run.cycle(10).unwrap();
+    assert_eq!(said(), ["{1: {0: 5}, 2: {0: 1}}"]);
+    run.wake(b.node());
+    run.cycle(10).unwrap();
+    assert_eq!(
+        Dict::<Dict<i64>>::whole(run.result().unwrap()),
+        "{1: {0: 0}, 2: {0: 0, 1: 1}}"
+    );
+    assert!(said().is_empty());
+    run.stop().unwrap();
+}
