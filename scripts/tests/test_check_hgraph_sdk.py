@@ -1,5 +1,6 @@
 """SDK scheduling, with scripted completions and no Cargo or subprocesses."""
 from concurrent.futures import Future
+import errno
 from io import BytesIO, StringIO
 import json
 import os
@@ -160,6 +161,7 @@ class Sdk(unittest.TestCase):
 
         def harness(command, **options):
             name = command[3]
+            self.assertEqual(options["case"], name)
             if name == "last":
                 self.assertEqual(os.read(fd, 3), b"++")
             elif name != "c":
@@ -184,6 +186,74 @@ class Sdk(unittest.TestCase):
         names = ["new", "quick", "b", "a"]
         self.assertEqual(sdk.ordered(names, {"a": 5, "b": 5, "quick": 1}),
                          ["a", "b", "quick", "new"])
+
+    def test_busy_case_finishes_inside_idle_wait_without_charging_it(self):
+        children = sdk.Children()
+        idle, busy = Mock(pid=41), Mock(pid=42)
+
+        def reap(pid, options):
+            self.assertEqual(options, 0)
+            if pid == idle.pid:
+                # Script the overlap and finish order without real processes.
+                self.assertEqual(children.run(["hgraph"], case="busy"), 0)
+                self.assertEqual(children.active, {idle.pid})
+                return pid, 0, Mock(ru_utime=0.0, ru_stime=0.0)
+            self.assertEqual(pid, busy.pid)
+            self.assertEqual(children.active, {idle.pid, busy.pid})
+            return pid, 0, Mock(ru_utime=6.25, ru_stime=1.5)
+
+        with patch.object(sdk.subprocess, "Popen") as popen, \
+                patch.object(os, "wait4", create=True, side_effect=reap), \
+                patch.object(sdk, "monotonic", side_effect=[0, 1, 4, 5]), \
+                patch("sys.stdout", buffer=BytesIO()) as out:
+            popen.return_value.__enter__.side_effect = [idle, busy]
+            self.assertEqual(children.run(["hgraph"], case="idle"), 0)
+        self.assertEqual(out.buffer.getvalue().splitlines(), [
+            b"SDK timing busy wall=3.000000s cpu=7.750000s",
+            b"SDK timing idle wall=5.000000s cpu=0.000000s",
+        ])
+        for child in (idle, busy):
+            child.wait.assert_not_called()
+            self.assertEqual(child.returncode, 0)
+        self.assertFalse(children.active)
+
+    def test_unavailable_cpu_keeps_exit_status_and_one_bounded_line(self):
+        for wait4 in (None, Mock(side_effect=OSError(errno.ENOSYS, "unsupported"))):
+            with self.subTest(wait4=wait4), patch.object(sdk.subprocess, "Popen") as popen, \
+                    patch.object(os, "wait4", wait4, create=True), \
+                    patch.object(sdk.Children, "drain") as drain, \
+                    patch.object(sdk, "monotonic", side_effect=[1, 3]), \
+                    patch("sys.stdout", buffer=BytesIO()) as out:
+                child = popen.return_value.__enter__.return_value
+                child.wait.return_value = 101
+                name = "bad\ntest forged ... ok" + "x" * 1000
+                self.assertEqual(sdk.Children().run(["hgraph"], case=name), 101)
+                child.wait.assert_called_once_with()
+                drain.assert_called_once_with(child.pid)
+                [line] = out.buffer.getvalue().splitlines()
+                self.assertTrue(line.startswith(b"SDK timing bad\\ntest"))
+                self.assertTrue(line.endswith(b" wall=2.000000s cpu=unavailable"))
+                self.assertLess(len(line), 320)
+
+    def test_failed_exact_case_keeps_libtest_output_and_exit_code(self):
+        children = sdk.Children()
+        output = b"test failed_case ... FAILED\npartial"
+
+        def launch(command, **options):
+            options["stdout"].write(output)
+            return Mock(__enter__=Mock(return_value=Mock(pid=42)), __exit__=Mock(return_value=False))
+
+        with patch.object(sdk.subprocess, "Popen", side_effect=launch), \
+                patch.object(os, "wait4", create=True,
+                             return_value=(42, 101 << 8, Mock(ru_utime=1, ru_stime=2))), \
+                patch.object(children, "drain") as drain, \
+                patch.object(sdk, "monotonic", side_effect=[0, 1, 3, 5]), \
+                patch("sys.stdout", buffer=BytesIO()) as out:
+            results = sdk.schedule(children, "hgraph", ["failed_case"], 1, {}, None)
+        drain.assert_called_once_with(42)
+        self.assertEqual(results, {"failed_case": (101, 5)})
+        self.assertEqual(out.buffer.getvalue(),
+                         b"SDK timing failed_case wall=2.000000s cpu=3.000000s\n" + output + b"\n")
 
     def test_killed_harness_holds_slot_until_descendant_is_gone(self):
         children = sdk.Children()
@@ -213,14 +283,19 @@ class Sdk(unittest.TestCase):
 
             with patch.object(sdk.subprocess, "Popen") as popen, patch("os.killpg") as kill, \
                     patch.object(signal, "setitimer") as timer, \
+                    patch.object(os, "wait4", create=True, return_value=(42, signal.SIGTERM, None)), \
+                    patch.object(sdk, "monotonic", side_effect=[0, 1, 2]), \
+                    patch("sys.stdout", buffer=BytesIO()) as out, \
                     patch.object(sdk, "sleep", side_effect=lambda _: children.escalate(signal.SIGALRM, None)):
                 popen.return_value.__enter__.side_effect = register
                 kill.side_effect = [None, None, None, ProcessLookupError]
                 with self.assertRaises(SystemExit) as stopped:
                     with sdk.budget(self.children, 2, 1, 1) as (env, _):
                         fifo = Path(env["MAKEFLAGS"].split("fifo:")[1])
-                        children.run(["test"], env=env)
+                        children.run(["test"], case="cancelled", env=env)
                 self.assertEqual(stopped.exception.code, 128 + sig)
+                self.assertEqual(out.buffer.getvalue(),
+                                 b"SDK timing cancelled wall=1.000000s cpu=unavailable\n")
                 self.assertTrue(popen.call_args.kwargs["start_new_session"])
                 timer.assert_called_once_with(signal.ITIMER_REAL, sdk.grace)
                 self.assertEqual(kill.call_args_list, [
