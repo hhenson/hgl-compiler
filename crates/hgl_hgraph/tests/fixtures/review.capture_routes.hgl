@@ -399,7 +399,9 @@ fn choose_both(const yes: bool, a: Pair, b: Pair) -> Pair {
     if yes { return a } else { return b }
 }
 fn chosen_both(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_both(yes, p, q))
+# CTRL-5, CTRL-14, FN-16: the empty loop leaves the final choice outside the selection.
 fn choose_after(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if probe == 1 { for i in 0..<0 { if probe == 2 { return b } } }
     let _x = if probe == 1 { a.left } else { b.left }
     return if yes { a } else { b }
 }

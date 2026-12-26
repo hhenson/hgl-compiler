@@ -15,8 +15,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{
-    AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Stmt,
-    TextCall, UnaryOperator, Value,
+    AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Node, Stmt,
+    TextCall, UnaryOperator, Value, walk_block_nodes_if,
 };
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
@@ -481,40 +481,6 @@ pub fn graph_routes(
     }
 }
 
-/// CTRL-5: `expr` has a `return`.
-fn expression_returns(expr: &Expr) -> bool {
-    let mut found = false;
-    expr.walk_nodes(&mut |node| {
-        found |= matches!(
-            node,
-            hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
-        );
-    });
-    found
-}
-
-/// CTRL-2, CTRL-5: `expr` has a selection over a connection that may return,
-/// so a `return` of `expr` is among its branches.
-fn selection_returns(expr: &Expr) -> bool {
-    use hgl_analyser::hir::Node;
-    let mut found = false;
-    expr.walk_nodes(&mut |node| {
-        found |= match node {
-            Node::Statement(stmt @ Stmt::Switch { selector, .. }) => {
-                selector.is_connection() && crate::graphs::may_return(std::slice::from_ref(stmt))
-            }
-            Node::Expression(
-                value @ Expr {
-                    kind: ExprKind::If { condition, .. },
-                    ..
-                },
-            ) => condition.is_connection() && expression_returns(value),
-            _ => false,
-        };
-    });
-    found
-}
-
 /// EXPR-7, FN-16: a graph parameter both projected and given to a reference
 /// input needs a value port and a separate designation.
 fn graph_split(signature: &Signature, uses: &RouteDemands) -> BTreeSet<usize> {
@@ -628,7 +594,7 @@ impl<'body> DemandGraph<'body> {
     }
 
     fn with_known_locals<T>(&self, read: impl Fn(&[(usize, Rc<Expr>)]) -> Option<T>) -> Option<T> {
-        use hgl_analyser::hir::{Node, walk_statement_nodes};
+        use hgl_analyser::hir::walk_statement_nodes;
         // Most bounds and keys are literals. Retry with the enclosing immutable
         // declarations only if the bounded reader needs more context.
         read(&[]).or_else(|| {
@@ -1628,6 +1594,58 @@ impl<'a> RefUseAnalysis<'a> {
         })
     }
 
+    /// CTRL-5, CTRL-14, EXPR-16: match the arms seen by selection lowering.
+    /// The HIR still contains returning loops that expansion erases entirely.
+    fn empty_returning_range(&self, node: Node, demand: &DemandGraph) -> bool {
+        let Node::Statement(Stmt::For { sequence, body, .. }) = node else {
+            return false;
+        };
+        let ExprKind::Range { lower, upper } = &sequence.kind else {
+            return false;
+        };
+        // Only loops with a temporal return are expanded by each::returns.
+        self.range_count(lower, upper, demand) == Some(PassCount::exact(0))
+            && crate::graphs::temporal_return(body)
+    }
+
+    /// CTRL-5, FN-16: can an arm return before the continuation?
+    fn may_return(&self, statements: &[Stmt], tail: Option<&Expr>, demand: &DemandGraph) -> bool {
+        let mut found = false;
+        walk_block_nodes_if(statements, tail, &mut |node| {
+            found |= matches!(node, Node::Statement(Stmt::Return { .. }));
+            !found && !self.empty_returning_range(node, demand)
+        });
+        found
+    }
+
+    /// CTRL-2, CTRL-5: a selection in a returned value may itself return,
+    /// making the enclosing return one of its branches.
+    fn selection_returns(&self, expr: &Expr, demand: &DemandGraph) -> bool {
+        let mut found = false;
+        walk_block_nodes_if(&[], Some(expr), &mut |node| {
+            if found || self.empty_returning_range(node, demand) {
+                return false;
+            }
+            found = match node {
+                Node::Statement(stmt @ Stmt::Switch { selector, .. })
+                    if selector.is_connection() =>
+                {
+                    self.may_return(std::slice::from_ref(stmt), None, demand)
+                }
+                Node::Expression(
+                    value @ Expr {
+                        kind: ExprKind::If { condition, .. },
+                        ..
+                    },
+                ) if condition.is_connection() => self.may_return(&[], Some(value), demand),
+                _ => return true,
+            };
+            // The arm scan already checked every nested selection.
+            false
+        });
+        found
+    }
+
     fn collect_each(
         &mut self,
         each: &'a Each,
@@ -1997,7 +2015,7 @@ impl<'a> RefUseAnalysis<'a> {
                 } else {
                     // CTRL-2, CTRL-5: a selection in the value that may
                     // return makes this return one of its branches too.
-                    let selected = demand.forwarding && selection_returns(value);
+                    let selected = demand.forwarding && self.selection_returns(value, demand);
                     let ret = (track_return && !selected).then_some(DemandNode::Return);
                     self.collect_hir_expr(
                         value,
@@ -2089,7 +2107,7 @@ impl<'a> RefUseAnalysis<'a> {
                         .chain(default.as_deref())
                         .collect();
                     demand.selected(
-                        arms.iter().any(|arm| crate::graphs::may_return(arm)),
+                        arms.iter().any(|arm| self.may_return(arm, None, demand)),
                         arms.iter()
                             .flat_map(|arm| crate::graphs::assigned_outside(arm, None)),
                     );
@@ -2324,7 +2342,8 @@ impl<'a> RefUseAnalysis<'a> {
                 if selects {
                     let arms = std::iter::once(&**then).chain(otherwise.as_deref());
                     demand.selected(
-                        arms.clone().any(expression_returns),
+                        arms.clone()
+                            .any(|arm| self.may_return(&[], Some(arm), demand)),
                         arms.flat_map(|arm| crate::graphs::assigned_outside(&[], Some(arm))),
                     );
                 }

@@ -18,6 +18,11 @@ use hgl_source::SourceMap;
 /// Lexes, parses, analyses, lowers, and emits `files` (plus core), returning
 /// every generated module source concatenated for inspection.
 fn emit_modules(files: &[(&str, &str)]) -> String {
+    emit_checked(files, |_| {})
+}
+
+/// Check the lowering decisions on the same program the emitter receives.
+fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered)) -> String {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -47,6 +52,7 @@ fn emit_modules(files: &[(&str, &str)]) -> String {
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );
+    check(&lowered);
     let output = transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,
@@ -1395,6 +1401,85 @@ fn a_named_choice_returns_both_routes() {
     );
 }
 
+// CTRL-5, CTRL-14, FN-16: only a return surviving loop expansion makes
+// the final choice part of the temporal selection (#3465).
+#[test]
+fn only_nonempty_ranges_select_the_return() {
+    use hgl_lower::references::{Demand, call_references, graph_routes};
+    use hgl_lower::services::BodyId;
+    use hgl_lower::wire::Wired;
+    use std::fmt::Write;
+
+    let mut source = String::from("module ranges\nstruct Pair { left: i64 }\n");
+    let cases = [
+        ("if_empty", "if probe == 1 {", 0),
+        ("if_once", "if probe == 1 {", 1),
+        ("switch_empty", "switch probe { case 1:", 0),
+        ("switch_once", "switch probe { case 1:", 1),
+    ];
+    for (name, arm, end) in cases {
+        writeln!(
+            source,
+            r"
+fn {name}(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {{
+    {arm} for i in 0..<{end} {{ if probe == 2 {{ return b }} }} }}
+    let _x = if probe == 1 {{ a.left }} else {{ b.left }}
+    return if yes {{ a }} else {{ b }}
+}}
+fn call_{name}(probe: i64, p: Pair, q: Pair) -> Pair => {name}(probe, true, p, q)"
+        )
+        .unwrap();
+    }
+    let cpp = emit_checked(&[("ranges.hgl", &source)], |lowered| {
+        let program = lowered.program;
+        let instances = &lowered.instances;
+        let module = program.module_index("ranges").unwrap();
+        let unit = &program.modules[module];
+        for (name, _, end) in cases {
+            let caller = format!("call_{name}");
+            let index = unit
+                .declarations
+                .iter()
+                .position(|d| d.name == caller)
+                .unwrap();
+            let id = BodyId::Declared((module, index));
+            let graph = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+            let (_, wire) = graph.graph.call();
+            let Wired::Call { call, .. } = &wire.what else {
+                panic!("expected a call in {caller}")
+            };
+            let (owner, callee) = call.callee.declaration().unwrap();
+            assert_eq!(owner, module);
+            assert_eq!(unit.declarations[callee].name, name);
+            let hgl_analyser::Detail::Callable(signature) = &unit.details[callee] else {
+                panic!("{name}")
+            };
+            let body = unit.bodies[callee].as_ref().unwrap();
+            let routes = graph_routes(program, instances, signature, body, false);
+            let arguments = call_references(program, instances, call, Demand::Reference);
+            let expected = if end == 0 {
+                [2, 3].into()
+            } else {
+                Default::default()
+            };
+            assert_eq!(routes.forwarded, expected, "{name}");
+            assert_eq!(arguments.forwarded, expected, "{caller}");
+        }
+    });
+    for (name, _, end) in cases {
+        let body = whole_namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+        if end == 0 {
+            assert!(
+                body.contains("return {a_hgl, ref_02_};")
+                    && body.contains("return {b_hgl, ref_03_};"),
+                "{body}"
+            );
+        } else {
+            assert!(!body.contains("struct impl_refs_"), "{body}");
+        }
+    }
+}
+
 // FN-16, FN-20: a guarded graph returning a parameter unchanged forwards its
 // designation through its `*_refs_` form, which checks the guard once.
 #[test]
@@ -1454,6 +1539,14 @@ fn only_a_selection_over_a_connection_makes_a_new_endpoint() {
         let body = whole_namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
         body[body.find("struct impl_refs_").unwrap()..].to_owned()
     };
+    // CTRL-5, FN-16: the empty loop in choose_after leaves both ports live.
+    let after = refs_of("chosen_after");
+    assert!(
+        after.contains("w_::choose_after_hgl_refs_(wiring_, probe_hgl, yes_hgl, p_hgl, q_hgl, ref_01_, ref_02_);")
+            && after.contains(".first;")
+            && after.contains(".second;"),
+        "{after}"
+    );
     let inner = refs_of("choose_inner");
     assert!(
         inner.contains("return {a_hgl, ref_") && inner.contains("return {b_hgl, ref_"),
