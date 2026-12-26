@@ -1095,9 +1095,16 @@ fn expression(
             let Some(local) = node.locals.get(*id) else {
                 return Err("missing read local");
             };
-            // ERR-5, ERR-12. Retargeting a read must not change the
-            // container under a take. Atomic inputs expose their payload.
-            if matches!(value.kind, K::Read(_)) {
+            if matches!(value.kind, K::Proved(_)) {
+                // ERR-12. A proof reads the payload of the binding as declared.
+                if !open_type(&local.ty)
+                    && !matches!(&local.ty, Type::Nullable(payload) if agrees(&value.ty, payload))
+                {
+                    return Err("invalid proved read");
+                }
+            } else {
+                // ERR-5, ERR-12. Retargeting a read must not change the
+                // container under a take. Atomic inputs expose their payload.
                 let declared = match local.ty.omission_removed() {
                     Type::Atomic(inner) => inner.as_ref(),
                     ty => ty,
@@ -1119,9 +1126,10 @@ fn expression(
                 Literal::Float(_) => Some(Scalar::F64),
                 _ => None,
             };
-            if expected
-                .is_some_and(|scalar| value.ty != Type::Scalar(scalar) && value.ty != Type::Unknown)
-            {
+            // GEN-13a.2, TYPE-14. A placed non-null constant may keep
+            // its parameter's optional type around the literal.
+            let payload = crate::types::unwidened(&value.ty);
+            if expected.is_some_and(|scalar| !agrees(payload, &Type::Scalar(scalar))) {
                 return Err("wrong literal type");
             }
         }

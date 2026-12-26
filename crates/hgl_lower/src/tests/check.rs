@@ -988,6 +988,64 @@ fn hook_value_allows_open_takes() {
     assert_eq!(check::nodes(&[node]), Ok(()));
 }
 
+/// GEN-13a.2, TYPE-14. Placement keeps the declared optional type
+/// even when the supplied constant is its non-null payload.
+#[test]
+fn hook_value_accepts_a_placed_nullable_constant() {
+    use crate::code::{Constant, ValueKind as K};
+    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+
+    let mut node = checked_node(
+        "module m
+fn pick<const n: i64?>(x: i64) -> i64? { when { return n } }
+fn use_pick(x: i64) -> i64? => pick<1>(x)
+",
+        "pick",
+    );
+    assert!(node.of.instance.is_some());
+    let value = hook_value(&mut node, 0);
+    assert_eq!(
+        value.ty,
+        Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
+    );
+    assert!(matches!(
+        value.kind,
+        K::Literal(Constant::Written(Literal::Int(1)))
+    ));
+    breaks(&node, 0, "wrong literal type", |value| {
+        value.kind = K::Literal(Constant::Written(Literal::Bool(true)));
+    });
+}
+
+/// ERR-12. Only the payload of a declared optional can be read by proof.
+#[test]
+fn hook_value_checks_proved_bindings() {
+    use crate::code::{Value, ValueKind as K};
+    use hgl_analyser::{Scalar, Type};
+
+    fn proved(value: &mut Value) -> &mut Value {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Do(_, Some(tail), _) = &mut arms.then.kind else {
+            panic!()
+        };
+        assert!(matches!(tail.kind, K::Proved(1)));
+        tail
+    }
+
+    let choose = checked_node(VALUES, "choose");
+    breaks(&choose, 5, "invalid proved read", |value| {
+        proved(value).kind = K::Proved(6);
+    });
+    breaks(&choose, 5, "invalid proved read", |value| {
+        proved(value).ty = Type::Scalar(Scalar::I64);
+    });
+    breaks(&choose, 5, "missing read local", |value| {
+        proved(value).kind = K::Proved(usize::MAX);
+    });
+}
+
 /// EXPR-5, EXPR-6, TIME-9, ERR-12, ERR-15, CTRL-10. Break individual
 /// operations, including the right of a short circuit and an arm's tail.
 #[test]
@@ -1046,19 +1104,6 @@ fn a_broken_hook_value_fails_at_the_changed_operand() {
         };
         arms.cond.ty = Type::Scalar(Scalar::I64);
     });
-    breaks(&choose, 5, "missing read local", |value| {
-        let K::If(arms, _) = &mut value.kind else {
-            panic!()
-        };
-        let K::Do(_, Some(tail), _) = &mut arms.then.kind else {
-            panic!()
-        };
-        let K::Proved(id) = &mut tail.kind else {
-            panic!()
-        };
-        *id = usize::MAX;
-    });
-
     let checked = checked_node(VALUES, "checked");
     breaks(&checked, 0, "unchecked take", |value| value.fails = false);
     breaks(&checked, 1, "invalid result conversion", |value| {
