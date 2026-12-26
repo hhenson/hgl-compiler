@@ -119,14 +119,25 @@ pub struct Summary {
 
 /// One set of facts a body is walked with.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Key {
+struct Invocation {
     body: BodyId,
+    /// SVC-39: fewer loop passes can leave an index unknown.
+    room: u64,
     /// What reaches each parameter.
     given: Vec<Shape>,
     /// The text of each parameter whose value is known.
     known: Vec<(usize, String)>,
     /// Known generic arguments active while walking a declared body.
     generics: Vec<(Location, String)>,
+}
+
+/// SVC-39: the callers a walk can return to determine both the remaining
+/// known depth of each graph and which calls close a recursion. Share
+/// their inputs by `Rc` without copying their own caller lists.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    call: Rc<Invocation>,
+    callers: Vec<Rc<Invocation>>,
 }
 
 /// What a call gives one parameter.
@@ -162,6 +173,8 @@ pub struct Flows<'a> {
     /// Those of them walked in this round.
     walked: HashSet<Key>,
     active: Vec<Key>,
+    /// Calls seen by the walk, including those answered from a cache.
+    callees: HashMap<BodyId, HashSet<BodyId>>,
     /// True where this round read a body before its walk ended.
     recursive: bool,
     changed: bool,
@@ -184,6 +197,7 @@ impl<'a> Flows<'a> {
             round: HashMap::new(),
             walked: HashSet::new(),
             active: Vec::new(),
+            callees: HashMap::new(),
             recursive: false,
             changed: false,
             room: PASSES,
@@ -245,6 +259,29 @@ impl<'a> Flows<'a> {
         summary(path.finish())
     }
 
+    /// Only callers reachable from `id` can spend more of their depth
+    /// budget. Leaving the others out lets a shared subgraph reuse one
+    /// result however many paths lead to it.
+    fn callers(&self, id: BodyId) -> Vec<Rc<Invocation>> {
+        if self.active.is_empty() {
+            return Vec::new();
+        }
+        let mut reached = HashSet::new();
+        let mut pending = vec![id];
+        while let Some(body) = pending.pop() {
+            if reached.insert(body)
+                && let Some(callees) = self.callees.get(&body)
+            {
+                pending.extend(callees);
+            }
+        }
+        self.active
+            .iter()
+            .filter(|caller| reached.contains(&caller.call.body))
+            .map(|caller| caller.call.clone())
+            .collect()
+    }
+
     /// What `body` does with what it is `given`. `None` where no path
     /// through it ends, as far as this round knows.
     ///
@@ -258,26 +295,39 @@ impl<'a> Flows<'a> {
         mut given: Vec<Given>,
         mut generics: Generics,
     ) -> Option<Exit> {
-        let depth = self.active.iter().filter(|key| key.body == id);
+        if let Some(caller) = self.active.last() {
+            self.callees.entry(caller.call.body).or_default().insert(id);
+        }
+        let depth = self.active.iter().filter(|key| key.call.body == id);
         if depth.count() >= KNOWN_DEPTH {
             given.iter_mut().for_each(|given| given.known = None);
             generics.clear();
         }
         let known = given.iter().enumerate();
-        let key = Key {
+        let call = Invocation {
             body: id,
+            room: self.room,
             given: given.iter().map(|given| given.shape.clone()).collect(),
             known: known
                 .filter_map(|(index, given)| Some((index, given.known.as_ref()?.key.clone())))
                 .collect(),
             generics: generics.key(self.program),
         };
+        // Repeating the same inputs reads the active walk's previous
+        // round. Spending another level here would forget even a constant
+        // argument of a recursion whose length is unknown.
+        if let Some(active) = self.active.iter().find(|key| *key.call == call) {
+            self.recursive = true;
+            return self.round.get(active).cloned().flatten();
+        }
+        let mut key = Key {
+            call: Rc::new(call),
+            callers: self.callers(id),
+        };
         if let Some(done) = self.finished.get(&key) {
             return done.clone();
         }
-        let active = self.active.contains(&key);
-        if active || self.walked.contains(&key) {
-            self.recursive |= active;
+        if self.walked.contains(&key) {
             return self.round.get(&key).cloned().flatten();
         }
         let root = self.active.is_empty();
@@ -291,6 +341,9 @@ impl<'a> Flows<'a> {
             let mut next = self.compose(body, given.clone());
             self.generics = previous;
             self.active.pop();
+            // This walk may have found a new path back to a caller.
+            // Include that caller before sharing the result.
+            key.callers = self.callers(id);
             let before = self.round.get(&key).cloned().flatten();
             if round >= ROUNDS {
                 next = state::either(next, before.clone(), |a, b| a.join(b, shape::Join::Choice));

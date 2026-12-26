@@ -405,6 +405,121 @@ adaptor stub serves wire { wire = s1(wire.send) }",
     assert!(reports(&[("m.hgl", &open)]).is_empty());
 }
 
+/// SVC-39: an unused call before or after the one feeding `ask` must
+/// leave the same connection to `echo_sent` (hgl-compiler#3488).
+#[track_caller]
+fn in_both_orders(function: &str, unused: &str, direct: &str, cycle: bool) {
+    let binding = format!("let z = {direct}");
+    for (first, second) in [(unused, binding.as_str()), (binding.as_str(), unused)] {
+        let client = format!(
+            "    let e = echo_sent()
+    {first}
+    {second}
+    return ask(z).request"
+        );
+        let text = spied(&client) + function;
+        let files = [("m.hgl", text.as_str())];
+        if cycle {
+            let found = failures(&files);
+            assert!(
+                matches!(&found[..], [one] if one.starts_with(CYCLE)),
+                "{client}\n{function}\n{found:#?}"
+            );
+        } else {
+            let found = reports(&files);
+            assert!(found.is_empty(), "{client}\n{function}\n{found:#?}");
+        }
+    }
+}
+
+/// SVC-39: only the nested call has room for fewer than 32 passes.
+#[test]
+fn a_direct_call_keeps_its_loop_passes() {
+    for index in [31, 32] {
+        let pick = format!(
+            "fn pick(x: i64, y: i64) -> i64 {{
+    var v = y
+    for i in 0..<32 {{ if i == {index} {{ v = x }} }}
+    return v
+}}
+"
+        );
+        in_both_orders(
+            &pick,
+            "for j in 0..<33 { let unused = pick(e, y) }",
+            "pick(e, y)",
+            index == 31,
+        );
+    }
+}
+
+/// SVC-39: only the long recursion loses the known depth at the base case.
+#[test]
+fn a_direct_call_keeps_its_recursion_depth() {
+    let down = "fn down(x: i64, y: i64, const left: i64) -> i64 {
+    if left > 0 { return down(y, x, left - 1) }
+    return x
+}
+";
+    let unused = "let unused = down(e, y, 16)";
+    in_both_orders(down, unused, "down(e, y, 2)", true);
+    in_both_orders(down, unused, "down(e, y, 1)", false);
+}
+
+/// SVC-39, FN-15: when the depth is unknown, repeated calls with the
+/// same inputs still agree on the known base case.
+#[test]
+fn an_unknown_depth_keeps_the_same_base_case() {
+    let source = spied(
+        "    var n = 0
+    clear(n)
+    return ask(down(echo_sent(), y, n, true)).request",
+    ) + "const fn clear(var n: i64) { n = 0 }
+fn down(x: i64, y: i64, const left: i64, const keep: bool) -> i64 {
+    if left > 0 { return down(x, y, left - 1, keep) }
+    return if keep { x } else { y }
+}
+";
+    let found = failures(&[("m.hgl", &source)]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)),
+        "{found:#?}"
+    );
+}
+
+/// SVC-39: the first run leaves a finished walk of `two`. Neither call
+/// has another `two` above it, but only the first calls back into `down`.
+#[test]
+fn a_finished_walk_keeps_the_depth_of_its_caller() {
+    let source = spied("    return choose(y, true)")
+        + "fn two(x: i64, y: i64) -> i64 => down(x, y, 2)
+fn down(x: i64, y: i64, const left: i64) -> i64 {
+    if left == 3 { return two(y, x) }
+    if left > 0 { return down(y, x, left - 1) }
+    return x
+}
+fn choose(y: i64, const first: bool) -> i64 {
+    let e = echo_sent()
+    if first {
+        let unused = down(e, y, 16)
+        return y
+    }
+    return ask(two(e, y)).request
+}
+fn second(y: i64) -> i64 => choose(y, false)
+test again {
+    bind spy
+    bind caller
+    assert eval second([1]) == [1]
+}
+";
+    let found = failures(&[("m.hgl", &source)]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)),
+        "{found:#?}"
+    );
+}
+
 /// A `publish`, the functions its adaptors name, and `adaptor`, one that
 /// serves it as `x` in a run of `entry`.
 fn published(adaptor: &str, binds: &str, entry: &str) -> String {
