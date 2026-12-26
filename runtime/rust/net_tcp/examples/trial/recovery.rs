@@ -26,7 +26,7 @@ pub(super) fn serve(addr: SocketAddr, start: ProcessId) -> io::Result<()> {
     let listener = listen(addr)?;
     println!("{}", listener.local_addr()?);
     let epoch = Instant::now();
-    let mut pair = session(false, start)?;
+    let mut pair = session(false, start, HOLD)?;
     loop {
         let (stream, mut ep) = protocol(
             addr,
@@ -114,7 +114,7 @@ pub(super) fn run() -> io::Result<()> {
     let second = ProcessId(3);
     let (mut server, addr) = Server::start(loopback(), first)?;
     let epoch = Instant::now();
-    let (socket, ep) = answer(addr, session(true, first)?, epoch)?;
+    let (socket, ep) = answer(addr, session(true, first, HOLD)?, epoch)?;
     let cut = Instant::now();
     drop(socket);
     let mut pair = retire(ep)?;

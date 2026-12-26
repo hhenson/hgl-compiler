@@ -46,6 +46,12 @@ pub(super) struct Options {
     /// Maximum scheduled orders awaiting answers, including queued sends.
     #[arg(long,default_value_t=16,value_parser=clap::value_parser!(u32).range(1..=1024))]
     pub outstanding: u32,
+    /// Fix image credit in whole blocks (2–4). Default sizes it from setup RTT.
+    #[arg(long, value_parser=clap::value_parser!(u32).range(2..=4), conflicts_with="block_us")]
+    pub image_window: Option<u32>,
+    /// Target transmission time per 16 KiB block for automatic credit, in µs.
+    #[arg(long, default_value_t=125, value_parser=clap::value_parser!(u32).range(1..))]
+    pub block_us: u32,
     /// Suppress every Nth application echo at the listener. Zero disables loss.
     #[arg(long, default_value_t = 0)]
     pub loss_every: u32,
@@ -53,7 +59,7 @@ pub(super) struct Options {
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     pub deadline_ms: Option<u32>,
     /// Compare credit-first, echo-first and plain with one isolated order at a time.
-    #[arg(long, conflicts_with_all = ["carrier", "load", "loss_every", "outstanding"])]
+    #[arg(long, conflicts_with_all = ["carrier", "load", "loss_every", "outstanding", "image_window", "block_us"])]
     pub probe: bool,
     /// Limit the run to one carrier. The default exercises both.
     #[arg(long)]
@@ -78,7 +84,7 @@ impl Options {
             .unwrap_or(if addr.ip().is_loopback() { 2 } else { 5 })
     }
 
-    pub fn window(&self) -> u32 {
+    pub fn order_window(&self) -> u32 {
         if self.probe { 1 } else { self.outstanding }
     }
 
@@ -102,6 +108,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn image_window_settings_stay_within_the_bulk_budget() {
+        let Role::Loop(opts) = Cli::try_parse_from(["trial", "loop"]).unwrap().role else {
+            unreachable!()
+        };
+        assert_eq!(opts.block_us, 125);
+        assert_eq!(opts.image_window, None);
+        for n in 1..=5 {
+            let parsed = Cli::try_parse_from(["trial", "loop", "--image-window", &n.to_string()]);
+            assert_eq!(parsed.is_ok(), (2..=4).contains(&n));
+        }
+        assert!(Cli::try_parse_from(["trial", "loop", "--block-us", "0"]).is_err());
+        assert!(
+            Cli::try_parse_from(["trial", "loop", "--block-us", "100", "--image-window", "3"])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn probe_is_separate_from_the_eight_normal_conditions() {
         for probe in [false, true] {
             let mut args = vec!["trial", "loop"];
@@ -112,7 +136,7 @@ mod tests {
                 unreachable!()
             };
             if probe {
-                assert_eq!(opts.window(), 1);
+                assert_eq!(opts.order_window(), 1);
                 assert_eq!(
                     opts.conditions().collect::<Vec<_>>(),
                     [
@@ -122,7 +146,7 @@ mod tests {
                     ]
                 );
             } else {
-                assert_eq!(opts.window(), 16);
+                assert_eq!(opts.order_window(), 16);
                 assert_eq!(opts.conditions().count(), 8);
             }
         }

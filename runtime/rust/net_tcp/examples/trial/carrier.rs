@@ -68,6 +68,7 @@ impl Endpoint for Protocol {
                             taken = Some((id, bytes.len()));
                         }
                     }
+                    mux::Event::Credit(IMAGE) => self.traffic.image_credit(),
                     mux::Event::Credit(ORDER) if self.traffic.caller && self.traffic.warmed() => {
                         if let Some(probe) = &mut self.traffic.probe
                             && !probe.echo_first
@@ -154,10 +155,10 @@ pub(super) struct Plain {
 impl Plain {
     pub fn new(traffic: Traffic) -> Self {
         Self {
+            slots: traffic.image_window,
             traffic,
             buffer: vec![0; PIECE].into_boxed_slice(),
             used: 0,
-            slots: 2,
         }
     }
 }
@@ -169,9 +170,10 @@ impl Endpoint for Plain {
     fn receive(&mut self, mut input: &[u8]) -> io::Result<()> {
         while !input.is_empty() {
             if self.used == 0 && input[0] == 0 {
-                if self.traffic.caller || self.slots >= 2 {
+                if self.traffic.caller || self.slots >= self.traffic.image_window {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
+                self.traffic.image_credit();
                 self.slots += 1;
                 input = &input[1..];
                 continue;

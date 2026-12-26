@@ -177,10 +177,78 @@ with frequent polls and a shorter fill-to-echo time after reversing the
 writes would implicate separate arrival of the two frames. Compare
 planned-to-fill separately to check for scheduling delay.
 
+## Wired pair, up to 16 outstanding orders
+
+The operator ran `54259148` with the same roles, two image blocks of
+credit and no loss injection. The Linux caller was again busy. Each row
+has 100,000 planned slots. Times in µs cover answered orders only. Late
+means over 5 ms. Both ends reported zero steady-state allocations and
+no order was lost, duplicated or reordered.
+
+| Carrier and load | p50 | p99 | p99.9 | Max | Skipped | Late | Image MiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Session, orders | 480 | 1,135 | 3,222 | 48,073 | 671 | 39 | — |
+| Session, deltas | 366 | 1,678 | 3,014 | 15,650 | 384 | 10 | — |
+| Session, images | 492 | 2,702 | 4,787 | 11,430 | 1,010 | 87 | 51.7 |
+| Session, held | 472 | 1,979 | 4,545 | 36,252 | 868 | 91 | 54.7 |
+| Plain, orders | 399 | 995 | 3,458 | 21,422 | 614 | 61 | — |
+| Plain, deltas | 337 | 1,098 | 3,529 | 16,698 | 1,200 | 33 | — |
+| Plain, images | 468 | 3,053 | 9,263 | 38,059 | 6,501 | 360 | 50.3 |
+| Plain, held | 485 | 3,383 | 9,657 | 31,624 | 8,570 | 321 | 47.9 |
+
+During both image loads, the session's p99.9 was about half that of
+plain TCP. All eight conditions missed the target when
+skipped slots count. The counters combine late wakes and full order
+windows under skipped. These runs cannot separate the two causes.
+
+### Proposed image credit setting
+
+Use one block in transmission plus enough whole blocks to cover a credit
+round trip, with a minimum of two blocks for the hold and a maximum
+of four for the writer budget.
+
+`blocks = clamp(1 + ceil(setup RTT / target block time), 2, 4)`
+
+The default target is 125 µs per 16 KiB block, or 125 MiB/s before
+headers. This is a sizing target, independent of the 1 ms loop turn and
+the guaranteed drain rate. At 440 µs the calculation asks for five
+blocks and selects four, or 65,268 payload bytes. At the observed
+51.7 MiB/s the two-block window turned over every 602 µs. Four blocks
+at that same turnover would give 103.4 MiB/s. The larger window can
+itself change turnover. This estimate awaits a wired comparison.
+
+The writer budget stays at 84 KiB per direction (hgl_std#134 §4). Four
+bulk blocks including headers take 64 KiB. Allow 4 KiB for control and
+reserve 16 KiB for an urgent block. At a guaranteed 4 KiB/ms, at most
+68 KiB ahead means **17 ms to start after admission**. This conditional
+bound excludes waiting for admission, stalls and peer processing. The
+trial does not guarantee a TCP drain rate or an end-to-end deadline.
+
+Before the matrix, both roles check settings on one setup connection.
+For automatic sizing with images the caller times nine 32-byte echoes
+on its monotonic clock and shares the median, rounded up to µs. The
+connection closes before measurement. Both carriers use the same choice
+for images and held images throughout the run. The session's mux applies
+one initial byte limit to every channel in those conditions. Plain TCP
+counts image blocks. The reader still retains only two image slots. With
+the reader held, the sender waits for actual credit before piece three
+even if four blocks fit.
+
+On macOS loopback, two-second checks of all eight conditions selected
+two blocks at 53 µs with the default target and four at 76 µs with
+`--block-us 1`. The latter suppressed every hundredth echo. Both roles
+agreed on credit, byte counts and order outcomes and allocated nothing
+after warm-up. Fixed windows of two, three and four passed the hold
+check on both carriers. These short runs check accounting and progress.
+
 ## Repeat
 
-Both sets of 100 s runs used a single outstanding order. The trial now allows
-16 by default. Use `--outstanding 1` to restrict it to the original window.
+The default is 16 outstanding orders and automatic image credit. Use
+`--block-us N` to change the block time or `--image-window N` to fix the
+window at 2, 3 or 4 blocks. Use `--image-window 2` to repeat the second
+wired configuration and add `--outstanding 1` for the earlier one.
+For image loads the JSON gives `image_window` and `image_credit_bytes`.
+Automatic sizing also reports `setup_rtt_us` and `block_us`.
 
 ```sh
 cargo run --locked --release -p hgl_net_tcp --example trial -- loop 100

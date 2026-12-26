@@ -3,7 +3,7 @@ use super::carrier::{Plain, Protocol, Trial, invalid};
 use super::options::{Carrier, Cli, Options, Role};
 use super::orders::Orders;
 use super::probe::Probe;
-use super::traffic::{Load, MS, PIECE, Traffic};
+use super::traffic::{HOLD, Load, MS, PIECE, Traffic};
 use clap::Parser;
 use hgl_net::{
     ProcessId, Time,
@@ -19,6 +19,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "credit.rs"]
+mod credit;
 #[path = "recovery.rs"]
 mod recovery;
 
@@ -154,44 +156,14 @@ fn exchange(stream: &mut TcpStream, mut bytes: &mut [u8], send: bool) -> io::Res
     Ok(())
 }
 
-// Check both command lines before warm-up. In particular the caller must
-// know exactly which echoes the listener will omit from its reply window.
-fn agree(
-    stream: &mut TcpStream,
-    config: &Options,
-    deadline: Duration,
-    carrier: Carrier,
-    load: Load,
-) -> io::Result<()> {
-    let mut record = [0; 24];
-    let settings = [
-        config.seconds,
-        config.window(),
-        config.loss_every,
-        deadline.as_millis() as u32,
-        carrier as u32 | (u32::from(config.probe) << 16),
-        load as u32,
-    ];
-    for (field, value) in record.as_chunks_mut::<4>().0.iter_mut().zip(settings) {
-        field.copy_from_slice(&value.to_be_bytes());
-    }
-    let mut other = [0; 24];
-    exchange(stream, &mut record, true)?;
-    exchange(stream, &mut other, false)?;
-    if record != other {
-        return Err(io::Error::other("trial conditions disagree"));
-    }
-    Ok(())
-}
-
-fn session(caller: bool, server: ProcessId) -> io::Result<Session> {
+fn session(caller: bool, server: ProcessId, blocks: usize) -> io::Result<Session> {
     let mut settings = Settings::default();
     settings.frame.max_pending_messages = 1;
     settings.frame.max_pending_bytes = BLOCK as u32;
     settings.frame.max_message_bytes = BLOCK as u32;
     settings.mux.channels = 3;
     settings.mux.queue_bytes = QUEUE;
-    settings.mux.window = (2 * PIECE) as u32;
+    settings.mux.window = (blocks * PIECE) as u32;
     let client = ProcessId(1);
     let (local, peer) = if caller {
         (client, server)
@@ -287,9 +259,12 @@ fn report(
         "echo_first": carrier==Carrier::EchoFirst,
         "probe": t.probe.as_mut().map(|p| p.report(t.caller)),
         "condition":format!("{load:?}").to_lowercase(),
-        "seconds":config.seconds,"deadline_ms":deadline.as_millis(),"outstanding":config.window(),
+        "seconds":config.seconds,"deadline_ms":deadline.as_millis(),"outstanding":config.order_window(),
         "loss":if config.loss_every==0 {"none"} else {"listener suppresses every Nth application echo"},
         "loss_every":config.loss_every,
+        "image_window": load.bulk().then_some(t.image_window),
+        "image_credit_bytes": load.bulk().then_some(t.image_window * PIECE),
+        "setup_rtt_us": t.setup_rtt_us, "block_us": t.setup_rtt_us.map(|_| config.block_us),
         "orders":stats, "deltas":t.deltas,"pieces":t.images,"held_replies":t.held_replies,
         "bytes_sent":m.sent,"bytes_received":m.received,"image_bytes":t.images * PIECE as u64,
         "mib_per_s":mib/m.elapsed.as_secs_f64(),"cpu_us_per_mib":per,
@@ -307,6 +282,11 @@ fn suite(
 ) -> io::Result<()> {
     let caller = listener.is_none();
     let deadline = config.deadline(addr);
+    let setup = match listener {
+        Some(l) => accept(l)?,
+        None => connect(addr)?,
+    };
+    let credit = credit::setup(setup, caller, config, deadline.as_millis() as u32)?;
     for (carrier, load) in config.conditions() {
         let (result, _, peak) = hgl_alloc_count::measure(|| -> io::Result<_> {
             let count = if caller {
@@ -314,8 +294,16 @@ fn suite(
             } else {
                 0
             };
-            let orders = Orders::new(count, config.window() as usize, config.loss_every as usize);
+            let orders = Orders::new(
+                count,
+                config.order_window() as usize,
+                config.loss_every as usize,
+            );
             let mut traffic = Traffic::new(caller, load, orders);
+            if load.bulk() {
+                traffic.image_window = credit.blocks;
+                traffic.setup_rtt_us = credit.rtt_us;
+            }
             if config.probe {
                 traffic.probe = Some(Probe::new(
                     config.seconds as usize * 1000,
@@ -324,23 +312,16 @@ fn suite(
                 ));
             }
             if carrier == Carrier::Plain {
-                let mut stream = if let Some(l) = listener {
+                let stream = if let Some(l) = listener {
                     accept(l)?
                 } else {
                     connect(addr)?
                 };
-                agree(&mut stream, config, deadline, carrier, load)?;
                 let mut ep = Plain::new(traffic);
                 Ok((measure(stream, &mut ep, config.seconds)?, ep.traffic))
             } else {
-                let (mut stream, mut ep) = protocol(
-                    addr,
-                    listener,
-                    traffic,
-                    session(caller, ProcessId(2))?,
-                    Instant::now(),
-                )?;
-                agree(&mut stream, config, deadline, carrier, load)?;
+                let pair = session(caller, ProcessId(2), traffic.image_window)?;
+                let (stream, mut ep) = protocol(addr, listener, traffic, pair, Instant::now())?;
                 Ok((measure(stream, &mut ep, config.seconds)?, ep.traffic))
             }
         });
