@@ -1373,11 +1373,14 @@ impl<'a> Typer<'a> {
         let waits = self.columns_wait([&keys, &values], has_null);
         let [key, value] = std::array::from_fn(|side| {
             let of = sequence_element(&known[side], has_null[side]);
-            if waits[side] {
+            // EXPR-9, TYPE-14: a whole aggregate fixes the places
+            // of nested entries, even through another collection.
+            let nested = matches!(
+                not_null(of.as_ref()),
+                Some(Type::Tuple(_) | Type::Dict { .. } | Type::List { .. } | Type::Set(_))
+            );
+            if waits[side] && !(nested && of.as_ref().is_some_and(whole)) {
                 of.map(|ty| match ty {
-                    // EXPR-9, TYPE-14: a whole tuple fixes each position
-                    // for the next entry, including a nested null.
-                    _ if whole(&ty) && matches!(not_null(Some(&ty)), Some(Type::Tuple(_))) => ty,
                     Type::Nullable(_) => Type::Nullable(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
                 })

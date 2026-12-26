@@ -1517,6 +1517,9 @@ impl<'a> Typer<'a> {
         if signature.generics.len() != generics.len() {
             return false;
         }
+        // FN-17: a capture can follow any callback. Restore written
+        // positions before replay. Recording rebuilds the captures.
+        arguments.retain(|argument| written_input(signature, argument));
         let listed = owner.declarations[*declaration].kind.role() == Some(Role::Value);
         let place = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
         let place = (place, signature.generics.as_slice());
@@ -1577,13 +1580,6 @@ impl<'a> Typer<'a> {
             }
         }
         let undecided = undecided_parameters(signature, &found, type_packs);
-        // FN-17: synthesized captures are not arguments written at
-        // this call. They do not take part in inference or source replay.
-        let written = |argument: &hir::Argument| {
-            argument
-                .parameter
-                .is_none_or(|slot| slot < signature.parameters.len())
-        };
         let Some(supplied) = supplied_inputs(signature, arguments, contextual) else {
             return false;
         };
@@ -1628,7 +1624,7 @@ impl<'a> Typer<'a> {
         let mut packs = type_packs.clone();
         let Some(unsupplied) = self.settle_inputs(
             signature,
-            supplied,
+            &supplied,
             listed,
             &mut found,
             &mut packs,
@@ -1651,7 +1647,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         if found.iter().any(Option::is_none) {
-            self.infer_settled_callbacks(signature, arguments, contextual, &mut found);
+            self.infer_settled_callbacks(signature, &supplied, &mut found);
         }
         if pending || values.is_some() {
             let before = self.results.diagnostics.len();
@@ -1722,8 +1718,6 @@ impl<'a> Typer<'a> {
             self.index_instance_locals();
         }
         let pack_types = PackTypes::new(&signature.generics, &packs);
-        // Category recording rebuilds captures from the completed callbacks.
-        arguments.retain(written);
         let pattern = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
         let undecided = (undecided.as_slice(), signature.generics.as_slice());
         let deciding = deciding_arguments(pattern, undecided, (arguments, contextual));
@@ -1856,20 +1850,17 @@ impl<'a> Typer<'a> {
     fn infer_settled_callbacks(
         &mut self,
         signature: &Signature,
-        arguments: &[hir::Argument],
-        contextual: &[hir::ContextualArgument],
+        supplied: &[Supplied<'_>],
         found: &mut [Option<Argument>],
     ) {
-        let mut callbacks: Vec<_> = contextual
-            .iter()
-            .filter_map(|source| {
-                let slot = arguments[source.position].parameter?;
-                let pattern = &signature.parameters[slot].ty;
-                matches!(pattern, Type::Function(_)).then_some((slot, pattern, source))
-            })
-            .collect();
-        callbacks.sort_by_key(|&(slot, ..)| slot);
-        for (_, pattern, source) in callbacks {
+        for &(slot, _, replay) in supplied {
+            let Some(source) = replay else {
+                continue;
+            };
+            let pattern = &signature.parameters[slot].ty;
+            if !matches!(pattern, Type::Function(_)) {
+                continue;
+            }
             if signature
                 .generics
                 .iter()
@@ -2315,8 +2306,7 @@ impl<'a> Typer<'a> {
             .collect();
         let pack_types = PackTypes::new(generics, packs);
         self.index_instance_locals();
-        // Captures synthesized for a callback (FN-17) follow the written
-        // arguments, which these positions count.
+        // FN-17: these positions count only the written arguments.
         for source in contextual {
             let Some(parameter) = arguments
                 .get(source.position)
@@ -2357,18 +2347,25 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// FN-17: report faults in the callback using its recovered template.
-    /// Discard the speculative body and captures along with the failed call.
-    fn report_unsettled_callback(&mut self, node: &SourceUse, place: Type) {
-        if !whole(&place) || !self.may_reread() {
+    /// GEN-8, EXPR-9: use the places recovered from the other arguments.
+    /// FN-17d: the inputs can select a callback before its result is known.
+    /// Keep only the reports of this reading (ERR-9).
+    fn report_unsettled_argument(&mut self, node: &SourceUse, place: &Type, from: usize) {
+        if self.explained(node.at(), from) || !self.may_reread() {
             return;
         }
-        let Type::Function(template) = place else {
-            return;
-        };
         let mark = self.mark();
         let before = self.results.diagnostics.len();
-        self.function_argument(node, &template);
+        if let Type::Function(template) = place {
+            if template
+                .ordinary_parameters()
+                .all(|input| whole(input.ty()))
+            {
+                self.function_argument(node, template);
+            }
+        } else {
+            self.read_source(node, whole(place).then_some(place));
+        }
         let reports = self.results.diagnostics.as_slice()[before..].to_vec();
         self.take_back(mark, false);
         for report in reports {
@@ -2424,30 +2421,27 @@ impl<'a> Typer<'a> {
             .role()
             == Some(Role::Value);
         self.index_instance_locals();
-        if let Some(supplied) = supplied_inputs(signature, arguments, contextual)
-            && self.infer_settled_inputs(signature, supplied, listed, &mut found)
-        {
-            self.infer_settled_callbacks(signature, arguments, contextual, &mut found);
+        let Some(mut supplied) = supplied_inputs(signature, arguments, contextual) else {
+            return;
+        };
+        if self.infer_settled_inputs(signature, &supplied, listed, &mut found) {
+            self.infer_settled_callbacks(signature, &supplied, &mut found);
         }
         let own: Vec<_> = signature
             .generics
             .iter()
             .map(|generic| generic.at)
             .collect();
-        for source in contextual {
+        // EXPR-13: replay reports in source order, skipping captures.
+        supplied.sort_by_key(|(_, _, source)| source.map(|source| source.position));
+        for (slot, _, replay) in supplied {
+            let Some(source) = replay else { continue };
             let Some(node) = self.contextual_source(source.at) else {
                 continue;
             };
             let previous = self.replay_facts(source);
-            let parameter = arguments[source.position]
-                .parameter
-                .and_then(|slot| signature.parameters.get(slot));
-            if let Some(parameter) = parameter.filter(|p| matches!(p.ty, Type::Function(_))) {
-                let place = generic_value_place(&parameter.ty, &own, &found);
-                self.report_unsettled_callback(&node, place);
-            } else {
-                self.read_alone(&node, reported);
-            }
+            let place = generic_value_place(&signature.parameters[slot].ty, &own, &found);
+            self.report_unsettled_argument(&node, &place, reported);
             self.flow.replace_facts(previous);
         }
         if !self.explained(call.at, reported) {
@@ -2468,7 +2462,7 @@ impl<'a> Typer<'a> {
     fn settle_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<Supplied<'_>>,
+        supplied: &[Supplied<'_>],
         listed: bool,
         found: &mut [Option<Argument>],
         packs: &mut Vec<hir::TypePackArgument>,
@@ -2582,7 +2576,7 @@ impl<'a> Typer<'a> {
     fn infer_settled_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<Supplied<'_>>,
+        supplied: &[Supplied<'_>],
         listed: bool,
         found: &mut [Option<Argument>],
     ) -> bool {
@@ -2591,7 +2585,7 @@ impl<'a> Typer<'a> {
         let mut inputs: Vec<(Type, Type, &[usize])> = Vec::new();
         // GEN-2, EXPR-9: these decide only what the others leave open.
         let mut last = Vec::new();
-        for (slot, value, replay) in supplied {
+        for &(slot, value, replay) in supplied {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
@@ -3152,23 +3146,30 @@ fn ready_values(
 /// was kept where it is to be read again.
 type Supplied<'a> = (usize, &'a Expr, Option<&'a hir::ContextualArgument>);
 
-/// GEN-12, EXPR-13: infer in declaration order without changing the
-/// order of evaluation. Synthesized callback captures follow the inputs.
+/// FN-17: captures use slots beyond the declared parameters.
+fn written_input(signature: &Signature, argument: &hir::Argument) -> bool {
+    argument
+        .parameter
+        .is_none_or(|slot| slot < signature.parameters.len())
+}
+
+/// GEN-12, EXPR-13: match contextual sources by written position,
+/// then infer in declaration order without changing evaluation order.
 fn supplied_inputs<'a>(
     signature: &Signature,
     arguments: &'a [hir::Argument],
     contextual: &'a [hir::ContextualArgument],
 ) -> Option<Vec<Supplied<'a>>> {
     let mut supplied = Vec::new();
-    for (position, argument) in arguments.iter().enumerate() {
-        let slot = argument.parameter?;
-        if slot < signature.parameters.len() {
-            let replay = contextual
-                .binary_search_by_key(&position, |source| source.position)
-                .ok()
-                .map(|index| &contextual[index]);
-            supplied.push((slot, &argument.value, replay));
-        }
+    let written = arguments
+        .iter()
+        .filter(|argument| written_input(signature, argument));
+    for (position, argument) in written.enumerate() {
+        let replay = contextual
+            .binary_search_by_key(&position, |source| source.position)
+            .ok()
+            .map(|index| &contextual[index]);
+        supplied.push((argument.parameter?, &argument.value, replay));
     }
     supplied.sort_by_key(|(slot, ..)| *slot);
     Some(supplied)

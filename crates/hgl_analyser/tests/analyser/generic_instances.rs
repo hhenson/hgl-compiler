@@ -4635,13 +4635,18 @@ fn late(rest: &str) -> common::Checked {
 
 /// Check a call whose argument comes from a generic graph (GEN-7).
 fn late_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
+    late_graph_body(declaration, chosen, "bool", &format!("return {call}"))
+}
+
+/// GEN-7, CTRL-13: select the temporal condition in wrapper<i64>.
+fn late_graph_body(declaration: &str, chosen: &str, result: &str, statements: &str) -> Checked {
     late(&format!(
         "{declaration}\n\
-         fn wrapper<T>(const input: T) -> bool {{\n\
+         fn wrapper<T>(const input: T) -> {result} {{\n\
              let chosen = if predicate(input) {{ {chosen} }}\n\
-             return {call}\n\
+             {statements}\n\
          }}\n\
-         fn run_it() -> bool => wrapper(1)\n"
+         fn run_it() -> {result} => wrapper(1)\n"
     ))
 }
 

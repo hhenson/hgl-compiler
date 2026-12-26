@@ -468,14 +468,7 @@ fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
 
 /// GEN-7, CTRL-13: select the temporal condition in wrapper<i64>.
 fn late_graph(declarations: &str, result: &str, statements: &str) -> super::Checked {
-    late(&format!(
-        "{declarations}\n\
-         fn wrapper<T>(const input: T) -> {result} {{\n\
-             let chosen = if predicate(input) {{ 1 }}\n\
-             {statements}\n\
-         }}\n\
-         fn run_it() -> {result} => wrapper(1)\n"
-    ))
+    super::late_graph_body(declarations, "1", result, statements)
 }
 
 /// GEN-7: check the instance itself, including its nested arguments.
@@ -522,12 +515,42 @@ fn late_graph_fixed_lists() {
         "f64",
         "let p: list<f64, 2> = [1.0, 2.0]\n\
          let xs = if predicate(input) { p }\n\
+         let both = value(if true { xs } else { xs })\n\
          let v = value(xs)\nlet h = head(xs)\n\
          let a = one<list<f64>>(if predicate(input) { p })\n\
          let b = all<list<f64>>(if predicate(input) { p })\n\
          let c = value(({ p }))\nreturn h",
     );
-    settled_graph(&checked);
+    let instance = settled_graph(&checked);
+    let mut branches = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if matches!(
+            value.kind,
+            super::ExprKind::If {
+                otherwise: Some(_),
+                ..
+            }
+        ) {
+            branches.push(value.ty.to_string());
+        }
+    });
+    assert_eq!(branches, ["list<f64, 2>"]);
+}
+
+/// TYPE-10, CTRL-13: an unsized parameter still requires both branches
+/// of its argument to have one type.
+#[test]
+fn late_graph_branch_list_sizes() {
+    let checked = late_graph(
+        "const fn value(xs: list<f64>) -> f64 => xs[0]",
+        "f64",
+        "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let q: list<f64, 1> = [3.0]\n\
+         let xs = if predicate(input) { p }\n\
+         return value(if true { xs } else { q })",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
 }
 
 /// GEN-8, ERR-9: an unrelated diagnostic does not decide this call.
@@ -709,12 +732,8 @@ fn late_graph_non_callable_in_uncalled_body() {
     );
 }
 
-/// GEN-8, FN-17: a callback needs its template even when an unrelated
-/// parameter is still missing.
-#[test]
-fn late_graph_unresolved_beside_callback() {
-    let declaration = "const fn unused<P, Q>(f: const fn(Q) -> Q, x: Q) -> i64 => 1";
-    let checked = late_graph(declaration, "i64", "return unused(neg_, chosen)");
+/// GEN-8: a single parameter remains open after replay.
+fn assert_unresolved(checked: &super::Checked, parameter: &str) {
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(
         checked.findings[0].code, "type/generic.unresolved",
@@ -722,10 +741,21 @@ fn late_graph_unresolved_beside_callback() {
         checked.report
     );
     assert!(
-        checked.report.contains("leaves `P` unresolved"),
+        checked
+            .report
+            .contains(&format!("leaves `{parameter}` unresolved")),
         "{}",
         checked.report
     );
+}
+
+/// GEN-8, FN-17: a callback needs its template even when an unrelated
+/// parameter is still missing.
+#[test]
+fn late_graph_unresolved_beside_callback() {
+    let declaration = "const fn unused<P, Q>(f: const fn(Q) -> Q, x: Q) -> i64 => 1";
+    let checked = late_graph(declaration, "i64", "return unused(neg_, chosen)");
+    assert_unresolved(&checked, "P");
     // ERR-9: a fault in the callback itself takes precedence.
     let bad = late_graph(declaration, "i64", "return unused(fn(x) => !x, chosen)");
     assert_eq!(bad.findings.len(), 1, "{}", bad.report);
@@ -782,6 +812,112 @@ fn late_graph_dictionary_tuple_context() {
         "i64",
         "let exemplar: tuple<i64, i64?> = (1, null)\n\
          let d = {1: exemplar, 2: (chosen, null)}\n\
+         return chosen",
+    );
+    settled_graph(&checked);
+}
+
+/// GEN-8, GEN-12, FN-17: a capture between written arguments does
+/// not occupy the position of a block kept for diagnostic replay.
+#[test]
+fn late_graph_capture_before_block() {
+    let checked = late_graph(
+        "const fn keep<P, Q>(g: const fn(i64) -> i64, x: P, y: P) -> i64 => g(1)",
+        "i64",
+        "let offset = 1\nreturn keep(fn(n) => n + offset, y: { 1 }, x: chosen)",
+    );
+    assert_unresolved(&checked, "Q");
+}
+
+/// FN-17, GEN-2: the second callback keeps its written position when
+/// the first callback adds a synthetic capture.
+#[test]
+fn late_graph_capture_before_operator() {
+    let checked = late_graph(
+        "const fn both<P, R>(g: const fn(i64) -> i64, f: const fn(P) -> R, x: P) -> R => f(x)",
+        "i64",
+        "let offset = 1\nreturn both(fn(n) => n + offset, neg_, chosen)",
+    );
+    let instance = settled_graph(&checked);
+    let mut slots = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let super::ExprKind::Call { arguments, .. } = &value.kind
+            && arguments.len() == 4
+        {
+            slots.extend(arguments.iter().map(|argument| argument.parameter));
+        }
+    });
+    assert_eq!(slots, [Some(0), Some(3), Some(1), Some(2)]);
+}
+
+/// FN-17b, GEN-7a D1: no type for the single input permits two.
+#[test]
+fn late_graph_uncalled_callback_arity() {
+    let checked = late(
+        "const fn two<U>(a: U, b: U) -> U => a\n\
+         const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)\n\
+         fn wrapper<T>(const input: T) -> i64 {\n\
+             let chosen = if predicate(input) { 1 }\n\
+             return ap(two, chosen)\n\
+         }\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:11 type/type.mismatch FN-17"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-17d.5: the written output leaves convert's input for the template.
+#[test]
+fn late_graph_partial_operator() {
+    let checked = late_graph(
+        "const fn widened<P>(f: const fn(P) -> f64, x: P) -> f64 => f(x)",
+        "f64",
+        "return widened(convert<f64>, chosen)",
+    );
+    settled_graph(&checked);
+}
+
+/// FN-17d, ERR-9: the input selects no negation. An open result is
+/// a consequence of the failed selection.
+#[test]
+fn late_graph_failed_selection() {
+    let checked = late_graph(
+        "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)",
+        "i64",
+        "let flag = if predicate(input) { true }\nlet y = ap(neg_, flag)\nreturn 0",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:23 type/type.mismatch FN-17"],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, GEN-8: an empty list has its element type even when the
+/// call still lacks an unrelated generic.
+#[test]
+fn late_graph_unresolved_beside_empty_list() {
+    let checked = late_graph(
+        "const fn unused<P, Q>(x: Q, ys: list<Q>) -> i64 => 1",
+        "i64",
+        "return unused(chosen, [])",
+    );
+    assert_unresolved(&checked, "P");
+}
+
+/// EXPR-9, TYPE-14: an earlier entry supplies the whole nested
+/// dictionary, including the nullable position of its value.
+#[test]
+fn late_graph_nested_sibling_context() {
+    let checked = late_graph(
+        "",
+        "i64",
+        "let exemplar: dict<i64, tuple<i64, i64?>> = {0: (1, null)}\n\
+         let d = {1: exemplar, 2: {0: (chosen, null)}}\n\
          return chosen",
     );
     settled_graph(&checked);

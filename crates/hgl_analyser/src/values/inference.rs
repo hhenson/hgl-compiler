@@ -3241,7 +3241,7 @@ impl<'a> Typer<'a> {
             // GEN-7a D1, FN-17d: only a generic function or operator
             // needs the template to select its target. Check other
             // arguments now, including one that is no function.
-            None if defer_callback && self.awaits_callback_template(node) => {
+            None if defer_callback && self.awaits_callback_template(node, &slot.ty) => {
                 given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
             }
             None if placeless => {
@@ -3292,21 +3292,49 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// FN-17d: the template supplies a bare generic reference's types.
-    fn awaits_callback_template(&self, node: &SourceUse) -> bool {
+    /// FN-17b, FN-17d.5: the template can supply missing generic
+    /// arguments, including those after a written operator prefix.
+    /// Its fixed input count is already known (GEN-7a D1).
+    fn awaits_callback_template(&mut self, node: &SourceUse, place: &Type) -> bool {
+        let Type::Function(template) = place else {
+            return false;
+        };
         let node = node.ungrouped();
-        if !node.bare_function() {
+        if !node.is_name() && !node.reference() {
             return false;
         }
         let Some((module, declarations)) = self.named_declarations(&node) else {
             return false;
         };
         let unit = &self.env.program.modules[module];
-        declarations.iter().any(|&index| {
-            unit.declarations[index].kind == DeclarationKind::Operator
-                || matches!(&unit.details[index], Detail::Callable(signature)
-                    if !signature.generics.is_empty())
-        })
+        let written = self
+            .env
+            .call_of(node.owner, node.used)
+            .map_or(0, |call| call.arguments.len());
+        let targets = declarations.iter().filter_map(|&index| {
+            let Detail::Callable(signature) = &unit.details[index] else {
+                return None;
+            };
+            let kind = unit.declarations[index].kind;
+            (kind == DeclarationKind::Operator || signature.generics.len() > written)
+                .then_some((kind, signature))
+        });
+        let mut mismatch = None;
+        for (kind, signature) in targets {
+            let ordinary = signature.parameters.iter().filter(|p| !p.configuration);
+            if ordinary.clone().any(|p| p.pack.is_some())
+                || super::fit::takes_input_count(template, ordinary.count())
+            {
+                return true;
+            }
+            mismatch = Some((kind, signature));
+        }
+        if let Some((kind, signature)) = mismatch {
+            let actual = super::fit::function_type(signature, kind.role() == Some(Role::Value));
+            self.template_mismatch(node.at(), template, &actual);
+            return true;
+        }
+        false
     }
 
     /// FN-17, GEN-8: a function given bare takes its input types from the
