@@ -28,11 +28,11 @@ using hglrt::f64;
 using hglrt::i64;
 using hglrt::str;
 
-/// The cases shared with the Rust crate `hgl_value_rules`, as one string. The
-/// file says what a row is.
-constexpr const char* shared_cases =
+/// The cases shared with the Rust crate `hgl_value_rules`, as strings of whole
+/// lines. The file says what a row is.
+constexpr const char* shared_cases[] = {
 #include "text_cases.inc"
-    ;
+};
 
 /// The number that is the whole of `text`, in `base`.
 template <class Number>
@@ -230,7 +230,11 @@ std::vector<std::string> fields_of(const std::string& line) {
 } // namespace
 
 TEST_CASE("a value's text is that of the shared cases (FMT-4, FMT-5, OPS-6)") {
-    std::istringstream lines{shared_cases};
+    std::string cases;
+    for (const char* const part : shared_cases) {
+        cases += part;
+    }
+    std::istringstream lines{cases};
     int rows = 0;
     for (std::string line; std::getline(lines, line);) {
         if (line.empty() || line.starts_with('#')) {

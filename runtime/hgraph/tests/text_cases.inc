@@ -2,8 +2,9 @@ R"cases(
 # The text of an i64, an f64, a bool, a str, a date, a time and a duration by
 # cases (core's FMT-4, FMT-5 and OPS-6), read by two test programs:
 # runtime/hgraph/tests/formatting_tests.cpp and
-# crates/hgl_value_rules/src/tests/text.rs. The first line and the last make
-# the file one C++ string, for `#include`; Rust takes it with `include_str!`.
+# crates/hgl_value_rules/src/tests/text.rs. The lines with `cases` and a quote
+# make the file a list of C++ strings, for `#include`, as compilers limit one to
+# 65536 characters; Rust takes it with `include_str!`.
 #
 # A row is a type, a specifier, a value and its text, each ended by a `;`, so
 # that a space at the end is seen. An f64 is written by its bits. The value of a
@@ -1298,7 +1299,8 @@ str;日>s;zaézéa;zaézéa;
 str;9;;         ;
 f64;日>+#28a;0x7130000000000000;日日日日日日日日日日日日日日日日日日+0x1.p+788;
 f64;^-G;0x0100000000000000;7.29112E-304;
-#
+)cases",
+R"cases(
 # ---- Dates, times and durations, by hand ----
 # FMT-5: a date, a time and an instant in ISO 8601.
 date;;20779;2026-11-22;

@@ -131,8 +131,8 @@ fn the_shared_texts_hold() {
     let mut rows = 0;
     let mut wrong = Vec::new();
     for line in CASES.lines() {
-        // The lines that make the file a C++ string, comments and blank lines.
-        if ["R\"cases(", ")cases\"", ""].contains(&line) || line.starts_with('#') {
+        // The lines that make the file C++ strings, comments and blank lines.
+        if ["R\"cases(", ")cases\",", ")cases\"", ""].contains(&line) || line.starts_with('#') {
             continue;
         }
         let fields: Vec<&str> = line.split(';').collect();
