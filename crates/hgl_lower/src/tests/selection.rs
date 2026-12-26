@@ -164,6 +164,7 @@ fn continued(at: &At, index: usize) -> Stmt {
         &at.site(false, true),
         &statements[index],
         &statements[index + 1..],
+        None,
         false,
     ) {
         Some(Selected::Again(statement)) => *statement,

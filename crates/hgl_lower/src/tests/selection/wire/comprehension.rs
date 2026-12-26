@@ -2,6 +2,8 @@
 
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps};
 use crate::each::{Entry, Over};
+use crate::reasons;
+use hgl_analyser::hir::{ExprKind, Stmt};
 
 const COMPREHENSION: &str = include_str!("../../fixtures/comprehension/m.hgl");
 
@@ -83,6 +85,58 @@ fn tail_selection_captures_the_case_binding() {
             at.locals(&["item", "saved"]),
             "{name}"
         );
+    }
+}
+
+/// UNIT-12, CTRL-15, EXPR-17: a read in the entry escapes a temporal
+/// switch's child just like a read in a leading statement of the pass.
+#[test]
+fn temporal_switch_binding_cannot_escape_into_the_entry() {
+    let source = r#"module m
+fn tail(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route { default: let saved = item + 1 }
+        if flag { saved } else { item }
+    }]
+
+fn leading(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route { default: let saved = item + 1 }
+        let copy = saved
+        if flag { copy } else { item }
+    }]
+"#;
+    let program = program(&[("m.hgl", source)]);
+    for name in ["tail", "leading"] {
+        let at = At::new(&program, name, 0);
+        let ExprKind::ListComprehension { entry, .. } = &returned(at.body).kind else {
+            panic!("expected a comprehension")
+        };
+        let ExprKind::Block { statements, .. } = &entry.kind else {
+            panic!("expected a block entry")
+        };
+        let Stmt::Switch { at: switch, .. } = &statements[0] else {
+            panic!("expected a switch")
+        };
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        let [Step::Each(each)] = run.steps.as_slice() else {
+            panic!("expected a comprehension")
+        };
+        let [switched, last] = each.pass.as_slice() else {
+            panic!("expected only the switch and the entry slot")
+        };
+        let [Step::Refused { error, .. }] = switched.steps.as_slice() else {
+            panic!("expected the switch to refuse an escaping case binding in {name}")
+        };
+        assert_eq!(error.at, *switch);
+        assert_eq!(error.reason, &reasons::CASE_BINDING);
+        assert!(matches!(
+            last.steps.as_slice(),
+            [Step::Wire(Wire {
+                what: Wired::Silent { .. },
+                ..
+            })]
+        ));
     }
 }
 

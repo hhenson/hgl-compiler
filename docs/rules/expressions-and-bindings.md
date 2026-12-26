@@ -358,6 +358,7 @@ lowering: partial
 
 - Where the count is known only when building the graph, the step's entry has none, and gives the connected `list<T>` (#1327).
 - Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
+- A read in the entry tail counts when checking whether a case binding escapes a temporal `switch` (`CASE_BINDING`, UNIT-12, CTRL-15, #3489).
 - Left: a composed comprehension without a supported fixed size, and one over a connection without a fixed size, are reported (`COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
 
 hgraph: partial

@@ -137,6 +137,10 @@ analyser: done
 - Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. Module declaration and import collisions keep their existing checks.
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
 
+lowering: partial
+
+- An ordinary `switch` can bind a local read by a comprehension entry tail. Passing a case binding out of a temporal child graph remains unsupported (`CASE_BINDING`, CTRL-15, EXPR-17, #1042).
+
 ## UNIT-13
 
 parser: done

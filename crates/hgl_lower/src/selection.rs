@@ -28,7 +28,7 @@ use crate::{
     wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, Wired, readers::Readers},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
-use hgl_analyser::hir::{ValueCategory, walk_statement_nodes};
+use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 
@@ -322,12 +322,14 @@ pub(crate) enum Selected {
 
 /// What `statement`, a statement of a graph followed by `rest`, is where it
 /// selects at runtime, is a loop, or holds a return that does. `None` for
-/// any other.
+/// any other. `tail` is a comprehension entry checked for escaping case
+/// bindings (UNIT-12, EXPR-17).
 /// `in_value` is [`statement::lower`]'s.
 pub(crate) fn statement(
     site: &Site,
     statement: &Stmt,
     rest: &[Stmt],
+    tail: Option<&Expr>,
     in_value: bool,
 ) -> Option<Selected> {
     match statement {
@@ -410,7 +412,7 @@ pub(crate) fn statement(
                     Stmt::Declare { local, .. } => Some(*local),
                     _ => None,
                 })
-                .any(|local| reads(rest, local));
+                .any(|local| reads(rest, tail, local));
             if outlives {
                 let unwritten = Unwritten {
                     at: *at,
@@ -805,13 +807,17 @@ fn refused(unwritten: Unwritten, first: Vec<Expr>) -> Vec<Step> {
     }]
 }
 
-/// True where `statements` read or assign `local`, at any depth.
-fn reads(statements: &[Stmt], local: usize) -> bool {
+/// True where the statements or the entry tail read or assign `local`.
+fn reads(statements: &[Stmt], tail: Option<&Expr>, local: usize) -> bool {
     let mut found = false;
-    walk_statement_nodes(statements, &mut |node| {
+    walk_block_nodes_if(statements, tail, &mut |node| {
+        if found {
+            return false;
+        }
         let (mut read, mut declared) = (Vec::new(), Vec::new());
         named_in(node, &mut read, &mut declared);
-        found |= read.contains(&local);
+        found = read.contains(&local);
+        !found
     });
     found
 }
@@ -934,7 +940,7 @@ fn assigned(
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
 /// when it exists on every path that reaches that boundary.
 fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
-    use hgl_analyser::hir::{BinaryOperator, Node, walk_block_nodes_if};
+    use hgl_analyser::hir::{BinaryOperator, Node};
     let mut bound = false;
     walk_block_nodes_if(statements, tail, &mut |node| {
         if bound {

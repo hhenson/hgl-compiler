@@ -105,7 +105,19 @@ pub struct Inside {
 /// inside an ordinary expression, whose `return` gives that expression's
 /// value and not the graph's.
 pub(crate) fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
-    let (steps, ends) = match selection::statement(site, statement, rest, in_value) {
+    lower_with_tail(site, statement, rest, None, in_value)
+}
+
+/// Lowers one statement, with a comprehension's entry available to the
+/// selection's case-binding check (EXPR-17, UNIT-12).
+fn lower_with_tail(
+    site: &Site,
+    statement: &Stmt,
+    rest: &[Stmt],
+    tail: Option<&Expr>,
+    in_value: bool,
+) -> Statement {
+    let (steps, ends) = match selection::statement(site, statement, rest, tail, in_value) {
         Some(Selected::Steps(steps, ends)) => (steps, ends),
         Some(Selected::Again(statement)) => (lower(site, &statement, &[], in_value).steps, true),
         None => {
@@ -134,6 +146,17 @@ pub(crate) fn run(
     statements: &[Stmt],
     in_value: bool,
 ) -> (Vec<Statement>, Vec<LocalId>) {
+    run_with_tail(site, statements, None, in_value)
+}
+
+/// Lowers a run with the entry it precedes available for case-binding
+/// checks. The caller takes that entry in a separate run (EXPR-17).
+pub(crate) fn run_with_tail(
+    site: &Site,
+    statements: &[Stmt],
+    tail: Option<&Expr>,
+    in_value: bool,
+) -> (Vec<Statement>, Vec<LocalId>) {
     let mut bound = site.bound.to_vec();
     let mut lowered = Vec::with_capacity(statements.len());
     for (index, statement) in statements.iter().enumerate() {
@@ -141,7 +164,7 @@ pub(crate) fn run(
             bound: &bound,
             ..*site
         };
-        let next = lower(&here, statement, &statements[index + 1..], in_value);
+        let next = lower_with_tail(&here, statement, &statements[index + 1..], tail, in_value);
         let ends = next.ends;
         lowered.push(next);
         if ends {
