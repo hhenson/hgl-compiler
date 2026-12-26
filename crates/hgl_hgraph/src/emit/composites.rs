@@ -28,6 +28,7 @@
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
+use hgl_lower::types::inherits;
 
 use super::Emitter;
 use super::calls::changes;
@@ -40,11 +41,11 @@ use super::types::{Declaring, cpp_type_in_with, enum_member, enum_name};
 use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
+use self::layouts::struct_delta_type;
 pub(super) use self::layouts::{
-    Keeps, abstract_structs, has_delta, indirect_payload, integer_expression, names_pack,
-    struct_type,
+    Keeps, has_delta, indirect_payload, integer_expression, names_pack, struct_type,
 };
-use self::layouts::{inherits, struct_delta_type};
+pub(super) use hgl_lower::types::parent_structs as abstract_structs;
 
 mod collections;
 mod construction;

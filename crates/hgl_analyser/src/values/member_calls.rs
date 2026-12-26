@@ -1,5 +1,5 @@
-//! The call `getattr_(x, name)` told to be the member read `x.name`
-//! (GEN-19b), from what is written and before anything of it is read.
+//! Recognise a written member or index call before reading its
+//! operands (GEN-19b, GEN-19d).
 //! [`super::attribute_reads`] reads the member; [`super::children`] asks
 //! here whether a value in a hook is only the base of such a read. Part of
 //! the typing pass ([`super`]).
@@ -26,6 +26,20 @@ impl<'a> Typer<'a> {
     /// nothing, so a value can be told to be the base of the read before
     /// it is read itself.
     pub(super) fn member_call(&self, call: Written<'_>) -> Option<(Written<'a>, MemberName)> {
+        let (value, name) = self.projection_call(call, CoreName::GetAttr)?;
+        Some((value, self.member_name(name)?))
+    }
+
+    /// GEN-19d: the base and key of a written core index, in slot order.
+    pub(super) fn index_call(&self, call: Written<'_>) -> Option<(Written<'a>, Written<'a>)> {
+        self.projection_call(call, CoreName::GetItem)
+    }
+
+    fn projection_call(
+        &self,
+        call: Written<'_>,
+        identity: CoreName,
+    ) -> Option<(Written<'a>, Written<'a>)> {
         let call = call.retain();
         let (callee, list) = match call.callee() {
             Some(callee) if !callee.is_name() => return None,
@@ -33,11 +47,9 @@ impl<'a> Typer<'a> {
             // GEN-8: a call that writes its generic arguments.
             None => (call.clone(), call.construction()),
         };
-        let public =
-            self.projection_operator(CoreName::GetAttr, self.named_declarations(&callee)?)?;
+        let public = self.projection_operator(identity, self.named_declarations(&callee)?)?;
         let list = self.env.program.operand_use(list.owner, list.used);
-        let (value, name) = self.projection_inputs(list, public)?;
-        Some((value, self.member_name(name)?))
+        self.projection_inputs(list, public)
     }
 
     /// Core's operator `identity`, `getattr_` or `getitem_`, among what a
@@ -81,8 +93,10 @@ impl<'a> Typer<'a> {
         call: Written<'b>,
         identity: CoreName,
         found: (usize, &[usize]),
-    ) -> Option<(Written<'b>, Written<'b>)> {
-        self.projection_inputs(call, self.projection_operator(identity, found)?)
+    ) -> Option<(&'a Signature, Written<'b>, Written<'b>)> {
+        let public = self.projection_operator(identity, found)?;
+        let (base, key) = self.projection_inputs(call, public)?;
+        Some((public, base, key))
     }
 
     /// The value and the name or the key a call of `public` gives, by
@@ -100,7 +114,9 @@ impl<'a> Typer<'a> {
             return None;
         }
         let entries: Vec<_> = self.supplied(call).collect();
-        if entries.len() != 2 {
+        // EXPR-2: leave a positional argument after a label to the
+        // ordinary operator reader, which reports argument.order.
+        if entries.len() != 2 || matches!(entries.as_slice(), [(Some(_), _), (None, _)]) {
             return None;
         }
         let mut slots: [Option<Written<'b>>; 2] = [None, None];

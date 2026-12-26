@@ -15,31 +15,39 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("graphs.rs", 16, 1),
     ("graphs/children.rs", 0, 0),
     ("lifting.rs", 53, 1),
-    ("references.rs", 9, 8),
+    ("references.rs", 9, 2),
     ("mapping.rs", 4, 0),
     ("reduction.rs", 4, 0),
     ("lists.rs", 20, 10),
     ("structs.rs", 24, 13),
-    ("nullables.rs", 8, 1),
+    ("nullables.rs", 8, 0),
     ("tests.rs", 12, 4),
     ("apps.rs", 1, 0),
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 17),
-    ("nodes.rs", 17, 14),
-    ("scheduling.rs", 6, 4),
+    ("nodes.rs", 17, 10),
+    ("scheduling.rs", 6, 3),
     // N2 starts at 64ef43f29 (#3296).
-    ("statements.rs", 24, 19),
+    ("statements.rs", 24, 15),
     ("statements/hooks.rs", 0, 0),
-    ("calls.rs", 27, 25),
-    ("expressions.rs", 77, 75),
-    ("windows.rs", 25, 21),
+    ("calls.rs", 27, 23),
+    ("expressions.rs", 77, 38),
+    ("values.rs", 2, 0),
+    ("windows.rs", 25, 17),
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),
+    // TYPE-16 starts at 9105421ef (#3585).
+    ("composites/construction.rs", 11, 9),
     ("store.rs", 32, 2),
     // Child paths start at 0148ccf85 (#3582).
     ("endpoints.rs", 38, 16),
 ];
+
+// At 063d53667 hooks already had no expression paths. Count the
+// remaining escapes to a typed value in both hook writers too (#3556).
+// The observer walk uses handler.typed(body), with an argument.
+const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), ("nodes.rs", 1, 0)];
 
 // The two files that classified small values and borrowed fields had
 // no expression reads. Track their type matches as well (#3296).
@@ -47,27 +55,41 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 42, 37),
     ("composites.rs", 60, 48),
     ("endpoints.rs", 32, 11),
+    // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
+    ("composites/layouts.rs", 113, 63),
+    // TYPE-16 starts at 9105421ef (#3585).
+    ("composites/construction.rs", 70, 28),
 ];
 
-fn reads(stream: TokenStream, names: &[&str]) -> usize {
+#[derive(Clone, Copy)]
+enum Access {
+    Path(&'static [&'static str]),
+    TypedValue,
+}
+
+fn reads(stream: TokenStream, access: Access) -> usize {
     let tokens: Vec<_> = stream.into_iter().collect();
     let nested: usize = tokens
         .iter()
         .map(|tree| match tree {
-            TokenTree::Group(group) => reads(group.stream(), names),
+            TokenTree::Group(group) => reads(group.stream(), access),
             _ => 0,
         })
         .sum();
     nested
         + tokens
             .windows(3)
-            .filter(|path| {
-                matches!(path,
+            .filter(|path| match access {
+                Access::TypedValue => matches!(path,
+                    [TokenTree::Punct(dot), TokenTree::Ident(method), TokenTree::Group(args)]
+                        if dot.as_char() == '.' && method == "typed" && args.stream().is_empty()
+                ),
+                Access::Path(names) => matches!(path,
                     [TokenTree::Ident(name), TokenTree::Punct(first), TokenTree::Punct(second)]
                         if names.iter().any(|&kind| name == kind)
                             && first.as_char() == ':' && first.spacing() == Spacing::Joint
                             && second.as_char() == ':'
-                )
+                ),
             })
             .count()
 }
@@ -75,14 +97,18 @@ fn reads(stream: TokenStream, names: &[&str]) -> usize {
 #[test]
 fn graph_form_reads_match_the_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit");
-    for (forms, names) in [
-        (GRAPH_FORMS, &["ExprKind", "Callee"][..]),
-        (TYPE_FORMS, &["Type", "NamedKind", "DeclarationKind"][..]),
+    for (forms, access) in [
+        (TYPED_VALUES, Access::TypedValue),
+        (GRAPH_FORMS, Access::Path(&["ExprKind", "Callee"])),
+        (
+            TYPE_FORMS,
+            Access::Path(&["Type", "NamedKind", "DeclarationKind"]),
+        ),
     ] {
         for &(file, baseline, expected) in forms {
             let source = std::fs::read_to_string(root.join(file)).unwrap();
             assert_eq!(
-                reads(source.parse().unwrap(), names),
+                reads(source.parse().unwrap(), access),
                 expected,
                 "{file} (started at {baseline})"
             );
@@ -99,5 +125,13 @@ fn paths_in_groups_count_but_prose_and_single_colons_do_not() {
             let message = "ExprKind::Local";
         }
     "#;
-    assert_eq!(reads(source.parse().unwrap(), &["ExprKind", "Callee"]), 2);
+    let uses = "value.typed(); handler.typed(body); f(value.typed());";
+    assert_eq!(reads(uses.parse().unwrap(), Access::TypedValue), 2);
+    assert_eq!(
+        reads(
+            source.parse().unwrap(),
+            Access::Path(&["ExprKind", "Callee"])
+        ),
+        2
+    );
 }

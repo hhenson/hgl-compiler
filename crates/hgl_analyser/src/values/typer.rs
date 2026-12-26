@@ -187,9 +187,10 @@ impl<'a> Typer<'a> {
         let declaration = env.declaration;
         let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
         Typer {
+            results: Results::new(selecting, diagnostics)
+                .with_warning_reads(&env.module.warning_reads),
             env: Rc::new(env),
             sources: ReadSources::default(),
-            results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),

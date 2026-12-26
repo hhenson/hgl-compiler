@@ -224,8 +224,8 @@ fn more(wiring: &mut Wiring, x: Wire<i64>, y: Wire<i64>) -> Wire<i64> {
         }
     }
 
-    let temp0 = wiring.node::<Mul0>((), (x, y));
-    wiring.node::<Add1>(1, (temp0,))
+    let temp0 = wiring.lifted::<Mul0>((7, \"\"), (), (x, y));
+    wiring.lifted::<Add1>((0, \"rhs\"), 1, (temp0,))
 }
 ";
     assert!(text.ends_with(expected), "{text}");
@@ -295,19 +295,21 @@ fn swapped(x: i64, y: f64) -> i64 {
     );
     assert_eq!(said, [""; 0]);
     assert_eq!(text.matches("stored! {").count(), 3 + 3 + 3);
-    let wired = text.lines().filter(|line| line.contains("wiring.node::<"));
+    let wired = text
+        .lines()
+        .filter(|line| line.contains("wiring.lifted::<"));
     assert_eq!(
         wired.map(str::trim).collect::<Vec<_>>(),
         [
-            "let temp0 = wiring.node::<Add0>((), (x, y));",
-            "let temp1 = wiring.node::<Add1>((), (x, y));",
-            "wiring.node::<Add2>((), (temp0, temp1))",
-            "let temp0 = wiring.node::<Add0>(k, (last,));",
-            "let temp1 = wiring.node::<Sub1>(k, (last,));",
-            "last = wiring.node::<Sub2>((), (temp0, temp1));",
-            "let a = wiring.node::<Sub0>((), (y, x));",
-            "let b = wiring.node::<Sub1>(5, (x,));",
-            "wiring.node::<Mul2>(2, (x,));",
+            "let temp0 = wiring.lifted::<Add0>((0, \"\"), (), (x, y));",
+            "let temp1 = wiring.lifted::<Add1>((0, \"\"), (), (x, y));",
+            "wiring.lifted::<Add2>((0, \"\"), (), (temp0, temp1))",
+            "let temp0 = wiring.lifted::<Add0>((0, \"rhs\"), k, (last,));",
+            "let temp1 = wiring.lifted::<Sub1>((3, \"lhs\"), k, (last,));",
+            "last = wiring.lifted::<Sub2>((3, \"\"), (), (temp0, temp1));",
+            "let a = wiring.lifted::<Sub0>((6, \"\"), (), (y, x));",
+            "let b = wiring.lifted::<Sub1>((3, \"lhs\"), 5, (x,));",
+            "wiring.lifted::<Mul2>((7, \"rhs\"), 2, (x,));",
         ]
     );
 }

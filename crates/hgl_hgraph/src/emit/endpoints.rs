@@ -98,6 +98,13 @@ pub(super) fn pool(program: &Program, ty: &Type) -> bool {
 /// The endpoints' family.
 pub(super) struct Endpoints;
 
+/// EXPR-2, IDX-2: a written getitem_ can give the key before the
+/// parent. Endpoint paths keep both operands in their original spans
+/// so that a binding can capture each selector in written order.
+pub(super) fn key_before_parent(base: &Expr, index: &Expr) -> bool {
+    base.at.file == index.at.file && index.at.span.end <= base.at.span.start
+}
+
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a
     /// bound child (ERR-14, FN-14). A copy still refers to the same endpoint.
@@ -161,49 +168,82 @@ impl Emitter<'_> {
         captures: &mut Option<Vec<String>>,
         where_: &str,
     ) -> Option<String> {
-        let lib = runtime::NAMESPACE;
         let path = endpoints::read_path(endpoint)?;
-        let mut parent = match path.root {
-            Root::Local(local) => self.view(&scope.body.locals, local)?,
-            Root::Bound(local) => format!("{}({where_})", scope.local(local)),
-        };
-        for step in path.steps {
-            let read = step.read()?;
-            parent = match read {
-                Read::Field(member) => format!("::{lib}::child<{member}>({parent})"),
-                Read::Tuple(position) => format!("::{lib}::child<{position}>({parent})"),
-                Read::Position(index) | Read::Key(index) => {
-                    let index_code = self.expression(scope, index);
-                    let select = |parent: &str, position: &str| {
-                        if matches!(read, Read::Position(_)) {
-                            format!("::{lib}::child({parent}, {position}, {where_})")
-                        } else {
-                            format!("::{lib}::keyed_child({parent}, {position})")
-                        }
-                    };
-                    if let Some(captures) = captures {
-                        let held = temporary("selector", self.temporary());
-                        scope
-                            .before
-                            .push(format!("const auto {held} = {index_code};"));
-                        captures.push(held.clone());
-                        select(&parent, &held)
-                    } else if self.held_read(step.base, index) {
-                        // EXPR-2: choose the parent before the next index when
-                        // evaluation order is observable.
-                        let held = temporary("parent", self.temporary());
-                        let selected = temporary("selector", self.temporary());
-                        let view = select(&held, &selected);
-                        format!(
-                            "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
-                        )
-                    } else {
-                        select(&parent, &index_code)
-                    }
-                }
+        self.endpoint_steps(scope, path, captures, where_)
+    }
+
+    /// EXPR-2, IDX-2: write the last selection around its parent. A named
+    /// key can precede the entire parent, including its own selectors.
+    fn endpoint_steps(
+        &mut self,
+        scope: &mut Scope,
+        mut path: endpoints::Path<'_>,
+        captures: &mut Option<Vec<String>>,
+        where_: &str,
+    ) -> Option<String> {
+        let Some(step) = path.steps.pop() else {
+            return match path.root {
+                Root::Local(local) => self.view(&scope.body.locals, local),
+                Root::Bound(local) => Some(format!("{}({where_})", scope.local(local))),
             };
+        };
+        let lib = runtime::NAMESPACE;
+        let read = step.read()?;
+        match read {
+            Read::Field(member) => {
+                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                Some(format!("::{lib}::child<{member}>({parent})"))
+            }
+            Read::Tuple(position) => {
+                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                Some(format!("::{lib}::child<{position}>({parent})"))
+            }
+            Read::Position(index) | Read::Key(index) => {
+                let select = |parent: &str, position: &str| {
+                    if matches!(read, Read::Position(_)) {
+                        format!("::{lib}::child({parent}, {position}, {where_})")
+                    } else {
+                        format!("::{lib}::keyed_child({parent}, {position})")
+                    }
+                };
+                // TIME-9, EXPR-2: a binding captures selectors now, while
+                // a direct read evaluates them in its own expression.
+                if key_before_parent(step.base, index) {
+                    let selected = temporary("selector", self.temporary());
+                    let key = self.expression(scope, index);
+                    let declaration = format!("const auto {selected} = {key};");
+                    if let Some(names) = captures {
+                        scope.before.push(declaration);
+                        names.push(selected.clone());
+                        let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                        return Some(select(&parent, &selected));
+                    }
+                    let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                    let view = select(&parent, &selected);
+                    return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
+                }
+                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let index_code = self.expression(scope, index);
+                if let Some(captures) = captures {
+                    let held = temporary("selector", self.temporary());
+                    scope
+                        .before
+                        .push(format!("const auto {held} = {index_code};"));
+                    captures.push(held.clone());
+                    return Some(select(&parent, &held));
+                }
+                // EXPR-2: the parent is written first here.
+                if self.held_read(step.base, index) {
+                    let held = temporary("parent", self.temporary());
+                    let selected = temporary("selector", self.temporary());
+                    let view = select(&held, &selected);
+                    return Some(format!(
+                        "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
+                    ));
+                }
+                Some(select(&parent, &index_code))
+            }
         }
-        Some(parent)
     }
 }
 
