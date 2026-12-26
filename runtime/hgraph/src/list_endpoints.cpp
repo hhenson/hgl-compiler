@@ -1,4 +1,6 @@
 // The temporal forms of a list and of a tuple (list_endpoints.h).
+#include "list_growth.h"
+
 #include <hglrt/list_endpoints.h>
 
 #include <hgraph/types/time_series/ts_data/ops.h>
@@ -275,6 +277,26 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     list.as_list().resize(size);
     for (const auto& child : dropped) {
         clear_dropped(child);
+    }
+}
+
+void detail::remember_list_value(const hgraph::TSOutputView& list) {
+    const auto owner = hgraph::resolve_forwarding_source(list.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        ListGrowth::record(owner.data_view(), list.evaluation_time());
+    }
+}
+
+void detail::remember_lists_before_clear(const hgraph::TSOutputView& target) {
+    const auto* schema = target.schema();
+    if (schema->is_unbounded_tsl()) {
+        // Clearing a growing list drops its slots. Its own storage survives.
+        remember_list_value(target);
+    } else if (is_fixed_composite(target) && can_drop(*schema)) {
+        const auto count = target.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < count; ++index) {
+            remember_lists_before_clear(target.indexed_child_at(index));
+        }
     }
 }
 

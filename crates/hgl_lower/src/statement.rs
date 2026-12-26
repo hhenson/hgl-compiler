@@ -101,23 +101,58 @@ pub struct Inside {
     pub body: Vec<Statement>,
 }
 
-/// Lowers `statement`, which `rest` follows in its run. `in_value` is true
-/// inside an ordinary expression, whose `return` gives that expression's
-/// value and not the graph's.
-pub(crate) fn lower(site: &Site, statement: &Stmt, rest: &[Stmt], in_value: bool) -> Statement {
-    let (steps, ends) = match selection::statement(site, statement, rest, in_value) {
+/// Lowers one statement on its own in tests, with `rest` as its continuation.
+#[cfg(test)]
+pub(crate) fn lower_with_rest(
+    site: &Site,
+    statement: &Stmt,
+    rest: &[Stmt],
+    in_value: bool,
+) -> Statement {
+    let reads = selection::case_binding_reads(rest, None);
+    lower(
+        site,
+        statement,
+        rest,
+        &|local| reads(0, local),
+        None,
+        in_value,
+    )
+}
+
+/// Lowers `statement`, which `rest` follows in its run. Reads in `rest` and
+/// `outer_reads` beyond this list are visible to ordinary cases (UNIT-12).
+/// `in_value` is true inside an ordinary expression, whose `return` gives its value.
+pub(crate) fn lower(
+    site: &Site,
+    statement: &Stmt,
+    rest: &[Stmt],
+    reads_rest: &dyn Fn(LocalId) -> bool,
+    outer_reads: Option<&dyn Fn(LocalId) -> bool>,
+    in_value: bool,
+) -> Statement {
+    let follows = |local| reads_rest(local) || outer_reads.is_some_and(|outer| outer(local));
+    let case_reads =
+        (!rest.is_empty() || outer_reads.is_some()).then_some(&follows as &dyn Fn(LocalId) -> bool);
+    let (steps, ends) = match selection::statement(site, statement, rest, case_reads, in_value) {
         Some(Selected::Steps(steps, ends)) => (steps, ends),
-        Some(Selected::Again(statement)) => (lower(site, &statement, &[], in_value).steps, true),
+        // CTRL-5: `Again` has copied `rest`. Its statements now account for
+        // those uses at their new positions; only the outer reads carry over.
+        Some(Selected::Again(statement)) => (
+            lower(site, &statement, &[], &|_| false, outer_reads, in_value).steps,
+            true,
+        ),
         None => {
             let steps = match wire::statement(site, statement, in_value) {
                 Ok(Some(steps)) => steps,
-                Ok(None) => vec![unwired(site, statement, in_value)],
+                Ok(None) => vec![unwired(site, statement, case_reads, in_value)],
                 Err(error) => vec![Step::Refused {
                     error,
                     first: Vec::new(),
                 }],
             };
-            (steps, false)
+            let ends = case_reads.is_some() && steps.iter().any(selection::refuses_case_binding);
+            (steps, ends)
         }
     };
     Statement {
@@ -134,14 +169,62 @@ pub(crate) fn run(
     statements: &[Stmt],
     in_value: bool,
 ) -> (Vec<Statement>, Vec<LocalId>) {
+    run_with_case_reads(site, statements, None, in_value)
+}
+
+/// Lowers the statements before a result, including uses in that result
+/// when checking for escapes from temporal switches (UNIT-12).
+pub(crate) fn run_with_tail(
+    site: &Site,
+    statements: &[Stmt],
+    tail: Option<&Expr>,
+    in_value: bool,
+) -> (Vec<Statement>, Vec<LocalId>) {
+    let Some(tail) = tail else {
+        return run(site, statements, in_value);
+    };
+    let reads = selection::case_binding_reads(&[], Some(tail));
+    run_with_case_reads(site, statements, Some(&|local| reads(0, local)), in_value)
+}
+
+/// Keeps a case-binding refusal and its labels before a synthetic result
+/// slot. The caller supplies a silent connection in place of the skipped result.
+pub(crate) fn result_after_case_refusal(body: &mut [Statement]) -> bool {
+    if let Some(last) = body.last_mut()
+        && last.steps.iter().any(selection::refuses_case_binding)
+    {
+        last.ends = false;
+        true
+    } else {
+        false
+    }
+}
+
+/// Lowers a run with later uses in an enclosing ordinary case or a result
+/// available for case-binding checks (UNIT-12, EXPR-17).
+pub(crate) fn run_with_case_reads(
+    site: &Site,
+    statements: &[Stmt],
+    outer_reads: Option<&dyn Fn(LocalId) -> bool>,
+    in_value: bool,
+) -> (Vec<Statement>, Vec<LocalId>) {
     let mut bound = site.bound.to_vec();
     let mut lowered = Vec::with_capacity(statements.len());
+    let reads = selection::case_binding_reads(statements, None);
     for (index, statement) in statements.iter().enumerate() {
         let here = Site {
             bound: &bound,
             ..*site
         };
-        let next = lower(&here, statement, &statements[index + 1..], in_value);
+        let first = index + 1;
+        let next = lower(
+            &here,
+            statement,
+            &statements[first..],
+            &|local| reads(first, local),
+            outer_reads,
+            in_value,
+        );
         let ends = next.ends;
         lowered.push(next);
         if ends {
@@ -301,8 +384,13 @@ fn wires(statement: &Statement) -> bool {
 
 /// A statement that neither selects nor wires. One that holds statements
 /// (CTRL-1, CTRL-10 to CTRL-12) has them lowered.
-fn unwired(site: &Site, statement: &Stmt, in_value: bool) -> Step {
-    if let Some(step) = choice::statement(site, statement, in_value) {
+fn unwired(
+    site: &Site,
+    statement: &Stmt,
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
+    in_value: bool,
+) -> Step {
+    if let Some(step) = choice::statement(site, statement, case_reads, in_value) {
         return step;
     }
     match statement {
