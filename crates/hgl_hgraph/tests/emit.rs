@@ -109,6 +109,8 @@ mod sources;
 mod struct_names;
 #[path = "emit/struct_templates.rs"]
 mod struct_templates;
+#[path = "emit/trace_bindings.rs"]
+mod trace_bindings;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]

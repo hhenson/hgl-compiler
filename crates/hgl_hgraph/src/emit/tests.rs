@@ -555,8 +555,8 @@ impl Family for Tests {
         // UNIT-12: the synthetic declaration only provides storage. If
         // lowering has no trace to store, let the initializer in the case
         // report its own refusal (TST-14), even through an alias.
-        if let Stmt::Declare { local, value: None } = statement
-            && matches!(locals[*local].ty, Type::Trace { .. })
+        if let TestStatement::Let { local, .. } = action
+            && matches!(statement, Stmt::Declare { value: None, .. })
         {
             if let Some(origin) = plan.trace_origin(*local, locals)
                 && let Some((_, types)) = emitter.trace_types(origin.ty, origin.at)
@@ -587,12 +587,23 @@ impl Family for Tests {
             // TST-16: keep the recording or cells as the test host has them.
             TestStatement::Let { local, value } => {
                 // statements.rs writes the assignment inside a switch case.
-                if !matches!(statement, Stmt::Declare { value: Some(_), .. }) {
+                let Stmt::Declare {
+                    value: Some(initializer),
+                    ..
+                } = statement
+                else {
                     return false;
-                }
+                };
                 let name = scope.local(*local);
-                scope.acted = matches!(value, Side::Eval(_));
-                let written = emitter.compared(scope, value, statement);
+                // TST-14: infer the binding even for ordinary value code.
+                // Only the initializer can refuse the trace type.
+                let written = match value {
+                    Some(side) => {
+                        scope.acted = matches!(side, Side::Eval(_));
+                        emitter.compared(scope, side, statement)
+                    }
+                    None => emitter.expression(scope, initializer),
+                };
                 text.push_str(&format!(
                     "{indent}[[maybe_unused]] const auto {name} = {written};\n"
                 ));
@@ -620,193 +631,5 @@ impl Family for Tests {
             "{indent}[&] {{\n{inner}const auto {held_left} = {left};\n{inner}const auto {held_right} = {right};\n{inner}{expect}({held_left}, {held_right});\n{indent}}}();\n"
         ));
         true
-    }
-}
-
-#[cfg(test)]
-mod regression {
-    //! Check the C++ at the point where the value writer hands a
-    //! transformed statement back to the test writer.
-    use hgl_analyser::{CORE_FILES, ParsedFile, analyse};
-    use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::{lex, literal};
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
-
-    fn emitted(test: &str) -> (crate::Output, Diagnostics, SourceMap) {
-        let source = format!("module m\nfn pass(x: i64) -> i64 => x\n{test}\n");
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let parsed: Vec<_> = [("m.hgl", source.as_str())]
-            .into_iter()
-            .chain(CORE_FILES)
-            .map(|(name, text)| {
-                let id = sources.add(name, text).unwrap();
-                let tokens = lex(&sources, id, &mut diagnostics);
-                literal::validate_literals(&sources, id, &tokens, &mut diagnostics);
-                let tree = parse(
-                    &sources,
-                    id,
-                    &tokens,
-                    Entry::SourceFile,
-                    Limits::default(),
-                    &mut diagnostics,
-                );
-                let mut file = ParsedFile::new(id, &tree).with_source(sources.file(id).clone());
-                file.compiler_supplied = name != "m.hgl";
-                file
-            })
-            .collect();
-        let program = analyse(&parsed, &mut diagnostics);
-        let lowered = hgl_lower::lower(
-            &program,
-            crate::CALLABLE_LIMITS,
-            crate::RETURNING_PASSES,
-            &mut diagnostics,
-        );
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        let output =
-            crate::transpile_for(&lowered, &crate::runtime::provides, None, &mut diagnostics);
-        (output, diagnostics, sources)
-    }
-
-    fn written(test: &str) -> String {
-        let (output, diagnostics, sources) = emitted(test);
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        output
-            .files
-            .into_iter()
-            .find(|file| file.path == "modules/mod-m.cpp")
-            .unwrap()
-            .text
-    }
-
-    /// CTRL-12, TYPE-18, TST-4, TST-16: both the replay and the expected
-    /// cells, as well as the trace bindings, belong to the current field.
-    #[test]
-    fn field_passes_use_their_own_traces() {
-        let cpp = written(
-            "struct Pair {
-    a: i64
-    b: i64
-}
-test fields {
-    let pair = Pair(a: 1, b: 2)
-    for name, val in pair {
-        let seen = eval pass([val])
-        let copy = seen
-        assert copy == [val]
-    }
-}",
-        );
-        let (_, fields) = cpp.split_once("void fields_hgl()").unwrap();
-        let (first, second) = fields.split_once("name_hgl_l6_").unwrap();
-        for (pass, value, seen, copy) in [(first, 3, 4, 5), (second, 7, 8, 9)] {
-            assert_eq!(
-                pass.matches(&format!("{{val_hgl_l{value}_}}")).count(),
-                2,
-                "{pass}"
-            );
-            assert!(
-                pass.contains(&format!("const auto seen_hgl_l{seen}_ = ")),
-                "{pass}"
-            );
-            assert!(
-                pass.contains(&format!("copy_hgl_l{copy}_ = seen_hgl_l{seen}_;")),
-                "{pass}"
-            );
-            assert!(pass.contains(&format!(" = copy_hgl_l{copy}_;")), "{pass}");
-        }
-    }
-
-    /// UNIT-12, TST-3: only storage precedes the switch. Its case
-    /// evaluates the trace exactly once, after the argument is bound.
-    #[test]
-    fn hoisted_trace_runs_only_in_its_case() {
-        let cpp = written(
-            "test switched {
-    switch true {
-        default:
-            let n = 1
-            let seen = eval pass([n])
-            let saved = seen
-    }
-    assert saved == seen
-}",
-        );
-        let (before, case) = cpp.split_once("n_hgl = 1;").unwrap();
-        assert!(
-            before.contains("Recording<::hgraph::Int> seen_hgl{};"),
-            "{before}"
-        );
-        assert!(
-            before.contains("Recording<::hgraph::Int> saved_hgl{};"),
-            "{before}"
-        );
-        assert!(case.contains("saved_hgl = seen_hgl;"), "{case}");
-        assert_eq!(cpp.matches("::testing::evaluate<").count(), 1);
-        assert!(
-            case.contains("seen_hgl = ::hglrt::testing::evaluate<"),
-            "{case}"
-        );
-        assert!(case.contains("::testing::expect_same("));
-    }
-
-    /// UNIT-12, TST-14: for both an unsupported recording type and an
-    /// ordinary value expression, only the initializer blocks the test.
-    /// Neither hoisted declaration should add a diagnostic.
-    #[test]
-    fn hoisted_traces_are_refused_once_at_the_origin() {
-        for initializer in [
-            "eval maker([1])",
-            "if true { eval pass([1]) } else { eval pass([2]) }",
-        ] {
-            let (output, diagnostics, sources) = emitted(&format!(
-                "fn maker(x: i64) -> rolling_window<i64?, 3> {{ when {{ return x }} }}
-test switched {{
-    switch true {{
-        default:
-            let seen = {initializer}
-            let saved = seen
-    }}
-    assert saved == seen
-}}"
-            ));
-            let blocked = output.tests[0].blocked.as_ref().unwrap();
-            let at = blocked.primary;
-            let file = sources.file(at.file);
-            assert_eq!(file.slice(at.span), initializer, "{diagnostics:?}");
-            // The target can also refuse the window in maker's declaration.
-            let start = file.text().find("test switched").unwrap();
-            let in_test: Vec<_> = diagnostics
-                .as_slice()
-                .iter()
-                .filter(|d| d.primary.file == at.file && d.primary.span.start as usize >= start)
-                .collect();
-            assert_eq!(in_test, [blocked], "{diagnostics:?}");
-        }
-    }
-
-    /// CTRL-10, TST-4, TST-16: a block with just a tail preserves the
-    /// trace binding and the harness's first-mismatch report.
-    #[test]
-    fn empty_blocks_preserve_trace_bindings_and_comparisons() {
-        let cpp = written(
-            "test wrapped {
-    let seen = { eval pass([1]) }
-    let saved = { seen }
-    assert { saved } == eval pass([1])
-}",
-        );
-        assert!(cpp.contains("const auto saved_hgl = seen_hgl;"));
-        assert!(cpp.contains("::testing::expect_same("));
     }
 }

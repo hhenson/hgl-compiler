@@ -446,9 +446,36 @@ integration_test nested {
     });
     assert!(matches!(found.as_slice(), [
         _, _,
-        TestStatement::Let { local, value: Side::Eval(_) },
+        TestStatement::Let { local, value: Some(Side::Eval(_)) },
         TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
     ] if local == read));
+}
+
+/// CTRL-10, TST-16: the conditional supplies a trace through value code.
+/// Its evals are expressions inside a single trace binding.
+#[test]
+fn a_conditional_trace_keeps_its_binding() {
+    let source = "module m
+fn pass(x: i64) -> i64 => x
+test conditional {
+    let seen = if true { eval pass([1]) } else { eval pass([2]) }
+    assert seen == [1]
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "conditional");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let &[binding, comparison] = plan.statements.as_slice() else {
+        panic!("expected just a binding and a comparison");
+    };
+    assert!(matches!(
+        (plan.statement(binding), plan.statement(comparison)),
+        (Some(TestStatement::Let { local, value: None }),
+         Some(TestStatement::Compare { left: Side::Local(read), .. })) if local == read
+    ));
+    assert!(crate::print::lowered(&lowered).contains("let seen#0 = value expression"));
 }
 
 /// TST-14, TST-16: an alias needs the recording's result and diagnostic
@@ -541,7 +568,7 @@ integration_test tails {
     };
     // TST-4, TST-16: the empty blocks keep the trace and comparison.
     assert!(
-        matches!(plan.statement(binding), Some(TestStatement::Let { value: Side::Eval(at), .. }) if *at == places[4])
+        matches!(plan.statement(binding), Some(TestStatement::Let { value: Some(Side::Eval(at)), .. }) if *at == places[4])
     );
     assert!(
         matches!(plan.statement(comparison), Some(TestStatement::Compare { left: Side::Local(_), right: Side::Eval(at), .. }) if *at == places[5])

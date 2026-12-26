@@ -27,11 +27,11 @@ impl Printer<'_> {
             let action = match statement {
                 TestStatement::Bare => "bare".to_string(),
                 TestStatement::Let { local, value } => {
-                    format!(
-                        "let {} = {}",
-                        self.local(*local),
-                        self.side(&mut line, value)
-                    )
+                    let written = match value {
+                        Some(side) => self.side(&mut line, side),
+                        None => "value expression".to_string(),
+                    };
+                    format!("let {} = {written}", self.local(*local))
                 }
                 TestStatement::Compare {
                     left,

@@ -132,7 +132,10 @@ impl TestPlan {
                 Some((original, action)) => (original, action),
                 None => (&declaration, self.statement(at)?),
             };
-            let TestStatement::Let { value, .. } = action else {
+            let TestStatement::Let {
+                value: Some(value), ..
+            } = action
+            else {
                 return None;
             };
             match value {
@@ -258,8 +261,9 @@ pub enum TestStatement {
     Let {
         /// The local the test reads it from.
         local: LocalId,
-        /// Its initial value.
-        value: Side,
+        /// The run, cells or alias it keeps. For other initializers, such
+        /// as a conditional, the statement supplies ordinary value code.
+        value: Option<Side>,
     },
     /// A harness comparison (TST-4, EXPR-2).
     Compare {
@@ -345,14 +349,10 @@ impl TestStatement {
             Stmt::Declare {
                 local,
                 value: Some(value),
-            } if matches!(locals[*local].ty, Type::Trace { .. })
-                && let Some(value) = Side::of(value) =>
-            {
-                Self::Let {
-                    local: *local,
-                    value,
-                }
-            }
+            } if matches!(locals[*local].ty, Type::Trace { .. }) => Self::Let {
+                local: *local,
+                value: Side::of(value),
+            },
             Stmt::Assert { condition, .. }
                 if let ExprKind::TraceCompare {
                     left,
