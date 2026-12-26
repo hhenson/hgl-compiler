@@ -339,12 +339,14 @@ hgraph: partial
   dictionary (#2351, #2587), nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
-  structs, and a nonempty tuple whose positions (at any depth) are scalars other
-  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums,
-  such bundled structs, or tuples of these (TYPE-14, #965, #1234, #1777); a
+  structs, and a tuple (including `tuple<>` and nested empty tuple positions)
+  whose positions (at any depth) are scalars other than `timezone`,
+  `zoned_time` and `any`, enums, optional scalars or enums, such bundled
+  structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994); a
   nullable tuple with a collection or an atomic position is reported, and so is
-  a delta published to one, a key that is a set, a dictionary, a fixed list or
-  a nullable, or a tuple or list of one. The family dispatch
+  a delta published to a nonempty nullable tuple (`tuple<>?` publishes whole,
+  since `delta<tuple<>>` is `tuple<>`), a key that is a set, a dictionary, a
+  fixed list or a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
 ## TYPE-10
@@ -548,21 +550,24 @@ hgraph: partial
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
   The two are compared as the delta's nullable, on either side: a null `i64?` is no published null (OPS-2).
-- Writes a nullable tuple whose positions (at any depth) are scalars other
-  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums
-  other than those three,
-  bundled structs a nullable struct may hold, or tuples of these as one
-  endpoint, `TS<Optional<std::tuple<...>>>`, that replays, records, tests
-  against null in a graph, compares two whole by each position's selected
-  `==` with the test candidates in view (OPS-2), and refines in a graph and a
-  hook, and replays a recording kept in a `let`. It is published whole or
-  null: a delta a declaration or a user's generic instance publishes, or
-  writes as a trace cell, to it or to a value that holds one at any depth (a
+- Writes a nullable tuple — including `tuple<>?` and nested empty tuple
+  positions such as `tuple<tuple<>, i64>?` (#2994) — whose positions (at any
+  depth) are scalars other than `timezone`, `zoned_time` and `any`, enums,
+  optional scalars or enums other than those three, bundled structs a nullable
+  struct may hold, or tuples of these as one endpoint,
+  `TS<Optional<std::tuple<...>>>`, that replays, records, tests against null in
+  a graph, compares two whole by each position's selected `==` with the test
+  candidates in view (OPS-2), and refines in a graph and a hook, and replays a
+  recording kept in a `let`. Because `delta<tuple<>>` is `tuple<>` (TYPE-16),
+  `tuple<>?` publishes whole and accepts `delta<tuple<>?>` as a publication and
+  a trace cell. A nonempty nullable tuple is published whole or null: a delta a
+  declaration or a user's generic instance publishes, or writes as a trace cell,
+  to a nonempty nullable tuple or to a value that holds one at any depth (a
   tuple position, a list element, a dictionary value, a struct field), is
-  reported; core's `replay` yields a test's cells, each whole or null, and
-  the library publishes a delta that gives
-  every position as the whole value, one that gives none as no tick, and
-  fails on one that gives some (TYPE-16, #1777).
+  reported; core's `replay` yields a test's cells, each whole or null, and the
+  library publishes a delta that gives every position as the whole value, one
+  that gives none as no tick, and fails on one that gives some (TYPE-16,
+  #1777).
 - A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
   is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
   validity, so an optional field with no value could not be told from a null one. The library fails
@@ -573,12 +578,12 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected. A nullable of an empty tuple or of one with a collection
-  or an atomic position, a delta published to one or to a value that holds
-  one, or written as a trace cell, even one that leaves the nullable tuple
-  unchanged, and its `timezone`, `zoned_time` and `any` positions, optional
-  or not, are declined. Lifting T to `T?` is for a scalar and an
-  enum. See TYPE-3 for generic applications that would nest nullability.
+  `T?` is expected. A nullable of a tuple with a collection or an atomic
+  position, a delta published to a nonempty nullable tuple or to a value that
+  holds one, or written as a trace cell, even one that leaves the nonempty
+  nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
+  positions, optional or not, are declined. Lifting T to `T?` is for a scalar
+  and an enum. See TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15
 

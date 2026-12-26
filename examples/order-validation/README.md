@@ -24,7 +24,8 @@ alongside the accepted orders.
 - Propagating a strict dictionary lookup failure (`get`, `value.missing_key`)
   as the caller's own refusal ([ERR-5][errors], [ERR-6][errors]).
 - Choosing how to read a `result<T, error>` by the place it is given to: as
-  data, as `T?`, or as `T` ([ERR-15][errors], [TYPE-14][types]).
+  data, as `T?`, or as `T` ([ERR-15][errors], [TYPE-14][types]), and carrying
+  a payloadless acknowledgement as `tuple<>?` ([TYPE-14][types]).
 - Core's filters `ok_value`, `err_value` and `not_null`, which keep one side
   of a stream and drop the other ([FILT-1][filters], [FILT-2][filters]).
 - Tag guards `is_ok` and `is_err` admitting `.value` and `.error`
@@ -130,6 +131,12 @@ export fn outcomes(order: atomic<Order>) -> result<i64, error> => checked(order)
 /** The lots of each accepted order, and null for one refused. */
 export fn lots_or_null(order: atomic<Order>) -> i64? => checked(order)
 
+/** An acknowledgement with no payload: `()` for an accepted order, and null for one refused. */
+export fn acknowledged(order: atomic<Order>) -> tuple<>? => ack_of(order)
+
+/** Whether an acknowledgement arrived rather than a refusal. */
+export fn was_acknowledged(ack: tuple<>?) -> bool => ack != null
+
 /** The lots of each accepted order; a refusal fails the node. */
 export fn accepted(order: atomic<Order>) -> i64 => checked(order)
 ```
@@ -138,6 +145,9 @@ export fn accepted(order: atomic<Order>) -> i64 => checked(order)
   published as ordinary data and nothing fails.
 - `lots_or_null` expects `i64?` ([TYPE-14][types]), so a refusal publishes
   `null` and discards the error.
+- `acknowledged` publishes `tuple<>?` ([TYPE-14][types]): `()` for an
+  accepted order and `null` for one refused, with no payload beyond presence;
+  `was_acknowledged` tests a `tuple<>?` connection against `null`.
 - `accepted` expects `i64`, so a refusal raises its error and fails the
   node in that cycle ([ERR-5][errors]).
 
@@ -383,6 +393,7 @@ $ hgl test . --target hgraph
 passed   executable  examples.order_validation::a_refusal_is_a_value
 passed   executable  examples.order_validation::outcomes_are_published_as_data
 passed   executable  examples.order_validation::a_nullable_read_publishes_null
+passed   executable  examples.order_validation::an_acknowledgement_publishes_empty_tuple_or_null
 passed   executable  examples.order_validation::a_filter_keeps_one_side
 passed   executable  examples.order_validation::an_unknown_instrument_fails_the_run
 passed   executable  examples.order_validation::an_expect_line_fails_the_call
@@ -391,7 +402,7 @@ passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
 passed   executable  examples.order_validation::a_capture_reports_each_refusal
 passed   executable  examples.order_validation::a_capture_reads_both_sides_together
 rejection cases: 0 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+executable cases: 11 passed, 0 failed, 0 not run
 ```
 
 Run the intake application. Each publication is printed with its time
