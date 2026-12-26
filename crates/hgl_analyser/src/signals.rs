@@ -39,22 +39,29 @@ pub(crate) fn crosses(
 impl Type {
     /// The type under a `?` that marks a temporal input or a field
     /// that may be left out; any other type as it is. TYPE-14: on a
-    /// type that is no ordinary value, `rolling_window<f64, 5>?`,
-    /// `atomic<Quote>?`, `signal?`, the `?` "just means the value can be
-    /// omitted", and is no part of what is given or published. The
-    /// analyser and a target both ask this here, so that they agree.
+    /// type that is no ordinary value, such as `atomic<Quote>` or
+    /// `dict<str, atomic<Quote>>`, the `?` marks omission and is no part
+    /// of what is given or published. The analyser and a target both call
+    /// this so that binding and schema selection agree.
     pub fn omission_removed(&self) -> &Type {
         match self {
-            Type::Nullable(inner)
-                if matches!(
-                    **inner,
-                    Type::Signal | Type::Atomic(_) | Type::RollingWindow { .. }
-                ) =>
-            {
-                inner
-            }
+            Type::Nullable(inner) if non_ordinary_shape(inner) => inner,
             other => other,
         }
+    }
+}
+
+/// TYPE-12: a list, dictionary or tuple with a non-ordinary child is
+/// non-ordinary. Dictionary keys are ordinary, and a delta is ordinary
+/// regardless of its operand. Named types require their declarations.
+fn non_ordinary_shape(ty: &Type) -> bool {
+    match ty {
+        Type::Signal | Type::Atomic(_) | Type::RollingWindow { .. } => true,
+        Type::List { element, .. } | Type::Dict { value: element, .. } => {
+            non_ordinary_shape(element)
+        }
+        Type::Tuple(elements) => elements.iter().any(non_ordinary_shape),
+        _ => false,
     }
 }
 

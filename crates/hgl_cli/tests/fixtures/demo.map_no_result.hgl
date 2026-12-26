@@ -1,6 +1,6 @@
 module demo.map_no_result
 
-# eval-run: compiler, 15 tests: how the hgraph target writes a map with no result (#3149)
+# eval-run: compiler, 16 tests: native map children and callback inputs (#3149, #3294)
 
 # A native `map` of a function that gives no result gives none (MAP-10,
 # hgl-compiler#3149). A child has nothing to look at, so each notes what it did
@@ -220,6 +220,17 @@ fn bids(items: dict<str, atomic<Quote>>) -> dict<str, i64> => map(bid_diff, item
 test an_omissible_atomic_parameter_takes_a_whole_input {
     assert eval differences(items: [{"a": Quote(bid: 4)}], reference: [Quote(bid: 2)]) == [{"a": 2}]
     assert eval bids(items: [{"a": Quote(bid: 4)}]) == [{"a": 4}]
+}
+
+# MAP-2, TYPE-12, TYPE-14: a dictionary of atomic quotes is non-ordinary.
+# The split row and the whole reference both keep their dictionary schema.
+fn both_rows(row: dict<str, atomic<Quote>>?, reference: dict<str, atomic<Quote>>?) -> bool {
+    when valid(row) { return valid(reference) }
+}
+fn rows_ready(rows: dict<str, dict<str, atomic<Quote>>>, reference: dict<str, atomic<Quote>>) -> dict<str, bool> =>
+    map(both_rows, rows, reference: reference)
+test an_omissible_composite_parameter_binds_a_split_and_a_whole_input {
+    assert eval rows_ready(rows: [{"a": {"x": Quote(bid: 9)}}], reference: [{"x": Quote(bid: 5)}]) == [{"a": true}]
 }
 
 # ---- What a child is, and what is in it ------------------------------------------
