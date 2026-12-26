@@ -44,6 +44,49 @@ impl Omitted {
     }
 }
 
+/// GEN-2d: take defaults whose diagnostics are judged separately.
+pub(in crate::values) fn take_defaults(
+    found: &mut [Option<Argument>],
+    mut read: impl FnMut(usize, &[Option<Argument>]) -> Option<Argument>,
+    bind: impl FnMut(&mut [Option<Argument>]),
+) {
+    let read =
+        |index, state: &[Option<Argument>]| Ok::<_, std::convert::Infallible>(read(index, state));
+    let _ = try_take_defaults(found, read, bind);
+}
+
+/// GEN-2d: fill all reachable defaults before rebinding requirements.
+/// A pass can only fill empty slots, so even forward references and
+/// cycles terminate. The caller decides which slots to reserve or reject.
+pub(in crate::values) fn try_take_defaults<E>(
+    found: &mut [Option<Argument>],
+    mut read: impl FnMut(usize, &[Option<Argument>]) -> Result<Option<Argument>, E>,
+    mut bind: impl FnMut(&mut [Option<Argument>]),
+) -> Result<(), E> {
+    loop {
+        let mut taken = false;
+        loop {
+            let mut changed = false;
+            for index in 0..found.len() {
+                if found[index].is_none()
+                    && let Some(argument) = read(index, found)?
+                {
+                    found[index] = Some(argument);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+            taken = true;
+        }
+        if !taken {
+            return Ok(());
+        }
+        bind(found);
+    }
+}
+
 impl Typer<'_> {
     /// Resolves what is not yet `found` of the generic parameters of
     /// `declaration`, whose packs hold `packs`.
@@ -92,39 +135,23 @@ impl Typer<'_> {
         let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         let mut defaulted = vec![false; generics.len()];
-        // A default may name one declared later, so all that can be worked
-        // out are taken before the `requires` reads any.
-        let mut take_defaults = |found: &mut [Option<Argument>]| {
-            let mut taken = false;
-            loop {
-                let mut changed = false;
-                for (index, default) in defaults.iter().enumerate() {
-                    if found[index].is_none()
-                        && !held.contains(&generics[index].at)
-                        && let Some(default) = default
-                        && let Some(argument) = defaulted_argument(
-                            self.env.program,
-                            default.clone(),
-                            index,
-                            &own,
-                            found,
-                        )
-                    {
-                        found[index] = Some(argument);
-                        defaulted[index] = true;
-                        changed = true;
-                    }
+        take_defaults(
+            found,
+            |index, found| {
+                if held.contains(&generics[index].at) {
+                    return None;
                 }
-                if !changed {
-                    return taken;
-                }
-                taken = true;
-            }
-        };
-        // What the `requires` then binds may be what another default names.
-        while take_defaults(found) {
-            bind(found);
-        }
+                let argument = defaults
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .and_then(|default| {
+                        defaulted_argument(self.env.program, default.clone(), index, &own, found)
+                    });
+                defaulted[index] = argument.is_some();
+                argument
+            },
+            bind,
+        );
         let resolved = (known.iter().zip(&*found))
             .map(|(known, found)| !known && found.is_some())
             .collect();

@@ -88,6 +88,20 @@ impl Checked {
         (sources, prepared)
     }
 
+    /// Check and transpile a single module in the test's scratch directory.
+    fn from_source(directory: &Path, source: &str) -> Self {
+        let file = directory.join("m.hgl");
+        fs::write(&file, source).unwrap();
+        let arguments = arguments(&file, &directory.join("w"));
+        let (sources, prepared) = Self::prepare(&arguments);
+        Self {
+            output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
+            report: prepared.report,
+            sources,
+            arguments,
+        }
+    }
+
     /// The hand-made program, to be built in `keep`.
     fn new(keep: &Path) -> Self {
         let arguments = arguments(&golden().join("hgl"), keep);

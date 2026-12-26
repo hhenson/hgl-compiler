@@ -998,7 +998,7 @@ fn abstract_field(program: &Program, place: &Expr) -> bool {
 fn reads_local(value: &Expr, local: usize) -> bool {
     let mut found = false;
     value.walk(&mut |expression| {
-        found |= matches!(expression.kind, ExprKind::Local(read) | ExprKind::Narrowed(read) if read == local);
+        found |= expression.local_read() == Some(local);
     });
     found
 }

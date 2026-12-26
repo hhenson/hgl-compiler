@@ -1522,10 +1522,9 @@ impl Emitter<'_> {
                             several => format!("({})", several.join(" || ")),
                         });
                     }
-                    nodes::Guard::Holds(value) => {
-                        let condition = value.typed();
+                    nodes::Guard::Holds(condition) => {
                         let before = scope.before.len();
-                        let guard = emitter.expression(&mut scope, condition);
+                        let guard = emitter.code_value(&mut scope, condition);
                         if scope.before.len() != before {
                             emitter.unsupported(
                                 condition.at,
@@ -1860,6 +1859,12 @@ impl Emitter<'_> {
         let declaration = nested(&placed.wiring, &declaration_text);
         let definition = nested(&placed.wiring, &definition_text);
         Some((declaration, definition))
+    }
+
+    /// TIME-7. A value lambda returns its own result. The target
+    /// cannot publish a whole output from inside that lambda.
+    pub(super) fn publishing(&self, scope: &Scope) -> bool {
+        matches!(self.kind(), Some(Kind::Hook(Hook::When) | Kind::Lifted)) && scope.conditional == 0
     }
 
     /// Publish one value in the form the call takes. A failure first
@@ -2440,7 +2445,7 @@ fn capability(injected: Injectable) -> Option<(&'static str, &'static str)> {
 pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
-        found |= matches!(value.kind, ExprKind::Local(named) | ExprKind::Narrowed(named) if named == local);
+        found |= value.local_read() == Some(local);
     });
     found
 }
@@ -2730,16 +2735,14 @@ impl Family for Nodes {
         depth: usize,
         text: &mut String,
     ) -> bool {
-        // A `return` written inside a value, the block a lambda gives
-        // (`expressions`), is the value's own, and publishes nothing:
-        // `conditional` marks it.
-        let publishing = matches!(emitter.kind(), Some(Kind::Hook(Hook::When) | Kind::Lifted))
-            && scope.conditional == 0;
         // FN-7. Typed containers and lifted calls use exactly the same
         // publication and leave actions as an already lowered hook.
-        if publishing
-            && let Some(actions) =
-                hgl_lower::code::publication(statement, &|id| emitter.role(id) == Role::Out)
+        if emitter.publishing(scope)
+            && let Some(actions) = hgl_lower::code::publication(
+                statement,
+                &|id| emitter.role(id) == Role::Out,
+                &emitter.values(scope),
+            )
         {
             let indent = INDENT.repeat(depth);
             for action in actions {
@@ -2761,7 +2764,10 @@ impl Family for Nodes {
                 at,
                 operator,
                 value,
-            } if matches!(place.place_root().kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Out) =>
+            } if place
+                .place_root()
+                .local_read()
+                .is_some_and(|local| emitter.role(local) == Role::Out) =>
             {
                 if operator.is_some()
                     || !super::out_places::assignment(

@@ -304,53 +304,46 @@ impl<'a> Typer<'a> {
             public.generics.iter().map(|generic| generic.at).collect();
         let mut defaulted: Vec<(usize, super::SourceUse)> = Vec::new();
         let mut recorded = vec![false; public.generics.len()];
-        loop {
-            let mut took_default = false;
-            loop {
-                let mut changed = false;
-                for (index, generic) in public.generics.iter().enumerate() {
-                    if found[index].is_some() {
-                        continue;
-                    }
-                    let Some(default) = generic_default(program, operator_declaration, generic)
-                    else {
-                        continue;
-                    };
+        if let Err(unfit) = super::requirements::try_take_defaults(
+            &mut found,
+            |index, found| {
+                let generic = &public.generics[index];
+                let Some(default) = generic_default(program, operator_declaration, generic) else {
+                    return Ok(None);
+                };
+                let argument =
                     if let Some(constant) = self.default_constant(operator_declaration, generic) {
-                        // GEN-2d: the output requested is of its value.
-                        if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at]))
-                            && default_fails(&constant, &own_generics, &found)
+                        if public
+                            .result
+                            .as_ref()
+                            .is_some_and(|ty| mentions(ty, &[generic.at]))
+                            && default_fails(&constant, &own_generics, found)
                         {
-                            return Requested::rejected(Unfit::Fails {
+                            return Err(Unfit::Fails {
                                 generic: index,
                                 text: constant.text,
                             });
                         }
-                        if let Some(argument) =
-                            defaulted_argument(program, constant, index, &own_generics, &found)
-                        {
-                            found[index] = Some(argument);
-                            asked = true;
-                            defaulted.push((index, default));
-                            recorded[index] = true;
-                            changed = true;
-                        }
-                    } else if !recorded[index] {
-                        asked = true;
-                        defaulted.push((index, default));
-                        recorded[index] = true;
-                    }
+                        let Some(argument) =
+                            defaulted_argument(program, constant, index, &own_generics, found)
+                        else {
+                            return Ok(None);
+                        };
+                        Some(argument)
+                    } else {
+                        None
+                    };
+                if !recorded[index] {
+                    defaulted.push((index, default));
+                    recorded[index] = true;
                 }
-                if !changed {
-                    break;
-                }
-                took_default = true;
-            }
-            if !took_default {
-                break;
-            }
-            bind_public(&mut found, &mut asked);
+                Ok(argument)
+            },
+            |found| bind_public(found, &mut asked),
+        ) {
+            return Requested::rejected(unfit);
         }
+        asked |= !defaulted.is_empty();
         for (index, generic) in public.generics.iter().enumerate() {
             if found[index].is_none()
                 && generic_default(program, operator_declaration, generic).is_some()

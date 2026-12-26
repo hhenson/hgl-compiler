@@ -9,21 +9,24 @@
 //! "The calls counted are those composed." A temporal `if` or `switch`
 //! composes each of its branches, so its sites are counted together. One
 //! over an ordinary value composes the branch selected when the graph is
-//! built, and a loop a body for each pass: this pass counts what the
-//! source shows, a branch by itself and a loop whose number of passes is
-//! written. What only the building of the graph shows fails its
-//! construction (hgl-compiler#1997).
+//! built. Check each possible branch for duplicates and keep the calls
+//! that every choice makes. A loop counts once per pass where its length
+//! is known. What only the building of the graph shows fails its construction
+//! (hgl-compiler#1997).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::hir::{
-    Body, Callee, Expr, ExprKind, Node, Stmt, Value, ValueCategory, walk_block_nodes_if,
+    Body, Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, Value, ValueCategory,
+    walk_block_nodes_if,
 };
-use crate::program::{DeclarationKind, InterfaceKind, Program};
+use crate::program::{DeclarationKind, InterfaceKind, LocalKind, Program};
 use crate::services::kind_of;
 use crate::types::{ConstantValue, Type};
+use crate::values::{ImmediateValues, covers_every_value};
 use crate::{codes, local_error};
 
 /// A channel: its module and its declaration there.
@@ -40,12 +43,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
             if declaration.kind == DeclarationKind::Adaptor
                 && let Some(body) = body
             {
-                let mut count = Count {
-                    program,
-                    adaptor: &declaration.name,
-                    diagnostics,
-                };
-                count.block(&body.statements, None, &mut Sites::new());
+                count_body(program, &declaration.name, body, true, diagnostics);
             }
         }
     }
@@ -61,31 +59,129 @@ impl Program {
         body: &Body,
         diagnostics: &mut Diagnostics,
     ) {
-        let mut count = Count {
-            program: self,
-            adaptor: &self.modules[adaptor.0].declarations[adaptor.1].name,
-            diagnostics,
-        };
-        count.block(&body.statements, None, &mut Sites::new());
+        let name = &self.modules[adaptor.0].declarations[adaptor.1].name;
+        count_body(self, name, body, false, diagnostics);
     }
+}
+
+fn count_body(
+    program: &Program,
+    adaptor: &str,
+    body: &Body,
+    declared: bool,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut count = Count {
+        program,
+        adaptor,
+        declared,
+        locals: &body.locals,
+        known_locals: Vec::new(),
+        diagnostics,
+    };
+    count.block(&body.statements, None, &mut Sites::new());
 }
 
 /// One adaptor's body, being counted.
 struct Count<'a> {
     program: &'a Program,
     adaptor: &'a str,
+    /// A generic declaration may rely on distinct labels in valid instances.
+    declared: bool,
+    locals: &'a [Local],
+    /// Ordinary `let` values computed from this body's typed statements.
+    /// The constant reader shares these values through `Rc`.
+    known_locals: Vec<(LocalId, Rc<Expr>)>,
     diagnostics: &'a mut Diagnostics,
 }
 
 impl Count<'_> {
+    /// UNIT-12: a case's statements bind in the surrounding block.
+    fn statements(&mut self, statements: &[Stmt], sites: &mut Sites) {
+        walk_block_nodes_if(statements, None, &mut |node| self.node(node, sites));
+    }
+
     /// Adds the sites of `statements` and `tail` to `sites`, those that
     /// come before them.
     fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>, sites: &mut Sites) {
+        let before = self.known_locals.len();
         walk_block_nodes_if(statements, tail, &mut |node| self.node(node, sites));
+        self.known_locals.truncate(before);
     }
 
     fn expression(&mut self, value: &Expr, sites: &mut Sites) {
         self.block(&[], Some(value), sites);
+    }
+
+    /// CTRL-10: read the result after visiting its declarations, while
+    /// their bindings are still visible to the bounded constant reader.
+    fn evaluated(&mut self, value: &Expr, sites: &mut Sites) -> Option<Expr> {
+        if let Some((stop, left, right)) = ordinary_link(value) {
+            return self.logical(stop, left, right, sites);
+        }
+        let before = self.known_locals.len();
+        let result = match &value.kind {
+            ExprKind::Block { statements, value } => {
+                self.statements(statements, sites);
+                value
+                    .as_deref()
+                    .and_then(|tail| self.evaluated(tail, sites))
+            }
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } if condition.category != ValueCategory::Connection => {
+                self.branch(condition, then, otherwise.as_deref(), sites)
+            }
+            _ => {
+                let mut results = HashMap::new();
+                walk_block_nodes_if(&[], Some(value), &mut |node| {
+                    if let Node::Expression(part) = node
+                        && (matches!(part.kind, ExprKind::Block { .. })
+                            || matches!(&part.kind, ExprKind::If { condition, .. }
+                                if condition.category != ValueCategory::Connection)
+                            || ordinary_link(part).is_some())
+                    {
+                        // EXPR-7: keep selected entries for the projection
+                        // reader, visiting each composed operand only once.
+                        if let Some(result) = self.evaluated(part, sites) {
+                            results.insert(std::ptr::from_ref(part), result);
+                        }
+                        return false;
+                    }
+                    self.node(node, sites)
+                });
+                crate::known_constants::composed_value(
+                    self.program,
+                    value,
+                    &self.known_locals,
+                    &results,
+                )
+            }
+        };
+        self.known_locals.truncate(before);
+        result
+    }
+
+    /// EXPR-6, EXPR-20: an unknown prefix makes the right operand
+    /// optional, but a decisive right operand still ends the chain.
+    fn logical(
+        &mut self,
+        stop: bool,
+        left: &Expr,
+        right: &Expr,
+        sites: &mut Sites,
+    ) -> Option<Expr> {
+        let left = self.evaluated(left, sites);
+        match left.as_ref().and_then(boolean) {
+            Some(value) if value == stop => left,
+            Some(_) => self.evaluated(right, sites),
+            None => self
+                .evaluated(right, &mut Sites::new())
+                .filter(|value| boolean(value) == Some(stop)),
+        }
     }
 
     /// Adds the sites of `node`. True where the walk goes on inside it.
@@ -102,12 +198,7 @@ impl Count<'_> {
                     otherwise,
                     ..
                 } if condition.category != ValueCategory::Connection => {
-                    self.expression(condition, sites);
-                    let then = self.apart(&[], Some(then));
-                    let otherwise = otherwise
-                        .as_deref()
-                        .map_or_else(Sites::new, |branch| self.apart(&[], Some(branch)));
-                    self.selected([then, otherwise], sites);
+                    self.branch(condition, then, otherwise.as_deref(), sites);
                     false
                 }
                 ExprKind::ListComprehension {
@@ -117,23 +208,36 @@ impl Count<'_> {
                     self.passes(sequence, &[], Some(entry), sites);
                     false
                 }
-                _ => true,
+                _ => {
+                    if let Some((stop, left, right)) = ordinary_link(value) {
+                        self.logical(stop, left, right, sites);
+                        return false;
+                    }
+                    true
+                }
             },
+            Node::Statement(Stmt::Declare {
+                local,
+                value: Some(value),
+            }) => {
+                // EXPR-3: only an immutable ordinary binding keeps its
+                // initializer's value.
+                let binding = &self.locals[*local];
+                if binding.kind != LocalKind::Let || binding.category != ValueCategory::Value {
+                    return true;
+                }
+                if let Some(value) = self.evaluated(value, sites) {
+                    self.known_locals.push((*local, Rc::new(value)));
+                }
+                false
+            }
             Node::Statement(Stmt::Switch {
                 selector,
                 cases,
                 default,
                 ..
             }) if selector.category != ValueCategory::Connection => {
-                self.expression(selector, sites);
-                let default = default
-                    .as_deref()
-                    .map_or_else(Sites::new, |body| self.apart(body, None));
-                let mut branches = vec![default];
-                for case in cases {
-                    branches.push(self.apart(&case.body, None));
-                }
-                self.selected(branches, sites);
+                self.switch(selector, cases, default.as_deref(), sites);
                 false
             }
             Node::Statement(Stmt::For { sequence, body, .. }) => {
@@ -143,6 +247,71 @@ impl Count<'_> {
             }
             Node::Statement(_) => true,
         }
+    }
+
+    /// CTRL-1, CTRL-13: a known choice composes just that arm. Otherwise
+    /// only sites common to both arms are guaranteed.
+    fn branch(
+        &mut self,
+        condition: &Expr,
+        then: &Expr,
+        otherwise: Option<&Expr>,
+        sites: &mut Sites,
+    ) -> Option<Expr> {
+        if let Some(taken) = self.evaluated(condition, sites).as_ref().and_then(boolean) {
+            let selected = if taken { then } else { otherwise? };
+            self.evaluated(selected, sites)
+        } else {
+            let then = self.apart(&[], Some(then));
+            let otherwise = self.apart(&[], otherwise);
+            self.selected([then, otherwise], sites);
+            None
+        }
+    }
+
+    /// CTRL-15, SVC-13 item 2: exclude impossible cases before counting
+    /// even within a branch, since that count can itself report a duplicate.
+    fn switch(
+        &mut self,
+        selector: &Expr,
+        cases: &[Case],
+        default: Option<&[Stmt]>,
+        sites: &mut Sites,
+    ) {
+        let known = self
+            .evaluated(selector, sites)
+            .and_then(ImmediateValues::as_selector);
+        let mut possible = Vec::new();
+        for case in cases {
+            // CTRL-6: use the cached label. Only an instance can settle
+            // generic labels. An opaque candidate remains a possible match.
+            if let Some(value) = &known
+                && let Some(label) = case.resolved_label(self.program, self.declared)
+            {
+                if *value == label {
+                    self.statements(&case.body, sites);
+                    return;
+                }
+                continue;
+            }
+            possible.push(case.body.as_slice());
+        }
+
+        // CTRL-6: only uncovered values can reach the default or go unmatched.
+        if !covers_every_value(self.program, selector, cases, self.declared) {
+            possible.push(default.unwrap_or_default());
+        }
+        // UNIT-12, CTRL-11: each let has just one declaration. Its binding
+        // is definite only if that case is the sole possible path.
+        if let [body] = possible.as_slice() {
+            self.statements(body, sites);
+            return;
+        }
+        let branches: Vec<_> = possible
+            .into_iter()
+            .map(|body| self.apart(body, None))
+            .collect();
+        self.selected(branches, sites);
     }
 
     /// The sites of what is composed or not by itself.
@@ -246,6 +415,29 @@ impl Count<'_> {
                 .with_note("two branches of one `if` or `switch` over a connection are two places"),
             None => report,
         });
+    }
+}
+
+/// EXPR-6: only an ordinary link short-circuits. A connection composes
+/// both inputs, including when the left operand is a literal.
+fn ordinary_link(value: &Expr) -> Option<(bool, &Expr, &Expr)> {
+    if value.category == ValueCategory::Value
+        && let ExprKind::Binary {
+            operator,
+            left,
+            right,
+            ..
+        } = &value.kind
+    {
+        return Some((crate::constant::skipping(*operator)?, left, right));
+    }
+    None
+}
+
+fn boolean(value: &Expr) -> Option<bool> {
+    match value.kind {
+        ExprKind::Literal(Value::Bool(value)) => Some(value),
+        _ => None,
     }
 }
 

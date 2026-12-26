@@ -39,7 +39,7 @@ use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
-pub(super) use omitted_arguments::Omitted;
+pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
@@ -1040,6 +1040,32 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let arguments = solving::resolved_arguments(&arguments);
+        // GEN-16: decide named calls using this witness, including calls
+        // under negation and inside quantifiers. Keep the active chain so
+        // a recursive trial still sees the enclosing GEN-15b cycle.
+        let mut calls = false;
+        condition.visit(|part| {
+            calls |= part.condition_term().predicate() == Some(Predicate::Call);
+            !calls
+        });
+        if calls {
+            let selecting = RefCell::default();
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut trial = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
+            trial.flow = self.flow.clone();
+            trial.modes = self.modes.clone();
+            trial.solver = self.solver.clone();
+            let mark = trial.mark();
+            let cycles = trial.solver.cycles();
+            let held =
+                trial.condition_part_holds(target, (&arguments, packs), (&[], &[]), condition);
+            let cycled = trial.solver.cycles() != cycles;
+            return if trial.take_back(mark, false) && !cycled {
+                held
+            } else {
+                None
+            };
+        }
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             self.source_constant(node, ty).ok()
         };
@@ -1255,6 +1281,7 @@ impl<'a> Typer<'a> {
             // admission checks": a generic argument worked out from the
             // body's parameters that fails for what the body admits.
             let made = Made {
+                rejected: false,
                 callee,
                 generics: generics.to_vec(),
                 type_packs: type_packs.to_vec(),

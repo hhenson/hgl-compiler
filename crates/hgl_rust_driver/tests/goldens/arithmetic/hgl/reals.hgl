@@ -19,3 +19,5 @@ export fn floordiv_ri(x: f64, y: i64) -> f64 => x // y
 export fn mod_rr(x: f64, y: f64) -> f64 => x % y
 export fn mod_ir(x: i64, y: f64) -> f64 => x % y
 export fn mod_ri(x: f64, y: i64) -> f64 => x % y
+
+export fn shifted(x: f64, const by: f64) -> f64 => x + by

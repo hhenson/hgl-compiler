@@ -1,0 +1,93 @@
+module is_tests.callback_places
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+# FN-7: a directly invoked lambda takes its input from the argument.
+const fn direct<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        let input = POINT
+        return (fn(row) -> i64 {
+            for name in row {
+                if name == key { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })(input)
+    }
+    return 0
+}
+
+instantiate direct<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate direct<Round, "x">
+
+# GEN-2b: the result place settles the input before the integer literal.
+const fn keep<U>(x: U, f: const fn(U) -> i64) -> U {
+    let n = f(x)
+    return x
+}
+
+const fn real_place<T>(args: ...Point) -> i64 {
+    if T is Shape {
+        let v: f64 = keep(1, fn(row) -> i64 {
+            for name in POINT {
+                if type(row) == type(1.0) { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate real_place<Round>
+
+const fn integer_place<T>(args: ...Point) -> i64 {
+    if T is Shape {
+        let v: i64 = keep(1, fn(row) -> i64 {
+            for name in POINT {
+                if type(row) == type(1.0) { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })
+    }
+    return 0
+}
+
+instantiate integer_place<Round>
+
+# FN-17: the sibling's result determines the input of f.
+const fn apply<U>(make: const fn() -> U, f: const fn(U) -> i64) -> i64 => f(make())
+const fn sibling<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        return apply(fn() -> Point => POINT, fn(row) -> i64 {
+            for field in row {
+                if field == key { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })
+    }
+    return 0
+}
+
+instantiate sibling<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate sibling<Round, "x">
+
+# FN-17, GEN-2: labelled arguments can reverse the declaration order.
+const fn reversed<T>(args: ...Point) -> i64 {
+    if T is Shape {
+        return apply(f: fn(row) -> i64 {
+            for field in row {
+                if field == "x" { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        }, make: fn() -> Point => POINT)
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate reversed<Round>

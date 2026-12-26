@@ -1,0 +1,97 @@
+module is_tests.query_replay
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+# ERR-12, TYPE-18: the proof holds only in the non-null arm.
+const fn narrowed<T>(x: str?, args: ...Point) -> i64 {
+    if x != null {
+        for name, value in POINT {
+            if type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate narrowed<Round>
+
+const fn unproved<T>(x: str?, args: ...Point) -> i64 {
+    if x == null {
+        for name, value in POINT {
+            if type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate unproved<Round>
+
+# GEN-7e: the declaration's fallback result is provisional.
+operator marker<A, R>(a: A) -> R
+impl const fn marker<A>(a: A) -> i64 => 42
+impl const fn marker(a: str) -> bool => false
+
+const fn overload<T, U, ...Ts>(v: U, args: ...Ts) -> i64 {
+    let m = marker(v)
+    for k in arg_keys(Ts) {
+        if type(m) == type(1) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate overload<Round, str, i64>
+# expect-error(type, "key.unstable")
+instantiate overload<Round, i64, i64>
+
+# GEN-8, CTRL-16: an open constant cannot choose the result type yet.
+const fn by_field<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        for name, value in args[0] {
+            let v = if name == key { 1 } else { 1.0 }
+            if type(v) == type(1.0) { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate by_field<Round, _>
+instantiate by_field<Round, "x">
+# expect-error(type, "key.unstable")
+instantiate by_field<Round, "z">
+
+# ERR-12: a proof in the else arm applies only after the test.
+const fn after_test<T>(x: str?, args: ...Point) -> i64 {
+    let before = x
+    if x == null {
+        return 0
+    } else {
+        let after = x
+        for name, value in POINT {
+            if type(before) != type("") && type(after) == type("") {
+                if T is Shape { let s: set<T>? = null }
+            }
+        }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate after_test<Round>
+
+# CTRL-16: a runtime choice still joins the numeric arms.
+const fn runtime<T, const key: str>(flag: bool, args: ...Point) -> i64 {
+    for name, value in POINT {
+        let v = if flag && name == key { 1 } else { 1.0 }
+        if type(v) == type(1.0) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate runtime<Round, _>
+
+# GEN-8: an unknown operand does not fix the overload result.
+instantiate overload<Round, _, i64>

@@ -537,9 +537,7 @@ impl<'a> Typer<'a> {
         if let Some(read) = self.constant_member_read(call, name, found, generics) {
             return read;
         }
-        if generics.is_none()
-            && let Some(read) = self.written_index_read(call, found)
-        {
+        if let Some(read) = self.written_index_read(call, name, found, generics) {
             return read;
         }
         self.call_named(name, list, found, expected, generics)

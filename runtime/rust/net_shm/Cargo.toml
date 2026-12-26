@@ -1,0 +1,28 @@
+[package]
+name = "hgl_net_shm"
+description = "A two-process byte carrier for networked HGL services (#3548)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nix = { version = "0.32", features = ["fs", "mman", "socket", "user"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile.workspace = true
+
+[dev-dependencies]
+hgl_net = { path = "../net" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+nix = { version = "0.32", features = ["poll", "resource"] }
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

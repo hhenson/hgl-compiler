@@ -207,7 +207,7 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
         // field of an atomic struct is.
         ExprKind::Index { base, index }
             if matches!(&base.ty, Type::Tuple(_))
-                || matches!(&base.ty, Type::Atomic(payload) if matches!(**payload, Type::Tuple(_))) =>
+                || matches!(base.ty.omission_removed(), Type::Atomic(payload) if matches!(**payload, Type::Tuple(_))) =>
         {
             let ExprKind::Literal(Value::Int(position)) = index.kind else {
                 return None;
@@ -299,7 +299,7 @@ impl Builder<'_, '_> {
             if !base.is_connection() {
                 return None;
             }
-            let follow = match &base.ty {
+            let follow = match base.ty.omission_removed() {
                 Type::Dict { .. } => Some(Follow::Key),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
                 Type::List { size, .. }
@@ -339,7 +339,9 @@ impl Builder<'_, '_> {
         Some(self.push(
             value.at,
             Wired::Child {
-                parent: base.ty.clone(),
+                // TYPE-14: select from the published type. Omission only
+                // determines whether the input or field must be supplied.
+                parent: base.ty.omission_removed().clone(),
                 of,
                 by: Box::new(by),
             },

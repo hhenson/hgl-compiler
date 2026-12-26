@@ -77,16 +77,36 @@ struct Window {
 /// (hgl-compiler#2417). An instance of core's `replay` is not reported: the
 /// library gives it the change that each cell of a trace makes (TST-9).
 pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
+    refuse_window(
+        emitter,
+        &given.ty,
+        given.at,
+        gives_window(emitter.program, given),
+    )
+}
+
+/// TYPE-11. Only a value that can be published can carry a whole window.
+pub(super) fn refuses_value(emitter: &mut Emitter, given: &hgl_lower::code::Value) -> bool {
+    let holds = given.any_result(&mut |leaf| match &leaf.kind {
+        hgl_lower::code::ValueKind::Typed(expr) => gives_window(emitter.program, expr),
+        _ => holds_window(emitter.program, &leaf.ty),
+    });
+    refuse_window(emitter, &given.ty, given.at, holds)
+}
+
+fn refuse_window(
+    emitter: &mut Emitter,
+    ty: &Type,
+    at: hgl_diagnostics::Location,
+    holds: bool,
+) -> bool {
     let replay = emitter
         .temporal
         .as_ref()
         .is_some_and(|context| context.replay);
-    let refused = !replay && gives_window(emitter.program, given);
+    let refused = !replay && holds;
     if refused {
-        emitter.refuse(
-            given.at,
-            reasons::with(&reasons::WHOLE_WINDOW, &[&given.ty]),
-        );
+        emitter.refuse(at, reasons::with(&reasons::WHOLE_WINDOW, &[ty]));
     }
     refused
 }
@@ -109,13 +129,17 @@ fn gives_window(program: &Program, given: &Expr) -> bool {
             arguments.iter().any(|argument| gives(&argument.value))
         }
         ExprKind::ListComprehension { entry, .. } => gives(entry),
-        _ => holds_part(
-            program,
-            &given.ty,
-            &|part| matches!(part, Type::RollingWindow { .. }),
-            &mut Vec::new(),
-        ),
+        _ => holds_window(program, &given.ty),
     }
+}
+
+fn holds_window(program: &Program, ty: &Type) -> bool {
+    holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::RollingWindow { .. }),
+        &mut Vec::new(),
+    )
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a
@@ -506,7 +530,7 @@ impl Family for Windows {
                         emitter.missing(value.at, "this read of a window into a `result`"),
                     );
                 }
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind
+                if let Some(local) = read.local_read()
                     && window_type(emitter, locals, local)
                         .is_none_or(|ty| window(emitter, &ty).is_none())
                 {
@@ -514,10 +538,8 @@ impl Family for Windows {
                         emitter.missing(value.at, "this read of a window into a `result`"),
                     );
                 }
-                let view = match read.kind {
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                        emitter.observation_view(locals, local)?
-                    }
+                let view = match read.local_read() {
+                    Some(local) => emitter.observation_view(locals, local)?,
                     _ => emitter.read_endpoint_view(scope, read)?,
                 };
                 scope.read = true;

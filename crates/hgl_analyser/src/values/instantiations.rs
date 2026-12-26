@@ -569,64 +569,54 @@ impl<'r> Requested<'r> {
         // GEN-8d, GEN-2d: the operator's defaults take part in the output,
         // settled together in any order, and `requires` may then bind another.
         let mut asked = found.clone();
-        loop {
-            let mut took_default = false;
-            loop {
-                let mut changed = false;
-                for (index, generic) in public.generics.iter().enumerate() {
-                    let GenericKind::Value(declared) = &generic.kind else {
-                        continue;
-                    };
-                    if asked[index].is_some() || retained_at.contains(&generic.at) {
-                        continue;
-                    }
-                    let Some(default) = generic_default(typer.env.program, operator, generic)
-                    else {
-                        continue;
-                    };
-                    let resolved = generic_value_place(declared, &own, &asked);
-                    if let Some(Err(described)) = typer.unfit_default(&default, &resolved, declared)
-                    {
-                        let unfit = Unfit::Mismatch {
-                            generic: index,
-                            described,
-                            resolved: Box::new(resolved),
-                        };
-                        return Err(Box::new(unfit.diagnostic(public, at)));
-                    }
-                    let read = typer.read_default(&default, declared, (&own, &asked));
-                    if !read.fails(&own, &asked) {
-                        if let Some(argument) = defaulted_argument(
-                            typer.env.program,
-                            read.constant,
-                            index,
-                            &own,
-                            &asked,
-                        ) {
-                            asked[index] = Some(argument);
-                            changed = true;
-                        }
-                    } else if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at]))
-                    {
-                        let text = read.constant.text;
-                        return Err(Box::new(failing_default(&generic.name, &text, at)));
-                    } else {
-                        // GEN-2d: reserve the failed default before an equality
-                        // can replace it. The matching candidate judges it.
-                        asked[index] = Some(Argument::Constant(unsaid()));
-                        changed = true;
-                    }
+        super::requirements::try_take_defaults(
+            &mut asked,
+            |index, asked| {
+                let generic = &public.generics[index];
+                let GenericKind::Value(declared) = &generic.kind else {
+                    return Ok(None);
+                };
+                if retained_at.contains(&generic.at) {
+                    return Ok(None);
                 }
-                if !changed {
-                    break;
+                let Some(default) = generic_default(typer.env.program, operator, generic) else {
+                    return Ok(None);
+                };
+                let resolved = generic_value_place(declared, &own, asked);
+                if let Some(Err(described)) = typer.unfit_default(&default, &resolved, declared) {
+                    let unfit = Unfit::Mismatch {
+                        generic: index,
+                        described,
+                        resolved: Box::new(resolved),
+                    };
+                    return Err(Box::new(unfit.diagnostic(public, at)));
                 }
-                took_default = true;
-            }
-            if !took_default {
-                break;
-            }
-            typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut asked);
-        }
+                let read = typer.read_default(&default, declared, (&own, asked));
+                if !read.fails(&own, asked) {
+                    return Ok(defaulted_argument(
+                        typer.env.program,
+                        read.constant,
+                        index,
+                        &own,
+                        asked,
+                    ));
+                }
+                if public
+                    .result
+                    .as_ref()
+                    .is_some_and(|ty| mentions(ty, &[generic.at]))
+                {
+                    return Err(Box::new(failing_default(
+                        &generic.name,
+                        &read.constant.text,
+                        at,
+                    )));
+                }
+                // Reserve a failure for the matching candidate to judge (GEN-2d.7).
+                Ok(Some(Argument::Constant(unsaid())))
+            },
+            |asked| typer.bind_unheld(operator, &public.generics, (&[], &retained_at), asked),
+        )?;
         let map: Vec<_> = (own.iter().copied().zip(&asked))
             .filter_map(|(at, taken)| Some((at, taken.as_ref()?)))
             .filter(|(_, taken)| is_concrete_argument(taken))
@@ -688,49 +678,31 @@ impl<'r> Requested<'r> {
             }
         }
         typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut all);
-        loop {
-            let mut took_default = false;
-            loop {
-                let mut changed = false;
-                for (index, generic) in public.generics.iter().enumerate() {
-                    let GenericKind::Value(declared) = &generic.kind else {
-                        continue;
-                    };
-                    if all[index].is_some()
-                        || self.retains(&generic.name)
-                        || signature
-                            .generics
-                            .iter()
-                            .any(|own| own.name == generic.name)
-                    {
-                        continue;
-                    }
-                    let Some(default) = generic_default(typer.env.program, operator, generic)
-                    else {
-                        continue;
-                    };
-                    let read = typer.read_default(&default, declared, (&theirs, &all));
-                    if read.fails(&theirs, &all) {
-                        // Preserve the failure for judged_defaults (GEN-2d.7).
-                        all[index] = Some(Argument::Constant(unsaid()));
-                        changed = true;
-                    } else if let Some(argument) =
-                        defaulted_argument(typer.env.program, read.constant, index, &theirs, &all)
-                    {
-                        all[index] = Some(argument);
-                        changed = true;
-                    }
+        super::requirements::take_defaults(
+            &mut all,
+            |index, all| {
+                let generic = &public.generics[index];
+                let GenericKind::Value(declared) = &generic.kind else {
+                    return None;
+                };
+                if self.retains(&generic.name)
+                    || signature
+                        .generics
+                        .iter()
+                        .any(|own| own.name == generic.name)
+                {
+                    return None;
                 }
-                if !changed {
-                    break;
+                let default = generic_default(typer.env.program, operator, generic)?;
+                let read = typer.read_default(&default, declared, (&theirs, all));
+                if read.fails(&theirs, all) {
+                    // Preserve the failure for judged_defaults (GEN-2d.7).
+                    return Some(Argument::Constant(unsaid()));
                 }
-                took_default = true;
-            }
-            if !took_default {
-                break;
-            }
-            typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut all);
-        }
+                defaulted_argument(typer.env.program, read.constant, index, &theirs, all)
+            },
+            |all| typer.bind_unheld(operator, &public.generics, (&[], &retained_at), all),
+        );
         (all.into_iter().zip(&public.generics))
             .map(|(found, generic)| {
                 found.unwrap_or_else(|| match generic.kind {

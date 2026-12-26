@@ -369,6 +369,7 @@ impl Program {
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
         let mut reread_sources = None;
         let mut reread_body = false;
+        let mut dropped = Vec::new();
         let mut selected_pack_branches = Vec::new();
         let mut branch_types = Vec::new();
         let reread_inputs = InstanceInputs {
@@ -401,6 +402,7 @@ impl Program {
         {
             body = reread.body;
             reread_sources = Some(reread.sources);
+            dropped = reread.dropped;
             selected_pack_branches = reread.branches;
             branch_types = reread.branch_types;
             reread_body = true;
@@ -448,6 +450,7 @@ impl Program {
                 diagnostics.borrow_mut().truncate(before);
                 body = reread.body;
                 reread_sources = Some(reread.sources);
+                dropped = reread.dropped;
                 selected_pack_branches = reread.branches;
                 branch_types = reread.branch_types;
                 reread_body = true;
@@ -526,6 +529,7 @@ impl Program {
                     },
                     &project,
                     body_diagnostics,
+                    &mut dropped,
                 )
             })
             .flatten()
@@ -549,6 +553,7 @@ impl Program {
             body,
             expectations,
             reread_body,
+            dropped,
             selected_pack_branches,
             branch_types,
             result_uses,

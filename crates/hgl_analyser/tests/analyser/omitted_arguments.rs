@@ -491,20 +491,23 @@ fn a_tuple_decides_the_pack_of_an_argument_without_a_type() {
     );
 }
 
-/// GEN-10b: so does an argument given to a pack that no tuple captures.
+/// GEN-2d, GEN-10b, TYPE-10: probe the pack before placing the sized
+/// argument, whether or not the size parameter declares a default.
 #[test]
 fn a_pack_written_out_binds_before_a_default() {
-    assert_locals(
-        concat!(
-            "const fn beside<const N: i64 = 3, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> Size<N>\n",
-            "    requires any T in types(Ts) { T == list<i64, N> } => Size<N>(v: 1)\n",
-            "const fn f(xs: list<i64, 5>) -> i64 {\n",
-            "    let a = beside({\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs)\n",
-            "    return 1\n",
-            "}\n",
-        ),
-        &["xs: list<i64, 5>", "a: Size<5>"],
-    );
+    for suffix in ["", " = 3"] {
+        assert_locals(
+            &format!(
+                "const fn beside<const N: i64{suffix}, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> Size<N>\n\
+                 requires any T in types(Ts) {{ T == list<i64, N> }} => Size<N>(v: 1)\n\
+                 const fn f(xs: list<i64, 5>) -> i64 {{\n\
+                     let a = beside({{\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}}, xs)\n\
+                     return 1\n\
+                 }}\n"
+            ),
+            &["xs: list<i64, 5>", "a: Size<5>"],
+        );
+    }
 }
 
 /// GEN-10b, FN-8: so does an endpoint given to one.
@@ -562,20 +565,57 @@ fn a_trace_given_to_a_const_fns_pack_binds_as_its_publications() {
     );
 }
 
-/// GEN-2d, GEN-10b, TYPE-10: a pack is probed for `any` bindings even when no
-/// generic parameter declares a default (#3171).
+/// GEN-10b.5: all three first entries win even though the product has
+/// 4096 assignments. A search cutoff used to leave C unresolved.
 #[test]
-fn a_pack_without_a_default_probes_before_placing_sized_arguments() {
+fn independent_witnesses_each_choose_the_first_pack_entry() {
+    for (count, extra, expected) in [
+        (
+            16,
+            "",
+            "chosen: tuple<list<Size<1>>, list<Size<1>>, list<Size<1>>>",
+        ),
+        // A sibling test forces the general search through 343 assignments.
+        (
+            7,
+            " && B != Size<1>",
+            "chosen: tuple<list<Size<1>>, list<Size<2>>, list<Size<1>>>",
+        ),
+    ] {
+        let arguments = (1..=count)
+            .map(|size| format!("Size<{size}>(v: 1)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_locals(
+            &format!(
+                "const fn pick<A, B, C, ...Ts>(xs: ...Ts) -> tuple<list<A>, list<B>, list<C>>\n\
+             requires any X in types(Ts) {{ X == A }} && any Y in types(Ts) {{ Y == B }} && any Z in types(Ts) {{ Z == C }}{extra} => ([], [], [])\n\
+             const fn f() -> i64 {{\n\
+                 let chosen = pick({arguments})\n\
+                 return 1\n\
+             }}\n"
+            ),
+            &[expected],
+        );
+    }
+}
+
+/// GEN-3c.3, GEN-10b.1, GEN-16: a named operator must admit the trial
+/// before the pack entry can win by its position.
+#[test]
+fn a_named_requirement_rules_out_an_earlier_witness() {
     assert_locals(
         concat!(
-            "const fn beside<const N: i64, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> Size<N>\n",
-            "    requires any T in types(Ts) { T == list<i64, N> } => Size<N>(v: 1)\n",
-            "const fn f(xs: list<i64, 5>) -> i64 {\n",
-            "    let a = beside({\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs)\n",
+            "operator supported(x: i64) -> i64\n",
+            "impl const fn supported(x: i64) -> i64 => x\n",
+            "const fn pick<K, ...Ts>(xs: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T == list<K> } && supported(K) -> K => []\n",
+            "const fn f(names: list<str>, sizes: list<i64>) -> i64 {\n",
+            "    let chosen = pick(names, sizes)\n",
             "    return 1\n",
             "}\n",
         ),
-        &["xs: list<i64, 5>", "a: Size<5>"],
+        &["names: list<str>", "sizes: list<i64>", "chosen: list<i64>"],
     );
 }
 
