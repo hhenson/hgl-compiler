@@ -248,7 +248,7 @@ fn at(seconds: u64) -> Time {
 #[test]
 fn only_new_pieces_refresh_idle_and_nothing_moves_the_total_deadline() {
     let (mut source, mut reader) = pair(Settings {
-        load: Duration::from_secs(7),
+        load_bytes: 2 << 20,
         ..Settings::default()
     });
     set(&mut source, 1, 1);
@@ -1116,4 +1116,321 @@ fn availability_records_cut_lost_repeated_or_late() {
         assert_eq!(finished.stale(), known == Some(true));
         faults(&records);
     }
+}
+
+// #3533, hgl_std#134 §7. Replay review 14233 at one MiB/s, including
+// the image headers. The sealed replacements take almost another 15 s.
+#[test]
+fn the_deadline_covers_the_walk_and_all_sealed_replacements() {
+    let (mut source, mut reader) = pair(Settings::default());
+    let old = [1; 4094];
+    let new = [2; 4094];
+    for i in 0..3841_u16 {
+        source.change(NOW, &i.to_be_bytes(), Some(&old)).unwrap();
+    }
+    step(&mut source, &mut reader);
+    let mut bytes = 0_u64;
+    let mut now = NOW;
+    let mut walked = 0_u16;
+    while let Some(packet) = source.poll(1).unwrap() {
+        bytes += packet.len() as u64;
+        now = Time(Duration::from_nanos(
+            (bytes * 1_000_000_000).div_ceil(1 << 20),
+        ));
+        let event = reader.receive(now, &packet).unwrap().unwrap();
+        if matches!(event, Event::Change(_)) && walked < 3840 {
+            source
+                .change(now, &walked.to_be_bytes(), Some(&new))
+                .unwrap();
+            walked += 1;
+        }
+    }
+    assert!(now > at(30) && now < at(31));
+    assert_eq!(reader.end_revision(), Some(7681));
+    assert_eq!(reader.complete().unwrap().len(), 3841);
+    assert_eq!(&*reader.value()[&3839_u16.to_be_bytes()[..]], &new);
+}
+
+// #3533.2. A different book cannot share the old revision.
+#[test]
+fn a_smaller_reload_needs_a_revision_for_the_missing_key() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    remove(&mut source, 2);
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    let mut end = source.poll(1).unwrap().unwrap();
+    end[25..33].copy_from_slice(&2_u64.to_be_bytes());
+    assert_eq!(
+        reader.receive(NOW, &end),
+        Err(Error::Unexpected("image end"))
+    );
+    assert!(reader.value().is_empty() && reader.stale() && !reader.connected());
+}
+
+// #3533.2. A reset discards the raw value, but cannot erase proven progress.
+#[test]
+fn an_interrupted_load_still_proves_progress() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    for _ in 0..3 {
+        step(&mut source, &mut reader);
+    }
+    remove(&mut source, 1);
+    remove(&mut source, 2);
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    let mut end = source.poll(1).unwrap().unwrap();
+    end[25..33].fill(0);
+    assert_eq!(
+        reader.receive(NOW, &end),
+        Err(Error::Unexpected("image end"))
+    );
+    assert!(reader.initialising() && reader.stale());
+}
+
+// #3533.3. Removing the only visible entry does not excuse a detached End.
+#[test]
+fn a_bare_end_cannot_follow_a_put_and_a_removal() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    for _ in 0..3 {
+        step(&mut source, &mut reader);
+    }
+    let mut remove = source.poll(1).unwrap().unwrap();
+    remove.truncate(16);
+    remove.extend([8, 0, 0, 0, 1, 1]);
+    assert_eq!(reader.receive(NOW, &remove), Ok(Some(removed(1))));
+    assert!(reader.value().is_empty());
+    let mut end = remove[..8].to_vec();
+    end.extend(5_u64.to_be_bytes());
+    end.push(6);
+    end.extend(2_u64.to_be_bytes());
+    end.extend(2_u64.to_be_bytes());
+    assert_eq!(
+        reader.receive(NOW, &end),
+        Err(Error::Unexpected("image end"))
+    );
+    assert!(reader.stale() && reader.initialising());
+}
+
+// #3533.3, hgl_std#134 §7. Only Begin restores freshness after the first image.
+#[test]
+fn a_fresh_status_after_end_cannot_leave_an_unbounded_wait() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    source.set_stale(NOW, true);
+    assert_eq!(step(&mut source, &mut reader), Event::Status(true));
+    source.set_stale(NOW, false);
+    let mut record = source.poll(1).unwrap().unwrap();
+    record[16] = 0;
+    assert_eq!(
+        reader.receive(NOW, &record),
+        Err(Error::Unexpected("fresh image status"))
+    );
+    assert!(reader.stale() && !reader.connected());
+    check(&reader, &[(1, 10)]);
+}
+
+// #3533.2, hgl_std#134 §7. With three extra bytes of framing per
+// record, Begin costs 20, each Put 30, and the final Put with End 47.
+fn budget(load_bytes: u64) -> Settings {
+    Settings {
+        load_bytes,
+        framing_bytes: 3,
+        bytes_per_second: 127,
+        slack: Duration::from_nanos(1),
+        ..Settings::default()
+    }
+}
+
+#[test]
+fn admission_counts_framing_corrections_and_the_suffix_but_not_later_edits() {
+    let mut too_small = Publisher::new(budget(96));
+    set(&mut too_small, 1, 10);
+    set(&mut too_small, 2, 20);
+    assert_eq!(
+        too_small.subscribe(NOW, 1),
+        Err(Error::TooLong {
+            asked: 97,
+            limit: 96
+        })
+    );
+    for key in [1, 3] {
+        // correction behind the cursor or insertion ahead
+        for cap in [126, 127] {
+            let (mut source, mut reader) = pair(budget(cap));
+            set(&mut source, 1, 10);
+            set(&mut source, 2, 20);
+            assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+            assert_eq!(step(&mut source, &mut reader), Event::Begin);
+            assert_eq!(step(&mut source, &mut reader), put(1));
+            set(&mut source, key, 31);
+            if cap == 126 {
+                // The next edit would put the transfer one byte over.
+                assert_eq!(step(&mut source, &mut reader), final_put(2));
+                assert_eq!(reader.end_revision(), Some(2));
+                check(&reader, &[(1, 10), (2, 20)]);
+            } else {
+                assert_eq!(step(&mut source, &mut reader), put(2));
+                set(&mut source, key, 32);
+                let end = source.poll(1).unwrap().unwrap();
+                assert_eq!(reader.receive(at(1), &end), Ok(Some(final_put(key))));
+                assert_eq!(reader.end_revision(), Some(3));
+                assert_eq!(&*reader.value()[&[key][..]], &[31]);
+            }
+            let edit = source.poll(1).unwrap().unwrap();
+            assert_eq!(reader.receive(at(2), &edit), Ok(Some(put(key))));
+            assert_eq!(
+                &*reader.value()[&[key][..]],
+                &[if cap == 127 { 32 } else { 31 }]
+            );
+            assert_eq!(reader.deadline(), None);
+        }
+    }
+}
+
+// #3533.2. A smaller receiver checks the actual stream, even when the
+// sender admitted the load under larger limits. Resets do not buy bytes.
+#[test]
+fn both_ends_charge_resets_and_the_receiver_checks_before_commit() {
+    let mut reader = Reader::new(budget(126));
+    reader.connect(NOW, 1).unwrap();
+    let (mut source, _) = pair(budget(127));
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    for _ in 0..3 {
+        step(&mut source, &mut reader);
+    }
+    set(&mut source, 1, 11);
+    assert_eq!(step(&mut source, &mut reader), put(2));
+    assert_eq!(
+        reader.receive(NOW, &source.poll(1).unwrap().unwrap()),
+        Err(Error::TooLong {
+            asked: 127,
+            limit: 126
+        })
+    );
+    assert_eq!(&*reader.value()[&[1][..]], &[10]);
+    assert!(reader.stale() && reader.initialising());
+
+    for sender_limit in [86, 87] {
+        let (mut source, _) = pair(budget(sender_limit));
+        let mut reader = Reader::new(budget(86));
+        reader.connect(NOW, 1).unwrap();
+        set(&mut source, 1, 10);
+        step(&mut source, &mut reader);
+        step(&mut source, &mut reader);
+        source.reload(NOW);
+        let expected = Error::TooLong {
+            asked: 87,
+            limit: 86,
+        };
+        if sender_limit == 86 {
+            assert_eq!(source.poll(1), Err(expected));
+            assert_eq!(source.poll(1), Err(Error::Unexpected("image binding")));
+        } else {
+            assert_eq!(step(&mut source, &mut reader), Event::Begin);
+            assert_eq!(
+                reader.receive(NOW, &source.poll(1).unwrap().unwrap()),
+                Err(expected)
+            );
+            assert!(reader.value().is_empty());
+        }
+    }
+}
+
+// #3533.2. The deadline is exclusive. Round the transfer interval up.
+#[test]
+fn rate_boundary_is_fixed_at_first_begin() {
+    assert_eq!(Settings::default().load_time(), Ok(Duration::from_secs(37)));
+    let settings = Settings {
+        bytes_per_second: 3,
+        load_bytes: 100,
+        slack: Duration::ZERO,
+        ..Settings::default()
+    };
+    assert_eq!(settings.load_time(), Ok(Duration::new(33, 333_333_334)));
+    let invalid = Settings {
+        bytes_per_second: 0,
+        ..settings
+    };
+    assert!(Publisher::new(invalid).subscribe(NOW, 1).is_err());
+    assert!(Reader::new(invalid).connect(NOW, 1).is_err());
+    let (mut source, mut reader) = pair(budget(127));
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    for _ in 0..3 {
+        step(&mut source, &mut reader);
+    }
+    set(&mut source, 1, 11);
+    step(&mut source, &mut reader);
+    let due = Time(Duration::new(1, 1));
+    assert_eq!(reader.deadline(), Some(due));
+    let end = source.poll(1).unwrap().unwrap();
+    assert_eq!(
+        reader.receive(due, &end),
+        Err(Error::Unexpected("image timeout"))
+    );
+    assert!(reader.stale() && reader.initialising());
+}
+
+// #3533.2. Repeated entries across a reset require no extra edits.
+// Changing one value still needs a new revision, even at equal cardinality.
+#[test]
+fn interrupted_unchanged_reload_can_repeat_but_changed_values_cannot() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    source.reload(NOW);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    assert_eq!(reader.end_revision(), Some(2));
+    set(&mut source, 1, 11);
+    source.reload(NOW);
+    step(&mut source, &mut reader);
+    step(&mut source, &mut reader);
+    let mut end = source.poll(1).unwrap().unwrap();
+    end[25..33].copy_from_slice(&2_u64.to_be_bytes());
+    assert_eq!(
+        reader.receive(NOW, &end),
+        Err(Error::Unexpected("image end"))
+    );
+    assert!(!reader.value().contains_key(&[2][..]));
+}
+
+// #3533.2,4. A relay's local revision covers each key cleared by Begin.
+#[test]
+fn relay_revisions_cover_every_key_removed_by_a_reset() {
+    let (mut source, mut relay) = pair(Settings::default());
+    for key in 1..=3 {
+        set(&mut source, key, key);
+    }
+    drain(|| source.poll(1).unwrap(), &mut relay);
+    let mut client = Reader::new(Settings::default());
+    relay.subscribe(NOW, 2).unwrap();
+    client.connect(NOW, 2).unwrap();
+    drain(|| relay.poll(2).unwrap(), &mut client);
+    let before = client.end_revision().unwrap();
+    assert_eq!(client.complete().unwrap().len(), 3);
+
+    for key in 1..=3 {
+        remove(&mut source, key);
+    }
+    source.reload(NOW);
+    drain(|| source.poll(1).unwrap(), &mut relay);
+    assert_eq!(
+        drain(|| relay.poll(2).unwrap(), &mut client),
+        [Event::Begin, Event::End(None)]
+    );
+    assert_eq!(client.end_revision(), Some(before + 3));
+    check(&client, &[]);
 }

@@ -41,6 +41,7 @@ enum Start {
 struct Load {
     begin: u64,
     pieces: u64,
+    bytes: u64,
     resets: u32,
     idle: Time,
     end: Time,
@@ -56,6 +57,8 @@ pub struct Reader {
     number: u64,
     start: Start,
     minimum_revision: u64,
+    // Evidence from earlier loads on this binding, never exposed as raw output.
+    unseen: Book,
     end_revision: Option<u64>,
     load: Option<Load>,
     cache: Publisher,
@@ -76,6 +79,7 @@ impl Reader {
             number: 0,
             start: Start::Unavailable,
             minimum_revision: 0,
+            unseen: Book::new(),
             end_revision: None,
             load: None,
             cache,
@@ -122,11 +126,12 @@ impl Reader {
     /// Accept a fresh upstream binding.
     ///
     /// # Errors
-    /// Already connected or an old binding number.
+    /// Already connected, an old binding number or an invalid transfer rate.
     pub fn connect(&mut self, now: Time, binding: u64) -> Result<(), Error> {
         if self.connected || self.binding.is_some_and(|old| binding <= old) {
             return Err(Error::Unexpected("image connection"));
         }
+        self.settings.load_time()?;
         self.connected = true;
         self.binding = Some(binding);
         self.number = 0;
@@ -139,6 +144,7 @@ impl Reader {
     /// Retire the binding. An interrupted load stays incomplete.
     pub fn lost(&mut self, now: Time) {
         self.connected = false;
+        self.unseen.clear();
         self.load = None;
         self.start = Start::Unavailable;
         self.stale = true;
@@ -184,6 +190,7 @@ impl Reader {
     }
 
     fn accept(&mut self, now: Time, mut bytes: &[u8]) -> Result<Option<Event>, Error> {
+        let cost = self.settings.record_bytes(bytes.len());
         let Some(header) = Header::read(&mut bytes, self.binding)? else {
             return Ok(None);
         };
@@ -198,6 +205,9 @@ impl Reader {
             return Err(Error::Unexpected("image gap"));
         }
         let change = Change::read(bytes, self.settings)?;
+        if let Some(load) = &mut self.load {
+            load.bytes = self.settings.charge(load.bytes, cost)?;
+        }
         if (self.number == 0 || self.start == Start::Unavailable)
             && !matches!(change, Change::Status(_) | Change::Unavailable(_))
         {
@@ -216,6 +226,11 @@ impl Reader {
                 Event::Unavailable(stale)
             }
             Change::Status(stale) => {
+                // A fresh Status promises the first Begin. Once started,
+                // only a fresh Begin can restore a stale image (#3533.3).
+                if !stale && self.start == Start::Started {
+                    return Err(Error::Unexpected("fresh image status"));
+                }
                 if self.start == Start::Unavailable {
                     self.start = Start::Awaiting(now.after(self.settings.begin));
                 }
@@ -223,38 +238,33 @@ impl Reader {
                 Event::Status(stale)
             }
             Change::Begin(stale) => {
-                self.begin(now, stale, header.number)?;
+                self.begin(now, stale, header.number, cost)?;
                 Event::Begin
             }
-            Change::Piece(piece) => {
-                // Each live edit proves at least one revision since End.
-                // Pieces within a load can all belong to the same revision.
-                if self.load.is_none() && self.start == Start::Started {
-                    self.minimum_revision = self
-                        .minimum_revision
-                        .checked_add(1)
-                        .ok_or(Error::Unexpected("image revision overflow"))?;
-                }
-                Event::Change(self.change(now, piece)?)
-            }
+            Change::Piece(piece) => Event::Change(self.change(now, piece)?),
             Change::End {
                 begin,
                 revision,
                 last,
             } => {
-                let load = self.load.take().ok_or(Error::Unexpected("image end"))?;
-                // Each walked key required a put since the empty book, and
-                // each correction required a further edit. Count only this
-                // load, since an unchanged reload can repeat the revision.
-                let pieces = load.pieces + u64::from(last.is_some());
-                if begin != load.begin
-                    || revision < self.minimum_revision
-                    || revision < pieces
-                    || (last.is_none() && !self.value().is_empty())
-                {
+                let load = self.load.as_ref().ok_or(Error::Unexpected("image end"))?;
+                if begin != load.begin || (last.is_none() && load.pieces != 0) {
+                    return Err(Error::Unexpected("image end"));
+                }
+                // Every old key still unseen after the final piece was
+                // removed. Prove those edits before exposing the last one.
+                let mut floor = self.minimum_revision;
+                let mut missing = self.unseen.len() as u64;
+                if let Some(piece) = &last {
+                    floor = self.after_piece(piece)?;
+                    missing -= u64::from(self.unseen.contains_key(piece.key));
+                }
+                if revision < floor || revision - floor < missing {
                     return Err(Error::Unexpected("image end"));
                 }
                 let edit = last.map(|piece| self.change(now, piece)).transpose()?;
+                self.load = None;
+                self.unseen.clear();
                 self.end_revision = Some(revision);
                 self.minimum_revision = revision;
                 self.cache.finish(self.stale);
@@ -273,9 +283,10 @@ impl Reader {
         }
     }
 
-    fn begin(&mut self, now: Time, stale: bool, begin: u64) -> Result<(), Error> {
+    fn begin(&mut self, now: Time, stale: bool, begin: u64, cost: u64) -> Result<(), Error> {
         let mut idle = now.after(self.settings.idle);
-        let mut end = now.after(self.settings.load);
+        let mut end = now.after(self.settings.load_time()?);
+        let mut bytes = self.settings.charge(0, cost)?;
         let mut resets = 0;
         if let Some(load) = self.load.take() {
             resets = load.resets.saturating_add(1);
@@ -284,12 +295,17 @@ impl Reader {
             }
             idle = load.idle;
             end = load.end;
+            bytes = load.bytes;
         }
-        self.cache.begin(now, stale)?;
+        let mut previous = self.cache.begin(now, stale)?;
+        if self.start == Start::Started {
+            self.unseen.append(&mut previous);
+        }
         self.start = Start::Started;
         self.load = Some(Load {
             begin,
             pieces: 0,
+            bytes,
             idle,
             end,
             resets,
@@ -298,14 +314,34 @@ impl Reader {
         Ok(())
     }
 
-    fn change(&mut self, now: Time, Piece { key, value }: Piece<&[u8]>) -> Result<Edit, Error> {
+    fn after_piece(&self, piece: &Piece<&[u8]>) -> Result<u64, Error> {
+        // Each old key may return unchanged once per reload. A live edit,
+        // a correction or a new or different entry always costs a revision.
+        if self.load.is_some()
+            && self
+                .unseen
+                .get(piece.key)
+                .is_some_and(|old| Some(old.as_ref()) == piece.value)
+        {
+            return Ok(self.minimum_revision);
+        }
+        self.minimum_revision
+            .checked_add(1)
+            .ok_or(Error::Unexpected("image revision overflow"))
+    }
+
+    fn change(&mut self, now: Time, piece: Piece<&[u8]>) -> Result<Edit, Error> {
+        let Piece { key, value } = piece;
         if self.start != Start::Started {
             return Err(Error::Unexpected("missing image begin"));
         }
         if value.is_none() && !self.cache.book.contains_key(key) {
             return Err(Error::Unexpected("missing image key"));
         }
+        let floor = self.after_piece(&piece)?;
         self.cache.change(now, key, value)?;
+        self.minimum_revision = floor;
+        self.unseen.remove(key);
         if let Some(load) = &mut self.load {
             // Bounded by the consecutive message number after Begin.
             load.pieces += 1;

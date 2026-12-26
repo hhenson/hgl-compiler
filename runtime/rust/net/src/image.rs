@@ -24,8 +24,10 @@
 //! of edits can extend either phase indefinitely. Revisions count local
 //! book edits, including a relay's reset. The Begin sequence identifies
 //! each load on its binding. Each live edit raises the minimum revision
-//! the reader will accept at the next End. Each walk also needs at least
-//! one local edit per piece, including corrections and the final piece.
+//! the reader will accept at the next End. Across Begin, keep only private
+//! evidence of previously observed entries. Each changed or missing key
+//! costs a revision. An unchanged reload may repeat the same revision.
+//! Evidence is bounded by one prior book plus pieces within the byte cap.
 //!
 //! #3533.3–4, hgl_std#127/183185 and /183119. Begin empties the raw value.
 //! A fresh Begin also clears stale. A relay serves its complete book stale
@@ -39,8 +41,16 @@
 //! relay with no complete image reports Unavailable and updates waiting
 //! readers when it learns upstream freshness. The interval then starts
 //! only when the relay promises a load with Status.
-//! Further status messages cannot extend it. On timeout the reader marks
+//! Further status messages cannot extend it. After Begin, a fresh Status
+//! is out of phase. On timeout the reader marks
 //! the binding stale and disconnected. Retry uses a new binding number.
+//!
+//! #3533, hgl_std#134 §7. Both ends count image headers and the caller's
+//! framing allowance. Reserve the whole walk through End before Begin.
+//! If an edit would exceed the reservation, seal just before that edit.
+//! Its value waits in the separate bounded set of post-cut changes.
+//! Resets share the original byte cap and deadline. The default is 32 MiB
+//! at 1 MiB/s plus 5 s slack. Rates are per binding.
 //!
 //! A gap, invalid record, reset limit or expired load retires just that
 //! binding. Neither resets nor repeats extend a deadline.
@@ -83,8 +93,14 @@ pub struct Settings {
     pub begin: Duration,
     /// Maximum time between checked pieces during a load.
     pub idle: Duration,
-    /// Maximum time from the first Begin, across resets.
-    pub load: Duration,
+    /// Combined byte allowance from the first Begin through End, including resets.
+    pub load_bytes: u64,
+    /// Additional bytes to budget for the carrier around each image record.
+    pub framing_bytes: u32,
+    /// Sustained transfer rate admitted for this binding, in bytes per second.
+    pub bytes_per_second: u64,
+    /// Extra time beyond the transfer allowance at the admitted rate.
+    pub slack: Duration,
 }
 
 impl Default for Settings {
@@ -96,12 +112,45 @@ impl Default for Settings {
             resets: 3,
             begin: Duration::from_secs(5),
             idle: Duration::from_secs(5),
-            load: Duration::from_secs(21),
+            load_bytes: 32 << 20,
+            framing_bytes: 0,
+            bytes_per_second: 1 << 20,
+            slack: Duration::from_secs(5),
         }
     }
 }
 
 impl Settings {
+    /// Total time for an admitted load (hgl_std#134 §7). Round up to a
+    /// nanosecond so the last fraction of a byte gets its full allowance.
+    ///
+    /// # Errors
+    /// A zero rate cannot deliver an image.
+    pub fn load_time(self) -> Result<Duration, Error> {
+        let rate = self.bytes_per_second;
+        if rate == 0 {
+            return Err(Error::Malformed("image rate"));
+        }
+        let nanos = (u128::from(self.load_bytes % rate) * 1_000_000_000).div_ceil(u128::from(rate));
+        Ok(Duration::from_secs(self.load_bytes / rate)
+            .saturating_add(Duration::from_nanos(nanos as u64))
+            .saturating_add(self.slack))
+    }
+
+    fn record_bytes(self, len: usize) -> u64 {
+        len as u64 + u64::from(self.framing_bytes)
+    }
+
+    fn charge(self, spent: u64, bytes: u64) -> Result<u64, Error> {
+        if bytes > self.load_bytes.saturating_sub(spent) {
+            return Err(Error::TooLong {
+                asked: spent.saturating_add(bytes),
+                limit: self.load_bytes,
+            });
+        }
+        Ok(spent + bytes)
+    }
+
     fn check_size(self, bytes: usize) -> Result<(), Error> {
         if bytes > self.entry_bytes as usize {
             return Err(Error::TooLong {

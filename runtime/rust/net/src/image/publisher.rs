@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::rc::Rc;
 
-use super::message::{Change, Header, Piece};
+use super::message::{self, Change, Header, Piece};
 use super::{Book, Settings};
 use crate::{Error, Time};
 
@@ -40,7 +40,7 @@ impl Publisher {
     /// Open a distinct binding. The first poll reports availability.
     ///
     /// # Errors
-    /// Refuses duplicate bindings and readers beyond the configured count.
+    /// Refuses duplicate bindings, excess readers or an inadmissible load.
     pub fn subscribe(&mut self, _now: Time, binding: u64) -> Result<(), Error> {
         if self.readers.contains_key(&binding) {
             return Err(Error::Unexpected("duplicate image binding"));
@@ -51,8 +51,24 @@ impl Publisher {
                 limit: self.settings.readers as u64,
             });
         }
+        self.settings.load_time()?;
+        if self.ready {
+            Self::admit(&self.book, self.settings, 0)?;
+        }
         self.readers.insert(binding, Cursor::default());
         Ok(())
+    }
+
+    /// Reserve Begin, every current entry, and End. The final piece shares
+    /// its header with End. Recheck at Begin because the book can grow.
+    fn admit(book: &Book, settings: Settings, spent: u64) -> Result<u64, Error> {
+        let mut total = settings.charge(spent, settings.record_bytes(message::HEADER))?;
+        settings.charge(total, settings.record_bytes(message::EMPTY_END))?;
+        total = settings.charge(total, message::FINAL_EXTRA)?;
+        for (key, value) in book {
+            total = settings.charge(total, message::piece_bytes(settings, key, Some(value)))?;
+        }
+        Ok(settings.load_bytes - total)
     }
 
     /// Release all state for one reader.
@@ -67,47 +83,27 @@ impl Publisher {
     pub fn change(&mut self, _now: Time, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
         self.settings
             .check_size(key.len().saturating_add(value.map_or(0, <[u8]>::len)))?;
-        let revision = self.next_revision()?;
-        let key = if let Some(value) = value {
+        if value.is_some() {
             self.settings.check_key(&self.book, key)?;
-            let key: Rc<[u8]> = key.into();
-            self.book.insert(key.clone(), value.into());
-            key
-        } else if let Some(key) = self.remove(key) {
-            key
-        } else {
+        } else if !self.book.contains_key(key) {
             return Ok(());
-        };
+        }
+        let revision = self.next_revision()?;
+        for cursor in self.readers.values_mut() {
+            cursor.before_edit(&self.book, self.revision, self.settings, key, value);
+        }
+        let key: Rc<[u8]> = key.into();
+        if let Some(value) = value {
+            self.book.insert(key.clone(), value.into());
+        } else {
+            self.book.remove(&key);
+        }
         self.revision = revision;
         let value = self.book.get(&key);
         for cursor in self.readers.values_mut() {
             cursor.changed(&key, value);
         }
         Ok(())
-    }
-
-    fn remove(&mut self, key: &[u8]) -> Option<Rc<[u8]>> {
-        // #3533.2–3. Only the greatest key can be the entire unread suffix.
-        // Seal before its removal for readers that have seen a piece.
-        let mut tail = self.book.iter().rev();
-        let (end, value) = tail.next()?;
-        if end.as_ref() == key {
-            let previous = tail.next().map(|(key, _)| key);
-            for cursor in self.readers.values_mut() {
-                if let Phase::Walk {
-                    begin,
-                    last: Some(last),
-                    ..
-                } = &cursor.phase
-                    && last < end
-                    && previous.is_none_or(|key| key <= last)
-                {
-                    cursor.pending.record(end, Some(value), false);
-                    cursor.seal(&self.book, *begin, self.revision);
-                }
-            }
-        }
-        self.book.remove_entry(key).map(|(key, _)| key)
     }
 
     /// Report loss immediately. Recovery starts a fresh image even if equal.
@@ -146,15 +142,19 @@ impl Publisher {
     }
 
     /// Begin invalidates the raw book immediately (#3533.3, hgl_std#127/183185).
-    pub(super) fn begin(&mut self, now: Time, stale: bool) -> Result<(), Error> {
-        self.revision = self.next_revision()?;
-        self.book.clear();
+    pub(super) fn begin(&mut self, now: Time, stale: bool) -> Result<Book, Error> {
+        // The relay's local revision accounts for every cleared key.
+        self.revision = self
+            .revision
+            .checked_add((self.book.len() as u64).max(1))
+            .ok_or(Error::Unexpected("image revisions exhausted"))?;
+        let previous = std::mem::take(&mut self.book);
         self.ready = false;
         self.reload(now);
         if stale {
             self.set_stale(now, true);
         }
-        Ok(())
+        Ok(previous)
     }
 
     /// Only a complete upstream image can start a downstream walk (#3533.4).
@@ -166,12 +166,22 @@ impl Publisher {
     /// Take one marker or one immutable entry when this binding has room.
     ///
     /// # Errors
-    /// Unknown binding or exhausted message numbers. Reopen on a new binding.
+    /// Unknown binding, exhausted sequence or load above its byte cap.
+    /// An error retires the binding. Reopen on a new binding.
     pub fn poll(&mut self, binding: u64) -> Result<Option<Vec<u8>>, Error> {
+        let result = self.poll_record(binding);
+        if result.is_err() {
+            self.readers.remove(&binding);
+        }
+        result
+    }
+
+    fn poll_record(&mut self, binding: u64) -> Result<Option<Vec<u8>>, Error> {
         let cursor = self
             .readers
             .get_mut(&binding)
             .ok_or(Error::Unexpected("image binding"))?;
+
         let number = cursor
             .number
             .checked_add(1)
@@ -190,6 +200,9 @@ impl Publisher {
             cursor.status_due = false;
             Change::Status(stale)
         } else if self.ready {
+            if matches!(cursor.phase, Phase::Begin) {
+                cursor.room = Self::admit(&self.book, self.settings, cursor.spent)?;
+            }
             let Some(change) = cursor.next(
                 &self.book,
                 self.stale,
@@ -203,8 +216,22 @@ impl Publisher {
         } else {
             return Ok(None);
         };
+        let starting = matches!(change, Change::Begin(_));
+        let ending = matches!(change, Change::End { .. });
+        let status = matches!(change, Change::Status(_));
+        let record = Header { binding, number }.encode(change);
+        if starting || cursor.spent != 0 {
+            let cost = self.settings.record_bytes(record.len());
+            if status && matches!(cursor.phase, Phase::Walk { .. }) {
+                let reserved = self.settings.load_bytes - cursor.room;
+                let revised = self.settings.charge(reserved, cost)?;
+                cursor.room = self.settings.load_bytes - revised;
+            }
+            let spent = self.settings.charge(cursor.spent, cost)?;
+            cursor.spent = if ending { 0 } else { spent };
+        }
         cursor.number = number;
-        Ok(Some(Header { binding, number }.encode(change)))
+        Ok(Some(record))
     }
 
     /// Only the receiving end times a load.
@@ -293,6 +320,10 @@ enum Availability {
 struct Cursor {
     number: u64,
     status_due: bool,
+    // Bytes already emitted since the first Begin, across resets.
+    spent: u64,
+    // Spare bytes after reserving all emitted and projected pieces.
+    room: u64,
     availability: Availability,
     phase: Phase,
     // Membership after all fixed records, including any sealed corrections.
@@ -305,6 +336,53 @@ impl Cursor {
         self.phase = Phase::Begin;
         self.sent.clear();
         self.pending = Pending::default();
+    }
+
+    // #3533.2–3. Charge only the change in the projected transfer. Ahead
+    // of the cursor it replaces a walk entry, behind it a correction.
+    fn before_edit(
+        &mut self,
+        book: &Book,
+        revision: u64,
+        settings: Settings,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) {
+        let Phase::Walk { begin, last, .. } = &self.phase else {
+            return;
+        };
+        let ahead = last.as_ref().is_none_or(|k| key > k.as_ref());
+        let put = |v: &[u8]| message::piece_bytes(settings, key, Some(v));
+        let (old, cost) = if ahead {
+            (book.get(key).map_or(0, |v| put(v)), value.map_or(0, put))
+        } else {
+            let prior = self
+                .pending
+                .entries
+                .get(key)
+                .map_or(0, |v| message::piece_bytes(settings, key, v.as_deref()));
+            let next = if value.is_some() || self.sent.contains(key) {
+                message::piece_bytes(settings, key, value)
+            } else {
+                0 // An unsent addition has cancelled.
+            };
+            (prior, next)
+        };
+        let available = self.room + old;
+        // A deletion must not leave a previously sent piece without its
+        // completion tick. Seal before it takes the last unread key.
+        let lower = last.as_ref().map_or(Unbounded, Excluded);
+        let mut suffix = book.range::<Rc<[u8]>, _>((lower, Unbounded));
+        let last_unread =
+            ahead && value.is_none() && last.is_some() && suffix.clone().nth(1).is_none();
+        if cost <= available && !last_unread {
+            self.room = available - cost;
+            return;
+        }
+        for (k, v) in &mut suffix {
+            self.pending.record(k, Some(v), false);
+        }
+        self.seal(book, *begin, revision);
     }
 
     fn changed(&mut self, key: &Rc<[u8]>, value: Option<&Rc<[u8]>>) {

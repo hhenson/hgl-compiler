@@ -14,6 +14,19 @@ use std::rc::Rc;
 use super::Settings;
 use crate::Error;
 
+/// Two u64s and a tag, also the size of a Begin or Status.
+pub(super) const HEADER: usize = 17;
+/// End adds the Begin number and the sealed revision. With a final piece
+/// its own tag follows those numbers, sharing the ordinary record header.
+pub(super) const EMPTY_END: usize = HEADER + 16;
+/// How much larger a final piece is than the same piece sent alone.
+pub(super) const FINAL_EXTRA: u64 = 17;
+
+/// Byte cost of a Put or Remove, including both lengths for a Put.
+pub(super) fn piece_bytes(settings: Settings, key: &[u8], value: Option<&[u8]>) -> u64 {
+    settings.record_bytes(HEADER + 4 + key.len() + value.map_or(0, |v| 4 + v.len()))
+}
+
 /// The ordered stream and position also identify the preceding state.
 pub(super) struct Header {
     /// Fresh for each new subscription.
