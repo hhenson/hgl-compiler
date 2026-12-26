@@ -13,7 +13,18 @@ const fn mid_of(quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
 /** The spread of a quote in basis points of its mid. */
 const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(quote) * 10000.0
 
-/** A price moved by `bps` basis points of itself. */
+/**
+A price moved by `bps` basis points of itself.
+
+Examples:
+    ~~~hgl
+    assert shifted(100.0, bps: 50.0) == 100.5
+    ~~~
+
+~~~hgl
+shifted(latest_mid, bps: 50.0)
+~~~
+*/
 const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
 
 /** The fair price: the mid of the latest quote, moved by the skew. */
@@ -46,8 +57,10 @@ export fn session(const bids: list<f64>, const asks: list<f64>, const skew_bps: 
     return fair(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 
+/** Checks a quote's midpoint against `expected_mid`. */
 test a_value_function_is_called_with_values {
-    assert mid_of(Quote(bid: 99.0, ask: 101.0)) == 100.0
+    const expected_mid: f64 = 100.0
+    assert mid_of(Quote(bid: 99.0, ask: 101.0)) == expected_mid
     assert shifted(100.0, bps: 50.0) == 100.5
 }
 

@@ -35,6 +35,7 @@ docs: partial
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
 - Fenced Markdown preserves literal text in headings and entries
+- A fence opening at the heading's margin starts unheaded prose. Its body and closing line stay with that prose (#2302)
 - Left: key spelling of Requires, Properties and a struct’s Args
 
 ## SDOC-4
@@ -81,17 +82,20 @@ docs: done
 
 ## SDOC-8
 
-docs: done
+docs: partial
 
 - HTML links a code span found in its comment's scope to the named declaration, when present in the site
 - A code span stays plain code when a parameter of the documented declaration hides its name or import qualifier (UNIT-10, UNIT-12).
+- A named test's comment and its declarations' comments link to names in that test's scope, including fields reached through their owner (TST-1, #2302).
 - Declaration links use the declared name, with a suffix for repeated names. Module filenames use the module name, including when the name needs a shorter filename.
+- Left: a code span naming both declarations of an FN-4 pair has no links (#2373).
 
 ## SDOC-9
 
 parser: done
 
 - An `hgl` fence in Examples is parsed as a named test at its source location
+- An outdented `hgl` fence after `Examples:` is shown only, including a fence in a Markdown quote (#2302)
 
 analyser: done
 

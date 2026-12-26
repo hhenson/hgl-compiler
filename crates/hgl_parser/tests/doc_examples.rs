@@ -108,6 +108,48 @@ export const marker: i64 = 1
     assert_eq!(decode_string(text_block.text()).unwrap(), "café");
 }
 
+/// SDOC-3, SDOC-9: outdented fences are prose, even right after a
+/// runnable fence. A heading in the outdented fence is literal (SDOC-7).
+#[test]
+fn outdented_fences_end_the_examples_section() {
+    for (between, prefix, expected_heading) in [
+        ("", "", None),
+        ("", "> ", None),
+        ("", "  ", None),
+        ("Some prose.\n\n", "", None),
+        ("Returns:\n    A marker.\n\n", "", Some("Returns:")),
+    ] {
+        let input = format!(
+            "module demo.docs\n\n/**\nA marker.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n\n{between}{prefix}~~~hgl\n{prefix}Notes:\n{prefix}assert )\n{prefix}~~~\n\nStatus:\n    Current.\n*/\nconst marker: i64 = 1\n"
+        );
+        let (sources, file, root, mut diagnostics) = parse_file("docs.hgl", input);
+        let owner = root
+            .children()
+            .find(|node| node.kind() == SyntaxKind::ConstantDecl)
+            .unwrap();
+        let token = attached(&owner).unwrap();
+        let comment = Comment::read(&token);
+        let sections: Vec<_> = comment.sections().collect();
+        assert_eq!(sections[0].heading(), Some("Examples:"));
+        assert_eq!(sections[0].text(), "~~~hgl\nassert true\n~~~");
+        assert_eq!(sections[1].heading(), expected_heading);
+        let prose = &sections[sections.len() - 2];
+        assert_eq!(prose.heading(), None);
+        assert!(prose.text().contains("Notes:\n"));
+        assert_eq!(sections.last().unwrap().heading(), Some("Status:"));
+
+        let fences = comment.examples();
+        assert_eq!(fences.len(), 2);
+        assert_eq!(fences[0].position, Some(1));
+        assert!(fences[0].runnable);
+        assert_eq!(fences[1].position, None);
+        assert!(!fences[1].runnable);
+        let parsed = parse_examples(&sources, file, &root, Limits::DEFAULT, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(parsed.len(), 1);
+    }
+}
+
 #[test]
 fn malformed_example_is_reported_on_its_line_and_the_next_one_is_read() {
     let input = r#"module demo.docs

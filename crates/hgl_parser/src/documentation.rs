@@ -179,13 +179,21 @@ impl<'a> Comment<'a> {
             heading: None,
             lines: vec![lines[0]],
         }];
-        for (&line, fenced) in lines[1..].iter().zip(fenced_lines(&normalized).skip(1)) {
+        for (&line, fence) in lines[1..].iter().zip(fence_lines(&normalized).skip(1)) {
             let current = sections.last_mut().expect("a comment has a summary");
-            if !fenced && !line.blank() && indent(line.text) == 0 {
-                if let Some(heading) = HEADINGS
-                    .iter()
-                    .copied()
-                    .find(|heading| *heading == line.text.trim_end())
+            // SDOC-3, SDOC-9: a fence needs the section's four-space
+            // margin to belong to it. Only its opener can end a section.
+            let at_boundary = match fence {
+                None => !line.blank() && indent(line.text) == 0,
+                Some(FenceLine::Opening) => indent(line.text) < 4,
+                Some(FenceLine::Continuation) => false,
+            };
+            if at_boundary {
+                if fence.is_none()
+                    && let Some(heading) = HEADINGS
+                        .iter()
+                        .copied()
+                        .find(|heading| *heading == line.text.trim_end())
                 {
                     sections.push(Section {
                         heading: Some(heading),
@@ -531,6 +539,15 @@ impl Entry<'_> {
 /// block, including its delimiters (SDOC-7). The input is normalized
 /// Markdown without any enclosing SDOC section's four-space margin.
 pub fn fenced_lines(text: &str) -> impl Iterator<Item = bool> {
+    fence_lines(text).map(|line| line.is_some())
+}
+
+enum FenceLine {
+    Opening,
+    Continuation,
+}
+
+fn fence_lines(text: &str) -> impl Iterator<Item = Option<FenceLine>> {
     let mut fences = Parser::new_ext(text, Options::ENABLE_TABLES)
         .into_offset_iter()
         .filter_map(|(event, range)| {
@@ -547,8 +564,18 @@ pub fn fenced_lines(text: &str) -> impl Iterator<Item = bool> {
         while fences.peek().is_some_and(|fence| fence.end <= start) {
             fences.next();
         }
-        // A fenced blank line still belongs to the block.
-        let fenced = fences.peek().is_some_and(|fence| fence.start <= end);
+        // The range starts on the opener. Blank lines through the
+        // closing delimiter also belong to the block.
+        let fenced = fences
+            .peek()
+            .filter(|fence| fence.start <= end)
+            .map(|fence| {
+                if fence.start >= start {
+                    FenceLine::Opening
+                } else {
+                    FenceLine::Continuation
+                }
+            });
         start = end + 1;
         fenced
     })
