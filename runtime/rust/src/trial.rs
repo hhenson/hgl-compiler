@@ -23,11 +23,13 @@ pub(crate) struct Counts {
     pub(crate) told: usize,
     /// Runs of the resolver of a reference.
     pub(crate) resolved: usize,
+    /// Entries that the schedulers read of their pending wakes.
+    pub(crate) wakes: usize,
 }
 
 thread_local! {
     static COUNTS: Cell<Counts> = const {
-        Cell::new(Counts { words: 0, members: 0, nodes: 0, told: 0, resolved: 0 })
+        Cell::new(Counts { words: 0, members: 0, nodes: 0, told: 0, resolved: 0, wakes: 0 })
     };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };

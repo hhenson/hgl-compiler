@@ -110,7 +110,10 @@ pub struct Slab { layout: Arc<Layout>, image: Option<Block>, blocks: Vec<Block>,
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
 pub struct Cx<'r> { now: Time, node: u32, woken: bool, in_cycle: bool, run: Option<(InstanceId, &'r mut Hints)> /* None in the end of an instance */ }
                                                          // the Hints are the run's, or for a member its host's; later: first_start
-pub struct Wakes { pending: Time, hint: Time, delivered: bool }  // in the struct of a node with a timer, which gives it in Piece::wakes
+pub struct Wakes { pending: Time, hint: Time /* or a mark: delivered now */, earliest: Time }  // in the struct of a source; Piece::timer gives it
+pub struct Alarm { wakes: Wakes }                        // in the struct of a node with an `alarm`, 24 B
+pub struct Scheduler { wakes: Wakes, pending: Option<Box<Pending>> }  // of one with a `scheduler`, 32 B; Pending: made by the first ask
+pub enum Timer<'n> { Wakes(&'n mut Wakes), Scheduler(&'n mut Scheduler), Alarm(&'n mut Alarm) }
 pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Box<Failure>), Waits }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
 pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Vec<Step>, panic: Option<String> }  // later: check_at
@@ -243,9 +246,9 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 
 **As built (R1a.3, hgl-compiler#3026).**
 - **`Wakes`** is a field of the node's struct with one pending time. A body calls `at`, `clear` and `delivered`; the call
-  of its record does the rest around the body: it takes a wake that is due, sets and clears the delivered mark, drops a
-  time that is not after the cycle (its warning is a later slice), and pushes a hint only where none is so early. So
-  `delivered` holds in the node's own body and in no other walk of the same `now`.
+  of its record does the rest around the body: it takes a wake that is due, sets and clears the delivered mark, and pushes
+  a hint only where none is so early. So `delivered` holds in the node's own body and in no other walk of the same `now`.
+  A time that is not after the cycle is dropped at the call, and what is pending stays (CAP-4; its warning is a later slice).
 - The wake in the struct is the truth, and a hint only says where to look. `Sched::next` checks the first hint before it
   chooses T: a wake that moved later moves the hint, one that was cancelled drops it. A wake that moves earlier pushes
   a second hint; the first no longer counts and goes when its time comes first.
@@ -282,6 +285,24 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   whichever they name.
 - A node with an active `ref` parameter given an ordinary connection is due at the start: that reference is there from the start
   and never ticks (TIME-10). So a run with such a node has a cycle at its start time. A passive one wakes nothing (TIME-3).
+
+**As built (2c.1, hgl-compiler#3147): `scheduler` and `alarm`.**
+- Both hold a `Wakes`, whose time is the earliest that is pending. So for the walk, the hints and a host each is the node with
+  one wake of R1a.3, and none of them changed: at most one hint of a node counts, with any number pending. A delivery that
+  leaves others pending asks for the next one.
+- `Piece::timer` gives a node's timer as one of three. The record's call tells it the time before `start`, before and after the
+  body, and before `stop`. In `stop` what is pending can still be read, and nothing is due.
+- **`Scheduler`** keeps its wakes in slots, found by a hash of the tag, or of the time for one without a tag, and in two
+  binary heaps by time, one for each kind: `un_schedule(None)` takes the earliest without a tag and no other. Each slot knows its
+  place in its heap, so a tag that moves or goes is not searched for: of 10,000 pending, no call read more than 41 entries.
+  Slots and the text of a tag are used again.
+- All that is due is delivered in one evaluation and is not pending in it. `is_scheduled_now` holds until the body ends, also
+  after `reset`.
+- **`Alarm`** keeps the earliest time asked for. The evaluation at its time takes it, also where an input ticked (TIME-11):
+  the body asks its inputs first, and then `is_due`.
+- `after(duration, .., place)` fails at the call where the duration is not above 0, or below 0 in `start`
+  (`schedule.non_positive_duration`), and where the sum is no `datetime` (`numeric.out_of_range`).
+- A graph starts before `forever` (CRUN-3): `Sched::new` and `Instance::start` refuse it.
 
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order
@@ -389,8 +410,8 @@ pack, record; Miri: a stale designation never reaches a new occupant.
 scheduler holds tagged wakes, a new one under a tag replaces the pending; an `alarm`'s `scheduled()` is false in a
 cycle its active input ticked (TIME-11); a window's exit makes a cycle only where a reader of it exists (END-9); a
 source publishes at the times its `yield`s name (SOURCE-2 to 4, agreed as written [S]).
-**Mechanism.** Cells are fields of the piece's struct; `init` is apart from `restore`. Wake state (pending,
-`delivered`, `hinted`) is in the node. A source is a piece whose struct holds its resume point and what lives over a
+**Mechanism.** Cells are fields of the piece's struct; `init` is apart from `restore`. Wake state is in the node: a
+`Scheduler`, an `Alarm`, or the `Wakes` of a source (section 8, 2c.1). A source is a piece whose struct holds its resume point and what lives over a
 `yield`; whether the emitter prints an `async` body or a state machine is decided by one experiment before slice 3:
 the body must lie in a frame, `stop` must read its state, and a restart must rebuild it.
 

@@ -11,6 +11,7 @@ use crate::hints::{Hint, Hints};
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
+use crate::wakes::Timer;
 use crate::wants::{Want, Wanted, Wants};
 use crate::wiring::{Edges, Sources, Wire};
 
@@ -158,10 +159,16 @@ pub trait Piece: Stored + Sized {
     /// that needs a `drop` is made anew for each.
     fn init(consts: &Self::Consts) -> Result<Self, Fault>;
 
-    /// The node's wake, if it has a timer: a field of the struct. The engine
-    /// asks for it around each body, and when a hint of the node comes first.
+    /// The wake of a source, if it has one: a field of the struct. A node with
+    /// another timer writes [`timer`](Self::timer) in place of this.
     fn wakes(&mut self) -> Option<&mut Wakes> {
         None
+    }
+
+    /// The node's timer, if it has one: a field of the struct. The engine asks
+    /// for it around each body, and when a hint of the node comes first.
+    fn timer(&mut self) -> Option<Timer<'_>> {
+        self.wakes().map(Timer::Wakes)
     }
 
     /// The hook of the same name in HGL.

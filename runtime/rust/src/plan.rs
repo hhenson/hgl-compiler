@@ -20,10 +20,10 @@ use crate::due::Levels;
 use crate::failure::{Failure, Phase};
 use crate::flow::{Flow, Job};
 use crate::memory::{
-    Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time, Wakes,
+    Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time,
 };
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader};
-use crate::views::News;
+use crate::views::{NEVER, News};
 use crate::wiring::{AnyLink, Edge, Graph, Heard, NodeId, Storage, Wiring};
 
 /// The `seq` of a node that the plan leaves out.
@@ -139,13 +139,15 @@ impl<P: Piece> Called for Record<P> {
             Job::Start(frame, cx) => {
                 let own = &mut frame.split(*at).1.own;
                 phase = Phase::Start;
+                let now = cx.now();
+                if let Some(timer) = own.timer() {
+                    timer.wakes().starts(now);
+                }
                 let done = own.start(consts, cx);
                 // The start itself is a time to wake at (CAP-4). In the cycle
                 // that is under way it needs no hint: the node is due.
-                let now = cx.now();
-                let wakes = own.wakes();
-                cx.woken =
-                    done.is_ok() && cx.in_cycle && wakes.is_some_and(|wakes| wakes.pending == now);
+                let first = own.timer().map_or(NEVER, |timer| timer.wakes().pending);
+                cx.woken = done.is_ok() && cx.in_cycle && first == now;
                 if !cx.woken {
                     after(own, &done, now, cx);
                 }
@@ -157,8 +159,8 @@ impl<P: Piece> Called for Record<P> {
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                 let mut out = Out::new(out, cx.now());
-                if let Some(wakes) = own.wakes() {
-                    wakes.before(cx.now());
+                if let Some(timer) = own.timer() {
+                    timer.before(cx.now());
                 }
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
@@ -169,15 +171,14 @@ impl<P: Piece> Called for Record<P> {
                 phase = Phase::Stop;
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
-                if let Some(wakes) = own.wakes() {
-                    // A panic may have left the mark of a delivery.
-                    *wakes = Wakes::new();
+                if let Some(timer) = own.timer() {
+                    timer.wakes().stops(cx.now());
                 }
                 own.stop(consts, inputs, In::new(out, cx.now()), cx)
             }
             Job::Find(frame, hint, found) => {
-                if let Some(wakes) = frame.split(*at).1.own.wakes() {
-                    *found = wakes.find(hint);
+                if let Some(timer) = frame.split(*at).1.own.timer() {
+                    *found = timer.wakes().find(hint);
                 }
                 Ok(())
             }
@@ -194,15 +195,14 @@ impl<P: Piece> Called for Record<P> {
     }
 }
 
-/// Settles the wake of a node after its body. One before `earliest` is
-/// dropped, and so is any after a failure, which ends the instance.
+/// Settles the wakes of a node after its body: asks for a hint of the first one,
+/// at `earliest` or later, where there is none. After a failure, which ends the
+/// instance, no wake comes.
 fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &mut Cx<'_>) {
-    let Some(wakes) = own.wakes() else {
-        return;
-    };
-    if done.is_err() {
-        *wakes = Wakes::new();
-    } else if let Some(at) = wakes.after(earliest) {
+    if done.is_ok()
+        && let Some(timer) = own.timer()
+        && let Some(at) = timer.wakes().after(earliest)
+    {
         cx.hint(at);
     }
 }

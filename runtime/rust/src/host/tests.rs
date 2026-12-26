@@ -12,6 +12,7 @@ use crate::trial::{self, Counts};
 use crate::{Dict, In, Join, Wiring};
 
 mod refs;
+mod waits;
 
 /// One node in so many waits, whatever graph it is in.
 const WAITS: &[u64] = if cfg!(miri) { &[3] } else { &[2, 3, 7] };

@@ -9,7 +9,7 @@ use crate::graph::{self, Walked};
 use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::Cx;
 use crate::plan::Plan;
-use crate::sched::{InstanceId, Sched};
+use crate::sched::{FOREVER, InstanceId, Sched};
 use crate::views::NEVER;
 use crate::wakes::Found;
 use crate::wiring::NodeId;
@@ -48,6 +48,7 @@ impl Instance {
     /// Panics if `now` is no time of a run (CRUN-3).
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
         assert!(now > NEVER, "a graph starts at a time above 0");
+        assert!(now < FOREVER, "a graph starts before `forever`");
         let made = graph::make(plan, |inits| {
             Frame::start(&plan.layout, now, |start| inits.run(start))
         });
@@ -119,7 +120,8 @@ impl Instance {
     ///
     /// An instance may be walked more than once at one `now`: a walk begins
     /// with what is due and nothing else, resets nothing and clears nothing
-    /// up. Panics if `now` lies before the last walk.
+    /// up. Panics if `now` lies before the last walk, or is no time of a run
+    /// (CRUN-3).
     ///
     /// A walk may end though a node [is due](Self::is_due) still: that one
     /// waits for another graph of the run. The caller walks the instance again
@@ -130,6 +132,7 @@ impl Instance {
     /// whole walk, and is a failure of that node.
     pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
         assert!(now >= self.now, "a cycle lies before the last one");
+        assert!(now < FOREVER, "a cycle lies before `forever`");
         self.now = now;
         self.begins = false;
         let mut cx = Cx::new(now, self.id, sched.queue(), true);
