@@ -25,7 +25,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("apps.rs", 1, 0),
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
-    ("keyed.rs", 86, 86),
+    ("keyed.rs", 86, 17),
     ("nodes.rs", 17, 16),
     ("scheduling.rs", 6, 6),
     ("store.rs", 32, 2),
