@@ -440,7 +440,7 @@ impl Wiring {
             stops,
             at: None,
         });
-        let wire = self.add(kind, of_kind, 0, |to| {
+        let wire = self.add(kind, of_kind, [0; 2], |to| {
             edges.into_iter().for_each(|edge| to.add_edge(edge));
         });
         if sink {
@@ -513,7 +513,7 @@ impl Wiring {
             return key;
         }
         let (kind, _) = self.kinds.of::<KeyKind>();
-        let key = self.add(kind, 0, 0, |_| {});
+        let key = self.add(kind, 0, [0; 2], |_| {});
         if let Some(outer) = &mut self.outer {
             outer.key = Some(key);
         }
@@ -533,7 +533,7 @@ impl Wiring {
         }
         let of_kind = ports.len() as u32;
         ports.push(None);
-        let wire = self.add(kind, of_kind, 0, |_| {});
+        let wire = self.add(kind, of_kind, [0; 2], |_| {});
         if let Some(outer) = &mut self.outer {
             outer.ports.push(Port {
                 node: wire.node.index,

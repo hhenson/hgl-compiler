@@ -24,6 +24,10 @@ use hgl_engine::{
 mod common;
 
 #[forbid(unsafe_code)]
+#[path = "counts/activity.rs"]
+mod activity;
+
+#[forbid(unsafe_code)]
 #[path = "counts/given.rs"]
 mod given;
 

@@ -29,6 +29,9 @@
 //! 100,000, or of `--keys N`, is woken and waits again, and of a call that moves a
 //! wake with a tag where so many are pending.
 //!
+//! Then the nodes that passivated their input: the nanoseconds that a tick of it takes
+//! for each, in one graph and in the members of a `map`, 10,000 or `--keys N`.
+//!
 //! Last what a run is given: the nanoseconds of a `get` and of a `put` of an `i64`, among
 //! 10 keys of its store, and of a cycle of one node, with and without a read of the clock.
 
@@ -38,13 +41,15 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
 
+use common::activity::Once;
 use common::keyed::{Changes, CheckDict, Load, every_key, mapped, moving, one_key};
 use common::members::{Act, dict, value};
 use common::selects::{Turn, chosen, churn};
 use common::waiting::{Alarmed, MOVES, Wait, Waiter, Waiting, waiting};
 use common::{Alone, Every, START, Ticking, Ticks, every};
 use hgl_engine::{
-    Cx, Driver, FOREVER, Fault, In, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring, stored,
+    Cx, Driver, FOREVER, Fault, In, Join, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring,
+    stored,
 };
 
 #[path = "../tests/common/mod.rs"]
@@ -410,6 +415,47 @@ fn after(wiring: Wiring, before: i64, cycles: i64) -> f64 {
     time
 }
 
+/// The nanoseconds of a cycle in which a value ticks that `readers` have passivated.
+fn passive(readers: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    let tick = wiring.node::<Ticking>(every(1, i64::MAX), ());
+    wiring.node::<Uses>(Uses::NOTHING, (tick,));
+    for _ in 0..readers {
+        let made = wiring.node::<Once>((), (tick,));
+        wiring.node::<Sink>((), (made,));
+    }
+    after(wiring, 1000, 20_000)
+}
+
+/// The same for the members of a `map`, each with a reader of one value from around.
+fn passive_members(members: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    let who = (0..members).map(|key| Act::Set(key, 1)).collect();
+    let who = dict(&mut wiring, vec![(0, who)]);
+    let tick = wiring.node::<Ticking>(every(1, i64::MAX), ());
+    wiring.node::<Uses>(Uses::NOTHING, (tick,));
+    let made = wiring.map(Sink::DESC, Join::Inner, (who,), |inner, _| {
+        let tick = inner.outer(tick);
+        inner.node::<Once>((), (tick,))
+    });
+    wiring.result(made);
+    after(wiring, 10, 2_000_000 / members.max(1000))
+}
+
+/// Prints the rows of the nodes that passivated their input.
+fn passives(keys: Option<i64>, rounds: i64) {
+    let least = |time: &dyn Fn() -> f64| (0..rounds).map(|_| time()).fold(f64::INFINITY, f64::min);
+    let nobody = least(&|| passive(0));
+    println!("\na passive reader\treaders\tns/tick");
+    for readers in [1, 10, 100] {
+        let time = least(&|| passive(readers)) - nobody;
+        println!("in a graph\t{readers}\t{:.1}", time / readers as f64);
+    }
+    let members = keys.unwrap_or(10_000);
+    let time = least(&|| passive_members(members)) - nobody;
+    println!("in members\t{members}\t{:.1}", time / members as f64);
+}
+
 /// The keys of the store, and so how often a node uses it in an evaluation.
 const NAMES: [&str; 10] = [
     "orders",
@@ -575,5 +621,6 @@ fn main() {
     maps(keys, rounds);
     selects(keys, rounds);
     waits(keys, rounds);
+    passives(keys, rounds);
     given(rounds);
 }

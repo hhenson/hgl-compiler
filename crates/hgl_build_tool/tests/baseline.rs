@@ -22,7 +22,7 @@ use common::keyed::{self, checked, every_key, one_key};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, Ticking, every, given, waits};
+use common::{Program, Ticking, activity, every, given, waits};
 use hgl_engine::{
     Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Next, NodeDesc, Out,
     Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
@@ -43,13 +43,97 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 6] = [
+const MODULES: [(&str, &[Case]); 7] = [
+    ("activity", ACTIVITY),
     ("children", CHILDREN),
     ("given", GIVEN),
     ("keyed", KEYED),
     ("scalar", SCALAR),
     ("timed", TIMED),
     ("waits", WAITS),
+];
+
+/// The tests of `activity.hgl`.
+const ACTIVITY: &[Case] = &[
+    (
+        "switches",
+        |w| waited(w, |w, _| activity::switches(w), ""),
+        None,
+    ),
+    (
+        "counts",
+        |w| waited(w, |w, _| activity::counts(w), ""),
+        None,
+    ),
+    (
+        "counts_losses",
+        |w| waited(w, |w, _| activity::counts_losses(w), ""),
+        None,
+    ),
+    ("asks", |w| waited(w, |w, _| activity::asks(w), ""), None),
+    ("swaps", |w| waited(w, |w, _| activity::swaps(w), ""), None),
+    ("loses", |w| waited(w, |w, _| activity::loses(w), ""), None),
+    (
+        "one_output",
+        |w| waited(w, |w, _| activity::one_output(w), ""),
+        None,
+    ),
+    (
+        "only_once",
+        |w| waited(w, |w, _| activity::only_once(w), ""),
+        None,
+    ),
+    (
+        "alarms",
+        |w| waited(w, |w, _| activity::by_alarm(w), ""),
+        None,
+    ),
+    (
+        "schedules",
+        |w| waited(w, |w, _| activity::schedules(w), ""),
+        None,
+    ),
+    (
+        "late_alarm",
+        |w| waited(w, |w, _| activity::late_alarm(w), ""),
+        None,
+    ),
+    (
+        "late_scheduler",
+        |w| waited(w, |w, _| activity::late_scheduler(w), ""),
+        None,
+    ),
+    (
+        "in_stop",
+        |w| waited(w, |w, _| activity::in_stop(w), ""),
+        None,
+    ),
+    (
+        "in_members",
+        |w| waited_by_key(w, activity::in_members, FROM_A),
+        None,
+    ),
+    (
+        "behind_a_key",
+        |w| waited(w, |w, _| activity::behind_a_key(w), ""),
+        None,
+    ),
+    (
+        "members_by_key",
+        |w| waited_by_key(w, activity::members_by_key, FROM_A),
+        None,
+    ),
+    (
+        "members_begin_anew",
+        |w| waited_by_key(w, activity::members_begin_anew, FROM_A),
+        None,
+    ),
+    (
+        "references",
+        |w| waited(w, |w, _| activity::references(w), ""),
+        None,
+    ),
+    ("lists", |w| waited(w, |w, _| activity::lists(w), ""), None),
 ];
 
 /// The tests of `scalar.hgl`.
@@ -770,7 +854,7 @@ fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 70);
+    assert_eq!(ran, 89);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"

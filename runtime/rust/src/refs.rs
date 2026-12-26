@@ -114,6 +114,7 @@ impl<T: Stored> Out<'_, Ref<T>> {
 pub struct Named<T> {
     to: Option<To>,
     modified: bool,
+    lost: bool,
     of: PhantomData<fn(T) -> T>,
 }
 
@@ -126,6 +127,11 @@ impl<T> Named<T> {
     /// Whether it was given another one in this cycle.
     pub fn modified(&self) -> bool {
         self.modified
+    }
+
+    /// Whether it lost its reference in this cycle, which wakes the node (END-4).
+    pub(crate) fn lost(&self) -> bool {
+        self.lost
     }
 
     /// What it names, for [`Out::name`]. Without a reference that is nothing
@@ -170,18 +176,19 @@ pub struct NamedLink<T> {
 
 impl<T: Stored> NamedLink<T> {
     pub(crate) fn view(&self, lower: &Lower<'_>, now: Time) -> Named<T> {
-        let (to, modified) = match self.cell {
+        let (to, modified, lost) = match self.cell {
             // It was given when the graph started, and stays.
-            None => (Some(To::At(self.base)), lower.started() == now),
+            None => (Some(To::At(self.base)), lower.started() == now, false),
             Some(cell) => {
                 let cell = lower.input(cell, now);
                 let to = cell.value().map(|cell| cell.to.after(self.base));
-                (to, cell.modified())
+                (to, cell.modified(), cell.lost())
             }
         };
         Named {
             to,
             modified,
+            lost,
             of: PhantomData,
         }
     }

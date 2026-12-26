@@ -17,6 +17,9 @@ use crate::wakes::Wakes;
 /// let input = x.modified() || x.lost();
 /// let scheduled = !input && self.alarm.is_due();
 /// ```
+///
+/// One that switches its inputs asks
+/// [`Activity::input_woke`](crate::Activity::input_woke) for that.
 #[derive(Default)]
 pub struct Alarm {
     wakes: Wakes,

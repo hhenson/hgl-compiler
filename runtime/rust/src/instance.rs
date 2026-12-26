@@ -54,6 +54,8 @@ impl Instance {
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
         assert!(now > NEVER, "a graph starts at a time above 0");
         assert!(now < FOREVER, "a graph starts before `forever`");
+        #[cfg(test)]
+        crate::trial::wakes_by_hand(false);
         let timed = sched.starts(plan);
         timed.map_err(|first| Failures::new(first, Ok(())))?;
         let made = graph::make(plan, |inits| {
@@ -89,10 +91,13 @@ impl Instance {
     }
 
     /// Makes a node due: the next walk evaluates it. The walk does not ask
-    /// why. A node that the plan left out (FN-3) stays out, and none of an
-    /// instance that ended runs again. Panics if it is a node of another
-    /// wiring.
+    /// why, but a node with a [`Piece::activity`](crate::Piece::activity) does:
+    /// this alone does not run its body. A node that the plan left out (FN-3)
+    /// stays out, and none of an instance that ended runs again. Panics if it
+    /// is a node of another wiring.
     pub fn wake(&mut self, node: NodeId) {
+        #[cfg(test)]
+        crate::trial::wakes_by_hand(true);
         if let Some(seq) = self.plan.seq(node) {
             self.add_due(seq);
         }
