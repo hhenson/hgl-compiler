@@ -6,13 +6,12 @@
 
 use hgl_diagnostics::render;
 
-use crate::{read_program, transpile_for};
+use crate::{read_bundled_program, transpile_for};
 
 /// The C++ of module `m`, whose text is `source`.
 #[track_caller]
 fn written(source: &str) -> String {
-    let files = std::iter::once(("m.hgl", source)).chain(hgl_analyser::CORE_FILES.iter().copied());
-    let (sources, program, mut diagnostics) = read_program(files);
+    let (sources, program, mut diagnostics) = read_bundled_program(&[("m.hgl", source)]);
     assert!(
         !diagnostics.has_errors(),
         "{}",
@@ -49,6 +48,22 @@ fn has(unit: &str, snippet: &str, times: usize) {
         times,
         "`{snippet}` in:\n{unit}"
     );
+}
+
+/// TYPE-11, TYPE-14, FN-12, GEN-5: the selected list candidate reads the
+/// available window, including when the window may be omitted.
+#[test]
+fn lifted_len_reads_optional_windows_as_lists() {
+    let unit = written(
+        "module m
+struct Feed { prices: rolling_window<f64, 3, 2> }
+fn required(prices: rolling_window<f64, 3, 2>) -> i64 => len(prices)
+fn optional(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
+fn field(feed: Feed) -> i64 => len(feed.prices)
+",
+    );
+    has(&unit, "::hglrt::len_list_T_<::hgraph::Float>(", 3);
+    has(&unit, "::hglrt::window_value(", 3);
 }
 
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact

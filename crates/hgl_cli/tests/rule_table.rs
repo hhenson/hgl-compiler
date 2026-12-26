@@ -10,7 +10,7 @@
 //!   entries to add;
 //! * every entry names a known stage and state, and no entry is repeated;
 //! * an entry marked `done` or `partial` names a rule that its stage's
-//!   code cites: its crates' Rust, and the C++ of its runtime library;
+//!   code cites in its crates or runtime library;
 //! * the entries of one rule are together and a family's rules are in
 //!   order;
 //! * once both pins participate, their two shared rule-head scripts are
@@ -34,7 +34,7 @@ use common::{scratch, workspace};
 ///
 /// A stage with no crate yet has an empty list. Marking one of its rows
 /// `done` or `partial` fails until its crates are added here.
-const STAGES: [(&str, &[&str]); 11] = [
+const STAGES: [(&str, &[&str]); 12] = [
     ("lexer", &["hgl_source", "hgl_lexer"]),
     ("parser", &["hgl_parser"]),
     ("formatter", &[]),
@@ -42,6 +42,7 @@ const STAGES: [(&str, &[&str]); 11] = [
     ("optimiser", &["hgl_lower"]),
     ("lowering", &["hgl_lower"]),
     ("hgraph", &["hgl_hgraph"]),
+    ("hgl-rust", &["hgl_rust", "hgl_value_rules"]),
     ("runner", &["hgl_runner"]),
     (
         "driver",
@@ -57,13 +58,11 @@ const STAGES: [(&str, &[&str]); 11] = [
     ("docs", &["hgl_doc"]),
 ];
 
-/// The stages whose runtime library is part of them, each with the
-/// library's directory under the workspace root. Its C++ sources and
-/// tests cite the rules they implement as the crates' Rust does.
-const LIBRARIES: [(&str, &str); 1] = [("hgraph", "runtime/hgraph")];
-
-/// The extensions of the C++ files of a runtime library.
-const CPP: [&str; 2] = ["h", "cpp"];
+/// Each target's runtime directory and the source and test files to scan.
+const LIBRARIES: [(&str, &str, &[&str]); 2] = [
+    ("hgraph", "runtime/hgraph", &["h", "cpp"]),
+    ("hgl-rust", "runtime/rust", &["rs"]),
+];
 
 /// The states an entry may have.
 const STATES: [&str; 4] = ["done", "partial", "planned", "unscheduled"];
@@ -156,6 +155,14 @@ fn rules_mentioned(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Read a row's stage and state. Stages may have hyphen-separated words.
+/// The table checks the names separately so an unknown name can be reported.
+fn stage_and_state(line: &str) -> Option<(&str, &str)> {
+    let (stage, state) = line.split_once(": ")?;
+    let word = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase());
+    (stage.split('-').all(word) && word(state)).then_some((stage, state))
+}
+
 /// The entries of every chapter file, in the order `docs/rules.md`
 /// lists the chapters: under each `## RULE` heading, the lines of the
 /// form `stage: state`.
@@ -182,13 +189,7 @@ fn rows() -> Vec<Row> {
                 rule = rule_parts(heading).map(|_| heading);
                 continue;
             }
-            // `stage: state`, two words of lowercase letters.
-            let Some((stage, state)) = line.split_once(": ") else {
-                continue;
-            };
-            let word =
-                |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase());
-            if let Some(rule) = rule.filter(|_| word(stage) && word(state)) {
+            if let (Some(rule), Some((stage, state))) = (rule, stage_and_state(line)) {
                 rows.push(Row {
                     rule: rule.to_owned(),
                     stage: stage.to_owned(),
@@ -200,6 +201,20 @@ fn rows() -> Vec<Row> {
     }
     assert!(!rows.is_empty(), "docs/rules/ has no rule entry");
     rows
+}
+
+#[test]
+fn a_stage_name_can_contain_hyphens() {
+    assert_eq!(
+        stage_and_state("hgl-rust: partial"),
+        Some(("hgl-rust", "partial"))
+    );
+    assert_eq!(
+        stage_and_state("unknown-target: done"),
+        Some(("unknown-target", "done"))
+    );
+    assert_eq!(stage_and_state("hgl--rust: partial"), None);
+    assert_eq!(stage_and_state("hgl-rust: not-yet"), None);
 }
 
 /// Scans a synthetic chapter with a stable name for error assertions.
@@ -428,12 +443,9 @@ fn a_done_or_partial_row_names_a_rule_its_stage_cites() {
                 cited.extend(rules_mentioned(&read(&file)));
             }
         }
-        let library = LIBRARIES
-            .iter()
-            .find(|(owner, _)| *owner == stage)
-            .map(|(_, directory)| *directory);
-        if let Some(directory) = library {
-            for file in files_under(&root.join(directory), &CPP) {
+        let library = LIBRARIES.iter().find(|(owner, _, _)| *owner == stage);
+        if let Some(&(_, directory, extensions)) = library {
+            for file in files_under(&root.join(directory), extensions) {
                 cited.extend(rules_mentioned(&read(&file)));
             }
         }

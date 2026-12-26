@@ -6,39 +6,27 @@ use crate::common::refs_ways::{comes_back_with_another_key, leaves_without_a_val
 
 #[test]
 fn the_cases_give_their_rows() {
-    for (name, runs) in CASES {
-        println!("{name}");
-        runs();
-    }
-}
-
-/// How many seeds each of four tests has, and how many cycles.
-const RUNS: (u64, i64) = if cfg!(miri) { (1, 25) } else { (15, 2000) };
-
-/// The seeds are shared by four tests, which run at the same time.
-fn random(part: u64) {
-    let (seeds, steps) = RUNS;
-    (part * seeds..(part + 1) * seeds).for_each(|seed| random_refs(seed, steps));
+    crate::run_cases(&CASES);
 }
 
 #[test]
 fn random_references_agree_with_the_model_0() {
-    random(0);
+    crate::run_model(0, random_refs);
 }
 
 #[test]
 fn random_references_agree_with_the_model_1() {
-    random(1);
+    crate::run_model(1, random_refs);
 }
 
 #[test]
 fn random_references_agree_with_the_model_2() {
-    random(2);
+    crate::run_model(2, random_refs);
 }
 
 #[test]
 fn random_references_agree_with_the_model_3() {
-    random(3);
+    crate::run_model(3, random_refs);
 }
 
 #[test]
@@ -130,4 +118,174 @@ fn a_split_switched_to_an_entry_expires() {
 #[test]
 fn an_entry_switched_to_a_split_follows_the_next_occupant() {
     switch_split_and_entry("0 1", true);
+}
+
+/// A producer observes the stamp of the resolved designation (END-6).
+mod stamps {
+    use std::sync::Arc;
+
+    use crate::common::members::Act::{Remove, Set};
+    use crate::common::members::{Act, desc, drive, said, say};
+    use crate::common::refs::{keyed, row};
+    use crate::common::{Alone, START};
+    use hgl_engine::{
+        Cx, Driver, FOREVER, Failures, Fault, In, Instance, Keyed, Named, Next, NodeDesc, NodeId,
+        Out, Piece, Ref, Sched, Wiring, stored,
+    };
+
+    node! {
+        /// END-5, END-6. Read the retained designation time even after writing.
+        Probe, 62, {},
+        (select: i64, a: Named<i64>, b: Named<i64>, d: Keyed<i64>) -> Ref<i64>,
+        |_own, out, _cx| {
+            let before = out.last_modified();
+            match select.value() {
+                Some(-1 | -3) => out.name(a.get()),
+                Some(-2) => out.name(b.get()),
+                Some(-4) => out.name(d.at(2)),
+                Some(key) => out.name(d.at(*key)),
+                None => out.invalidate(),
+            }
+            assert_eq!(out.last_modified(), before);
+            say(before.map_or(-1, |time| time - START).to_string());
+            // ERR-5. Fail after invalidating or naming a or d[2], before resolution.
+            if matches!(select.value(), None | Some(-3 | -4)) {
+                return Err(Fault::new("test.after_write", Self::DESC.at));
+            }
+        }
+        const PASSIVE: u64 = 0b1110;
+        const STOPS: bool = true;
+
+        fn stop(
+            &mut self,
+            (): &(),
+            _: <Self::In as hgl_engine::Inputs>::Views<'_>,
+            out: In<'_, Ref<i64>>,
+            _: &mut Cx<'_>,
+        ) -> Result<(), Fault> {
+            let last = out.last_modified().map(|time| time - START);
+            say(format!("stop {} {last:?}", out.valid()));
+            Ok(())
+        }
+    }
+
+    fn probe(selection: &str, acts: &[&[Act]]) -> (Wiring, NodeId) {
+        let mut w = Wiring::new();
+        let select = row(&mut w, selection);
+        let x = row(&mut w, "7");
+        let dict = keyed(&mut w, acts);
+        let probe = w.node::<Probe>((), (select, x, x, dict));
+        let followed = w.follow(probe);
+        w.result(followed);
+        said();
+        (w, select.node())
+    }
+
+    fn run(selection: &str, acts: &[&[Act]]) -> Result<(), Failures> {
+        let (w, _) = probe(selection, acts);
+        drive(w, |_| {}, |_, _: In<'_, i64>| {})
+    }
+
+    fn check(selection: &str, acts: &[&[Act]], expected: &[&str]) {
+        run(selection, acts).unwrap();
+        assert_eq!(said(), expected);
+    }
+
+    fn failed(selection: &str, expected: &[&str]) {
+        let failure = run(selection, &[]).unwrap_err();
+        assert_eq!(failure.first.code, "test.after_write");
+        assert_eq!(failure.stop, None);
+        assert_eq!(said(), expected);
+    }
+
+    /// ERR-5, TIME-7, END-6. A fault cannot restore the name from time 0.
+    #[test]
+    fn invalidation_before_failure_survives_at_stop() {
+        failed("-1 -", &["-1", "0", "stop false None"]);
+    }
+
+    /// ERR-5, TIME-10. The hook sees the completed invalidation, but the
+    /// failure prevents the ordinary result from following the change.
+    #[test]
+    fn failed_teardown_leaves_the_reader_at_its_last_publication() {
+        let (w, _) = probe("-1 -", &[]);
+        let mut sched = Sched::new(START, FOREVER);
+        let mut run = Instance::start(&Arc::new(w.plan()), START, &mut sched).unwrap();
+        let mut step = |run: &mut Instance, now| {
+            assert_eq!(sched.next(run, Driver::Simulation), Next::Cycle(now));
+            sched.begin(run, now).unwrap();
+            run.cycle(now, &mut sched)
+        };
+        step(&mut run, START).unwrap();
+        assert_eq!(run.result::<i64>().unwrap().value(), Some(&7));
+        let failure = step(&mut run, START + 1).unwrap_err();
+        assert_eq!(failure.code, "test.after_write");
+        run.end(sched.given()).unwrap();
+        assert_eq!(said(), ["-1", "0", "stop false None"]);
+        let result = run.result::<i64>().unwrap();
+        assert_eq!(result.value(), Some(&7));
+        assert_eq!(result.last_modified(), Some(START));
+    }
+
+    /// ERR-5, TIME-7, END-6. A fault cannot hide a first or changed name.
+    #[test]
+    fn name_before_failure_survives_at_stop() {
+        failed("-3", &["-1", "stop true Some(0)"]);
+        failed("1 -3", &["-1", "0", "stop true Some(1)"]);
+    }
+
+    /// ERR-5, TIME-10, END-6. Changing the key still names nothing.
+    #[test]
+    fn failure_after_a_second_missing_key_keeps_the_first_time() {
+        failed("1 -4", &["-1", "0", "stop true Some(0)"]);
+    }
+
+    /// ERR-5, TIME-10, END-6. At time 1 the first walk still names nothing.
+    /// The next names x at that same time and fails before resolution.
+    #[test]
+    fn failure_on_a_second_walk_at_one_time_keeps_the_new_name() {
+        let (w, select) = probe("1 2 -3", &[]);
+        let mut run = Alone::start(&Arc::new(w.plan()), START).unwrap();
+        for now in [START, START + 1] {
+            run.wake(select);
+            run.cycle(now).unwrap();
+        }
+        run.wake(select);
+        assert_eq!(run.cycle(START + 1).unwrap_err().code, "test.after_write");
+        run.stop().unwrap();
+        assert_eq!(said(), ["-1", "0", "0", "stop true Some(1)"]);
+    }
+
+    /// TIME-10. Either parameter names the same endpoint.
+    #[test]
+    fn timestamp_of_an_alias() {
+        check("-1 -2 -1", &[], &["-1", "0", "0", "stop true Some(0)"]);
+    }
+
+    /// TIME-10. Neither key names an entry.
+    #[test]
+    fn timestamp_of_two_missing_keys() {
+        check("1 2 2", &[], &["-1", "0", "0", "stop true Some(0)"]);
+    }
+
+    /// FN-16, TIME-10, END-6. Repeating the request at 2 leaves both
+    /// the body and the stop hook seeing the entry that appeared at 1.
+    #[test]
+    fn timestamp_at_stop_after_a_silent_entry() {
+        check(
+            "1 _ 1",
+            &[&[], &[Set(1, 7)]],
+            &["-1", "1", "stop true Some(1)"],
+        );
+    }
+
+    /// TIME-10, FN-16. Only the resolver ran at entry and departure.
+    #[test]
+    fn timestamp_of_a_key_coming_and_going() {
+        check(
+            "1 _ 1 _ 1",
+            &[&[], &[Set(1, 7)], &[], &[Remove(1)]],
+            &["-1", "1", "3", "stop true Some(3)"],
+        );
+    }
 }

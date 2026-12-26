@@ -1,8 +1,6 @@
-//! What the documentation stage publishes of a declaration's `expect`
-//! lines (FN-20, SDOC-4): the JSON model `write_json` writes, read back
-//! as JSON, its version and each declaration's fields against those the
-//! schema in `docs/documentation.schema.json` requires and allows; and the
-//! signature `build_site` renders.
+//! What the documentation stage publishes of candidates (SDOC-10) and
+//! `expect` lines (FN-20, SDOC-4). Check the JSON model against
+//! `docs/documentation.schema.json` and inspect the rendered HTML.
 
 use std::collections::BTreeSet;
 
@@ -15,19 +13,27 @@ use serde_json::Value;
 
 /// `source`, a module that checks, analysed, with its sources.
 fn checked(source: &str) -> (Program, SourceMap) {
+    checked_files([("m.hgl", source)])
+}
+
+/// Analyse the given modules and applications as one program.
+fn checked_files<const N: usize>(files: [(&str, &str); N]) -> (Program, SourceMap) {
     let mut sources = SourceMap::new();
-    let file = sources.add("m.hgl", source).unwrap();
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    let tree = parse(
-        &sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        Limits::DEFAULT,
-        &mut diagnostics,
-    );
-    let program = analyse(&[ParsedFile::new(file, &tree)], &mut diagnostics);
+    let parsed = files.map(|(name, source)| {
+        let file = sources.add(name, source).unwrap();
+        let tokens = lex(&sources, file, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::DEFAULT,
+            &mut diagnostics,
+        );
+        ParsedFile::new(file, &tree)
+    });
+    let program = analyse(&parsed, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     (program, sources)
 }
@@ -190,4 +196,94 @@ fn json_requests_no_signature_projection_and_keeps_every_field() {
             .len(),
         1
     );
+}
+
+/// UNIT-3, UNIT-14, SDOC-10: an exported operator publishes module
+/// candidates by default. Only private output includes application candidates.
+#[test]
+fn application_candidates_are_private_even_on_exported_operators() {
+    let (program, sources) = checked_files([
+        (
+            "lib.hgl",
+            "module lib
+export operator o(x: i64) -> i64
+export operator choose<T>(x: T) -> i64
+",
+        ),
+        (
+            "p.hgl",
+            "application p
+use lib::{o, choose}
+/** First multiplier. */
+impl const fn o(x: i64) -> i64 => x * 1
+impl const fn choose(x: i64) -> i64 => x
+fn g() -> i64 => 1
+eval g()
+",
+        ),
+        (
+            "q.hgl",
+            "application q
+use lib::{o}
+/** Second multiplier. */
+impl const fn o(x: i64) -> i64 => x * 7
+fn g() -> i64 => 1
+eval g()
+",
+        ),
+        // Sort after p so the private candidate would take the public anchor.
+        (
+            "z.hgl",
+            "module z
+use lib::{choose}
+impl const fn choose(x: str) -> i64 => 0
+",
+        ),
+    ]);
+    let path = |file| sources.file(file).name().to_owned();
+    let markers = ["First multiplier.", "Second multiplier."];
+    for private in [false, true] {
+        let mut written = Vec::new();
+        hgl_doc::write_json(&mut written, &program, &sources, path, private).unwrap();
+        let model: Value = serde_json::from_slice(&written).unwrap();
+        let operator = model["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|unit| unit["declarations"].as_array().unwrap())
+            .find(|item| item["canonicalName"] == "lib::o")
+            .unwrap();
+        let candidates = operator["candidates"].as_array().unwrap();
+        if private {
+            assert_eq!(candidates.len(), 2);
+            for (i, name) in ["p", "q"].iter().enumerate() {
+                assert_eq!(candidates[i]["source"]["module"], *name);
+                assert_eq!(candidates[i]["documentation"]["summary"], markers[i]);
+            }
+        } else {
+            assert!(candidates.is_empty());
+        }
+
+        let site = hgl_doc::build_site(&program, &sources, path, private);
+        for page in site.iter().filter(|file| file.path.ends_with(".html")) {
+            let html = std::str::from_utf8(&page.contents).unwrap();
+            for marker in markers {
+                assert_eq!(
+                    html.contains(marker),
+                    private && page.path == "modules/mod-lib.html",
+                    "{}",
+                    page.path
+                );
+            }
+        }
+        let page = |name: &str| {
+            let path = format!("modules/mod-{name}.html");
+            let file = site.iter().find(|file| file.path == path).unwrap();
+            std::str::from_utf8(&file.contents).unwrap()
+        };
+        for app in ["p", "q"] {
+            assert_eq!(page(app).contains("Candidates for other modules"), private);
+        }
+        assert!(page("z").contains("mod-lib.html#decl-choose-2"));
+    }
 }

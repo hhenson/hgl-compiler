@@ -62,8 +62,11 @@ namespace key_sets_detail {
 // MAP-2, FN-16: the SDK dereferences split schemas at the map boundary.
 // Carry the designation as a scalar through that boundary, then expose
 // the original endpoint as a REF inside the child.
-template <class V>
+template <class V, bool Capture = false>
 struct SplitReference {
+    // ERR-8: a restarted part samples the held designation even when
+    // another argument alone caused the restart.
+    static constexpr bool schedule_on_start = Capture;
     static constexpr auto name = "hgl.split_reference";
 
     static void eval(hgraph::In<"entry", hgraph::TS<hgraph::TimeSeriesReference>,
@@ -71,7 +74,7 @@ struct SplitReference {
                      hgraph::Out<hgraph::REF<V>> out) {
         // MAP-8: an absent split is invalid even if another input keeps
         // this child alive. Publishing an empty REF would tick modified().
-        if (!entry.valid()) {
+        if (!entry.valid() || (Capture && entry.value().is_empty())) {
             if (out.valid()) {
                 static_cast<void>(out.begin_mutation(out.evaluation_time()).invalidate());
             }

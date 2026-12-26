@@ -34,8 +34,7 @@ pub struct Instance {
     walk: u64,
     completed: bool,
     publications: Publications,
-    /// Whether it has nodes that run in its first cycle, at the time of its start,
-    /// and has not had that cycle.
+    /// Whether a hint for its first cycle is still pending (TIME-10).
     begins: bool,
     ended: bool,
     /// The nodes that a test woke with [`Instance::wake`], and that did not run since.
@@ -65,8 +64,11 @@ impl Instance {
         assert!(now < FOREVER, "a graph starts before `forever`");
         let timed = sched.starts(plan);
         timed.map_err(|first| Failures::new(first, Ok(())))?;
+        // TIME-10. An ordinary wire gives its reference on the first possible
+        // cycle. Start hooks and their timers still use the requested time.
+        let first_cycle = sched.first_cycle(now);
         let made = graph::make(plan, |inits| {
-            Frame::start(&plan.layout, now, |start| inits.run(start))
+            Frame::start(&plan.layout, first_cycle, |start| inits.run(start))
         });
         let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
         let id = sched.number();
@@ -121,6 +123,11 @@ impl Instance {
         }
     }
 
+    /// Whether the graph has stopped (CRUN-6).
+    pub(crate) fn ended(&self) -> bool {
+        self.ended
+    }
+
     /// Whether a node is due.
     pub fn is_due(&self) -> bool {
         !due::is_empty(self.frame.due())
@@ -143,6 +150,7 @@ impl Instance {
     /// and with them each node that reads a value which ticks or is lost
     /// (TIME-2, TIME-3, END-4).
     ///
+    /// After the end this does nothing (CRUN-6).
     /// An instance may be walked more than once at one `now`: a walk begins
     /// with what is due and nothing else, resets nothing and clears nothing
     /// up. Panics if `now` lies before the last walk, or is no time of a run
@@ -156,6 +164,10 @@ impl Instance {
     /// [`end`](Self::end). A panic in a node is caught here, once for the
     /// whole walk, and is a failure of that node.
     pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
+        // CRUN-6. Leave the final result at the time of its last walk.
+        if self.ended {
+            return Ok(());
+        }
         assert!(now >= self.now, "a cycle lies before the last one");
         assert!(now < FOREVER, "a cycle lies before `forever`");
         if now != self.now {

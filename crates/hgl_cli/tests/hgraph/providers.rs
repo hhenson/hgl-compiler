@@ -9,7 +9,7 @@
 
 use std::fs;
 #[cfg(unix)]
-use std::fs::{File, FileTimes};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(unix)]
@@ -170,8 +170,8 @@ eval both(from: "a,b", square: 81.0)
 /// Runs an application of [`forms`] in `directory`: each kind of call gives
 /// `wanted`.
 #[cfg(unix)]
-fn runs(directory: &Path, application: &str, wanted: &str) {
-    let (status, output, errors) = hgl(directory, &["run", "--application", application]);
+fn runs(directory: &Path, arguments: &[&str], wanted: &str) {
+    let (status, output, errors) = hgl(directory, arguments);
     assert_eq!(status, Some(0), "{output}{errors}");
     let both = format!("updated: [0: \"{wanted}\", 1: \"{wanted}\"]");
     assert!(output.contains(&both), "{both} in {output}");
@@ -213,7 +213,11 @@ fn hgl(directory: &Path, arguments: &[&str]) -> (Option<i32>, String, String) {
 /// Runs the project's tests in its own workspace: whether they pass, and
 /// what was printed.
 fn tested(directory: &Path) -> (bool, String) {
-    let (status, output, errors) = hgl(directory, &["test", "--target", "hgraph"]);
+    test_result(directory, &["test", "--target", "hgraph"])
+}
+
+fn test_result(directory: &Path, arguments: &[&str]) -> (bool, String) {
+    let (status, output, errors) = hgl(directory, arguments);
     (status == Some(0), output + &errors)
 }
 
@@ -303,6 +307,12 @@ fn a_projects_own_provider_is_built_reused_and_built_again() {
     write(&project, help, UPPER);
     let before = files(&project);
     let workspace = super::argument(&root.join("workspace"));
+    let test = || {
+        test_result(
+            &project,
+            &["test", "--target", "hgraph", "--keep", &workspace],
+        )
+    };
     let build = |reused: bool| {
         let arguments = ["build", "--tests", "--format", "json", "--out", &workspace];
         let (status, output, errors) = hgl(&project, &arguments);
@@ -312,39 +322,52 @@ fn a_projects_own_provider_is_built_reused_and_built_again() {
     };
     {
         let _held = ReadOnly::new(&project);
-        let (passed, said) = tested(&project);
-        assert!(passed, "{said}");
-        assert!(said.contains("4 passed, 0 failed, 0 not run"), "{said}");
-        runs(&project, "demo.app", "A,B 9.0 b a");
+        // Build both hosts once. Both commands must use this workspace.
         build(false);
         build(true);
+        let (passed, said) = test();
+        assert!(passed, "{said}");
+        assert!(said.contains("4 passed, 0 failed, 0 not run"), "{said}");
+        runs(
+            &project,
+            &["run", "--application", "demo.app", "--keep", &workspace],
+            "A,B 9.0 b a",
+        );
+        let results = root.join("workspace/results");
+        assert!(results.join("test-demo-words.0.txt").is_file());
+        assert!(results.join("app-demo-app.run.txt").is_file());
         assert_eq!(files(&project), before);
     }
 
     // An older time is no reason to keep the object of the other text.
-    let old = FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+    let set_time = |path: &str, seconds| {
+        File::options()
+            .write(true)
+            .open(project.join(path))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
     for (path, now, then) in [
         (source, "sqrt(value_hgl)", "cbrt(value_hgl)"),
         (help, "toupper(c)", "tolower(c)"),
     ] {
         let right = fs::read_to_string(project.join(path)).unwrap();
         write(&project, path, &right.replace(now, then));
-        let (passed, said) = tested(&project);
+        let (passed, said) = test();
         assert!(!passed, "{path}: {said}");
         assert!(
             said.contains("FAILED   executable  demo.words::values"),
             "{said}"
         );
         write(&project, path, &right);
-        let file = File::options()
-            .write(true)
-            .open(project.join(path))
-            .unwrap();
-        file.set_times(old).unwrap();
-        drop(file);
-        let (passed, said) = tested(&project);
+        set_time(path, 1);
+        let (passed, said) = test();
         assert!(passed, "{path}: {said}");
     }
+    // Only the times change after the last restore. Both files must still hit.
+    set_time(source, 2);
+    set_time(help, 2);
     build(true);
 }
 
@@ -487,8 +510,16 @@ test lifted {
         let (_near, _far) = (ReadOnly::new(&near), ReadOnly::new(&far));
         let (passed, said) = tested(&root);
         assert!(passed, "{said}");
-        runs(&root, "demo.local", "a,b local 9.0 a,b local a");
-        runs(&root, "demo.far", "a,b far 9.0 a,b far a");
+        runs(
+            &root,
+            &["run", "--application", "demo.local"],
+            "a,b local 9.0 a,b local a",
+        );
+        runs(
+            &root,
+            &["run", "--application", "demo.far"],
+            "a,b far 9.0 a,b far a",
+        );
     }
     assert_eq!((files(&near), files(&far)), before);
 

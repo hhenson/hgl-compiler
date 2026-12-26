@@ -7,6 +7,7 @@
 #include <hglrt/boundary.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/key_sets.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
@@ -16,6 +17,7 @@
 #include <expected>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -134,18 +136,64 @@ struct EndCapture {
                      hgraph::DateTime now);
 };
 
+// TIME-10, FN-16: the switch can bind a REF to its input slot even
+// while the caller designates nothing. Carry the actual designation as
+// data through both child boundaries, just as a split map input does.
+using CaptureReference = hgraph::TS<hgraph::TimeSeriesReference>;
+
+template <class S>
+struct ReadDesignation {
+    static constexpr auto name = "hgl.capture_designation";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
+                     hgraph::Out<CaptureReference> out) {
+        // Send a clear explicitly so a live part observes the withdrawal.
+        // Only the original REF is watched for restart ticks.
+        out.set(designation(target));
+    }
+};
+
+template <class P>
+struct CaptureArgument {
+    using Type = P;
+
+    template <class A>
+    static const A& outside(hgraph::Wiring&, const A& input) {
+        return input;
+    }
+
+    static decltype(auto) inside(hgraph::Wiring&, P& input) {
+        return std::forward<P>(input);
+    }
+};
+
+template <class S>
+struct CaptureArgument<hgraph::Port<hgraph::REF<S>>> {
+    using Type = hgraph::Port<CaptureReference>;
+
+    template <class A>
+    static Type outside(hgraph::Wiring& wiring, const hgraph::Port<A>& input) {
+        return hgraph::wire<ReadDesignation<S>>(wiring, designated(wiring, input));
+    }
+
+    static auto inside(hgraph::Wiring& wiring, const Type& input) {
+        return hgraph::wire<key_sets_detail::SplitReference<S, true>>(wiring, input);
+    }
+};
+
 template <class G, class Signature = decltype(&G::compose)>
 struct CaptureBranches;
 
 template <class G, class R, class... P>
 struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     struct Part : named<G> {
-        static R compose(hgraph::Wiring& wiring, P... parameters) {
+        static R compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
             hgraph::wire<CapturePart>(wiring);
             if constexpr (std::is_void_v<R>) {
-                G::compose(wiring, std::forward<P>(parameters)...);
+                G::compose(wiring, CaptureArgument<P>::inside(wiring, parameters)...);
             } else {
-                auto result = G::compose(wiring, std::forward<P>(parameters)...);
+                auto result = G::compose(wiring, CaptureArgument<P>::inside(wiring, parameters)...);
                 // A list of boundary inputs has no single output for the
                 // enclosing switch to follow. Give it a local writer (EXPR-9).
                 if constexpr (list_schema<typename R::schema>::value) {
@@ -159,23 +207,9 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
         }
     };
 
-    // A REF boundary parameter is a placeholder, not itself the endpoint
-    // designated by the caller. Passing it straight to a second subgraph
-    // would designate the placeholder even while the caller holds no REF.
-    // Relay the designation and its withdrawal in the branch (TIME-10).
-    template <class A>
-    static const A& part_input(hgraph::Wiring&, const A& input) {
-        return input;
-    }
-
-    template <class S>
-    static auto part_input(hgraph::Wiring& wiring, const hgraph::Port<hgraph::REF<S>>& input) {
-        return hgraph::wire<WholeInput<S>>(wiring, input);
-    }
-
     struct Live : named<G> {
-        static auto compose(hgraph::Wiring& wiring, P... parameters) {
-            ShapedChild child = compile_shaped_child<Part>(wiring, part_input(wiring, parameters)...);
+        static auto compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
+            ShapedChild child = compile_shaped_child<Part>(wiring, parameters...);
             const hgraph::Port<void> boundary{
                 wiring, hgraph::compiled::try_except_(wiring, child.inputs, std::move(child.graph), capture_options)};
             if constexpr (std::is_void_v<R>) {
@@ -192,10 +226,17 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
 
     using Result = typename hgraph::StaticGraphSignature<Live>::output_type;
     struct Ended {
-        static Result compose(hgraph::Wiring& wiring, P...) {
+        static Result compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type...) {
             return never<typename Result::schema>(wiring);
         }
     };
+
+    template <class... Args>
+    static auto inputs(hgraph::Wiring& wiring, const Args&... args) {
+        // Keep configurations by reference and own any newly wired ports.
+        return std::tuple<decltype(CaptureArgument<P>::outside(wiring, args))...>{
+            CaptureArgument<P>::outside(wiring, args)...};
+    }
 
     template <class... Args>
     static auto ticks(hgraph::Wiring& wiring, bool restart, const Args&... args) {
@@ -222,18 +263,21 @@ template <class G, class... Args>
 auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... args) {
     using Branches = detail::CaptureBranches<G>;
     auto ticks = Branches::ticks(wiring, restart, args...);
-    auto live = [&] {
+    const auto inputs = Branches::inputs(wiring, args...);
+    auto live = std::apply([&](const auto&... ports) {
         detail::CaptureFeeds feeds;
-        auto child = compile_shaped_child<typename Branches::Live>(wiring, args...);
+        auto child = compile_shaped_child<typename Branches::Live>(wiring, ports...);
         if (restart) {
             for (const auto& watch : feeds.watches) {
                 ticks = watch(wiring, ticks);
             }
         }
         return child;
-    }();
+    }, inputs);
     const auto key = detail::capture_key(wiring, ticks);
-    auto ended = compile_shaped_child<typename Branches::Ended>(wiring, args...);
+    auto ended = std::apply([&](const auto&... ports) {
+        return compile_shaped_child<typename Branches::Ended>(wiring, ports...);
+    }, inputs);
     std::vector<hgraph::SwitchBranchGraph> branches;
     branches.push_back({hgraph::Value{i64{0}}, std::move(ended.graph)});
     hgraph::SwitchBranchGraph fallback{{}, std::move(live.graph)};

@@ -22,8 +22,9 @@
 //! | `change == count` of a `delta<i64?>?` and an `i64?` | `(change == ::std::optional<::hglrt::nullable_delta<...>>(count))`: the narrower is made the wider, null where it is null (TYPE-16g) |
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |
 //!
-//! A struct that holds itself (TYPE-6) and a pack not last among a struct's
-//! parameters, or used other than as a tuple's position, are not written yet.
+//! A recursive struct can have a value without a delta (TYPE-6, TYPE-16).
+//! A pack not last among a struct's parameters, or used other than as a
+//! tuple's position, is not written yet.
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
@@ -40,7 +41,8 @@ use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
 pub(super) use self::layouts::{
-    Keeps, has_delta, indirect_payload, integer_expression, names_pack, struct_type,
+    Keeps, abstract_structs, has_delta, indirect_payload, integer_expression, names_pack,
+    struct_type,
 };
 use self::layouts::{inherits, struct_delta_type};
 
@@ -413,31 +415,4 @@ fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
 /// `value.is_contiguous` of a `bytes` (TYPE-24).
 pub(super) fn contiguous(value: &str) -> String {
     format!("({value}).is_contiguous()")
-}
-
-/// True where `ty` is a struct, or the delta of a set, a dictionary, a tuple, a
-/// nullable or a struct, whose field or property a read names in place,
-/// so that a `let` of the read may refer to it where its base is one a
-/// `let` may refer to (`statements::refers`). A list's delta's
-/// `updated` and `removed`, and a tuple's `removed`, are made where they are
-/// read.
-pub(super) fn field_refers(base: &Type, member: usize) -> bool {
-    match base {
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        } => true,
-        Type::Delta(of) => match &**of {
-            Type::List { .. } => member == 2,
-            Type::Tuple(_) => member == 0,
-            Type::Set(_) | Type::Dict { .. } | Type::Nullable(_) => true,
-            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => true,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } => true,
-            _ => false,
-        },
-        _ => false,
-    }
 }

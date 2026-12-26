@@ -29,8 +29,7 @@
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 
-use hgl_diagnostics::Location;
-use hgl_lower::nodes::Handler;
+use hgl_lower::nodes::When;
 
 use super::Emitter;
 use super::forms::Family;
@@ -238,9 +237,9 @@ impl Emitter<'_> {
 }
 
 /// True where the header of `handler` names `out`, the local of the
-/// node's result: it subscribes to it, requires it, or tests it.
-fn selects(handler: &Handler, out: usize) -> bool {
-    if handler.subscribed.contains(&out) || handler.required.contains(&out) {
+/// node's result: it requires it or tests it.
+fn selects(handler: &When, out: usize) -> bool {
+    if handler.header.required().any(|id| id == out) {
         return true;
     }
     let tested: Vec<Stmt> = handler
@@ -248,20 +247,7 @@ fn selects(handler: &Handler, out: usize) -> bool {
         .iter()
         .map(|condition| Stmt::Expr((*condition).clone()))
         .collect();
-    let mut found = false;
-    hgl_analyser::hir::walk_statements(&tested, &mut |value| {
-        found |= match &value.kind {
-            ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local) => {
-                *local == out
-            }
-            ExprKind::Endpoint {
-                inputs: Some(inputs),
-                ..
-            } => inputs.contains(&out),
-            _ => false,
-        };
-    });
-    found
+    super::nodes::reads_out(&tested, |id| id == out)
 }
 
 /// True where `ty` is a struct, whose delta is no whole struct (TYPE-16).
@@ -333,7 +319,7 @@ impl Family for Windows {
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        selected: &[(&Handler<'_>, Location)],
+        selected: &[When<'_>],
         handlers: &str,
     ) -> Option<String> {
         window(emitter, ty)?;
@@ -345,10 +331,12 @@ impl Family for Windows {
             .as_ref()
             .and_then(|context| context.roles.iter().position(|role| *role == Role::Out));
         if let Some(out) = out {
-            for (handler, at) in selected {
+            for handler in selected {
                 if selects(handler, out) {
-                    emitter
-                        .unsupported(*at, "a handler that selects on a node's own window result");
+                    emitter.unsupported(
+                        handler.header.body.source.at,
+                        "a handler that selects on a node's own window result",
+                    );
                 }
             }
         }

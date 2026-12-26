@@ -288,19 +288,33 @@ test t {{ assert f((1, \"a\")) == 0 }}"
 fn a_pack_in_its_own_pattern_is_one_type() {
     // GEN-30 (proposed) condition 1: within the pattern the pack stands
     // for one of its types, whatever the number it holds.
-    for bounds in ["{2}", "{0}", "{3:*}", ""] {
-        for pattern in ["Box<Ts>", "Pair<Ts, i64>", "Pair<Ts, Ts>", "Sized<Ts, 3>"] {
-            accepts(&format!(
-                "struct Box<T> {{
+    let mut source = String::from(
+        "struct Box<T> {
     value: T
-}}
-struct Sized<T, const N: i64> {{
+}
+struct Sized<T, const N: i64> {
     values: list<T, N>
-}}
-const fn f<...Ts{bounds}>(value: tuple<...{pattern}>) -> bool => true"
+}
+",
+    );
+    for (size, bounds) in [
+        ("two", "{2}"),
+        ("zero", "{0}"),
+        ("at_least_three", "{3:*}"),
+        ("any", ""),
+    ] {
+        for (case, pattern) in [
+            ("box", "Box<Ts>"),
+            ("pair", "Pair<Ts, i64>"),
+            ("repeat", "Pair<Ts, Ts>"),
+            ("sized", "Sized<Ts, 3>"),
+        ] {
+            source.push_str(&format!(
+                "const fn {size}_{case}<...Ts{bounds}>(value: tuple<...{pattern}>) -> bool => true\n"
             ));
         }
     }
+    accepts(&source);
 }
 
 #[test]

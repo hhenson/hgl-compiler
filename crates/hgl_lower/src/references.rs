@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{
     AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Stmt,
-    UnaryOperator, Value,
+    TextCall, UnaryOperator, Value,
 };
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
@@ -2216,6 +2216,22 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
+    /// FMT-5: after the call inputs, visit each selected conversion as a
+    /// separate read, with no demand from the call's result.
+    fn collect_text_conversions(
+        &mut self,
+        text: Option<&'a TextCall>,
+        locals: &[Local],
+        result_type: Option<&Type>,
+        demand: &mut DemandGraph,
+    ) {
+        if let Some(text) = text {
+            for conversion in text.conversions.iter().flatten() {
+                self.collect_hir_expr(conversion, None, None, locals, result_type, false, demand);
+            }
+        }
+    }
+
     /// Visits each reachable HIR expression once, forwarding `ref_target`
     /// along non-widening reference paths and `value_target` along value-route
     /// and return paths.
@@ -2373,6 +2389,12 @@ impl<'a> RefUseAnalysis<'a> {
                 ..
             } => {
                 let (summary, instance, signature) = self.hir_callee_summary(callee, arguments);
+                // FN-16: a call forwards what its `*_refs_` form returns.
+                let returned = if demand.forwarding {
+                    &summary.forwarded_params
+                } else {
+                    &summary.returned_ref_params
+                };
                 let arg_param = |arg: &Argument| {
                     instance.map_or_else(
                         || arg.parameter.filter(|_| arg.pack.is_none()),
@@ -2389,12 +2411,6 @@ impl<'a> RefUseAnalysis<'a> {
                                 .is_some_and(|p| is_nullable_widening(&arg.value.ty, &p.ty));
                         let need_ref = !widens && self.needs_reference(&summary, param);
                         let need_proj = widens || summary.projected_params.contains(&param);
-                        // FN-16: a call forwards what its `*_refs_` form returns.
-                        let returned = if demand.forwarding {
-                            &summary.forwarded_params
-                        } else {
-                            &summary.returned_ref_params
-                        };
                         let need_ret_ref = !widens && returned.contains(&param);
                         let need_ret_val = summary.returned_value_params.contains(&param);
                         // Connect a single visit's node to every demand so
@@ -2449,12 +2465,6 @@ impl<'a> RefUseAnalysis<'a> {
                         if summary.projected_params.contains(&param) {
                             demand.seed_proj(node);
                         }
-                        // FN-16: as for a written argument above.
-                        let returned = if demand.forwarding {
-                            &summary.forwarded_params
-                        } else {
-                            &summary.returned_ref_params
-                        };
                         if returned.contains(&param)
                             && let Some(dst) = ref_target
                         {
@@ -2467,19 +2477,7 @@ impl<'a> RefUseAnalysis<'a> {
                         }
                     }
                 }
-                if let Some(text) = text {
-                    for conversion in text.conversions.iter().flatten() {
-                        self.collect_hir_expr(
-                            conversion,
-                            None,
-                            None,
-                            locals,
-                            result_type,
-                            false,
-                            demand,
-                        );
-                    }
-                }
+                self.collect_text_conversions(text.as_deref(), locals, result_type, demand);
             }
             ExprKind::Call {
                 arguments, text, ..
@@ -2495,19 +2493,7 @@ impl<'a> RefUseAnalysis<'a> {
                         demand,
                     );
                 }
-                if let Some(text) = text {
-                    for conversion in text.conversions.iter().flatten() {
-                        self.collect_hir_expr(
-                            conversion,
-                            None,
-                            None,
-                            locals,
-                            result_type,
-                            false,
-                            demand,
-                        );
-                    }
-                }
+                self.collect_text_conversions(text.as_deref(), locals, result_type, demand);
             }
             ExprKind::Literal(_)
             | ExprKind::Constant { .. }

@@ -207,6 +207,9 @@ lowering: partial
 - A wiring-time switch with a possible miss and no default defers its enclosing
   temporal arm until selection. Enclosing composition still checks the temporal
   selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
+- An ordinary switch exposes the slot of a default binding used only as an
+  anonymous call's capture after the switch. The default assigns that slot
+  (UNIT-12, FN-14, #3444, tested in `hgl_lower` and `docs/cheat-sheet/branches.hgl`).
 - Left: labels using module constants computed by calls depend on constant evaluation, as the analyser's entry says (#240).
 
 hgraph: partial
@@ -279,6 +282,7 @@ analyser: done
 
 lowering: partial
 
+- A hook’s statement `if` lowers each arm to its own block, dropping the tail value (#3296).
 - In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. The target refuses that one, and a block with neither is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -413,6 +417,7 @@ lowering: partial
   carried across passes. A fitted pack supplies the ports in argument order.
   Lowering expands fixed positions and constant ranges for a temporal return,
   preserving outer bindings and giving each pass fresh local bindings (CTRL-5).
+- A comprehension entry tail that reads a case binding across a temporal `switch` boundary is reported at that switch, including through nested case lists (`CASE_BINDING`, UNIT-12, EXPR-17).
 - Left: a `for` over a connection of a list whose size lowering cannot give is reported (`LOOP_SIZE`).
 
 hgraph: partial

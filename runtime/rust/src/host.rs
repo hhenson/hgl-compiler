@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use crate::dict::{Dict, Entries, Fate, Keys, Seen, last_generation};
 use crate::due::Due;
-use crate::failure::{Failure, Step};
+use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::given::Given;
 use crate::graph::{self, Walked};
@@ -35,6 +35,7 @@ use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
 use crate::publications::{Publications, Report};
 use crate::sched::InstanceId;
+use crate::stored::registered;
 use crate::views::{NEVER, News, Time};
 use crate::wakes::Found;
 use crate::wants::Wants;
@@ -111,11 +112,21 @@ pub(crate) struct State {
     wakes: Wakes,
     /// Which keys of the dictionaries around the members select.
     wants: Wants,
-    /// The first failure of the turn. It leaves the host at the end (MAP-12).
+    /// The failure to report for the turn. It leaves the host at the end (MAP-12).
     failed: Option<Box<Failure>>,
     /// The first failure of a `stop` after a member that did not start. The end
     /// of the host reports it, as [`Failures::stop`](crate::Failures::stop).
     unstopped: Option<Box<Failure>>,
+}
+
+registered! {
+    [] State {
+        Self {
+            turn, gathered, walking, changed, begun, there, splits, by_key,
+            publications, members, slots, gone, due, look, ended, raised,
+            hints, wakes, wants, failed, unstopped,
+        }
+    }
 }
 
 impl State {
@@ -156,13 +167,15 @@ impl State {
         }
     }
 
-    /// Keeps the first failure for the end of the turn. A panic leaves at once,
-    /// whatever failed before it.
+    /// ERR-8, CRUN-6. A lifecycle failure outranks a run fault. A panic leaves at once.
     fn fail(&mut self, failure: Box<Failure>) -> Result<(), Box<Failure>> {
         if failure.code == Failure::PANIC {
             return Err(failure);
         }
-        self.failed.get_or_insert(failure);
+        let prior = self.failed.as_ref().map(|first| first.phase);
+        if prior.is_none() || (prior == Some(Phase::Run) && failure.phase != Phase::Run) {
+            self.failed = Some(failure);
+        }
         Ok(())
     }
 
