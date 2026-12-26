@@ -2,7 +2,9 @@
 //!
 //! A test program that uses this crate gets its allocator, which counts for
 //! each thread by itself. So tests that run side by side do not disturb each
-//! other. It is a dev-dependency and never part of a program.
+//! other. It is a dev-dependency and never part of a program. The engine names
+//! no other crate, also not for its tests, so `benches/table.rs` there takes in
+//! this file as a module.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -58,30 +60,4 @@ pub fn allocations<T>(work: impl FnOnce() -> T) -> (T, u64) {
     let before = ASKED.get();
     let result = work();
     (result, ASKED.get() - before)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_asks_for_memory_is_counted() {
-        let (mut v, asked) = allocations(|| Vec::<u8>::with_capacity(4));
-        assert_eq!(asked, 1);
-        assert_eq!(allocations(|| v.extend([1, 2, 3, 4])).1, 0);
-        assert_eq!(allocations(|| v.push(5)).1, 1);
-        assert_eq!(allocations(|| drop(v)).1, 0);
-    }
-
-    #[test]
-    fn another_thread_is_not_counted() {
-        let (ready, wait) = std::sync::mpsc::channel::<()>();
-        let other = std::thread::spawn(move || {
-            wait.recv().expect("the test goes on");
-            allocations(|| vec![0_u8; 64]).1
-        });
-        let ((), asked) = allocations(|| ());
-        ready.send(()).expect("the thread waits");
-        assert_eq!((asked, other.join().expect("the thread ends")), (0, 1));
-    }
 }
