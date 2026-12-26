@@ -243,22 +243,13 @@ fn a_failure_names_the_right_eval_on_one_line() {
         test one { eval div0([0]); eval div0([1]) }\n\
         test two { eval div0([1]); eval div0([0]) }\n";
     let directory = scratch();
-    let file = directory.path().join("m.hgl");
     // LEX-4, LEX-6 require separate lines. Compile with line breaks,
     // then give the driver a source map with the same byte offsets
     // but both statements on one line.
-    fs::write(&file, source.replace(';', "\n")).unwrap();
-    let arguments = arguments(&file, &directory.path().join("w"));
-    let (_, prepared) = Checked::prepare(&arguments);
-    let mut sources = SourceMap::new();
-    let id = sources.add("m.hgl", source).unwrap();
-    assert_eq!(id, prepared.report.cases[0].file);
-    let checked = Checked {
-        output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
-        report: prepared.report,
-        sources,
-        arguments,
-    };
+    let mut checked = Checked::from_source(directory.path(), &source.replace(';', "\n"));
+    checked.sources = SourceMap::new();
+    let id = checked.sources.add("m.hgl", source).unwrap();
+    assert_eq!(id, checked.report.cases[0].file);
     let (_, ran) = checked.run(&checked.output).unwrap();
     assert_eq!(ran.len(), 2);
     for ((outcome, ending), (line, column)) in ran.iter().zip([(3, 12), (4, 28)]) {
