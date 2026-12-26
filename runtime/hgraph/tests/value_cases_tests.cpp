@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -49,6 +50,8 @@ i64 whole(const str& s) { return value_cases::number_in<i64>(s, 10); }
 } // namespace
 
 TEST_CASE("Value pairs shared with hgl-rust (OPS-2, NUM-6, FMT-5)") {
+    std::set<std::string> missing{"i64", "f64", "bool", "str", "date", "time",
+                                  "datetime", "civil_datetime", "duration"};
     std::istringstream lines{cases};
     std::string line;
     while (std::getline(lines, line)) {
@@ -64,34 +67,41 @@ TEST_CASE("Value pairs shared with hgl-rust (OPS-2, NUM-6, FMT-5)") {
         REQUIRE(fields.eof());
         const auto temporal = [](auto value) { return hglrt::format_default(value); };
         const auto& type = row[0];
+        const auto check = [&](auto read, auto print) {
+            check_pair(row, read, print);
+            missing.erase(type);
+        };
         if (type == "i64") {
-            check_pair(row, whole, [](i64 n) { return hglrt::convert_i64<str>(n); });
+            check(whole, [](i64 n) { return hglrt::convert_i64<str>(n); });
         } else if (type == "f64") {
-            check_pair(row, [](const str& s) {
+            check([](const str& s) {
                 return std::bit_cast<f64>(value_cases::number_in<std::uint64_t>(s, 16));
             }, [](f64 n) { return hglrt::convert_f64<str>(n); });
         } else if (type == "bool") {
-            check_pair(row, [](const str& s) { return s == "true"; },
-                       [](bool b) { return hglrt::convert_bool<str>(b); });
+            check([](const str& s) { return s == "true"; },
+                  [](bool b) { return hglrt::convert_bool<str>(b); });
         } else if (type == "str") {
-            check_pair(row, [](const str& s) { return s; }, [](const str& s) {
+            check([](const str& s) { return s; }, [](const str& s) {
                 str out;
                 hglrt::format_text(out, s, {" ", 0, '<'}, std::nullopt);
                 return out;
             });
         } else if (type == "date") {
-            check_pair(row, value_cases::date_of, temporal);
+            check(value_cases::date_of, temporal);
         } else if (type == "time") {
-            check_pair(row, value_cases::time_of, temporal);
+            check(value_cases::time_of, temporal);
         } else if (type == "datetime") {
-            check_pair(row, value_cases::datetime_of, temporal);
+            check(value_cases::datetime_of, temporal);
         } else if (type == "civil_datetime") {
-            check_pair(row, value_cases::civil_datetime_of,
-                       [](const hglrt::civil_datetime& t) { return hglrt::text_of(t); });
+            check(value_cases::civil_datetime_of,
+                  [](const hglrt::civil_datetime& t) { return hglrt::text_of(t); });
         } else if (type == "duration") {
-            check_pair(row, value_cases::micros_of, temporal);
+            check(value_cases::micros_of, temporal);
         } else {
             FAIL("unknown value type");
         }
+    }
+    for (const auto& type : missing) {
+        FAIL_CHECK("missing value pairs for " << type);
     }
 }

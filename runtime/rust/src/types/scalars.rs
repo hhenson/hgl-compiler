@@ -11,15 +11,38 @@ use hgl_value_rules::text;
 use super::{Compare, Reader, Value, Writer};
 use crate::stored::registered;
 
-/// Implement [`Value`] for a copyable scalar with `PartialEq`. Give its name
-/// and version, conversion to a word and checked conversion back, text
-/// appender, and optional key hash, comparison and text reader.
-/// The module and Rust type identify this provider independently of the
-/// display name. Invoke this macro in the declaring module.
+/// Implement [`Value`] for a copyable scalar with `PartialEq`. Give its
+/// display name, version and qualified declaration name, then conversion
+/// to a word and checked conversion back, text appender, and optional
+/// key hash, comparison and text reader.
+///
+/// Use the same qualified name across builds and providers of one
+/// declaration. Rust module paths omit local scopes (DESIGN §12).
+///
+/// ```
+/// use hgl_engine::{scalar, types::Value};
+/// #[derive(Clone, Copy, PartialEq)]
+/// struct Price(u64);
+/// scalar!(Price, "price", 1, market::Price,
+///     |p: Price| p.0, |word| Some(Price(word)),
+///     |out: &mut String, p: Price| out.push_str(&p.0.to_string()), None, None, None);
+/// assert_eq!(Price::IDENTITY, "market::Price");
+/// ```
+///
+/// A display name and version alone cannot distinguish two local types.
+///
+/// ```compile_fail
+/// use hgl_engine::scalar;
+/// #[derive(Clone, Copy, PartialEq)]
+/// struct Price(u64);
+/// scalar!(Price, "price", 1, |p: Price| p.0, |word| Some(Price(word)),
+///     |_: &mut String, _: Price| (), None, None, None);
+/// ```
 #[macro_export]
 macro_rules! scalar {
-    ($ty:ty, $($args:tt)*) => {
-        $crate::scalar!(@define concat!(module_path!(), "::", stringify!($ty)), $ty, $($args)*);
+    ($ty:ty, $name:expr, $version:expr, $root:ident $(:: $part:ident)+, $($args:tt)*) => {
+        $crate::scalar!(@define concat!(stringify!($root), $("::", stringify!($part)),+),
+            $ty, $name, $version, $($args)*);
     };
     (@define $identity:expr, $ty:ty, $name:expr, $version:expr, $pack:expr, $unpack:expr, $print:expr,
      $hash:expr, $order:expr, $parse:expr $(,)?) => {

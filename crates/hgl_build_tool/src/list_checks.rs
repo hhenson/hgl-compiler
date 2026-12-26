@@ -61,6 +61,11 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
+        krate: "hgl_engine",
+        program: Program::Test("types"),
+        tests: &["shared_value_pairs"],
+    },
+    Check {
         krate: "hgl_analyser",
         program: Program::Test("layers"),
         tests: &["the_analyser_matches_its_layer_table"],

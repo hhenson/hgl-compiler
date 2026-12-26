@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering::{self, Equal, Greater, Less};
+use std::collections::BTreeSet;
 
 use hgl_engine::memory::{Stamped, Stored};
 use hgl_engine::types::{Str, TypeDef, Value, put, view};
@@ -17,6 +18,7 @@ scalar!(
     Price,
     "price",
     2,
+    market::Price,
     |p: Price| p.0.cast_unsigned(),
     |w: u64| Some(Price(w.cast_signed())),
     |out, p: Price| text::i64_text(out, p.0),
@@ -26,7 +28,7 @@ scalar!(
 );
 
 value_struct! {
-    struct Instrument, 1 {
+    struct Instrument, 1, market::Instrument {
         symbol: Str,
         venue: Str,
         price: Price,
@@ -35,7 +37,7 @@ value_struct! {
     }
 }
 
-value_struct! { struct Quote, 1 { bid: Price, ask: Vec<(Str, f64)> } }
+value_struct! { struct Quote, 1, market::Quote { bid: Price, ask: Vec<(Str, f64)> } }
 
 fn layout<T: Value>(value: &T) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -283,13 +285,14 @@ fn keys_order_and_text_follow_the_parts() {
 #[test]
 fn nominal_scalars_keep_their_origin_across_the_layout() {
     macro_rules! price {
-        ($mask:expr) => {
+        ($origin:ident, $mask:expr) => {
             #[derive(Clone, Copy, PartialEq, PartialOrd)]
-            pub(super) struct Price(pub(super) u64);
+            pub(crate) struct Price(pub(crate) u64);
             hgl_engine::scalar!(
                 Price,
                 "price",
                 1,
+                $origin::Price,
                 |p: Price| p.0 ^ $mask,
                 |word| Some(Price(word ^ $mask)),
                 |out: &mut String, p: Price| out.push_str(&p.0.to_string()),
@@ -300,11 +303,30 @@ fn nominal_scalars_keep_their_origin_across_the_layout() {
         };
     }
     mod a {
-        price!(0_u64);
+        price!(a, 0_u64);
     }
     mod b {
-        price!(1_u64);
+        price!(b, 1_u64);
     }
+    // The two local declarations even share the Rust module and spelling.
+    let local = {
+        price!(bid, 0_u64);
+        layout(&Price(5))
+    };
+    {
+        price!(ask, 1_u64);
+        let typed = view::<Price>(&local).map(|price| price.0);
+        let erased = (TypeDef::of::<Price>().view)(&local).is_some();
+        assert_eq!((typed, erased), (None, false));
+    }
+
+    // A second provider of the same declaration can read the layout
+    // even though it lives elsewhere in Rust.
+    mod client {
+        price!(bid, 0_u64);
+    }
+    assert_eq!(view::<client::Price>(&local).unwrap().0, 5);
+
     let first = TypeDef::of::<a::Price>();
     let second = TypeDef::of::<b::Price>();
     assert_eq!(first.name, second.name);
@@ -330,6 +352,7 @@ fn ordered_composites_use_equivalence_even_with_a_more_specific_part_equality() 
         Tagged,
         "tagged",
         1,
+        ranking::Tagged,
         |t: Tagged| t.0,
         |word| Some(Tagged(word)),
         |out: &mut String, t: Tagged| out.push_str(&t.0.to_string()),
@@ -337,8 +360,8 @@ fn ordered_composites_use_equivalence_even_with_a_more_specific_part_equality() 
         Some(|a, b| Some((a.0 >> 1).cmp(&(b.0 >> 1)))),
         None
     );
-    value_struct! { struct Ranked, 1 { item: Tagged } }
-    value_struct! { struct Unordered, 1 { item: Tagged, extra: Option<i64> } }
+    value_struct! { struct Ranked, 1, ranking::Ranked { item: Tagged } }
+    value_struct! { struct Unordered, 1, ranking::Unordered { item: Tagged, extra: Option<i64> } }
 
     fn equivalent<T: Value>(a: T, b: T) {
         assert_eq!(T::ORDER.unwrap()(&a, &b), Some(Equal));
@@ -419,11 +442,21 @@ fn order_law_detects_a_cycle_and_checks_ordered_composites() {
 #[test]
 fn equal_shape_and_display_name_do_not_make_one_type() {
     mod a {
-        hgl_engine::value_struct! { pub(super) struct Point, 1 { pub(super) x: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 1, a::Point { pub(super) x: i64 } }
     }
     mod b {
-        hgl_engine::value_struct! { pub(super) struct Point, 1 { pub(super) x: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 1, b::Point { pub(super) x: i64 } }
     }
+    let local = {
+        value_struct! { struct Point, 1, left::Point { x: i64 } }
+        layout(&Point { x: 7 })
+    };
+    {
+        value_struct! { struct Point, 1, right::Point { x: i64 } }
+        assert!(view::<Point>(&local).is_none());
+        assert!((TypeDef::of::<Point>().view)(&local).is_none());
+    }
+
     let point = a::Point { x: 7 };
     assert_eq!(point.text(), b::Point { x: 7 }.text());
     let bytes = layout(&point);
@@ -441,6 +474,7 @@ fn empty_text_does_not_erase_a_tuple_position() {
         Blank,
         "blank",
         1,
+        text::Blank,
         |_| 0,
         |_| Some(Blank),
         |_, _| (),
@@ -470,10 +504,10 @@ fn position_twelve_participates_in_the_layout_text_and_order() {
 #[test]
 fn changing_a_child_of_the_same_width_invalidates_the_header() {
     mod old {
-        hgl_engine::value_struct! { pub(super) struct Row, 1, "sample::Row" { pub(super) n: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Row, 1, sample::Row { pub(super) n: i64 } }
     }
     mod new {
-        hgl_engine::value_struct! { pub(super) struct Row, 1, "sample::Row" { pub(super) n: bool } }
+        hgl_engine::value_struct! { pub(super) struct Row, 1, sample::Row { pub(super) n: bool } }
     }
     let integer = layout(&old::Row { n: 1 });
     let flag = layout(&new::Row { n: true });
@@ -500,13 +534,13 @@ fn definition_and_layout_are_checked_before_lending_bytes() {
     // A field renamed or a version raised leaves the byte count alone.
     // Even when nested it must invalidate an old header.
     mod first {
-        hgl_engine::value_struct! { pub(super) struct Point, 1, "geometry::Point" { pub(super) x: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 1, geometry::Point { pub(super) x: i64 } }
     }
     mod renamed {
-        hgl_engine::value_struct! { pub(super) struct Point, 1, "geometry::Point" { y: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 1, geometry::Point { y: i64 } }
     }
     mod raised {
-        hgl_engine::value_struct! { pub(super) struct Point, 2, "geometry::Point" { x: i64 } }
+        hgl_engine::value_struct! { pub(super) struct Point, 2, geometry::Point { x: i64 } }
     }
     assert_eq!(first::Point::IDENTITY, renamed::Point::IDENTITY);
     assert_eq!(first::Point::IDENTITY, raised::Point::IDENTITY);
@@ -575,7 +609,8 @@ fn scalar_and_text_sizes() {
     assert_eq!(size_of::<Instrument>(), 80);
 }
 
-fn check_pair<T: Value>(row: &[&str], read: impl Fn(&str) -> T) {
+fn check_pair<T: Value>(row: &[&str], read: impl Fn(&str) -> T) -> &'static str {
+    assert_eq!(T::NAME, row[0]);
     let (a, b) = (read(row[1]), read(row[2]));
     assert_eq!(a.equal(&b), row[3].parse::<bool>().unwrap(), "{row:?}");
     let order = match T::ORDER.unwrap()(&a, &b) {
@@ -592,12 +627,25 @@ fn check_pair<T: Value>(row: &[&str], read: impl Fn(&str) -> T) {
     {
         assert_eq!(hash(&a), hash(&b), "{row:?}");
     }
+    T::NAME
 }
 
 /// TYPE-1, OPS-2, OPS-3, NUM-5, NUM-6, OPS-6 and FMT-5. Both targets
 /// check the same outcomes, never the same implementation of a hash.
 #[test]
 fn shared_value_pairs() {
+    // Count only groups for which check_pair actually ran.
+    let mut missing = BTreeSet::from([
+        i64::NAME,
+        f64::NAME,
+        bool::NAME,
+        Str::NAME,
+        Date::NAME,
+        Time::NAME,
+        DateTime::NAME,
+        CivilDateTime::NAME,
+        Duration::NAME,
+    ]);
     let cases = include_str!("../../hgraph/tests/value_cases.inc");
     for line in cases
         .lines()
@@ -609,7 +657,7 @@ fn shared_value_pairs() {
         }
         let row: Vec<_> = line.split(';').collect();
         assert_eq!(row.len(), 7);
-        match row[0] {
+        let checked = match row[0] {
             "i64" => check_pair(&row, |s| s.parse::<i64>().unwrap()),
             "f64" => check_pair(&row, |s| {
                 f64::from_bits(u64::from_str_radix(s, 16).unwrap())
@@ -624,6 +672,8 @@ fn shared_value_pairs() {
             }),
             "duration" => check_pair(&row, |s| Duration::from_micros(s.parse().unwrap())),
             _ => panic!("unknown type in {line}"),
-        }
+        };
+        missing.remove(checked);
     }
+    assert!(missing.is_empty(), "missing value pairs for {missing:?}");
 }

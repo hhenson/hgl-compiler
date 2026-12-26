@@ -125,25 +125,29 @@ impl<T: Value> Value for Vec<T> {
 
 /// One definition of a concrete struct. The generated view is a tuple of
 /// the fields' views in declaration order. The type itself owns its fields.
-/// TYPE-3 identity defaults to the defining module and struct name. To
-/// preserve a declaration across providers, supply its stable qualified
-/// name after the version, as in `struct Point, 1, "geometry::Point"`.
+/// For TYPE-3 identity, supply the declaration's stable qualified name
+/// after the version, even when the provider is local to a function.
 ///
 /// ```
 /// use hgl_engine::{value_struct, types::Value};
-/// value_struct! { struct Point, 1 { x: i64, y: i64 } }
+/// value_struct! { struct Point, 1, geometry::Point { x: i64, y: i64 } }
 /// assert_eq!(Point { x: 2, y: 3 }.text(), "Point(x: 2, y: 3)");
+/// ```
+///
+/// ```compile_fail
+/// use hgl_engine::value_struct;
+/// value_struct! { struct Point, 1 { x: i64, y: i64 } }
 /// ```
 #[macro_export]
 macro_rules! value_struct {
-    ($(#[$attr:meta])* $vis:vis struct $name:ident, $version:literal $(, $identity:literal)? {
+    ($(#[$attr:meta])* $vis:vis struct $name:ident, $version:literal, $root:ident $(:: $part:ident)+ {
         $($(#[$fa:meta])* $fv:vis $field:ident: $ty:ty),* $(,)?
     }) => {
         $(#[$attr])*
         #[derive(Clone)]
         $vis struct $name { $($(#[$fa])* $fv $field: $ty,)* }
         impl $crate::types::Value for $name {
-            const IDENTITY: &'static str = $crate::value_struct!(@identity $name $(, $identity)?);
+            const IDENTITY: &'static str = concat!(stringify!($root), $("::", stringify!($part)),+);
             $crate::value_struct!(@product stringify!($name), $version, false,
                 $($field: $ty => stringify!($field)),*);
 
@@ -153,8 +157,6 @@ macro_rules! value_struct {
             }
         }
     };
-    (@identity $name:ident) => { concat!(module_path!(), "::", stringify!($name)) };
-    (@identity $name:ident, $identity:literal) => { $identity };
     (@product $name:expr, $version:expr, $tuple:expr,
         $($field:tt: $ty:ty => $label:expr),*) => {
         const NAME: &'static str = $name;

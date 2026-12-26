@@ -26,7 +26,7 @@ fn fingerprint_reuses_repeated_children() {
         ($name:ident, $child:ty) => {
             value_struct! {
                 #[derive(Default)]
-                struct $name, 1 {
+                struct $name, 1, repeated::$name {
                     a: Vec<$child>, b: Vec<$child>, c: Vec<$child>, d: Vec<$child>,
                     e: Vec<$child>, f: Vec<$child>, g: Vec<$child>, h: Vec<$child>,
                 }
