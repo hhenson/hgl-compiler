@@ -192,7 +192,7 @@ pub(super) struct BuiltProgram {
 
 impl BuildSession {
     fn open(
-        roots: &[SourcePath],
+        (roots, paths): (&[SourcePath], &[SourcePath]),
         keep: Option<&Path>,
         debug: bool,
         clean: bool,
@@ -201,7 +201,7 @@ impl BuildSession {
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
         let cache = build::cache()?;
-        let workspace = Workspace::open(keep, roots, &cache, debug)?;
+        let workspace = Workspace::open(keep, roots, &cache, debug)?.protect(paths)?;
         let previous = PreviousBuild::read(&workspace);
         let previous = if clean {
             clean::workspace(&workspace, previous.as_ref())?;
@@ -309,7 +309,6 @@ impl BuildSession {
 
     /// Withdraws the runnable stamp before checking or writing a new build.
     pub(super) fn begin(&self) -> Result<(), String> {
-        self.workspace.check_stamps(self.inputs.paths())?;
         PreviousBuild::invalidate(&self.workspace, self.previous.as_ref())
     }
 
@@ -345,8 +344,7 @@ impl BuildSession {
             Some(stems) => BuildPlan::debug_tests(output, stems)?,
             None => BuildPlan::program(output, program.tests.is_some()),
         };
-        self.workspace
-            .check_outputs(output, &plan, self.inputs.paths())?;
+        self.workspace.check_outputs(output, &plan)?;
         providers.check_headers()?;
         let ninja = self.toolchain.ninja()?;
         let description = self.toolchain.prepare(

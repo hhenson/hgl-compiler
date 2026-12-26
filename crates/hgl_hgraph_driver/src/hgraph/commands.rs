@@ -114,13 +114,13 @@ impl<'a> BuildRequest<'a> {
         inputs: &ProgramSources,
         interrupt: &Interrupt,
     ) -> Result<(BuildSession, String), String> {
-        let session = self.open(interrupt)?;
+        let session = self.open(inputs.trees.paths(), interrupt)?;
         self.with_key(session, inputs)
     }
 
-    fn open(&self, interrupt: &Interrupt) -> Result<BuildSession, String> {
+    fn open(&self, paths: &[SourcePath], interrupt: &Interrupt) -> Result<BuildSession, String> {
         BuildSession::open(
-            self.roots,
+            (self.roots, paths),
             self.keep,
             self.debug,
             self.clean,
@@ -144,13 +144,19 @@ impl<'a> BuildRequest<'a> {
         paths: Option<&[SourcePath]>,
         interrupt: &Interrupt,
     ) -> Result<BuildStart, ExitCode> {
-        let session = self.open(interrupt);
-        interrupt.check().map_err(build_error)?;
-        let inputs = match paths {
-            Some(paths) => ProgramSources::read_paths(paths),
-            None => ProgramSources::read(self.roots),
+        // Discover once before opening can clean or invalidate a stamp.
+        // Keep the paths even if reading a later source fails (#3476).
+        let discovered;
+        let paths = match paths {
+            Some(paths) => paths,
+            None => {
+                discovered = hgl_driver::source::discover_sources(self.roots, |_, _, _| {})?;
+                &discovered
+            }
         };
-        let inputs = match inputs {
+        let session = self.open(paths, interrupt);
+        interrupt.check().map_err(build_error)?;
+        let inputs = match ProgramSources::read_paths(paths) {
             Ok(inputs) => inputs,
             Err(status) => {
                 if let Ok(session) = session {
@@ -480,7 +486,7 @@ fn legacy_debug(
     let app = runnable_application(&program, &chosen, true)?;
     let directory = debug_session(directory).map_err(build_error)?;
     let mut session = BuildSession::open(
-        request.roots,
+        (request.roots, inputs.trees.paths()),
         Some(directory.path()),
         true,
         false,

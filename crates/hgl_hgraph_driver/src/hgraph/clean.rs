@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::build::{LOCK, MANIFEST_HEADERS, Workspace};
+use super::build::{LOCK, MANIFEST_HEADERS, SourceIndex, Workspace};
 use super::stamp::{PreviousBuild, STAMP_FILES};
 
 const COMPILE_COMMANDS: &str = "compile_commands.json";
@@ -18,7 +18,7 @@ pub(super) fn workspace(
     workspace: &Workspace,
     previous: Option<&PreviousBuild>,
 ) -> Result<(), String> {
-    clean(&workspace.directory, previous)
+    clean(&workspace.directory, previous, &workspace.inputs)
         .map_err(|error| format!("cannot clean {}: {error}", workspace.directory.display()))
 }
 
@@ -139,7 +139,7 @@ fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
-fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
+fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) -> io::Result<()> {
     // Check every output directory before inspecting children. Never follow a
     // directory link into a source tree, a shared native cache or another build.
     for dir in [
@@ -289,6 +289,11 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
+        // Check the entire removal list before deleting even the first
+        // verified product. Ninja logs can also be source files (#3476).
+        inputs
+            .check(path, "clean output")
+            .map_err(io::Error::other)?;
     }
     remove_files(&recorded_products)?;
     remove_files(&generated_sources)?;
@@ -299,6 +304,10 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
+        super::clean(root, previous, &SourceIndex::default())
+    }
 
     fn write_manifest(root: &Path) {
         fs::write(

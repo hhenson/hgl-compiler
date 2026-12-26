@@ -19,7 +19,10 @@
 //! The caller publishes a content stamp after Ninja succeeds. The stamp
 //! covers the objects and the executables needed to reuse the build.
 
+mod index;
 mod progress;
+
+pub(super) use index::SourceIndex;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -38,7 +41,6 @@ use super::providers::{Files, Providers, inputs_path, provider_source};
 use super::{
     DEBUG_SOURCES,
     application::Stop,
-    inputs::check_output,
     sdk::{Description, last_lines},
     stamp::{Stamp, file_digest},
 };
@@ -331,6 +333,8 @@ pub(super) struct Workspace {
     pub(super) directory: PathBuf,
     /// The lock, let go when it is dropped.
     _lock: fs::File,
+    /// Source identities shared by clean, stamp invalidation and generation.
+    pub(super) inputs: SourceIndex,
 }
 
 impl Workspace {
@@ -361,41 +365,32 @@ impl Workspace {
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         let lock = lock(&directory)?;
-        let workspace = Workspace {
+        Ok(Workspace {
             directory,
             _lock: lock,
-        };
-        // A toolchain or source read failure can invalidate stamps before
-        // the full set of discovered files is available (#3476).
-        let explicit: Vec<_> = roots
-            .iter()
-            .filter(|root| root.path.is_file())
-            .cloned()
-            .collect();
-        workspace.check_stamps(&explicit)?;
-        Ok(workspace)
+            inputs: SourceIndex::default(),
+        })
     }
 
-    /// Both stamp paths can change when permission to reuse is withdrawn.
-    pub(super) fn check_stamps(&self, inputs: &[SourcePath]) -> Result<(), String> {
-        if !inputs.is_empty() {
-            for name in super::stamp::STAMP_FILES {
-                check_output(&self.directory.join(name), inputs, "build stamp")?;
-            }
+    /// Protect the complete discovery result before a clean, SDK error or
+    /// source read failure can remove a file (#3476).
+    pub(super) fn protect(mut self, paths: &[SourcePath]) -> Result<Self, String> {
+        self.inputs = SourceIndex::new(paths)?;
+        for name in super::stamp::STAMP_FILES {
+            self.inputs
+                .check(&self.directory.join(name), "build stamp")?;
         }
-        Ok(())
+        Ok(self)
     }
 
     /// Check the complete plan before replacing generated files or removing
     /// unverified artifacts. The workspace stays locked through the build.
-    pub(super) fn check_outputs(
-        &self,
-        output: &Output,
-        plan: &BuildPlan,
-        inputs: &[SourcePath],
-    ) -> Result<(), String> {
-        let check = |name: &str| check_output(&self.directory.join(name), inputs, "build output");
-        check_output(&self.manifest(), inputs, "build manifest")?;
+    pub(super) fn check_outputs(&self, output: &Output, plan: &BuildPlan) -> Result<(), String> {
+        let check = |name: &str| {
+            self.inputs
+                .check(&self.directory.join(name), "build output")
+        };
+        self.inputs.check(&self.manifest(), "build manifest")?;
         for file in &output.files {
             check(&file.path)?;
         }
@@ -1033,12 +1028,17 @@ mod tests {
         for name in crate::hgraph::stamp::STAMP_FILES {
             let stamp = root.join(name);
             fs::hard_link(&source, &stamp).unwrap();
-            let opened = Workspace::open(Some(root), &inputs, root, false);
+            let opened = Workspace::open(Some(root), &inputs, root, false)
+                .unwrap()
+                .protect(&inputs);
             assert!(matches!(opened, Err(reason) if reason.contains("would overwrite input")));
             assert_eq!(fs::read(&stamp).unwrap(), b"module demo");
             fs::remove_file(stamp).unwrap();
         }
-        Workspace::open(Some(root), &inputs, root, false).unwrap();
+        Workspace::open(Some(root), &inputs, root, false)
+            .unwrap()
+            .protect(&inputs)
+            .unwrap();
     }
 
     #[test]
