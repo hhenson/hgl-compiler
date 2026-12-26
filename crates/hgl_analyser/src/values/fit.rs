@@ -516,27 +516,29 @@ impl<'a> Typer<'a> {
         report: Diagnostic,
         types: impl IntoIterator<Item = &'t Type>,
     ) {
-        if self.modes.admitting_branch() && {
-            let condition = self.env.declaration.written_condition(self.env.program);
-            let own = self.env.generic_locations();
-            let memberships = self.finite_domains().memberships();
-            let has_bound = |part: &Type| {
-                let stated_struct = self.flow.stated_structs().iter().any(
+        if let Some(memberships) = self.modes.branch_memberships()
+            && {
+                let condition = self.env.declaration.written_condition(self.env.program);
+                let own = self.env.generic_locations();
+                let has_bound = |part: &Type| {
+                    let stated_struct = self.flow.stated_structs().iter().any(
                     |(of, _)| matches!(of, StatedOf::Type(of) if same_type(of, part) == Some(true)),
                 );
-                let finite = match part {
-                    Type::Parameter { at, .. } if own.contains(at) => condition
-                        .as_ref()
-                        .is_some_and(|condition| self.type_bound(condition, *at, &own).is_some()),
-                    _ => false,
+                    let finite = match part {
+                        Type::Parameter { at, .. } if own.contains(at) => {
+                            condition.as_ref().is_some_and(|condition| {
+                                self.type_bound(condition, *at, &own).is_some()
+                            })
+                        }
+                        _ => false,
+                    };
+                    stated_struct || finite
                 };
-                stated_struct || finite
-            };
-            types.into_iter().any(|ty| {
-                memberships.iter().any(|(at, _)| names_one_of(ty, &[*at]))
-                    || ty.any_part(&has_bound, &|_| false)
-            })
-        } {
+                types
+                    .into_iter()
+                    .any(|ty| names_one_of(ty, memberships) || ty.any_part(&has_bound, &|_| false))
+            }
+        {
             self.report_branch_admission(report);
         } else {
             self.results.diagnostics.emit(report);

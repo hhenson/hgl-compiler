@@ -16,7 +16,7 @@ use crate::values::fit::{is_or_inherits, whole};
 use crate::values::modes::Modes;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Location};
 
 impl Typer<'_> {
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
@@ -252,6 +252,14 @@ impl Typer<'_> {
             return;
         }
         let admit = admit && self.env.inputs.arguments.is_none();
+        let memberships = admit.then(|| {
+            self.modes.branch_memberships().cloned().unwrap_or_else(|| {
+                self.finite_domains()
+                    .parameter_memberships()
+                    .map(|(at, _)| at)
+                    .collect()
+            })
+        });
         for part in parts {
             let tests_value = |inner: SourceUse| {
                 inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
@@ -265,7 +273,9 @@ impl Typer<'_> {
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
             self.with_position(Modes::NAMING_TESTS, true, |typer| {
-                typer.with_position(Modes::ADMITTING_BRANCH, admit, |typer| read(typer, &part));
+                typer.with_position(Modes::BRANCH_MEMBERSHIPS, memberships.clone(), |typer| {
+                    read(typer, &part);
+                });
             });
             let kept = self.results.branch_admissions_since(&mark.results);
             self.take_back(mark, false);
@@ -281,14 +291,6 @@ impl Typer<'_> {
                 }
             }
         }
-    }
-
-    /// Report a declaration check and keep it across a deferred-arm read.
-    pub(in crate::values) fn report_branch_admission(&mut self, report: Diagnostic) {
-        if self.modes.admitting_branch() {
-            self.results.record_branch_admission(&report);
-        }
-        self.results.diagnostics.emit(report);
     }
 
     /// [`Typer::name_tests`] of a whole body whose declaration takes a type

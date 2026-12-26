@@ -436,6 +436,8 @@ impl<'a> Typer<'a> {
             return (unread, Outcome::Value(Type::Unknown), node.used);
         };
         let otherwise = node.branch(false);
+        let branches = (&then, otherwise.as_ref());
+        let place = (expected, value_use, fit);
         let guard = ungrouped(condition.clone());
         let loop_pack_guard =
             super::tables::loop_pack_guard(self.env.program, guard.owner, guard.used);
@@ -459,33 +461,18 @@ impl<'a> Typer<'a> {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
                     // An unresolved guard leaves both alternatives to its instance.
-                    let branches = (&then, otherwise.as_ref());
-                    return self.instance_branches(
-                        kind,
-                        branches,
-                        (expected, value_use, fit),
-                        node,
-                        admit,
-                    );
+                    return self.instance_branches(kind, branches, place, node, admit);
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
-                let branches = (&then, otherwise.as_ref());
-                return self.instance_branches(
-                    kind,
-                    branches,
-                    (expected, value_use, fit),
-                    node,
-                    false,
-                );
+                return self.instance_branches(kind, branches, place, node, false);
             };
             Some(selected)
         } else if self.instance_field_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
-            let branches = (&then, otherwise.as_ref());
             // GEN-7j: start a declaration read where this field guard
             // encloses a pack guard, or continue one already in progress.
             let admit = admit
@@ -498,13 +485,7 @@ impl<'a> Typer<'a> {
                             part.guard()
                                 .is_some_and(|guard| Self::holds_pack_membership(&guard))
                         }));
-            return self.instance_branches(
-                ExprKind::Unread,
-                branches,
-                (expected, value_use, fit),
-                node,
-                admit,
-            );
+            return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
             // checked in the pass's lexical scope before it is folded: the
@@ -534,26 +515,17 @@ impl<'a> Typer<'a> {
                     }
                     self.active_field_condition(&condition)
                 });
-            if selected.is_none() && loop_pack_guard {
-                // GEN-7j: hold projected arm types until the instance
-                // has checked the guard in the loop's concrete scope.
-                if self.env.inputs.arguments.is_none() {
-                    self.defer_use(&guard, Entry::Pass, guard.at());
-                }
-                if !self.flow.field_passes().is_empty() || !self.flow.field_names().is_empty() {
-                    checked_condition.get_or_insert_with(|| self.condition(&condition));
-                    if self.condition_needs_instance(&guard) {
-                        let branches = (&then, otherwise.as_ref());
-                        let place = (expected, value_use, fit);
-                        return self.instance_branches(
-                            ExprKind::DeferredPackCondition,
-                            branches,
-                            place,
-                            node,
-                            admit,
-                        );
-                    }
-                }
+            if selected.is_none()
+                && loop_pack_guard
+                && self.defer_field_pack_guard(&guard, &condition, &mut checked_condition)
+            {
+                return self.instance_branches(
+                    ExprKind::DeferredPackCondition,
+                    branches,
+                    place,
+                    node,
+                    admit,
+                );
             }
             selected
         };
@@ -1189,6 +1161,25 @@ impl<'a> Typer<'a> {
         }
         self.results.collect_written(outer_written);
         pass_block(statements, at)
+    }
+
+    /// GEN-7j: hold projected arm types until the instance has checked the
+    /// guard in the loop's concrete scope. Where a field pass is pending,
+    /// read the guard for its declaration-time checks before deferring its arms.
+    fn defer_field_pack_guard(
+        &mut self,
+        guard: &SourceUse,
+        condition: &SourceUse,
+        checked: &mut Option<Expr>,
+    ) -> bool {
+        if self.env.inputs.arguments.is_none() {
+            self.defer_use(guard, Entry::Pass, guard.at());
+        }
+        if self.flow.field_passes().is_empty() && self.flow.field_names().is_empty() {
+            return false;
+        }
+        checked.get_or_insert_with(|| self.condition(condition));
+        self.condition_needs_instance(guard)
     }
 
     /// An `if` whose branch only an instance selects. Read its arms for

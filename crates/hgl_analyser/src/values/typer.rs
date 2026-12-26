@@ -13,7 +13,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use super::candidates::Selecting;
 use super::env::Env;
@@ -153,6 +153,14 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// Report a declaration check and keep it across a deferred-arm read.
+    pub(super) fn report_branch_admission(&mut self, report: Diagnostic) {
+        if self.modes.admitting_branch() {
+            self.results.record_branch_admission(&report);
+        }
+        self.results.diagnostics.emit(report);
+    }
+
     /// True when the function acknowledges the warning `code` (ERR-10):
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
