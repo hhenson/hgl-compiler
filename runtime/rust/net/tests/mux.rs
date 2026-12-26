@@ -37,7 +37,7 @@ fn connect(a: &mut Mux, b: &mut Mux) -> ChannelId {
 }
 
 // #3530.3–4. One byte per 16 ns. Start arrivals inside partial writes.
-fn load(large: usize) {
+fn load(large: usize, reserved: bool) {
     const SMALL: usize = 20;
     const SIZE: usize = 64 << 20;
     const PERIOD: usize = 250_000; // 4 ms
@@ -50,16 +50,22 @@ fn load(large: usize) {
     let block = s.block_bytes;
     let bound = s.queue_bytes + large * block + SMALL * (HEADER + 32);
     assert!(bound < PERIOD);
-    // Each small stream owns one slot. The measured byte bound must
-    // return it before that stream's next scheduled arrival.
-    let slots = UrgentSlots {
-        count: SMALL as u32,
-        drain: Duration::from_nanos(bound as u64 * 16),
-        extra: Duration::ZERO,
-    };
-    slots
-        .admit(SMALL as u32, Duration::from_nanos(PERIOD as u64 * 16))
-        .unwrap();
+    if reserved {
+        // One slot per small sender, returned before the next scheduled arrival.
+        let slots = UrgentSlots {
+            count: SMALL as u32,
+            drain: Duration::from_nanos(bound as u64 * 16),
+            extra: Duration::ZERO,
+        };
+        slots
+            .admit(
+                &mut a,
+                SMALL as u32,
+                Duration::from_nanos(PERIOD as u64 * 16),
+                32,
+            )
+            .unwrap();
+    }
     let pattern: Vec<_> = (0..large)
         .map(|i| {
             (0..65536 + block)
@@ -85,7 +91,12 @@ fn load(large: usize) {
         let now = time(elapsed);
         if elapsed == next && sent.iter().any(|&v| v < SIZE) {
             for &id in &ids[large..] {
-                a.ready(now, id).unwrap();
+                if reserved {
+                    a.ready_urgent(now, id).unwrap();
+                } else {
+                    a.ready(now, id).unwrap();
+                }
+                // A duplicate notification must not buy a second turn.
                 a.ready(now, id).unwrap();
             }
             next += PERIOD;
@@ -159,7 +170,7 @@ fn load(large: usize) {
     let bulk = SIZE + SIZE.div_ceil(block - HEADER) * HEADER;
     assert_eq!(elapsed, large * bulk + SMALL * batches * (HEADER + 32));
     eprintln!(
-        "{large} bulk, {batches} batches, max {:?}, bound {:?}",
+        "reserved={reserved}, {large} bulk, {batches} batches, max {:?}, bound {:?}",
         time(longest),
         time(bound)
     );
@@ -167,12 +178,14 @@ fn load(large: usize) {
 
 #[test]
 fn twenty_periodic_senders_and_one_image() {
-    load(1);
+    load(1, false);
+    load(1, true);
 }
 
 #[test]
 fn two_images_share_the_remainder_equally() {
-    load(2);
+    load(2, false);
+    load(2, true);
 }
 
 fn small() -> Settings {
@@ -202,15 +215,16 @@ fn data(m: &mut Mux, expected: ChannelId, bytes: &[u8], more: bool) -> Vec<u8> {
 }
 
 fn undrained(m: &mut Mux, expected: ChannelId, len: usize, byte: u8) -> Vec<u8> {
+    full_turn(m, expected, len, byte, true)
+}
+
+fn full_turn(m: &mut Mux, expected: ChannelId, len: usize, byte: u8, more: bool) -> Vec<u8> {
     let mut out = vec![0; HEADER + len];
     let n = m
         .poll(NOW, &mut out, |id, buf| {
             assert_eq!((id, buf.len()), (expected, len));
             buf.fill(byte);
-            Fill {
-                written: len,
-                more: true,
-            }
+            Fill { written: len, more }
         })
         .unwrap();
     assert_eq!(n, Some(HEADER + len));
@@ -528,6 +542,77 @@ fn continuous_control_still_allows_a_data_turn() {
             Ok(Event::Data(id, b"x"))
         );
     }
+}
+
+// #3530.3, review 14336. A fresh burst after every urgent turn would
+// let four OPENs per period keep an ordinary sender waiting forever.
+#[test]
+fn urgent_turns_preserve_the_ordinary_control_quota() {
+    let s = Settings {
+        queue_bytes: 96,
+        control_bytes: HEADER,
+        control_burst: 8,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    let ordinary = connect(&mut a, &mut b);
+    let urgent = connect(&mut a, &mut b);
+    let ms = Duration::from_millis;
+    let period = ms(146);
+    let slots = UrgentSlots {
+        drain: ms(s.queue_bytes as u64),
+        ..UrgentSlots::default()
+    };
+    let urgent_bound = slots.admit(&mut a, 1, period, 1).unwrap();
+    for _ in 0..20 {
+        a.open(NOW).unwrap();
+    }
+    a.ready(NOW, ordinary).unwrap();
+    let mut out = [0; HEADER + 8];
+    for _ in 0..2 {
+        assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
+    }
+    let mut opens = 2;
+    let mut sent = 0;
+    let mut last = None;
+    // Drain one byte per ms. The last byte of each submitted record
+    // leaves after exactly the prefix now charged to the writer.
+    let total = 20 * HEADER + 6 * (HEADER + 1);
+    for t in 0..=total {
+        let now = Time(ms(t as u64));
+        if t > 0 {
+            a.drained(now, 1).unwrap();
+        }
+        if sent < 5 && now.0 == period * sent {
+            a.ready_urgent(now, urgent).unwrap();
+        }
+        while let Some(n) = a
+            .poll(now, &mut out, |_, buf| {
+                buf[0] = 1;
+                Fill {
+                    written: 1,
+                    more: false,
+                }
+            })
+            .unwrap()
+        {
+            let end = now.0 + ms(a.queued() as u64);
+            match record_channel(&out[..n]).unwrap() {
+                id if id == urgent => {
+                    assert!(end - period * sent <= urgent_bound);
+                    sent += 1;
+                }
+                id if id == ordinary => last = Some((end, opens)),
+                _ => opens += 1,
+            }
+        }
+    }
+    assert_eq!((opens, sent, a.queued()), (20, 5, 0));
+    let (end, ahead) = last.unwrap();
+    let bound = s.queue_bytes + s.control_burst * (HEADER + 12) + 6 * (HEADER + 1);
+    eprintln!("ordinary last={end:?} bound={bound} ms, {ahead} OPENs ahead");
+    assert!(end <= ms(bound as u64));
+    assert_eq!(ahead, s.control_burst);
 }
 
 // #3530.1–2. Valid serials cannot bypass the limits.
@@ -1463,29 +1548,38 @@ fn cumulative_receipts_unblock_six_offers_each_way() {
 fn delayed_urgent_slot_reuse_is_a_separate_admission_limit() {
     let ms = Duration::from_millis;
     let mut budget = UrgentSlots::default();
-    assert_eq!(budget.admit(20, ms(500)).unwrap(), ms(441));
+    assert_eq!(
+        budget
+            .admit(&mut pair(Settings::default()).0, 20, ms(500), 32)
+            .unwrap(),
+        ms(441)
+    );
     budget.drain = Duration::from_micros(50);
     budget.extra = Duration::from_micros(950);
-    assert!(budget.admit(20, ms(4)).is_err());
-    assert!(UrgentSlots { count: 0, ..budget }.admit(1, ms(20)).is_err());
+    let (mut a, mut b) = pair(Settings::default());
+    assert!(budget.admit(&mut a, 20, ms(4), 32).is_err());
+    assert!(
+        UrgentSlots { count: 0, ..budget }
+            .admit(&mut a, 1, ms(20), 32)
+            .is_err()
+    );
     assert!(
         UrgentSlots {
             extra: Duration::MAX,
             ..budget
         }
-        .admit(1, ms(20))
+        .admit(&mut a, 1, ms(20), 32)
         .is_err()
     );
     let period = ms(20);
-    let bound = budget.admit(20, period).unwrap();
-    let (mut a, mut b) = pair(Settings::default());
+    let bound = budget.admit(&mut a, 20, period, 32).unwrap();
     let ids: Vec<_> = (0..20).map(|_| connect(&mut a, &mut b)).collect();
     let mut free = NOW.after(ms(1));
     let mut longest = Duration::ZERO;
     for batch in 0..10 {
         let due = NOW.after(period * batch);
         for &id in &ids {
-            a.ready(free, id).unwrap();
+            a.ready_urgent(free, id).unwrap();
             let mut out = [0; 16384];
             let n = a
                 .poll(free, &mut out, |chosen, buf| {
@@ -1538,4 +1632,232 @@ fn progress_uses_control_turns_while_data_fits() {
     let msg = undrained(&mut a, id, 8, 9);
     checked(&mut b, &msg, Event::Data(id, &[9; 8]));
     receive_progress(&mut b, &receipt_record(&mut a));
+}
+
+// #3530.5, #3546.5, review 14293. Receipt of the answer at the other
+// end does not retire its charge here. It has nevertheless left the writer.
+#[test]
+fn idle_intervals_after_one_way_and_crossed_receipts() {
+    let s = Settings {
+        receipt_slots: 8,
+        ..small()
+    };
+    for crossed in [false, true] {
+        let (mut a, mut b) = pair(s);
+        if crossed {
+            round_trip(&mut a, &mut b);
+        } else {
+            a.request_progress(NOW).unwrap();
+            receive_progress(&mut b, &receipt_record(&mut a));
+            receive_progress(&mut a, &receipt_record(&mut b));
+        }
+        let answer = HEADER + 8;
+        assert_eq!(b.queued(), answer);
+        b.writer_idle(NOW).unwrap();
+        for interval in 1..=4 {
+            let due = Time(Duration::from_secs(2 * interval));
+            b.heartbeat(due).unwrap();
+            let mut beat = [0; HEADER];
+            assert_eq!(b.poll(due, &mut beat, |_, _| panic!()), Ok(Some(HEADER)));
+            assert_eq!(
+                a.receive_with_receipts(due, &beat),
+                Ok(Some(Event::Heartbeat))
+            );
+            assert_eq!(b.queued(), answer + interval as usize * HEADER);
+            b.writer_idle(due).unwrap();
+        }
+    }
+}
+
+// #3530.5, #3546.5. One ordinary slot, an outstanding answer and resumed
+// writes. A progress query supplies traffic when the beat slot is full.
+#[test]
+fn receipt_writer_progress_cancels_a_pending_beat() {
+    let s = Settings {
+        receipt_slots: 3,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    a.request_progress(NOW).unwrap();
+    receive_progress(&mut b, &receipt_record(&mut a));
+    let answer = receipt_record(&mut b);
+    let due = Time(Duration::from_secs(2));
+    b.heartbeat(due).unwrap();
+    idle(&mut b);
+    b.cancel_heartbeat(due);
+    b.writer_idle(due).unwrap();
+    idle(&mut b);
+    receive_progress(&mut a, &answer);
+    assert_eq!(b.queued(), answer.len());
+    for interval in 2..=7 {
+        let now = Time(Duration::from_secs(2 * interval));
+        b.heartbeat(now).unwrap();
+        let mut out = [0; HEADER + 8];
+        let n = b.poll(now, &mut out, |_, _| panic!()).unwrap().unwrap();
+        b.cancel_heartbeat(now);
+        b.writer_idle(now).unwrap();
+        if interval % 2 == 0 {
+            assert_eq!(
+                a.receive_with_receipts(now, &out[..n]),
+                Ok(Some(Event::Heartbeat))
+            );
+        } else {
+            assert_eq!(a.receive_with_receipts(now, &out[..n]), Ok(None));
+            let n = a.poll(now, &mut out, |_, _| panic!()).unwrap().unwrap();
+            a.writer_idle(now).unwrap();
+            assert_eq!(b.receive_with_receipts(now, &out[..n]), Ok(None));
+            assert_eq!(b.queued(), 0);
+        }
+        idle(&mut b);
+    }
+}
+
+// #3530.3, review 14293. Eleven bulk channels compete for turns. The
+// urgent message is due behind the committed bulk prefix. In the second
+// run a previous full urgent block holds the slot for another drain and J.
+#[test]
+fn urgent_due_to_last_byte_with_eleven_bulk_turns() {
+    let s = Settings {
+        queue_bytes: 84 * 1024,
+        ..Settings::default()
+    };
+    let ms = Duration::from_millis;
+    for delayed in [false, true] {
+        let (mut a, mut b) = pair(s);
+        let bulk: Vec<_> = (0..11).map(|_| connect(&mut a, &mut b)).collect();
+        let urgent = connect(&mut a, &mut b);
+        let slots = UrgentSlots {
+            extra: if delayed { ms(2) } else { Duration::ZERO },
+            ..UrgentSlots::default()
+        };
+        let payload = s.block_bytes - HEADER;
+        assert!(slots.admit(&mut a, 1, ms(20), payload).is_err());
+        let bound = slots.admit(&mut a, 1, ms(100), payload).unwrap();
+        let due = NOW;
+        for id in bulk {
+            a.ready(due, id).unwrap();
+        }
+        let mut flight = VecDeque::new();
+        let mut out = vec![0; s.block_bytes];
+        let mut registered = false;
+        let mut last = None;
+        let mut bytes = 0u64;
+        let mut delay = Duration::ZERO;
+        // The ordered carrier writes 4096 bytes/ms. Round up to the next ns.
+        let elapsed = |n: u64| Duration::from_nanos((n * 1_000_000).div_ceil(4096));
+        loop {
+            let now = due.after(elapsed(bytes) + delay);
+            while let Some(n) = a
+                .poll(now, &mut out, |id, buf| {
+                    let written = if id == urgent { 1 } else { buf.len() };
+                    buf[..written].fill(8);
+                    Fill {
+                        written,
+                        more: false,
+                    }
+                })
+                .unwrap()
+            {
+                flight.push_back(out[..n].to_vec());
+                assert!(a.queued() <= s.queue_bytes);
+            }
+            if !registered {
+                assert_eq!(flight.len(), 4);
+                if delayed {
+                    a.ready_urgent(due, urgent).unwrap();
+                    flight.push_back(full_turn(&mut a, urgent, payload, 1, false));
+                }
+                a.ready_urgent(due, urgent).unwrap();
+                registered = true;
+                continue;
+            }
+            let Some(record) = flight.pop_front() else {
+                break;
+            };
+            bytes += record.len() as u64;
+            let end = due.after(elapsed(bytes) + delay);
+            let Event::Data(id, data) = b.receive(end, &record).unwrap() else {
+                panic!()
+            };
+            if id == urgent && data.len() == payload {
+                // Keep the last byte charged until the late completion.
+                a.drained(end, record.len() - 1).unwrap();
+                idle(&mut a);
+                delay = slots.extra;
+                a.drained(end.after(delay), 1).unwrap();
+            } else {
+                a.drained(end, record.len()).unwrap();
+                if id == urgent {
+                    assert_eq!(data, &[8]);
+                    last = Some(end.since(due));
+                }
+            }
+        }
+        let full = 11 + usize::from(delayed);
+        assert_eq!(bytes as usize, full * s.block_bytes + HEADER + 1);
+        let last = last.unwrap();
+        assert_eq!(
+            last,
+            elapsed(HEADER as u64 + 1) + ms(if delayed { 38 } else { 16 })
+        );
+        assert!(last <= bound, "{last:?} > {bound:?}");
+        eprintln!("delayed={delayed} last={last:?} bound={bound:?}");
+    }
+}
+
+// #3530.3, #3530.5. Writer availability permits a heartbeat but cannot
+// return an urgent slot. Only the cumulative receipt retires its last byte.
+#[test]
+fn urgent_slot_and_progress_share_a_tight_queue() {
+    let envelope = 9;
+    let block = HEADER + 12 + envelope;
+    let control = 3 * block;
+    let s = Settings {
+        receipt_slots: 3,
+        envelope_bytes: envelope,
+        block_bytes: block,
+        control_bytes: control,
+        queue_bytes: control + block + HEADER + envelope + 8,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    let budget = UrgentSlots::default();
+    let period = Duration::from_millis(100);
+    assert!(
+        UrgentSlots { count: 2, ..budget }
+            .admit(&mut a, 2, period, 8)
+            .is_err()
+    );
+    budget.admit(&mut a, 2, period, 8).unwrap();
+    let mut open = || {
+        let id = a.open(NOW).unwrap();
+        checked(&mut b, &receipt_record(&mut a), Event::Opened(id));
+        checked(&mut a, &receipt_record(&mut b), Event::Accepted(id));
+        round_trip(&mut a, &mut b);
+        id
+    };
+    let x = open();
+    let y = open();
+    a.ready_urgent(NOW, x).unwrap();
+    a.ready_urgent(NOW, y).unwrap();
+    let mut out = [0; HEADER + 8];
+    for id in [x, y] {
+        let n = a
+            .poll(NOW, &mut out, |chosen, buf| {
+                assert_eq!(chosen, id);
+                assert_eq!(buf.len(), 8);
+                buf[0] = 42;
+                Fill {
+                    written: 1,
+                    more: false,
+                }
+            })
+            .unwrap()
+            .unwrap();
+        checked(&mut b, &out[..n], Event::Data(id, &[42]));
+        a.writer_idle(NOW).unwrap();
+        idle(&mut a);
+        round_trip(&mut a, &mut b);
+        assert!(a.queued() <= s.queue_bytes);
+    }
 }
