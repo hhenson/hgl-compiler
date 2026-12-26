@@ -189,17 +189,9 @@ impl SourceFile {
             // `drain` removes a byte range from the string in place.
             text.drain(..BYTE_ORDER_MARK.len_utf8());
         }
-        if u32::try_from(text.len()).is_err() {
-            return Err(SourceError::TooLarge { name });
-        }
-        let line_starts = index_lines(&text);
-        Ok(SourceFile {
-            name,
-            text,
-            line_starts,
-            has_byte_order_mark,
-            encoding_error: None,
-        })
+        let mut file = Self::from_verbatim(name, text)?;
+        file.has_byte_order_mark = has_byte_order_mark;
+        Ok(file)
     }
 
     /// Wraps `text` as-is under `name`, indexing its lines without stripping a
