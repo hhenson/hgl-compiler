@@ -614,17 +614,22 @@ impl FiniteDomains {
 
     /// The finite alternatives of each ordinary parameter relevant to a trial.
     pub(in crate::values) fn memberships(&self) -> Vec<(Location, Vec<Argument>)> {
-        let mut result = Vec::new();
-        for domain in &self.groups {
-            if let Some(choices) = &domain.choices {
-                for slot in &domain.slots {
-                    if let FiniteSlot::Parameter(at) = slot {
-                        result.push((*at, choices.clone()));
-                    }
-                }
-            }
-        }
-        result
+        self.parameter_memberships()
+            .map(|(at, choices)| (at, choices.to_vec()))
+            .collect()
+    }
+
+    /// Finite ordinary parameter domains, borrowed while the caller reads them.
+    pub(super) fn parameter_memberships(&self) -> impl Iterator<Item = (Location, &[Argument])> {
+        self.groups
+            .iter()
+            .filter_map(|domain| Some((domain.choices.as_deref()?, &domain.slots)))
+            .flat_map(|(choices, slots)| {
+                slots.iter().filter_map(move |slot| match slot {
+                    FiniteSlot::Parameter(at) => Some((*at, choices)),
+                    FiniteSlot::Member(..) => None,
+                })
+            })
     }
 
     /// A trial can make two source keys denote the same member. Unite their

@@ -88,12 +88,14 @@ enum DocState {
 /// documentation comments that document nothing are reported into
 /// `reports` (SDOC-1).
 ///
-/// The tree is at most `max_depth` nodes deep
-/// ([`crate::Limits::tree_depth`]). The parser's own nesting limit bounds
-/// most of a tree's depth. What it cannot bound is a chain such as
-/// `a + b + c + ...` or a ladder of `else if`, where each link adds a
-/// level without the parser going any deeper. A node that would be too
-/// deep is left out, its tokens kept, and the first such is reported.
+/// The tree is at most `max_depth.max(1)` nodes deep
+/// ([`crate::Limits::tree_depth`]). Even at zero the root has depth one.
+///
+/// The parser's nesting limit bounds most of a tree's depth. It cannot
+/// bound a chain such as `a + b + c + ...` or a ladder of `else if`, where
+/// each link adds a level without the parser going any deeper. A node that
+/// would be too deep is left out, its tokens kept, and the first such is
+/// reported.
 pub(crate) fn build(
     input: &Input<'_>,
     events: &[Event],

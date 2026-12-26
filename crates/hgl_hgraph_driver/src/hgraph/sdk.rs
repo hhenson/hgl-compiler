@@ -38,6 +38,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -45,7 +46,7 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use super::build::{
-    Interrupt, lock, native_command, native_tool_command, quoted, write_if_changed,
+    Interrupt, lock, native_command, native_tool_command, quoted, write_if_changed, write_text,
 };
 use super::stamp::file_digest;
 
@@ -95,6 +96,43 @@ pub(super) const FLAGS: &str = "HGL_CPP_FLAGS";
 /// The file a prepared toolchain's description is kept in. It is
 /// written last: a directory that holds it is ready.
 const DESCRIPTION: &str = "description.json";
+
+const TOOLCHAINS: &str = "toolchains";
+const TOOLCHAIN_MARKER: &str = ".hgl-toolchain";
+const TOOLCHAIN_MARK: &str = "HGL hgraph toolchain cache\n";
+
+/// The entry reserved for the toolchain selected for this build.
+pub(super) fn toolchain_directory(cache: &Path, key: &str) -> PathBuf {
+    cache.join(TOOLCHAINS).join(key)
+}
+
+/// Whether a locked directory holds a toolchain cache entry. The marker
+/// covers preparation in progress, and the description covers older entries.
+pub(super) fn owns_toolchain(directory: &Path) -> bool {
+    if directory.parent().and_then(Path::file_name) != Some(TOOLCHAINS.as_ref())
+        || !directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|key| {
+                key.len() == 16
+                    && key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            })
+    {
+        return false;
+    }
+    marked_toolchain(&directory.join(TOOLCHAIN_MARKER)) || cached_description(directory).is_some()
+}
+
+fn marked_toolchain(marker: &Path) -> bool {
+    local_regular_file(marker)
+        && fs::read_to_string(marker).is_ok_and(|text| text == TOOLCHAIN_MARK)
+}
+
+fn local_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
 
 /// The flags that confine every CMake configure of a toolchain to the SDK
 /// and the dependency prefix it names (`CMAKE_PREFIX_PATH`): no package is
@@ -482,6 +520,22 @@ pub(super) struct Description {
     pub(super) libraries: Vec<String>,
 }
 
+impl Description {
+    /// Publishes the finished settings as a local regular file. The cache
+    /// may hold a symlink to a description with exactly the same bytes.
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::json!({
+            "family": self.family.word(),
+            "compiler": self.compiler,
+            "compile": self.compile,
+            "link": self.link,
+            "header": self.header,
+            "libraries": self.libraries,
+        });
+        write_text(path, &json.to_string())
+    }
+}
+
 impl Toolchain {
     /// Builds a toolchain description around `hgraph`, probing the
     /// platform's C++ compiler and tools as the environment says.
@@ -641,7 +695,7 @@ impl Toolchain {
         // The phase holds the wait for another run making the library,
         // and the check that it is made, as well as its build.
         hgl_driver::progress::begin(hgl_driver::progress::Phase::Runtime);
-        let directory = cache.join("toolchains").join(key);
+        let directory = toolchain_directory(cache, key);
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         // Two runs that both find the toolchain unprepared make it once.
@@ -655,26 +709,19 @@ impl Toolchain {
              for each SDK (https://cmake.org)"
                 .to_string()
         })?;
+        // A provider's include path can reach this cache before it is ready.
+        mark_toolchain(&directory)?;
         let runtime = self.build_runtime(&cmake, &directory, jobs, &held, interrupt)?;
         let mut description = self.describe(&cmake, &directory, &runtime, &held, interrupt)?;
         description.header = self.precompile(&directory, &description, &held, interrupt)?;
-        let json = serde_json::json!({
-            "family": description.family.word(),
-            "compiler": description.compiler,
-            "compile": description.compile,
-            "link": description.link,
-            "header": description.header,
-            "libraries": description.libraries,
-        });
-        write_if_changed(&described, &json.to_string())?;
+        description.save(&described)?;
         Ok(description)
     }
 
     /// Reads a toolchain that has already been prepared. Its description
     /// is published by an atomic rename after preparation succeeds.
     pub(super) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
-        let text = fs::read_to_string(cache.join("toolchains").join(key).join(DESCRIPTION)).ok()?;
-        let description = read_description(&text)?;
+        let description = cached_description(&toolchain_directory(cache, key))?;
         match &description.header {
             None if self.no_pch => Some(description),
             Some(header) if !self.no_pch => {
@@ -1513,6 +1560,34 @@ fn description_of(target: &Value, family: Family, compiler: &Path) -> Result<Des
     })
 }
 
+/// Publishes ownership before preparation writes files into the cache.
+/// The caller holds the entry lock. A foreign file at the marker path survives.
+fn mark_toolchain(directory: &Path) -> Result<(), String> {
+    let marker = directory.join(TOOLCHAIN_MARKER);
+    if marked_toolchain(&marker) {
+        return Ok(());
+    }
+    let failed =
+        |error: std::io::Error| format!("{} could not be written: {error}", marker.display());
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(failed)?;
+    temporary
+        .write_all(TOOLCHAIN_MARK.as_bytes())
+        .map_err(failed)?;
+    temporary
+        .persist_noclobber(&marker)
+        .map_err(|error| failed(error.error))?;
+    Ok(())
+}
+
+/// Reads a finished description from a regular file in the cache entry.
+fn cached_description(directory: &Path) -> Option<Description> {
+    let path = directory.join(DESCRIPTION);
+    if !local_regular_file(&path) {
+        return None;
+    }
+    read_description(&fs::read_to_string(path).ok()?)
+}
+
 /// A description as `prepare` wrote it, or `None` for text that is not
 /// one.
 fn read_description(text: &str) -> Option<Description> {
@@ -1569,18 +1644,40 @@ mod tests {
         }
     }
 
-    /// A library at `path`: a link to this test's executable on Unix,
-    /// or a recognised static archive elsewhere.
-    fn library(path: &Path) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), path).unwrap();
-        #[cfg(not(unix))]
-        {
-            let mut archive = b"!<arch>\n".to_vec();
-            archive.extend([b' '; 60]);
-            fs::write(path, archive).unwrap();
+    /// A local Mach-O header with the install name and load commands the
+    /// driver reads. The imported file and the loader's file can differ.
+    fn library(path: &Path, own: &str, needed: &[&str]) {
+        use object::macho;
+
+        let mut commands = Vec::new();
+        let id = (macho::LC_ID_DYLIB, own);
+        let loads = needed.iter().map(|name| (macho::LC_LOAD_DYLIB, *name));
+        for (kind, name) in std::iter::once(id).chain(loads) {
+            // Six words, then the NUL-terminated name, padded to eight bytes.
+            let size = (24 + name.len() + 1).next_multiple_of(8);
+            let end = commands.len() + size;
+            commands.extend(
+                [kind.0, size as u32, 24, 0, 0, 0]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes),
+            );
+            commands.extend(name.as_bytes());
+            commands.resize(end, 0);
         }
+        let header = [
+            macho::MH_MAGIC_64,
+            macho::CPU_TYPE_X86_64.0,
+            macho::CPU_SUBTYPE_X86_64_ALL.0,
+            macho::MH_DYLIB.0,
+            1 + needed.len() as u32,
+            commands.len() as u32,
+            0,
+            0,
+        ];
+        let mut bytes: Vec<_> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+        bytes.extend(commands);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
     }
 
     /// Lays out in `directory` hgraph's libraries built for debugging, of
@@ -1599,30 +1696,52 @@ mod tests {
             format!("tag={tag}\ncommit={HGRAPH_COMMIT}\nbuild-type=Debug\n"),
         )
         .unwrap();
-        let packages: [(&str, &str, &str, &[&str]); 4] = [
+        let packages: [(&str, &str, &str, &str, &[&str]); 4] = [
             (
                 "hgraph-sdk",
                 "hgraph",
                 "Config",
+                "hgraphTargets",
                 &["libhgraph_runtime", "libhgraph_wiring"],
             ),
-            ("hgraph-deps", "fmt", "-config", &["libfmtd"]),
-            ("hgraph-deps", "spdlog", "Config", &["libspdlogd"]),
-            ("hgraph-deps", "simdjson", "-config", &["libsimdjson"]),
+            ("hgraph-deps", "fmt", "-config", "fmt-targets", &["libfmtd"]),
+            (
+                "hgraph-deps",
+                "spdlog",
+                "Config",
+                "spdlogConfigTargets",
+                &["libspdlogd"],
+            ),
+            (
+                "hgraph-deps",
+                "simdjson",
+                "-config",
+                "simdjsonTargets",
+                &["libsimdjson"],
+            ),
         ];
-        for (prefix, name, config, libraries) in packages {
+        for (prefix, name, config, export, libraries) in packages {
             let package = directory.join(prefix).join("lib/cmake").join(name);
             fs::create_dir_all(&package).unwrap();
             fs::write(package.join(format!("{name}{config}.cmake")), "").unwrap();
+            let version = if config == "Config" {
+                "Version"
+            } else {
+                "-version"
+            };
+            fs::write(package.join(format!("{name}{config}{version}.cmake")), "").unwrap();
             let mut targets = String::new();
             for file in libraries {
-                library(&directory.join(prefix).join(format!("lib/{file}{SUFFIX}")));
+                let target = file.strip_prefix("libhgraph_").unwrap_or(name);
+                let file = format!("{file}{SUFFIX}");
+                library(&directory.join(prefix).join("lib").join(&file), &file, &[]);
                 targets.push_str(&format!(
-                    "list(APPEND _cmake_import_check_files_for_{name}::{name} \
-                     \"${{_IMPORT_PREFIX}}/lib/{file}{SUFFIX}\" )\n"
+                    "list(APPEND _cmake_import_check_files_for_{name}::{target} \
+                     \"${{_IMPORT_PREFIX}}/lib/{file}\" )\n"
                 ));
             }
-            fs::write(package.join(format!("{name}-targets-debug.cmake")), targets).unwrap();
+            fs::write(package.join(format!("{export}.cmake")), "").unwrap();
+            fs::write(package.join(format!("{export}-debug.cmake")), targets).unwrap();
         }
     }
 
@@ -2120,6 +2239,291 @@ mod tests {
         );
     }
 
+    /// #3454: the same damage selects optimised libraries beside hgl and
+    /// stops an explicit request. A usable set may still carry a notice.
+    fn check_debug_choice(bundle: &Path, expected: Result<&str, &str>) {
+        let beside = bundle.join("libexec/hgraph-debug");
+        let bundled = chosen_with(true, &[], Some(bundle)).unwrap();
+        let named = chosen_with(true, &[("HGL_HGRAPH_DEBUG", &beside)], Some(bundle));
+        match expected {
+            Err(reason) => {
+                assert_eq!(bundled.build, Build::Optimised, "{}", bundled.said());
+                assert!(bundled.said().contains(reason), "{}", bundled.said());
+                let error = named.unwrap_err();
+                assert!(
+                    error.contains("HGL_HGRAPH_DEBUG") && error.contains(reason),
+                    "{error}"
+                );
+            }
+            Ok(notice) => {
+                for chosen in [bundled, named.unwrap()] {
+                    assert_eq!(chosen.build, Build::Debug, "{}", chosen.said());
+                    let said = chosen.said();
+                    if notice.is_empty() {
+                        assert!(!said.contains("this check does not read"), "{said}");
+                    } else {
+                        assert_eq!(said.matches(notice).count(), 1, "{said}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stray_export_does_not_supply_fmts_import() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let cmake = bundle
+            .path()
+            .join("libexec/hgraph-debug/hgraph-deps/lib/cmake");
+        let fmt = cmake.join("fmt/fmt-targets-debug.cmake");
+        let original = fs::read_to_string(&fmt).unwrap();
+        fs::copy(
+            cmake.join("spdlog/spdlogConfigTargets-debug.cmake"),
+            cmake.join("fmt/fmt-targets-stray.cmake"),
+        )
+        .unwrap();
+        fs::write(&fmt, "").unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err(
+                "package `fmt` in `hgraph-deps/lib/cmake/fmt` that imports no library for `fmt::fmt`",
+            ),
+        );
+        fs::write(
+            &fmt,
+            original.replace("_cmake_import_check_files_for_", "_IMPORT_CHECK_FILES_FOR_"),
+        )
+        .unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[test]
+    fn only_fragments_loaded_by_the_export_count() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let lib = bundle.path().join("libexec/hgraph-debug/hgraph-deps/lib");
+        let fmt = lib.join("cmake/fmt");
+        let fragment = fmt.join("fmt-targets-debug.cmake");
+        let backup = fmt.join("backup.cmake");
+        let original = fs::read_to_string(&fragment).unwrap();
+        let name = format!("libfmtd{SUFFIX}");
+        fs::create_dir(lib.join("old")).unwrap();
+        fs::copy(lib.join(&name), lib.join("old").join(&name)).unwrap();
+        fs::write(&backup, original.replace("/lib/", "/lib/old/")).unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+
+        fs::remove_file(&backup).unwrap();
+        fs::rename(fragment, backup).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err("package `fmt` in `hgraph-deps/lib/cmake/fmt` that imports no library"),
+        );
+    }
+
+    #[test]
+    fn debug_fragments_follow_the_hosts_cmake_glob_case_rules() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let fmt = bundle
+            .path()
+            .join("libexec/hgraph-debug/hgraph-deps/lib/cmake/fmt");
+        let original = fmt.join("fmt-targets-debug.cmake");
+        let contents = fs::read(&original).unwrap();
+        fs::remove_file(original).unwrap();
+        for spelling in ["FMT-targets-debug.cmake", "fmt-targets-debug.CMAKE"] {
+            let fragment = fmt.join(spelling);
+            fs::write(&fragment, &contents).unwrap();
+            if cfg!(any(target_os = "macos", windows)) {
+                check_debug_choice(bundle.path(), Ok(""));
+            } else {
+                check_debug_choice(
+                    bundle.path(),
+                    Err("package `fmt` in `hgraph-deps/lib/cmake/fmt` that imports no library"),
+                );
+            }
+            fs::remove_file(fragment).unwrap();
+        }
+    }
+
+    #[test]
+    fn simdjson_checks_the_static_archive_only_when_the_export_is_included() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let lib = bundle.path().join("libexec/hgraph-debug/hgraph-deps/lib");
+        let package = lib.join("cmake/simdjson");
+        fs::write(
+            package.join("simdjson_staticTargets-debug.cmake"),
+            "list(APPEND _cmake_import_check_files_for_simdjson::simdjson_static \
+             \"${_IMPORT_PREFIX}/lib/libsimdjson_static.a\" )\n",
+        )
+        .unwrap();
+        // An orphan fragment is never included by simdjson-config.cmake.
+        check_debug_choice(bundle.path(), Ok(""));
+        fs::write(package.join("simdjson_staticTargets.cmake"), "").unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err(
+                "lacks `hgraph-deps/lib/libsimdjson_static.a`, which its CMake package `simdjson` imports",
+            ),
+        );
+
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend([b' '; 60]);
+        fs::write(lib.join("libsimdjson_static.a"), archive).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Ok("`hgraph-deps/lib/libsimdjson_static.a` is of a form this check does not read"),
+        );
+    }
+
+    #[test]
+    fn debug_fragments_need_their_export_entry_file() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let debug = bundle.path().join("libexec/hgraph-debug");
+        for export in [
+            "hgraph-sdk/lib/cmake/hgraph/hgraphTargets.cmake",
+            "hgraph-deps/lib/cmake/fmt/fmt-targets.cmake",
+            "hgraph-deps/lib/cmake/spdlog/spdlogConfigTargets.cmake",
+            "hgraph-deps/lib/cmake/simdjson/simdjsonTargets.cmake",
+        ] {
+            fs::remove_file(debug.join(export)).unwrap();
+            check_debug_choice(bundle.path(), Err(export));
+            fs::write(debug.join(export), "").unwrap();
+        }
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[test]
+    fn the_first_hgraph_config_needs_its_own_version_file() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let package = bundle
+            .path()
+            .join("libexec/hgraph-debug/hgraph-sdk/lib/cmake/hgraph");
+        fs::write(package.join("hgraph-config.cmake"), "").unwrap();
+        let version = package.join("hgraphConfigVersion.cmake");
+        fs::rename(&version, package.join("hgraph-config-version.cmake")).unwrap();
+        check_debug_choice(bundle.path(), Err("no version file for `hgraph`"));
+        fs::write(version, "").unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[test]
+    fn each_debug_config_needs_its_own_version_file() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let debug = bundle.path().join("libexec/hgraph-debug");
+        for (prefix, name, version) in [
+            ("hgraph-sdk", "hgraph", "ConfigVersion"),
+            ("hgraph-deps", "fmt", "-config-version"),
+            ("hgraph-deps", "spdlog", "ConfigVersion"),
+            ("hgraph-deps", "simdjson", "-config-version"),
+        ] {
+            let file = debug.join(format!("{prefix}/lib/cmake/{name}/{name}{version}.cmake"));
+            fs::remove_file(&file).unwrap();
+            check_debug_choice(bundle.path(), Err(&format!("no version file for `{name}`")));
+            fs::write(file, "").unwrap();
+        }
+        let fmt = debug.join("hgraph-deps/lib/cmake/fmt");
+        // A version file for a missing config cannot satisfy the lookup.
+        fs::rename(
+            fmt.join("fmt-config-version.cmake"),
+            fmt.join("fmtConfigVersion.cmake"),
+        )
+        .unwrap();
+        check_debug_choice(bundle.path(), Err("no version file for `fmt`"));
+        fs::rename(
+            fmt.join("fmtConfigVersion.cmake"),
+            fmt.join("fmt-configVersion.cmake"),
+        )
+        .unwrap();
+        // Unlike hgraph, the initial exact lookup can skip an unversioned config.
+        fs::write(fmt.join("fmtConfig.cmake"), "").unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn debug_packages_and_their_imports_must_resolve_in_place() {
+        use std::os::unix::fs::symlink;
+
+        let bundle = release(Some(HGRAPH_TAG));
+        let lib = bundle.path().join("libexec/hgraph-debug/hgraph-deps/lib");
+        let fmt = lib.join("cmake/fmt");
+        let moved = lib.join("cmake/other");
+        fs::rename(&fmt, &moved).unwrap();
+        symlink(&moved, &fmt).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err("package `fmt` that resolves outside `hgraph-deps/lib/cmake/fmt`"),
+        );
+        fs::remove_file(&fmt).unwrap();
+        fs::rename(moved, fmt).unwrap();
+
+        let imported = lib.join(format!("libfmtd{SUFFIX}"));
+        let outside = bundle.path().join("other-fmt");
+        fs::rename(&imported, &outside).unwrap();
+        symlink(&outside, &imported).unwrap();
+        check_debug_choice(bundle.path(), Err("resolves outside `hgraph-deps/lib`"));
+        fs::remove_file(&imported).unwrap();
+        let versioned = lib.join("libfmtd.so.12.1.0");
+        fs::rename(outside, &versioned).unwrap();
+        symlink(versioned, imported).unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_loader_link_must_stay_in_one_of_the_two_library_directories() {
+        use std::os::unix::fs::symlink;
+
+        let bundle = release(Some(HGRAPH_TAG));
+        let debug = bundle.path().join("libexec/hgraph-debug");
+        let lib = debug.join("hgraph-deps/lib");
+        let name = "libspdlogd.so.1.17";
+        let imported = lib.join(format!("libspdlogd{SUFFIX}"));
+        library(&imported, name, &[]);
+        let outside = bundle.path().join("other-spdlog");
+        fs::copy(&imported, &outside).unwrap();
+        let loaded = lib.join(name);
+        symlink(outside, &loaded).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err("`hgraph-deps/lib/libspdlogd.so.1.17` which resolves outside"),
+        );
+        fs::remove_file(&loaded).unwrap();
+        symlink(imported, &loaded).unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+        // A loader name in the SDK can also lead to the dependency prefix.
+        symlink(loaded, debug.join("hgraph-sdk/lib").join(name)).unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[test]
+    fn the_loader_file_can_have_its_own_dependencies_or_a_form_we_do_not_read() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let lib = bundle.path().join("libexec/hgraph-debug/hgraph-deps/lib");
+        let imported = lib.join(format!("libspdlogd{SUFFIX}"));
+        let name = "libspdlogd.so.1.17";
+        let loaded = lib.join(name);
+        let fmt = format!("libfmtd{SUFFIX}");
+        library(&imported, name, &[&fmt]);
+        library(&loaded, name, &["libfmtd.so.11"]);
+        check_debug_choice(
+            bundle.path(),
+            Err("`hgraph-deps/lib/libspdlogd.so.1.17`, which needs `libfmtd.so.11`"),
+        );
+
+        // A complete cycle through the file the loader actually opens.
+        library(&loaded, name, &[&fmt]);
+        library(&lib.join(&fmt), &fmt, &[name]);
+        check_debug_choice(bundle.path(), Ok(""));
+
+        // A universal Mach-O, reached only by loader name.
+        let mut universal = [0; 32];
+        universal[..4].copy_from_slice(&object::macho::FAT_MAGIC.to_be_bytes());
+        fs::write(loaded, universal).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Ok("`hgraph-deps/lib/libspdlogd.so.1.17` is of a form this check does not read"),
+        );
+    }
+
     #[test]
     fn a_debug_build_against_the_users_own_sdk_does_not_take_the_package() {
         let bundle = release(Some(HGRAPH_TAG));
@@ -2287,6 +2691,57 @@ mod tests {
         // A debug build that links the optimised libraries builds its
         // runtime library for debugging all the same.
         assert_ne!(ordinary, toolchain(&libexec, Build::Optimised, true).key());
+    }
+
+    #[test]
+    fn cache_ownership_is_published_before_the_toolchain_is_ready() {
+        let cache = tempfile::tempdir().unwrap();
+        let directory = cache.path().join("toolchains/0123456789abcdef");
+        fs::create_dir_all(&directory).unwrap();
+        let _held = super::lock(&directory).unwrap();
+        assert!(!super::owns_toolchain(&directory));
+
+        let marker = directory.join(super::TOOLCHAIN_MARKER);
+        fs::write(&marker, "a file of the user's own").unwrap();
+        assert!(super::mark_toolchain(&directory).is_err());
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "a file of the user's own"
+        );
+
+        fs::remove_file(marker).unwrap();
+        super::mark_toolchain(&directory).unwrap();
+        super::mark_toolchain(&directory).unwrap();
+        assert!(super::owns_toolchain(&directory));
+        assert!(super::cached_description(&directory).is_none());
+    }
+
+    /// Republishing an equal no-PCH description repairs its entry without
+    /// writing through the symlink to the saved copy.
+    #[cfg(unix)]
+    #[test]
+    fn publishing_a_description_replaces_an_equal_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let mut plain = toolchain(root.path(), Build::Optimised, false);
+        plain.no_pch = true;
+        let key = plain.key();
+        let entry = super::toolchain_directory(root.path(), &key);
+        fs::create_dir_all(&entry).unwrap();
+        let description = read_description(
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        )
+        .unwrap();
+        let saved = entry.join("saved.json");
+        description.save(&saved).unwrap();
+        let original = fs::read(&saved).unwrap();
+        let path = entry.join(super::DESCRIPTION);
+        std::os::unix::fs::symlink(&saved, &path).unwrap();
+        assert!(plain.prepared(root.path(), &key).is_none());
+
+        description.save(&path).unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        assert_eq!(plain.prepared(root.path(), &key), Some(description));
     }
 
     #[test]

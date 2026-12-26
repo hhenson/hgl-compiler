@@ -184,12 +184,21 @@ analyser: partial
 
 analyser: partial
 
+- Where field-pass pack membership leaves arm selection to an instance,
+  one declaration read per arm records value-test names and checks
+  operator admission for generic operands, field types and formal laws,
+  callee requirements, and conversions under finite alternatives or
+  stated struct bounds. Nested field-name and pack guards retain these
+  checks. Each callee conjunct that depends on a pending field name waits
+  for the pass. A type-test guard retains its declaration exemption
+  (GEN-7b.1–3, GEN-7c.4–5, GEN-7d, GEN-7j.2, #3458).
 - A generic declaration records what it leaves to its instances: GEN-7's instance entries I1 to I6 and I8 to I11, each with its place and the instance input that makes it need a reading (`obligations`). An instance reads its body again only where a recorded obligation needs a reading with its inputs (hgl-compiler#1040).
 - A use of a result each instance's selected candidate gives is judged in the instance (I3): a struct's `requires` that the generic candidate's provisional result fails is recorded at the construction and not rejected where the declaration is written; each instance reads it with the selected type and rejects at the call that makes it (hgl-compiler#681). An `expect` line's use of such a result is left to the instances too, which read their lines again (FN-20, `values/expectations.rs`, hgl-compiler#1882). A membership trial types an operator call's result given to another call or operator as the member's instance selects it, a literal in it read as that candidate's parameter (EXPR-5, hgl-compiler#734); a use no member admits still rejects where it is declared, with no call (D2).
 - An instance that binds a type parameter to `signal` reads its body again: `delta<T>` or the delta of a T is `delta.unsupported_shape` (I9, TYPE-16, #1276), and a tuple's or list's entry, a field's type, a written type naming T or a local of it is `signal.position` (I11, TYPE-12, #1329). So does one that binds an entry of a type pack to `signal`, in the body and in the signature (#3113).
 - A struct applied to a bare pack, `Pair<...Ts>`, is counted in each instance: another number of types than it takes is `generic.argument_count` at the call (I10, GEN-14, `values/instance_types.rs`, #1291). So is one in a function's signature, and one in the fields of a struct that the function applies (GEN-10c, #3113). One in a branch that a test of a type selects is counted where the instance selects it (GEN-7j, `values/requirements/branch_types.rs`, #3057). Left: one whose condition also names what a loop binds (#3166).
 - A member read `p.x` of a parameter stated to be a struct is read in each instance, `member.unknown` at the call where its struct has none (I9, #1452).
 - A call whose argument's type an instance's selection settles is held to its callee's `requires` in that instance (I3, GEN-3, #2765).
+- When an ordinary input settles late, the graph instance checks written pack members before requirements and keeps the answers. The instance uses the types it recovered to check callbacks and contextual arguments before reporting parameters that remain unresolved (GEN-3, GEN-8, GEN-16, GEN-17b, #3115).
 - A `switch` label that repeats another only in an instance reports at the call that makes the instance, the label as a note (GEN-7p, CTRL-6, #1355).
 - A structurally admitted fallback can prove a call in a generic body. A condition on an exact candidate can select that candidate when the instance provides the needed type.
 - In a body, a generic value parameter that the `requires` equates with a constant or with another parameter, or leaves one choice in a membership (`n in {3}`), alone or under `&&`, is that one in every type compared: under `requires n == 3` a `list<i64, n>` is a `list<i64, 3>` (D1, `Typer::admits`). An equality with a floating zero equates nothing (GEN-3): `M == 0.0` admits `-0.0` too, so the body's calls are judged for both, as under `M in {0.0}` (GEN-7c, NUM-5).

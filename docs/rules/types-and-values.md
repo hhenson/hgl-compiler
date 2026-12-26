@@ -386,6 +386,7 @@ hgraph: partial
 
 analyser: partial
 
+- An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).
 - A list's extent is a value operand in its slot, `unbounded` included; an omitted extent has no edge, and a missing one is an empty gap in its slot (`values::sizes` skips both). A window's missing maximum leaves its minimum in its own slot.
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
@@ -505,7 +506,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired ring holds ordinary engine values by count or inclusive age
-  and checks the minimum. Emission and endpoint reads remain open.
+  and checks the minimum. Count window wires carry both bounds in their type
+  and lend the held list under `all_valid` (#3628). Duration endpoints and
+  emission remain open.
 
 ## TYPE-12
 

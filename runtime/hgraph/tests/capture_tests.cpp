@@ -304,12 +304,12 @@ void check_hook_escape(const Dense<i64>& values) {
         CHECK(site->line() == 17);
         CHECK(hglrt::describe(failure).find("raised at audit/hooks.hgl:17") != std::string::npos);
     }
-    CHECK(errors.empty());
 }
 
 TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-8, ERR-17)") {
     Attempt::stops.clear();
     check_hook_escape<CapturedStop>({-1, 2});
+    CHECK(errors.empty());
     CHECK(Attempt::stops == std::vector<datetime>{start});
 }
 
@@ -324,6 +324,7 @@ struct NestedCapture {
 TEST_CASE("the stop of a failed part escapes every enclosing capture (ERR-8)") {
     Attempt::stops.clear();
     check_hook_escape<NestedCapture<CapturedStop>>({-1});
+    CHECK(errors.empty());
     CHECK(Attempt::stops == std::vector<datetime>{start});
 }
 
@@ -345,8 +346,21 @@ struct CapturedRestart {
 };
 
 TEST_CASE("a restart failure keeps its raise site across captures (ERR-8, ERR-17)") {
-    SUBCASE("direct restart") { check_hook_escape<CapturedRestart>({-1, 2}); }
-    SUBCASE("inside an enclosing capture") { check_hook_escape<NestedCapture<CapturedRestart>>({-1, 2}); }
+    SUBCASE("direct restart") {
+        check_hook_escape<CapturedRestart>({-1, 2});
+        // ERR-8.2: the first evaluation reports its failure before the
+        // next input triggers the failing start. Only that first error ticks.
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().code == "numeric.out_of_range");
+        REQUIRE(errors.front().context.has_value());
+        CHECK(errors.front().context->phase == "evaluate");
+        CHECK(errors.front().context->evaluation_time == start);
+    }
+    SUBCASE("inside an enclosing capture") {
+        check_hook_escape<NestedCapture<CapturedRestart>>({-1, 2});
+        // The inner boundary consumed the evaluation failure.
+        CHECK(errors.empty());
+    }
 }
 
 using Book = hglrt::dict<hglrt::str, i64>;

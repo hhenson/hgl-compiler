@@ -465,3 +465,1069 @@ fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
         ],
     );
 }
+
+/// GEN-7, CTRL-13: select the temporal condition in wrapper<i64>.
+fn late_graph(declarations: &str, result: &str, statements: &str) -> super::Checked {
+    super::late_graph_body(declarations, "1", result, statements)
+}
+
+/// GEN-7: check the instance itself, including its nested arguments.
+fn settled_graph(checked: &super::Checked) -> Body {
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(checked, body(checked, "run_it"));
+    assert_settled(&instance, "wrapper");
+    walk_statements(&instance.statements, &mut |value| {
+        assert!(!matches!(value.kind, super::ExprKind::Unread), "{value:?}");
+    });
+    instance
+}
+
+/// GEN-2, FN-17d: a bare callback takes its input from the later
+/// argument and can give the result its type.
+#[test]
+fn late_graph_callbacks() {
+    let declarations = "const fn gid<U>(x: U) -> U => x\n\
+        const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)";
+    for call in [
+        "return ap(neg_, chosen)",
+        "let y = ap(gid, chosen)\nreturn y",
+        "let y = ap(fn(x) => x + 1, chosen)\nreturn y",
+    ] {
+        settled_graph(&late_graph(declarations, "i64", call));
+    }
+    let bad = late_graph(
+        declarations,
+        "i64",
+        "let y = ap(fn(x) => !x, chosen)\nreturn 0",
+    );
+    assert_eq!(bad.summary().len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "type/type.mismatch");
+}
+
+/// GEN-2b, TYPE-10: a declared or written unsized list takes a fixed list.
+#[test]
+fn late_graph_fixed_lists() {
+    let checked = late_graph(
+        "const fn value(xs: list<f64>) -> f64 => xs[0]\n\
+         const fn head<V>(xs: list<V>) -> V => xs[0]\n\
+         const fn one<U>(xs: U) -> i64 => 1\n\
+         const fn all<...Ts>(xs: ...Ts) -> i64 => 1",
+        "f64",
+        "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let xs = if predicate(input) { p }\n\
+         let both = value(if true { xs } else { xs })\n\
+         let v = value(xs)\nlet h = head(xs)\n\
+         let a = one<list<f64>>(if predicate(input) { p })\n\
+         let b = all<list<f64>>(if predicate(input) { p })\n\
+         let c = value(({ p }))\nreturn h",
+    );
+    let instance = settled_graph(&checked);
+    let mut branches = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if matches!(
+            value.kind,
+            super::ExprKind::If {
+                otherwise: Some(_),
+                ..
+            }
+        ) {
+            branches.push(value.ty.to_string());
+        }
+    });
+    assert_eq!(branches, ["list<f64, 2>"]);
+}
+
+/// TYPE-10, CTRL-13: an unsized parameter still requires both branches
+/// of its argument to have one type.
+#[test]
+fn late_graph_branch_list_sizes() {
+    let checked = late_graph(
+        "const fn value(xs: list<f64>) -> f64 => xs[0]",
+        "f64",
+        "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let q: list<f64, 1> = [3.0]\n\
+         let xs = if predicate(input) { p }\n\
+         return value(if true { xs } else { q })",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// GEN-8, ERR-9: an unrelated diagnostic does not decide this call.
+#[test]
+fn late_graph_unresolved_local() {
+    for earlier in ["", "let wrong: str = chosen\n"] {
+        let checked = late_graph(
+            "const fn unused<P, Q>(a: Q) -> i64 => 1",
+            "i64",
+            &format!("{earlier}return unused(chosen)"),
+        );
+        assert!(
+            checked.report.contains("leaves `P` unresolved"),
+            "{}",
+            checked.report
+        );
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .filter(|f| f.code == "type/generic.unresolved")
+                .count(),
+            1,
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3, GEN-16: save the selected answer on a call with written types.
+#[test]
+fn late_graph_answers() {
+    let checked = late_graph(
+        "operator show<U>(v: U) -> i64\n\
+         impl const fn show(v: i64?) -> i64 => 7\n\
+         const fn show_it<U>(v: U?) -> i64 requires show(U?) -> i64 => show(v)",
+        "i64",
+        "return show_it<T>(chosen)",
+    );
+    let instance = settled_graph(&checked);
+    let (_, _, _, answers) = super::first_call(&instance);
+    assert!(
+        matches!(
+            answers.as_slice(),
+            [hgl_analyser::hir::Answer::Candidate { .. }]
+        ),
+        "{answers:?}"
+    );
+}
+
+/// GEN-3, GEN-10: the ordinary input waits, although the pack is
+/// written. The instance call must carry the rejection.
+#[test]
+fn late_graph_pack_requirement() {
+    let bad = late_graph(
+        "const fn bad_pack<...Ps>(x: i64, rest: ...Ps) -> bool\n\
+             requires each U in types(Ps) { U in {str, bool} } => true",
+        "bool",
+        "return bad_pack<i64>(chosen, 1)",
+    );
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:11:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        bad.report
+    );
+}
+
+/// GEN-3, GEN-7, FMT-4, FN-18: nested calls made only on replay
+/// still instantiate their bodies, including a callback given bare.
+#[test]
+fn late_graph_nested_calls() {
+    let checked = late_graph(
+        "const fn bad_fmt<V>(const p: str, x: V) -> str => format(p, x)\n\
+         const fn show{const p: str = \"{:x}\"}(v: f64) -> str => format(p, v)\n\
+         const fn apply<V>(f: const fn(V) -> str, v: V) -> str => f(v)\n\
+         struct One<V> requires V == i64 { v: V }\n\
+         const fn wrap_one<V>(v: V) -> One<V> => One(v: v)\n\
+         const fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(bad_fmt(\"{:x}\", x)) && takes(apply(show, x)) && takes(wrap_one(x))",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:49 type/format.specifier FMT-4",
+            "m.hgl:16:24 type/format.specifier FMT-4",
+            "m.hgl:16:24 constraint/requires.unmet GEN-3"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2, EXPR-9: an inferred struct without a pack keeps the field
+/// whose empty brackets need their sibling's dictionary type.
+#[test]
+fn late_graph_contextual_fields() {
+    let checked = late_graph(
+        "struct Nested<K, V> { a: list<dict<K, V>>\n b: list<dict<K, V>> }",
+        "list<dict<i64, i64>>",
+        "let n = Nested(a: [[]], b: [[1: chosen]])\nreturn n.a",
+    );
+    settled_graph(&checked);
+}
+
+/// EXPR-9, TYPE-1, TYPE-14: judge the key once it has its type and
+/// require a place for a null inside a tuple in a dictionary.
+#[test]
+fn late_graph_key_and_null_checks() {
+    let checked = late_graph(
+        "struct Unique<V> { s: set<V> }\nconst fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         let kept = {x, 1}\n\
+         let unplaced = {1: (1, null)}\n\
+         let late_null = {1: (chosen, null)}\n\
+         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: [1, chosen, null]))",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:24 type/null.context_type TYPE-14",
+            "m.hgl:12:30 type/null.context_type TYPE-14",
+            "m.hgl:15:24 type/key.unstable TYPE-1",
+            "m.hgl:15:24 type/key.unstable TYPE-1",
+            "m.hgl:15:24 type/key.unstable TYPE-1",
+            "m.hgl:15:24 type/nullable.key TYPE-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, TYPE-10: only a written or expected type can accept another size.
+#[test]
+fn late_graph_inferred_size() {
+    let checked = late_graph(
+        "const fn same<U>(x: U, y: U) -> i64 => 1",
+        "i64",
+        "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let xs = if predicate(input) { p }\n\
+         let growing: list<f64> = [1.0]\n\
+         return same(growing, xs)",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// GEN-7, FN-17, FMT-4: the callback is not present until replay.
+#[test]
+fn late_graph_callback_body() {
+    let checked = late_graph(
+        "const fn show{const p: str = \"{:x}\"}(v: f64) -> str => format(p, v)\n\
+         const fn apply<V>(f: const fn(V) -> str, v: V) -> str => f(v)",
+        "str",
+        "let x = if predicate(input) { 1.5 }\nreturn apply(show, x)",
+    );
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/format.specifier");
+}
+
+/// GEN-7a D1, FN-17a/b, FN-18: calling the wrapper cannot change
+/// a callback's phase, configuration, fixed inputs or fixed result.
+#[test]
+fn late_graph_uncalled_callback() {
+    let positional = "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)";
+    let named = "const fn ap<P, R>(f: const fn(item: P) -> R, x: P) -> R => f(item: x)";
+    let use_gid = "let y = ap(gid, chosen)\nreturn 0";
+    let mismatch = ["m.hgl:9:12 type/type.mismatch FN-17"];
+    let written = "native const fn gid<V, U>(x: U) -> V\n";
+    let returned = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    let void = "const fn ap<P>(f: const fn(P), x: P) -> i64 => 1";
+    let repeat = "const fn gid<V, U>(x: V, y: U) -> U => y\n";
+    let tag = "const fn gid<const N: i64, U>(x: U) -> U => x\n";
+    let identity = "return ap(gid, chosen)";
+    let tuple = "const fn gid<...Ts>(x: tuple<...Ts>) -> tuple<...Ts> => x\n";
+    for (extra, declaration, chosen, call, expected) in [
+        (
+            "",
+            positional,
+            "1",
+            "return ap(true, chosen)",
+            &["m.hgl:8:11 type/function.argument FN-17"][..],
+        ),
+        (
+            "const fn two<U>(a: U, b: U) -> U => a\n",
+            positional,
+            "1",
+            "return ap(two, chosen)",
+            &returned,
+        ),
+        (
+            "const fn gid<U>(other: U) -> U => other\n",
+            named,
+            "1",
+            use_gid,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>(item: U) -> U => item\n",
+            named,
+            "1",
+            use_gid,
+            &NONE,
+        ),
+        (
+            "fn gid<U>(x: U) -> U => x\n",
+            positional,
+            "1",
+            use_gid,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>{const n: i64}(x: U) -> U => x\n",
+            positional,
+            "1",
+            use_gid,
+            &["m.hgl:9:12 type/type.mismatch FN-18"],
+        ),
+        (
+            "const fn gid<U>(x: U) -> str => \"\"\n",
+            positional,
+            "1",
+            "return ap(gid, chosen)",
+            &returned,
+        ),
+        (
+            "const fn gid<U>(x: U) -> U => x\n",
+            positional,
+            "1",
+            use_gid,
+            &NONE,
+        ),
+        (
+            "const fn gid<U>{const n: i64 = 1}(x: U) -> U => x\n",
+            positional,
+            "1",
+            use_gid,
+            &NONE,
+        ),
+        // FN-17b: even an empty pack leaves the two fixed inputs.
+        (
+            "const fn two<U>(a: U, b: U, rest: ...i64) -> U => a\n",
+            positional,
+            "1",
+            "return ap(two, chosen)",
+            &returned,
+        ),
+        // GEN-8, FN-17d: the template supplies only the unwritten suffix.
+        (
+            written,
+            positional,
+            "1",
+            "return ap(gid<str>, chosen)",
+            &returned,
+        ),
+        (
+            written,
+            positional,
+            "1",
+            "return ap(gid<i64>, chosen)",
+            &NONE,
+        ),
+        // GEN-17b: only the element depends on the pack.
+        (
+            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
+            positional,
+            "(1,)",
+            "return ap(gid, chosen)",
+            &returned,
+        ),
+        (
+            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
+            positional,
+            "(1,)",
+            "return ap(gid, chosen)",
+            &NONE,
+        ),
+        // GEN-10c: a mandatory entry counts even before the pack settles.
+        (
+            "const fn gid<U>(x: U, rest: ...i64{1}) -> U => x\n",
+            positional,
+            "1",
+            identity,
+            &returned,
+        ),
+        // GEN-1b, GEN-8: the written result no longer admits absence.
+        (written, void, "1", "return ap(gid<i64>, chosen)", &returned),
+        ("native const fn gid<U>(x: U)\n", void, "1", identity, &NONE),
+        // GEN-10: an open expansion is still part of a tuple.
+        (tuple, positional, "(1,)", identity, &returned),
+        (
+            tuple,
+            "const fn ap<P>(f: const fn(P) -> tuple<i64>, x: P) -> i64 => 1",
+            "(1,)",
+            identity,
+            &NONE,
+        ),
+        // FN-17d: one generic cannot stand for two fixed types.
+        (
+            repeat,
+            "const fn ap<P>(f: const fn(P, str) -> i64, x: P) -> i64 => f(x, \"\")",
+            "1",
+            identity,
+            &returned,
+        ),
+        (
+            repeat,
+            "const fn ap<P>(f: const fn(P, i64) -> i64, x: P) -> i64 => f(x, 1)",
+            "1",
+            identity,
+            &NONE,
+        ),
+        // FN-17d.3-4: a generic with no source must be supplied.
+        (
+            tag,
+            positional,
+            "1",
+            identity,
+            &["m.hgl:9:11 type/generic.unresolved FN-17"],
+        ),
+        (tag, positional, "1", "return ap(gid<1>, chosen)", &NONE),
+        (
+            "const fn gid<const N: i64 = 1, U>(x: U) -> U => x\n",
+            positional,
+            "1",
+            identity,
+            &NONE,
+        ),
+    ] {
+        check_uncalled(extra, declaration, chosen, call, expected);
+    }
+}
+
+/// GEN-7a D1: check the declaration without instantiating the wrapper.
+fn check_uncalled(extra: &str, declaration: &str, chosen: &str, call: &str, expected: &[&str]) {
+    let checked = late(&format!(
+        "{extra}{declaration}\n\
+             fn wrapper<T>(const input: T) -> i64 {{\n\
+                 let chosen = if predicate(input) {{ {chosen} }}\n\
+                 {call}\n\
+             }}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        expected,
+        "{extra} {call}: {}",
+        checked.report
+    );
+}
+
+/// FN-17b/d, GEN-7a D1: every fixed position constrains the callback,
+/// including partial tuples and the required entries of a value pack.
+#[test]
+fn late_graph_uncalled_callback_constraints() {
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    let two = "const fn ap<P>(f: const fn(P, i64) -> i64, x: P) -> i64 => f(x, 1)";
+    let pair = "const fn gid<U>(a: U, b: U) -> i64 => 1\n";
+    let member =
+        "native const fn gid<const K: i64 = 0, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n";
+    let tag = "const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1";
+    let bare = "return ap(gid, chosen)";
+    let tuple = "const fn ap<P>(f: const fn(P) -> tuple<i64>, x: P) -> i64 => 1";
+    for (extra, declaration, call, expected) in [
+        // GEN-10c: the fixed result alone supplies the pack's width.
+        (
+            "const fn gid<...Ts{2}>(x: tuple<...Ts>) -> tuple<...Ts> => x\n",
+            tuple,
+            bare,
+            &["m.hgl:9:11 type/pack.cardinality GEN-10"][..],
+        ),
+        (
+            "const fn gid<...Ts{1}>(x: tuple<...Ts>) -> tuple<...Ts> => x\n",
+            tuple,
+            bare,
+            &NONE,
+        ),
+        (
+            "const fn gid<U>(x: U, rest: ...str{1}) -> U => x\n",
+            two,
+            bare,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>(x: U, rest: ...str) -> U => x\n",
+            two,
+            bare,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>(x: U, y: i64) -> U => x\n",
+            two,
+            bare,
+            &NONE,
+        ),
+        (
+            pair,
+            "const fn ap<P>(f: const fn(tuple<P, i64>, tuple<P, str>) -> i64, x: P) -> i64 => 1",
+            bare,
+            &mismatch,
+        ),
+        (
+            pair,
+            "const fn ap<P>(f: const fn(tuple<P, i64>, tuple<P, i64>) -> i64, x: P) -> i64 => 1",
+            bare,
+            &NONE,
+        ),
+        (
+            "const fn gid<U>(a: list<U>, b: U) -> i64 => 1\n",
+            "const fn ap<P>(f: const fn(list<tuple<P, i64>>, tuple<P, str>) -> i64, x: P) -> i64 => 1",
+            bare,
+            &mismatch,
+        ),
+        // GEN-17b, GEN-8: a written key selects from the captured tag.
+        (
+            member,
+            tag,
+            "return ap(gid<1>, chosen)",
+            &["m.hgl:9:11 type/pack.name GEN-17"],
+        ),
+        (member, tag, "return ap(gid<0>, chosen)", &NONE),
+        // GEN-2d: a usable default supplies its value. A cycle cannot.
+        (
+            "native const fn gid<const K: i64 = J, const J: i64 = 0, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n",
+            tag,
+            bare,
+            &NONE,
+        ),
+        (member, tag, bare, &NONE),
+        (
+            "const fn gid<const N: i64 = N, U>(x: U) -> U => x\n",
+            "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)",
+            bare,
+            &["m.hgl:9:11 type/generic.unresolved FN-17"],
+        ),
+    ] {
+        check_uncalled(extra, declaration, "1", call, expected);
+    }
+    // GEN-2d, GEN-17b: an input size can still override the default
+    // key even after the tag has supplied the whole pack.
+    check_uncalled(
+        "native const fn gid<const K: i64 = 0, ...Ts>(x: list<i64, K>, tag: tuple<...Ts>) -> Ts[K]\n",
+        "const fn ap<P>(f: const fn(P, tuple<str, i64>) -> i64, x: P) -> i64 => 1",
+        "[1]",
+        bare,
+        &NONE,
+    );
+}
+
+/// GEN-2d, TYPE-10, FN-17b: the open tuple member cannot supply N
+/// through the separate size expression. Its default fixes the size.
+#[test]
+fn late_graph_uncalled_callback_fixed_size() {
+    let gid = "const fn gid<const N: i64 = 1, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    for (size, expected) in [(2, &NONE[..]), (3, &mismatch)] {
+        let ap = format!(
+            "const fn ap<P>(f: const fn(tuple<P, list<i64, {size}>>) -> i64, x: P) -> i64 => 1"
+        );
+        check_uncalled(gid, &ap, "1", "return ap(gid, chosen)", expected);
+    }
+}
+
+/// GEN-2, FN-17b/d: every fixed input at P must agree while the
+/// instance still has to supply P. A different parameter may differ.
+#[test]
+fn late_graph_uncalled_callback_repeated_input() {
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    let ap = "const fn ap<P>(f: const fn(P, P, P) -> i64, x: P) -> i64 => 1";
+    for (second, expected) in [("i64", &NONE[..]), ("str", &mismatch)] {
+        let gid = format!("const fn gid<U>(a: i64, b: {second}, c: U) -> i64 => 1\n");
+        check_uncalled(&gid, ap, "1", "return ap(gid, chosen)", expected);
+    }
+    check_uncalled(
+        "const fn gid<U>(a: i64, b: str, c: U) -> i64 => 1\n",
+        "const fn ap<P, Q>(f: const fn(P, Q, P) -> i64, x: P, y: Q) -> i64 => 1",
+        "1",
+        "let other = if predicate(input) { \"s\" }\nreturn ap(gid, chosen, other)",
+        &NONE,
+    );
+}
+
+/// GEN-2d.2–5: replay resolves both orders of the same dependent defaults.
+#[test]
+fn late_graph_callback_replay_defaults() {
+    for defaults in [
+        "const K: i64 = J, const J: i64 = 0",
+        "const J: i64 = 0, const K: i64 = J",
+    ] {
+        settled_graph(&late_graph(
+            &format!(
+                "native const fn gid<{defaults}, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
+                const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1"
+            ),
+            "i64",
+            "return ap(gid, chosen)",
+        ));
+    }
+}
+
+const UNARY_AP: &str = "const fn ap<P>(f: const fn(P) -> i64, x: P) -> i64 => 1";
+
+/// GEN-17b.5, FN-17d: only the instance knows the width of the tuple.
+#[test]
+fn late_graph_callback_replay_member() {
+    for (signature, template) in [
+        ("(x: tuple<...Ts>) -> Ts[K]", UNARY_AP),
+        (
+            "(x: tuple<...Ts>, y: Ts[K]) -> i64",
+            "const fn ap<P>(f: const fn(P, i64) -> i64, x: P) -> i64 => 1",
+        ),
+    ] {
+        let read = |key| {
+            super::late_graph_body(
+                &format!("native const fn gid<const K: i64 = {key}, ...Ts>{signature}\n{template}"),
+                "(1,)",
+                "i64",
+                "return ap(gid, chosen)",
+            )
+        };
+        settled_graph(&read(0));
+        let missing = read(1);
+        assert_eq!(
+            missing.summary(),
+            ["m.hgl:11:23 type/pack.name GEN-17"],
+            "{}",
+            missing.report
+        );
+    }
+}
+
+/// GEN-10d, FN-17b: a first open capture cannot mask two later
+/// incompatible bindings of the same pack (GEN-7a D1).
+#[test]
+fn late_graph_callback_replay_captures() {
+    for (last, expected) in [
+        ("i64", &NONE[..]),
+        ("str", &["m.hgl:9:11 type/type.mismatch FN-17"]),
+    ] {
+        check_uncalled(
+            "const fn gid<...Ts>(a: tuple<...Ts>, b: tuple<...Ts>, c: tuple<...Ts>) -> i64 => 1\n",
+            &format!(
+                "const fn ap<P>(f: const fn(tuple<P>, tuple<i64>, tuple<{last}>) -> i64, x: P) -> i64 => 1"
+            ),
+            "1",
+            "return ap(gid, chosen)",
+            expected,
+        );
+    }
+}
+
+/// FN-8, GEN-10d, FN-17b: the captured pack supplies the suffix types.
+#[test]
+fn late_graph_callback_replay_suffix() {
+    for (rest, last, expected) in [
+        ("str", "str", &NONE[..]),
+        ("...Ts", "i64", &["m.hgl:9:11 type/type.mismatch FN-17"]),
+    ] {
+        check_uncalled(
+            &format!("const fn gid<U, ...Ts>(x: U, tag: tuple<...Ts>, rest: {rest}) -> i64 => 1\n"),
+            &format!("const fn ap<P>(f: const fn(P, tuple<str>, {last}) -> i64, x: P) -> i64 => 1"),
+            "1",
+            "return ap(gid, chosen)",
+            expected,
+        );
+    }
+    // GEN-10d: the first tag fixes the width and the next one
+    // fixes the types. The last input must match the second member.
+    check_uncalled(
+        "const fn gid<...Ts>(a: tuple<...Ts>, b: tuple<...Ts>, rest: ...Ts) -> i64 => 1\n",
+        "const fn ap<P>(f: const fn(tuple<str, P>, tuple<str, i64>, str, str) -> i64, x: P) -> i64 => 1",
+        "1",
+        "return ap(gid, chosen)",
+        &["m.hgl:9:11 type/type.mismatch FN-17"],
+    );
+}
+
+/// GEN-2d.7, GEN-8c: a written divisor decides whether the default
+/// fails, even when the wrapper is never called (GEN-7a D1).
+#[test]
+fn late_graph_callback_replay_failed_default() {
+    for (divisor, expected) in [
+        ("2", &NONE[..]),
+        ("0", &["m.hgl:9:11 type/generic.argument_constant GEN-8"]),
+    ] {
+        check_uncalled(
+            "const fn gid<const D: i64, const N: i64 = 10 // D, U>(x: U) -> i64 => 1\n",
+            UNARY_AP,
+            "1",
+            &format!("return ap(gid<{divisor}>, chosen)"),
+            expected,
+        );
+    }
+}
+
+/// GEN-2, GEN-10, FN-17d: a settled tuple pack supplies the operator's
+/// second input before the callback gives the call its result.
+#[test]
+fn late_graph_tuple_pack_callback() {
+    let check = |types: &str, tag: &str| {
+        late_graph(
+            &format!(
+                "operator pick_pair<A, B, C>(x: A, tag: B) -> C\n\
+                 impl const fn pick_pair(x: i64, tag: tuple<{types}>) -> i64 => x\n\
+                 const fn pair_call<P, R, ...Ts>(tag: tuple<...Ts>, cb: const fn(P, tuple<...Ts>) -> R, x: P) -> R => cb(x, tag)"
+            ),
+            "i64",
+            &format!("let y = pair_call({tag}, pick_pair, chosen)\nreturn y"),
+        )
+    };
+    settled_graph(&check("i64", "(1,)"));
+    settled_graph(&check("i64, bool", "(1, true)"));
+    let bad = check("i64", "(true,)");
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:13:23 type/type.mismatch FN-17"],
+        "{}",
+        bad.report
+    );
+}
+
+/// FN-17d, GEN-2, GEN-12: neg_ gives add_ its second input, so its
+/// result can be inferred even when add_ comes first.
+#[test]
+fn late_graph_dependent_callbacks() {
+    let checked = late_graph(
+        "const fn combine<A, B, C>(g: const fn(A, B) -> C, f: const fn(A) -> B, x: A) -> C => g(x, f(x))",
+        "i64",
+        "let y = combine(add_, neg_, chosen)\nreturn y",
+    );
+    settled_graph(&checked);
+    // Each pass supplies just one of B, C and D.
+    let chain = late_graph(
+        "const fn chain<A, B, C, D>(h: const fn(C) -> D, g: const fn(B) -> C, f: const fn(A) -> B, x: A) -> D => h(g(f(x)))",
+        "i64",
+        "let y = chain(neg_, neg_, neg_, chosen)\nreturn y",
+    );
+    settled_graph(&chain);
+}
+
+/// EXPR-9, TYPE-1: a complete first key fixes the tuple type even
+/// when the other key still needs the instance.
+#[test]
+fn late_graph_tuple_keys() {
+    let check = |a: &str, b: &str| {
+        late_graph(
+            "",
+            "i64",
+            &format!("let d = {{({a}, 0): 1, ({b}, chosen): 2}}\nreturn chosen"),
+        )
+    };
+    let bad = check("1.5", "2.5");
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:8:9 type/key.unstable TYPE-1"],
+        "{}",
+        bad.report
+    );
+    settled_graph(&check("1", "2"));
+}
+
+/// GEN-8: a single parameter remains open after replay.
+fn assert_unresolved(checked: &super::Checked, parameter: &str) {
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.findings[0].code, "type/generic.unresolved",
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains(&format!("leaves `{parameter}` unresolved")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8, FN-17: a callback needs its template even when an unrelated
+/// parameter is still missing.
+#[test]
+fn late_graph_unresolved_beside_callback() {
+    let declaration = "const fn unused<P, Q>(f: const fn(Q) -> Q, x: Q) -> i64 => 1";
+    let checked = late_graph(declaration, "i64", "return unused(neg_, chosen)");
+    assert_unresolved(&checked, "P");
+    // GEN-10: a settled pack does not change the callback's reading.
+    let packed = late_graph(
+        "const fn unused<P, Q, ...Ts>(f: const fn(Q) -> Q, x: Q, rest: ...Ts) -> i64 => 1",
+        "i64",
+        "return unused(neg_, chosen, 1)",
+    );
+    assert_unresolved(&packed, "P");
+    // ERR-9: a fault in the callback itself takes precedence.
+    let bad = late_graph(declaration, "i64", "return unused(fn(x) => !x, chosen)");
+    assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "type/type.mismatch", "{}", bad.report);
+}
+
+/// TYPE-10: the unsized list exception stops at the outer parameter.
+#[test]
+fn late_graph_nested_list_sizes() {
+    for rows in ["[p]", "{ [p] }", "if true { [p] } else { [p] }"] {
+        let checked = late(&format!(
+            "const fn rows(xs: list<list<i64>>) -> i64 => 1\n\
+             const fn outer(p: list<i64, 2>) -> i64 => rows({rows})\n"
+        ));
+        assert!(!checked.findings.is_empty(), "{rows}: {}", checked.report);
+        assert!(
+            checked
+                .findings
+                .iter()
+                .all(|f| f.code == "type/type.mismatch"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2b.3, TYPE-10: a callback result decides the exact list size.
+#[test]
+fn late_graph_callback_decides_size() {
+    let check = |call: &str| {
+        late_graph(
+            "const fn make(x: i64) -> list<f64> => [1.0]\n\
+         const fn same<U>(f: const fn(i64) -> U, y: U) -> i64 => 1",
+            "i64",
+            &format!(
+                "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let xs = if predicate(input) {{ p }}\n\
+         return {call}"
+            ),
+        )
+    };
+    let checked = check("same(make, xs)");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+    settled_graph(&check("same<list<f64>>(make, xs)"));
+}
+
+/// EXPR-9: check the inferred column types as well as acceptance.
+fn assert_dictionary(body: &Body, entries: &str, expected: &str) {
+    let dictionary = body
+        .locals
+        .iter()
+        .find(|local| local.name == "d")
+        .expect("local d");
+    assert_eq!(dictionary.ty.to_string(), expected, "{entries}");
+}
+
+/// EXPR-9, TYPE-14: a whole sibling supplies a nested null's place
+/// anywhere in the column, even after an incomplete first tuple.
+#[test]
+fn late_graph_dictionary_tuple_context() {
+    for entries in [
+        "1: exemplar, 2: (chosen, null)",
+        "1: (chosen, null), 2: exemplar",
+        "1: (chosen, keep(null)), 2: exemplar",
+        "1: exemplar, 2: (chosen, keep(null))",
+        "1: (chosen, maybe), 2: exemplar, 3: (chosen, null)",
+        "1: (chosen, null), 2: exemplar, 3: (chosen, maybe)",
+    ] {
+        let checked = late_graph(
+            "const fn keep<T>(x: T?) -> T? => x",
+            "i64",
+            &format!(
+                "let exemplar: tuple<i64, i64?> = (1, null)\n\
+                      let maybe: i64? = null\n\
+                      let d = {{{entries}}}\n\
+                      return chosen"
+            ),
+        );
+        assert_dictionary(
+            &settled_graph(&checked),
+            entries,
+            "dict<i64, tuple<i64, i64?>>",
+        );
+    }
+}
+
+/// EXPR-9, TYPE-14: a complete sibling supplies the nullable position
+/// in either order even when there is no graph input to wait for.
+#[test]
+fn direct_dictionary_tuple_context() {
+    for entries in ["1: exemplar, 2: (1, null)", "1: (1, null), 2: exemplar"] {
+        let checked = super::module(&format!(
+            "const fn direct() -> i64 {{\n\
+                let exemplar: tuple<i64, i64?> = (1, null)\n\
+                let d = {{{entries}}}\n\
+                return 0\n\
+            }}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
+        let direct = body(&checked, "direct");
+        assert_settled(direct, entries);
+        assert_dictionary(direct, entries, "dict<i64, tuple<i64, i64?>>");
+    }
+}
+
+/// EXPR-5, EXPR-9, TYPE-14: a null typed inside a call or another
+/// dictionary leaves the later literal free to widen in the instance.
+#[test]
+fn late_graph_dictionary_call_context() {
+    let numeric = "dict<i64, tuple<f64, i64>>";
+    for (declaration, entries, result) in [
+        (
+            "const fn tag(x: i64?) -> i64 => 0",
+            "1: (chosen, tag(null)), 2: (1, 0)",
+            numeric,
+        ),
+        (
+            "const fn tag<T>(x: T, y: T?) -> i64 => 0",
+            "1: (chosen, tag(chosen, null)), 2: (1, 0)",
+            numeric,
+        ),
+        (
+            "const fn keep<T>(x: T) -> T => x",
+            "1: (chosen, keep(chosen)), 2: (1, 0)",
+            "dict<i64, tuple<f64, f64>>",
+        ),
+        (
+            "",
+            "1: (chosen, {1: 0, 2: null}), 2: (1, {1: 0, 2: null})",
+            "dict<i64, tuple<f64, dict<i64, i64?>>>",
+        ),
+    ] {
+        let checked = super::late_graph_body(
+            declaration,
+            "1.5",
+            "i64",
+            &format!("let d = {{{entries}}}\nreturn 0"),
+        );
+        assert_dictionary(&settled_graph(&checked), entries, result);
+    }
+}
+
+/// EXPR-5, EXPR-9, TYPE-14: the inner dictionary supplies its own
+/// nullable place while the input that decides the payload is pending.
+#[test]
+fn late_graph_dictionary_pending_null() {
+    let entries = "1: (chosen, x), 2: (1, x), 3: (chosen, {1: chosen, 2: null})";
+    let checked = super::late_graph_body(
+        "",
+        "1.5",
+        "i64",
+        &format!("let x = {{1: 1.5, 2: null}}\nlet d = {{{entries}}}\nreturn 0"),
+    );
+    assert_dictionary(
+        &settled_graph(&checked),
+        entries,
+        "dict<i64, tuple<f64, dict<i64, f64?>>>",
+    );
+}
+
+/// GEN-8, GEN-12, FN-17: a capture between written arguments does
+/// not occupy the position of a block kept for diagnostic replay.
+#[test]
+fn late_graph_capture_before_block() {
+    let checked = late_graph(
+        "const fn keep<P, Q>(g: const fn(i64) -> i64, x: P, y: P) -> i64 => g(1)",
+        "i64",
+        "let offset = 1\nreturn keep(fn(n) => n + offset, y: { 1 }, x: chosen)",
+    );
+    assert_unresolved(&checked, "Q");
+}
+
+/// FN-17, GEN-2: the second callback keeps its written position when
+/// the first callback adds a synthetic capture.
+#[test]
+fn late_graph_capture_before_operator() {
+    let checked = late_graph(
+        "const fn both<P, R>(g: const fn(i64) -> i64, f: const fn(P) -> R, x: P) -> R => f(x)",
+        "i64",
+        "let offset = 1\nreturn both(fn(n) => n + offset, neg_, chosen)",
+    );
+    let instance = settled_graph(&checked);
+    let mut slots = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let super::ExprKind::Call { arguments, .. } = &value.kind
+            && arguments.len() == 4
+        {
+            slots.extend(arguments.iter().map(|argument| argument.parameter));
+        }
+    });
+    assert_eq!(slots, [Some(0), Some(3), Some(1), Some(2)]);
+}
+
+/// FN-17d.5: the written output leaves convert's input for the template.
+#[test]
+fn late_graph_partial_operator() {
+    let checked = late_graph(
+        "const fn widened<P>(f: const fn(P) -> f64, x: P) -> f64 => f(x)",
+        "f64",
+        "return widened(convert<f64>, chosen)",
+    );
+    settled_graph(&checked);
+}
+
+/// FN-17d, ERR-9: the input selects no negation. An open result is
+/// a consequence of the failed selection.
+#[test]
+fn late_graph_failed_selection() {
+    for (generics, parameters, arguments) in [("", "", ""), (", ...Ts", ", rest: ...Ts", ", 1")] {
+        let checked = late_graph(
+            &format!(
+                "const fn ap<P, R{generics}>(f: const fn(P) -> R, x: P{parameters}) -> R => f(x)"
+            ),
+            "i64",
+            &format!(
+                "let flag = if predicate(input) {{ true }}\nlet y = ap(neg_, flag{arguments})\nreturn 0"
+            ),
+        );
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:23 type/type.mismatch FN-17"],
+            "{generics} {}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-9, GEN-2, FN-17d: the result of a late callback gives an
+/// empty list its element type.
+#[test]
+fn late_graph_callback_result_context() {
+    let checked = late_graph(
+        "const fn collect<P, R>(f: const fn(P) -> R, x: P, ys: list<R>) -> i64 => 1",
+        "i64",
+        "return collect(neg_, chosen, [])",
+    );
+    settled_graph(&checked);
+}
+
+/// GEN-17b.5: the member in a result type must exist even when the
+/// graph instance needs to finish only the ordinary argument.
+#[test]
+fn late_graph_written_pack_member() {
+    let pick = |index| {
+        late_graph(
+            "native const fn pick<const K: i64, ...Ts>(x: i64, values: ...Ts) -> Ts[K]",
+            "i64",
+            &format!("let y = pick<{index}, i64>(chosen, 1)\nreturn chosen"),
+        )
+    };
+    let bad = pick(1);
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:11:23 type/pack.name GEN-17"],
+        "{}",
+        bad.report
+    );
+    settled_graph(&pick(0));
+}
+
+/// EXPR-9, GEN-8: an empty list has its element type even when the
+/// call still lacks an unrelated generic.
+#[test]
+fn late_graph_unresolved_beside_empty_list() {
+    let checked = late_graph(
+        "const fn unused<P, Q>(x: Q, ys: list<Q>) -> i64 => 1",
+        "i64",
+        "return unused(chosen, [])",
+    );
+    assert_unresolved(&checked, "P");
+}
+
+/// EXPR-9, TYPE-14: an earlier entry supplies the whole nested
+/// dictionary, including the nullable position of its value.
+#[test]
+fn late_graph_nested_sibling_context() {
+    let checked = late_graph(
+        "",
+        "i64",
+        "let exemplar: dict<i64, tuple<i64, i64?>> = {0: (1, null)}\n\
+         let d = {1: exemplar, 2: {0: (chosen, null)}}\n\
+         return chosen",
+    );
+    settled_graph(&checked);
+}

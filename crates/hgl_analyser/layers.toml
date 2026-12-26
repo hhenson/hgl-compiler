@@ -324,7 +324,6 @@ results_writers = 1
 "values/control" = 10
 "values/evals" = 6
 "values/node" = 1
-"values/statements" = 1
 
 [exceptions."values/forwarded_packs"]
 "const_inputs" = 3

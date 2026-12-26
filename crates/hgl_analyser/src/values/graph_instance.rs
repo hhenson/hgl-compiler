@@ -13,7 +13,7 @@ use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
 };
-use super::fit::{field_value_type, not_null, open, whole};
+use super::fit::{field_value_type, fixed_list_for_parameter, not_null, open, whole};
 use super::forms::{atomic_payload, index_collection, indexed_payload, iterates, tagged_side};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
@@ -46,11 +46,13 @@ pub(crate) struct GraphDestinations {
     projections: HashSet<Location>,
     captures: HashSet<Location>,
     unsettled_arguments: HashSet<Location>,
+    /// GEN-7: calls whose inference will itself judge their requirements.
+    inferring: HashSet<Location>,
     index_bases: HashSet<Location>,
     /// A known tuple's index whose category awaited selection (FN-3).
     unsettled_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
-    /// The dictionaries whose key type the source did not know (EXPR-9).
+    /// The sets and dictionaries whose key type the source did not know (EXPR-9).
     unsettled_keys: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     /// The sequences of loops already reported in source (CTRL-12, CTRL-15).
@@ -66,6 +68,7 @@ impl GraphDestinations {
         let mut projections = HashSet::new();
         let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
+        let mut inferring = HashSet::new();
         let mut index_bases = HashSet::new();
         let mut unsettled_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
@@ -100,7 +103,7 @@ impl GraphDestinations {
             if !whole(&value.ty) {
                 expressions.insert(value.at);
             }
-            if matches!((&value.kind, &value.ty), (ExprKind::Pairs(_), Type::Dict { key, .. }) if !whole(key))
+            if matches!((&value.kind, &value.ty), (ExprKind::Pairs(_), Type::Dict { key, .. }) | (ExprKind::Sequence(_), Type::Set(key)) if !whole(key))
             {
                 unsettled_keys.insert(value.at);
             }
@@ -150,13 +153,14 @@ impl GraphDestinations {
                 captures.insert(call.at);
             }
             if let ExprKind::Call { arguments, .. } = &value.kind {
-                unsettled_arguments.extend(
-                    arguments
-                        .iter()
-                        .map(|argument| &argument.value)
-                        .filter(|value| value.category == ValueCategory::Unsettled)
-                        .map(|value| value.at),
-                );
+                if super::lifting::pending_function_inference(&value.kind) {
+                    inferring.insert(value.at);
+                }
+                for argument in arguments {
+                    if argument.value.category == ValueCategory::Unsettled {
+                        unsettled_arguments.insert(argument.value.at);
+                    }
+                }
             }
             // GEN-7/8: a projection can retain a written constraint
             // even when its container already has a known shape.
@@ -198,6 +202,7 @@ impl GraphDestinations {
             projections,
             captures,
             unsettled_arguments,
+            inferring,
             index_bases,
             unsettled_indices,
             list_assignments,
@@ -333,11 +338,9 @@ impl GraphDestinations {
             record(program, body, true);
         }
         // GEN-8, ERR-9: a call that waits for something still waits for good.
-        if typer.results.diagnostics.len() == reported {
-            hir::walk_statements(&body.statements, &mut |value| {
-                typer.report_unsettled_call(value, reported);
-            });
-        }
+        hir::walk_statements(&body.statements, &mut |value| {
+            typer.report_unsettled_call(value, reported);
+        });
         if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
             hir::walk_statements(&body.statements, &mut |value| match &value.kind {
                 ExprKind::Capture(call, _) if self.captures.contains(&call.at) => {
@@ -658,10 +661,17 @@ impl GraphDestinations {
             }
             NodeMut::Expression(Expr {
                 kind: ExprKind::Sequence(entries),
-                ty: Type::Set(element),
+                ty: ty @ Type::Set(_),
                 at,
                 ..
-            }) if whole(element) => {
+            }) => {
+                self.check_key(typer, ty, *at);
+                let Type::Set(element) = &*ty else {
+                    unreachable!()
+                };
+                if !whole(element) {
+                    return;
+                }
                 let settled = self.expressions.contains(at);
                 for entry in entries {
                     self.fit_entry(typer, entry, element, "an element", (settled, false));
@@ -674,23 +684,7 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                // ERR-9: a call whose parameter has the key says so itself.
-                let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
-                    [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
-                        .map(Code::Catalogued)
-                        .contains(&report.code)
-                        && report.primary.file == at.file
-                        && report.primary.span.start <= at.span.start
-                        && at.span.end <= report.primary.span.end
-                });
-                if self.unsettled_keys.contains(at) && !reported {
-                    crate::key_types::check_inferred_key(
-                        typer.env.program,
-                        ty,
-                        *at,
-                        typer.results.diagnostics,
-                    );
-                }
+                self.check_key(typer, ty, *at);
                 let Type::Dict { key, value } = &*ty else {
                     unreachable!("the pattern names a dictionary");
                 };
@@ -1009,6 +1003,30 @@ impl GraphDestinations {
         }
     }
 
+    /// EXPR-9, TYPE-1: check the key once its type has settled.
+    fn check_key(&self, typer: &mut Typer<'_>, ty: &Type, at: Location) {
+        if !self.unsettled_keys.contains(&at) {
+            return;
+        }
+        // ERR-9: a call whose parameter has the key says so itself.
+        let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
+            [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
+                .map(Code::Catalogued)
+                .contains(&report.code)
+                && report.primary.file == at.file
+                && report.primary.span.start <= at.span.start
+                && at.span.end <= report.primary.span.end
+        });
+        if !reported {
+            crate::key_types::check_inferred_key(
+                typer.env.program,
+                ty,
+                at,
+                typer.results.diagnostics,
+            );
+        }
+    }
+
     /// TYPE-5: the selected struct type supplies each constructor field's type.
     fn fit_fields(
         &self,
@@ -1080,6 +1098,13 @@ impl GraphDestinations {
         // GEN-3, ERR-9: an inferred application checks its requirements
         // once its arguments fit and its type is concrete.
         if completed && infer_types && typer.results.diagnostics.len() == before {
+            // TYPE-1: a field may use an inferred type as a key.
+            crate::key_types::check_struct_application(
+                typer.env.program,
+                ty,
+                at,
+                typer.results.diagnostics,
+            );
             typer.requires_met(at, (*module, *declaration), generic_arguments);
         }
     }
@@ -1092,7 +1117,7 @@ impl GraphDestinations {
         &self,
         typer: &mut Typer<'_>,
         at: Location,
-        callee: &Callee,
+        callee: &mut Callee,
         arguments: &[hir::Argument],
     ) {
         let Callee::Function {
@@ -1100,27 +1125,34 @@ impl GraphDestinations {
             declaration,
             generics,
             type_packs,
-            defer_pack_members: false,
+            requirements,
+            defer_pack_members,
             ..
         } = callee
         else {
             return;
         };
-        let known = |argument: &Argument| match argument {
-            Argument::Type(ty) => whole(ty),
-            Argument::Constant(_) | Argument::NoResult => true,
-        };
-        // Packs are settled, and judged, with the call's inference.
         if generics.is_empty()
-            || !type_packs.is_empty()
-            || !generics.iter().all(known)
+            || *defer_pack_members
+            || self.inferring.contains(&at)
             || !arguments.iter().any(|argument| self.known(&argument.value))
+            || generics.iter().enumerate().any(|(index, argument)| {
+                matches!(argument, Argument::Type(ty) if !whole(ty))
+                    && !type_packs.iter().any(|pack| pack.parameter == index)
+            })
+            || type_packs
+                .iter()
+                .any(|pack| pack.infer_from_arguments || !pack.types.iter().all(whole))
         {
             return;
         }
-        let target = (*module, *declaration);
-        let laws = typer.function_laws(target, arguments);
-        typer.requires_met_with_laws(at, target, generics, &laws);
+        typer.settled_requirements(
+            at,
+            (*module, *declaration),
+            (generics, type_packs),
+            arguments,
+            (requirements, defer_pack_members),
+        );
     }
 
     fn fit_arguments(
@@ -1157,7 +1189,9 @@ impl GraphDestinations {
                     || "the function parameter".to_owned(),
                     |name| format!("the parameter `{name}`"),
                 );
-                self.fit(typer, &mut argument.value, input.ty(), &place, true);
+                if !fixed_list_for_parameter(input.ty(), &argument.value.ty) {
+                    self.fit(typer, &mut argument.value, input.ty(), &place, true);
+                }
             }
             return;
         };
@@ -1200,6 +1234,7 @@ impl GraphDestinations {
             };
             if self.known(&argument.value)
                 && !matches!(ty, Type::Function(_))
+                && !fixed_list_for_parameter(&ty, &argument.value.ty)
                 && !typer.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
                 && !typer.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
             {

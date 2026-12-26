@@ -322,6 +322,73 @@ eval 79
 cell 0 delta<dict<str, i64>>(updated: ["a": 12], removed: []), holding ["a": 12]
 broke numeric.division_by_zero
 passed
+test bench.collections::count_window
+eval 19
+cell 1 24
+cell 3 47
+ended
+passed
+test bench.collections::dictionary_delta
+eval 28
+cell 0 delta<dict<i64, i64>>(updated: [1: 2, 2: 3], removed: []), holding [1: 2, 2: 3]
+cell 2 delta<dict<i64, i64>>(updated: [1: 7], removed: []), holding [1: 7, 2: 3]
+ended
+passed
+test bench.collections::empty_and_removed_entries
+eval 40
+cell 0 1
+cell 1 2
+cell 2 1
+ended
+passed
+test bench.cycles::sampled_values_hold
+eval 17
+cell 1 7
+cell 2 7
+cell 3 9
+ended
+passed
+test bench.cycles::accumulates
+eval 29
+cell 0 2
+cell 2 1
+cell 3 3
+ended
+passed
+test bench.cycles::equal_calls_share
+eval 39
+cell 0 12
+cell 2 8
+broke numeric.division_by_zero
+passed
+test bench.cycles::when_runs_in_order
+eval 51
+cell 0 12
+cell 1 19
+cell 3 21
+ended
+passed
+test bench.cycles::valid_controls_admission
+eval 60
+cell 0 -1
+cell 1 7
+cell 3 8
+ended
+passed
+test bench.cycles::simultaneous_inputs
+eval 72
+cell 0 1025
+cell 1 2035
+cell 2 3037
+cell 3 4048
+ended
+passed
+test bench.cycles::two_writes_make_one_publication
+eval 86
+cell 0 3
+cell 2 7
+ended
+passed
 test bench.given::clock_properties
 eval 127
 cell 0 7
@@ -507,6 +574,18 @@ passed
 test bench.keyed::ordered_5
 eval 116
 cell 12 165823813
+ended
+passed
+test bench.lifecycle::start_and_stop
+eval 31
+cell 0 7
+cell 2 11
+ended
+passed
+test bench.lifecycle::simultaneous_timers
+eval 59
+cell 2 111
+cell 4 120
 ended
 passed
 test bench.scalar::control_1000

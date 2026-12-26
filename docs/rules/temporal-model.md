@@ -342,7 +342,8 @@ hgl-rust: partial
 
 - The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
 - The window ring reports validity and readiness by count or span.
-  Emitted endpoint queries remain open.
+  A hand-wired count input distinguishes `valid` at the first arrival from
+  `all_valid` at the minimum. Emitted endpoint queries remain open.
 
 ## TIME-10
 

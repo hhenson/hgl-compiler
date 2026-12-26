@@ -2199,6 +2199,7 @@ impl<'a> Typer<'a> {
         // Where it is rejected the symbol's own report is made, with
         // what says why beside it.
         let mut unsettled: Vec<String> = Vec::new();
+        let mut declaration_rejection = false;
         let mut untold = untold;
         {
             let written = given
@@ -2245,10 +2246,11 @@ impl<'a> Typer<'a> {
                                 report.primary,
                             )
                         {
-                            self.results.diagnostics.emit(report);
+                            self.report_branch_admission(report);
                         }
                         return (self.unselected(given, symbol.form), symbol.unjudged);
                     }
+                    declaration_rejection = true;
                     unsettled = report.notes;
                     selected.clear();
                 }
@@ -2379,7 +2381,12 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
-        self.results.diagnostics.emit(diagnostic);
+        if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
+            // GEN-7b: a generic argument or field type decides selection.
+            self.report_branch_admission(diagnostic);
+        } else {
+            self.results.diagnostics.emit(diagnostic);
+        }
         // What the place expects was asked of the candidates and none
         // gives it: the place is not then told the symbol is of another
         // type (ERR-9).

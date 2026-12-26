@@ -229,9 +229,9 @@ impl<'a> Typer<'a> {
             })
     }
 
-    /// The declared type of a generic value parameter of the declaration
-    /// being read, by where it is declared.
-    fn value_parameter(&self, at: Location) -> Option<Type> {
+    /// The type of a generic value parameter or pending field name,
+    /// by where it is declared (GEN-7j, CTRL-16).
+    pub(super) fn value_parameter(&self, at: Location) -> Option<Type> {
         self.env
             .signature
             .generics
@@ -249,6 +249,19 @@ impl<'a> Typer<'a> {
                 GenericKind::Value(ty) => Some(ty.clone()),
                 _ => None,
             })
+            .or_else(|| {
+                self.pending_field_names()
+                    .any(|declared| declared == at)
+                    .then_some(Type::Scalar(Scalar::Str))
+            })
+    }
+
+    /// The field names that an instance's struct layout will supply (CTRL-16).
+    pub(super) fn pending_field_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.flow
+            .field_names()
+            .iter()
+            .map(|(name, ..)| self.flow.locals()[*name].at)
     }
 
     pub(super) fn typed_in_scope(
@@ -340,8 +353,8 @@ impl<'a> Typer<'a> {
         deferred
     }
 
-    /// True where `value` names a generic value parameter of the
-    /// declaration that no instance has given a value yet.
+    /// True where `value` names a generic argument or a field name
+    /// that the instance still has to supply (GEN-7j, CTRL-16).
     pub(super) fn left_to_instances(&self, value: &ConstantValue) -> bool {
         let given = self.env.instance();
         let own: Vec<Location> = self
@@ -349,6 +362,7 @@ impl<'a> Typer<'a> {
             .generic_locations()
             .into_iter()
             .filter(|at| !given.iter().any(|(declared, _)| declared == at))
+            .chain(self.pending_field_names())
             .collect();
         value.names_one_of(&own)
     }

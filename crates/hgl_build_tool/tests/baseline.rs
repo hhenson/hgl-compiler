@@ -31,11 +31,15 @@ use hgl_engine::{
 use hgl_test_host::{published, simulate};
 
 #[path = "../../../runtime/rust/tests/common/mod.rs"]
+#[macro_use]
 #[expect(
     dead_code,
     reason = "the engine's own tests drive a graph in more ways"
 )]
 mod common;
+
+#[path = "baseline/w107.rs"]
+mod w107;
 
 /// A test of a baseline module: its name, how it is wired, and the code that
 /// its `assert raises` expects.
@@ -44,12 +48,15 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 8] = [
+const MODULES: [(&str, &[Case]); 11] = [
     ("activity", ACTIVITY),
     ("branches", BRANCHES),
     ("children", CHILDREN),
+    ("collections", w107::COLLECTIONS),
+    ("cycles", w107::CYCLES),
     ("given", GIVEN),
     ("keyed", KEYED),
+    ("lifecycle", w107::LIFECYCLE),
     ("scalar", SCALAR),
     ("timed", TIMED),
     ("waits", WAITS),
@@ -858,14 +865,13 @@ fn compared(name: &str, record: &str) -> (Option<i32>, String) {
     )
 }
 
-/// Every program gives hgraph's cells at hgraph's times, or breaks as it does.
-/// None is left on the engine's list, `runtime/rust/ci/unsupported_cases.toml`.
+/// Compare every program with the kept HGraph record.
 #[test]
 fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 104);
+    assert_eq!(ran, 116);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"

@@ -45,7 +45,7 @@ pub(in crate::hgraph) struct SourceIndex(HashMap<Identity, Vec<SourcePath>>);
 
 impl SourceIndex {
     /// Index every discovered file before any workspace contents change.
-    pub(super) fn extend<'a>(
+    pub(in crate::hgraph) fn extend<'a>(
         &mut self,
         paths: impl Iterator<Item = &'a SourcePath>,
     ) -> Result<(), String> {
