@@ -1482,6 +1482,7 @@ hgraph: partial
 - Plain string fields measure width and precision in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
 - A width or a precision has at most ten digits, zeros before it among them, as fmt reads it; one with more rejects with `format.specifier`.
 - Left: the alternate `#` form of an `f64` with neither a letter nor a precision, and width or precision combined with `?`. Where an `f` precision asks for more than 767 digits, counted from the first that is not zero, the text has too few of them, and so with `#` and `g` for a number below 1: fmt 12.1 makes 767 at most.
+- Open: what the width of a temporal field counts where a wide character stands between its directives, as in `{:>5%H時}`. fmt pads that field and counts `時` as two, and `hgl_value_rules` counts it as one. FMT-4 says that a width counts characters for a `str` alone (hhenson/hgl_core#883).
 
 ## FMT-5
 

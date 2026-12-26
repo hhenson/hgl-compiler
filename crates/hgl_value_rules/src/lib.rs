@@ -1,6 +1,7 @@
 //! What HGL's values are by the rules of the language: the arithmetic of
-//! `i64` and `f64` (core's NUM-1 to NUM-3 and NUM-12) here, their text and
-//! that of `bool` and `str` in [`text`] (FMT-5, OPS-6) and [`mod@format`]
+//! `i64` and `f64` (core's NUM-1 to NUM-3 and NUM-12) here, dates, times and
+//! durations in [`temporal`] (OPS-1, OPS-10), the text of these and of `bool`
+//! and `str` in [`text`] (FMT-5, OPS-6), [`mod@format`] and [`pattern`]
 //! (FMT-4), and `write` in [`output`] (OUT-1, OUT-2).
 //!
 //! It is no stage of the pipeline: it is what a stage calls to compute a
@@ -8,9 +9,10 @@
 //! and the Rust engine will (#2929), so that a constant has the value its
 //! expression has when the program runs. It knows nothing of the compiler or
 //! of a target, and depends on nothing. The hgraph target's C++ library has
-//! the same rules in `runtime/hgraph/include/hglrt/scalar.h` and
-//! `formatting.h`; two tables of cases, `scalar_cases.inc` and
-//! `text_cases.inc` in `runtime/hgraph/tests`, check both.
+//! the same rules in `runtime/hgraph/include/hglrt`: `scalar.h`, `temporal.h`
+//! and `formatting.h`. Three tables of cases, `scalar_cases.inc`,
+//! `temporal_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests`, check
+//! both.
 //!
 //! Of the arithmetic, here is only what Rust's own operators do not give. For
 //! two `f64`, `+`, `-`, `*`, `/` and negation are Rust's: each is IEEE's, as
@@ -24,15 +26,19 @@
 
 pub mod format;
 pub mod output;
+pub mod pattern;
+pub mod temporal;
 pub mod text;
 
 /// Why an operation has no result. The caller reports it: this crate has no
 /// diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// The result does not fit an `i64` (NUM-2): `numeric.out_of_range`.
+    /// The result does not fit an `i64` (NUM-2), a duration or the years 1 to
+    /// 9999 (OPS-10): `numeric.out_of_range`.
     OutOfRange,
-    /// `//` or `%` of two `i64` by zero (NUM-3, NUM-12):
+    /// `//` or `%` of two `i64` or two durations by zero, or a duration `/` a
+    /// number that is zero (NUM-3, NUM-12):
     /// `numeric.division_by_zero`.
     ZeroDivisor,
 }

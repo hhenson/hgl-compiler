@@ -3,7 +3,14 @@
 
 use crate::format::{Align, Kind, Of, Sign, Spec, format_bool, format_f64, format_i64, format_str};
 use crate::output::put;
-use crate::text::{f64_text, i64_text, quoted};
+use crate::pattern::{
+    self, Fraction, Part, Pattern, format_date, format_datetime, format_duration, format_time,
+};
+use crate::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+use crate::text::{
+    civil_datetime_literal, date_literal, date_text, datetime_literal, datetime_text,
+    duration_text, f64_text, i64_text, quoted, time_literal, time_text,
+};
 
 /// The cases shared with `runtime/hgraph/tests/formatting_tests.cpp`. The file
 /// says what a row is.
@@ -20,6 +27,62 @@ fn real(text: &str) -> f64 {
 /// The specifier `text` for a value of the type `of`.
 fn spec(text: &str, of: Of) -> Spec {
     Spec::read(text, of).unwrap_or_else(|| panic!("`{text}` is no specifier of {of:?}"))
+}
+
+/// The pattern `text` for a value of the type `of`.
+fn pattern(text: &str, of: pattern::Of) -> Pattern<'_> {
+    Pattern::read(text, of).unwrap_or_else(|| panic!("`{text}` is no specifier of {of:?}"))
+}
+
+/// What a row's date, time or duration is written as, after what is in `out`.
+/// The specifier `@` stands for its literal.
+fn write_temporal(out: &mut String, of: &str, specifier: &str, value: &str) {
+    let count: i64 = value.parse().expect("a row's count");
+    let mut plain = out.clone();
+    match (of, specifier) {
+        ("date", _) => {
+            let days = count.try_into().expect("a row's days");
+            let value = Date::from_days(days).expect("a row's date");
+            if specifier == "@" {
+                return date_literal(out, value);
+            }
+            let Pattern { layout, parts } = pattern(specifier, pattern::Of::Date);
+            format_date(out, value, &layout, &parts);
+            date_text(&mut plain, value);
+        }
+        ("time", _) => {
+            let value = Time::from_micros(count).expect("a row's time");
+            if specifier == "@" {
+                return time_literal(out, value);
+            }
+            let Pattern { layout, parts } = pattern(specifier, pattern::Of::Time);
+            format_time(out, value, &layout, &parts);
+            time_text(&mut plain, value);
+        }
+        ("datetime", _) => {
+            let value = DateTime::from_micros(count).expect("a row's instant");
+            if specifier == "@" {
+                return datetime_literal(out, value);
+            }
+            let Pattern { layout, parts } = pattern(specifier, pattern::Of::DateTime);
+            format_datetime(out, value, &layout, &parts);
+            datetime_text(&mut plain, value);
+        }
+        ("duration", _) => {
+            let value = Duration::from_micros(count);
+            let Pattern { layout, parts } = pattern(specifier, pattern::Of::Duration);
+            format_duration(out, value, &layout, &parts);
+            duration_text(&mut plain, value);
+        }
+        ("civil_datetime", "@") => {
+            let value = CivilDateTime::from_micros(count).expect("a row's local time");
+            return civil_datetime_literal(out, value);
+        }
+        _ => panic!("no type `{of}`"),
+    }
+    if specifier.is_empty() {
+        assert_eq!(*out, plain, "`{{}}` is the text of the value");
+    }
 }
 
 /// What a row's value is written as. A text stands before it, which no
@@ -55,7 +118,7 @@ fn written(of: &str, specifier: &str, value: &str) -> String {
                 .collect();
             quoted(&mut out, &value);
         }
-        _ => panic!("no type `{of}`"),
+        _ => write_temporal(&mut out, of, specifier, value),
     }
     out.strip_prefix(BEFORE)
         .expect("what stood before is as it was")
@@ -205,6 +268,98 @@ fn a_precision_past_the_last_digit_adds_zeros() {
         least.ends_with("5625000000") && least.len() == 1082,
         "{least}"
     );
+}
+
+/// FMT-4: the parts of a pattern, in the order written.
+#[test]
+fn a_pattern_is_read_by_its_parts() {
+    let read = pattern("%^9%%%H.%S.3.%T.0 %[S].9%[M].3", pattern::Of::Duration);
+    assert_eq!(
+        read.layout,
+        Spec {
+            fill: '%',
+            align: Some(Align::Centre),
+            width: 9,
+            ..Spec::DEFAULT
+        }
+    );
+    assert_eq!(
+        read.parts,
+        [
+            Part::Percent,
+            Part::Hour,
+            Part::Text("."),
+            Part::Second(Fraction::Millis),
+            Part::Text("."),
+            Part::Clock(Fraction::None),
+            Part::Text(" "),
+            Part::AllSeconds(Fraction::Nanos),
+            // Minutes have no fraction, so this is text.
+            Part::AllMinutes,
+            Part::Text(".3"),
+        ]
+    );
+    // `%j` is of a day for a date, and of all of a duration.
+    for (of, part) in [
+        (pattern::Of::Date, Part::DayOfYear),
+        (pattern::Of::DateTime, Part::DayOfYear),
+        (pattern::Of::Duration, Part::Days),
+    ] {
+        assert_eq!(pattern("%j", of).parts, [part]);
+    }
+}
+
+/// FMT-4: what a type does not admit, and what is no pattern.
+#[test]
+fn a_pattern_of_another_type_is_none() {
+    use pattern::Of;
+    for (of, refused) in [
+        (Of::Date, &["%H", "%p", "%S", "%T", "%[H]"][..]),
+        (Of::Time, &["%Y", "%F", "%j", "%a", "%[S]"]),
+        (Of::DateTime, &["%[H]", "%[M]", "%[S]"]),
+        (Of::Duration, &["%Y", "%d", "%F", "%[d]", "%[H", "%[]"]),
+    ] {
+        for text in refused {
+            assert_eq!(Pattern::read(text, of), None, "`{text}` of {of:?}");
+        }
+    }
+    for text in [
+        // A sign, `#`, zeros, a type letter, or text where the directives begin.
+        "+",
+        "#%T",
+        "012%T",
+        "<012",
+        "d",
+        "12s",
+        " %T",
+        ".3",
+        // No directive, or not whole.
+        "%",
+        "%T%",
+        "%L",
+        "%Ez",
+        "%日",
+        // A precision of another number of digits, or of another one.
+        "%S.1",
+        "%S.33",
+        "%T.60",
+        "2147483648%T",
+    ] {
+        for of in [Of::Time, Of::DateTime, Of::Duration] {
+            assert_eq!(Pattern::read(text, of), None, "`{text}` of {of:?}");
+        }
+    }
+}
+
+/// FMT-4: a width counts characters, a wide one among them. The fmt library
+/// counts that as two (`formatting_tests.cpp`), so the shared table has no such
+/// row.
+#[test]
+fn a_width_counts_a_wide_character_once() {
+    let mut out = String::new();
+    let Pattern { layout, parts } = pattern(">5%H時", pattern::Of::Time);
+    format_time(&mut out, Time::default(), &layout, &parts);
+    assert_eq!(out, "  00時");
 }
 
 /// A stream that counts its flushes.
