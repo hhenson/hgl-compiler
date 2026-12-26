@@ -3,13 +3,16 @@
 //! that holds a pack of the caller's, by its bounds and by what the
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
-use super::{conjoined_terms, pack_view, type_pack_bounds};
-use crate::body::terms::{CollectionMode, Operand, Predicate};
+use super::{conjoined_terms, guaranteed_member, pack_view, type_pack_bounds};
+use crate::body::operators::{BinaryOperator, UnaryOperator};
+use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
+use crate::declared::same_type;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
 use crate::types::{ConstantValue, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
-use crate::values::{SourceUse, Typer};
+use crate::values::pack_lengths::keyed_by_name;
+use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
 
 /// What a declaration says of the entries of a type pack of its own.
@@ -128,6 +131,112 @@ fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
 }
 
 impl Typer<'_> {
+    /// GEN-17: whether an admission read already has evidence for a key.
+    pub(in crate::values) fn admission_has_pack_key(&self, member: &Type, guards: usize) -> bool {
+        let Type::PackMember {
+            pack,
+            key,
+            by_position,
+            ..
+        } = member
+        else {
+            return false;
+        };
+        let pack = *pack;
+        let signature = self.env.signature;
+        signature
+            .parameters
+            .iter()
+            .map(|parameter| &parameter.ty)
+            .chain(&signature.result)
+            .any(|ty| ty.any_part(&|part| same_type(part, member) == Some(true), &|_| false))
+            // A minimum length proves positions in a tuple or a positional pack.
+            || guaranteed_member(self.env.program, pack, key, *by_position)
+                && (*by_position || !keyed_by_name(self.env.program, pack))
+            || pack_key(&key.value)
+                .is_some_and(|key| self.stated_pack(pack).keys.contains(&(key, true)))
+            || self.flow.admission_guards()[..guards]
+                .iter()
+                .any(|(guard, selected)| {
+                    self.guard_establishes_key(guard, *selected, pack, &key.value)
+                })
+    }
+
+    /// CTRL-16: a selected Boolean arm can establish the key its guard tests.
+    fn guard_establishes_key(
+        &self,
+        guard: &SourceUse,
+        selected: bool,
+        pack: Location,
+        key: &ConstantValue,
+    ) -> bool {
+        let guard = guard.ungrouped();
+        if let Some((short, left, right)) = guard.value_connective() {
+            let holds = |part| self.guard_establishes_key(part, selected, pack, key);
+            return if selected == short {
+                holds(&left) && holds(&right)
+            } else {
+                holds(&left) || holds(&right)
+            };
+        }
+        match guard.term() {
+            Term::Apply {
+                head: Head::Identity(CoreName::Unary(UnaryOperator::Not)),
+                ..
+            } => guard
+                .operand(Operand::Sole)
+                .is_some_and(|inner| self.guard_establishes_key(&inner, !selected, pack, key)),
+            Term::Apply {
+                head:
+                    Head::Identity(CoreName::Binary(
+                        operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
+                    )),
+                ..
+            } => {
+                let equal = selected == (*operator == BinaryOperator::Equal);
+                [
+                    (Operand::Left, Operand::Right),
+                    (Operand::Right, Operand::Left),
+                ]
+                .into_iter()
+                .any(|(constant, inner)| {
+                    let Some(constant) = guard.operand(constant) else {
+                        return false;
+                    };
+                    let Ok(ConstantValue::Bool(value)) =
+                        self.source_constant(&constant.ungrouped(), Some(&BOOL))
+                    else {
+                        return false;
+                    };
+                    guard.operand(inner).is_some_and(|inner| {
+                        self.guard_establishes_key(&inner, equal == value, pack, key)
+                    })
+                })
+            }
+            _ => {
+                selected
+                    && self
+                        .tested_guard_key(&guard, pack)
+                        .is_some_and(|tested| tested.same(key) == Some(true))
+            }
+        }
+    }
+
+    /// GEN-17c: a value membership guard stores the pack in the synthesized
+    /// domain's input. That domain has no written argument list.
+    fn tested_guard_key(&self, guard: &SourceUse, pack: Location) -> Option<ConstantValue> {
+        if guard.predicate() != Some(Predicate::Membership) {
+            return None;
+        }
+        let (key, domain) = guard.predicate_pair()?;
+        let subject = domain.view().entries().next()?.ungrouped();
+        let binding = self.env.program.binding_of(subject.owner, subject.used)?;
+        if !matches!(binding, Binding::Local { at, .. } if *at == pack) {
+            return None;
+        }
+        self.source_constant(&key.ungrouped(), None).ok()
+    }
+
     /// What the declaration of the body says of `pack`, a type pack of its
     /// own: its bounds (GEN-10), those of a function type that reads it
     /// (GEN-17), and the keys that the `requires` states it has or has not
@@ -192,6 +301,11 @@ impl Typer<'_> {
 
     /// The key that `node` says is in `arg_keys` of the pack at `pack`.
     fn stated_key(&self, node: &SourceUse, pack: Location) -> Option<PackKey> {
+        pack_key(&self.tested_key(node, pack)?)
+    }
+
+    /// The constant a membership test uses, including a symbolic key.
+    fn tested_key(&self, node: &SourceUse, pack: Location) -> Option<ConstantValue> {
         if node.predicate() != Some(Predicate::Membership) {
             return None;
         }
@@ -199,7 +313,7 @@ impl Typer<'_> {
         if self.view_of(domain, pack)?.bare_name() != Some("arg_keys") {
             return None;
         }
-        pack_key(&self.source_constant(&key.ungrouped(), None).ok()?)
+        self.source_constant(&key.ungrouped(), None).ok()
     }
 
     /// The view that `domain` is of the pack at `pack`: `types(Us)` or

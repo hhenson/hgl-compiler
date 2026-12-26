@@ -1505,18 +1505,3 @@ fn place_indices<'e>(place: &'e Expr, indices: &mut Vec<&'e Expr>) {
         _ => {}
     }
 }
-
-impl SourceUse {
-    /// EXPR-3: a member or index written directly as a place.
-    pub(super) fn projection(&self) -> bool {
-        self.direct()
-            && matches!(
-                self.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
-                    ..
-                }
-            )
-            && !self.implied()
-    }
-}

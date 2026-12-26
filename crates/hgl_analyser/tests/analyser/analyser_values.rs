@@ -13,6 +13,7 @@ mod constant_values;
 mod constants;
 mod element_reads;
 mod empty_tuples;
+mod field_pack_guards;
 mod is_tests;
 mod left_out_offsets;
 mod lifted_ties;
