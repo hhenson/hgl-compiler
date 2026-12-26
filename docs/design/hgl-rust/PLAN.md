@@ -191,10 +191,12 @@ The first three moves reduced expression and callee reads in `keyed.rs` from 86 
 | The window ring (#3572) and the source experiment (#3579) | Schedule exits only for readers. Compare async and a state machine, then build `Work::Source` by hand before generating sources |
 | One loop for proactor completions and clock wakes (#3578) | Test with scripted I/O first. Bind channels after 6c |
 
-The network protocol (#3527) runs alongside the engine. Frame (#3536), codec (#3543) and feed
-(#3568 and #3542) landed first. Exercise link, mux, image and locator in virtual time, then join sessions
-on a simulated network (#3546). The single-thread TCP trial (#3547) and shared-memory prototype (#3548)
-precede service binding. Generating HGL `feed` and `subscribe` remains in 6a.
+The network protocol (#3527) runs alongside the engine. Codec (#3543) and feed (#3568 and #3542)
+landed on main. Frame (#3536) merged into `operator/net-base`. Until it reaches main, include #3536
+in the stack for both the simulated session (#3546) and the single-thread TCP trial (#3547).
+Exercise link, mux, image and locator in virtual time. The session joins frame, link and mux.
+The TCP trial can start with frame and mux. It and the shared-memory prototype (#3548) precede
+service binding. Generating HGL `feed` and `subscribe` remains in 6a.
 
 ## 7. The four costs, where each is first measured
 | Cost | By hand | On generated code | Acceptance |
