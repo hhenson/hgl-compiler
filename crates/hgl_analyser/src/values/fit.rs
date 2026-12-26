@@ -1690,9 +1690,7 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
             .zip(actual.ordinary_parameters())
             .all(|(input, parameter)| {
                 parameter.declared().is_none_or(plain_parameter)
-                    && input
-                        .name()
-                        .is_none_or(|name| Some(name) == parameter.name())
+                    && takes_input_name(input, parameter.name())
                     && (agree(input.ty(), parameter.ty())
                         || !expected.value
                             && actual.value
@@ -1711,6 +1709,11 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
 /// or `ref`, and no pack (FN-17).
 pub(super) fn plain_parameter(parameter: &Parameter) -> bool {
     !parameter.var && !parameter.constant && !parameter.reference && parameter.pack.is_none()
+}
+
+/// FN-17b.2: only a name written in the template constrains the input.
+pub(super) fn takes_input_name(input: &FunctionParameter, actual: Option<&str>) -> bool {
+    input.name().is_none_or(|name| Some(name) == actual)
 }
 
 /// A reflected pack takes the remaining slots after the fixed prefix.

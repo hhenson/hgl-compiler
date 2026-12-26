@@ -714,22 +714,94 @@ fn late_graph_callback_body() {
     assert_eq!(checked.findings[0].code, "type/format.specifier");
 }
 
-/// GEN-7a D1, FN-17: no choice of input makes a boolean a callback.
+/// GEN-7a D1, FN-17b.2: calling the wrapper cannot change whether
+/// the callback is callable, its arity or its fixed input name.
 #[test]
-fn late_graph_non_callable_in_uncalled_body() {
-    let checked = late(
-        "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)\n\
-         fn wrapper<T>(const input: T) -> i64 {\n\
-             let chosen = if predicate(input) { 1 }\n\
-             return ap(true, chosen)\n\
-         }\n",
+fn late_graph_uncalled_callback() {
+    let positional = "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)";
+    let named = "const fn ap<P, R>(f: const fn(item: P) -> R, x: P) -> R => f(item: x)";
+    let use_gid = "let y = ap(gid, chosen)\nreturn 0";
+    let mismatch = ["m.hgl:9:12 type/type.mismatch FN-17"];
+    for (extra, declaration, call, expected) in [
+        (
+            "",
+            positional,
+            "return ap(true, chosen)",
+            &["m.hgl:8:11 type/function.argument FN-17"][..],
+        ),
+        (
+            "const fn two<U>(a: U, b: U) -> U => a\n",
+            positional,
+            "return ap(two, chosen)",
+            &["m.hgl:9:11 type/type.mismatch FN-17"],
+        ),
+        (
+            "const fn gid<U>(other: U) -> U => other\n",
+            named,
+            use_gid,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>(item: U) -> U => item\n",
+            named,
+            use_gid,
+            &NONE,
+        ),
+    ] {
+        let checked = late(&format!(
+            "{extra}{declaration}\n\
+             fn wrapper<T>(const input: T) -> i64 {{\n\
+                 let chosen = if predicate(input) {{ 1 }}\n\
+                 {call}\n\
+             }}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{extra} {call}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-17d, GEN-2, GEN-12: neg_ gives add_ its second input, so its
+/// result can be inferred even when add_ comes first.
+#[test]
+fn late_graph_dependent_callbacks() {
+    let checked = late_graph(
+        "const fn combine<A, B, C>(g: const fn(A, B) -> C, f: const fn(A) -> B, x: A) -> C => g(x, f(x))",
+        "i64",
+        "let y = combine(add_, neg_, chosen)\nreturn y",
     );
+    settled_graph(&checked);
+    // Each pass supplies just one of B, C and D.
+    let chain = late_graph(
+        "const fn chain<A, B, C, D>(h: const fn(C) -> D, g: const fn(B) -> C, f: const fn(A) -> B, x: A) -> D => h(g(f(x)))",
+        "i64",
+        "let y = chain(neg_, neg_, neg_, chosen)\nreturn y",
+    );
+    settled_graph(&chain);
+}
+
+/// EXPR-9, TYPE-1: a complete first key fixes the tuple type even
+/// when the other key still needs the instance.
+#[test]
+fn late_graph_tuple_keys() {
+    let check = |a: &str, b: &str| {
+        late_graph(
+            "",
+            "i64",
+            &format!("let d = {{({a}, 0): 1, ({b}, chosen): 2}}\nreturn chosen"),
+        )
+    };
+    let bad = check("1.5", "2.5");
     assert_eq!(
-        checked.summary(),
-        ["m.hgl:8:11 type/function.argument FN-17"],
+        bad.summary(),
+        ["m.hgl:8:9 type/key.unstable TYPE-1"],
         "{}",
-        checked.report
+        bad.report
     );
+    settled_graph(&check("1", "2"));
 }
 
 /// GEN-8: a single parameter remains open after replay.
@@ -848,25 +920,6 @@ fn late_graph_capture_before_operator() {
         }
     });
     assert_eq!(slots, [Some(0), Some(3), Some(1), Some(2)]);
-}
-
-/// FN-17b, GEN-7a D1: no type for the single input permits two.
-#[test]
-fn late_graph_uncalled_callback_arity() {
-    let checked = late(
-        "const fn two<U>(a: U, b: U) -> U => a\n\
-         const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)\n\
-         fn wrapper<T>(const input: T) -> i64 {\n\
-             let chosen = if predicate(input) { 1 }\n\
-             return ap(two, chosen)\n\
-         }\n",
-    );
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:9:11 type/type.mismatch FN-17"],
-        "{}",
-        checked.report
-    );
 }
 
 /// FN-17d.5: the written output leaves convert's input for the template.

@@ -2767,6 +2767,12 @@ impl<'a> Typer<'a> {
         // the call again (#729).
         let settled =
             places.settled || (places.awaited).is_some_and(|result| !mentions(result, &unfound));
+        let generic_body = self.modes.graph() && !self.env.signature.generics.is_empty();
+        let callback_types = if generic_body && !learned.late.is_empty() {
+            late_callback_types(places, given, &unfound, &awaited, &learned.late)
+        } else {
+            Vec::new()
+        };
         let placing = Placing {
             places,
             settled,
@@ -2779,7 +2785,8 @@ impl<'a> Typer<'a> {
             unfound,
             awaited,
             open_packs,
-            generic_body: self.modes.graph() && !self.env.signature.generics.is_empty(),
+            generic_body,
+            callback_types,
             takes,
         };
         let mut placed = PlacedArguments {
@@ -3112,13 +3119,7 @@ impl<'a> Typer<'a> {
         }
         // FN-17d: the instance can supply an input even when the
         // callback itself must then supply the result (GEN-2).
-        if placing.generic_body
-            && matches!(slot.ty, Type::Function(_))
-            && placing
-                .awaited
-                .iter()
-                .any(|at| placing.learned.late.contains(at) && mentions(pattern, &[*at]))
-        {
+        if matches!(slot.ty, Type::Function(_)) && mentions(pattern, &placing.callback_types) {
             return true;
         }
         let program = self.env.program;
@@ -3294,7 +3295,7 @@ impl<'a> Typer<'a> {
 
     /// FN-17b, FN-17d.5: the template can supply missing generic
     /// arguments, including those after a written operator prefix.
-    /// Its fixed input count is already known (GEN-7a D1).
+    /// Its fixed input count and names are already known (GEN-7a D1).
     fn awaits_callback_template(&mut self, node: &SourceUse, place: &Type) -> bool {
         let Type::Function(template) = place else {
             return false;
@@ -3322,8 +3323,15 @@ impl<'a> Typer<'a> {
         let mut mismatch = None;
         for (kind, signature) in targets {
             let ordinary = signature.parameters.iter().filter(|p| !p.configuration);
-            if ordinary.clone().any(|p| p.pack.is_some())
-                || super::fit::takes_input_count(template, ordinary.count())
+            // FN-17b.2: a pack can change the remaining positions,
+            // but no substitution changes a fixed parameter's name.
+            let fixed = ordinary.clone().take_while(|p| p.pack.is_none());
+            if template
+                .ordinary_parameters()
+                .zip(fixed)
+                .all(|(input, p)| super::fit::takes_input_name(input, Some(&p.name)))
+                && (ordinary.clone().any(|p| p.pack.is_some())
+                    || super::fit::takes_input_count(template, ordinary.count()))
             {
                 return true;
             }
@@ -4256,6 +4264,44 @@ fn awaited(places: &Places, given: &GivenArguments, unfound: &[Location]) -> Vec
         .collect()
 }
 
+/// FN-17d, GEN-2: a callback waiting for an ordinary graph input
+/// can itself supply the input to another callback. Follow only
+/// supplied callbacks and only as far as still undecided results.
+fn late_callback_types(
+    places: &Places,
+    given: &GivenArguments,
+    unfound: &[Location],
+    awaited: &[Location],
+    late: &HashSet<Location>,
+) -> Vec<Location> {
+    let mut inputs: Vec<_> = awaited
+        .iter()
+        .copied()
+        .filter(|at| late.contains(at))
+        .collect();
+    // Each newly reached type joins the end of the queue just once.
+    let mut next = 0;
+    while next < inputs.len() && inputs.len() < unfound.len() {
+        let at = inputs[next];
+        next += 1;
+        for slot in given.assigned.iter().filter_map(|entry| entry.slot) {
+            if let Type::Function(template) = places.patterns[slot]
+                && let Some(result) = &template.result
+                && template
+                    .ordinary_parameters()
+                    .any(|p| mentions(p.ty(), &[at]))
+            {
+                for &parameter in unfound {
+                    if !inputs.contains(&parameter) && mentions(result, &[parameter]) {
+                        inputs.push(parameter);
+                    }
+                }
+            }
+        }
+    }
+    inputs
+}
+
 /// The type packs of a call while its arguments are read.
 #[derive(Default)]
 struct CallPacks {
@@ -4288,6 +4334,8 @@ struct Placing<'r, 's> {
     unfound: Vec<Location>,
     /// Those of `unfound` that an argument can still supply ([`awaited`]).
     awaited: Vec<Location>,
+    /// Types the instance can supply directly or through other callbacks.
+    callback_types: Vec<Location>,
     /// The packs the call leaves open (GEN-2b).
     open_packs: Vec<Location>,
     /// True in a generic graph, which has instances that read again (GEN-7).

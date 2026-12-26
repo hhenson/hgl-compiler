@@ -1398,12 +1398,15 @@ impl<'a> Typer<'a> {
                 "EXPR-9",
             ));
         }
+        // TYPE-1: only an incomplete key that waits for the instance
+        // is checked there. A whole sibling already fixes the key here.
+        let key = key.unwrap_or(Type::Unknown);
+        let check_key = !waits[0] || whole(&key);
         let ty = Type::Dict {
-            key: Box::new(key.unwrap_or(Type::Unknown)),
+            key: Box::new(key),
             value: Box::new(value.unwrap_or(Type::Unknown)),
         };
-        // One that waits for the instance is checked there.
-        if !waits[0] {
+        if check_key {
             self.check_inferred_key(&ty, node);
         }
         self.pairs(&items, Some(&ty), fit, expected.is_none())

@@ -402,7 +402,7 @@ parser: partial
 
 analyser: partial
 
-- The declaration rejects a non-function or wrong fixed arity. A graph instance uses the settled inputs to select a callback, including a partially specialised operator, before its result is known. Captures keep their evaluation order without shifting written arguments (FN-17b, FN-17d, GEN-2, GEN-7, #3115).
+- The declaration rejects a non-function, wrong fixed arity or mismatched input name. A graph instance uses settled inputs to select a callback, including a partially specialised operator. When a later callback supplies an earlier input, the instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17b, FN-17d, GEN-2, GEN-7, #3115).
 - Check the fixed template's phase, input names and input and result types. A value target may lift in a temporal template. An anonymous body's phase comes from the accepting template (FN-7).
 - A function type may reflect a named pack `...{Ps}` (GEN-17). A positional pack `...T` in a function type reports `pack.function_type` at the ellipsis. Callable declarations may still declare positional packs (FN-8).
 - When a graph instance completes a call's parameter types, an anonymous callback takes the completed template in its lexical scope. Its synthesized capture inputs are separate from the written arguments (GEN-2).

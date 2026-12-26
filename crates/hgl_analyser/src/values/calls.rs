@@ -1646,9 +1646,7 @@ impl<'a> Typer<'a> {
             call.kind = ExprKind::Unread;
             return true;
         }
-        if found.iter().any(Option::is_none) {
-            self.infer_settled_callbacks(signature, &supplied, &mut found);
-        }
+        self.infer_settled_callbacks(signature, &supplied, &mut found);
         if pending || values.is_some() {
             let before = self.results.diagnostics.len();
             // GEN-10: only new captures, and those whose width was
@@ -1853,34 +1851,45 @@ impl<'a> Typer<'a> {
         supplied: &[Supplied<'_>],
         found: &mut [Option<Argument>],
     ) {
-        for &(slot, _, replay) in supplied {
-            let Some(source) = replay else {
-                continue;
-            };
-            let pattern = &signature.parameters[slot].ty;
-            if !matches!(pattern, Type::Function(_)) {
-                continue;
+        // FN-17d, GEN-12: a later result can supply an earlier input.
+        // Each further pass must have fewer undecided parameters.
+        let missing = |values: &[Option<Argument>]| values.iter().filter(|v| v.is_none()).count();
+        let mut open = missing(found);
+        while open > 0 {
+            for &(slot, _, replay) in supplied {
+                let Some(source) = replay else {
+                    continue;
+                };
+                let pattern = &signature.parameters[slot].ty;
+                if !matches!(pattern, Type::Function(_)) {
+                    continue;
+                }
+                if signature
+                    .generics
+                    .iter()
+                    .zip(&*found)
+                    .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
+                    && let Some(node) = self.contextual_source(source.at)
+                    && self.may_reread()
+                {
+                    self.index_instance_locals();
+                    let previous = self.replay_facts(source);
+                    self.infer_function_argument(
+                        &node,
+                        pattern,
+                        &signature.generics,
+                        found,
+                        false,
+                        &[],
+                    );
+                    self.flow.replace_facts(previous);
+                }
             }
-            if signature
-                .generics
-                .iter()
-                .zip(&*found)
-                .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
-                && let Some(node) = self.contextual_source(source.at)
-                && self.may_reread()
-            {
-                self.index_instance_locals();
-                let previous = self.replay_facts(source);
-                self.infer_function_argument(
-                    &node,
-                    pattern,
-                    &signature.generics,
-                    found,
-                    false,
-                    &[],
-                );
-                self.flow.replace_facts(previous);
+            let remaining = missing(found);
+            if remaining >= open {
+                break;
             }
+            open = remaining;
         }
     }
 
@@ -2351,26 +2360,23 @@ impl<'a> Typer<'a> {
     /// FN-17d: the inputs can select a callback before its result is known.
     /// Keep only the reports of this reading (ERR-9).
     fn report_unsettled_argument(&mut self, node: &SourceUse, place: &Type, from: usize) {
-        if self.explained(node.at(), from) || !self.may_reread() {
-            return;
-        }
-        let mark = self.mark();
-        let before = self.results.diagnostics.len();
-        if let Type::Function(template) = place {
-            if template
-                .ordinary_parameters()
-                .all(|input| whole(input.ty()))
-            {
-                self.function_argument(node, template);
-            }
-        } else {
-            self.read_source(node, whole(place).then_some(place));
-        }
-        let reports = self.results.diagnostics.as_slice()[before..].to_vec();
-        self.take_back(mark, false);
-        for report in reports {
-            self.results.diagnostics.emit(report);
-        }
+        self.report_alone(
+            node,
+            from,
+            |typer| {
+                if let Type::Function(template) = place {
+                    if template
+                        .ordinary_parameters()
+                        .all(|input| whole(input.ty()))
+                    {
+                        typer.function_argument(node, template);
+                    }
+                } else {
+                    typer.read_source(node, whole(place).then_some(place));
+                }
+            },
+            |_| true,
+        );
     }
 
     /// GEN-8, ERR-9: once the graph settles, report an argument's own
