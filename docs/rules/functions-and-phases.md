@@ -67,11 +67,10 @@ hgraph: partial
   (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
   wired; two that wire it rank by what their atomics hold.
 - A graph may call itself where a value ends the calls. Wiring counts the graphs wired one
-  inside another, a child composed later as deep as the graph around it, and fails with
+  inside another, a child composed later as deep as the graph around it, and fails with the catalogued
   `graph.depth_limit` past 512 calls, or where half of the thread's stack is used
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
-  and again at the start of a nested graph's body (#2538). The pinned catalogue has no row for
-  the code yet.
+  and again at the start of a nested graph's body (#2538).
 - A result-bearing child-hosting operator (`if`, `switch`, `capture`, `map`, `reduce`) whose
   child has `holds_sink` receives one passive no-output reader (`hglrt::keep`) in its
   enclosing graph so its sinks and kept child results run even when nothing reads the host's
@@ -309,6 +308,7 @@ analyser: done
 
 - What an anonymous function may use from around it
 - An enclosing `var` parameter follows the same capture rule as a `var` local (`name.captured`). An anonymous function may read a `let` holding the parameter's value.
+- A value lambda in a hook captures a direct input as an endpoint when it passes it to an `endpoint<T>` parameter, including when a guard also asks about that input (TIME-9, #3190).
 - A call's callee is read as any expression is, so an anonymous function chosen by an `if` or taken from a list reads the node's inputs where it is written (TIME-1)
 - An endpoint operation in one is judged where the function is written, in a hook, an initialiser, a source, a value function, a graph or a test (TIME-9). `scheduled()` in one is always `scheduled.outside_node` (FN-9); the guards of TIME-4 and the phases of TIME-5 hold in it as around it
 
