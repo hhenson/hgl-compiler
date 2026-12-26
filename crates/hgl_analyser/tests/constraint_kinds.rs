@@ -4,6 +4,7 @@
 mod common;
 
 use common::module;
+use hgl_analyser::{Detail, GenericKind};
 
 /// GEN-13a: comparing unknowns or a Type constant supplies no kind.
 /// A field, another relation or a callable's arguments can settle it.
@@ -92,6 +93,87 @@ fn negative_numbers_and_enum_members_require_values() {
             "m.hgl:10:42 type/generic.kind_conflict GEN-13",
             "m.hgl:11:47 type/generic.kind_conflict GEN-13",
             "m.hgl:13:34 type/generic.argument_kind GEN-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-13a/b, TYPE-10, TYPE-18: a comparison also tells the
+/// kind of a parameter on its right. Check the resulting kinds directly.
+#[test]
+fn a_known_operand_settles_a_parameter_on_either_side() {
+    let checked = module(concat!(
+        "struct One<N> requires 1 in {N} { v: i64 }\n",
+        "struct Integer<T> requires i64 in {T} { v: i64 }\n",
+        "struct Meta<T> requires T in {Type} { v: i64 }\n",
+        "struct Sized<X, N> requires X == N { xs: list<i64, N> }\n",
+        "struct ByNumber<X, const N: i64> requires X == N { v: i64 }\n",
+        "struct Queried<X, N> requires X == N && type(N) == i64 { v: i64 }\n",
+        "struct Defaulted<X, N> requires X == N { v: i64 = N }\n",
+        "const LIMIT: i64 = 2\n",
+        "struct Limited<X> requires X == LIMIT { v: i64 }\n",
+        "enum Mode { fast }\n",
+        "struct Delay<D> requires D == -1s { v: i64 }\n",
+        "struct Sum<D> requires D == 1 + 1 { v: i64 }\n",
+        "struct Constructed<D> requires D == Mode(0) { v: i64 }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let m = checked.program.module("m").unwrap();
+    for (declaration, detail) in m.declarations.iter().zip(&m.details) {
+        if let Detail::Struct(structure) = detail {
+            let name = declaration.name.as_str();
+            let kind = &structure.generics[0].kind;
+            if matches!(name, "Integer" | "Meta") {
+                assert_eq!(kind, &GenericKind::Type, "{name}");
+            } else {
+                assert!(matches!(kind, GenericKind::Value(_)), "{name}: {kind:?}");
+            }
+        }
+    }
+}
+
+/// TYPE-14, TYPE-18, GEN-13b: a value which can hold a type can compare
+/// with one, including through a nullable default or a struct argument.
+#[test]
+fn a_descriptor_value_can_compare_with_a_type() {
+    let checked = module(concat!(
+        "const fn held<U>(x: Type = U) -> i64 requires type(U) == Type && U == i64 => 1\n",
+        "const fn optional<U>(x: Type? = U) -> i64 requires U == i64 => 1\n",
+        "struct Tag<const K: Type> { v: i64 }\n",
+        "struct Holder<U> requires U == i64 { tag: Tag<U> }\n",
+        "struct Unsettled<X, const K: Type> requires X == K { v: i64 }\n",
+        "struct NumberSlot<const N: i64> { v: i64 }\n",
+        "struct BadSlot<U> requires U == i64 { item: NumberSlot<U> }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:18 type/generic.kind_unresolved GEN-13",
+            "m.hgl:8:56 type/generic.kind_conflict GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3c, GEN-13a: a set that turns out to be mixed cannot settle
+/// the parameter, regardless of the order in which the evidence arrives.
+#[test]
+fn set_members_settle_before_the_set_supplies_a_kind() {
+    let checked = module(concat!(
+        "struct Pick<X, Y> requires X in {i64, Y} && Y == -1 { v: i64 }\n",
+        "struct Swap<X, Y> requires Y == -1 && X in {i64, Y} { v: i64 }\n",
+        "struct Both<X, Y> requires X in {i64, Y} && Y == f64 { v: i64 }\n",
+        "const fn chain<A, B, C>(xs: list<i64, C>) -> bool\n",
+        "    requires A == B && B in {i64} && C == A => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:3:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:6:38 type/generic.kind_conflict GEN-13",
         ],
         "{}",
         checked.report
