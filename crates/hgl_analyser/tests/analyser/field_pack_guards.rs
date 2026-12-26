@@ -92,6 +92,75 @@ const fn total<...Ps>(f: const fn(...{{Ps}}) -> i64, a: Ps[key], b: Ps[key]) -> 
     }
 }
 
+/// GEN-7b and GEN-17c: a Boolean comparison establishes the tested key.
+/// The split lookup still needs a bound to prove the addition.
+#[test]
+fn boolean_field_pack_guards_check_operands_of_present_member_type() {
+    for (bound, diagnostic) in [
+        (
+            "",
+            "# expect-error(operator, \"operator.no_candidate\")\n            ",
+        ),
+        (" requires Ps[SECOND] == i64", ""),
+    ] {
+        let source = format!(
+            r#"module field_pack_guards.boolean_member
+struct Point {{ x: i64 }}
+const POINT: Point = Point(x: 1)
+const SECOND: i64 = 1
+const YES: bool = true
+const fn ident<T>(value: T) -> T => value
+
+const fn read_second<...Ps>(items: ...Ps) -> i64{bound} {{
+    for name in POINT {{
+        if (SECOND in arg_keys(Ps)) == BOOL_SIDE {{
+            let v = ident<Ps[SECOND]>(7)
+            {diagnostic}let n = 1 + v
+        }}
+    }}
+    return 0
+}}
+"#,
+        );
+        for boolean in ["YES", "true"] {
+            crate::common::as_annotated(
+                "field_pack_guards.boolean_member.hgl",
+                &source.replace("BOOL_SIDE", boolean),
+            );
+        }
+    }
+}
+
+/// GEN-17 and ERR-9: the minimum length of a named pack leaves its numeric
+/// keys open. A selected missing lookup reports once at the call.
+#[test]
+fn named_pack_length_does_not_establish_a_numeric_key() {
+    crate::common::as_annotated(
+        "field_pack_guards.named_key.hgl",
+        r#"module field_pack_guards.named_key
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+const FIRST: i64 = 0
+const KEY: str = "a"
+const fn ident<T>(value: T) -> T => value
+
+const fn read_second<...Ps{1:*}>(items: ...{Ps}) -> i64 {
+    for name in POINT {
+        if KEY in arg_keys(Ps) {
+            let v = ident<Ps[FIRST]>(7)
+            let n = 1 + v
+        }
+    }
+    return 0
+}
+
+const SKIPPED: i64 = read_second(b: 7)
+# expect-error(type, "pack.name")
+const MISSING: i64 = read_second(a: 7)
+"#,
+    );
+}
+
 /// CTRL-16 and EXPR-34: naming a value test inside deferred arms preserves
 /// its narrowing even through a deep chain of pack guards.
 #[test]
