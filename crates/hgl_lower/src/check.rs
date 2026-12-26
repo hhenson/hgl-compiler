@@ -907,11 +907,14 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
     Ok(())
 }
 
-// TYPE-8, CTRL-10, TIME-3. The analyser leaves an `any` condition
-// open. Lowering must preserve it for the target's conversion checks.
+// TYPE-8, CTRL-10, TIME-3. The analyser leaves both `any` and unknown
+// conditions open. An unannotated let can carry either into a hook.
 fn is_condition(value: &crate::code::Value) -> bool {
     use hgl_analyser::{Scalar, Type};
-    matches!(value.typed().ty, Type::Scalar(Scalar::Bool | Scalar::Any))
+    matches!(
+        value.typed().ty,
+        Type::Unknown | Type::Scalar(Scalar::Bool | Scalar::Any)
+    )
 }
 
 // EXPR-3, CTRL-10, TIME-7, FN-7. Check every nested branch and the

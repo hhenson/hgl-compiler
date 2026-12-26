@@ -726,6 +726,38 @@ fn choose(x: i64, const enabled: any, const take: any) -> i64 {
     assert_eq!(choice.cond.typed().ty, Type::Scalar(Scalar::Any));
 }
 
+/// TYPE-8, EXPR-3, CTRL-10. Joining two `any` arms currently gives
+/// Unknown (#2122). The inferred local stays open when used as a condition.
+#[test]
+fn an_inferred_open_condition_survives_handler_checks() {
+    use crate::code::StatementKind;
+    use crate::nodes::Work;
+    use hgl_analyser::Type;
+
+    let node = checked_node(
+        "module m
+fn choose(x: bool, const p: any, const q: any) -> i64 {
+    when {
+        let c = if x { p } else { q }
+        if c { return 1 }
+        return 0
+    }
+}
+",
+        "choose",
+    );
+    let Work::Handlers(handlers) = &node.work;
+    let statements = &handlers[0].body.code.statements;
+    let StatementKind::Let { value, .. } = &statements[0].kind else {
+        panic!("missing inferred let")
+    };
+    let StatementKind::If(choice) = &statements[1].kind else {
+        panic!("missing hook if")
+    };
+    assert_eq!(value.typed().ty, Type::Unknown);
+    assert_eq!(choice.cond.typed().ty, Type::Unknown);
+}
+
 /// TIME-3, TIME-4, EXPR-3, CTRL-10, FN-7. Corrupt one lowered fact
 /// at a time, including actions in a nested branch.
 #[test]
