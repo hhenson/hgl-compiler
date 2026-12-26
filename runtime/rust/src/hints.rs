@@ -82,6 +82,11 @@ impl Hints {
         self.entries
             .reserve(hints.saturating_sub(self.entries.len()));
         self.times.reserve(hints.saturating_sub(self.times.len()));
+        // Removing deadlines one by one can leave deleted buckets. Draining
+        // the empty index restores their capacity before reserve can grow it.
+        if self.lists.is_empty() && self.lists.capacity() < hints {
+            drop(self.lists.drain());
+        }
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
     }
 
