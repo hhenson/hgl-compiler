@@ -561,6 +561,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_net_shm"
+version = "2026.12.15"
+dependencies = [
+ "hgl_net",
+ "nix",
+ "tempfile",
+]
+
+[[package]]
 name = "hgl_parser"
 version = "2026.12.15"
 dependencies = [

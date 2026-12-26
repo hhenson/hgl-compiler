@@ -1,0 +1,124 @@
+//! Prototype rendezvous for a trusted launcher and a direct child.
+//! Inheritance binds the two capabilities to an exact local launch,
+//! without an address, pid lookup or externally accessible file name.
+//! Setup may block, so do it before starting the graph.
+use super::{Endpoint, Mapping, VERSION, invalid};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::Ordering::{Relaxed, Release};
+use std::time::Duration;
+
+/// The selected transport before link admission.
+pub enum Carrier<'a> {
+    /// A child checked and acknowledged this generation.
+    Shared(&'a mut Endpoint),
+    /// The caller's ordinary TCP path, with the local failure for diagnosis.
+    Tcp(TcpStream, io::Error),
+}
+
+/// One budget slot. Keep a fixed number in the engine, including
+/// retired launches, and reuse each only after [Launch::reap].
+#[derive(Default)]
+pub struct Launch {
+    active: Option<(Child, Endpoint)>,
+}
+
+impl Launch {
+    /// Try a private mapping first. If either end refuses, dial TCP
+    /// before handing the connection to link. Supply a fresh nonzero
+    /// generation and a trusted child that calls [Endpoint::inherit].
+    pub fn connect(
+        &mut self,
+        command: Command,
+        generation: u64,
+        timeout: Duration,
+        tcp: impl FnOnce() -> io::Result<TcpStream>,
+    ) -> io::Result<Carrier<'_>> {
+        match self.start(command, generation, timeout) {
+            Ok(endpoint) => Ok(Carrier::Shared(endpoint)),
+            Err(reason) => Ok(Carrier::Tcp(tcp()?, reason)),
+        }
+    }
+
+    /// Start only the shared path. A failed handshake still occupies
+    /// this slot until the exact child has exited.
+    pub fn start(
+        &mut self,
+        mut command: Command,
+        generation: u64,
+        timeout: Duration,
+    ) -> io::Result<&mut Endpoint> {
+        if self.active.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let (map, file) = Mapping::create()?;
+        map.layout().version.store(VERSION, Relaxed);
+        map.layout().generation.store(generation, Release);
+        let (mut signal, remote) = UnixStream::pair()?;
+        signal.set_read_timeout(Some(timeout))?;
+        let endpoint = Endpoint::open(map, signal.try_clone()?, generation, 0)?;
+        signal.set_nonblocking(false)?;
+        let child = command.stdin(file).stdout(OwnedFd::from(remote)).spawn()?;
+        let (_, endpoint) = self.active.insert((child, endpoint));
+        drop(command);
+        let mut answer = [0];
+        let result = signal
+            .read_exact(&mut answer)
+            .and_then(|_| signal.set_nonblocking(true))
+            .and_then(|_| endpoint.check());
+        if result.is_err() || answer != [1] {
+            endpoint.revoke();
+            return Err(result.err().unwrap_or_else(invalid));
+        }
+        Ok(endpoint)
+    }
+
+    /// Stop using this attempt. The child's lifetime still counts.
+    pub fn retire(&mut self) {
+        if let Some((_, endpoint)) = &mut self.active {
+            endpoint.revoke();
+        }
+    }
+
+    /// Ask the OS to kill this child. This alone never releases the slot.
+    pub fn kill(&mut self) -> io::Result<()> {
+        self.active.as_mut().ok_or_else(invalid)?.0.kill()
+    }
+
+    /// Check the actual child handle without waiting. An exit status
+    /// proves death even if the pid has already been reused.
+    pub fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
+        let Some((child, _)) = &mut self.active else {
+            return Ok(None);
+        };
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.active = None;
+        }
+        Ok(status)
+    }
+}
+
+impl Endpoint {
+    /// Child startup only. Reserve stdin and stdout for the mapping and
+    /// wake socket. Do not forward them or the mapping to descendants.
+    /// The expected generation comes from the trusted launch request.
+    pub fn inherit(generation: u64) -> io::Result<Self> {
+        let file = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        let mut signal = UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?);
+        let map = Mapping::open(&file)?;
+        let endpoint = Self::open(map, signal.try_clone()?, generation, 1)?;
+        signal.write_all(&[1])?;
+        Ok(endpoint)
+    }
+
+    fn revoke(&mut self) {
+        self.generation = 0;
+        self.map.layout().generation.store(0, Release);
+        let _ = self.signal.shutdown(Shutdown::Both);
+    }
+}
