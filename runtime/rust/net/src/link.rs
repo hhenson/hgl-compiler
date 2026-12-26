@@ -17,7 +17,7 @@
 //!       ---- Choose(s) --->
 //!       <--- Accept(s) ----
 //!       ---- Confirm(s) --->
-//!       <--- Confirmed(s) -  live after sending Confirmed
+//!       <--- Confirmed(s) -  live after the last byte is written
 //! live on receipt
 //! ```
 //!
@@ -36,6 +36,9 @@
 //! the last failure. A new incoming dial can succeed during this interval.
 //! Keep only a high-water mark per direction. A dial that arrives behind
 //! another from the same start is stale, even if the newer one was refused.
+//! A dial predating the last confirmed session is also stale. A failed
+//! negotiation alone cannot establish that bound, since the peer might
+//! never have heard its session number.
 //!
 //! Report even partial reads and writes on a live connection, including
 //! controls. Check [Link::heartbeat_due] before starting a queued heartbeat.
@@ -60,7 +63,7 @@ pub struct Settings {
     pub send_after: Duration,
     /// Retire after this much inbound silence.
     pub dead_after: Duration,
-    /// Absolute allowance from dial or admission through confirmation.
+    /// Absolute allowance from dial or accept through confirmation.
     pub handshake: Duration,
     /// Minimum delay before another dial, in milliseconds.
     pub retry_min_ms: u32,
@@ -91,7 +94,8 @@ impl Default for Settings {
 pub enum Action {
     /// Start the connection and send its dial record.
     Dial(Attempt),
-    /// Queue this control in order before later data.
+    /// Queue this control in order. Report the final byte of the first
+    /// Confirmed with [Link::confirmed_written] before sending data.
     Send(Attempt, Message),
     /// Data may now pass on this connection and session only.
     Live(Attempt, SessionId),
@@ -117,6 +121,7 @@ enum Phase {
     AwaitAccept,
     AwaitConfirm,
     AwaitConfirmed,
+    WritingConfirmed,
     Live,
 }
 
@@ -156,6 +161,7 @@ pub struct Link {
     outgoing: u64,
     incoming: u64,
     session: SessionId,
+    last_confirmed: Option<SessionId>,
     waiting: Vec<Candidate>,
     choice: Option<Choice>,
     retry: Retry,
@@ -187,6 +193,7 @@ impl Link {
             outgoing: 0,
             incoming: 0,
             session: SessionId(0),
+            last_confirmed: None,
             waiting: Vec::new(),
             choice: None,
             retry: Retry::At(Time::default()),
@@ -251,16 +258,19 @@ impl Link {
         self.outgoing = 0;
         self.incoming = 0;
         self.session = SessionId(0);
+        self.last_confirmed = None;
         self.retry = Retry::Sample(now);
         Ok(())
     }
 
     /// Admit an authenticated incoming dial or complete our outgoing one.
+    /// Supply the original local accept time, before authentication. For
+    /// an outgoing connection the stored dial time takes precedence.
     ///
     /// # Errors
     /// Refuse stale, duplicate, misdirected or excess admissions and undrained
     /// actions. Discard the refused arrival, leaving existing handles alone.
-    pub fn opened(&mut self, now: Time, a: Attempt) -> Result<(), Error> {
+    pub fn opened(&mut self, now: Time, a: Attempt, accepted_at: Time) -> Result<(), Error> {
         self.ready()?;
         let path = if a.from == self.local {
             let index = self
@@ -270,7 +280,17 @@ impl Link {
                 .ok_or(Error::Unexpected("dial completion"))?;
             self.waiting.remove(index)
         } else {
-            if a.from != self.peer || a.to != self.local || a.number <= self.incoming {
+            let expires = accepted_at.after(self.settings.handshake);
+            if accepted_at > now || now > expires {
+                return Err(Error::Unexpected("accept time"));
+            }
+            // Option orders None before Some. Even a previously unseen dial
+            // must name at least the last session both starts knew about.
+            if a.from != self.peer
+                || a.to != self.local
+                || a.number <= self.incoming
+                || a.replaces < self.last_confirmed
+            {
                 return Err(Error::Unexpected("dial"));
             }
             self.incoming = a.number;
@@ -284,7 +304,7 @@ impl Link {
             }
             Candidate {
                 attempt: a,
-                expires: now.after(self.settings.handshake),
+                expires,
                 dialing: false,
             }
         };
@@ -364,26 +384,62 @@ impl Link {
                 }
             }
             Message::Confirm(id) if !lower && id == s => {
+                if c.phase == Phase::WritingConfirmed {
+                    // One answer is already on its way. Do not queue a
+                    // second copy or cancel any later attempts.
+                    return Ok(());
+                }
                 self.actions
                     .push_back(Action::Send(a, Message::Confirmed(s)));
-                c.phase = Phase::Live;
+                if !was_live {
+                    c.phase = Phase::WritingConfirmed;
+                    self.close_others();
+                    return Ok(());
+                }
             }
             Message::Confirmed(id)
                 if lower && id == s && (c.phase == Phase::AwaitConfirmed || was_live) =>
             {
-                c.phase = Phase::Live;
+                if !was_live {
+                    self.activate(now);
+                    return Ok(());
+                }
             }
             Message::Heartbeat(id) if was_live && id == s => {}
             _ => return Err(Error::Unexpected("link control")),
         }
         c.heard = now;
-        if !was_live && c.phase == Phase::Live {
-            c.sent = now;
-            self.ceiling_ms = self.settings.retry_initial_ms;
-            self.close_others();
-            self.actions.push_back(Action::Live(a, s));
-        }
         Ok(())
+    }
+
+    /// The carrier wrote the final byte of the initial Confirmed record.
+    /// Report partial progress separately with [Link::sent].
+    ///
+    /// # Errors
+    /// Rejects stale, late or unrelated completions and undrained actions.
+    pub fn confirmed_written(&mut self, now: Time, a: Attempt, s: SessionId) -> Result<(), Error> {
+        self.ready()?;
+        if self.session != s
+            || !self.choice.is_some_and(|c| {
+                c.path.attempt == a && c.phase == Phase::WritingConfirmed && now <= c.path.expires
+            })
+        {
+            return Err(Error::Unexpected("confirmation write"));
+        }
+        self.activate(now);
+        Ok(())
+    }
+
+    fn activate(&mut self, now: Time) {
+        if let Some(c) = &mut self.choice {
+            c.phase = Phase::Live;
+            c.sent = now;
+            c.heard = now;
+            self.last_confirmed = Some(self.session);
+            self.ceiling_ms = self.settings.retry_initial_ms;
+            self.actions
+                .push_back(Action::Live(c.path.attempt, self.session));
+        }
     }
 
     /// Some bytes arrived, even part of a long message. Only the live
@@ -401,7 +457,9 @@ impl Link {
     #[must_use]
     pub fn heartbeat_due(&self, now: Time, a: Attempt) -> bool {
         self.choice.is_some_and(|c| {
-            c.path.attempt == a && c.heartbeat_pending && now < c.expires(self.settings)
+            // At equality the read that keeps this connection alive can
+            // still arrive before tick. Match the write completion rule.
+            c.path.attempt == a && c.heartbeat_pending && now <= c.expires(self.settings)
         })
     }
 
@@ -410,6 +468,12 @@ impl Link {
     /// # Errors
     /// Rejects unrelated traffic or undrained actions.
     pub fn sent(&mut self, now: Time, a: Attempt) -> Result<(), Error> {
+        // A partial write cannot move the absolute handshake deadline.
+        if self.choice.is_some_and(|c| {
+            c.phase == Phase::WritingConfirmed && c.path.attempt == a && now <= c.path.expires
+        }) {
+            return self.ready();
+        }
         let c = self.activity(now, a)?;
         c.sent = now;
         c.heartbeat_pending = false;

@@ -3,16 +3,18 @@
 //! after each call. Deliver input through the deadline, tick, then offer
 //! writable space, including on connections still negotiating.
 //!
-//! One link control or one complete mux turn per frame. Channel zero carries
-//! the opaque record. Link controls precede mux traffic. The mux block size
-//! includes the exact frame header, so no turn needs a second envelope.
-//! A write commits to a carrier with bounded completion. Its outstanding
-//! storage and transit delay belong to the carrier's budget.
+//! One link control or one complete mux turn per frame. Link controls use
+//! channel and session zero. Mux frames repeat the record's channel and
+//! session. The mux block includes the exact frame header (#3530, #3529).
+//! Use [Session::prepare] and [Session::written] for partial carrier writes.
+//! Only actual progress frees queue space and advances link state (#3528).
 //!
 //! Link decides admission, liveness and retry. Only its Live action creates
 //! a mux. Only the matching attempt may use it. Frame and mux errors are
 //! connection failures. Channel events borrow the reader until the callback
-//! returns. Return credit with [Session::taken] after consuming the bytes.
+//! returns. Call [Session::taken] for each consumed Data or Last payload,
+//! then [Session::release] once the complete transfer has been consumed.
+//! On Aborted discard incomplete assembly and keep completed deliveries.
 
 use crate::link::{self, Action, Attempt, Message};
 use crate::{ChannelId, Error, ProcessId, SessionId, Time, frame, mux};
@@ -67,21 +69,27 @@ struct Path {
     reader: frame::Reader,
     writer: frame::Writer,
     next: u64,
-    writing_mux: bool,
+    control: Option<Message>,
+    outstanding: usize,
 }
 
 impl Path {
     fn start(
         &mut self,
         now: Time,
-        kind: frame::Kind,
+        control: Option<Message>,
         session: SessionId,
         bytes: &[u8],
     ) -> Result<(), Error> {
+        let (kind, channel) = if control.is_some() {
+            (frame::Kind::Control, ChannelId(0))
+        } else {
+            (frame::Kind::Data, mux::record_channel(bytes)?)
+        };
         let head = frame::MessageHead {
             kind,
             session,
-            channel: ChannelId(0),
+            channel,
             sequence: self.next,
         };
         self.next = self
@@ -89,7 +97,7 @@ impl Path {
             .checked_add(1)
             .ok_or(Error::Unexpected("frame sequence exhaustion"))?;
         self.writer.start(now, head, 0, bytes.len() as u32, bytes)?;
-        self.writing_mux = kind == frame::Kind::Data;
+        self.control = control;
         Ok(())
     }
 }
@@ -216,12 +224,14 @@ impl Session {
     }
 
     /// Report an authenticated incoming connection or completed dial.
+    /// Supply the local accept time before authentication. Link already
+    /// knows the starting time for its own outgoing dial.
     ///
     /// # Errors
     /// Discard a refused arrival without affecting any existing handle.
-    pub fn opened(&mut self, now: Time, a: Attempt) -> Result<(), Error> {
+    pub fn opened(&mut self, now: Time, a: Attempt, accepted_at: Time) -> Result<(), Error> {
         self.ready_for_input()?;
-        self.link.opened(now, a)?;
+        self.link.opened(now, a, accepted_at)?;
         // Release superseded paths before allocating their replacements.
         self.apply(now, Reason::Replaced)?;
         if self.events.contains(&Event::Close(a)) {
@@ -232,7 +242,8 @@ impl Session {
             reader: frame::Reader::new(self.settings.frame)?,
             writer: frame::Writer::new(self.settings.frame)?,
             next: 0,
-            writing_mux: false,
+            control: None,
+            outstanding: 0,
         });
         Ok(())
     }
@@ -272,10 +283,48 @@ impl Session {
         self.channels()?.open(now)
     }
 
+    /// Open a channel for whole-transfer reservations.
+    ///
+    /// # Errors
+    /// No live session, channel slot or room for the offer control.
+    pub fn open_sized(&mut self, now: Time) -> Result<ChannelId, Error> {
+        self.channels()?.open_sized(now)
+    }
+
+    /// Propose or renew a sized transfer. Wait for Granted before sending.
+    ///
+    /// # Errors
+    /// Invalid offer, unavailable reply capacity or inactive channel.
+    pub fn offer(&mut self, now: Time, id: ChannelId, offer: mux::Offer) -> Result<(), Error> {
+        self.channels()?.offer(now, id, offer)
+    }
+
+    /// Release a transfer after consuming its last block.
+    ///
+    /// # Errors
+    /// Inactive channel, incomplete transfer or bytes still outstanding.
+    pub fn release(&mut self, now: Time, id: ChannelId) -> Result<(), Error> {
+        self.channels()?.release(now, id)
+    }
+
+    /// Cancel unsent work and pass the owner's abort payload after the
+    /// prefix already committed to the writer.
+    ///
+    /// # Errors
+    /// Inactive channel or insufficient control capacity.
+    pub fn abort(
+        &mut self,
+        now: Time,
+        id: ChannelId,
+        payload: [u8; mux::ABORT_BYTES],
+    ) -> Result<(), Error> {
+        self.channels()?.abort(now, id, payload)
+    }
+
     /// Signal work to the scheduler.
     ///
     /// # Errors
-    /// Unknown or closing channel.
+    /// Unknown or closing channel, or missing grant.
     pub fn ready(&mut self, now: Time, id: ChannelId) -> Result<(), Error> {
         self.channels()?.ready(now, id)
     }
@@ -335,11 +384,10 @@ impl Session {
         }
         let n = p.reader.read(now, input)?;
         if let Some(msg) = p.reader.poll() {
-            if msg.head.channel != ChannelId(0) {
-                return Err(Error::Malformed("record channel"));
-            }
             match msg.head.kind {
-                frame::Kind::Control if msg.head.session == SessionId(0) => {
+                frame::Kind::Control
+                    if msg.head.session == SessionId(0) && msg.head.channel == ChannelId(0) =>
+                {
                     let control = Message::decode(msg.bytes)?;
                     // Bound replies when a peer repeats controls into a stalled writer.
                     if self.controls.len()
@@ -350,6 +398,9 @@ impl Session {
                     self.link.receive(now, a, control)?;
                 }
                 frame::Kind::Data if live == Some((a, msg.head.session)) => {
+                    if mux::record_channel(msg.bytes)? != msg.head.channel {
+                        return Err(Error::Malformed("record channel"));
+                    }
                     receive(
                         self.mux
                             .as_mut()
@@ -373,6 +424,26 @@ impl Session {
         now: Time,
         a: Attempt,
         out: &mut [u8],
+        fill: impl FnMut(ChannelId, &mut [u8]) -> mux::Fill,
+    ) -> Result<usize, Error> {
+        let n = self.prepare(now, a, out, fill)?;
+        if n != 0 {
+            self.written(now, a, n)?;
+        }
+        Ok(n)
+    }
+
+    /// Stage one frame prefix for a carrier that may stall or write less.
+    /// Retain the returned bytes in order until [Self::written] accounts
+    /// for all of them or the connection closes.
+    ///
+    /// # Errors
+    /// As for [Self::write], or a previous prefix is still outstanding.
+    pub fn prepare(
+        &mut self,
+        now: Time,
+        a: Attempt,
+        out: &mut [u8],
         mut fill: impl FnMut(ChannelId, &mut [u8]) -> mux::Fill,
     ) -> Result<usize, Error> {
         self.ready_for_input()?;
@@ -382,12 +453,15 @@ impl Session {
         }
         let live = self.live().filter(|&(path, _)| path == a);
         let p = &mut self.paths[i];
+        if p.outstanding != 0 {
+            return Err(Error::Unexpected("outstanding write"));
+        }
         if p.writer.pending_bytes() == 0 {
             if let Some(&(path, m)) = self.controls.front()
                 && path == a
             {
                 self.controls.pop_front();
-                p.start(now, frame::Kind::Control, SessionId(0), &m.encode())?;
+                p.start(now, Some(m), SessionId(0), &m.encode())?;
             } else if let Some((_, session)) = live {
                 let mux = self.mux.as_mut().ok_or(Error::Unexpected("missing mux"))?;
                 let mut size = mux.poll(now, &mut self.block, &mut fill)?;
@@ -396,17 +470,46 @@ impl Session {
                     size = mux.poll(now, &mut self.block, fill)?;
                 }
                 if let Some(n) = size {
-                    p.start(now, frame::Kind::Data, session, &self.block[..n])?;
+                    p.start(now, None, session, &self.block[..n])?;
                 }
             }
         }
-        let n = p.writer.write(now, out);
-        if n != 0 && live.is_some() {
+        p.outstanding = p.writer.write(now, out);
+        Ok(p.outstanding)
+    }
+
+    /// Report actual progress on a staged prefix. Only the last byte of
+    /// the initial Confirmed frame activates the higher peer (#3528.2).
+    /// Drain [Self::poll] before preparing more, including after [Self::write].
+    ///
+    /// # Errors
+    /// Stale connection, undrained events, late or excessive completion.
+    pub fn written(&mut self, now: Time, a: Attempt, n: usize) -> Result<(), Error> {
+        self.ready_for_input()?;
+        let i = self.path(a)?;
+        let p = &mut self.paths[i];
+        if n == 0 {
+            return Ok(());
+        }
+        p.outstanding = p
+            .outstanding
+            .checked_sub(n)
+            .ok_or(Error::Unexpected("excess write"))?;
+        if self.link.live().is_some_and(|(path, _)| path == a) {
             self.link.sent(now, a)?;
-            if p.writing_mux {
-                self.channels()?.drained(now, n)?;
+            let is_mux = p.control.is_none();
+            let mux = self.channels()?;
+            mux.cancel_heartbeat(now);
+            if is_mux {
+                mux.drained(now, n)?;
+            }
+        } else if let Some(Message::Confirmed(id)) = p.control {
+            self.link.sent(now, a)?;
+            if p.outstanding == 0 && p.writer.pending_bytes() == 0 {
+                self.link.confirmed_written(now, a, id)?;
+                self.apply(now, Reason::Replaced)?;
             }
         }
-        Ok(n)
+        Ok(())
     }
 }
