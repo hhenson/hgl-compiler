@@ -1587,6 +1587,55 @@ fn struct_delta_keys_include_window_and_atomic_updates() {
     );
 }
 
+/// TYPE-1, TYPE-14: the same key rules hold through 31 or 32 wrappers,
+/// with an unrelated parameter still free, and after 255 siblings (#3422).
+#[test]
+fn generic_fields_cannot_hide_an_invalid_key() {
+    use std::fmt::Write;
+
+    let mut source = String::from("module m\nstruct W0<T> { items: set<T> }\n");
+    for n in 1..=32 {
+        writeln!(source, "struct W{n}<T> {{ part: W{}<T> }}", n - 1).unwrap();
+    }
+    source.push_str(
+        r#"fn deep(
+    a: W31<f64>, #! type/key.unstable TYPE-1
+    b: W32<f64>, #! type/key.unstable TYPE-1
+    c: W31<i64?>, #! type/nullable.key TYPE-14
+    d: W32<i64?>, #! type/nullable.key TYPE-14
+    e: W32<i64>,
+) {}
+struct Bag<K, V> { items: set<K>
+    other: V }
+struct Wrap<K, V> { bag: Bag<K, V> }
+fn direct<U>(x: Bag<f64, U>) {} #! type/key.unstable TYPE-1
+fn nested<U>(x: Wrap<f64, U>) {} #! type/key.unstable TYPE-1
+fn safe<U>(x: Bag<i64, U>, y: Wrap<i64, U>) {}
+struct Link<A, B> { next: Link<B, A>? = null
+    items: set<A> }
+fn swapped(x: Link<i64, f64>) {} #! type/key.unstable TYPE-1
+fn cycle(x: Link<i64, str>) {}
+struct Pad<T, const N: i64> { value: T }
+struct Index<T> { entries: dict<T, i64> }
+struct Wide<T> {
+"#,
+    );
+    for n in 0..255 {
+        writeln!(source, "    pad{n}: Pad<T, {n}>").unwrap();
+    }
+    source.push_str(
+        r#"    last: Index<T>
+}
+fn wide(
+    a: Wide<f64>, #! type/key.unstable TYPE-1
+    b: Wide<i64?>, #! type/nullable.key TYPE-14
+    c: Wide<i64>,
+) {}
+"#,
+    );
+    common::marked(&[("m.hgl", &source)]);
+}
+
 /// TYPE-1: generic structs, generic calls, operators, `instantiate`,
 /// generic bodies, and inferred braced sets/dictionaries reject unstable
 /// `f64`-containing keys and elements while accepting integer keys.

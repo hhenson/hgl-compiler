@@ -17,19 +17,13 @@ use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
 use crate::type_facts::symbolic;
-use crate::type_parts::{key_parameters, too_large};
+use crate::type_parts::key_parameters;
 use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature,
     StructType, Type, WrittenType,
 };
 use crate::{Program, codes, error};
-
-/// Maximum struct-field nesting depth followed when checking generic struct
-/// applications for unstable set/dictionary keys.
-pub(crate) const DEPTH: usize = 32;
-/// Maximum distinct struct applications visited per fault check.
-pub(crate) const APPLICATIONS: usize = 256;
 
 /// TYPE-1, TYPE-16a,c. A struct field, list element, dictionary value or
 /// tuple position publishes its own delta. Window arrivals, atomic payloads,
@@ -456,7 +450,7 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
             if rejected.contains(&written.at) {
                 continue;
             }
-            if let Some(fault) = struct_key_fault(program, &written.ty, &[], 0, &mut Vec::new()) {
+            if let Some(fault) = struct_key_fault(program, &written.ty) {
                 rejected.push(written.at);
                 pending.push(fault.report(written.at, &format!("`{}`", written.ty), None));
             }
@@ -575,7 +569,7 @@ pub(crate) fn check_struct_application(
     at: Location,
     diagnostics: &mut Diagnostics,
 ) -> bool {
-    if let Some(fault) = struct_key_fault(program, ty, &[], 0, &mut Vec::new()) {
+    if let Some(fault) = struct_key_fault(program, ty) {
         diagnostics.emit(fault.report(at, &format!("`{ty}`"), None));
         return false;
     }
@@ -626,17 +620,14 @@ pub(crate) fn call_keys(
     let packs = PackTypes::new(&signature.generics, type_packs);
     let what = format!("this call of `{callee}`");
     for parameter in &signature.parameters {
-        if let Some(fault) =
-            signature_key_fault(program, &parameter.ty, own, (&map, &packs), &mut Vec::new())
-        {
+        if let Some(fault) = signature_key_fault(program, &parameter.ty, own, (&map, &packs)) {
             let place = format!("its parameter `{}`", parameter.name);
             diagnostics.emit(fault.report(at, &what, Some(&place)));
             return;
         }
     }
     if let Some(result) = &signature.result
-        && let Some(fault) =
-            signature_key_fault(program, result, own, (&map, &packs), &mut Vec::new())
+        && let Some(fault) = signature_key_fault(program, result, own, (&map, &packs))
     {
         diagnostics.emit(fault.report(at, &what, Some("its result")));
     }
@@ -727,9 +718,7 @@ pub(crate) fn instance_key_types(
                         kind: NamedKind::Struct,
                         ..
                     } => {
-                        if let Some(fault) =
-                            struct_key_fault(program, &projected, &[], 0, &mut Vec::new())
-                        {
+                        if let Some(fault) = struct_key_fault(program, &projected) {
                             rejected.push(expression.at);
                             diagnostics.emit(fault.report(
                                 expression.at,
@@ -798,7 +787,7 @@ pub(crate) fn written_keys(
             continue;
         }
         if let Some(projected) = project(&written.ty)
-            && let Some(fault) = struct_key_fault(program, &projected, &[], 0, &mut Vec::new())
+            && let Some(fault) = struct_key_fault(program, &projected)
         {
             rejected.push(written.at);
             diagnostics.emit(fault.report(written.at, &format!("`{projected}`"), None));
@@ -844,30 +833,40 @@ fn owner_struct_applications(
         .filter(move |(key, _)| key.owner() == owner)
 }
 
-struct KeyFault {
-    path: Vec<String>,
-    holder: Type,
-    dict: bool,
-    key: Type,
-    problem: KeyProblem,
+enum KeyFault {
+    Limit,
+    Invalid {
+        path: Vec<String>,
+        holder: String,
+        detail: String,
+        problem: KeyProblem,
+    },
 }
 
 impl KeyFault {
     fn report(&self, at: Location, what: &str, place: Option<&str>) -> Diagnostic {
-        let field = (!self.path.is_empty()).then(|| format!("`{}`", self.path.join(".")));
+        let Self::Invalid {
+            path,
+            holder,
+            detail,
+            problem,
+        } = self
+        else {
+            return storage_limit(at);
+        };
+        let field = (!path.is_empty()).then(|| format!("`{}`", path.join(".")));
         let place = match (place, field) {
             (Some(place), Some(field)) => format!("{place}'s field {field}"),
             (Some(place), None) => place.to_string(),
             (None, Some(field)) => field,
             (None, None) => "a type".to_string(),
         };
-        let detail = self.problem.message(&self.key, self.dict);
-        let (code, rule) = self.problem.code();
+        let (code, rule) = problem.code();
         error(
             Category::Type,
             code,
             at,
-            format!("{what} makes {place} a `{}`: {detail}", self.holder),
+            format!("{what} makes {place} a `{holder}`: {detail}"),
             rule,
         )
     }
@@ -985,48 +984,16 @@ fn split_generic_arguments<'a>(
     (map, type_packs)
 }
 
-fn struct_key_fault(
-    program: &Program,
-    application: &Type,
-    path: &[String],
-    depth: usize,
-    seen: &mut Vec<Type>,
-) -> Option<KeyFault> {
-    let Type::Named {
-        module,
-        declaration,
-        arguments,
-        kind: NamedKind::Struct,
-        ..
-    } = application
-    else {
-        return None;
-    };
-    if depth >= DEPTH || seen.len() >= APPLICATIONS || seen.contains(application) {
-        return None;
-    }
-    if depth > 0 && (names_a_parameter(application) || too_large(application)) {
-        return None;
-    }
-    seen.push(application.clone());
-    let Some(Detail::Struct(read)) = program.modules.get(*module)?.details.get(*declaration) else {
-        return None;
-    };
-    let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-    let map = read.single_arguments(arguments);
-    let packs_vec = struct_packs(read, arguments);
-    let packs = PackTypes::new(&read.generics, &packs_vec);
-    read.members.iter().find_map(|member| {
-        let mut path = path.to_vec();
-        path.push(member.name.clone());
-        key_fault_in(
-            program,
-            &member.ty,
-            (&map, &packs, &own),
-            (&path, depth + 1),
-            seen,
-        )
-    })
+/// Each application needs checking once, even if some arguments are still
+/// symbolic. A different argument can already decide a key (TYPE-1, TYPE-14).
+#[derive(Default)]
+struct KeyWalk {
+    seen: HashMap<(usize, usize), HashSet<String>>,
+    path: Vec<((usize, usize), String)>,
+}
+
+fn struct_key_fault(program: &Program, application: &Type) -> Option<KeyFault> {
+    KeyWalk::default().application(program, application)
 }
 
 fn signature_key_fault(
@@ -1034,9 +1001,8 @@ fn signature_key_fault(
     declared: &Type,
     own: &[Location],
     (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
-    seen: &mut Vec<Type>,
 ) -> Option<KeyFault> {
-    key_fault_in(program, declared, (map, packs, own), (&[], 0), seen)
+    KeyWalk::default().in_type(program, declared, (map, packs, own))
 }
 
 fn project_type(ty: &Type, map: &[(Location, &Argument)], packs: &PackTypes<'_>) -> Type {
@@ -1045,57 +1011,110 @@ fn project_type(ty: &Type, map: &[(Location, &Argument)], packs: &PackTypes<'_>)
         .unwrap_or_else(|_| substitute_within(ty, map))
 }
 
-fn key_fault_in(
-    program: &Program,
-    declared: &Type,
-    (map, packs, own): (&[(Location, &Argument)], &PackTypes<'_>, &[Location]),
-    (path, depth): (&[String], usize),
-    seen: &mut Vec<Type>,
-) -> Option<KeyFault> {
-    match declared {
-        Type::Set(element) if depends_on_own(element, own) => {
-            let projected = project_type(element, map, packs);
-            if let Ok(Some(problem)) = KeyProblem::of(program, Some(element), &projected) {
-                return Some(KeyFault {
-                    path: path.to_vec(),
-                    holder: Type::Set(Box::new(projected.clone())),
-                    dict: false,
-                    key: projected,
-                    problem,
-                });
-            }
-        }
-        Type::Dict { key, value } if depends_on_own(key, own) => {
-            let projected_key = project_type(key, map, packs);
-            if let Ok(Some(problem)) = KeyProblem::of(program, Some(key), &projected_key) {
-                let projected_value = project_type(value, map, packs);
-                return Some(KeyFault {
-                    path: path.to_vec(),
-                    holder: Type::Dict {
-                        key: Box::new(projected_key.clone()),
-                        value: Box::new(projected_value),
-                    },
-                    dict: true,
-                    key: projected_key,
-                    problem,
-                });
-            }
-        }
-        Type::Named {
+impl KeyWalk {
+    fn application(&mut self, program: &Program, application: &Type) -> Option<KeyFault> {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
             kind: NamedKind::Struct,
             ..
-        } if depends_on_own(declared, own) => {
-            if let Some(found) = parts(declared).into_iter().find_map(|part| {
-                key_fault_in(program, part, (map, packs, own), (path, depth), seen)
-            }) {
-                return Some(found);
+        } = application
+        else {
+            return None;
+        };
+        let id = (*module, *declaration);
+        let Some(Detail::Struct(read)) = program.modules.get(*module)?.details.get(*declaration)
+        else {
+            return None;
+        };
+        // GEN-13d bounds instances per declaration. Count a repeated
+        // application once, including a recursive return to the root.
+        if let Some(key) = crate::instance_set::bounded_instance_key(id, arguments, &[], &[]) {
+            let instances = self.seen.entry(id).or_default();
+            if !instances.insert(key) {
+                return None;
             }
-            let application = project_type(declared, map, packs);
-            return struct_key_fault(program, &application, path, depth, seen);
+            if instances.len() > crate::INSTANCES {
+                return Some(KeyFault::Limit);
+            }
+        } else if !self.path.is_empty() {
+            // The root can be read as written. Bound the applications
+            // produced by expanding fields.
+            return Some(KeyFault::Limit);
         }
-        _ => {}
+        let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
+        let map = read.single_arguments(arguments);
+        let packs_vec = struct_packs(read, arguments);
+        let packs = PackTypes::new(&read.generics, &packs_vec);
+        // A chain of distinct structs can be arbitrarily deep. Give the
+        // field walk more stack on demand, as in ordinary::fields.
+        stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || {
+            read.members.iter().find_map(|member| {
+                self.path.push((id, member.name.clone()));
+                let fault = self.in_type(program, &member.ty, (&map, &packs, &own));
+                self.path.pop();
+                fault
+            })
+        })
     }
-    parts(declared)
-        .into_iter()
-        .find_map(|part| key_fault_in(program, part, (map, packs, own), (path, depth), seen))
+
+    fn in_type(
+        &mut self,
+        program: &Program,
+        declared: &Type,
+        (map, packs, own): (&[(Location, &Argument)], &PackTypes<'_>, &[Location]),
+    ) -> Option<KeyFault> {
+        match declared {
+            Type::Set(key) | Type::Dict { key, .. } if depends_on_own(key, own) => {
+                let projected = project_type(key, map, packs);
+                match KeyProblem::of(program, Some(key), &projected) {
+                    Err(_) => return Some(KeyFault::Limit),
+                    Ok(Some(problem)) => {
+                        let (holder, dict) = match declared {
+                            Type::Dict { value, .. } => {
+                                let value = project_type(value, map, packs);
+                                (format!("dict<{projected}, {value}>"), true)
+                            }
+                            _ => (format!("set<{projected}>"), false),
+                        };
+                        return Some(KeyFault::Invalid {
+                            path: self.path.iter().map(|(_, name)| name.clone()).collect(),
+                            holder,
+                            detail: problem.message(&projected, dict),
+                            problem,
+                        });
+                    }
+                    Ok(None) => {}
+                }
+            }
+            Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } if depends_on_own(declared, own) => {
+                if let Some(found) = parts(declared)
+                    .into_iter()
+                    .find_map(|part| self.in_type(program, part, (map, packs, own)))
+                {
+                    return Some(found);
+                }
+                // TYPE-6 has already rejected a cycle that builds an argument
+                // from a parameter. A permutation of whole parameters is legal.
+                let id = (*module, *declaration);
+                if self.path.iter().any(|(parent, _)| *parent == id)
+                    && crate::declared::grown(declared, own, &|next| next == id).is_some()
+                {
+                    return None;
+                }
+                let application = project_type(declared, map, packs);
+                return self.application(program, &application);
+            }
+            _ => {}
+        }
+        parts(declared)
+            .into_iter()
+            .find_map(|part| self.in_type(program, part, (map, packs, own)))
+    }
 }
