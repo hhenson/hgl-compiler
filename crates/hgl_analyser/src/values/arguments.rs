@@ -881,7 +881,21 @@ impl<'a> Typer<'a> {
                     }
                 } else {
                     let place = argument_place(&slot.ty, node);
-                    self.read_source(node, place)
+                    // TYPE-10: a fixed list at the tail of a block
+                    // or conditional keeps its size at an unsized input.
+                    if takes == Takes::Parameters
+                        && slot.any_size
+                        && super::slots::takes_any_size(&slot.ty)
+                        && (node.ungrouped().block() || node.ungrouped().conditional())
+                    {
+                        self.read_source_with_fit(
+                            node,
+                            place,
+                            super::expressions::ExpressionFit::InputPattern,
+                        )
+                    } else {
+                        self.read_source(node, place)
+                    }
                 };
                 self.fit_argument(value, slot, traced, takes)
             }

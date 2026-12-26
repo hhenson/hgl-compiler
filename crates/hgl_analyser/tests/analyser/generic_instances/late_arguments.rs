@@ -464,3 +464,222 @@ fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
         ],
     );
 }
+
+/// GEN-7, CTRL-13: select the temporal condition in wrapper<i64>.
+fn late_graph(declarations: &str, result: &str, statements: &str) -> super::Checked {
+    late(&format!(
+        "{declarations}\n\
+         fn wrapper<T>(const input: T) -> {result} {{\n\
+             let chosen = if predicate(input) {{ 1 }}\n\
+             {statements}\n\
+         }}\n\
+         fn run_it() -> {result} => wrapper(1)\n"
+    ))
+}
+
+/// GEN-7: check the instance itself, including its nested arguments.
+fn settled_graph(checked: &super::Checked) -> Body {
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(checked, body(checked, "run_it"));
+    assert_settled(&instance, "wrapper");
+    walk_statements(&instance.statements, &mut |value| {
+        assert!(!matches!(value.kind, super::ExprKind::Unread), "{value:?}");
+    });
+    instance
+}
+
+/// GEN-2, FN-17d: a bare callback takes its input from the later
+/// argument and can give the result its type.
+#[test]
+fn late_graph_callbacks() {
+    let declarations = "const fn gid<U>(x: U) -> U => x\n\
+        const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)";
+    for call in [
+        "return ap(neg_, chosen)",
+        "let y = ap(gid, chosen)\nreturn y",
+        "let y = ap(fn(x) => x + 1, chosen)\nreturn y",
+    ] {
+        settled_graph(&late_graph(declarations, "i64", call));
+    }
+    let bad = late_graph(
+        declarations,
+        "i64",
+        "let y = ap(fn(x) => !x, chosen)\nreturn 0",
+    );
+    assert_eq!(bad.summary().len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "type/type.mismatch");
+}
+
+/// GEN-2b, TYPE-10: a declared or written unsized list takes a fixed list.
+#[test]
+fn late_graph_fixed_lists() {
+    let checked = late_graph(
+        "const fn value(xs: list<f64>) -> f64 => xs[0]\n\
+         const fn head<V>(xs: list<V>) -> V => xs[0]\n\
+         const fn one<U>(xs: U) -> i64 => 1\n\
+         const fn all<...Ts>(xs: ...Ts) -> i64 => 1",
+        "f64",
+        "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let xs = if predicate(input) { p }\n\
+         let v = value(xs)\nlet h = head(xs)\n\
+         let a = one<list<f64>>(if predicate(input) { p })\n\
+         let b = all<list<f64>>(if predicate(input) { p })\nreturn h",
+    );
+    settled_graph(&checked);
+}
+
+/// GEN-8, ERR-9: an unrelated diagnostic does not decide this call.
+#[test]
+fn late_graph_unresolved_local() {
+    for earlier in ["", "let wrong: str = chosen\n"] {
+        let checked = late_graph(
+            "const fn unused<P, Q>(a: Q) -> i64 => 1",
+            "i64",
+            &format!("{earlier}return unused(chosen)"),
+        );
+        assert!(
+            checked.report.contains("leaves `P` unresolved"),
+            "{}",
+            checked.report
+        );
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .filter(|f| f.code == "type/generic.unresolved")
+                .count(),
+            1,
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3, GEN-16: save the selected answer on a call with written types.
+#[test]
+fn late_graph_answers() {
+    let checked = late_graph(
+        "operator show<U>(v: U) -> i64\n\
+         impl const fn show(v: i64?) -> i64 => 7\n\
+         const fn show_it<U>(v: U?) -> i64 requires show(U?) -> i64 => show(v)",
+        "i64",
+        "return show_it<T>(chosen)",
+    );
+    let instance = settled_graph(&checked);
+    let (_, _, _, answers) = super::first_call(&instance);
+    assert!(
+        matches!(
+            answers.as_slice(),
+            [hgl_analyser::hir::Answer::Candidate { .. }]
+        ),
+        "{answers:?}"
+    );
+}
+
+/// GEN-3, GEN-10: a written pack is known before the input settles.
+#[test]
+fn late_graph_pack_requirement() {
+    let bad = late_graph(
+        "const fn bad_pack<...Ps>(x: ...Ps) -> bool\n\
+             requires each U in types(Ps) { U in {str, bool} } => true",
+        "bool",
+        "return bad_pack<i64>(chosen)",
+    );
+    assert_eq!(bad.summary().len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "constraint/requires.unmet");
+}
+
+/// GEN-3, GEN-7, FMT-4, FN-18: nested calls made only on replay
+/// still instantiate their bodies, including a callback given bare.
+#[test]
+fn late_graph_nested_calls() {
+    let checked = late_graph(
+        "const fn bad_fmt<V>(const p: str, x: V) -> str => format(p, x)\n\
+         const fn show{const p: str = \"{:x}\"}(v: f64) -> str => format(p, v)\n\
+         const fn apply<V>(f: const fn(V) -> str, v: V) -> str => f(v)\n\
+         struct One<V> requires V == i64 { v: V }\n\
+         const fn wrap_one<V>(v: V) -> One<V> => One(v: v)\n\
+         const fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(bad_fmt(\"{:x}\", x)) && takes(apply(show, x)) && takes(wrap_one(x))",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:49 type/format.specifier FMT-4",
+            "m.hgl:16:24 type/format.specifier FMT-4",
+            "m.hgl:16:24 constraint/requires.unmet GEN-3"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2, EXPR-9: an inferred struct without a pack keeps the field
+/// whose empty brackets need their sibling's dictionary type.
+#[test]
+fn late_graph_contextual_fields() {
+    let checked = late_graph(
+        "struct Nested<K, V> { a: list<dict<K, V>>\n b: list<dict<K, V>> }",
+        "list<dict<i64, i64>>",
+        "let n = Nested(a: [[]], b: [[1: chosen]])\nreturn n.a",
+    );
+    settled_graph(&checked);
+}
+
+/// EXPR-9, TYPE-1, TYPE-14: judge the key once it has its type and
+/// require a place for a null inside a tuple in a dictionary.
+#[test]
+fn late_graph_key_and_null_checks() {
+    let checked = late_graph(
+        "struct Unique<V> { s: set<V> }\nconst fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         let kept = {x, 1}\n\
+         let unplaced = {1: (1, null)}\n\
+         let late_null = {1: (chosen, null)}\n\
+         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: [1, chosen, null]))",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:24 type/null.context_type TYPE-14",
+            "m.hgl:12:30 type/null.context_type TYPE-14",
+            "m.hgl:15:24 type/key.unstable TYPE-1",
+            "m.hgl:15:24 type/key.unstable TYPE-1",
+            "m.hgl:15:24 type/key.unstable TYPE-1",
+            "m.hgl:15:24 type/nullable.key TYPE-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, TYPE-10: only a written or expected type can accept another size.
+#[test]
+fn late_graph_inferred_size() {
+    let checked = late_graph(
+        "const fn same<U>(x: U, y: U) -> i64 => 1",
+        "i64",
+        "let p: list<f64, 2> = [1.0, 2.0]\n\
+         let xs = if predicate(input) { p }\n\
+         let growing: list<f64> = [1.0]\n\
+         return same(growing, xs)",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// GEN-7, FN-17, FMT-4: the callback is not present until replay.
+#[test]
+fn late_graph_callback_body() {
+    let checked = late_graph(
+        "const fn show{const p: str = \"{:x}\"}(v: f64) -> str => format(p, v)\n\
+         const fn apply<V>(f: const fn(V) -> str, v: V) -> str => f(v)",
+        "str",
+        "let x = if predicate(input) { 1.5 }\nreturn apply(show, x)",
+    );
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/format.specifier");
+}

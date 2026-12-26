@@ -308,3 +308,18 @@ test a_forward_trade_alone_has_months {
     assert months_to_settle(spot) == 0
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
 }
+
+operator active_batch<T>(batch: T) -> bool
+impl const fn active_batch<T>(batch: T) -> bool => true
+impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
+
+const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
+
+fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
+    let lots = if active_batch(batch) { fills }
+    return transform(neg_, lots)
+}
+
+test reverse_active_fills {
+    assert eval reverse_fills(batch: 1, fills: 5) == [-5]
+}

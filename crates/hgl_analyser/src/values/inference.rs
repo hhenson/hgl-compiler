@@ -70,7 +70,7 @@ impl<'a> Typer<'a> {
     /// When `allow_reuse` is true and a clean anonymous callback's inferred
     /// signature already matches the resolved template, keep its typed HIR
     /// so the final argument pass does not reread the callback body.
-    fn infer_function_argument(
+    pub(super) fn infer_function_argument(
         &mut self,
         node: &SourceUse,
         pattern: &Type,
@@ -1804,6 +1804,9 @@ impl<'a> Typer<'a> {
             .iter()
             .zip(&placed.arguments)
             .any(|(assigned, argument)| self.leaves_type_unknown(places, assigned, argument));
+        if unknown && takes == Takes::Parameters && self.modes.graph() {
+            learned.reopen_list_sizes(places, &placed.arguments);
+        }
         // GEN-2, GEN-17: move the accepted prefixes out of the complete
         // bindings. The caller fills in the remaining types from values.
         let value_prefixes = packs
@@ -2868,6 +2871,7 @@ impl<'a> Typer<'a> {
             || self.depends_on_pack(placing, position, pattern, traced))
         .then(|| self.argument_facts());
         let place = ArgumentPlace {
+            defer_callback: depends_on_instance && matches!(slot.ty, Type::Function(_)),
             position,
             index,
             slot,
@@ -3097,6 +3101,17 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
+        // FN-17d: the instance can supply an input even when the
+        // callback itself must then supply the result (GEN-2).
+        if placing.generic_body
+            && matches!(slot.ty, Type::Function(_))
+            && placing
+                .awaited
+                .iter()
+                .any(|at| placing.learned.late.contains(at) && mentions(pattern, &[*at]))
+        {
+            return true;
+        }
         let program = self.env.program;
         // FN-8, GEN-10: a tuple can be pending as a whole or have
         // unfinished members. Values are collected after this pass.
@@ -3186,6 +3201,7 @@ impl<'a> Typer<'a> {
         contextual: &mut Vec<hir::ContextualArgument>,
     ) -> hir::Argument {
         let ArgumentPlace {
+            defer_callback,
             position,
             index,
             ref slot,
@@ -3212,6 +3228,11 @@ impl<'a> Typer<'a> {
             None if places.defer_endpoint_child && matches!(slot.ty, Type::Endpoint(_)) => {
                 let value = self.read_at_place(places, node, &slot.ty);
                 given(self.fit_argument(value, slot, traced, takes))
+            }
+            // FN-17d: a bare function or operator needs the settled
+            // template. An anonymous body can still have faults of its own.
+            None if defer_callback && !node.ungrouped().lambda() => {
+                given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
             }
             None if placeless => {
                 let value = self.read_source(node, None);
@@ -4108,6 +4129,25 @@ struct Learned<'s> {
 }
 
 impl Learned<'_> {
+    /// GEN-2b, TYPE-10: a list inferred from an argument fixes the
+    /// size. Infer it again in declaration order so the instance
+    /// distinguishes it from a written or expected unsized list.
+    fn reopen_list_sizes(&mut self, places: &Places, arguments: &[hir::Argument]) {
+        for argument in arguments {
+            if !whole(&argument.value.ty)
+                && let Some(slot) = argument.parameter
+                && let Some(index) = bare_parameter(
+                    super::slots::present(places.patterns[slot]),
+                    places.generics,
+                )
+                && self.by_argument[index]
+                && matches!(&self.found[index], Some(Argument::Type(ty)) if takes_any_size(ty))
+            {
+                self.reopened.push(places.generics[index].at);
+            }
+        }
+    }
+
     /// Starts from `found`, before any argument is read.
     fn new(found: Vec<Option<Argument>>) -> Self {
         Learned {
@@ -4273,6 +4313,8 @@ impl Placing<'_, '_> {
 
 /// The place one argument takes.
 struct ArgumentPlace<'r> {
+    /// FN-17: the template awaits an input from the graph instance.
+    defer_callback: bool,
     /// The argument, by its position in the call.
     position: usize,
     /// The place, among those of the call.

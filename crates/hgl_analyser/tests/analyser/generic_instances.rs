@@ -6798,7 +6798,14 @@ test temporal { assert eval select_side(input:1) == [.buy] }
 test constant { assert eval select_side(input:"x") == [.buy] }
 "#,
     );
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    // CTRL-13, TYPE-14: the temporal condition supplies Side. The
+    // constant condition supplies Side?, which cannot be a set key.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:17:24 type/nullable.key TYPE-14"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-3: a membership "authorizes in the body (GEN-7) an operation that

@@ -1322,7 +1322,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         }
         if matches!(expected, Some(Type::Dict { .. })) {
-            return self.pairs(&items, expected, fit);
+            return self.pairs(&items, expected, fit, false);
         }
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
@@ -1383,7 +1383,7 @@ impl<'a> Typer<'a> {
         if !waits[0] {
             self.check_inferred_key(&ty, node);
         }
-        self.pairs(&items, Some(&ty), fit)
+        self.pairs(&items, Some(&ty), fit, expected.is_none())
     }
 
     /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
@@ -1462,6 +1462,7 @@ impl<'a> Typer<'a> {
         items: &[SourceUse],
         expected: Option<&Type>,
         fit: ExpressionFit,
+        unplaced: bool,
     ) -> (ExprKind, Type) {
         let sides = match expected {
             Some(Type::Dict { key, value }) => Some(((**key).clone(), (**value).clone())),
@@ -1479,10 +1480,16 @@ impl<'a> Typer<'a> {
             .filter(|item| item.direct() && item.view().pair())
             .filter_map(|pair| {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
-                key_null |= branch_is_null(&key);
-                value_null |= branch_is_null(&value);
-                let key = self.read_source_with_fit(&key, Some(key_type), fit);
-                let value = self.read_source_with_fit(&value, Some(value_type), fit);
+                // EXPR-9, TYPE-14: an incomplete inferred column gives
+                // no context to a null nested inside an entry. A null
+                // entry itself can still take its type from a sibling.
+                let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool| {
+                    *has_null |= branch_is_null(part);
+                    let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
+                    self.read_source_with_fit(part, placed.then_some(ty), fit)
+                };
+                let key = read(&key, key_type, &mut key_null);
+                let value = read(&value, value_type, &mut value_null);
                 Some(if sides.is_some() {
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
@@ -1659,7 +1666,7 @@ impl<'a> Typer<'a> {
         if matches!(expected, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
             || pairs && matches!(expected, Some(Type::Set(_)))
         {
-            return self.pairs(&items, expected, fit);
+            return self.pairs(&items, expected, fit, false);
         }
         let has_null = items.iter().any(branch_is_null);
         let element = match expected {
