@@ -1,1 +1,122 @@
-//! Normal subscriptions: every change, in order, to each process that asked.
+//! Normal subscriptions and numbered calls (hgl-compiler#3532, hgl_std#127,
+//! service-network.md, "Normal subscription" and "Request and reply").
+//!
+//! One [Writer] per selection, one [Reader] per subscribing process. The
+//! selection may cover several keys. Sample and publish at cycle boundaries,
+//! with all selected keys in one immutable value or change. The type codec
+//! owns the contents, including absence, invalidity and structural deltas.
+//! [Reader::new] takes replacement changes. Use [Reader::with_delta] when
+//! applying a delta needs the previous sample.
+//!
+//! The owner opens a fresh authenticated [Binding] for an agreed selection
+//! and type. Pass the actual source binding with each complete message.
+//! Drain poll after inputs, giving each event its own graph cycle. Give
+//! outgoing [Message]s to the ordered channel in turn. A missing final
+//! message cannot be distinguished from silence here. Report carrier loss,
+//! truncation or failed delivery to both ends, including for quiet streams
+//! and calls. Never reuse a retired channel.
+//!
+//! Joins increase within a binding. Cycle numbers start at one (the sample)
+//! on each join. Charge each record (tag, length and body) from publication
+//! through cumulative receipt, even after handing it to the channel. Reaching
+//! any threshold breaks that reader. Age wins ties, then count, then bytes.
+//! The reader drains a complete accepted prefix before showing a break.
+//! No history crosses a break. Reconnect explicitly with a fresh sample.
+//!
+//! Each process has one slot, including its last join number until detach.
+//! Each side retains at most one backlog and a current sample per selection.
+//! The owner budgets bindings and messages it has taken from poll separately.
+
+mod calls;
+mod message;
+mod reader;
+mod writer;
+
+pub use calls::{Calls, Completion, Request};
+pub use message::Message;
+pub use reader::{Event, Reader, State};
+pub use writer::Writer;
+
+use crate::{ChannelId, Error, Grant, ProcessId, SessionId};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Immutable content shared across peers and local subscribers.
+pub type Bytes = Rc<[u8]>;
+
+/// Identity checked at open and supplied by the owner on ingress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    /// Start of the serving process.
+    pub provider: ProcessId,
+    /// Authority of this provider for the name.
+    pub grant: Grant,
+    /// Connection between these two process starts.
+    pub session: SessionId,
+    /// Selection or request service on that connection.
+    pub channel: ChannelId,
+}
+
+/// Per-selection thresholds and per-binding admission limits (#3532).
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    /// Maximum number of subscribing processes.
+    pub peers: usize,
+    /// Maximum local subscribers to this selection.
+    pub subscribers: usize,
+    /// Break when this many cycles await receipt, including a sample.
+    pub cycles: usize,
+    /// Break when this many record bytes await receipt.
+    pub bytes: usize,
+    /// Break when the oldest outstanding cycle reaches this age.
+    pub age: Duration,
+    /// Maximum cycles in one message.
+    pub batch: u32,
+    /// Maximum outstanding calls in each direction.
+    pub calls: usize,
+    /// Maximum bytes in one question, answer or application error.
+    pub call_bytes: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            peers: 32,
+            subscribers: 4096,
+            cycles: 4096,
+            bytes: 16 << 20,
+            age: Duration::from_secs(5),
+            batch: 64,
+            calls: 256,
+            call_bytes: 16 << 10,
+        }
+    }
+}
+
+/// Why a reader must start afresh, or a call has no reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Too many outstanding cycles.
+    Cycles,
+    /// Too many outstanding bytes.
+    Bytes,
+    /// The oldest receipt is overdue.
+    Age,
+    /// The connection or binding was lost.
+    Lost,
+    /// A later cycle arrived before an earlier one.
+    Gap,
+    /// A message or delta failed validation.
+    Invalid,
+    /// The service withdrew the selection.
+    Withdrawn,
+    /// A sequence number cannot advance.
+    Exhausted,
+}
+
+fn limit(asked: usize, limit: usize) -> Error {
+    Error::TooLong {
+        asked: asked as u64,
+        limit: limit as u64,
+    }
+}
