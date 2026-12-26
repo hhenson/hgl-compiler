@@ -332,6 +332,14 @@ hgraph: done
 - Proposed: an integer without a member gives `convert.invalid` in the
   checked result or raises it under `.fail`.
 
+hgl-rust: partial
+
+- The value rules round `f64` to `i64`, apply the NaN sentinel, and report
+  `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
+  text. The shared conversion cases exercise these failures. Emission still
+  needs rounding, nullable, string and result types. Byte and enum
+  conversions remain outside this implementation.
+
 ## OPS-8
 
 analyser: done
