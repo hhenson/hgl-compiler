@@ -372,6 +372,9 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
                     None => out.invalidate(),
                 }
             }
+            if hints.len() != 0 {
+                hints.reserve_for_flip(plan.nodes());
+            }
             own.wakes.pending = hints
                 .first_wake(|at, hint| find(plan, slab, at, hint))
                 .unwrap_or(NEVER);

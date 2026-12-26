@@ -10,6 +10,8 @@ use crate::common::members::{
     Act::{self, Remove, Set},
     Both, MAP, Script, dict, drive,
 };
+use crate::common::timed::Sum;
+use crate::common::waits::{Earliest, PastAlarm};
 use crate::common::{Alone, START, Ticks};
 use hgl_engine::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wire, Wiring, stored};
 use std::cell::Cell;
@@ -253,7 +255,88 @@ fn check_inner_join(select: bool) {
         },
         |b| b.outer(other),
     );
-    count_flips(w, result, 1, &[(3, Some(99)), (4, Some(1))]);
+    count_flips(w, result, (2, 1), &[(3, Some(99)), (4, Some(1))]);
+}
+
+/// Each alarm fires before the next one is set.
+const STAGGERED: [hgl_engine::Time; 5] = [1, 6, 11, 16, 21];
+
+/// CTRL-2, TIME-11. All five members ask for the same time on re-entry.
+#[test]
+fn member_alarms_on_return() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (26, false), (27, true)]);
+    let inputs = (1..=5)
+        .zip(STAGGERED)
+        .map(|(key, at)| (at, vec![Set(key, 1)]));
+    let d = dict(&mut w, inputs.collect());
+    let result = map_counts(&mut w, side, d, Some(99), |m, _, x| {
+        m.node::<PastAlarm>((), (x,))
+    });
+    check_alarms(w, result);
+}
+
+/// CTRL-2, TIME-11. The branch's own queue receives five hints too.
+#[test]
+fn flat_alarms_on_return() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (26, false), (27, true)]);
+    let other = w.replay(vec![(0, 99)]);
+    let inputs = STAGGERED.map(|at| w.replay(vec![(at, 1)]));
+    let result = w.if_else(
+        IF,
+        side,
+        |a| {
+            let alarms = inputs.map(|x| {
+                let x = a.outer(x);
+                a.node::<PastAlarm>((), (x,))
+            });
+            alarms
+                .into_iter()
+                .reduce(|x, y| a.node::<Sum>((), (x, y)))
+                .unwrap()
+        },
+        |b| b.outer(other),
+    );
+    check_alarms(w, result);
+}
+
+fn check_alarms(w: Wiring, result: Wire<i64>) {
+    count_flips(
+        w,
+        result,
+        (25, -5),
+        &[(26, Some(99)), (27, Some(5)), (31, Some(-5))],
+    );
+}
+
+/// CTRL-2, TIME-11. Two timers per member. One wakes after four
+/// microseconds, the other after the delay given by its input.
+#[test]
+fn distinct_alarms_on_return() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (31, false), (32, true)]);
+    let inputs = (1..=5).map(|key| (6 * key - 5, vec![Set(key, key)]));
+    let d = dict(&mut w, inputs.collect());
+    let result = map_counts(&mut w, side, d, Some(99), |m, _, x| {
+        let fixed = m.node::<PastAlarm>((), (x,));
+        let varying = m.node::<Earliest>((), (x,));
+        m.node::<Sum>((), (fixed, varying))
+    });
+    count_flips(
+        w,
+        result,
+        (30, -10),
+        &[
+            (31, Some(99)),
+            (32, Some(30)),
+            (33, Some(28)),
+            (34, Some(25)),
+            (35, Some(21)),
+            (36, Some(-4)),
+            (37, Some(-10)),
+        ],
+    );
 }
 
 /// CTRL-2. Each member wants two distinct keys, one absent (END-10).
@@ -284,7 +367,7 @@ fn check_reentry(
     count_flips(
         w,
         result,
-        2,
+        (2, 2),
         &[(exit, Some(99)), (exit + 1, Some(fresh_total))],
     );
 }
@@ -311,7 +394,7 @@ fn check_map_flip(other: Option<i64>, member: impl FnOnce(&mut Wiring, Wire<i64>
     count_flips(
         w,
         result,
-        3,
+        (2, 3),
         if other.is_some() { &flips } else { &flips[..2] },
     );
 }
@@ -319,7 +402,7 @@ fn check_map_flip(other: Option<i64>, member: impl FnOnce(&mut Wiring, Wire<i64>
 fn count_flips(
     mut w: Wiring,
     result: Wire<i64>,
-    at_two: i64,
+    before_flip: (hgl_engine::Time, i64),
     flips: &[(hgl_engine::Time, Option<i64>)],
 ) {
     w.result(result);
@@ -330,8 +413,8 @@ fn count_flips(
         |_| before.set(super::counts()),
         |time, result: In<'_, i64>| {
             let made = super::counts() - before.get();
-            if time == 2 {
-                assert_eq!(result.value(), Some(&at_two));
+            if time == before_flip.0 {
+                assert_eq!(result.value(), Some(&before_flip.1));
             }
             if let Some(&(at, expected)) = flips.get(measured.len())
                 && time == at
