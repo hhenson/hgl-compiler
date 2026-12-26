@@ -933,6 +933,13 @@ impl<'a> Typer<'a> {
         };
         let unread = (ExprKind::Unread, Type::Unknown);
         let Some(inputs) = &self.env.inputs.pack_inputs else {
+            // TYPE-18: an instance reread can have the type pack alone.
+            // The query needs no value or runtime slot for the entry.
+            if self.modes.type_query()
+                && let Some(ty) = self.queried_pack_entry(pack, &key.value)
+            {
+                return (ExprKind::DeferredPackRead, ty);
+            }
             return self.deferred_pack_entry(pack);
         };
         // GEN-17a, condition 5, FN-19, condition 1: in a pack declared by
@@ -962,6 +969,14 @@ impl<'a> Typer<'a> {
                 .find(|input| input.parameter == pack && input.key == *key)
         });
         let Some(entry) = entry else {
+            // FN-19, GEN-8: a branch trial has no entries for a retained
+            // or homogeneous pack. Defer just this read, keeping the other
+            // inputs available to the surrounding expression.
+            if self.env.inputs.partial_pack_entries
+                && !inputs.values.iter().any(|input| input.parameter == pack)
+            {
+                return self.deferred_pack_entry(pack);
+            }
             self.pack_member_fault(
                 index.at(),
                 &MemberFault::Missing {
@@ -978,6 +993,30 @@ impl<'a> Typer<'a> {
             },
             entry.ty.clone(),
         )
+    }
+
+    /// FN-19, GEN-17: the unspecialized parameter identifies the type
+    /// pack even after substitution has erased the name of its slot.
+    fn queried_pack_entry(&self, pack: usize, key: &ConstantValue) -> Option<Type> {
+        let types = self.env.inputs.type_packs?;
+        let Detail::Callable(signature) =
+            self.env.module.details.get(self.env.declaration_index()?)?
+        else {
+            return None;
+        };
+        let parameter = signature.parameters.get(pack)?;
+        if self.env.signature.parameters.get(pack)?.at != parameter.at {
+            return None;
+        }
+        let slot = type_pack(parameter, &signature.generics)?;
+        let (_, entries) = types.bindings().iter().find(|(at, entries)| {
+            *at == signature.generics[slot].at
+                && entries.forwarded_from.is_none()
+                && !entries.infer_from_arguments
+        })?;
+        entries
+            .member_at(key, parameter.pack == Some(Pack::Positional))
+            .cloned()
     }
 
     /// A computed binding reads the local initialized by the selected pass.
@@ -1067,7 +1106,8 @@ impl<'a> Typer<'a> {
             // constant reader holds that value by its declaration even
             // when it cannot work it out for this lookup.
             _ if named_key(&value) => return PackEntryKey::Deferred,
-            _ if self.env.inputs.pack_inputs.is_none()
+            _ if (self.env.inputs.pack_inputs.is_none()
+                || self.env.inputs.partial_pack_entries)
                 && self
                     .env
                     .signature
