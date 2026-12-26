@@ -248,7 +248,7 @@ impl Emitter<'_> {
                 // ERR-12: a binding a test has proved is not null is read
                 // as its payload's type; it is tested as the optional it
                 // is declared.
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = tested.kind
+                if let Some(local) = tested.local_read()
                     && matches!(scope.body.locals[local].ty, Type::Nullable(_))
                 {
                     scope.read = true;
@@ -1153,7 +1153,7 @@ impl Emitter<'_> {
     /// what the other reads, and where both may fail, which C++ would
     /// evaluate in either order. The element read is then a value of its own.
     pub(super) fn held_read(&self, base: &Expr, index: &Expr) -> bool {
-        changes(base) || changes(index) || (self.may_fail_here(base) && self.may_fail_here(index))
+        hgl_lower::code::Reads::held_read(self, base, index)
     }
 }
 
