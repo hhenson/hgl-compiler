@@ -66,6 +66,18 @@ test kept {
     assert eval gathered(price: [7]) == [[0, 7, 7, 7]]
 }
 
+# TIME-3, TIME-5: an implicit selection can give temporal inputs to an operation.
+fn inspected(price: i64) -> bool {
+    state seen: bool = false
+    start {
+        # expect-error(phase, "input.lifecycle")
+        seen = valid()
+        # expect-error(phase, "input.lifecycle")
+        seen = modified()
+    }
+    when { return seen }
+}
+
 fn switched(enabled: bool, price: i64) -> i64 {
     when {
         if modified(enabled) {

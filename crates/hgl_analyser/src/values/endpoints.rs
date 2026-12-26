@@ -292,6 +292,19 @@ if only.sequence() && only.view().entries().next().is_none());
                     .collect(),
             )
         };
+        // TIME-3: `valid()` and `modified()` select every temporal input.
+        // Report the call once in `start` if it selects any (TIME-5).
+        if self.modes.hook() == Some(Hook::Start)
+            && arguments.is_empty()
+            && matches!(
+                operation,
+                EndpointOperation::Valid | EndpointOperation::Modified
+            )
+            && let Some(&input) = self.temporal_inputs().first()
+        {
+            let name = self.flow.locals()[input].name.clone();
+            self.input_lifecycle(list.at(), &name);
+        }
         // TIME-5: `start` "gives none to an endpoint operation".
         if self.modes.hook() == Some(Hook::Start)
             && let Some(inputs) = &inputs
