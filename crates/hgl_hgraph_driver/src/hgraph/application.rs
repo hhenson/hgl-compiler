@@ -35,6 +35,7 @@ use hgl_driver::tree::SourcePath;
 use hgl_hgraph::application_stem;
 
 use super::build::Workspace;
+use super::inputs::check_output;
 use super::sdk::Hgraph;
 use super::stamp::Stamp;
 
@@ -186,44 +187,17 @@ pub(super) fn debug_path(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("debug launch path is not UTF-8: {}", path.display()))
 }
 
-/// An explicit source can have any extension (#3456). Check file identity
-/// before removing an old result or telling the debugger to truncate it.
-fn check_results(results: &Path, roots: &[SourcePath]) -> Result<(), String> {
-    match fs::metadata(results) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("{}: {error}", results.display())),
-        Ok(metadata) if !metadata.is_file() => {
-            return Err(format!("{} is not a regular file", results.display()));
-        }
-        Ok(_) => {}
-    }
-    let result = same_file::Handle::from_path(results)
-        .map_err(|error| format!("{}: {error}", results.display()))?;
-    for root in roots {
-        let input = same_file::Handle::from_path(&root.path)
-            .map_err(|error| format!("{}: {error}", root.path.display()))?;
-        if result == input {
-            return Err(format!(
-                "application results at {} would overwrite input {}",
-                results.display(),
-                root.path.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// The launch description consumed by a native debugger, of a build that
 /// links `hgraph`.
 pub(super) fn debug_launch(
     workspace: &Workspace,
-    roots: &[SourcePath],
+    inputs: &[SourcePath],
     path: &str,
     libraries: Libraries,
     hgraph: &Hgraph,
 ) -> Result<DebugLaunch, String> {
     let results = workspace.directory.join("results.txt");
-    check_results(&results, roots)?;
+    check_output(&results, inputs, "application results")?;
     DebugLaunch::new(
         &workspace.application(path),
         vec![debug_path(&results)?, "--debug-console".to_string()],
@@ -237,7 +211,7 @@ pub(super) fn debug_launch(
 /// asked, and reads what became of the run from the results it writes.
 pub(super) fn launch(
     workspace: &Workspace,
-    roots: &[SourcePath],
+    inputs: &[SourcePath],
     path: &str,
     libraries: &Libraries,
     stop: &Stop,
@@ -245,7 +219,7 @@ pub(super) fn launch(
     let stem = application_stem(path);
     let relative = format!("results/{stem}.run.txt");
     let results = workspace.directory.join(&relative);
-    if let Err(reason) = check_results(&results, roots) {
+    if let Err(reason) = check_output(&results, inputs, "application results") {
         return RanApplication::NotRun(reason);
     }
     // What an earlier run recorded is not this run's.

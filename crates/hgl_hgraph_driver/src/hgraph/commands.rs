@@ -16,7 +16,7 @@ use hgl_runner::Selection;
 use hgl_source::SourceMap;
 
 use super::application::{self, RanApplication};
-use super::build::{Interrupt, Workspace};
+use super::build::Interrupt;
 use super::plan;
 use super::providers::{self, Providers};
 use super::stamp::debug_source_path;
@@ -464,7 +464,7 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
         hgl_hgraph::TARGET,
         application::launch(
             &build.workspace,
-            request.roots,
+            build.inputs.paths(),
             &app.path,
             &libraries,
             &stop,
@@ -504,7 +504,7 @@ fn legacy_debug(
         .map_err(build_error)?;
     let launch = application::debug_launch(
         &session.workspace,
-        request.roots,
+        session.inputs.paths(),
         &app.path,
         sdk::library_path(&description),
         session.toolchain.hgraph(),
@@ -575,16 +575,12 @@ pub(super) fn build(arguments: &BuildArgs, clean: bool) -> ExitCode {
                 session.workspace.directory.display(),
             );
         }
-        BuildFormat::Json => match build_description(
-            &session.workspace,
-            session.toolchain.hgraph(),
-            &built,
-            arguments,
-            compile_commands.as_deref(),
-        ) {
-            Ok(description) => println!("{description}"),
-            Err(reason) => return build_error(reason),
-        },
+        BuildFormat::Json => {
+            match build_description(&session, &built, arguments, compile_commands.as_deref()) {
+                Ok(description) => println!("{description}"),
+                Err(reason) => return build_error(reason),
+            }
+        }
     }
     ExitCode::SUCCESS
 }
@@ -602,12 +598,12 @@ fn test_executables(program: &plan::Program) -> BTreeSet<&str> {
 }
 
 fn build_description(
-    workspace: &Workspace,
-    hgraph: &sdk::Hgraph,
+    session: &BuildSession,
     built: &BuiltProgram,
     arguments: &BuildArgs,
     compile_commands: Option<&Path>,
 ) -> Result<serde_json::Value, String> {
+    let workspace = &session.workspace;
     let directory = workspace
         .directory
         .to_str()
@@ -653,10 +649,10 @@ fn build_description(
     {
         let launch = application::debug_launch(
             workspace,
-            &arguments.roots,
+            session.inputs.paths(),
             path,
             sdk::library_path(&built.description),
-            hgraph,
+            session.toolchain.hgraph(),
         )?;
         description["debugLaunch"] = serde_json::json!(launch);
     }
