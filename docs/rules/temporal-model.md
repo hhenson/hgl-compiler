@@ -80,6 +80,7 @@ analyser: partial
 lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
+- Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
 - Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 

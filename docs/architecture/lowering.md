@@ -93,7 +93,11 @@ when bare (TIME-7, FN-7). Both actions keep the return's location.
 
 A hook’s guards, bindings, conditions and publications carry `code::Value`
 trees (#3556). Each operation records its concrete type, source location
-and conservative failure and change flags (EXPR-2, ERR-17.3).
+and conservative failure and change flags (EXPR-2, ERR-17.3). Failure
+uses the same ordering rule as typed calls, including contextual reads.
+A block with statements or a call that can assign a place counts as a
+change, even inside a conditional operand (FN-15). The C++ writer
+separately checks whether a later exit can move past an earlier read.
 
 - `Read` and `Proved` name whole locals. `Ask` keeps the question and the
   written input list, distinguishing all inputs from an empty list.
@@ -102,7 +106,9 @@ and conservative failure and change flags (EXPR-2, ERR-17.3).
 - `Literal` covers written values, named constants and enum members.
   `Convert` widens an integer literal (EXPR-5). `OrNull` and `Take`
   distinguish a failed result read as null from a checked or proved
-  payload read (ERR-3, ERR-5, ERR-12, ERR-15).
+  payload read (ERR-3, ERR-5, ERR-12, ERR-15). The enclosing body
+  handles failure. A typed function keeps its propagation context
+  outside the take.
 - `TestNull` tests a binding as declared even after narrowing. `Not`,
   `And` and `Or` preserve short-circuit order (EXPR-6).
 - `If` selects one value. `Do` keeps a block’s statements and optional

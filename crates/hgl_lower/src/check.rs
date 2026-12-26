@@ -923,17 +923,20 @@ fn is_condition(value: &crate::code::Value) -> bool {
 
 // EXPR-3, CTRL-10, TIME-7, FN-7. Check every nested branch and the
 // adjacency of the two actions contributed by a publishing return.
+// Both block and expression return whether a path exits the owner.
+// Use |= so each child is checked even after an earlier exit.
 fn block(
     node: &crate::nodes::Node,
     block_code: &crate::code::Block,
     evaluating: bool,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     use crate::code::StatementKind;
     use crate::nodes::Role;
+    let mut exits = false;
     for (index, statement) in block_code.statements.iter().enumerate() {
         match &statement.kind {
             StatementKind::Let { local, value, .. } => {
-                expression(node, value, evaluating)?;
+                exits |= expression(node, value, evaluating)?;
                 if node
                     .locals
                     .get(*local)
@@ -946,7 +949,7 @@ fn block(
                 if !is_condition(&choice.cond) {
                     return Err("non-boolean if");
                 }
-                expression(node, &choice.cond, evaluating)?;
+                exits |= expression(node, &choice.cond, evaluating)?;
                 if choice.chained
                     && !choice.otherwise.as_ref().is_some_and(|arm| {
                         arm.statements.len() == 1
@@ -955,16 +958,16 @@ fn block(
                 {
                     return Err("invalid else if");
                 }
-                block(node, &choice.then, evaluating)?;
+                exits |= block(node, &choice.then, evaluating)?;
                 if let Some(arm) = &choice.otherwise {
-                    block(node, arm, evaluating)?;
+                    exits |= block(node, arm, evaluating)?;
                 }
             }
             StatementKind::Publish {
                 to,
                 change: crate::code::Change::Whole(value),
             } => {
-                expression(node, value, evaluating)?;
+                exits |= expression(node, value, evaluating)?;
                 if !evaluating
                     || node.output.as_ref().is_none_or(|out| out.reference)
                     || to.root.is_some_and(|id| {
@@ -983,10 +986,96 @@ fn block(
                     return Err("return missing leave");
                 }
             }
-            StatementKind::Typed(_) | StatementKind::Leave => {}
+            StatementKind::Leave => exits = true,
+            StatementKind::Typed(stmt) => {
+                hgl_analyser::hir::walk_statement_nodes(
+                    std::slice::from_ref(stmt.as_ref()),
+                    &mut |node| {
+                        exits |= matches!(node, Node::Statement(Stmt::Return { .. }));
+                    },
+                );
+            }
         }
     }
-    Ok(())
+    Ok(exits)
+}
+
+// CTRL-10. A nested choice without an else cannot supply a plain arm.
+// Child flows have already been checked against their own exits.
+fn plain_arm(value: &crate::code::Value) -> bool {
+    use crate::code::{Flow, ValueKind as K};
+    match &value.kind {
+        K::If(arms, flow) => matches!(flow, Flow::Plain) && arms.otherwise.is_some(),
+        K::Do(body, tail, _) => {
+            body.statements.is_empty() && tail.as_deref().is_some_and(plain_arm)
+        }
+        _ => true,
+    }
+}
+
+fn valid_flow(flow: crate::code::Flow, exits: bool, simple: bool) -> bool {
+    use crate::code::Flow;
+    match flow {
+        Flow::Returning(_) => exits,
+        Flow::Plain => !exits && simple,
+        Flow::Statements => !exits && !simple,
+    }
+}
+
+// TYPE-8, GEN-7. Unresolved operands cannot disprove a payload type.
+fn open_type(ty: &hgl_analyser::Type) -> bool {
+    use hgl_analyser::{Scalar, Type};
+    matches!(
+        ty,
+        Type::Unknown
+            | Type::Parameter { .. }
+            | Type::PackMember { .. }
+            | Type::Scalar(Scalar::Any)
+    )
+}
+
+fn agrees(actual: &hgl_analyser::Type, expected: &hgl_analyser::Type) -> bool {
+    actual == expected || open_type(actual) || open_type(expected)
+}
+
+// TIME-9, END-5, END-7. Only valid and modified accept a selector list.
+// A held child is an endpoint but has no subscription of its own.
+fn question(
+    node: &crate::nodes::Node,
+    op: hgl_analyser::hir::EndpointOperation,
+    inputs: Option<&[LocalId]>,
+    ty: &hgl_analyser::Type,
+) -> bool {
+    use crate::nodes::Role;
+    use hgl_analyser::{Scalar, Type, hir::EndpointOperation as Op};
+    if !crate::code::question(op)
+        || (!matches!(op, Op::Valid | Op::Modified) && !matches!(inputs, Some([_])))
+    {
+        return false;
+    }
+    let result = if op == Op::LastModified {
+        matches!(ty, Type::Nullable(inner) if agrees(inner, &Type::Scalar(Scalar::Datetime)))
+            || open_type(ty)
+    } else {
+        agrees(ty, &Type::Scalar(Scalar::Bool))
+    };
+    result
+        && inputs.into_iter().flatten().all(|&id| {
+            let Some(local) = node.locals.get(id) else {
+                return false;
+            };
+            let allowed = match local.role {
+                Role::Input => true,
+                Role::Out => !matches!(op, Op::IsActive | Op::Modified),
+                Role::Held => op != Op::IsActive && matches!(inputs, Some([_])),
+                _ => false,
+            };
+            let ty = match &local.ty {
+                Type::Endpoint(inner) => inner.as_ref(),
+                ty => ty,
+            };
+            allowed && (op != Op::AllValid || ty.all_valid_shape() || open_type(ty))
+        })
 }
 
 // EXPR-5, EXPR-6, TIME-9, ERR-12, CTRL-10. Check the closed forms
@@ -995,18 +1084,32 @@ fn expression(
     node: &crate::nodes::Node,
     value: &crate::code::Value,
     evaluating: bool,
-) -> Result<(), &'static str> {
-    use crate::code::{self, Constant, Flow, Taken, ValueKind as K};
-    use hgl_analyser::{
-        Scalar, Type,
-        hir::{EndpointOperation, Value as Literal},
-    };
+) -> Result<bool, &'static str> {
+    use crate::code::{self, Constant, Taken, ValueKind as K};
+    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+    let mut exits = false;
     let child = |part: &code::Value| expression(node, part, evaluating);
     let boolean = Type::Scalar(Scalar::Bool);
     match &value.kind {
         K::Read(id) | K::Proved(id) => {
-            if *id >= node.locals.len() {
+            let Some(local) = node.locals.get(*id) else {
                 return Err("missing read local");
+            };
+            // ERR-5, ERR-12. Retargeting a read must not change the
+            // container under a take. Atomic inputs expose their payload.
+            if matches!(value.kind, K::Read(_)) {
+                let declared = match local.ty.omission_removed() {
+                    Type::Atomic(inner) => inner.as_ref(),
+                    ty => ty,
+                };
+                let wrong = match value.ty {
+                    Type::Nullable(_) => !matches!(declared, Type::Nullable(_)),
+                    Type::Result { .. } => !matches!(declared, Type::Result { .. }),
+                    _ => false,
+                };
+                if wrong && !open_type(declared) {
+                    return Err("wrong read container");
+                }
             }
         }
         K::Literal(Constant::Written(literal)) => {
@@ -1024,38 +1127,52 @@ fn expression(
         }
         K::Literal(_) => {}
         K::Ask(op, named) => {
-            if !code::question(*op) || named.iter().flatten().any(|id| *id >= node.locals.len()) {
+            if !question(node, *op, named.as_deref(), &value.ty) {
                 return Err("invalid endpoint question");
-            }
-            if *op != EndpointOperation::LastModified && !is_condition(value) {
-                return Err("non-boolean question");
             }
         }
         K::Convert(of) => {
             if value.ty != Type::Scalar(Scalar::F64) || of.ty != Type::Scalar(Scalar::I64) {
                 return Err("invalid widening");
             }
-            child(of)?;
+            exits |= child(of)?;
         }
         K::OrNull(of) => {
-            if !matches!(of.ty, Type::Result { .. } | Type::Unknown) {
+            let valid = match &of.ty {
+                Type::Result { value: success, .. } => match &value.ty {
+                    Type::Nullable(inner) if !matches!(**success, Type::Nullable(_)) => {
+                        agrees(inner, success)
+                    }
+                    ty => agrees(ty, success) && (matches!(ty, Type::Nullable(_)) || open_type(ty)),
+                },
+                ty => open_type(ty),
+            };
+            if !valid {
                 return Err("invalid result conversion");
             }
-            child(of)?;
+            exits |= child(of)?;
         }
         K::Take(how, of) => {
-            if matches!(how, Taken::Result(_) | Taken::Nullable(_)) && !value.fails {
+            if !matches!(how, Taken::Success | Taken::Error) && !value.fails {
                 return Err("unchecked take");
             }
-            if !matches!(how, Taken::Nullable(_))
-                && !matches!(of.ty, Type::Result { .. } | Type::Unknown)
-            {
-                return Err("invalid result take");
+            let payload = match (how, &of.ty) {
+                (Taken::Nullable | Taken::PresentChild, Type::Nullable(inner)) => Some(inner),
+                (Taken::Result | Taken::Success, Type::Result { value, .. }) => Some(value),
+                (Taken::Error, Type::Result { error, .. }) => Some(error),
+                _ => None,
+            };
+            if !open_type(&of.ty) && payload.is_none_or(|ty| !agrees(&value.ty, ty)) {
+                return Err(if matches!(how, Taken::Nullable | Taken::PresentChild) {
+                    "invalid nullable take"
+                } else {
+                    "invalid result take"
+                });
             }
-            child(of)?;
+            exits |= child(of)?;
         }
         K::TestNull(of, _, test) => {
-            child(of)?;
+            exits |= child(of)?;
             let null = matches!(of.kind, K::Literal(Constant::Written(Literal::Null)));
             if value.ty != boolean
                 || *test
@@ -1070,41 +1187,49 @@ fn expression(
             if value.ty != boolean || !is_condition(of) {
                 return Err("invalid negation");
             }
-            child(of)?;
+            exits |= child(of)?;
         }
         K::And(a, b) | K::Or(a, b) => {
             if value.ty != boolean || !is_condition(a) || !is_condition(b) {
                 return Err("invalid logical operands");
             }
-            child(a)?;
-            child(b)?;
+            exits |= child(a)?;
+            exits |= child(b)?;
         }
-        K::If(arms, _) => {
+        K::If(arms, flow) => {
             if !is_condition(&arms.cond) {
                 return Err("non-boolean value if");
             }
-            child(&arms.cond)?;
-            child(&arms.then)?;
+            exits |= child(&arms.cond)?;
+            exits |= child(&arms.then)?;
             if let Some(arm) = &arms.otherwise {
-                child(arm)?;
+                exits |= child(arm)?;
+            }
+            let simple = plain_arm(&arms.then) && arms.otherwise.as_ref().is_none_or(plain_arm);
+            if !valid_flow(*flow, exits, simple) {
+                return Err("invalid choice flow");
             }
         }
         K::Do(body, tail, flow) => {
-            if !body.statements.is_empty() && (!value.changes || matches!(flow, Flow::Plain)) {
+            if !body.statements.is_empty() && !value.changes {
                 return Err("unrecorded statements");
             }
-            block(node, body, evaluating)?;
+            exits |= block(node, body, evaluating)?;
             if let Some(tail) = tail {
-                child(tail)?;
+                exits |= child(tail)?;
+            }
+            if !valid_flow(*flow, exits, body.statements.is_empty()) {
+                return Err("invalid block flow");
             }
         }
         K::Typed(expr) => {
+            exits = returning(Some(expr));
             if expr.at != value.at || expr.ty != value.ty {
                 return Err("inconsistent typed value");
             }
         }
     }
-    Ok(())
+    Ok(exits)
 }
 
 /// Lowering verifies each program's node table only in debug builds.

@@ -214,3 +214,35 @@ fn body(x: i64, flag: bool) -> i64 {
         "{report}"
     );
 }
+
+/// ERR-5, ERR-12, FN-20. Only the value function giving a result
+/// propagates. Its guard shares the body's catch.
+#[test]
+fn payload_failure_belongs_to_the_enclosing_body() {
+    let text = super::module(
+        "module m
+const fn passing(r: result<i64, error>, x: i64?) -> result<i64, error>
+    expect x > 0 raises \"numeric.out_of_range\"
+{
+    let y: i64 = r
+    return ok(y)
+}
+fn checked(r: result<i64, error>, x: i64?) -> i64 {
+    when {
+        let n: i64 = x
+        let y: i64 = r
+        return n + y
+    }
+}
+",
+    );
+    for operation in [
+        "propagate_non_null<",
+        "propagate(",
+        "require_non_null<",
+        "require_result(",
+        "catch (const ::hglrt::return_error<",
+    ] {
+        assert_eq!(text.matches(operation).count(), 1, "{operation} in {text}");
+    }
+}

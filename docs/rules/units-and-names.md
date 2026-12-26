@@ -146,6 +146,11 @@ lowering: partial
 
 ## UNIT-13
 
+lowering: partial
+
+- Hook values identify a named constant by its module and declaration (#3556).
+- Left: initializers are still typed. The target supplies storage and evaluates the initializer on first use.
+
 parser: done
 
 - `constant_decl`: `const name: T = expression`, with `export` before it

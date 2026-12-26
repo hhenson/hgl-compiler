@@ -418,25 +418,25 @@
     valid #1
     valid #0
     holds @0:195..200 bool fails not
-      @0:196..200 bool fails read #0
+      @0:196..200 bool read #0
     @0:215..220 let #2 Own @0:223..256 bool fails and
       @0:223..237 bool fails ask Modified Some([0])
       @0:242..255 bool fails or
-        @0:242..246 bool fails read #0
+        @0:242..246 bool read #0
         @0:250..255 bool fails not
-          @0:251..255 bool fails read #0
+          @0:251..255 bool read #0
     @0:269..276 let #3 Own @0:279..288 bool fails test == null Binding(1)
-      @0:287..288 f64? fails read #1
+      @0:287..288 f64? read #1
     @0:301..305 let #4 Own @0:308..316 m::Side literal Member(1, 1, 0)
-    @0:329..334 let #5 Own @0:337..342 i64 literal Named(1, 0)
+    @0:329..334 let #5 Own @0:337..342 i64 fails literal Named(1, 0)
     @0:355..360 let #6 Own @0:368..369 f64 convert
       @0:368..369 i64 literal Written(Int(1))
     @0:378..418 publish out whole @0:385..418 f64 fails if Plain
       @0:388..397 bool fails test != null Binding(1)
-        @0:388..389 f64? fails read #1
+        @0:388..389 f64? read #1
       @0:398..403 f64 fails do Plain
-        @0:400..401 f64 fails proved #1
-      @0:409..418 f64 do Plain
+        @0:400..401 f64 proved #1
+      @0:409..418 f64 fails do Plain
         @0:411..416 f64 read #6
     @0:378..418 leave
 --- m node `checked` @0:492..499 line 19
@@ -451,18 +451,18 @@
   when @0:545..672 valid [0, 1]
     valid #0
     valid #1
-    @0:564..565 let #2 Own @0:573..574 i64 fails take Nullable(Node)
-      @0:573..574 i64? fails read #1
+    @0:564..565 let #2 Own @0:573..574 i64 fails take Nullable
+      @0:573..574 i64? read #1
     @0:587..588 let #3 Own @0:597..598 i64? fails or null
-      @0:597..598 result<i64, error> fails read #0
-    @0:611..612 let #4 Own @0:620..621 i64 fails take Result(Node)
-      @0:620..621 result<i64, error> fails read #0
-    @0:630..666 publish out whole @0:637..666 i64 if Plain
-      @0:640..649 bool test == null Binding(3)
+      @0:597..598 result<i64, error> read #0
+    @0:611..612 let #4 Own @0:620..621 i64 fails take Result
+      @0:620..621 result<i64, error> read #0
+    @0:630..666 publish out whole @0:637..666 i64 fails if Plain
+      @0:640..649 bool fails test == null Binding(3)
         @0:640..641 i64? read #3
-      @0:650..655 i64 do Plain
+      @0:650..655 i64 fails do Plain
         @0:652..653 i64 read #4
-      @0:661..666 i64 do Plain
+      @0:661..666 i64 fails do Plain
         @0:663..664 i64 read #2
     @0:630..666 leave
 --- m node `branches` @0:746..754 line 29
@@ -478,19 +478,19 @@
     valid #0
     valid #1
     @0:807..808 let #3 Own @0:811..877 i64 fails changes if Statements
-      @0:814..818 bool fails read #1
+      @0:814..818 bool read #1
       @0:819..866 i64 fails changes do Statements
-        @0:837..838 let #2 Own @0:841..842 i64 fails read #0
+        @0:837..838 let #2 Own @0:841..842 i64 read #0
         @0:855..856 i64 read #2
-      @0:872..877 i64 do Plain
+      @0:872..877 i64 fails do Plain
         @0:874..875 i64 literal Written(Int(1))
     @0:890..891 let #4 Own @0:894..925 i64 fails changes if Returning(false)
-      @0:897..901 bool fails read #1
+      @0:897..901 bool read #1
       @0:902..914 Unknown fails changes do Returning(false)
         @0:904..912 publish out whole @0:911..912 i64 read #3
         @0:904..912 leave
       @0:920..925 i64 fails do Plain
-        @0:922..923 i64 fails read #0
+        @0:922..923 i64 read #0
     @0:934..942 publish out whole @0:941..942 i64 read #4
     @0:934..942 leave
 --- m node `wake` @0:1005..1009 line 41

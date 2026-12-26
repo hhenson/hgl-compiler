@@ -7,7 +7,8 @@ mod value;
 pub use bind::{Bind, Reads, by_value};
 pub(crate) use value::tested_as;
 pub use value::{
-    Constant, Flow, Selection, Taken, Tested, Value, ValueKind, Values, null_only, question,
+    Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
+    question,
 };
 
 use crate::copies::Copies;

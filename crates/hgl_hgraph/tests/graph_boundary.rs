@@ -33,6 +33,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("statements/hooks.rs", 0, 0),
     ("calls.rs", 27, 23),
     ("expressions.rs", 77, 38),
+    ("values.rs", 2, 0),
     ("windows.rs", 25, 17),
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),

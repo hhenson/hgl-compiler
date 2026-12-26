@@ -83,7 +83,9 @@ impl Emitter<'_> {
             }
             K::Literal(Constant::Named(module, declaration)) => {
                 scope.read = true;
-                scope.acted |= value.fails;
+                // EXPR-2, UNIT-13. Hoisting past a simple initializer is safe
+                // even though argument ordering counts every named read.
+                scope.acted |= !Constant::simple_initializer(self.program, *module, *declaration);
                 self.piece.reach.uses.insert((*module, *declaration, None));
                 format!(
                     "{}()",
@@ -119,7 +121,7 @@ impl Emitter<'_> {
                         let name = scope.local(*local);
                         if narrowed { format!("(*{name})") } else { name }
                     });
-                scope.acted |= value.fails || self.role(*local) == super::nodes::Role::Connection;
+                scope.acted |= !self.certain_local(*local);
                 written
             }
             K::Ask(operation, inputs) => {
@@ -142,11 +144,26 @@ impl Emitter<'_> {
             }
             K::Take(how, of) => {
                 let operand = self.code_value(scope, of);
-                scope.acted |= matches!(how, Taken::Result(_) | Taken::Nullable(_));
+                scope.acted |= matches!(how, Taken::Result | Taken::Nullable | Taken::PresentChild);
+                let raise = |returns| {
+                    if returns {
+                        Raise::Return
+                    } else {
+                        Raise::Execution
+                    }
+                };
                 match how {
-                    Taken::Result(raise) => self.result_value(*raise, &operand, at),
-                    Taken::Nullable(raise) => {
-                        self.nullable_payload(*raise, &operand, &value.ty, at)
+                    Taken::Result => {
+                        self.result_value(raise(scope.propagation().result), &operand, at)
+                    }
+                    Taken::Nullable => self.nullable_payload(
+                        raise(scope.propagation().nullable),
+                        &operand,
+                        &value.ty,
+                        at,
+                    ),
+                    Taken::PresentChild => {
+                        self.nullable_payload(Raise::Execution, &operand, &value.ty, at)
                     }
                     Taken::Success => format!("(*{operand})"),
                     Taken::Error => format!("({operand}).error()"),
@@ -272,17 +289,22 @@ impl Emitter<'_> {
         written
     }
 
+    /// TIME-1. Even an unconverted input is a hoist barrier in C++.
+    fn certain_local(&self, local: usize) -> bool {
+        self.input_reader(local).is_none()
+            && matches!(
+                self.role(local),
+                super::nodes::Role::Plain | super::nodes::Role::Config
+            )
+    }
+
     /// True for a form that cannot fail and does nothing but read ordinary
     /// bindings, once its parts are evaluated: each part answers for itself,
     /// as it is an expression of its own, and so do the arms of a block or an
     /// `if`. A form not named here is taken as one that may fail.
     fn certain(&self, value: &Expr) -> bool {
         if let Some(local) = value.local_read() {
-            return self.input_reader(local).is_none()
-                && matches!(
-                    self.role(local),
-                    super::nodes::Role::Plain | super::nodes::Role::Config
-                );
+            return self.certain_local(local);
         }
         match &value.kind {
             // EXPR-7: a tuple's position is a constant; a list's index and a

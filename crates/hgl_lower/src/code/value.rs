@@ -2,7 +2,7 @@
 //! one value here, using the same decisions as a written hook (#3556).
 
 use super::{Block, Lower, Reads};
-use crate::copies::changes_in;
+use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
@@ -20,7 +20,7 @@ pub struct Value {
     pub ty: Type,
     /// Evaluation may fail, including contextual reads.
     pub fails: bool,
-    /// Evaluation may run statements of its own.
+    /// Evaluation may run statements or assign a place through a call.
     pub changes: bool,
     /// Every path gives null (TYPE-14).
     pub null_only: bool,
@@ -129,6 +129,21 @@ pub enum Constant {
     Member(usize, usize, usize),
 }
 
+impl Constant {
+    /// UNIT-13, LEX-12. Is the named initializer itself a literal
+    /// requiring no run-time check?
+    pub fn simple_initializer(program: &Program, module: usize, declaration: usize) -> bool {
+        program.modules[module]
+            .constants
+            .get(declaration)
+            .and_then(Option::as_ref)
+            .is_some_and(|constant| {
+                matches!(constant.value.kind, ExprKind::Literal(_))
+                    && !crate::calls::may_fail(&constant.value)
+            })
+    }
+}
+
 /// What a comparison with null tests (ERR-12, TYPE-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tested {
@@ -145,14 +160,51 @@ pub enum Tested {
 /// How to take a payload (ERR-3, ERR-5, ERR-12).
 #[derive(Debug, Clone, Copy)]
 pub enum Taken {
-    /// A nullable, with the destination of a null failure.
-    Nullable(Raise),
-    /// A result, with the destination of its error.
-    Result(Raise),
+    /// Check a nullable. The enclosing body handles a null failure.
+    Nullable,
+    /// Read a child proved present (ERR-12, ERR-14).
+    PresentChild,
+    /// Check a result. The enclosing body handles its error.
+    Result,
     /// The success payload of a proved result.
     Success,
     /// The error payload of a proved result.
     Error,
+}
+
+/// ERR-5, ERR-12. Propagation in a still-typed owner. Only a value
+/// function can return an error. Its E can admit a result failure
+/// without admitting the built-in error of a null read.
+#[derive(Default, Clone, Copy)]
+pub struct Propagation {
+    /// A checked result can return from this body.
+    pub result: bool,
+    /// A null read can return from this body.
+    pub nullable: bool,
+}
+
+impl Propagation {
+    /// Collect the owner's propagation needs once, outside its closed values.
+    pub fn of(statements: &[Stmt]) -> Self {
+        let mut owner = Self::default();
+        hgl_analyser::hir::walk_statements(statements, &mut |expr| owner.observe(expr));
+        owner
+    }
+
+    /// Include a typed guard under the same error handler as its body.
+    pub fn observe(&mut self, expr: &Expr) {
+        match expr.kind {
+            ExprKind::Raised {
+                raise: Raise::Return,
+                ..
+            } => self.result = true,
+            ExprKind::NullRead {
+                raise: Raise::Return,
+                ..
+            } => self.nullable = true,
+            _ => {}
+        }
+    }
 }
 
 /// A choice used as a value (CTRL-10).
@@ -210,55 +262,34 @@ impl Values<'_> {
 
     fn finish(&self, expr: &Expr, kind: ValueKind) -> Value {
         use ValueKind as K;
-        // EXPR-2. Combine the facts already computed for the operands.
-        // A typed subtree is walked only at its boundary.
-        let (fails, changes) = match &kind {
-            K::Literal(Constant::Named(module, declaration)) => {
-                let literal = self.program.modules[*module]
-                    .constants
-                    .get(*declaration)
-                    .and_then(Option::as_ref)
-                    .map(|constant| &constant.value);
-                (
-                    !literal.is_some_and(|expr| {
-                        matches!(expr.kind, ExprKind::Literal(_)) && !crate::calls::may_fail(expr)
-                    }),
-                    false,
-                )
+        // EXPR-2, FN-15. Only a typed leaf needs a walk for mutations.
+        let changes = match &kind {
+            K::Typed(_) => {
+                let mut assigns = false;
+                expr.walk(&mut |part| {
+                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
+                });
+                assigns || crate::calls::changes(expr)
             }
-            K::Literal(_) => (crate::calls::may_fail(expr), false),
-            K::Read(local) | K::Proved(local) => (
-                self.reads.checked(*local) || self.reads.input(*local),
-                false,
-            ),
-            K::Ask(..) => (true, false),
-            K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) => {
-                (of.fails, of.changes)
+            K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
+            K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
+                of.changes
             }
-            K::Take(how, of) => (
-                of.fails || matches!(how, Taken::Result(_) | Taken::Nullable(_)),
-                of.changes,
-            ),
-            K::And(a, b) | K::Or(a, b) => (a.fails || b.fails, a.changes || b.changes),
-            K::If(arms, _) => (
-                arms.cond.fails
-                    || arms.then.fails
-                    || arms.otherwise.as_ref().is_some_and(|v| v.fails),
+            K::And(a, b) | K::Or(a, b) => a.changes || b.changes,
+            K::If(arms, _) => {
                 arms.cond.changes
                     || arms.then.changes
-                    || arms.otherwise.as_ref().is_some_and(|v| v.changes),
-            ),
-            K::Do(block, tail, _) => (
-                !block.statements.is_empty() || tail.as_ref().is_some_and(|v| v.fails),
-                !block.statements.is_empty() || tail.as_ref().is_some_and(|v| v.changes),
-            ),
-            K::Typed(_) => (self.reads.may_fail_here(expr), crate::calls::changes(expr)),
+                    || arms.otherwise.as_ref().is_some_and(|v| v.changes)
+            }
+            K::Do(block, tail, _) => {
+                !block.statements.is_empty() || tail.as_ref().is_some_and(|v| v.changes)
+            }
         };
         Value {
             at: expr.at,
             null_only: null_only(expr),
             ty: expr.ty.clone(),
-            fails,
+            fails: self.reads.may_fail_here(expr),
             changes,
             kind,
         }
@@ -304,13 +335,9 @@ impl Values<'_> {
             }
             ExprKind::Widen(value) => K::Convert(part(value)),
             ExprKind::OrNull { result, .. } => K::OrNull(part(result)),
-            ExprKind::Raised { result, raise } => K::Take(Taken::Result(*raise), part(result)),
-            ExprKind::NullRead { value, raise, .. } => {
-                K::Take(Taken::Nullable(*raise), part(value))
-            }
-            ExprKind::PresentChild(value) => {
-                K::Take(Taken::Nullable(Raise::Execution), part(value))
-            }
+            ExprKind::Raised { result, .. } => K::Take(Taken::Result, part(result)),
+            ExprKind::NullRead { value, .. } => K::Take(Taken::Nullable, part(value)),
+            ExprKind::PresentChild(value) => K::Take(Taken::PresentChild, part(value)),
             ExprKind::Payload { result, success } => K::Take(
                 if *success {
                     Taken::Success

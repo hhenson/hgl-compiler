@@ -40,6 +40,8 @@ use super::values::INDENT;
 pub(super) struct Scope<'b> {
     /// The body.
     pub(super) body: &'b Body,
+    /// ERR-5. A value lambda shares its enclosing body's failure handler.
+    propagation: std::cell::OnceCell<hgl_lower::code::Propagation>,
     /// What its `let`s and loops are bound to (the copy rule).
     pub(super) copies: Copies,
     /// The body plans for target-independent optimisations.
@@ -94,6 +96,13 @@ pub(super) struct Scope<'b> {
 }
 
 impl<'b> Scope<'b> {
+    /// Only typed owners that can return an error need a catch.
+    pub(super) fn propagation(&self) -> hgl_lower::code::Propagation {
+        *self
+            .propagation
+            .get_or_init(|| hgl_lower::code::Propagation::of(&self.body.statements))
+    }
+
     /// The scope for a body and its locally bound places.
     pub(super) fn cold(program: &Program, body: &'b Body) -> Scope<'b> {
         let local_names = names::LocalNames::of(&body.locals);
@@ -108,6 +117,7 @@ impl<'b> Scope<'b> {
     ) -> Scope<'b> {
         Scope {
             body,
+            propagation: Default::default(),
             copies: Copies::of(program, body),
             optimisations: Optimisations::of(body),
             testing: false,
