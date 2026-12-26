@@ -4,7 +4,7 @@ use hgl_analyser::hir::{Argument, Expr, ExprKind, Value};
 use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{DefaultValue, applied_field_default, field_default};
-use hgl_lower::types::inherited;
+use hgl_lower::types::{inherited, property_type};
 
 use crate::emit::Emitter;
 use crate::emit::calls::{changes, may_fail};
@@ -16,7 +16,7 @@ use crate::emit::types::cpp_type;
 use crate::runtime;
 
 use super::collection_of;
-use super::layouts::{REMOVED_FIELDS, property_type};
+use super::layouts::REMOVED_FIELDS;
 
 /// Unwraps outer `atomic<...>` layers: as a value, a struct field of
 /// `atomic<T>` has the same C++ type as `T` (TYPE-9).

@@ -47,7 +47,12 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 
 // The two files that classified small values and borrowed fields had
 // no expression reads. Track their type matches as well (#3296).
-const TYPE_FORMS: &[(&str, usize, usize)] = &[("types.rs", 42, 37), ("composites.rs", 60, 48)];
+const TYPE_FORMS: &[(&str, usize, usize)] = &[
+    ("types.rs", 42, 37),
+    ("composites.rs", 60, 48),
+    // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
+    ("composites/layouts.rs", 113, 63),
+];
 
 #[derive(Clone, Copy)]
 enum Access {

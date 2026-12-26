@@ -151,6 +151,14 @@ analyser: partial
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
 
+lowering: partial
+
+- Follows the struct declarations named by field types, including generic
+  arguments, to detect a path back to the starting declaration
+  (`hgl_lower::types::holds_itself`).
+- The walk stops at windows and omits descendants of abstract field types.
+  The analyser checks those descendants. See hgraph below for layout limits.
+
 hgraph: partial
 
 - Emits abstract parent values and accesses inherited fields through the concrete
