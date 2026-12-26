@@ -14,13 +14,17 @@
 #include <hgraph/types/value/value_builder.h>
 
 #include <algorithm>
+#include <bit>
+#include <charconv>
 #include <compare>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -31,6 +35,131 @@
 namespace {
 
 using hglrt::bytes;
+
+/// The same operands and expectations as in hgl_value_rules.
+constexpr const char* shared_cases =
+#include "bytes_cases.inc"
+    ;
+
+template <class Number>
+Number read_number(std::string_view word, int base = 10) {
+    Number value{};
+    const char* end = word.data() + word.size();
+    const auto [stop, error] = std::from_chars(word.data(), end, value, base);
+    if (error != std::errc{} || stop != end) {
+        throw std::invalid_argument("bad operand: " + std::string{word});
+    }
+    return value;
+}
+
+std::string decode_hex(std::string_view word) {
+    if (word == "-") {
+        return {};
+    }
+    REQUIRE(word.size() % 2 == 0);
+    std::string data;
+    for (std::size_t at = 0; at < word.size(); at += 2) {
+        data.push_back(static_cast<char>(read_number<unsigned>(word.substr(at, 2), 16)));
+    }
+    return data;
+}
+
+void check_order(hglrt::CmpResult order, bool equal, const std::string& expected) {
+    using hglrt::CmpResult;
+    const auto named = order == CmpResult::less         ? "less"
+                       : order == CmpResult::greater    ? "greater"
+                       : order == CmpResult::equivalent ? "equivalent"
+                                                        : "unordered";
+    CHECK(named == expected);
+    CHECK(equal == (expected == "equivalent"));
+}
+
+void check_shared_case(const std::vector<std::string>& row) {
+    using namespace hglrt;
+    const auto& op = row.front();
+    const std::size_t fields = op == "bytes_of_int"      ? 5
+                               : op == "int_in_bytes"   ? 4
+                               : op.ends_with("_add")   ? 4
+                               : op.ends_with("_cmp")   ? 4
+                               : op == "str_mul"        ? 4
+                                                        : 3;
+    REQUIRE(row.size() == fields);
+    const auto& value = row.at(1);
+    const auto& expected = row.back();
+    const auto read_bytes = [&] { return bytes{decode_hex(value)}; };
+    try {
+        if (op == "str_len") {
+            CHECK(len_str(decode_hex(value)) == read_number<i64>(expected));
+        } else if (op == "bytes_len") {
+            CHECK(len_bytes(read_bytes()) == read_number<i64>(expected));
+        } else if (op == "str_add") {
+            CHECK(add__str_str(decode_hex(value), decode_hex(row.at(2))) == decode_hex(expected));
+        } else if (op == "bytes_add") {
+            CHECK(add__bytes_bytes(read_bytes(), bytes{decode_hex(row.at(2))}).text() == decode_hex(expected));
+        } else if (op == "str_mul") {
+            const auto found = mul__str_i64(decode_hex(value), read_number<i64>(row.at(2)));
+            CHECK(found == decode_hex(expected));
+        } else if (op == "str_cmp") {
+            const auto left = decode_hex(value);
+            const auto right = decode_hex(row.at(2));
+            check_order(compare__T_T(left, right), eq__T_T(left, right), expected);
+        } else if (op == "bytes_cmp") {
+            const auto left = read_bytes();
+            const auto right = bytes{decode_hex(row.at(2))};
+            check_order(compare__bytes_bytes(left, right), eq__T_T(left, right), expected);
+        } else if (op == "i64_str") {
+            CHECK(convert_i64<str>(read_number<i64>(value)) == expected);
+        } else if (op == "f64_str") {
+            CHECK(convert_f64<str>(std::bit_cast<f64>(read_number<std::uint64_t>(value, 16))) == expected);
+        } else if (op == "bool_str") {
+            CHECK(convert_bool<str>(value == "true") == expected);
+        } else if (op == "encode") {
+            CHECK(convert_str<bytes>(decode_hex(value)).text() == decode_hex(expected));
+        } else if (op == "decode_error") {
+            const auto found = convert_bytes<str, InvalidPolicy::error>(read_bytes());
+            if (expected == "convert.invalid") {
+                REQUIRE_FALSE(found.has_value());
+                CHECK(found.error().code == expected);
+            } else {
+                REQUIRE(found.has_value());
+                CHECK(*found == decode_hex(expected));
+            }
+        } else if (op == "decode_fail") {
+            const auto found = convert_bytes<str, InvalidPolicy::fail>(read_bytes());
+            CHECK(found == decode_hex(expected));
+        } else if (op == "contiguous") {
+            const auto found = fn_contiguous(read_bytes());
+            CHECK(found.is_contiguous());
+            CHECK(found.text() == decode_hex(expected));
+        } else if (op == "int_in_bytes" || op == "bytes_of_int") {
+            const auto& mode = row.at(op == "int_in_bytes" ? 2 : 3);
+            const auto order = mode.front() == 'b' ? ByteOrder::big : ByteOrder::little;
+            const bool signed_value = mode.back() == 's';
+            const auto check = [&](const auto& found, const auto& parse) {
+                if (expected == "convert.invalid") {
+                    REQUIRE_FALSE(found.has_value());
+                    CHECK(found.error().code == expected);
+                } else {
+                    REQUIRE(found.has_value());
+                    CHECK(*found == parse(expected));
+                }
+            };
+            if (op == "int_in_bytes") {
+                check(fn_int_in_bytes(read_bytes(), order, signed_value),
+                      [](const auto& word) { return read_number<i64>(word); });
+            } else {
+                check(fn_bytes_of_int(read_number<i64>(value), read_number<i64>(row.at(2)), order, signed_value),
+                      [](const auto& word) { return bytes{decode_hex(word)}; });
+            }
+        } else {
+            FAIL("unknown operand case " << op);
+        }
+    } catch (const Failure& failure) {
+        // OPS-1 and the .fail policy of OPS-8 are the escaping rows.
+        REQUIRE((op == "str_mul" || op == "decode_fail"));
+        CHECK(failure.error().code == expected);
+    }
+}
 
 std::vector<std::string_view> blocks_of(const bytes& value) {
     std::vector<std::string_view> blocks;
@@ -103,6 +232,25 @@ std::size_t octets_read = 0;
 void count_octets(std::string_view block) { octets_read += block.size(); }
 
 } // namespace
+
+TEST_CASE("shared text and byte operands (COLL-1, TYPE-1, TYPE-24, OPS-1 to OPS-3, OPS-6 to OPS-8, OPS-12, OPS-16)") {
+    std::istringstream lines{shared_cases};
+    int rows = 0;
+    for (std::string line; std::getline(lines, line);) {
+        std::istringstream words{line};
+        std::vector<std::string> row;
+        for (std::string word; words >> word;) {
+            row.push_back(std::move(word));
+        }
+        if (row.empty() || row.front().starts_with('#')) {
+            continue;
+        }
+        INFO(line);
+        check_shared_case(row);
+        ++rows;
+    }
+    CHECK(rows > 0);
+}
 
 template <>
 struct hglrt::fields<Note> {
