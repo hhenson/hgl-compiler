@@ -3,6 +3,7 @@
 
 #include <hglrt/list_endpoints.h>
 
+#include <hgraph/runtime/executor.h>
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/lifecycle_observer.h>
 #include <hgraph/types/time_series/ts_data/ops.h>
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -216,34 +218,76 @@ void clear_dropped(const hgraph::TSOutputView& part) {
 /// of range (TIME-10, END-10). hgraph retains the removed storage this cycle.
 class EmptyTail final : public hgraph::LifecycleObserver {
   public:
-    void defer(const hgraph::NodeView& writer, hgraph::LifecycleObserverList& observers,
-               const hgraph::TSOutputView& list, std::size_t index, hgraph::TSOutputView child) {
-        auto [pending, first] = writers_.try_emplace(writer.data());
-        if (first && registrations_[&observers]++ == 0) {
-            observers.add(this);
+    explicit EmptyTail(hgraph::LifecycleObserverList& observers) : observers_(observers) {}
+    ~EmptyTail() override {
+        if (registered_) {
+            observers_.remove(this);
         }
+    }
+
+    /// The root's after-evaluation queue owns the observer for this cycle
+    /// (ERR-8). Even if a lifecycle callback throws before ours can run,
+    /// dropping the queued callable unregisters us and releases the views.
+    static std::shared_ptr<EmptyTail> for_cycle(const hgraph::GraphView& graph) {
+        auto& observers = graph.lifecycle_observers();
+        thread_local std::unordered_map<hgraph::LifecycleObserverList*, std::weak_ptr<EmptyTail>> cycles;
+        if (auto found = cycles.find(&observers); found != cycles.end()) {
+            if (auto current = found->second.lock()) {
+                return current;
+            }
+        }
+        std::erase_if(cycles, [](const auto& cycle) { return cycle.second.expired(); });
+        auto pending = std::make_shared<EmptyTail>(observers);
+        graph.executor().engine_control().add_after_evaluation_notification(
+            [pending] { static_cast<void>(pending); });
+        cycles.emplace(&observers, pending);
+        return pending;
+    }
+
+    void defer(const hgraph::GraphView& graph, const hgraph::NodeView& writer,
+               const hgraph::TSOutputView& list, std::size_t index, hgraph::TSOutputView child) {
+        if (!registered_) {
+            observers_.add(this);
+            registered_ = true;
+        }
+        auto [pending, first] = graphs_[graph.data()].try_emplace(writer.data());
+        writer_count_ += first;
         // A shrink and regrowth can leave the same slot pending again.
         const auto* slot = child.data_view().data();
         pending->second.try_emplace(slot, Entry{list.borrowed_ref(), index, std::move(child)});
     }
 
     void on_after_node_evaluation(const hgraph::NodeView& writer) override {
-        auto pending = writers_.extract(writer.data());
-        if (pending.empty()) {
+        auto graph = graphs_.find(writer.graph().data());
+        if (graph == graphs_.end()) {
             return;
         }
-        // Nested graphs share this list, while an interleaved executor has
-        // its own. Keep both registrations independent of writer completion.
-        auto& observers = writer.graph().lifecycle_observers();
-        auto registration = registrations_.find(&observers);
-        if (--registration->second == 0) {
-            observers.remove(this);
-            registrations_.erase(registration);
-        }
-        for (const auto& [slot, entry] : pending.mapped()) {
-            if (entry.index >= entry.list.data_view().indexed_child_count()) {
-                clear_dropped(entry.child);
+        if (auto pending = graph->second.extract(writer.data()); !pending.empty()) {
+            if (graph->second.empty()) {
+                graphs_.erase(graph);
             }
+            release_writers(1);
+            clear(pending.mapped());
+        }
+    }
+
+    void on_after_graph_evaluation(const hgraph::GraphView& graph) override {
+        // The SDK calls the after-node hook on unwind, but an earlier
+        // observer can interrupt that dispatch. Clear before capture resumes
+        // its parent, and only for the graph leaving its evaluation (ERR-8).
+        if (auto pending = graphs_.extract(graph.data()); !pending.empty()) {
+            release_writers(pending.mapped().size());
+            for (const auto& [writer, entries] : pending.mapped()) {
+                clear(entries);
+            }
+        }
+    }
+
+    void on_before_stop_graph(const hgraph::GraphView& graph) override {
+        // Teardown can follow a failed dispatch. Discard borrowed cursors
+        // here because the graph may be stopping at a different time.
+        if (auto pending = graphs_.extract(graph.data()); !pending.empty()) {
+            release_writers(pending.mapped().size());
         }
     }
 
@@ -254,8 +298,29 @@ class EmptyTail final : public hgraph::LifecycleObserver {
         hgraph::TSOutputView child;
     };
 
-    std::unordered_map<const void*, std::unordered_map<const void*, Entry>> writers_;
-    std::unordered_map<hgraph::LifecycleObserverList*, std::size_t> registrations_;
+    using Entries = std::unordered_map<const void*, Entry>;
+    using Writers = std::unordered_map<const void*, Entries>;
+
+    static void clear(const Entries& entries) {
+        for (const auto& [slot, entry] : entries) {
+            if (entry.index >= entry.list.data_view().indexed_child_count()) {
+                clear_dropped(entry.child);
+            }
+        }
+    }
+
+    void release_writers(std::size_t count) {
+        writer_count_ -= count;
+        if (writer_count_ == 0) {
+            observers_.remove(this);
+            registered_ = false;
+        }
+    }
+
+    hgraph::LifecycleObserverList& observers_;
+    std::unordered_map<const void*, Writers> graphs_;
+    std::size_t writer_count_ = 0;
+    bool registered_ = false;
 };
 
 } // namespace
@@ -325,12 +390,14 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     // The list shrinks first. Cleared before, its last value would leave it with
     // none for a moment, which a dictionary around it records as a loss (END-5).
     std::vector<hgraph::TSOutputView> dropped;
+    std::shared_ptr<EmptyTail> pending;
     for (std::size_t index = size; index < held; ++index) {
         auto child = list.indexed_child_at(index);
         if (defer && child.valid() && is_empty_collection(child)) {
-            thread_local EmptyTail pending;
-            pending.defer(writer, graph.lifecycle_observers(), storage, index,
-                          storage.indexed_child_at(index));
+            if (!pending) {
+                pending = EmptyTail::for_cycle(graph);
+            }
+            pending->defer(graph, writer, storage, index, storage.indexed_child_at(index));
         } else {
             dropped.push_back(std::move(child));
         }
