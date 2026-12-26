@@ -262,10 +262,10 @@ impl<'a> Typer<'a> {
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
         self.bind_by_requirement(declaration, &public.generics, &[], found);
-        while super::requirements::resolve_option_defaults(
-            &public.generics,
+        super::requirements::take_defaults(
             found,
-            |index, generic, found| {
+            |index, found| {
+                let generic = &public.generics[index];
                 let GenericKind::Value(ty) = &generic.kind else {
                     return None;
                 };
@@ -275,9 +275,8 @@ impl<'a> Typer<'a> {
                 defaulted.push(index);
                 Some(value)
             },
-        ) {
-            self.bind_by_requirement(declaration, &public.generics, &[], found);
-        }
+            |found| self.bind_by_requirement(declaration, &public.generics, &[], found),
+        );
         defaulted
     }
 

@@ -448,8 +448,8 @@ pub(in crate::values) struct SolverSnapshot {
 
 /// The active requirement tests, their cached answers and the records
 /// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
-#[derive(Default)]
-#[cfg_attr(debug_assertions, derive(Clone, Debug, PartialEq))]
+#[derive(Clone, Default)]
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
 pub(in crate::values) struct Solver {
     progress: SolverProgress,
     /// The requirements being tested, outermost first: each operator

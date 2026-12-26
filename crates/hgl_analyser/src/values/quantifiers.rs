@@ -19,10 +19,6 @@ use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, Declaration, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
 
-/// Upper bound on distinct witness assignments explored across conjoined `any`
-/// quantifiers before stopping expansion.
-const MAX_WITNESS_STATES: usize = 256;
-
 /// Keep the written alternative index so ranking and inference use exactly
 /// the same matching rules (GEN-10b). An equality has index zero.
 struct AnyOffer {
@@ -411,6 +407,55 @@ pub(super) fn bind_except(
     }
 }
 
+/// GEN-10b.5: if the whole condition consists of independent pack
+/// equalities, each first match wins regardless of the others. Avoid
+/// constructing the Cartesian product of those choices.
+fn independent_witnesses(
+    program: &Program,
+    declaration: &Declaration,
+    anys: &[SourceUse],
+    generics: &[GenericParameter],
+    evidence: (&[TypePackArgument], &[Location]),
+    base: &[Option<Argument>],
+) -> Option<Vec<Option<Argument>>> {
+    if anys.len() < 2 {
+        return None;
+    }
+    let condition = declaration.written_condition(program)?;
+    let mut terms = Vec::new();
+    super::requirements::conjoined_terms(
+        &condition,
+        &|term| term.predicate() != Some(Predicate::And),
+        &mut terms,
+    );
+    if terms.len() != anys.len() {
+        return None;
+    }
+    let mut chosen = base.to_vec();
+    for any in anys {
+        super::requirements::pack_view(any.iteration_domain()?)?;
+        let body = any.iteration_body()?.condition_term();
+        if body.predicate() != Some(Predicate::Equal) {
+            return None;
+        }
+        let mut open = generics.iter().enumerate().filter(|(index, generic)| {
+            base[*index].is_none()
+                && !matches!(generic.kind, GenericKind::Pack { .. })
+                && body_mentions_generic(program, &body, generic.at)
+        });
+        let (index, _) = open.next()?;
+        if open.next().is_some() || chosen[index].is_some() {
+            return None;
+        }
+        let (offers, true) = offers_for_any(program, declaration, any, generics, evidence, base)?
+        else {
+            return None;
+        };
+        chosen[index] = Some(offers.first()?.state[index].clone()?);
+    }
+    Some(chosen)
+}
+
 /// Explores combinations of bindings offered by `anys`, closing each step
 /// under `close` (`&&`-order invariant). Also returns `true` when at least one
 /// `any` constrained an open generic and every `any` domain was completely
@@ -424,9 +469,14 @@ pub(super) fn explore_any_witnesses(
     base: &[Option<Argument>],
     close: &mut dyn FnMut(&mut [Option<Argument>]),
 ) -> (Vec<Vec<Option<Argument>>>, bool) {
+    if let Some(chosen) =
+        independent_witnesses(program, declaration, anys, generics, (packs, held), base)
+    {
+        return (vec![chosen], true);
+    }
     let mut leaves: Vec<Vec<Option<Argument>>> = Vec::new();
     let mut worklist: Vec<Vec<Option<Argument>>> = vec![base.to_vec()];
-    let mut visited: Vec<Vec<Option<Argument>>> = vec![base.to_vec()];
+    let mut visited = Vec::new();
     let mut exhaustive = !anys.is_empty();
     let mut any_offered = false;
 
@@ -485,9 +535,7 @@ pub(super) fn explore_any_witnesses(
         }
 
         if per_any.is_empty() {
-            if !leaves.contains(&state) {
-                leaves.push(state);
-            }
+            leaves.push(state);
             continue;
         }
 
@@ -497,6 +545,7 @@ pub(super) fn explore_any_witnesses(
         // generic parameter index they bind (never by `&&` operand order).
         let strict: Vec<_> = per_any.iter().filter(|branch| branch.0).collect();
 
+        let branching_order = strict.is_empty();
         let next_offers: Vec<Vec<Option<Argument>>> = if let Some(min_key) = strict
             .iter()
             .map(|(_, offers, _, slot)| (offers.len(), *slot))
@@ -531,19 +580,20 @@ pub(super) fn explore_any_witnesses(
 
         for mut next in next_offers {
             if !extends(&state, &next) {
-                if !leaves.contains(&next) {
-                    leaves.push(next);
-                }
+                leaves.push(next);
                 continue;
             }
             close(&mut next);
-            if visited.len() < MAX_WITNESS_STATES && !visited.contains(&next) {
+            // Each edge fills at least one slot. Only the union can
+            // reach the same assignment by different binding orders.
+            // Never rank an unexpanded assignment as a finished trial.
+            if branching_order {
+                if visited.contains(&next) {
+                    continue;
+                }
                 visited.push(next.clone());
-                worklist.push(next);
-            } else if visited.len() >= MAX_WITNESS_STATES && !leaves.contains(&next) {
-                exhaustive = false;
-                leaves.push(next);
             }
+            worklist.push(next);
         }
     }
 
