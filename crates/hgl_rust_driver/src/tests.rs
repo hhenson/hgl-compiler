@@ -131,6 +131,11 @@ impl Checked {
         output
     }
 
+    /// NUM-3, NUM-12: fail both cases without changing the source length.
+    fn divides_by_zero(&self) -> Output {
+        self.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0      )")
+    }
+
     /// Builds `output` and runs its tests: how many crates were compiled, and
     /// the outcome and record of each test. The error is that of the build.
     fn run(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, String)>), String> {
@@ -248,11 +253,15 @@ fn the_manifests_name_every_package_and_its_place() {
          [profile.dev.package.hgl_test_host]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_value_rules]\nopt-level = 3\n"
     );
+    let host = read("runtime/test_host/Cargo.toml");
+    let parsed: toml::Table = host.parse().unwrap();
+    let version = parsed["package"]["version"].as_str().unwrap();
+    let digest = blake3::Hash::from_hex(version.strip_prefix("0.0.0+").unwrap()).unwrap();
     assert_eq!(
-        read("runtime/test_host/Cargo.toml"),
+        host,
         format!(
             "# Written by the hgl compiler. Do not edit.\n\n\
-             [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+             [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0+{digest}\"\nedition = \"2024\"\n\
              rust-version = \"{}\"\npublish = false\n\n\
              [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\n",
             hgl_rust::runtime::OLDEST_RUST
@@ -484,6 +493,52 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
     assert_eq!(checked.run(&changed).unwrap().0, 2);
 }
 
+/// #3439: a prior write (for example, by `hgl emit`) can leave different
+/// bytes with the old timestamp. The next run need not write anything.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_changed_source_with_the_same_time_rebuilds_the_executable() {
+    let directory = scratch();
+    let checked = Checked::new(directory.path());
+    let path = directory.path().join(SCALAR);
+    let (_, passed) = checked.run(&checked.output).unwrap();
+    assert_eq!(passed.len(), 2);
+    assert!(
+        passed
+            .iter()
+            .all(|(case, _)| matches!(case, CaseOutcome::Passed))
+    );
+    let old = fs::metadata(&path).unwrap().modified().unwrap();
+
+    let write = |output| {
+        let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+        workspace.write(output).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    };
+    let divides = checked.divides_by_zero();
+    write(&divides);
+
+    // NUM-3, NUM-12: both cases must now fail. Only the changed crate and its
+    // executable need compiling, and a repeat should reuse both.
+    for expected in [2, 0] {
+        let (compiled, ran) = checked.run(&divides).unwrap();
+        assert_eq!(ran.len(), 2);
+        for (case, _) in ran {
+            assert!(matches!(case, CaseOutcome::Failed(_)), "{case:?}");
+            assert!(said(&case).contains("numeric.division_by_zero"));
+        }
+        assert_eq!(compiled, expected);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+    }
+    write(&checked.output);
+    assert_eq!(checked.run(&checked.output).unwrap().1, passed);
+}
+
 /// A run that breaks fails its test at the file, line and column of its
 /// statement. One that ends the process stops its own test, and those after
 /// it in the process are not run.
@@ -492,7 +547,7 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    let divides = checked.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0)");
+    let divides = checked.divides_by_zero();
     let (_, ran) = checked.run(&divides).unwrap();
     for (index, (outcome, ending)) in ran.iter().enumerate() {
         assert!(matches!(outcome, CaseOutcome::Failed(_)));
