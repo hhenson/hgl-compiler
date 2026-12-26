@@ -282,10 +282,11 @@ impl Mux {
         let free = self.s.receive_bytes - self.reserved();
         let limit = self.s.reply_limit;
         let c = self.peer_channel(id)?;
-        if c.closing {
+        let closing = c.closing;
+        let slot = c.slot_mut()?;
+        if closing {
             return Ok(Event::Declined(id));
         }
-        let slot = c.slot_mut()?;
         if slot.decision.is_some() {
             return Err(Error::Unexpected("overlapping size offers"));
         }
