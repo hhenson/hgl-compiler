@@ -672,7 +672,7 @@ impl Program {
         // arguments give, as a read of the field finds it.
         let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {
             ConstantValue::Int(position) if parameter == pack.at => self
-                .pack_position(position, &pack.types, |ty| Some(ty))
+                .pack_position(position, &pack.types, Some)
                 .and_then(|position| pack.types.get(position).cloned()),
             _ => None,
         };
