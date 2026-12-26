@@ -25,6 +25,9 @@ function compares two values of any struct field by field.
   ([GEN-4][generics], [GEN-5][generics]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
+- The helper `latest<C>` reads the last element of a list with
+  `getitem_(batch, -1)`, even though the module declares a generic candidate
+  that returns zero ([GEN-7][generics], [GEN-19][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).

@@ -184,7 +184,16 @@ const STRICT: InvalidPolicy = .fail
 const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
     convert<f64>{invalid: STRICT}(value)
 
+/** A fallback for inputs with no readings. Lists keep their own brackets. */
+impl const fn getitem_<C>(container: C, key: i64) -> f64 => 0.0
+
+/** Read the latest observation in a batch (GEN-7e, GEN-19d). */
+const fn latest<C>(batch: C) -> f64 => getitem_(batch, -1)
+
 test movement_from_the_first_reading {
+    let readings: list<f64> = [3.0, 5.0]
+    assert latest(readings) == 5.0
+    assert latest(3.0) == 0.0
     assert reading_change<0>([reading("3.0"), reading("5.0")]) == 2.0
     assert reading_change<0>([3.0, 5.0]) == 2.0
 }

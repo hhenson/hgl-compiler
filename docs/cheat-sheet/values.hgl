@@ -79,8 +79,15 @@ fn last_side(sides: atomic<tuple<i64, i64>>?) -> i64 => sides[-1]
 fn first_size(sizes: atomic<list<i64>>) -> i64 => sizes[0]
 
 test a_position_of_an_atomic {
+    impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
+    const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)
+    fn wired<C>(xs: C) -> i64 => getitem_(xs, 1)
+    fn second_size(xs: list<i64, 2>) -> i64 => wired(xs)
     let sizes: list<i64> = [4, 5]
     let quote = Quote(bid: 1, ask: 2)
+    assert second(sizes) == 5
+    assert second(quote) == 0
+    assert eval second_size(xs: [[4, 5]]) == [5]
     assert getitem_<list<i64>, i64, i64>(sizes, 0) == 4
     assert getitem_<dict<str, i64>, str, i64>(["bid": 4], "bid") == 4
     assert getitem_<tuple<f64, i64>, i64, f64>((1, 2), 0) == 1.0

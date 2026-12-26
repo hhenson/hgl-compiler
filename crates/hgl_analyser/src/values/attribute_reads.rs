@@ -170,6 +170,12 @@ impl<'a> Typer<'a> {
         let base = self.projection_base_with_hint(container, owner);
         if !indexes(&base.ty) {
             self.take_back(mark, false);
+            // GEN-7b, GEN-7e, GEN-19d: leave admission to the operator.
+            // Each instance must classify the read again before selecting
+            // a candidate, since its container can have built-in brackets.
+            if instance_type(&base.ty) {
+                self.defer_use(&call.retain(), crate::obligations::Entry::Select, call.at());
+            }
             return None;
         }
         Some(self.projected_index(base, key, first, types, call.at(), key_first))
@@ -626,7 +632,7 @@ fn owner_shape(ty: &Type) -> &Type {
     }
 }
 
-/// GEN-7e: a wrapped parameter can gain language members in an instance.
+/// GEN-7e: a wrapped parameter can gain members or brackets in an instance.
 fn instance_type(ty: &Type) -> bool {
     matches!(
         owner_shape(ty),
