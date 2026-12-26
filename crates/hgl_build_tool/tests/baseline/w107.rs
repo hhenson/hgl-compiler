@@ -233,11 +233,14 @@ mod cycles {
 mod lifecycle {
     //! Lifecycle order and multiple timers in one evaluation.
 
+    use std::sync::Arc;
+
     use hgl_engine::{
         Alarm, Cx, Fault, In, NodeDesc, Out, Piece, Scheduler, Timer, Wiring, stored,
     };
+    use hgl_test_host::simulate;
 
-    use crate::common::timed::Sum;
+    use crate::common::said::{log, say};
     use crate::{Case, no_input};
 
     /// Cases of `lifecycle.hgl` in source order.
@@ -275,7 +278,7 @@ mod lifecycle {
             if total != self.total {
                 return Err(Fault::new("numeric.division_by_zero", at));
             }
-            Ok(())
+            say("stop", i64::from(at.line), " started")
         }
     }
 
@@ -290,10 +293,11 @@ mod lifecycle {
         const STOPS: bool = true;
 
         fn stop(&mut self, (): &(), (value,): (In<'_, i64>,), _: In<'_, i64>, cx: &mut Cx<'_>) -> Result<(), Fault> {
+            let at = Self::DESC.at;
             if let Some(&value) = value.value() {
-                cx.global_state().put(FINAL_TOTAL, value, Self::DESC.at)?;
+                cx.global_state().put(FINAL_TOTAL, value, at)?;
             }
-            Ok(())
+            say("stop", i64::from(at.line), " remember_at_stop")
         }
     }
 
@@ -302,6 +306,16 @@ mod lifecycle {
         let started = wiring.node::<Started>((), (input,));
         let result = wiring.node::<Remember>((), (started,));
         wiring.result(result);
+    }
+
+    /// CRUN-6. Both stop hooks ran, in reverse order, after the last publication.
+    #[test]
+    fn stops_run_in_reverse_order() {
+        let mut wiring = Wiring::new();
+        start_and_stop(&mut wiring);
+        log();
+        simulate(&Arc::new(wiring.plan()), |_, _| {}).expect("the run and its stops succeed");
+        assert_eq!(log(), ["stop 18 remember_at_stop", "stop 4 started"]);
     }
 
     timed! {
@@ -331,11 +345,27 @@ mod lifecycle {
         }
     }
 
+    node! {
+        /// TIME-2, CAP-4, CAP-5. Both timers tick first, then only the scheduler.
+        TimerSum, 54, { first: bool = true }, (tagged: i64, alarm: i64) -> i64,
+        |own, out, _cx| {
+            assert_eq!(
+                (tagged.modified(), alarm.modified()),
+                (true, own.first),
+                "scheduler and alarm publications on this visit",
+            );
+            own.first = false;
+            let tagged = tagged.value().expect("the scheduler has published");
+            let alarm = alarm.value().expect("the alarm has published");
+            out.write(tagged + alarm);
+        }
+    }
+
     fn simultaneous_timers(wiring: &mut Wiring) {
         no_input(wiring, |wiring| {
             let tagged = wiring.node::<Tagged>((), ());
             let alarm = wiring.node::<AlarmAtTwo>((), ());
-            wiring.node::<Sum>((), (tagged, alarm))
+            wiring.node::<TimerSum>((), (tagged, alarm))
         });
     }
 }
