@@ -12,7 +12,7 @@ pub(crate) struct LayoutId(NonZeroU32);
 impl LayoutId {
     /// A number that no layout has had.
     pub(crate) fn next() -> Self {
-        // The engine's one global. No behaviour depends on a layout's number.
+        // As for dictionary identities, no behaviour depends on a layout's number.
         static USED: AtomicU32 = AtomicU32::new(0);
         let used = USED.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1));
         let next = used.ok().and_then(|used| NonZeroU32::MIN.checked_add(used));

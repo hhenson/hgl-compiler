@@ -167,3 +167,51 @@ export const fn run_all() -> i64 =>
         "expected specialized 2-element and 3-element tuple positions:\n{module}"
     );
 }
+
+/// EXPR-7, GEN-13, GEN-16, UNIT-8: a required call keeps its answer while
+/// placement supplies the index. TYPE-5, GEN-8: an explicit call argument
+/// in a field default gets the enclosing struct's pack.
+#[test]
+fn defaults_resolve_generic_positions_and_explicit_tuple_arguments() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+operator id<T>(x: T) -> T
+impl const fn id(x: i64) -> i64 => x
+
+const fn from_end<const K: i64, ...Ts>(
+    t: tuple<...Ts, i64>,
+    fallback: i64 = {
+        let empty: tuple<...Ts, i64>? = null
+        if empty != null { empty[K] } else { id(11) }
+    },
+) -> i64 requires id(i64) -> i64 => fallback
+
+const fn make_none<T>() -> T? => null
+struct WithCall<...Ts> {
+    items: tuple<...Ts, i64>
+    fallback: i64 = {
+        let empty = make_none<tuple<...Ts, i64>>()
+        if empty != null { empty[-1] } else { 13 }
+    }
+}
+
+export const fn run() -> i64 =>
+    from_end<-1, str>((\"a\", 5))
+    + WithCall<str, bool>(items: (\"a\", true, 5)).fallback
+",
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let module = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+
+    // Only the defaults index tuples, and each has a different length.
+    assert!(module.contains("::hglrt::tuple_position<1>("), "{module}");
+    assert!(module.contains("::hglrt::tuple_position<2>("), "{module}");
+    assert!(!module.contains("tuple_position<-"), "{module}");
+}

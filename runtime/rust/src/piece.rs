@@ -13,9 +13,11 @@ use crate::hints::{Hint, Hints};
 use crate::log::Logger;
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
 use crate::plan::Plan;
+use crate::publications::{Publications, Report};
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
 use crate::store::Store;
+use crate::views::News;
 use crate::wakes::Timer;
 use crate::wants::{Want, Wanted, Wants};
 use crate::wiring::{Edges, Sources, Wire};
@@ -85,6 +87,10 @@ pub struct Cx<'r> {
     /// The number of the graph's instance and the queue for its wakes, or
     /// `None` when it ends: then no wake can come any more.
     run: Option<(InstanceId, &'r mut Hints)>,
+    /// The walk at this time, also passed to stop hooks after failure.
+    pub(crate) walk: u64,
+    /// Present only on a further walk at this time.
+    pub(crate) publications: Option<&'r mut Publications>,
     /// The member that the graph is of its host, and the wants of all of these.
     /// `None` for a graph that is in no other.
     host: Option<(u32, &'r mut Wants)>,
@@ -128,6 +134,8 @@ impl<'r> Cx<'r> {
             woken: false,
             in_cycle: false,
             run: None,
+            walk: 0,
+            publications: None,
             host: None,
             of: None,
             #[cfg(test)]
@@ -145,6 +153,19 @@ impl<'r> Cx<'r> {
     pub(crate) fn wanting(self, member: u32, wants: &'r mut Wants) -> Self {
         let host = Some((member, wants));
         Cx { host, ..self }
+    }
+
+    /// Record what this output told its readers on this walk.
+    pub(crate) fn record<T: Stored>(&mut self, link: Link<T>, news: News) {
+        if let Some(all) = &mut self.publications {
+            let slot = self.host.as_ref().map_or(0, |host| host.0);
+            all.record(slot, link, news);
+        }
+    }
+
+    pub(crate) fn report(&self) -> Option<Report<'_>> {
+        let slot = self.host.as_ref().map_or(0, |host| host.0);
+        self.publications.as_deref().map(|all| all.frame(slot))
     }
 
     /// From now on the node whose body runs hears of `wanted` and of no other

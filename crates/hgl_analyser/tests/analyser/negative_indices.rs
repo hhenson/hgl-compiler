@@ -805,6 +805,13 @@ fn tuple_positions_agree_with_positional_pack_members_and_reject_named_pack_conf
         "    requires K == -1 => t[-1]\n",
         "const fn tightened_one<...Ts{0:1}>(t: tuple<...Ts>) -> Ts[LAST]\n",
         "    requires any T in types(Ts) { T == str } => t[-1]\n",
+        // GEN-10a, GEN-17a: the upper bound can come from an input.
+        "const fn bounded_input<...Ts>(t: tuple<...Ts>, items: ...Ts{0:1}) -> Ts[LAST]\n",
+        "    requires any T in types(Ts) { T == str } => t[-1]\n",
+        // GEN-8: the same length applies inside explicit call arguments.
+        "const fn keep<T>(x: T) -> T => x\n",
+        "const fn bounded_call<...Ts{0:1}>(t: tuple<...Ts>) -> Ts[LAST]\n",
+        "    requires any T in types(Ts) { T == str } => keep<Ts[LAST]>(t[-1])\n",
         "test ok {\n",
         "    assert first((7, \"a\")) == 7\n",
         "    assert tail((7, \"a\")) == \"a\"\n",
@@ -815,6 +822,8 @@ fn tuple_positions_agree_with_positional_pack_members_and_reject_named_pack_conf
         "    assert upcast_fixed_tail((\"a\", Child(id: 9))).id == 9\n",
         "    assert pick_equated<-1, i64, str>((7, \"a\")) == \"a\"\n",
         "    assert tightened_one((\"only\",)) == \"only\"\n",
+        "    assert bounded_input((\"only\",), \"item\") == \"only\"\n",
+        "    assert bounded_call((\"only\",)) == \"only\"\n",
         "}\n",
     ));
     assert!(accepted.summary().is_empty(), "{}", accepted.report);

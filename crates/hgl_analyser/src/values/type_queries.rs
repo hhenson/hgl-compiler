@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_source::{FileId, Span};
 
+use super::pack_lengths::states_a_member;
 use super::{Typer, tables};
 use crate::constant::{
     Constants, Fault, QueryType, Scope, has_deferred_type_query, type_has_deferred_query,
@@ -197,7 +198,7 @@ fn query_type_with_bindings_inner(
         module,
         &roots,
         !map.is_empty(),
-        &generic_map,
+        |argument| crate::instance::placed(argument, &generic_map),
         |ty| program.specialize_type(ty, &generic_map),
         |found| {
             let mut discard = Diagnostics::new();
@@ -355,7 +356,8 @@ pub(crate) fn resolve_declared_type_queries(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
 ) -> bool {
-    let mut any_struct_changed = normalize_requires_fixed_packs(program);
+    let mut any_struct_changed =
+        crate::read::normalize_read_pack_members(program, Some(states_a_member));
     if !has_any_declared_deferred(program) {
         return any_struct_changed;
     }
@@ -387,84 +389,6 @@ pub(crate) fn resolve_declared_type_queries(
         }
     }
     any_struct_changed
-}
-
-/// Normalizes `Type::PackMember` keys on `<...Ts{0:1}>` packs whose `requires`
-/// proves the pack is non-empty, tightening its effective length to `1`.
-fn normalize_requires_fixed_packs(program: &mut Program) -> bool {
-    let mut tightened: HashMap<Location, (bool, Option<usize>)> = HashMap::new();
-    for detail in program.modules.iter().flat_map(|module| &module.details) {
-        let generics = match detail {
-            Detail::Callable(signature) => &signature.generics,
-            Detail::Struct(structure) => &structure.generics,
-            _ => continue,
-        };
-        for generic in generics {
-            if let GenericKind::Pack {
-                minimum: 0,
-                maximum: Some(1),
-            } = generic.kind
-                && super::pack_lengths::pack_lengths(program, generic.at) == Some((1, Some(1)))
-            {
-                tightened.insert(generic.at, (generic.keyed_by_name, Some(1)));
-            }
-        }
-    }
-    if tightened.is_empty() {
-        return false;
-    }
-    let lookup = |at: Location| tightened.get(&at).copied();
-    let mut struct_changed = false;
-    for module in &mut program.modules {
-        for detail in &mut module.details {
-            match detail {
-                Detail::Constant(ty) => {
-                    crate::pack_types::normalize_type_pack_members(ty, &lookup);
-                }
-                Detail::Struct(read) => {
-                    for parent in &mut read.parents {
-                        let before = parent.clone();
-                        crate::pack_types::normalize_type_pack_members(parent, &lookup);
-                        struct_changed |= *parent != before;
-                    }
-                    for field in &mut read.fields {
-                        if let Some(ty) = &mut field.ty {
-                            let before = ty.clone();
-                            crate::pack_types::normalize_type_pack_members(ty, &lookup);
-                            struct_changed |= *ty != before;
-                        }
-                    }
-                }
-                Detail::Callable(signature) => {
-                    for parameter in &mut signature.parameters {
-                        crate::pack_types::normalize_type_pack_members(&mut parameter.ty, &lookup);
-                    }
-                    if let Some(result) = &mut signature.result {
-                        crate::pack_types::normalize_type_pack_members(result, &lookup);
-                    }
-                }
-                Detail::Native(native) => {
-                    for property in &mut native.properties {
-                        crate::pack_types::normalize_type_pack_members(&mut property.ty, &lookup);
-                    }
-                }
-                Detail::Enum(_) | Detail::Plain => {}
-            }
-        }
-        for ty in module.annotation_types_mut() {
-            crate::pack_types::normalize_type_pack_members(ty, &lookup);
-        }
-        for input in &mut module.delta_inputs {
-            crate::pack_types::normalize_type_pack_members(&mut input.payload, &lookup);
-        }
-        for input in &mut module.key_type_inputs {
-            crate::pack_types::normalize_type_pack_members(&mut input.ty, &lookup);
-        }
-        for (_, written) in &mut module.struct_applications {
-            crate::pack_types::normalize_type_pack_members(&mut written.ty, &lookup);
-        }
-    }
-    struct_changed
 }
 
 /// Reads the generic arguments each `serves` writes once what they are

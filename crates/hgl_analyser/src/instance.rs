@@ -599,6 +599,11 @@ impl Program {
         // nothing and the read is the local's.
         let locals = &body.locals;
         walk_statements_mut(&mut body.statements, &mut |expression| {
+            // EXPR-7, GEN-13: the first walk visits an index before its
+            // operands. Only now has a generic position become a literal.
+            if let ExprKind::Index { base, index } = &mut expression.kind {
+                self.place_tuple_index(base, index);
+            }
             if let ExprKind::Narrowed(local) = expression.kind
                 && !matches!(&locals[local].ty, Type::Nullable(payload) if **payload == expression.ty)
             {
@@ -788,9 +793,6 @@ impl Program {
             } => {
                 **expected = substitute_within(expected, instance.types);
             }
-            ExprKind::Index { base, index } => {
-                self.place_tuple_index(base, index, instance);
-            }
             ExprKind::StaticCallable(callee) => {
                 self.place_target(callee, instance, functions);
                 self.place_path(callee, instance, functions);
@@ -802,15 +804,14 @@ impl Program {
     /// EXPR-7: normalize a negative constant tuple index once specialization
     /// fixes the tuple's element count (including in defaults with `GEN-16`
     /// required calls that are placed without rereading).
-    fn place_tuple_index(&self, base: &Expr, index: &mut Expr, instance: &InstanceArguments<'_>) {
+    fn place_tuple_index(&self, base: &Expr, index: &mut Expr) {
         let ExprKind::Literal(Value::Int(position)) = &mut index.kind else {
             return;
         };
         if *position >= 0 {
             return;
         }
-        let base_ty = instance.project(&base.ty);
-        let payload = match &base_ty {
+        let payload = match &base.ty {
             Type::Atomic(inner) => inner.as_ref(),
             other => other,
         };

@@ -159,12 +159,18 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         module.field_name_arguments = field_name_arguments;
         module.paired_default_names = paired_default_names;
     }
-    normalize_read_pack_members(program);
+    normalize_read_pack_members(program, None);
 }
 
 /// Canonicalizes written `Type::PackMember` keys once every declaration's
 /// generic pack bounds and `keyed_by_name` flags have been read (GEN-10, GEN-17a).
-fn normalize_read_pack_members(program: &mut Program) {
+/// On the second pass, revisit only packs whose bounds become exact
+/// because a requirement rules out the empty pack. Report any change
+/// to a struct's parents or fields so its members can be recomputed.
+pub(crate) fn normalize_read_pack_members(
+    program: &mut Program,
+    requires_member: Option<fn(&Program, Location) -> bool>,
+) -> bool {
     use crate::pack_types::{normalize_argument_pack_members, normalize_type_pack_members};
     use crate::types::GenericKind;
 
@@ -191,6 +197,13 @@ fn normalize_read_pack_members(program: &mut Program) {
                     maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
                 }
             }
+            // GEN-10a: either the generic or an input can supply the upper bound.
+            if let Some(nonempty) = requires_member {
+                if minimum != 0 || maximum != Some(1) || !nonempty(program, generic.at) {
+                    continue;
+                }
+                minimum = 1;
+            }
             let fixed = (maximum == Some(minimum))
                 .then(|| usize::try_from(minimum).ok())
                 .flatten();
@@ -198,8 +211,9 @@ fn normalize_read_pack_members(program: &mut Program) {
         }
     }
     if packs.is_empty() {
-        return;
+        return false;
     }
+    let mut struct_changed = false;
     let lookup = |at: Location| packs.get(&at).copied();
     for module in &mut program.modules {
         for detail in &mut module.details {
@@ -211,13 +225,11 @@ fn normalize_read_pack_members(program: &mut Program) {
                             normalize_type_pack_members(ty, &lookup);
                         }
                     }
-                    for parent in &mut read.parents {
-                        normalize_type_pack_members(parent, &lookup);
-                    }
-                    for field in &mut read.fields {
-                        if let Some(ty) = &mut field.ty {
-                            normalize_type_pack_members(ty, &lookup);
-                        }
+                    let fields = read.fields.iter_mut().filter_map(|field| field.ty.as_mut());
+                    for ty in read.parents.iter_mut().chain(fields) {
+                        let before = requires_member.is_some().then(|| ty.clone());
+                        normalize_type_pack_members(ty, &lookup);
+                        struct_changed |= before.is_some_and(|old| old != *ty);
                     }
                     for member in &mut read.members {
                         normalize_type_pack_members(&mut member.ty, &lookup);
@@ -272,6 +284,7 @@ fn normalize_read_pack_members(program: &mut Program) {
             normalize_argument_pack_members(argument, &lookup);
         }
     }
+    struct_changed
 }
 
 /// A declaration, by the position of its module in `Program::modules`

@@ -41,7 +41,7 @@ fn declaration_of(program: &Program, pack: Location) -> Option<(&Detail, &Declar
 
 /// Whether the `requires` of the declaration of `pack` cannot hold where the
 /// pack is empty.
-fn states_a_member(program: &Program, pack: Location) -> bool {
+pub(super) fn states_a_member(program: &Program, pack: Location) -> bool {
     declaration_of(program, pack)
         .and_then(|(_, declaration)| declaration.written_condition(program))
         .is_some_and(|condition| implies_a_member(program, &condition, pack, true))

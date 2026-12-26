@@ -147,6 +147,17 @@ Cargo workspace that excludes it. Use
 corpus and subprocess tests. Both leave the SDK tests and the check
 that needs a current issue list to their own jobs.
 
+`python3 scripts/run-test-programs --locked` runs the same gate with test
+programs side by side (two by default). It requires Python 3.9 or later.
+Add `--features nightly` for the full set. The runner takes its job budget
+from `RUST_TEST_THREADS` or `CARGO_BUILD_JOBS`, the smaller when both are
+set. With neither it uses the CPU count. It builds workspace crates at
+optimisation level 1 unless `CARGO_PROFILE_DEV_OPT_LEVEL` is set.
+For example, `--jobs 12 --programs 3 --test-threads 4` runs three programs
+at a time. `--serial` replaces the comma-separated list of targets that
+run alone. `--timings` names the file of durations, by default
+`target.test-times.json` beside Cargo's target directory.
+
 With the hgraph SDK configured, `scripts/check-hgraph-sdk.sh 16 8`
 runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt` with 16 build
 jobs shared by eight cases. Add `--full` for the nightly suite.
