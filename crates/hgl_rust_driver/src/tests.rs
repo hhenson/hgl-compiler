@@ -369,7 +369,7 @@ fn a_partial_write_records_only_the_sources_it_wrote() {
 }
 
 /// #3442: a missing record in an older workspace cannot prove ownership,
-/// even if the current output happens to match. Leave foreign records alone.
+/// even if the current output happens to match.
 #[test]
 fn a_workspace_does_not_adopt_unrecorded_sources() {
     let directory = scratch();
@@ -387,11 +387,35 @@ fn a_workspace_does_not_adopt_unrecorded_sources() {
         fs::read(root.join(MAIN)).unwrap(),
         fs::read(golden().join(MAIN)).unwrap()
     );
+}
 
-    let foreign = br#"{"notes":"keep"}"#;
-    fs::write(&record, foreign).unwrap();
-    assert!(workspace.write(&output).is_err());
-    assert_eq!(fs::read(record).unwrap(), foreign);
+/// #3442: a foreign object or array must survive a retry. Restoring the
+/// driver's versioned object lets cleanup resume on the next open.
+#[test]
+fn retrying_preserves_foreign_source_records() {
+    let directory = scratch();
+    let root = directory.path();
+    let record = root.join(".hgl-rust-sources.json");
+    let mut output = written_by_hand();
+    let open = || Workspace::open(Some(root), &[]).unwrap();
+    open().write(&output).unwrap();
+    let valid = fs::read_to_string(&record).unwrap();
+    output.crates.truncate(1);
+    output.files.truncate(1);
+
+    for foreign in [r#"{"notes":"keep"}"#, r#"[{"notes":"keep"}]"#] {
+        fs::write(&record, foreign).unwrap();
+        for _ in 0..2 {
+            let result = open().write(&output);
+            assert_eq!(fs::read_to_string(&record).unwrap(), foreign);
+            assert!(result.is_err());
+            assert!(root.join(MAIN).is_file());
+        }
+    }
+
+    fs::write(&record, format!(" \n{valid}")).unwrap();
+    open().write(&output).unwrap();
+    assert!(!root.join(MAIN).exists());
 }
 
 /// Reusing an output directory removes generated sources and packages that

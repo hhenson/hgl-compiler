@@ -167,7 +167,18 @@ fn read_sources(path: &Path) -> io::Result<Sources> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Sources::default()),
         Err(error) => Err(error),
-        Ok(info) if info.is_file() => Ok(serde_json::from_slice(&fs::read(path)?)?),
+        Ok(info) if info.is_file() => {
+            let bytes = fs::read(path)?;
+            // #3442: Serde also accepts a struct's fields as a positional
+            // array, which would bypass the required version key.
+            if !bytes.trim_ascii_start().starts_with(b"{") {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "expected a versioned JSON object",
+                ));
+            }
+            Ok(serde_json::from_slice(&bytes)?)
+        }
         Ok(_) => Err(io::Error::other("expected a regular file")),
     }
 }
