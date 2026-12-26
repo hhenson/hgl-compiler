@@ -48,39 +48,7 @@ fn outline(checked: &Checked, name: &str) -> Vec<&'static str> {
 #[test]
 fn a_sources_body_is_read() {
     // The chapter's `examples.source`.
-    let checked = module(concat!(
-        "fn two_values() -> i64 {\n",
-        "    yield 1s: 7\n",
-        "    yield 1s: 9\n",
-        "}\n",
-        "fn greeting(const every: duration = 1s) -> str {\n",
-        "    inject logger\n",
-        "    start { log_info(logger, \"greeting starts\") }\n",
-        "    {\n",
-        "        yield every: \"hello\"\n",
-        "        yield every: \"world\"\n",
-        "    }\n",
-        "    stop { log_info(logger, \"greeting ends\") }\n",
-        "}\n",
-        "fn counter(const every: duration = 1s, const limit: i64 = 3) -> i64 {\n",
-        "    inject logger\n",
-        "    cache count: i64 = 0\n",
-        "    while count < limit {\n",
-        "        count += 1\n",
-        "        yield every: count\n",
-        "    }\n",
-        "    stop { log_info(logger, convert<str>(count)) }\n",
-        "}\n",
-        "fn replay(const values: list<f64>, const every: duration = 1s) -> f64 {\n",
-        "    inject logger\n",
-        "    start { log_info(logger, \"replay starts\") }\n",
-        "    for value in values {\n",
-        "        let doubled = value * 2.0\n",
-        "        yield every: doubled\n",
-        "    }\n",
-        "    stop { log_info(logger, \"replay ends\") }\n",
-        "}\n",
-    ));
+    let checked = module(include_str!("examples.source.inc"));
     assert_eq!(checked.summary(), NONE);
     assert_eq!(outline(&checked, "two_values"), ["yield", "yield"]);
     assert_eq!(
