@@ -475,14 +475,20 @@ impl Witnesses<'_, '_> {
                 })
             };
             let mut winners = Winners::default();
-            let (progress, complete) =
-                self.explore(&terms, &anys, found, close, &prune, &mut |state, ranks| {
+            let (progress, complete) = self.explore(
+                &terms,
+                &anys,
+                found,
+                close,
+                (!filters.is_empty()).then_some(&prune),
+                &mut |state, ranks| {
                     if terms.iter().any(|term| refutes(term, state)) {
                         return false;
                     }
                     winners.consider(state, ranks);
                     true
-                });
+                },
+            );
             // Never publish a prefix winner or turn exhaustion into
             // proof that the requirement is false.
             if self.program.witness_paths.get() == Some(0) {
@@ -657,7 +663,7 @@ impl Witnesses<'_, '_> {
         anys: &[&SourceUse],
         base: &[Option<Argument>],
         close: &dyn Fn(&mut [Option<Argument>]),
-        prune: &impl Fn(usize, &[Option<Argument>]) -> bool,
+        prune: Option<&impl Fn(usize, &[Option<Argument>]) -> bool>,
         visit: &mut impl FnMut(&[Option<Argument>], Vec<Rank>) -> bool,
     ) -> (bool, bool) {
         // Reserve one path before constructing its first state. The
@@ -667,7 +673,11 @@ impl Witnesses<'_, '_> {
         if !start_path(self.program) {
             return (false, false);
         }
-        let mut work = vec![(Rc::new(base.to_vec()), None, false)];
+        let slots: Vec<_> = anys
+            .iter()
+            .flat_map(|any| self.open_slots(any, base))
+            .collect();
+        let mut work = vec![(Rc::new(base.to_vec()), None, false, false)];
         let mut exhaustive = true;
         let mut progress = false;
         let sole = self.sole_sources(terms, base);
@@ -676,7 +686,7 @@ impl Witnesses<'_, '_> {
         let mut fixed = vec![false; base.len()];
         let mut single_strict = false;
         let mut all_views_known = true;
-        'trial: while let Some((prefix, binding, new_path)) = work.pop() {
+        'trial: while let Some((prefix, binding, new_path, filter)) = work.pop() {
             if new_path && !start_path(self.program) {
                 return (false, false);
             }
@@ -684,8 +694,20 @@ impl Witnesses<'_, '_> {
             let mut state = Rc::unwrap_or_clone(prefix);
             if let Some((slot, value)) = binding {
                 state[slot] = Some(value);
+                if filter && prune.is_some_and(|test| test(slot, &state)) {
+                    continue;
+                }
                 close(&mut state);
             }
+            // GEN-10b: on the last slot a filter builds a complete
+            // assignment. Only the root needs those checks in advance
+            // to establish its first ranks. Deeper trials can test the
+            // last slot when popped, after reserving their path.
+            let last = prune.is_some() && anys.len() > 1 && {
+                let mut open = slots.iter().copied().filter(|&i| state[i].is_none());
+                open.next().is_some_and(|slot| open.all(|i| i == slot))
+            };
+            let mut prepaid = false;
             let mut strict: Option<(usize, Vec<AnyOffer>)> = None;
             let mut other = Vec::new();
             let mut ranks = Vec::new();
@@ -746,17 +768,31 @@ impl Witnesses<'_, '_> {
                     // GEN-10b.5: only a complete view can raise its
                     // bound past an unavailable alternative. A sole
                     // source with a pending alternative keeps its bound.
-                    if anys.len() > 1 {
-                        // Test the prefix in place, without constructing
-                        // a complete sibling state or closing equalities.
-                        offers.retain(|offer| {
+                    if let Some(prune) = prune
+                        && anys.len() > 1
+                        && !(last && progress)
+                    {
+                        // The first probe uses the current path. Charge
+                        // every further complete probe before placing the
+                        // value, including siblings the filter rejects.
+                        let mut kept = Vec::new();
+                        for offer in offers {
+                            if last {
+                                if prepaid && !start_path(self.program) {
+                                    return (false, false);
+                                }
+                                prepaid = true;
+                            }
                             let (index, value) =
                                 offer.binding.as_ref().expect("a strict offer binds");
                             state[*index] = Some(value.clone());
                             let rejected = prune(*slot, &state);
                             state[*index] = None;
-                            !rejected
-                        });
+                            if !rejected {
+                                kept.push(offer);
+                            }
+                        }
+                        offers = kept;
                         if offers.is_empty() {
                             progress = true;
                             continue 'trial;
@@ -799,6 +835,7 @@ impl Witnesses<'_, '_> {
                     break;
                 }
             }
+            let filter = last && progress && strict.is_some();
             let next = match strict {
                 Some((_, offers)) => offers.into_iter().filter_map(|o| o.binding).collect(),
                 None => other,
@@ -807,7 +844,8 @@ impl Witnesses<'_, '_> {
                 progress = true;
                 let prefix = Rc::new(state);
                 for (index, binding) in next.into_iter().enumerate().rev() {
-                    work.push((Rc::clone(&prefix), Some(binding), visited || index != 0));
+                    let new_path = !prepaid && (visited || index != 0);
+                    work.push((Rc::clone(&prefix), Some(binding), new_path, filter));
                 }
             }
         }
@@ -1329,6 +1367,34 @@ fn only_one_complete_joint_witness_is_tested() {
     }
 }
 
+/// GEN-10b, ERR-9: check the single call diagnostic under a small limit.
+#[cfg(test)]
+fn at_two_paths(source: &str, call: &str) -> Program {
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", source).unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let old = TEST_LIMIT.replace(2);
+    let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+    TEST_LIMIT.set(old);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}")
+    };
+    assert_eq!(
+        error.code.as_str(),
+        crate::codes::GENERIC_UNRESOLVED,
+        "{diagnostics:?}"
+    );
+    assert_eq!(
+        error.message,
+        "too many combinations of types to decide this call; write the type arguments out"
+    );
+    assert_eq!(
+        error.primary.span.start as usize,
+        source.find(call).unwrap()
+    );
+    program
+}
+
 /// GEN-10b, ERR-9: three independent groups share the allowance.
 /// The next call gets its own two paths. Explicit arguments still work.
 #[test]
@@ -1343,24 +1409,7 @@ fn witness_limit_reports_one_call_error() {
             requires any X in types(Ts) { X == A } => 1
         const fn next() -> i64 => single(7, true)
         const fn explicit() -> i64 => pick<i64, i64, i64>(7, true)";
-    let mut sources = hgl_source::SourceMap::new();
-    let file = sources.add("m.hgl", source).unwrap();
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let old = TEST_LIMIT.replace(2);
-    let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
-    TEST_LIMIT.set(old);
-    let [error] = diagnostics.as_slice() else {
-        panic!("{diagnostics:?}")
-    };
-    assert_eq!(error.code.as_str(), crate::codes::GENERIC_UNRESOLVED);
-    assert_eq!(
-        error.message,
-        "too many combinations of types to decide this call; write the type arguments out"
-    );
-    assert_eq!(
-        error.primary.span.start as usize,
-        source.find("pick(7").unwrap()
-    );
+    let program = at_two_paths(source, "pick(7");
     let module = program.module("m").unwrap();
     let body = module.bodies[module.scope["key"][0]].as_ref().unwrap();
     let [
@@ -1373,4 +1422,173 @@ fn witness_limit_reports_one_call_error() {
     };
     assert_eq!(value.ty, Type::Unknown);
     assert!(matches!(value.kind, crate::hir::ExprKind::Unread));
+}
+
+/// TST-5, GEN-2d, ERR-9: defaults would satisfy all three tests,
+/// but cannot rescue the target after its witness search stopped.
+#[test]
+fn eval_exhaustion_cannot_select_defaults() {
+    let source = "module m
+        fn pick<const a: i64 = 1, const b: i64 = 1, const c: i64 = 1, ...Ts>(xs: ...Ts) -> i64
+            requires any p in arg_keys(Ts) { a == p }
+                  && any q in arg_keys(Ts) { b == q }
+                  && any r in arg_keys(Ts) { c == r }
+            { when { return a } }
+        fn single<const a: i64, ...Ts>(xs: ...Ts) -> i64
+            requires any p in arg_keys(Ts) { a == p } { when { return a } }
+        test t {
+            let seen = eval pick([7], [true])
+            let later = eval single([7])
+        }";
+    let program = at_two_paths(source, "pick([7]");
+    let module = program.module("m").unwrap();
+    let body = module.test_bodies[0].as_ref().unwrap();
+    let [
+        crate::hir::Stmt::Declare {
+            value: Some(seen), ..
+        },
+        crate::hir::Stmt::Declare {
+            value: Some(later), ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        panic!("expected two test bindings")
+    };
+    assert_eq!(seen.ty, Type::Unknown);
+    assert!(matches!(seen.kind, crate::hir::ExprKind::Unread));
+    assert!(matches!(later.kind, crate::hir::ExprKind::Eval { .. }));
+}
+
+/// GEN-10b: charge before a complete trial can reach a sibling filter.
+#[test]
+fn last_slot_filters_spend_the_witness_allowance() {
+    use crate::Scalar;
+    use crate::types::Detail;
+
+    let program = crate::body::tests::analyse_callback(
+        "module m
+        const fn pick<A, ...Ts>(xs: ...Ts) -> i64
+            requires any X in types(Ts) { X == A }
+                  && any Y in types(Ts) { Y in {i64, A} }
+                  && !(A == i64) && !(A == str) => 1",
+    );
+    let module = program.module("m").unwrap();
+    let index = module.scope["pick"][0];
+    let declaration = &module.declarations[index];
+    let Detail::Callable(signature) = &module.details[index] else {
+        panic!("expected a function")
+    };
+    let types = [Scalar::I64, Scalar::Str, Scalar::Bool].map(Type::Scalar);
+    let search = Witnesses {
+        program: &program,
+        declaration,
+        generics: &signature.generics,
+        packs: &[TypePackArgument::positional(1, types.to_vec())],
+        held: &[],
+        typer: None,
+    };
+    let condition = declaration.written_condition(&program).unwrap();
+    let mut found = vec![None; signature.generics.len()];
+    let first_filter = search
+        .groups(&condition, &found)
+        .into_iter()
+        .flatten()
+        .find(|term| term.predicate() == Some(Predicate::Not))
+        .expect("the i64 filter")
+        .at();
+    let inputs = std::cell::RefCell::new(Vec::new());
+    let previous = TEST_LIMIT.replace(2);
+    let _call = Allowance::enter(&program);
+    TEST_LIMIT.set(previous);
+    let rejected = search.settle(&condition, &mut found, &|_| {}, &|term, state| {
+        if term.predicate() != Some(Predicate::Not) {
+            return false;
+        }
+        let Some(Argument::Type(Type::Scalar(ty))) = state[0] else {
+            panic!("expected a complete trial")
+        };
+        // Count each assignment on entry to the first filter.
+        if term.at() == first_filter {
+            inputs.borrow_mut().push(ty);
+            ty == Scalar::I64
+        } else {
+            ty == Scalar::Str
+        }
+    });
+    assert_eq!(inputs.into_inner(), [Scalar::I64, Scalar::Str]);
+    assert!(!rejected);
+    assert!(found.iter().all(Option::is_none));
+    assert_eq!(program.witness_paths.get(), Some(0));
+}
+
+/// GEN-10b, ERR-9: even a valid third offer is beyond the limit.
+/// A later call can still take the first offer.
+#[test]
+fn rejected_last_slots_report_one_call_error() {
+    use crate::hir::{ExprKind, Stmt};
+    let source = r#"module m
+        const fn pick<A, ...Ts>(xs: ...Ts) -> i64
+            requires any X in types(Ts) { X == A }
+                  && any Y in types(Ts) { Y in {i64, A} }
+                  && !(A == i64) && !(A == str) => 1
+        const fn key() -> i64 => pick(7, "s", true)
+        const fn next() -> i64 => pick(true)"#;
+    let program = at_two_paths(source, "pick(7");
+    let module = program.module("m").unwrap();
+    for name in ["key", "next"] {
+        let body = module.bodies[module.scope[name][0]].as_ref().unwrap();
+        let [
+            Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            panic!("expected a returned call")
+        };
+        if name == "key" {
+            assert_eq!(value.ty, Type::Unknown);
+            assert!(matches!(value.kind, ExprKind::Unread));
+        } else {
+            assert!(matches!(value.kind, ExprKind::Call { .. }));
+        }
+    }
+}
+
+/// RUN-1, GEN-10b: a direct entry trial cannot outlive its allowance.
+#[test]
+fn run_target_shares_the_witness_limit() {
+    let source = "application m
+        struct Row { x: i64 }
+        fn pick<A, B, C>() -> i64
+            requires any X in field_types(Row) { X == A }
+                  && any Y in field_types(Row) { Y == B }
+                  && any Z in field_types(Row) { Z == C }
+            { when { return 1 } }
+        run pick()";
+    let program = at_two_paths(source, "pick()");
+    assert!(program.module("m").unwrap().run_body.is_none());
+}
+
+/// SVC-11, GEN-10b: a bind goes straight to the adaptor target.
+#[test]
+fn bind_target_shares_the_witness_limit() {
+    let source = "module m
+        struct Row { x: i64 }
+        publish sent<T, A, B, C>(value: tuple<T, A, B, C>)
+        adaptor every<T, A, B, C> serves sent<T, A, B, C>
+            requires any X in field_types(Row) { X == A }
+                  && any Y in field_types(Row) { Y == B }
+                  && any Z in field_types(Row) { Z == C } { }
+        test bound {
+            bind every<i64>
+        }";
+    let program = at_two_paths(source, "every<i64>");
+    assert!(
+        program
+            .module("m")
+            .unwrap()
+            .bind_bodies
+            .iter()
+            .all(Option::is_none)
+    );
 }
