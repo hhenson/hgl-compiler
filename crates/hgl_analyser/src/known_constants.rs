@@ -416,16 +416,27 @@ impl<'a> Reader<'a> {
                 // The bounded const-input reader normalizes tuples, lists and dictionaries.
                 if matches!(base.ty, Type::Dict { .. }) {
                     self.dictionary_entry(base, index, next, generics)?.kind
+                } else if base.ty == Type::Scalar(Scalar::Str) {
+                    // EXPR-7: an element of a `str` is a `str` of one character.
+                    let ConstantValue::Str(text) = self.scalar(base, next, generics)? else {
+                        return Err(Unread);
+                    };
+                    let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
+                        return Err(Unread);
+                    };
+                    let character = crate::hir::character_at(&text, position).ok_or(Unread)?;
+                    ExprKind::Literal(Value::Str(character))
                 } else {
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
                         return Err(Unread);
                     };
-                    let position = usize::try_from(position).map_err(|_| Unread)?;
                     let (ExprKind::Tuple(entries) | ExprKind::Sequence(entries)) =
                         self.read(base, next, generics)?.kind
                     else {
                         return Err(Unread);
                     };
+                    let position =
+                        crate::hir::resolve_index(position, entries.len()).ok_or(Unread)?;
                     entries.into_iter().nth(position).ok_or(Unread)?.kind
                 }
             }

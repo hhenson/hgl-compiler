@@ -105,9 +105,9 @@ integration_test a_tuple_of_a_pack {
 export channel outcomes(send: result<Piece, error>)
 export native adaptor sink serves outcomes
 
-# What a provider offers is the program's delta before it is queued. Nothing
-# calls these yet (CSVC-11, CSVC-20), so each offer is made and dropped. A
-# provider throws in its `start` where one is not taken as it should be.
+# What a provider offers is the program's delta before it is queued (CSVC-11,
+# CSVC-20). A provider throws in its `start` where one is not taken as it
+# should be. Its offers are all made before the call takes the first.
 struct Board {
     levels: list<Level>
     last: Level?
@@ -127,6 +127,7 @@ export native adaptor lister serves level_list
 export channel held() -> atomic<Piece?>
 export native adaptor holder serves held
 
+# CSVC-39: nothing calls these here, so each offer is made and dropped.
 integration_test offers_of_deltas {
     bind describing
     bind describer
@@ -140,6 +141,127 @@ integration_test offers_of_deltas {
     bind channels::ear{answers: "1"}
     bind channels::rest
     assert texts(run{length: 30s} channels::listened()) == ["1 high, 2 low; 7 high; a; 4 low; 3 high, 4 low; 5 high"]
+}
+
+# SVC-16, CSVC-20: what a call of each receives, one arrival in a cycle. An
+# offer joins the last arrival where the two name no part in common. A node
+# whose `when` does not ask for a field runs where it goes too.
+fn said(piece: Piece) -> str {
+    when valid([]) {
+        let id = if valid(piece.id) { convert<str>(piece.id) } else { "-" }
+        let level = if valid(piece.level) { convert<str>(piece.level) } else { "-" }
+        return id + " " + level
+    }
+}
+# A dictionary has no fixed order, so its keys are asked for one by one.
+fn by_key(all: dict<i64, str>) -> str {
+    when modified(all) {
+        var parts: list<str> = ["none", "none"]
+        for key, text in all { parts[key - 1] = text }
+        return "1: " + parts[0] + ", 2: " + parts[1]
+    }
+}
+fn all_said(all: dict<i64, Piece>) -> str => by_key(map(said, all))
+adaptor piecing serves channels::heard { channels::heard = all_said(pieces()) }
+integration_test pieces_by_key {
+    bind piecing
+    bind piecer
+    bind channels::hearing
+    bind channels::ear{answers: "3"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["1: 1 low, 2: 2 low", "1: 1 high, 2: none", "1: - high, 2: none"]
+}
+# SVC-16 item 7: a list of the deltas. Each names a key again, so none join.
+fn changes(all: atomic<list<delta<dict<i64, Piece>>>>) -> str {
+    when {
+        var text = ""
+        for change in all {
+            var count = 0
+            for key, piece in change.updated { count += 1 }
+            for key in change.removed { text = text + format("{} gone, ", key) }
+            text = text + format("{} set; ", count)
+        }
+        return text
+    }
+}
+adaptor bursting serves channels::heard { channels::heard = changes(burst(pieces())) }
+integration_test a_burst_of_deltas {
+    bind bursting
+    bind piecer
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["2 set; 2 gone, 1 set; 1 set; "]
+}
+# CSVC-11: the three come to one key with one field.
+adaptor conflating serves channels::heard { channels::heard = all_said(conflate(pieces())) }
+integration_test deltas_that_merge {
+    bind conflating
+    bind piecer
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["1: - high, 2: none"]
+}
+# The second and the third offer join, and so do the fourth and the fifth.
+fn board_said(board: Board, piece: str) -> str {
+    when valid(board.levels) && valid(piece) && valid(board.note) {
+        let last = board.last
+        let level = if !valid(last) { "-" } else { if last == null { "null" } else { convert<str>(last) } }
+        return format("{} {} {} {}", board.levels, level, piece, board.note)
+    }
+}
+fn whole_board(board: Board) -> str => board_said(board, said(board.piece))
+adaptor boarding serves channels::heard { channels::heard = whole_board(boards()) }
+integration_test fields_of_a_struct {
+    bind boarding
+    bind boarder
+    bind channels::hearing
+    bind channels::ear{answers: "3"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["[low, high] high 4 low a", "[high] null 4 high a", "[high] - - high b"]
+}
+fn level_said(level: Level?) -> str { when { return if level == null { "null" } else { convert<str>(level) } } }
+adaptor choosing serves channels::heard { channels::heard = level_said(chosen()) }
+integration_test a_nullable {
+    bind choosing
+    bind chooser
+    bind channels::hearing
+    bind channels::ear{answers: "2"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["high", "null"]
+}
+fn held_said(piece: atomic<Piece?>) -> str {
+    when { return if piece == null { "null" } else { convert<str>(piece.id) + " " + convert<str>(piece.level) } }
+}
+adaptor holding serves channels::heard { channels::heard = held_said(held()) }
+integration_test an_atomic_nullable {
+    bind holding
+    bind holder
+    bind channels::hearing
+    bind channels::ear{answers: "2"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["9 low", "null"]
+}
+fn set_said(levels: set<Level>) -> str { when { return format("{}", levels) } }
+adaptor setting serves channels::heard { channels::heard = set_said(level_set()) }
+integration_test members_of_a_set {
+    bind setting
+    bind setter
+    bind channels::hearing
+    bind channels::ear{answers: "2"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["{low,}", "{high,}"]
+}
+fn list_said(levels: list<Level>) -> str { when { return format("{}", levels) } }
+adaptor listing serves channels::heard { channels::heard = list_said(level_list()) }
+integration_test positions_of_a_list {
+    bind listing
+    bind lister
+    bind channels::hearing
+    bind channels::ear{answers: "2"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["[low, high]", "[high]"]
 }
 
 # eval-run: compiler, 0 tests: Emitted conversions, at any depth, of what crosses between a call and a native provider, and its offers of deltas (SVC-30, TYPE-16, CSVC-20, #2483)

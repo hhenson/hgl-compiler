@@ -72,9 +72,9 @@ const TESTS: &[Test] = &[
     Test {
         name: "demo::passes",
         body: |test| {
-            test.eval(at(10), |w| counts(w, 0))?;
+            test.eval::<i64>(at(10), |w| counts(w, 0))?;
             // A run with no result.
-            test.eval(at(11), |w| {
+            test.eval::<()>(at(11), |w| {
                 w.node::<Counts>(0, ());
             })
         },
@@ -82,18 +82,35 @@ const TESTS: &[Test] = &[
     Test {
         name: "demo::fails",
         body: |test| {
-            test.eval(at(20), |w| counts(w, 0))?;
-            test.eval(at(21), |w| counts(w, 2))?;
-            test.eval(at(22), |w| counts(w, 0))
+            test.eval::<i64>(at(20), |w| counts(w, 0))?;
+            test.eval::<i64>(at(21), |w| counts(w, 2))?;
+            test.eval::<i64>(at(22), |w| counts(w, 0))
         },
     },
     Test {
         name: "demo::a_node_panics",
-        body: |test| test.eval(at(30), |w| counts(w, 9)),
+        body: |test| test.eval::<i64>(at(30), |w| counts(w, 9)),
     },
     Test {
         name: "demo::its_wiring_panics",
-        body: |test| test.eval(at(40), |_| panic!("no graph")),
+        body: |test| test.eval::<()>(at(40), |_| panic!("no graph")),
+    },
+    Test {
+        name: "demo::traces",
+        body: |test| {
+            test.eval::<bool>(at(50), |w| {
+                let x = w.replay(vec![(0, true), (2, false)]);
+                w.result(x);
+            })?;
+            test.eval::<i64>(at(51), |w| {
+                let x = w.replay(vec![(0, i64::MIN), (7, -1)]);
+                w.result(x);
+            })
+        },
+    },
+    Test {
+        name: "demo::its_result_is_no_bool",
+        body: |test| test.eval::<bool>(at(60), |w| counts(w, 0)),
     },
 ];
 
@@ -119,7 +136,10 @@ fn a_record_has_the_runs_of_each_test() {
          failed 1 21 demo.hgl:3: demo.past_the_last, in run of `counts`\n\
          start 2\neval 2 30\ncell 2 1 1\ncell 2 2 2\ncell 2 3 3\nbroke 2 -\n\
          failed 2 30 demo.hgl:2: engine.panic, in run of `counts`: a node\\npanicked\n\
-         start 3\neval 3 40\nfailed 3 40 panicked: no graph\n"
+         start 3\neval 3 40\nfailed 3 40 panicked: no graph\n\
+         start 4\neval 4 50\ncell 4 0 true\ncell 4 2 false\nended 4\n\
+         eval 4 51\ncell 4 0 -9223372036854775808\ncell 4 7 -1\nended 4\npassed 4\n\
+         start 5\neval 5 60\nfailed 5 60 panicked: the result has another type\n"
     );
 }
 

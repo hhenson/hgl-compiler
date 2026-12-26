@@ -127,3 +127,62 @@ const fn f(flag: bool, p: P, x: i64?) -> tuple<date, Side, i64, i64, bool, list<
         assert_eq!(emitted.reported, [""; 0], "{name}");
     }
 }
+
+/// EXPR-2, CTRL-10 (#3078): a block or an `if` that runs statements and does
+/// not return is a lambda called in its place. An arm that returns after it
+/// would stand before the whole statement, ahead of what the block raises or
+/// assigns, so it leaves the function unwritten.
+#[test]
+fn an_arm_that_returns_is_not_evaluated_before_a_block_that_runs_statements() {
+    let declined = "does not write a block or an `if` that returns, as a value yet";
+    for (name, function) in [
+        (
+            "wrong_failure",
+            "errors { \"m.boom\" }
+const fn boom() -> i64
+    expect false raises \"m.boom\"
+=> 1
+const fn wrong_failure(flag: bool) -> i64 =>
+    ({
+        let a = boom()
+        a
+    }) + (if flag { return 10 } else { 1 })",
+        ),
+        (
+            "wrong_mutation",
+            "const fn wrong_mutation(flag: bool) -> i64 {
+    var x = 1
+    return ({
+        x = 20
+        x
+    }) + (if flag { return x } else { 1 })
+}",
+        ),
+        (
+            "an `if` whose arm runs statements",
+            "const fn f(flag: bool, other: bool) -> i64 {
+    var x = 1
+    return (if other {
+        x = 20
+        x
+    } else { 2 }) + (if flag { return x } else { 1 })
+}",
+        ),
+        (
+            "an entry of a tuple",
+            "const fn f(flag: bool) -> tuple<i64, i64> {
+    var x = 1
+    return ({
+        x = 20
+        x
+    }, if flag { return (0, x) } else { 1 })
+}",
+        ),
+    ] {
+        let emitted = emit(&[("m.hgl", &format!("module m\n{function}\n"))]);
+        let [report] = emitted.reported.as_slice() else {
+            panic!("{name}: {:?}", emitted.reported);
+        };
+        assert!(report.contains(declined), "{name}: {report}");
+    }
+}

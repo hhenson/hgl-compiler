@@ -51,6 +51,8 @@ mod collection_operations;
 mod composite_entries;
 #[path = "emit/core_filters.rs"]
 mod core_filters;
+#[path = "emit/elements.rs"]
+mod elements;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/fixed_lists.rs"]
@@ -67,8 +69,12 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/negative_indices.rs"]
+mod negative_indices;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
+#[path = "emit/out_places.rs"]
+mod out_places;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]

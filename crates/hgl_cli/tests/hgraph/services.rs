@@ -367,6 +367,104 @@ fn a_published_struct_or_list_runs_on_the_sdk() {
     );
 }
 
+/// SVC-51, EXPR-9 (#3152): a `publish` whose argument is a struct literal
+/// constructed at the call site sets the node's input endpoint for each field.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_published_struct_literal_at_the_call_runs_on_the_sdk() {
+    runs(
+        "demo.publish_struct_literal",
+        r#"module demo.publish_struct_literal
+
+export struct Out {
+    n: i64
+    s: str
+}
+export publish place(output: Out)
+export feed got() -> str
+
+fn got_of(o: dict<requestor_id, Out>) -> str {
+    when modified(o) {
+        var t = ""
+        for id, d in delta_value(o).updated {
+            if valid(o[id].n) && valid(o[id].s) { t = t + convert<str>(o[id].n) + o[id].s }
+        }
+        return t
+    }
+}
+export adaptor imp serves place, got { got = got_of(place.output) }
+
+fn direct(n: i64, s: str) -> str {
+    place(Out(n: n, s: s))
+    return got()
+}
+
+fn inc(x: i64) -> i64 { when { return x + 10 } }
+fn node_and_constant(n: i64) -> str {
+    place(Out(n: inc(n), s: "k"))
+    return got()
+}
+
+struct WithDict {
+    n: i64
+    d: dict<str, i64>
+}
+publish place_dict(output: WithDict)
+feed got_dict() -> str
+fn got_dict_of(o: dict<requestor_id, WithDict>) -> str {
+    when modified(o) {
+        var t = ""
+        for id, d in delta_value(o).updated {
+            if valid(o[id].n) && valid(o[id].d) {
+                for k, v in o[id].d {
+                    t = t + format("{}:{}={}", o[id].n, k, v)
+                }
+            }
+        }
+        return t
+    }
+}
+adaptor imp_dict serves place_dict, got_dict { got_dict = got_dict_of(place_dict.output) }
+fn direct_dict(n: i64, d: dict<str, i64>) -> str {
+    place_dict(WithDict(n: n, d: d))
+    return got_dict()
+}
+
+# Reproducer from #3152.
+test t_direct {
+    bind imp
+    assert eval direct(n: [0us: 1], s: [0us: "a", 5us: "b"]) == [0us: "", 1us: "1a", 6us: "1b"]
+}
+
+# One field from a node and one constant field.
+test t_node_and_constant {
+    bind imp
+    assert eval node_and_constant(n: [0us: 1, 5us: 2]) == [0us: "", 1us: "11k", 6us: "12k"]
+}
+
+# `n` ticks alone later.
+test t_n_ticks_alone_later {
+    bind imp
+    assert eval direct(n: [0us: 1, 5us: 2], s: [0us: "a"]) == [0us: "", 1us: "1a", 6us: "2a"]
+}
+
+# `s` arrives later than `n`.
+test t_s_arrives_later {
+    bind imp
+    assert eval direct(n: [0us: 1], s: [5us: "a"]) == [0us: "", 1us: "", 6us: "1a"]
+}
+
+# Struct literal with a dictionary field (exercises `PublishKeyed`).
+test t_struct_with_dict_literal {
+    bind imp_dict
+    assert eval direct_dict(n: [0us: 1], d: [0us: {"a": 2}, 5us: {"a": 3}]) ==
+        [0us: "", 1us: "1:a=2", 6us: "1:a=3"]
+}
+"#,
+        5,
+    );
+}
+
 /// SVC-52 item 5, SVC-53 item 7, TYPE-11, END-9: a window that is published,
 /// alone and inside an entry, at once and through a feedback.
 #[test]

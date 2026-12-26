@@ -1,0 +1,291 @@
+//! `x[i]` of a `str`, of a `bytes` and of a window in a graph (EXPR-7,
+//! GEN-19d, GEN-19e, GEN-20b, GEN-21a condition 7; hgl_spec#634,
+//! hgl-compiler#2935): what it gives, what is refused, and that no
+//! candidate of a program's reads one.
+//!
+//! A source with `#!` comments says what is reported of each line, and
+//! nothing else is (`common::marked`).
+
+use hgl_analyser::hir::{ExprKind, Node, ValueCategory, walk_statement_nodes};
+
+use super::common::{Checked, body, marked};
+
+/// The type and the category of each bracket read in the function `name` of
+/// module `m`, in written order.
+fn reads(checked: &Checked, name: &str) -> Vec<(String, ValueCategory)> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body(checked, name).statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && matches!(value.kind, ExprKind::Index { .. })
+        {
+            found.push((value.ty.to_string(), value.category));
+        }
+    });
+    found
+}
+
+/// EXPR-7: an element of a `str` is a `str`, and one of a `bytes` an `i64`,
+/// by any `i64` index, constant or not. One out of range is no error where it
+/// is compiled, since the type says no length.
+#[test]
+fn an_element_of_text_or_bytes_has_its_type_in_value_code() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Line {
+    text: str
+    data: bytes
+}
+const LAST: i64 = -1
+const fn letters(text: str, at: i64) -> list<str> => [text[0], text[-1], text[LAST], text[at], "abc"[3], text[0][0]]
+const fn octets(data: bytes, at: i64) -> list<i64> => [data[0], data[-1], data[LAST], data[at], convert<bytes>("PING")[9]]
+const fn nested(lines: list<Line>, by_name: dict<str, str>) -> str => lines[0].text[-1] + by_name["a"][0]
+const fn summed(line: Line) -> i64 => line.data[0] + 1
+const fn by_name(text: str, data: bytes) -> str => getitem_(text, getitem_(data, -1))
+const fn generic<T>(value: T) -> T => value
+const fn of_a_call(text: str) -> str => generic(text)[0]
+fn in_a_hook(text: str, data: bytes) -> str {
+    state seen: str = "seen"
+    when modified(text) && valid(data) { return text[data[0]] + seen[-1] }
+}
+const fn wrong_result(data: bytes) -> str => data[0] #! type/type.mismatch EXPR-5
+const fn wrong_index(text: str, data: bytes) -> str {
+    let one = text["a"] #! type/type.mismatch EXPR-5
+    let two = data[1.0] #! type/type.mismatch EXPR-5
+    return getitem_(text, "a") #! type/type.mismatch EXPR-5
+}
+const fn number(count: i64) -> i64 => count[0] #! type/type.mismatch EXPR-7
+"#,
+    )]);
+    let value = |ty: &str| (ty.to_string(), ValueCategory::Value);
+    assert_eq!(reads(&checked, "letters"), vec![value("str"); 7]);
+    assert_eq!(reads(&checked, "octets"), vec![value("i64"); 5]);
+    let message = &checked.findings.last().expect("a finding").message;
+    assert_eq!(
+        message,
+        "this is `i64`. Brackets read a list, a tuple, a `str`, a `bytes`, a window, or a dictionary"
+    );
+}
+
+/// GEN-21a, condition 7: of a connection each is one too, and the index may be
+/// a connection, of an ordinary value among them.
+#[test]
+fn an_element_of_a_connection_is_a_connection() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+const WORD: str = "abc"
+fn kept(price: f64) -> rolling_window<f64, 3, 2> {
+    when { return price }
+}
+fn letter(word: str, i: i64) -> str => word[i]
+fn fixed(word: str) -> str => word[-1]
+fn octet(data: bytes, i: i64) -> i64 => data[i]
+fn of_a_constant(i: i64) -> str => WORD[i]
+fn newest(price: f64) -> f64 => kept(price)[-1]
+fn held(price: f64, i: i64) -> f64 {
+    let window = kept(price)
+    return window[i]
+}
+fn given(window: rolling_window<list<i64>, 5s, 0s>) -> list<i64> => window[0]
+fn by_name(word: str) -> str => getitem_(word, 0)
+"#,
+    )]);
+    for (name, ty) in [
+        ("letter", "str"),
+        ("fixed", "str"),
+        ("octet", "i64"),
+        ("of_a_constant", "str"),
+        ("newest", "f64"),
+        ("held", "f64"),
+        ("given", "list<i64>"),
+        ("by_name", "str"),
+    ] {
+        let expected = [(ty.to_string(), ValueCategory::Connection)];
+        assert_eq!(reads(&checked, name), expected, "{name}");
+    }
+}
+
+/// GEN-7: in a generic body the instance says what the brackets read.
+#[test]
+fn an_element_of_a_type_parameter_is_read_in_each_instance() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn head<T, V>(value: T, like: V) -> V => value[0]
+const fn uses(text: str, data: bytes) -> str {
+    let octet: i64 = head(data, 0)
+    return head(text, "")
+}
+fn tail<T>(value: T) -> str => value[-1]
+fn lifted(word: str) -> str => tail(word)
+"#,
+    )]);
+}
+
+/// GEN-19e: value code reads the element of the value a `T?` or a `result`
+/// has. In composition a connection of one rejects (condition 3, ERR-15),
+/// but where a null test has proved it (ERR-12).
+#[test]
+fn a_nullable_is_read_in_value_code_and_not_of_a_connection() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Line {
+    text: str
+    note: str?
+}
+const fn text(maybe: str?) -> str => maybe[0]
+const fn data(maybe: bytes?) -> i64 => maybe[-1]
+const fn named(maybe: str?) -> str => getitem_(maybe, 0)
+const fn outcome(given: result<str, error>) -> str => given[0]
+const fn both(given: result<bytes?, error>) -> i64 => given[0]
+fn hook(maybe: str?) -> str {
+    when modified(maybe) { return maybe[0] }
+}
+fn proved(maybe: str?) -> str => if maybe != null { maybe[0] } else { "" }
+fn of_a_constant(i: i64, const maybe: str?) -> str => maybe[i]
+fn read(word: str) -> result<str, error> { when { return ok(word) } }
+fn lifted_text(maybe: str?) -> str => maybe[0] #! type/type.mismatch GEN-19
+fn lifted_data(i: i64, maybe: bytes?) -> i64 => maybe[i] #! type/type.mismatch GEN-19
+fn lifted_name(maybe: str?) -> str => getitem_(maybe, 0) #! type/type.mismatch GEN-19
+fn of_a_field(line: Line) -> str => line.note[0] #! type/type.mismatch GEN-19
+fn of_a_result(word: str) -> str => read(word)[0] #! type/type.mismatch GEN-19
+fn of_both(given: result<bytes?, error>) -> i64 => given[0] #! type/type.mismatch GEN-19
+"#,
+    )]);
+    assert_eq!(
+        checked.findings[0].message,
+        "this is a connection of `str?`, and an element is read from a `str`: read it in a \
+         node, which says what a null or a failure does"
+    );
+}
+
+/// GEN-7, GEN-19e: an instance that makes the generic base a connection of a
+/// `str?` rejects, and one that makes it an ordinary value does not.
+#[test]
+fn a_nullable_connection_of_an_instance_is_refused_there() {
+    let source = |call: &str| {
+        format!(
+            "module m\nfn first<T>(value: T) -> str => value[0]\nconst WORD: str? = \"ab\"\n\
+             fn graph(word: str, maybe: str?) -> str => {call}\n"
+        )
+    };
+    marked(&[("m.hgl", &source("first(word)"))]);
+    let refused = source("first(maybe) #! type/type.mismatch GEN-19");
+    marked(&[("m.hgl", &refused)]);
+}
+
+/// GEN-20b, EXPR-3: an element of a `str` or a `bytes`, and in a graph one of a
+/// window, is read-only, whatever holds the value and whichever way it is
+/// written to.
+#[test]
+fn an_element_of_text_bytes_or_a_window_is_never_assigned() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Line { text: str }
+const fn set_to(var letter: str) { letter = "A" }
+const fn add(var octet: i64) { octet += 1 }
+const fn values(given: str, octets: bytes, line: Line) -> str {
+    var text = given
+    var data = octets
+    var next = line
+    var maybe: str? = given
+    text[0] = "A" #! name/binding.immutable GEN-20
+    text[0] += "A" #! name/binding.immutable GEN-20
+    set_to(text[0]) #! name/binding.immutable GEN-20
+    data[0] = 1 #! name/binding.immutable GEN-20
+    data[0] += 1 #! name/binding.immutable GEN-20
+    add(data[-1]) #! name/binding.immutable GEN-20
+    next.text[0] = "A" #! name/binding.immutable GEN-20
+    maybe[0] = "A" #! name/binding.immutable GEN-20
+    given[0] = "A" #! name/binding.immutable GEN-20
+    return text
+}
+fn hook(word: str) -> str {
+    inject out
+    state seen: str = "a"
+    when {
+        seen[0] = "A" #! name/binding.immutable GEN-20
+        out[0] = "A" #! name/binding.immutable GEN-20
+    }
+}
+fn graph(word: str, price: f64, window: rolling_window<f64, 3>) -> rolling_window<f64, 3> {
+    var letters = word
+    var next = window
+    letters[0] = word #! name/binding.immutable GEN-20
+    next[0] = price #! name/binding.immutable GEN-20
+    next[-1] += price #! name/binding.immutable GEN-20
+    return next
+}
+fn held(price: f64) -> rolling_window<f64, 3> {
+    inject out
+    when {
+        out = price
+        var copy_ = out
+        copy_[0] = 1.0
+    }
+}
+"#,
+    )]);
+}
+
+/// GEN-19d, GEN-38: a candidate of `getitem_` or `setitem_` for one of these
+/// types, or for the `T?` or the `result` of one, is refused where it is
+/// declared. One whose first parameter is a type parameter alone is accepted,
+/// and reads none of them.
+#[test]
+fn no_candidate_of_a_program_reads_text_bytes_or_a_window() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn getitem_(container: str, key: i64) -> str => "" #! operator/impl.index GEN-38
+impl const fn getitem_(container: str, key: str) -> str => "" #! operator/impl.index GEN-38
+impl const fn getitem_(container: bytes, key: i64) -> i64 => 0 #! operator/impl.index GEN-38
+impl const fn getitem_(container: str?, key: i64?) -> str => "" #! operator/impl.index GEN-38
+impl const fn getitem_(container: result<bytes, error>, key: i64) -> i64 => 0 #! operator/impl.index GEN-38
+impl fn getitem_(container: rolling_window<f64, 3>, key: i64) -> f64 { when { return 0.0 } } #! operator/impl.index GEN-38
+impl fn getitem_<T, N, M>(container: rolling_window<T, N, M>, key: str) -> i64 { when { return 0 } } #! operator/impl.index GEN-38
+"#,
+    )]);
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn getitem_<C>(container: C, key: i64) -> bool => true
+const fn letter(text: str) -> str => text[0]
+const fn named(text: str) -> str => getitem_(text, 0)
+const fn octet(maybe: bytes?) -> i64 => getitem_(maybe, 0)
+const fn whole(count: i64) -> bool => getitem_(count, 0)
+fn lifted(word: str) -> str => getitem_(word, 0)
+fn newest(window: rolling_window<f64, 3>) -> f64 => getitem_(window, -1)
+"#,
+    )]);
+    for name in ["letter", "named", "octet", "lifted", "newest"] {
+        assert_eq!(reads(&checked, name).len(), 1, "{name}");
+    }
+}
+
+/// GEN-19a, FN-1: a constant expression reads one, and a constant index outside
+/// a text whose characters are known fails there (UNIT-13).
+#[test]
+fn a_constant_is_an_element_of_one() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const NAME: str = "né"
+const DATA: bytes = convert<bytes>("PING")
+const LAST: str = NAME[-1]
+const FIRST: str = NAME[0][0]
+const OCTET: i64 = DATA[0]
+const LETTER: str = "abc"[1]
+const fn by_letter<const L: str>() -> str => L
+const fn is_last() -> str => by_letter<NAME[-1]>()
+const fn only<const L: str>() -> str requires L == "é" => L
+const fn valued() -> str => only<NAME[-1]>()
+const fn other() -> str => only<NAME[0]>() #! constraint/requires.unmet GEN-3
+const BAD: str = NAME[2] #! type/constant.failure UNIT-13
+const BELOW: str = NAME[-3] #! type/constant.failure UNIT-13
+"#,
+    )]);
+}

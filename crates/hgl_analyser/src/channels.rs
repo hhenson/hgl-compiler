@@ -20,7 +20,7 @@ use crate::body::terms::{Head, Hook, Primitive};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, Use};
 use crate::forms::native_hooks;
-use crate::ordinary::is_ordinary;
+use crate::ordinary::{Ask, never};
 use crate::program::{Binding, Declaration, InterfaceKind, Module, Program, Served};
 use crate::services::{Shape, kind_of, reported, sent, signature_of};
 use crate::types::{Signature, Type};
@@ -83,13 +83,8 @@ impl Shape<'_> {
     /// result, whatever its generic arguments, rejects where it is
     /// declared."
     fn carried(&mut self) {
-        for part in [Carried::Sent, Carried::Received] {
-            let Some(ty) = part.of(self.signature) else {
-                continue;
-            };
-            let Some(why) = part.fault(self.program, ty) else {
-                continue;
-            };
+        let carried = carried(self.signature);
+        for (part, ty, why) in faults(self.program, &carried, &types(self.signature)) {
             let at = match part {
                 Carried::Sent => self.sent().next().map(|sent| self.sent_type_at(sent)),
                 Carried::Received => self.body.root(Slot::Result).map(|result| self.at(result)),
@@ -130,29 +125,75 @@ impl Carried {
             Carried::Received => signature.result.as_ref(),
         }
     }
+}
 
-    /// Why a channel does not carry `ty` here: "written with no
-    /// `rolling_window` and no `signal` at any depth, the argument of a
-    /// `delta` aside (TYPE-12), and the parameter's is no `T?` of a T that
-    /// is no ordinary value type (TYPE-14)". `None` where it does, and
-    /// where only a generic argument says.
-    fn fault(self, program: &Program, ty: &Type) -> Option<&'static str> {
-        let written_with = |part: &dyn Fn(&Type) -> bool| {
-            ty.any_part_within(part, &|_| false, &|part| !matches!(part, Type::Delta(_)))
-        };
-        if written_with(&|part| matches!(part, Type::RollingWindow { .. })) {
-            return Some("a `rolling_window` is published one value at a time, and is not sent");
+/// What a channel carries: each type, and where.
+type Carries<'t> = Vec<(Carried, &'t Type)>;
+
+/// The types that the channel of `signature` carries.
+fn carried(signature: &Signature) -> Carries<'_> {
+    [Carried::Sent, Carried::Received]
+        .into_iter()
+        .filter_map(|part| Some((part, part.of(signature)?)))
+        .collect()
+}
+
+/// The types among `carried` that a channel does not carry, and why:
+/// "written with no `rolling_window` and no `signal` at any depth, the
+/// argument of a `delta` aside (TYPE-12), and the parameter's is no `T?` of a
+/// T that is no ordinary value type (TYPE-14)". None where only a generic
+/// argument says.
+///
+/// A pack has one length in the whole channel (GEN-10), which has the types
+/// `beside` too. So each type is asked for lengths that also suit those
+/// before it, and is the one reported where none are left.
+fn faults<'t>(
+    program: &Program,
+    carried: &[(Carried, &'t Type)],
+    beside: &[&Type],
+) -> Vec<(Carried, &'t Type, &'static str)> {
+    let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
+    let signal = |part: &Type| matches!(part, Type::Signal);
+    let mut held: Vec<(&Type, Ask<'_>)> = Vec::new();
+    let mut faults = Vec::new();
+    for &(part, ty) in carried {
+        let mut asks = vec![
+            (
+                (ty, Ask::Without(&window)),
+                "a `rolling_window` is published one value at a time, and is not sent",
+            ),
+            (
+                (ty, Ask::Without(&signal)),
+                "a `signal` holds nothing to send",
+            ),
+        ];
+        if let (Carried::Sent, Type::Nullable(of)) = (part, ty) {
+            asks.push((
+                (of, Ask::Ordinary),
+                "this `?` marks an argument that may be left out, and is part of no value",
+            ));
         }
-        if written_with(&|part| matches!(part, Type::Signal)) {
-            return Some("a `signal` holds nothing to send");
-        }
-        match ty {
-            Type::Nullable(of) if self == Carried::Sent && !is_ordinary(program, of) => {
-                Some("this `?` marks an argument that may be left out, and is part of no value")
+        let before = held.len();
+        for (ask, why) in asks {
+            held.push(ask);
+            // Where those before it leave no lengths, it is judged alone. That
+            // adds no other report: lengths that suit all of them suit it.
+            if never(program, &held, beside) || (before > 0 && never(program, &held[before..], &[]))
+            {
+                // What no lengths give is not asked together with the rest.
+                held.truncate(before);
+                faults.push((part, ty, why));
+                break;
             }
-            _ => None,
         }
     }
+    faults
+}
+
+/// The types that the channel of `signature` declares.
+fn types(signature: &Signature) -> Vec<&Type> {
+    let parameters = signature.parameters.iter().map(|parameter| &parameter.ty);
+    parameters.chain(&signature.result).collect()
 }
 
 /// The report of a type a channel does not carry, at `at`; `what` has it.
@@ -177,19 +218,20 @@ pub(crate) fn instance_fault(
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Option<Diagnostic> {
     let signature = signature_of(program, id)?;
-    [Carried::Sent, Carried::Received]
+    let written = carried(signature);
+    if !faults(program, &written, &types(signature)).is_empty() {
+        return None;
+    }
+    let given: Vec<(Carried, Type)> = written
         .into_iter()
-        .find_map(|part| {
-            let written = part.of(signature)?;
-            if part.fault(program, written).is_some() {
-                return None;
-            }
-            let ty = project(written)?;
-            let why = part.fault(program, &ty)?;
-            let name = &program.modules[id.0].declarations[id.1].name;
-            let what = format!("the {} of this `{name}`", part.as_str());
-            Some(carried_report(at, &what, &ty, why))
-        })
+        .filter_map(|(part, ty)| Some((part, project(ty)?)))
+        .collect();
+    let types: Vec<&Type> = given.iter().map(|(_, ty)| ty).collect();
+    let given: Carries<'_> = given.iter().map(|(part, ty)| (*part, ty)).collect();
+    let (part, ty, why) = faults(program, &given, &types).into_iter().next()?;
+    let name = &program.modules[id.0].declarations[id.1].name;
+    let what = format!("the {} of this `{name}`", part.as_str());
+    Some(carried_report(at, &what, ty, why))
 }
 
 // ---- The channels an adaptor calls ----

@@ -88,6 +88,27 @@ The language is exactly GEN-14; only the stage that applies it differs.
 A bare name as a generic argument, as in `list<T, N>`, is read as a type.
 Whether it names a type or a constant is also the analyser's to say.
 
+## A slice or a qualified name
+
+`xs[a:b:c]` is a `SliceExpr`, beside `IndexExpr` (EXPR-35). In brackets
+`a::b` is also how a name of a module is written (UNIT-2):
+
+- Where `a` is an import alias and a name stands on each side, `a::b` is
+  the name. Aliases stand at the head of the file, so the parser knows
+  them. A documentation example is given those of its file (SDOC-9).
+- Anywhere else directly in the brackets the `::` is the slice's, also
+  between angle brackets that then compare: `xs[a<b::c>(d)]` is the slice
+  from `a<b` on.
+- No `::` is the slice's where the brackets cannot go on yet, before the
+  `{` of a condition, the `(` of a run's target or the body of a function,
+  nor after the name of a type that another name follows.
+- An alias that a parameter or a local hides is still read as the alias,
+  and the analyser rejects it (`alias.unknown`). `xs[a: :b]` is the slice
+  whatever `a` is (#2936).
+
+A slice is no place: `xs[1:3] = ys` is reported at the first colon, and
+the statement becomes an `Error` node.
+
 ## Value types
 
 The grammar's `value_type` is parsed as `type`. Which types are value types
