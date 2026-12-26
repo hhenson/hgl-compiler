@@ -1,0 +1,396 @@
+module field_pack_guards.deferred
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+const POINT: Point = Point(x: 1, y: 2)
+const KEY: str = "a"
+
+const fn negated<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { let s: i64 = true }
+    }
+    return 0
+}
+
+const fn generic_fields<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) && name == "x" { let s: i64 = true }
+    }
+    return 0
+}
+
+const fn generic_pack_guard<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) { let s: i64 = true }
+    }
+    return 0
+}
+
+const fn nested_fields<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for outer in POINT {
+        for name, value in row {
+            if !(KEY in arg_keys(Ps)) && name == "x" { let s: i64 = true }
+        }
+    }
+    return 0
+}
+
+const fn compared<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if (KEY in arg_keys(Ps)) == false { let s: i64 = true }
+    }
+    return 0
+}
+
+const NEGATED_PRESENT: i64 = negated(a: 1)
+# expect-error(type, "type.mismatch")
+const NEGATED_ABSENT: i64 = negated(b: 1)
+
+const fn negated_text<...Ps>(text: str, args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { let bad = -text }
+    }
+    return 0
+}
+
+const NEGATED_TEXT_PRESENT: i64 = negated_text("s", a: 1)
+# expect-error(operator, "operator.no_candidate")
+const NEGATED_TEXT_ABSENT: i64 = negated_text("s", b: 1)
+
+const GENERIC_PRESENT: i64 = generic_fields<Point>(POINT, a: 1)
+# expect-error(type, "type.mismatch")
+const GENERIC_ABSENT: i64 = generic_fields<Point>(POINT, b: 1)
+
+const GENERIC_PACK_PRESENT: i64 = generic_pack_guard<Point>(POINT, a: 1)
+# expect-error(type, "type.mismatch")
+const GENERIC_PACK_ABSENT: i64 = generic_pack_guard<Point>(POINT, b: 1)
+
+const NESTED_PRESENT: i64 = nested_fields<Point>(POINT, a: 1)
+# expect-error(type, "type.mismatch")
+const NESTED_ABSENT: i64 = nested_fields<Point>(POINT, b: 1)
+
+const COMPARED_PRESENT: i64 = compared(a: 1)
+# expect-error(type, "type.mismatch")
+const COMPARED_EMPTY: i64 = compared()
+
+# Each field pass checks both arms when the guard reads the runtime flag.
+const fn runtime<...Ps>(flag: bool, args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) && flag {
+            # expect-error(type, "type.mismatch")
+            # expect-error(type, "type.mismatch")
+            let s: i64 = true
+        } else {
+            # expect-error(type, "type.mismatch")
+            # expect-error(type, "type.mismatch")
+            let s: bool = 1
+        }
+    }
+    return 0
+}
+
+const NOT_KEY: bool = false
+
+const fn generic_guard_checks<S, ...Ps>(row: S, flag: bool, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        # expect-error(type, "type.mismatch")
+        if !(NOT_KEY in arg_keys(Ps)) { }
+        # expect-error(type, "type.mismatch")
+        if !(NOT_KEY in arg_keys(Ps)) && name == "x" { }
+        if !(KEY in arg_keys(Ps)) && flag {
+            # expect-error(type, "type.mismatch")
+            let s: i64 = true
+        } else {
+            # expect-error(type, "type.mismatch")
+            let s: bool = 1
+        }
+    }
+    return 0
+}
+
+const fn field_key<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(name in arg_keys(Ps)) && name == "x" { let s: i64 = true }
+    }
+    return 0
+}
+
+const FIELD_KEY_PRESENT: i64 = field_key<Point>(POINT, x: 1)
+# expect-error(type, "type.mismatch")
+const FIELD_KEY_ABSENT: i64 = field_key<Point>(POINT, y: 1)
+
+const fn needs_integer<T>(v: T) -> i64 requires T == i64 => 0
+
+const fn declared_checks<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(operator, "operator.no_candidate")
+            let less = v < v
+            # expect-error(constraint, "requires.unmet")
+            let needed = needs_integer(v)
+        }
+    }
+    return 0
+}
+
+const fn nested_declared_checks<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) {
+            if name == "x" {
+                # expect-error(operator, "operator.no_candidate")
+                let less = v < v
+                # expect-error(constraint, "requires.unmet")
+                let needed = needs_integer(v)
+            }
+        }
+    }
+    return 0
+}
+
+# GEN-7j.2: field-name and direct pack guards preserve D2/D3 at declaration.
+const fn field_before_pack<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    for name in row {
+        if name == "x" {
+            if !(KEY in arg_keys(Ps)) {
+                # expect-error(operator, "operator.no_candidate")
+                let less = v < v
+                # expect-error(constraint, "requires.unmet")
+                let needed = needs_integer(v)
+            }
+        }
+        if KEY in arg_keys(Ps) {
+            # expect-error(operator, "operator.no_candidate")
+            let less = v < v
+            # expect-error(constraint, "requires.unmet")
+            let needed = needs_integer(v)
+        }
+    }
+    return 0
+}
+
+operator integer_only(value: i64) -> i64
+impl const fn integer_only(value: i64) -> i64 => value
+
+# GEN-7b.2–3, GEN-10h: a loop-local field type is still generic.
+const fn field_operand<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(operator, "operator.no_candidate")
+            let n = integer_only(value)
+        }
+    }
+    return 0
+}
+
+operator red<T>(f: const fn(T, T) -> T, a: T) -> str
+impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str requires associative(f) => "law"
+operator general_red<T>(f: const fn(T, T) -> T, a: T) -> str
+impl const fn general_red<T>(f: const fn(T, T) -> T, a: T) -> str => "any"
+impl const fn general_red(f: const fn(i64, i64) -> i64, a: i64) -> str requires associative(f) => "law"
+
+# GEN-7b.1, GEN-18b: the formal's unstated law affects operator admission.
+const fn declared_law<...Ps>(f: const fn(i64, i64) -> i64, a: i64, args: ...{Ps}) -> i64 {
+    for name in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            let allowed = general_red(f, a)
+            # expect-error(operator, "operator.no_candidate")
+            let rejected = red(f, a)
+        }
+    }
+    return 0
+}
+
+const fn zero<const N: f64>(x: i64) -> i64 requires N == 0.0 => x
+
+# GEN-3b.5: no combination satisfies the two stated memberships.
+const fn empty_proof<const M: f64, ...Ps>(x: i64, args: ...{Ps}) -> i64 requires M in {0.0} && M in {1.0} {
+    for name in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(constraint, "requires.unmet")
+            let n = zero<M>(x)
+        }
+    }
+    return 0
+}
+
+const fn declared_conversion<N, ...Ps>(args: ...{Ps}) -> i64 requires type(N) in {i64, str} {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(type, "type.mismatch")
+            let n: i64 = N
+        }
+    }
+    return 0
+}
+
+# GEN-7d.1–3: preserve the stated bound when a conversion projects its destination.
+const fn singleton_destination<T, ...Ps>(v: T, args: ...{Ps}) -> i64 requires T in {i64} {
+    for name in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(type, "type.mismatch")
+            let n: T = true
+        }
+    }
+    return 0
+}
+
+abstract struct Shape { name: str }
+
+const fn struct_bound_conversion<T, ...Ps>(v: T, xs: list<T>, args: ...{Ps}) -> i64 requires T is Shape {
+    for name in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            let shape: Shape = v
+            # expect-error(type, "type.mismatch")
+            let n: list<Shape> = xs
+        }
+    }
+    return 0
+}
+
+const fn apply_callback<T>(v: T, f: const fn(T) -> i64) -> i64 => f(v)
+const fn integer_callback(value: i64) -> i64 => value
+
+const fn declared_callback<T, ...Ps>(v: T, args: ...{Ps}) -> i64 requires T in {i64} || T in {str} {
+    for name in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(type, "type.mismatch")
+            let n = apply_callback<T>(v, integer_callback)
+        }
+    }
+    return 0
+}
+
+const fn type_test_exemption<S, T, N, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64
+    requires S in struct && type(N) in {i64, str} {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) {
+            if T is Point {
+                let less = v < v
+                let needed = needs_integer(v)
+                let n: i64 = N
+                if v is Point { }
+            }
+        }
+    }
+    return 0
+}
+
+const fn needs_x<const Name: str, U>(v: U) -> i64 requires Name == "x" => 0
+
+const fn field_requirement<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) && name == "x" { let n = needs_x<name, S>(row) }
+    }
+    return 0
+}
+
+const FIELD_REQUIREMENT: i64 = field_requirement<Point>(POINT, b: 1)
+
+# GEN-7c.5: defer the conjunct that needs the field name and prove the rest.
+const fn needs_x_integer<const Name: str, U>(v: U) -> i64 requires Name == "x" && U == i64 => 0
+
+const fn independent_conjunct<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name in row {
+        if !(KEY in arg_keys(Ps)) && name == "x" {
+            # expect-error(constraint, "requires.unmet")
+            let n = needs_x_integer<name, S>(row)
+        }
+    }
+    return 0
+}
+
+const fn selected_field_requirement<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name in row {
+        if !(KEY in arg_keys(Ps)) && name == "y" { let n = needs_x<name, S>(row) }
+    }
+    return 0
+}
+
+const SKIP_FIELD_REQUIREMENT: i64 = selected_field_requirement<Point>(POINT, a: 1)
+# expect-error(constraint, "requires.unmet")
+const REJECT_FIELD_REQUIREMENT: i64 = selected_field_requirement<Point>(POINT, b: 1)
+
+const fn guarded_name<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            if name == "x" { let n = not_bound() }
+        }
+    }
+    return 0
+}
+
+const SKIP_UNKNOWN: i64 = guarded_name(a: 1)
+# expect-error(name, "name.unknown")
+const READ_UNKNOWN: i64 = guarded_name(b: 1)
+
+# CTRL-16: the enclosing pack may select an arm whose own field guard skips it.
+const fn skipped_nested_name<...Ps>(args: ...{Ps}) -> i64 {
+    for name in POINT {
+        if !(KEY in arg_keys(Ps)) {
+            if name == "z" { let n = also_not_bound() }
+        }
+    }
+    return 0
+}
+
+const SKIP_NESTED_UNKNOWN: i64 = skipped_nested_name(b: 1)
+
+const fn skipped_pending_name<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for outer in POINT {
+        for name in row {
+            if !(KEY in arg_keys(Ps)) {
+                if name == outer && name == "z" { let n = unknown_pending() }
+            }
+        }
+    }
+    return 0
+}
+
+const SKIP_PENDING_UNKNOWN: i64 = skipped_pending_name<Point>(POINT, b: 1)
+
+# A runtime loop binding cannot select an arm.
+const fn runtime_loop_name(items: list<i64>) {
+    for item in items {
+        if item == 0 {
+            # expect-error(name, "name.unknown")
+            let n = unknown_runtime_item()
+        }
+    }
+}
+
+const fn runtime_names<S, ...Ps>(row: S, flag: bool, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) && flag {
+            # expect-error(name, "name.unknown")
+            let n = unbound_then()
+        } else {
+            # expect-error(name, "name.unknown")
+            let n = unbound_else()
+        }
+    }
+    return 0
+}
+
+const fn guarded_type<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { } else { let n: Ps[KEY]? = null }
+    }
+    return 0
+}
+
+const SKIP_MEMBER: i64 = guarded_type(b: 1)
+const READ_MEMBER: i64 = guarded_type(a: 1)
+
+const fn missing_type<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { let n: Ps[KEY]? = null }
+    }
+    return 0
+}
+
+const SKIP_MISSING_TYPE: i64 = missing_type(a: 1)
+# expect-error(type, "pack.name")
+const READ_MISSING_TYPE: i64 = missing_type(b: 1)

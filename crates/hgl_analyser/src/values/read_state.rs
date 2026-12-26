@@ -51,6 +51,8 @@ impl ValueUse {
 pub(super) enum ExpressionFit {
     Value,
     InputPattern,
+    /// TYPE-10: an unsized list parameter accepts a sized block tail.
+    ListParameter,
 }
 
 // ---- Anonymous bodies (FN-7, FN-14) ----

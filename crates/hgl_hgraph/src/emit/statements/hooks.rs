@@ -3,7 +3,7 @@
 
 use super::{Alternatives, Emitter, INDENT, Scope};
 use crate::emit::{losses, nullables, windows};
-use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind};
+use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, ValueKind};
 
 impl Emitter<'_> {
     /// TIME-5, FN-7. Stamp the publication and leave of one return together.
@@ -45,7 +45,7 @@ impl Emitter<'_> {
     ) -> bool {
         match &statement.kind {
             StatementKind::Let { local, bind, value } => {
-                self.declare(scope, *local, Some(*bind), value.typed(), indent, text)
+                self.declare(scope, *local, Some(*bind), value, indent, text)
             }
             StatementKind::If(choice) => self.if_text(scope, choice.as_ref(), depth, text),
             StatementKind::Publish {
@@ -53,7 +53,12 @@ impl Emitter<'_> {
                 change: Change::Whole(value),
             } => {
                 debug_assert!(to.path.is_empty());
-                let Some(result) = self.temporal.as_ref().and_then(|c| c.result.clone()) else {
+                let Some(result) = self
+                    .temporal
+                    .as_ref()
+                    .filter(|_| self.publishing(scope))
+                    .and_then(|c| c.result.clone())
+                else {
                     self.unsupported(
                         statement.at,
                         if to.root.is_some() {
@@ -64,14 +69,16 @@ impl Emitter<'_> {
                     );
                     return false;
                 };
-                let value = value.typed();
                 if nullables::refuses_tuple_delta(self, &result, &value.ty, value.at)
-                    || losses::refuses_lost_field(self, &result, value)
-                    || windows::refuses_whole(self, value)
+                    || value.any_result(&mut |leaf| match &leaf.kind {
+                        ValueKind::Typed(expr) => losses::refuses_lost_field(self, &result, expr),
+                        _ => false,
+                    })
+                    || windows::refuses_value(self, value)
                 {
                     return false;
                 }
-                let written = self.expression(scope, value);
+                let written = self.code_value(scope, value);
                 text.push_str(&self.publish_result(&result, &written, statement.at, indent));
             }
             StatementKind::Leave => text.push_str(&format!("{indent}return;\n")),
@@ -85,7 +92,7 @@ impl<'i> Alternatives<'i> for &'i Choice {
     type Arm = (&'i Block, bool);
 
     fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
-        emitter.if_condition(scope, self.cond.typed())
+        emitter.code_condition(scope, &self.cond)
     }
 
     fn then(self) -> Self::Arm {

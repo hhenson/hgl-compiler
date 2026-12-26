@@ -385,8 +385,9 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/env.rs", 0),
     ("lookup.rs", 0),
     // Slice 6: instance reads.
-    // CTRL-16: an `if` a pack membership guards, as written.
-    ("values/tables.rs", 2),
+    // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
+    // whether a condition asks for a pack key.
+    ("values/tables.rs", 3),
     ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),
@@ -548,6 +549,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("lookup.rs", [0, 2, 0, 0]),
     ("store_keys.rs", [0, 0, 0, 1]),
     ("values.rs", [0, 2, 0, 0]),
+    ("values/attribute_reads.rs", [1, 0, 0, 0]),
     ("values/call_checks.rs", [3, 0, 0, 0]),
     ("values/calls.rs", [2, 0, 0, 0]),
     ("values/children.rs", [4, 0, 0, 0]),
@@ -557,6 +559,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/lifting.rs", [1, 0, 0, 0]),
     ("values/operators.rs", [2, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
+    ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
     ("values/results.rs", [1, 0, 0, 0]),
     ("values/symbols.rs", [2, 0, 0, 0]),
     ("values/type_queries.rs", [2, 0, 0, 0]),

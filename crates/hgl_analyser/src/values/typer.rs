@@ -13,7 +13,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use super::candidates::Selecting;
 use super::env::Env;
@@ -153,6 +153,14 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// Report a declaration check and keep it across a deferred-arm read.
+    pub(super) fn report_branch_admission(&mut self, report: Diagnostic) {
+        if self.modes.admitting_branch() {
+            self.results.record_branch_admission(&report);
+        }
+        self.results.diagnostics.emit(report);
+    }
+
     /// True when the function acknowledges the warning `code` (ERR-10):
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
@@ -187,9 +195,10 @@ impl<'a> Typer<'a> {
         let declaration = env.declaration;
         let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
         Typer {
+            results: Results::new(selecting, diagnostics)
+                .with_warning_reads(&env.module.warning_reads),
             env: Rc::new(env),
             sources: ReadSources::default(),
-            results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
@@ -327,6 +336,15 @@ impl<'a> Typer<'a> {
         Mark {
             results: self.results.mark(),
             patterns: self.env.program.pattern_mark(),
+            // A cold test query (TYPE-18) may have no declaration.
+            requirement_uses: self.env.declaration.owner.map_or(0, |owner| {
+                self.env
+                    .program
+                    .requirement_uses
+                    .borrow()
+                    .get(&owner)
+                    .map_or(0, crate::program_tables::RequirementUses::mark)
+            }),
             reported_parts: self.env.program.reported_parts.borrow().len(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
@@ -354,6 +372,12 @@ impl<'a> Typer<'a> {
     pub(super) fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
         self.env.program.restore_patterns(mark.patterns);
+        // GEN-16i: only the chosen reading states uses of requirements.
+        if let Some(owner) = self.env.declaration.owner {
+            self.env
+                .program
+                .restore_requirement_uses(owner, mark.requirement_uses);
+        }
         // OPS-2, GEN-7: a part a taken-back reading reported is no
         // report the declaration made.
         self.env
@@ -584,6 +608,8 @@ pub(super) struct Selected<'e> {
 pub(super) struct Mark {
     /// The reading's result and diagnostic checkpoint.
     pub(super) results: ResultsMark,
+    /// GEN-16i: the insertion checkpoint for this declaration.
+    requirement_uses: usize,
     /// Deferred module patterns before the reading (FMT-3).
     pub(super) patterns: usize,
     /// How many parts the declaration's readings have reported

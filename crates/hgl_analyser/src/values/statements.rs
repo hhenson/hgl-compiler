@@ -16,12 +16,13 @@ use super::control::{Outcome, ValueUse};
 use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::{ordinary_place, struct_with_a_window};
+use super::held::{held_type, ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output};
 use super::modes::{CapturePlace, Modes};
+use super::operands::written_null;
 use crate::hir::{
-    BinaryOperator, Body, Expr, ExprKind, Hook, Local, Node, NodeMut, Stmt, Value, ValueCategory,
-    walk_statement_nodes, walk_statement_nodes_mut,
+    BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, Value,
+    ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
 };
 use crate::program::{DeclarationKind, Injectable, LocalKind};
 use crate::program_tables::Entry;
@@ -813,6 +814,9 @@ impl<'a> Typer<'a> {
         };
         let at = Location::new(self.env.file, name.span);
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
+        if annotation.is_none() {
+            self.record_inferred_held_local(local, value.as_ref());
+        }
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
@@ -859,6 +863,35 @@ impl<'a> Typer<'a> {
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }
+    }
+
+    /// GEN-7d, TYPE-14: remember when a nullable inferred hook local
+    /// reads a non-nullable held payload in at least one instance.
+    fn record_inferred_held_local(&mut self, local: LocalId, value: Option<&Expr>) {
+        if self.modes.hook().is_some()
+            && matches!(self.flow.locals()[local].ty, Type::Nullable(_))
+            && value
+                .and_then(Expr::local_read)
+                .is_some_and(|source| self.held_read_rejects_null(source))
+        {
+            self.flow.record_held_null_rejection(local);
+        }
+    }
+
+    /// GEN-7d, TYPE-14: check each admitted held type of the input, or
+    /// reuse the result for a local that already reads it.
+    fn held_read_rejects_null(&self, source: LocalId) -> bool {
+        self.flow.rejects_held_null(source)
+            || self.is_temporal_input(source)
+                && self
+                    .atomic_input_projections(&self.flow.locals()[source].ty)
+                    .iter()
+                    .any(|ty| {
+                        !matches!(
+                            held_type(self.env.program, ty.omission_removed()),
+                            Type::Nullable(_) | Type::Unknown
+                        )
+                    })
     }
 
     /// EXPR-3: "`let` is immutable; `var` may be assigned within the
@@ -1025,7 +1058,19 @@ impl<'a> Typer<'a> {
             // TIME-7: an assignment to `out` publishes to the result.
             None if is_out => self.published(&value, &target, "the node's result").0,
             None => {
-                let value = self.expression(&value, Some(&target));
+                // TYPE-14, GEN-7d: a written null must fit every held
+                // type the initializer can have, including the non-nullable
+                // one. Leave the local's read type intact for other uses.
+                let expected = match &target {
+                    Type::Nullable(payload)
+                        if written_null(&value.ungrouped())
+                            && self.flow.rejects_held_null(local) =>
+                    {
+                        payload.as_ref()
+                    }
+                    _ => &target,
+                };
+                let value = self.expression(&value, Some(expected));
                 self.fit(value, &target, "the type of the `var`")
             }
             Some(operator) => {
@@ -1470,20 +1515,5 @@ fn place_indices<'e>(place: &'e Expr, indices: &mut Vec<&'e Expr>) {
         }
         ExprKind::Field { base, .. } => place_indices(base, indices),
         _ => {}
-    }
-}
-
-impl SourceUse {
-    /// EXPR-3: a member or index written directly as a place.
-    pub(super) fn projection(&self) -> bool {
-        self.direct()
-            && matches!(
-                self.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
-                    ..
-                }
-            )
-            && !self.implied()
     }
 }

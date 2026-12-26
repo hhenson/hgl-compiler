@@ -1,0 +1,138 @@
+module is_tests.outer_guards
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+struct Held<V> requires V is Round { v: V }
+struct Outer<U> { inner: Held<U>? }
+struct Point {
+    x: i64
+    y: i64
+}
+
+const KEY: str = "a"
+
+const POINT: Point = Point(x: 1, y: 2)
+
+# CTRL-16, GEN-7j: membership decides whether the test is reached at all.
+const fn member<T, ...Ps>(args: ...{Ps}) -> i64 {
+    if KEY in arg_keys(Ps) {
+        if T is Shape { let h: Outer<T>? = null }
+    } else {
+        if T is Round { let s: set<T>? = null }
+    }
+    return 0
+}
+
+const ABSENT: i64 = member<Square>(b: 42)
+const PRESENT: i64 = member<Round>(a: 42)
+
+# expect-error(constraint, "requires.unmet")
+const PRESENT_BAD: i64 = member<Square>(a: 42)
+
+# expect-error(type, "key.unstable")
+const ABSENT_BAD: i64 = member<Round>(b: 42)
+
+# GEN-17: the outer and inner conditions must hold in the same pass.
+const fn entry<T, ...Ts>() -> i64 {
+    for k in arg_keys(Ts) {
+        if k == 1 {
+            if Ts[k] is i64 { let s: set<T>? = null }
+        }
+    }
+    return 0
+}
+
+const SHORT: i64 = entry<Square, i64>()
+const DIFFERENT: i64 = entry<Square, i64, str>()
+
+# expect-error(type, "key.unstable")
+const SAME: i64 = entry<Square, str, i64>()
+
+# CTRL-15, CTRL-16: only the pass over y selects the second test.
+const fn field<T, const N: i64>() -> i64 {
+    for name, value in POINT {
+        if name == "z" {
+            if T is Shape { let h: Held<T>? = null }
+        }
+        if name == "y" {
+            if T is Shape { let xs: list<i64, (N - 2)>? = null }
+        }
+    }
+    return 0
+}
+
+const FIELDS: i64 = field<Square, 3>()
+
+# expect-error(type, "list.size")
+const SECOND: i64 = field<Square, 1>()
+
+# CTRL-16: outside a pass an ordinary if checks both branches.
+const fn ordinary<T>() -> i64 {
+    if false { if T is Shape { let s: set<T>? = null } }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+const BOTH: i64 = ordinary<Round>()
+
+# GEN-8: explicit requests use the same selection for written keys.
+instantiate entry<Round, i64>
+
+# expect-error(type, "key.unstable")
+instantiate entry<Round, str, i64>
+
+# GEN-10, CTRL-16: the instance supplies the layout.
+const fn layout<S, T>(row: S) -> i64 requires S in struct {
+    for name, value in row {
+        if name == "x" { if T is Shape { let h: Outer<T>? = null } }
+    }
+    return 0
+}
+
+const NO_X: i64 = layout<Square, Square>(Square(name: "s", side: 1.0))
+
+# expect-error(constraint, "requires.unmet")
+const HAS_X: i64 = layout<Point, Square>(POINT)
+
+# CTRL-16: a pass does not decide a runtime guard, or one outside the loop.
+const fn runtime<T, ...Ts>(flag: bool) -> i64 {
+    if false {
+        for k in arg_keys(Ts) {
+            if flag { if T is Shape { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+const RUNTIME: i64 = runtime<Square, str>(false)
+
+# CTRL-15: the declaration unrolls a computed struct too.
+const fn point() -> Point => POINT
+
+const fn computed<T>() -> i64 {
+    for name, value in point() {
+        if name == "z" { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+const COMPUTED: i64 = computed<Square>()
+
+# GEN-7j: a deferred loop needs both guards, in the same field pass.
+const fn nested<T, const key: str>() -> i64 {
+    if T is Shape {
+        for name, value in POINT {
+            if name == key {
+                if name == "y" { if T is Square { let h: Outer<T>? = null } }
+            }
+        }
+    }
+    return 0
+}
+
+const FIRST_ONLY: i64 = nested<Square, "x">()
+
+# expect-error(constraint, "requires.unmet")
+const MATCH: i64 = nested<Square, "y">()

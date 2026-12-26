@@ -7,7 +7,7 @@ use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
 use crate::hir::{Expr, ExprKind, LocalId, PackKey, TypePackArgument, ValueCategory};
 use crate::program::Binding;
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
@@ -200,7 +200,7 @@ impl<'a> Typer<'a> {
         self.read_pack_condition(condition, Some(key))
     }
 
-    /// The value of a comprehension's condition in one pass of its pack (FN-19).
+    /// The value of a guard that can read pack keys (CTRL-16, FN-19).
     pub(super) fn read_pack_condition(
         &self,
         condition: &SourceUse,
@@ -213,41 +213,39 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// A constant read in one pass over a pack, with the key the pass binds
-    /// (FN-19).
+    /// A constant read with concrete packs and the active loop bindings
+    /// (CTRL-16, GEN-7j). A comprehension can also supply the key of its
+    /// next pass (FN-19).
     pub(super) fn pack_pass_constant(
         &self,
         node: &SourceUse,
         expected: &Type,
         key: Option<(Location, &Argument)>,
     ) -> Result<ConstantValue, Fault> {
-        let inputs = self.env.inputs.pack_inputs.ok_or(Fault::NotConstant)?;
+        // GEN-17c needs only the type pack's keys. A body reread for a
+        // generic struct layout can supply them without value entries.
+        let packs = self
+            .env
+            .inputs
+            .pack_inputs
+            .map(|inputs| inputs.types)
+            .or(self.env.inputs.type_packs)
+            .ok_or(Fault::NotConstant)?;
         let arguments: Vec<_> = self
             .env
             .instance()
             .iter()
             .chain(self.flow.bound())
+            .chain(self.flow.field_passes())
             .map(|(at, value)| (*at, value))
             .chain(key)
             .collect();
-        let parameter = |at| {
-            let generic = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == at)?;
-            match &generic.kind {
-                GenericKind::Value(ty) => Some(ty.clone()),
-                _ => None,
-            }
-        };
         let scope = Scope {
             program: self.env.program,
             file: self.env.file,
-            parameter: &parameter,
+            parameter: &|at| self.value_parameter(at),
             arguments: &arguments,
-            type_packs: inputs.types.bindings(),
+            type_packs: packs.bindings(),
             constants: &self.constants,
         };
         let read = crate::constant::typed((node.owner, node.used), Some(expected), &scope)?;
@@ -268,7 +266,7 @@ impl<'a> Typer<'a> {
         self.results.record_pack_branches(
             std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (super::tables::selects_branch(
+                (super::tables::defers_branch_reports(
                     self.env.program,
                     parent.owner,
                     parent.guard()?.used,
