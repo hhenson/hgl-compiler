@@ -236,6 +236,50 @@ fn twice_project(name: &str) -> PathBuf {
     root
 }
 
+/// #3689: a provider compile error leaves the previous executable on
+/// disk. Running it again would recreate the result file and pass.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_failed_build_runs_no_older_executable() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/failed_build");
+    let arguments = ["test", "--target", "hgraph", "--keep", "build"];
+    let (status, stdout, stderr) = hgl(&root, &arguments);
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with("passed   executable  demo.twice::probe\n"),
+        "{stdout}"
+    );
+    let kept = root.join("build");
+    let executable = kept
+        .join("bin")
+        .join(format!("test-demo-twice{}", std::env::consts::EXE_SUFFIX));
+    let result = kept.join("results/test-demo-twice.0.txt");
+    fs::remove_file(&result).unwrap();
+
+    write(
+        &root,
+        "native/hgraph/demo/twice.cpp",
+        "#error controlled provider failure\n",
+    );
+    let (status, stdout, stderr) = hgl(&root, &arguments);
+    assert_eq!(status, Some(2), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with("not run  executable  demo.twice::probe\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("controlled provider failure"), "{stdout}");
+    assert!(
+        stdout.ends_with("executable cases: 0 passed, 0 failed, 1 not run\n"),
+        "{stdout}"
+    );
+    assert!(executable.is_file());
+    assert!(!kept.join(".hgl-built.json").exists());
+    assert!(!result.exists());
+}
+
 /// Checks a successful build's reuse decision and names the test phase on failure.
 fn built_twice(root: &Path, out: &str, phase: &str, reused: bool) {
     let arguments = ["build", "--tests", "--format", "json", "--out", out];
