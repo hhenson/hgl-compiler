@@ -6,15 +6,49 @@
 //! declaration order, including every codec's byte format. There are no
 //! release numbers or nominal struct names. Even an extra optional field
 //! is a difference. A match never waives validation of a message.
+//!
+//! # Format 1
+//!
+//! The caller supplies [Mode] and the exact message boundary. Integers,
+//! binary64 bits, u32 enum indices and u32 byte lengths are big-endian.
+//! A bool occupies one byte (0 or 1). Text is UTF-8. A scalar delta is
+//! a replacement. A custom codec owns the whole representation of its
+//! type and must provide a unique encoding for each key.
+//!
+//! Composites are sequences of entries ending in byte 0. Each entry
+//! starts with its [Change] byte. A full value uses 1 throughout. Slots
+//! in structs and fixed lists are consecutive in declaration order.
+//! Optionals have zero or one slot. A delta gives each affected slot's
+//! u32 index in increasing order. Sets and dictionaries always send the
+//! whole key, in strictly increasing lexicographic order of encoded bytes.
+//! Sets use only add and remove. Removals and set members have no payload.
+//! Other entries carry a whole value for add or a nested delta for change.
+//! The caller checks membership against its base before applying changes.
+//!
+//! # Pausing and storage
+//!
+//! The smallest write is one byte. A typical block is 16 KiB. A live
+//! source pins a key and its value when [Source::next] supplies the entry
+//! marker. It records edits from then on, even before [Source::completed].
+//! Each frozen batch moves separately into [Writer::take_delta].
+//!
+//! Each cursor reserves one stack slot per level of the local type (at
+//! most [Settings::depth]), two [Settings::key_bytes] buffers per level
+//! that can hold a map or set, one [Settings::scratch_bytes] area and
+//! eight bytes for a partial primitive. The writer holds source handles
+//! on the stack. The reader retains no input slices. Caller-owned source
+//! data, staged results and application codecs have their own budgets.
+//! Stage events until [Reader::finish] succeeds. Discard a failed message
+//! and reset before the next one. Delivery order and replay detection
+//! belong to the caller.
 
 mod reader;
-pub use reader::Reader;
 mod schema;
 mod writer;
 
-pub use writer::{Entry, Source, Writer};
-
+pub use reader::Reader;
 pub use schema::{Difference, Schema, Type};
+pub use writer::{Entry, Source, Writer};
 
 use crate::Error;
 use std::any::Any;
@@ -63,7 +97,18 @@ fn limit(asked: usize, maximum: usize) -> Result<(), Error> {
     }
 }
 
-/// A complete item or the beginning of a nested one.
+fn next_count(count: u32, max: u32) -> Result<u32, Error> {
+    if count >= max {
+        Err(Error::TooLong {
+            asked: u64::from(count) + 1,
+            limit: max.into(),
+        })
+    } else {
+        Ok(count + 1)
+    }
+}
+
+/// The interpretation of a whole message or a nested payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// A whole value.
@@ -213,7 +258,6 @@ impl<'a> Type<'a> {
 
 // Keep the two encodings needed for strict ordering at each open map.
 // While a key itself contains a map, its bytes count for both.
-#[derive(Default)]
 struct Key {
     previous: Vec<u8>,
     current: Vec<u8>,
@@ -241,10 +285,23 @@ struct Workspace<F> {
 }
 
 impl<F> Workspace<F> {
-    fn new(settings: Settings) -> Self {
+    fn new(schema: &Schema<'_>) -> Self {
+        let settings = schema.settings;
+        let keys = schema
+            .keyed
+            .iter()
+            .map(|&keyed| {
+                let n = if keyed { settings.key_bytes } else { 0 };
+                Key {
+                    previous: Vec::with_capacity(n),
+                    current: Vec::with_capacity(n),
+                    collecting: false,
+                }
+            })
+            .collect();
         Self {
-            stack: Vec::with_capacity(settings.depth),
-            keys: (0..settings.depth).map(|_| Key::default()).collect(),
+            stack: Vec::with_capacity(schema.keyed.len()),
+            keys,
             scratch: vec![0; settings.scratch_bytes],
             total: 0,
         }

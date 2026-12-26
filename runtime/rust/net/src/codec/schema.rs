@@ -50,6 +50,8 @@ pub struct Schema<'a> {
     pub(super) root: Type<'a>,
     pub(super) settings: Settings,
     table: &'a [(Type<'a>, &'a dyn Codec)],
+    // True at depths where a key can occur. Prepare only those buffers.
+    pub(super) keyed: Vec<bool>,
     bytes: Vec<u8>,
     fingerprint: u64,
 }
@@ -72,6 +74,7 @@ impl<'a> Schema<'a> {
             settings,
             table,
             bytes: Vec::new(),
+            keyed: Vec::new(),
             fingerprint: 0,
         };
         schema.describe("$", schema.root, 1)?;
@@ -119,6 +122,10 @@ impl<'a> Schema<'a> {
 
     fn describe(&mut self, field: &str, ty: Type<'a>, depth: usize) -> Result<(), Error> {
         limit(depth, self.settings.depth)?;
+        if self.keyed.len() < depth {
+            self.keyed.push(false);
+        }
+        self.keyed[depth - 1] |= matches!(ty, Type::Set(_) | Type::Dict(..));
         let codec = self.lookup(ty);
         let format = codec.map_or(("hgl", 1), |c| (c.name(), c.format()));
         let length;
@@ -153,6 +160,7 @@ impl<'a> Schema<'a> {
                 }
             }
             Type::Enum(cases) => {
+                limit(cases.len(), self.settings.entries as usize)?;
                 if cases.is_empty() {
                     return Err(Error::Malformed("empty enum"));
                 }

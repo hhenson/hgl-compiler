@@ -3,6 +3,7 @@
 
 use super::{
     Change, Event, Mode, Progress, Scalar, Schema, Target, Type, Workspace, extension, limit,
+    next_count,
 };
 use crate::Error;
 use crate::wire;
@@ -53,7 +54,7 @@ impl<'a> Reader<'a> {
     pub fn new(schema: &'a Schema<'a>, mode: Mode) -> Self {
         let mut reader = Self {
             schema,
-            work: Workspace::new(schema.settings),
+            work: Workspace::new(schema),
             head: [0; 8],
             have: 0,
             valid: false,
@@ -71,13 +72,14 @@ impl<'a> Reader<'a> {
     }
 
     /// Require an exact message boundary before publishing the result.
-    pub fn finish(&self) -> Result<(), Error> {
+    pub fn finish(&mut self) -> Result<(), Error> {
         if !self.valid {
             return Err(Error::Malformed("failed read"));
         }
         if self.work.stack.is_empty() {
             Ok(())
         } else {
+            self.valid = false;
             Err(Error::Short)
         }
     }
@@ -246,11 +248,7 @@ impl<'a> Reader<'a> {
         };
         change.check(node.ty, node.mode)?;
         if let Type::Set(key) | Type::Dict(key, _) = node.ty {
-            limit(
-                node.next as usize + 1,
-                self.schema.settings.entries as usize,
-            )?;
-            node.next += 1;
+            node.next = next_count(node.next, self.schema.settings.entries)?;
             node.state = State::Key(change);
             target.event(Event::Entry(change))?;
             self.work.keys[i].collecting = true;

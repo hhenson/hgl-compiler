@@ -1,6 +1,8 @@
 //! The output cursor owns only source handles and the unfinished primitive.
 
-use super::{Change, Mode, Progress, Scalar, Schema, Type, Workspace, extension, limit};
+use super::{
+    Change, Mode, Progress, Scalar, Schema, Type, Workspace, extension, limit, next_count,
+};
 use crate::Error;
 use std::any::Any;
 
@@ -57,7 +59,7 @@ struct Node<'a, S> {
 enum State<S> {
     Start,
     Custom,
-    Body(usize),
+    Body { offset: usize, length: usize },
     Next,
     Key(Mode, Option<S>),
     Report,
@@ -92,7 +94,7 @@ impl<'a, S: Source> Writer<'a, S> {
     pub fn new(schema: &'a Schema<'a>) -> Self {
         Self {
             schema,
-            work: Workspace::new(schema.settings),
+            work: Workspace::new(schema),
             head: [0; 8],
             pos: 8,
             active: false,
@@ -107,6 +109,9 @@ impl<'a, S: Source> Writer<'a, S> {
     /// Move pending changes into this cursor. The caller can immediately
     /// collect the next batch in the vacated slot.
     pub fn take_delta(&mut self, pending: &mut Option<S>) -> Result<(), Error> {
+        if self.active {
+            return Err(Error::Unexpected("unfinished write"));
+        }
         self.begin(
             pending.take().ok_or(Error::Unexpected("no delta"))?,
             Mode::Delta,
@@ -174,7 +179,7 @@ impl<'a, S: Source> Writer<'a, S> {
             let remaining = settings.message_bytes - self.work.total;
             if remaining == 0 {
                 return Err(Error::TooLong {
-                    asked: self.work.total as u64 + 1,
+                    asked: (self.work.total as u64).saturating_add(1),
                     limit: settings.message_bytes as u64,
                 });
             }
@@ -209,8 +214,11 @@ impl<'a, S: Source> Writer<'a, S> {
                         }
                         p.used
                     }
-                    State::Body(offset) => {
+                    State::Body { offset, length } => {
                         let bytes = string(node.ty, node.source.scalar()?)?;
+                        if bytes.len() != *length {
+                            return Err(Error::Malformed("changed string"));
+                        }
                         let rest = bytes
                             .get(*offset..)
                             .ok_or(Error::Malformed("changed string"))?;
@@ -273,7 +281,10 @@ impl<'a, S: Source> Writer<'a, S> {
                     self.head[4..].copy_from_slice(&(n as u32).to_be_bytes());
                     self.pos = 4;
                     if n > 0 {
-                        node.state = State::Body(0);
+                        node.state = State::Body {
+                            offset: 0,
+                            length: n,
+                        };
                     }
                 }
                 _ => return Err(Error::Malformed("source type")),
@@ -297,11 +308,7 @@ impl<'a, S: Source> Writer<'a, S> {
             if entry.payload.is_some() != needs {
                 return Err(Error::Malformed("entry payload"));
             }
-            limit(
-                node.next as usize + 1,
-                self.schema.settings.entries as usize,
-            )?;
-            node.next += 1;
+            node.next = next_count(node.next, self.schema.settings.entries)?;
             node.last = Some(entry.key.clone());
             node.state = State::Key(entry.change.mode(), entry.payload);
             // The marker is outside the key. Emit it before collecting.

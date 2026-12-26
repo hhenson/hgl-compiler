@@ -89,6 +89,7 @@ fn successor(rows: &[Entry<V, V>], after: Option<&V>) -> Option<Entry<V, V>> {
     rows.iter()
         .find(|e| match (after, &e.key) {
             (None, _) => true,
+            (Some(V::Price(a)), V::Price(b)) => (*a as u32) < (*b as u32),
             (Some(V::Int(a)), V::Int(b)) => (*a as u64) < (*b as u64),
             (Some(V::Text(a)), V::Text(b)) => (a.len(), a) < (b.len(), b),
             _ => panic!("unexpected test key"),
@@ -450,4 +451,476 @@ fn apply(target: &mut V, delta: V) {
             ),
         }
     }
+}
+
+#[derive(Default)]
+struct Counter(usize);
+impl Target for Counter {
+    fn event(&mut self, event: Event<'_>) -> Result<(), Error> {
+        if let Event::Chunk(bytes) = event {
+            self.0 += bytes.len();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn no_allocation_in_either_direction_after_setup() {
+    let s = schema(Type::Dict(&Type::I64, &Type::Dict(&Type::I64, &Type::Text)));
+    let value = V::Map(Rc::new(vec![row(1, nested(2)), row(2, nested(3))]));
+    let mut writer = Writer::new(&s);
+    let mut reader = Reader::new(&s, Mode::Value);
+    let mut target = Counter::default();
+    let mut block = [0; 257];
+    let ((), calls) = hgl_alloc_count::allocations(|| {
+        for mode in [Mode::Value, Mode::Delta].into_iter().cycle().take(32) {
+            match mode {
+                Mode::Value => writer.start(value.clone()),
+                Mode::Delta => writer.take_delta(&mut Some(value.clone())).unwrap(),
+            }
+            reader.reset(mode);
+            loop {
+                let p = writer.write(&mut block).unwrap();
+                assert_eq!(reader.read(&block[..p.used], &mut target), Ok(p));
+                if p.done {
+                    break;
+                }
+            }
+            reader.finish().unwrap();
+        }
+    });
+    assert_eq!(target.0, 32 * 36_000);
+    assert_eq!(calls, 0);
+}
+
+// A program codec. Signed ticks occupy four bytes, with a distinct delta
+// representation to make accidental dispatch to write observable.
+struct Ticks(&'static str, u32);
+
+impl Ticks {
+    fn emit(
+        value: &dyn Any,
+        state: &mut [u8],
+        out: &mut [u8],
+        mask: i32,
+    ) -> Result<Progress, Error> {
+        let ticks = *value
+            .downcast_ref::<i64>()
+            .ok_or(Error::Malformed("price"))?;
+        let bits = i32::try_from(ticks).map_err(|_| Error::Malformed("price"))? ^ mask;
+        let pos = state.first_mut().ok_or(Error::Short)?;
+        let bytes = bits.to_be_bytes();
+        let rest = &bytes[*pos as usize..];
+        let used = rest.len().min(out.len());
+        out[..used].copy_from_slice(&rest[..used]);
+        *pos += used as u8;
+        Ok(Progress {
+            used,
+            done: *pos == 4,
+        })
+    }
+}
+
+impl Codec for Ticks {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn format(&self) -> u32 {
+        self.1
+    }
+    fn write(&self, value: &dyn Any, state: &mut [u8], out: &mut [u8]) -> Result<Progress, Error> {
+        Self::emit(value, state, out, 0)
+    }
+    fn delta(&self, value: &dyn Any, state: &mut [u8], out: &mut [u8]) -> Result<Progress, Error> {
+        Self::emit(value, state, out, -1)
+    }
+    fn read(
+        &self,
+        mode: Mode,
+        state: &mut [u8],
+        input: &[u8],
+        target: &mut dyn Target,
+    ) -> Result<Progress, Error> {
+        let (pos, buf) = state.split_first_mut().ok_or(Error::Short)?;
+        let buf = buf.first_chunk_mut::<4>().ok_or(Error::Short)?;
+        let rest = &mut buf[*pos as usize..];
+        let used = rest.len().min(input.len());
+        rest[..used].copy_from_slice(&input[..used]);
+        *pos += used as u8;
+        if *pos == 4 {
+            let bits = i32::from_be_bytes(*buf);
+            let ticks = i64::from(if mode == Mode::Delta { !bits } else { bits });
+            target.event(Event::Custom(&ticks))?;
+        }
+        Ok(Progress {
+            used,
+            done: *pos == 4,
+        })
+    }
+}
+
+#[test]
+fn price_at_root_in_composites_and_as_a_default_override() {
+    use Type::*;
+    const PRICE: Type<'static> = Named("Price");
+    let table = [(PRICE, &Ticks("ticks", 1) as &dyn Codec)];
+    let price = V::Price(-19);
+    let root = Schema::new(PRICE, &table, Settings::default()).unwrap();
+    assert_eq!(
+        encode(&root, Mode::Value, price.clone(), 1),
+        (-19_i32).to_be_bytes()
+    );
+    assert_eq!(
+        encode(&root, Mode::Delta, price.clone(), 1),
+        18_i32.to_be_bytes()
+    );
+    for mode in [Mode::Value, Mode::Delta] {
+        every_block(&root, mode, price.clone());
+    }
+    for (ty, value) in [
+        (Struct(&[("bid", PRICE)]), fields([price.clone()])),
+        (
+            Dict(&I64, &PRICE),
+            V::Map(Rc::new(vec![row(1, price.clone()), row(2, V::Price(31))])),
+        ),
+        (List(2, &PRICE), fields([price.clone(), price.clone()])),
+        (Optional(&PRICE), fields([price.clone()])),
+        (
+            Set(&PRICE),
+            V::Map(Rc::new(vec![entry(price.clone(), Add, None)])),
+        ),
+    ] {
+        let s = Schema::new(ty, &table, Settings::default()).unwrap();
+        every_block(&s, Mode::Value, value);
+    }
+    let alt = [(I64, &Ticks("ticks", 1) as &dyn Codec)];
+    let s = Schema::new(I64, &alt, Settings::default()).unwrap();
+    every_block(&s, Mode::Value, price);
+    assert_ne!(s.fingerprint(), schema(I64).fingerprint());
+}
+
+#[test]
+fn formats_names_and_enum_cases_are_part_of_the_descriptor() {
+    use Type::*;
+    let ty = Struct(&[("book", Dict(&Text, &I64))]);
+    let local = Schema::new(ty, &[(I64, &Ticks("ticks", 1))], Settings::default()).unwrap();
+    for codec in [Ticks("ticks", 2), Ticks("cents", 1)] {
+        let table = [(I64, &codec as &dyn Codec)];
+        let peer = Schema::new(ty, &table, Settings::default()).unwrap();
+        let diff = local
+            .compare(peer.descriptor(local.fingerprint()).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(diff.path, "$.book.value");
+        assert!(diff.local.contains("ticks/1"));
+        assert!(
+            diff.remote
+                .contains(&format!("{}/{}", codec.name(), codec.format()))
+        );
+    }
+    let a = schema(Enum(&["bid", "ask"]));
+    let b = schema(Enum(&["bid", "offer"]));
+    let diff = a
+        .compare(b.descriptor(a.fingerprint()).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(diff.path, "$.ask");
+    assert!(diff.remote.contains("offer"));
+    assert!(Schema::new(Named("unknown"), &[], Settings::default()).is_err());
+}
+
+struct Broken(usize);
+impl Codec for Broken {
+    fn name(&self) -> &str {
+        "broken"
+    }
+    fn format(&self) -> u32 {
+        1
+    }
+    fn write(&self, _: &dyn Any, _: &mut [u8], out: &mut [u8]) -> Result<Progress, Error> {
+        // Exercise a real indexing violation as well as a bogus report.
+        if self.0 == usize::MAX {
+            out[out.len()] = 1;
+        }
+        Ok(Progress {
+            used: self.0,
+            done: false,
+        })
+    }
+    fn read(&self, _: Mode, _: &mut [u8], _: &[u8], _: &mut dyn Target) -> Result<Progress, Error> {
+        Ok(Progress {
+            used: self.0,
+            done: false,
+        })
+    }
+}
+
+#[test]
+fn stall_short_fill_and_overrun_are_terminal_errors() {
+    for used in [0, 1, 3, usize::MAX] {
+        let broken = Broken(used);
+        let table = [(Type::I64, &broken as &dyn Codec)];
+        let s = Schema::new(Type::I64, &table, Settings::default()).unwrap();
+        let mut w = Writer::new(&s);
+        w.start(V::Price(42));
+        let mut r = Reader::new(&s, Mode::Value);
+        let error = Err(Error::Malformed("codec progress"));
+        let mut guarded = [0x5a; 3];
+        let result = w.write(&mut guarded[..2]);
+        if used == usize::MAX {
+            assert_eq!(result, Err(Error::Malformed("codec panic")));
+        } else {
+            assert_eq!(result, error);
+        }
+        assert_eq!(guarded[2], 0x5a);
+        assert_eq!(r.read(&[0; 2], &mut Counter::default()), error);
+        assert!(r.finish().is_err());
+        assert!(w.write(&mut [0; 3]).is_err());
+    }
+}
+
+fn check(s: &Schema<'_>, mode: Mode, bytes: &[u8], chunk: usize) -> Result<(), Error> {
+    let mut r = Reader::new(s, mode);
+    let mut target = Counter::default();
+    for part in bytes.chunks(chunk) {
+        r.read(part, &mut target)?;
+    }
+    r.finish()
+}
+
+#[test]
+fn matching_fingerprint_never_waives_validation() {
+    use Type::*;
+    for (ty, mode, bad) in [
+        (Bool, Mode::Value, &[2][..]),
+        (Text, Mode::Value, &[0, 0, 0, 2, 0xf0, 0x9f]),
+        (Text, Mode::Delta, &[0, 0, 0, 3, 0xed, 0xa0, 0x80]),
+        (Bytes, Mode::Value, &[255; 4]),
+        (Enum(&["a"]), Mode::Value, &[0, 0, 0, 1]),
+        (Optional(&Bool), Mode::Value, &[3, 0]),
+        (Optional(&Bool), Mode::Value, &[1, 1, 1, 1, 0]),
+        (List(2, &Bool), Mode::Value, &[1, 1, 0]),
+        (List(2, &Bool), Mode::Delta, &[3, 0, 0, 0, 2, 0]),
+        (
+            Struct(&[("a", Bool)]),
+            Mode::Delta,
+            &[3, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0],
+        ),
+        (Set(&Bool), Mode::Value, &[1, 1, 1, 0, 0]),
+        (Set(&Bool), Mode::Delta, &[2, 1, 0]),
+        (Dict(&Bool, &Bool), Mode::Value, &[1, 1, 1, 1, 1, 0, 0]),
+        (Dict(&Bool, &Bool), Mode::Delta, &[3, 0, 1, 0, 1, 0]),
+    ] {
+        let s = schema(ty);
+        assert!(s.descriptor(s.fingerprint()).is_none());
+        for n in 1..=bad.len() {
+            assert!(check(&s, mode, bad, n).is_err(), "{ty:?} {n}");
+        }
+    }
+}
+
+#[test]
+fn limits_apply_before_untrusted_lengths_can_grow_state() {
+    use Type::*;
+    let small = Settings {
+        entries: 1,
+        depth: 2,
+        key_bytes: 5,
+        value_bytes: 3,
+        message_bytes: 9,
+        ..Settings::default()
+    };
+    assert!(Schema::new(Set(&Optional(&Text)), &[], small).is_err());
+    assert!(Schema::new(List(2, &Bool), &[], small).is_err());
+    assert!(
+        Schema::new(
+            Text,
+            &[],
+            Settings {
+                descriptor_bytes: 2,
+                ..small
+            }
+        )
+        .is_err()
+    );
+    let s = Schema::new(Set(&Text), &[], small).unwrap();
+    for (bytes, asked, limit) in [
+        (&[1, 0, 0, 0, 2, 1, 2, 0][..], 6, 5),
+        (&[1, 0, 0, 0, 0, 1], 2, 1),
+        (&[1, 0, 0, 0, 4], 4, 3),
+        (&[0; 10], 10, 9),
+    ] {
+        assert_eq!(
+            check(&s, Mode::Value, bytes, bytes.len()),
+            Err(Error::TooLong { asked, limit })
+        );
+    }
+    assert!(check(&s, Mode::Value, &[1, 0, 0, 0, 1, b'a', 0], 1).is_ok());
+    let mut w = Writer::new(&s);
+    w.start(V::Map(Rc::new(vec![entry(
+        V::Text("ab".into()),
+        Add,
+        None,
+    )])));
+    assert!(matches!(
+        w.write(&mut [0; 10]),
+        Err(Error::TooLong { limit: 5, .. })
+    ));
+    w.start(V::Map(Rc::new(vec![])));
+    assert_eq!(
+        w.write(&mut [0; 1]),
+        Ok(Progress {
+            used: 1,
+            done: true
+        })
+    );
+}
+
+// The virtual schedule advances only on a supplied block. A complete
+// replay is another message to this layer. Identity and ordering belong
+// to the caller. Within a message reject every incomplete or excess tail.
+#[test]
+fn seeded_schedules_cuts_loss_replay_and_late_bytes() {
+    let s = schema(Type::Dict(&Type::I64, &Type::Optional(&Type::Text)));
+    let mut reader = Reader::new(&s, Mode::Value);
+    let mut writer = Writer::new(&s);
+    let mut seed = 3531_u64;
+    let mut step = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        1 + (seed >> 32) as usize % 17
+    };
+    for round in 0..1024 {
+        let mode = if round % 2 == 0 {
+            Mode::Value
+        } else {
+            Mode::Delta
+        };
+        let v = V::Map(Rc::new(vec![
+            row(round, fields([V::Text("€".repeat(step()).into())])),
+            row(round + 1, fields([])),
+        ]));
+        let bytes = encode(&s, mode, v.clone(), 16384);
+        let mut out = [0; 17];
+        match mode {
+            Mode::Value => writer.start(v.clone()),
+            Mode::Delta => writer.take_delta(&mut Some(v.clone())).unwrap(),
+        }
+        let mut sent = 0;
+        loop {
+            let n = step();
+            let p = writer.write(&mut out[..n]).unwrap();
+            assert!(p.done || p.used == n);
+            assert_eq!(&out[..p.used], &bytes[sent..sent + p.used]);
+            sent += p.used;
+            if p.done {
+                break;
+            }
+        }
+        assert_eq!(sent, bytes.len());
+        // Every possible cut, including a wholly lost message.
+        for cut in 0..bytes.len() {
+            reader.reset(mode);
+            reader.read(&bytes[..cut], &mut Counter::default()).unwrap();
+            assert_eq!(reader.finish(), Err(Error::Short));
+        }
+        for _ in 0..2 {
+            reader.reset(mode);
+            let mut tree = Tree::default();
+            let mut rest = bytes.as_slice();
+            while !rest.is_empty() {
+                let (chunk, tail) = rest.split_at(step().min(rest.len()));
+                reader.read(&[], &mut tree).unwrap();
+                reader.read(chunk, &mut tree).unwrap();
+                rest = tail;
+            }
+            reader.finish().unwrap();
+            assert_eq!(tree.result.as_ref(), Some(&v));
+            assert!(
+                reader
+                    .read(&bytes[round as usize % bytes.len()..], &mut tree)
+                    .is_err()
+            );
+            assert!(reader.finish().is_err());
+        }
+    }
+}
+
+#[test]
+fn malformed_or_reordered_fragments_never_escape_the_grammar() {
+    use Type::*;
+    // With only bool keys and values every possible legal spelling is
+    // small. Generate an independent language for the acceptance oracle.
+    let s = schema(Dict(&Bool, &Bool));
+    let mut legal = vec![vec![0]];
+    for k in 0..=1 {
+        for v in 0..=1 {
+            legal.push(vec![1, k, v, 0]);
+            legal.push(vec![1, 0, k, 1, 1, v, 0]);
+        }
+    }
+    for message in &legal {
+        for i in 0..message.len() {
+            // Remove one byte, repeat it or deliver it later at any position.
+            let mut damaged = message.clone();
+            let b = damaged.remove(i);
+            assert!(check(&s, Mode::Value, &damaged, 1).is_err());
+            for j in i..=damaged.len() {
+                let mut late = damaged.clone();
+                late.insert(j, b);
+                assert_eq!(
+                    check(&s, Mode::Value, &late, 1).is_ok(),
+                    legal.contains(&late)
+                );
+                late.insert(j, b);
+                assert!(check(&s, Mode::Value, &late, 1).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_key_boundary_and_restarts_do_not_lose_a_batch() {
+    let s = schema(Type::Dict(&Type::I64, &Type::Bool));
+    let live = Rc::new(RefCell::new(Book {
+        rows: vec![row(1, V::Bool(false)), row(2, V::Bool(false))],
+        ..Book::default()
+    }));
+    let mut w = Writer::new(&s);
+    w.start(V::Live(live.clone()));
+    let mut first = [0; 10];
+    assert_eq!(
+        w.write(&mut first),
+        Ok(Progress {
+            used: 10,
+            done: false
+        })
+    );
+    assert_eq!(live.borrow().done, [V::Int(1)]);
+    assert_eq!(live.borrow().selected.len(), 1);
+    live.borrow_mut().rows[1] = row(2, V::Bool(true));
+
+    let mut pending = Some(V::Map(Rc::new(vec![entry(V::Int(1), Remove, None)])));
+    assert!(w.take_delta(&mut pending).is_err());
+    assert!(pending.is_some());
+    let rest = drain(&mut w, 1, || {});
+    assert_eq!(rest[9], 1);
+    w.take_delta(&mut pending).unwrap();
+
+    let mut r = Reader::new(&s, Mode::Value);
+    let mut target = Counter::default();
+    r.read(&first, &mut target).unwrap();
+    assert_eq!(r.finish(), Err(Error::Short));
+    assert!(r.read(&rest, &mut target).is_err());
+    r.reset(Mode::Delta);
+    r.read(&drain(&mut w, 1, || {}), &mut target).unwrap();
+    r.finish().unwrap();
+}
+
+#[test]
+fn independently_written_descriptor_has_no_release_metadata() {
+    // Root label, kind, detail, codec name, byte format, end of children.
+    let peer = b"\x01\0\0\0\x01$\0\0\0\x04bool\0\0\0\0\0\0\0\x03hgl\0\0\0\x01\0";
+    let local = schema(Type::Bool);
+    assert_eq!(local.compare(peer), Ok(None));
+    assert_eq!(local.descriptor([0; 8]), Some(peer.as_slice()));
 }
