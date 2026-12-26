@@ -32,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Local, Node, Stmt, walk_statement_nodes};
 use hgl_analyser::{Detail, LocalKind, NamedKind, Program, Scalar, Type};
 
+use crate::graphs::always_returns;
 use crate::types::inherited;
 
 /// What one body's `let`s and loop names are bound to.
@@ -386,14 +387,16 @@ impl Copies {
                     ..
                 } => {
                     self.nested(program, locals, selector, loops);
-                    // UNIT-12, CTRL-6: each arm binds in the surrounding
-                    // block and continues after the switch, skipping siblings.
                     for case in cases {
                         self.nested(program, locals, &case.label, loops);
-                        self.statements(program, locals, &case.body, &changes_later, loops);
                     }
-                    if let Some(default) = default {
-                        self.statements(program, locals, default, &changes_later, loops);
+                    // UNIT-12, CTRL-5, CTRL-6: each arm binds in the surrounding
+                    // block. Only arms that can continue see writes after the
+                    // switch. All arms still see writes before their own return.
+                    for arm in cases.iter().map(|case| &case.body).chain(default) {
+                        let continues = !always_returns(program, arm);
+                        let after_arm = |place| continues && changes_later(place);
+                        self.statements(program, locals, arm, &after_arm, loops);
                     }
                 }
                 Stmt::Declare { value: None, .. } | Stmt::Unread { .. } => {}

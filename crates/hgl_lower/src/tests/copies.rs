@@ -349,3 +349,43 @@ const fn nested(key: i64) -> i64 {
         }
     }
 }
+
+/// Compiler #151, CTRL-5, CTRL-6: only a write before the return can
+/// change the list while the returning arm's binding is in scope.
+#[test]
+fn a_returning_switch_arm_ignores_writes_after_the_switch() {
+    for (inside, after, copied) in [("", "xs[0] = n", false), ("xs[0] = 9", "", true)] {
+        let returning =
+            format!("let saved = xs\n            {inside}\n            return saved[0] + saved[0]");
+        let source = format!(
+            r#"module m
+const fn by_case(key: i64, var xs: list<i64>) -> i64 {{
+    switch key {{
+        case 0: {returning}
+        default: let n = 9
+    }}
+    {after}
+    return xs[0]
+}}
+const fn by_default(key: i64, var xs: list<i64>) -> i64 {{
+    switch key {{
+        case 0: let n = 9
+        default: {returning}
+    }}
+    {after}
+    return xs[0]
+}}
+"#
+        );
+        let program = program(&[("m.hgl", &source)]);
+        for name in ["by_case", "by_default"] {
+            let body = body(&program, "m", name);
+            let copies = Copies::of(&program, body);
+            assert_eq!(
+                copies.copied(local(body, "saved")),
+                copied,
+                "{name} {inside}"
+            );
+        }
+    }
+}
