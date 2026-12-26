@@ -548,6 +548,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_net"
+version = "2026.12.15"
+
+[[package]]
 name = "hgl_parser"
 version = "2026.12.15"
 dependencies = [
