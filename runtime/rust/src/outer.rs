@@ -62,8 +62,8 @@ pub(crate) struct Up<'c> {
     /// The slot of this member's key in each of these, or [`ABSENT`], [`GONE`] or
     /// [`LEFT`].
     pub(crate) slots: &'c [u32],
-    /// In which of these its entry had a value at the host's last turn: a bit
-    /// for each.
+    /// One bit per split at the last turn, then one per split before
+    /// the first walk of this cycle (CTRL-13). Branches have no splits.
     pub(crate) valid: u8,
     /// When the member started, negated on further walks at its start time.
     pub(crate) started: Time,
@@ -186,34 +186,33 @@ impl<'c> Lower<'c> {
             source.levels -= 1;
             up = up.host.up.expect(NO_HOST);
         }
-        let place = if let Some(split) = link.split() {
-            let split = usize::from(split);
-            // A graph that started now held nothing that it could lose.
-            let first = started == now;
-            let left = if first { In::absent() } else { In::gone(now) };
-            let slot = match up.slots[split] {
-                ABSENT => return In::absent(),
-                GONE => return left,
-                LEFT if first => return In::absent(),
-                LEFT => return In::left(now),
-                slot => slot,
-            };
-            let Split { place, keys, .. } = up.splits[split];
-            let held = keys.is_some_and(|keys| !up.stops || keys.held(slot));
-            let Some(place) = place.filter(|_| held) else {
-                // It left in this cycle, and the host will have no turn any more:
-                // the key did, or the dictionary, which was itself an entry. If
-                // it had no value, none is lost (END-5).
-                let valid = up.valid & 1 << split != 0;
-                return if valid { left } else { In::absent() };
-            };
-            let place: &'c Stamped<Dict<T>> =
-                place.downcast_ref().expect("the split is of this type");
-            place.inside().entry(slot)
-        } else {
-            up.host.output(link)
+        let Some(split) = link.split() else {
+            return In::outside(up.host.output(link), now, started);
         };
-        In::outside(place, now, started)
+        let split = usize::from(split);
+        // CTRL-2, CTRL-13. On a later walk at its start time the reader
+        // can lose a value, yet it held nothing before the cycle.
+        let first = started == now;
+        let before = started.abs() != now && up.valid & 1 << (MOST_SPLITS + split) != 0;
+        let view = |input: In<'c, T>| input.for_reader(started, before);
+        let left = if first { In::absent() } else { In::gone(now) };
+        let slot = match up.slots[split] {
+            ABSENT => return view(In::absent()),
+            GONE => return view(left),
+            LEFT if first => return view(In::absent()),
+            LEFT => return view(In::left(now)),
+            slot => slot,
+        };
+        let Split { place, keys, .. } = up.splits[split];
+        let held = keys.is_some_and(|keys| !up.stops || keys.held(slot));
+        let Some(place) = place.filter(|_| held) else {
+            // The host stopped before gather. Loss depends on the previous
+            // walk, even when the whole dictionary disappeared (END-5).
+            let valid = up.valid & 1 << split != 0;
+            return view(if valid { left } else { In::absent() });
+        };
+        let place: &'c Stamped<Dict<T>> = place.downcast_ref().expect("the split is of this type");
+        view(In::new(place.inside().entry(slot), now))
     }
 }
 

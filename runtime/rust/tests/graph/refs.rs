@@ -164,7 +164,7 @@ mod stamps {
             _: &mut Cx<'_>,
         ) -> Result<(), Fault> {
             let last = out.last_modified().map(|time| time - START);
-            say(format!("stop {} {last:?}", out.valid()));
+            say(format!("stop {} {last:?} held {}", out.valid(), out.held_before()));
             Ok(())
         }
     }
@@ -201,7 +201,7 @@ mod stamps {
     /// ERR-5, TIME-7, END-6. A fault cannot restore the name from time 0.
     #[test]
     fn invalidation_before_failure_survives_at_stop() {
-        failed("-1 -", &["-1", "0", "stop false None"]);
+        failed("-1 -", &["-1", "0", "stop false None held true"]);
     }
 
     /// ERR-5, TIME-10. The hook sees the completed invalidation, but the
@@ -221,7 +221,7 @@ mod stamps {
         let failure = step(&mut run, START + 1).unwrap_err();
         assert_eq!(failure.code, "test.after_write");
         run.end(sched.given()).unwrap();
-        assert_eq!(said(), ["-1", "0", "stop false None"]);
+        assert_eq!(said(), ["-1", "0", "stop false None held true"]);
         let result = run.result::<i64>().unwrap();
         assert_eq!(result.value(), Some(&7));
         assert_eq!(result.last_modified(), Some(START));
@@ -230,14 +230,14 @@ mod stamps {
     /// ERR-5, TIME-7, END-6. A fault cannot hide a first or changed name.
     #[test]
     fn name_before_failure_survives_at_stop() {
-        failed("-3", &["-1", "stop true Some(0)"]);
-        failed("1 -3", &["-1", "0", "stop true Some(1)"]);
+        failed("-3", &["-1", "stop true Some(0) held false"]);
+        failed("1 -3", &["-1", "0", "stop true Some(1) held true"]);
     }
 
     /// ERR-5, TIME-10, END-6. Changing the key still names nothing.
     #[test]
     fn failure_after_a_second_missing_key_keeps_the_first_time() {
-        failed("1 -4", &["-1", "0", "stop true Some(0)"]);
+        failed("1 -4", &["-1", "0", "stop true Some(0) held true"]);
     }
 
     /// ERR-5, TIME-10, END-6. At time 1 the first walk still names nothing.
@@ -253,19 +253,43 @@ mod stamps {
         run.wake(select);
         assert_eq!(run.cycle(START + 1).unwrap_err().code, "test.after_write");
         run.stop().unwrap();
-        assert_eq!(said(), ["-1", "0", "0", "stop true Some(1)"]);
+        assert_eq!(said(), ["-1", "0", "0", "stop true Some(1) held true"]);
+    }
+
+    /// CTRL-13, END-6, TIME-10. A departure changes the designation
+    /// without another request. Only the first cycle began empty.
+    #[test]
+    fn stop_sees_request_history_when_only_the_resolver_ran() {
+        check(
+            "1",
+            &[&[Set(1, 7)]],
+            &["-1", "stop true Some(0) held false"],
+        );
+        check(
+            "1",
+            &[&[Set(1, 7)], &[Remove(1)]],
+            &["-1", "stop true Some(1) held true"],
+        );
     }
 
     /// TIME-10. Either parameter names the same endpoint.
     #[test]
     fn timestamp_of_an_alias() {
-        check("-1 -2 -1", &[], &["-1", "0", "0", "stop true Some(0)"]);
+        check(
+            "-1 -2 -1",
+            &[],
+            &["-1", "0", "0", "stop true Some(0) held true"],
+        );
     }
 
     /// TIME-10. Neither key names an entry.
     #[test]
     fn timestamp_of_two_missing_keys() {
-        check("1 2 2", &[], &["-1", "0", "0", "stop true Some(0)"]);
+        check(
+            "1 2 2",
+            &[],
+            &["-1", "0", "0", "stop true Some(0) held true"],
+        );
     }
 
     /// FN-16, TIME-10, END-6. Repeating the request at 2 leaves both
@@ -275,7 +299,7 @@ mod stamps {
         check(
             "1 _ 1",
             &[&[], &[Set(1, 7)]],
-            &["-1", "1", "stop true Some(1)"],
+            &["-1", "1", "stop true Some(1) held true"],
         );
     }
 
@@ -285,7 +309,7 @@ mod stamps {
         check(
             "1 _ 1 _ 1",
             &[&[], &[Set(1, 7)], &[], &[Remove(1)]],
-            &["-1", "1", "3", "stop true Some(3)"],
+            &["-1", "1", "3", "stop true Some(3) held true"],
         );
     }
 }

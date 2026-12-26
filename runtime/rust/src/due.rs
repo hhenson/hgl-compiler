@@ -117,8 +117,9 @@ fn word(words: &mut [u64], at: usize) -> &mut u64 {
     &mut words[at]
 }
 
-/// A set that has its words itself and can grow: the members of a host that are
-/// due.
+/// Two sets indexed by the same member slots. The first marks members to
+/// walk. The second remembers split changes across walks, even after stop.
+/// One allocation holds both sets, one bit per slot in each (G2, G4).
 pub(crate) struct Due {
     levels: Levels,
     words: Vec<u64>,
@@ -131,7 +132,7 @@ registered! {
 }
 
 impl Due {
-    /// A set for nothing. It allocates nothing.
+    /// Two empty sets without an allocation.
     pub(crate) fn new() -> Self {
         Due {
             levels: Levels::new(0),
@@ -140,16 +141,22 @@ impl Due {
         }
     }
 
-    /// Makes room for so many, twice what there was or more.
+    /// Grow the bits every other doubling of the host's lists. This pays
+    /// for the two extra list growths when the host staggers them (G4).
     pub(crate) fn grow(&mut self, members: usize) {
         if members <= self.room {
             return;
         }
-        let room = members.max(2 * self.room).next_multiple_of(64);
+        let room = members.max(4 * self.room).next_multiple_of(64);
         let levels = Levels::new(room);
-        let mut words = vec![0; levels.words() as usize];
+        let width = levels.words() as usize;
+        let mut words = vec![0; 2 * width];
+        let (due, changed) = words.split_at_mut(width);
         while let Some(member) = self.take() {
-            levels.add(&mut words, member);
+            levels.add(due, member);
+        }
+        while let Some(member) = self.take_changed() {
+            levels.add(changed, member);
         }
         *self = Due {
             levels,
@@ -158,16 +165,36 @@ impl Due {
         };
     }
 
+    fn sets(&mut self) -> (&Levels, &mut [u64], &mut [u64]) {
+        let (due, changed) = self.words.split_at_mut(self.levels.words() as usize);
+        (&self.levels, due, changed)
+    }
+
     pub(crate) fn add(&mut self, member: u32) {
-        self.levels.add(&mut self.words, member);
+        let (levels, due, _) = self.sets();
+        levels.add(due, member);
     }
 
     pub(crate) fn remove(&mut self, member: u32) {
-        self.levels.remove(&mut self.words, member);
+        let (levels, due, _) = self.sets();
+        levels.remove(due, member);
     }
 
     pub(crate) fn take(&mut self) -> Option<u32> {
-        self.levels.take(&mut self.words)
+        let (levels, due, _) = self.sets();
+        levels.take(due)
+    }
+
+    /// A split lost a key or changed validity. One bit covers all splits and walks.
+    pub(crate) fn mark_changed(&mut self, slot: u32) {
+        let (levels, _, changed) = self.sets();
+        levels.add(changed, slot);
+    }
+
+    /// The next slot to advance at the cycle boundary (CTRL-13).
+    pub(crate) fn take_changed(&mut self) -> Option<u32> {
+        let (levels, _, changed) = self.sets();
+        levels.take(changed)
     }
 }
 
@@ -246,5 +273,28 @@ mod tests {
         due.grow(5000);
         due.add(4999);
         assert_eq!(all(&mut due), [2, 64, 4999]);
+    }
+
+    /// CTRL-13. Stopping a member removes its wake but keeps its split history.
+    #[test]
+    fn split_changes_and_wakes_survive_growth_independently() {
+        let mut due = room(64);
+        due.add(4);
+        due.add(63);
+        due.mark_changed(63);
+        due.mark_changed(2);
+        due.grow(65);
+        due.remove(63);
+        due.mark_changed(2);
+        due.mark_changed(64);
+        due.add(64);
+        due.grow(4097);
+        due.add(4096);
+        due.mark_changed(4095);
+        assert_eq!(due.take_changed(), Some(2));
+        assert_eq!(all(&mut due), [4, 64, 4096]);
+        let changed: Vec<_> = std::iter::from_fn(|| due.take_changed()).collect();
+        assert_eq!(changed, [63, 64, 4095]);
+        assert!(due.words.iter().all(|&word| word == 0));
     }
 }
