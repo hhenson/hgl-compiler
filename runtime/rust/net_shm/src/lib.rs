@@ -6,6 +6,8 @@
 
 mod launch;
 mod mapping;
+#[cfg(test)]
+mod tests;
 pub use launch::{Carrier, Launch};
 use mapping::Mapping;
 use std::io::{self, Read, Write};
@@ -98,6 +100,17 @@ impl Endpoint {
     /// Offer a whole block. False is back-pressure. Only control may
     /// take the final slot. An error ends this attempt, never replay it.
     pub fn send(&mut self, bytes: &[u8], control: bool) -> io::Result<bool> {
+        self.offer(bytes, control, || {})
+    }
+
+    // The test observes every possible cut before publication. In an
+    // ordinary send the empty callback compiles away.
+    fn offer(
+        &mut self,
+        bytes: &[u8],
+        control: bool,
+        mut checkpoint: impl FnMut(),
+    ) -> io::Result<bool> {
         self.check()?;
         if bytes.is_empty() || bytes.len() > BLOCK {
             return Err(invalid());
@@ -113,12 +126,19 @@ impl Endpoint {
         }
         let next = self.sent.checked_add(1).ok_or_else(invalid)?;
         let slot = ring.slot(self.sent);
-        for (word, part) in slot.body.iter().zip(bytes.chunks(8)) {
-            let mut buf = [0; 8];
-            buf[..part.len()].copy_from_slice(part);
-            word.store(u64::from_ne_bytes(buf), Relaxed);
+        let (whole, tail) = bytes.as_chunks::<8>();
+        for (word, part) in slot.body.iter().zip(whole) {
+            word.store(u64::from_ne_bytes(*part), Relaxed);
+            checkpoint();
+        }
+        if !tail.is_empty() {
+            let mut last = [0; 8];
+            last[..tail.len()].copy_from_slice(tail);
+            slot.body[whole.len()].store(u64::from_ne_bytes(last), Relaxed);
+            checkpoint();
         }
         slot.length.store(bytes.len() as u64, Relaxed);
+        checkpoint();
         // SeqCst includes release and orders publication against arming.
         slot.commit.store(next, SeqCst);
         self.sent = next;
@@ -161,8 +181,13 @@ impl Endpoint {
         if !(1..=BLOCK).contains(&len) {
             return Err(invalid());
         }
-        for (part, word) in out[..len].chunks_mut(8).zip(&slot.body) {
-            part.copy_from_slice(&word.load(Relaxed).to_ne_bytes()[..part.len()]);
+        let (whole, tail) = out[..len].as_chunks_mut::<8>();
+        for (part, word) in whole.iter_mut().zip(&slot.body) {
+            *part = word.load(Relaxed).to_ne_bytes();
+        }
+        if !tail.is_empty() {
+            let last = slot.body[whole.len()].load(Relaxed).to_ne_bytes();
+            tail.copy_from_slice(&last[..tail.len()]);
         }
         self.check()?;
         if slot.commit.load(Acquire) != self.read + 1 {
