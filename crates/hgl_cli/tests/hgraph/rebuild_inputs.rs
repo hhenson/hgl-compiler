@@ -1,11 +1,15 @@
-//! #3476: a rebuild must leave explicit sources intact before Ninja runs.
+//! #3476 and #3550: builds protect their source inputs from workspace writes.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::Command;
 
-use super::{APP, NinjaTrace, SOURCE, scratch, sdk_named, success, text, write};
+use serde_json::Value;
+
+use super::{
+    APP, NinjaTrace, SOURCE, argument, ninja_database, scratch, sdk_named, success, text, write,
+};
 
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -31,6 +35,120 @@ fn build_in(root: &Path, ninja: &NinjaTrace, input: &str) -> Command {
     ]);
     command.current_dir(root);
     command
+}
+
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn cold_export_preserves_a_source_at_the_database_path() {
+    native_output_collision("cold-export", "compile_commands.json", true, false);
+}
+
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn reused_export_preserves_a_source_at_the_database_path() {
+    native_output_collision("reused-export", "compile_commands.json", true, true);
+}
+
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn compiler_depfiles_cannot_replace_sources() {
+    native_output_collision(
+        "unit-depfile",
+        "obj/modules/mod-demo-stamped.o.d",
+        false,
+        false,
+    );
+    native_output_collision(
+        "entry-depfile",
+        "obj/applications/app-demo-app.o.d",
+        false,
+        false,
+    );
+}
+
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn ninja_state_cannot_replace_sources() {
+    native_output_collision("ninja-log", ".ninja_log", false, false);
+    native_output_collision("ninja-deps", ".ninja_deps", false, false);
+}
+
+fn native_output_collision(name: &str, output: &str, export: bool, warm: bool) {
+    if !sdk_named() {
+        return;
+    }
+    for alias in ["direct", "symlink", "hard-link"] {
+        let root = scratch(&format!("{name}-{alias}"));
+        let ninja = NinjaTrace::new(&root);
+        let source = write(&root, "stamped.hgl", SOURCE);
+        let relative = format!("workspace/{output}");
+        let collision = write(&root, &relative, APP);
+        let input = match alias {
+            "symlink" => {
+                fs::create_dir(root.join("src")).unwrap();
+                symlink(&collision, root.join("src/app.hgl")).unwrap();
+                "src"
+            }
+            "hard-link" => {
+                fs::hard_link(&collision, root.join("linked.hgl")).unwrap();
+                "linked.hgl"
+            }
+            _ => &relative,
+        };
+        let build = |input: &str, flags: &[&str]| {
+            build_in(&root, &ninja, input)
+                .args(["--format", "json"])
+                .args(flags)
+                .output()
+                .unwrap()
+        };
+        let json = |output| serde_json::from_str::<Value>(&success(output)).unwrap();
+        if warm {
+            assert_eq!(json(build(input, &[]))["reused"], false);
+            assert_eq!(json(build(input, &[]))["reused"], true);
+            assert_eq!(ninja.calls(), 1);
+        }
+        let flags: &[_] = if export { &["--compile-commands"] } else { &[] };
+        let failed = build(input, flags);
+        let stderr = text(&failed.stderr);
+        assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+        assert!(
+            fs::read(&collision).is_ok_and(|bytes| bytes == APP.as_bytes()),
+            "{collision} changed or disappeared\n{stderr}"
+        );
+        if alias == "symlink" {
+            assert_eq!(fs::read(root.join("src/app.hgl")).unwrap(), APP.as_bytes());
+        } else if alias == "hard-link" {
+            assert_eq!(fs::read(root.join(input)).unwrap(), APP.as_bytes());
+        }
+        assert_eq!(failed.status.code(), Some(2), "{name} {alias}: {stderr}");
+        assert!(stderr.contains(&collision), "{stderr}");
+        assert!(stderr.contains("would overwrite input"), "{stderr}");
+        assert_eq!(ninja.calls(), usize::from(warm));
+        assert_eq!(ninja.calls_to("compdb"), 0);
+        if warm {
+            assert_eq!(json(build(input, &[]))["reused"], true);
+            assert_eq!(ninja.calls(), 1);
+            assert_eq!(fs::read(&collision).unwrap(), APP.as_bytes());
+        }
+
+        let app = root.join("app.hgl");
+        fs::rename(&collision, &app).unwrap();
+        let control = json(build("app.hgl", &[]));
+        assert_eq!(control["reused"], false);
+        assert_eq!(json(build("app.hgl", &[]))["reused"], true);
+        let exported = json(build("app.hgl", &["--compile-commands"]));
+        assert_eq!(exported["reused"], true);
+        let database = ninja.workspace.join("compile_commands.json");
+        assert_eq!(exported["compileCommands"], argument(&database));
+        let commands = ninja_database(&ninja, &database);
+        assert!(commands.contains("modules/mod-demo-stamped.cpp"));
+        assert!(commands.contains("applications/app-demo-app.cpp"));
+        assert_eq!(ninja.calls(), usize::from(warm) + 1);
+        assert_eq!(ninja.calls_to("compdb"), 1);
+        assert_eq!(fs::read(source).unwrap(), SOURCE.as_bytes());
+        assert_eq!(fs::read(app).unwrap(), APP.as_bytes());
+    }
 }
 
 fn rebuild(name: &str, output: &str) {

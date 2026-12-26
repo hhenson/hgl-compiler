@@ -959,3 +959,37 @@ fn bounds_check_the_first_datetime() {
     assert_eq!(bounds(FIRST - 2), Err("run.bounds"));
     assert_eq!(bounds(Time::MIN), Err("run.bounds"));
 }
+
+/// CAP-4, TIME-8. A rejected delay never samples UTC. An accepted one
+/// samples it once, including zero in start.
+#[test]
+fn a_wall_delay_is_checked_before_reading_utc() {
+    let cases: &[(bool, &'static [Ask], usize)] = &[
+        (true, &[AfterClock(-1, None)], 0),
+        (false, &[AfterClock(0, None)], 0),
+        (true, &[AfterClock(0, None)], 1),
+        (false, &[AfterClock(1, None)], 1),
+    ];
+    for &(starts, script, reads) in cases {
+        let mut wiring = Wiring::new();
+        let made = asks(&mut wiring, script, starts, "7");
+        wiring.result(made);
+        let clock = Script::new(START);
+        let bounds = Bounds {
+            start: START,
+            end: FOREVER,
+        };
+        let ran = run_in::<i64>(LATE, bounds, clock.clone(), wiring);
+        if reads == 0 {
+            let failure = ran.ended.unwrap_err().first;
+            assert_eq!(failure.code, "schedule.non_positive_duration");
+            assert_eq!(
+                failure.phase,
+                if starts { Phase::Start } else { Phase::Run }
+            );
+        } else {
+            ran.ended.unwrap();
+        }
+        assert_eq!(clock.times().utc_reads, reads, "{script:?}");
+    }
+}

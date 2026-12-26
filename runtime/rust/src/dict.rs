@@ -228,6 +228,42 @@ impl Keys {
         }
     }
 
+    /// CTRL-2. A returning map can touch every slot in one turn.
+    /// Vec::reserve takes an additional count. Each slot occurs at most once.
+    pub(crate) fn reserve_for_flip(&mut self) {
+        self.touched.reserve(self.keys.len() - self.touched.len());
+    }
+
+    /// After a branch has stopped its map, only allocation capacity survives
+    /// (CTRL-2). Even the same key in the same slot has a new identity (END-10).
+    pub(crate) fn reset(&mut self) {
+        use std::mem::take;
+
+        self.index.clear();
+        self.keys.clear();
+        self.marks.clear();
+        self.generations.clear();
+        self.touched.clear();
+        self.free.clear();
+        self.later.marks.clear();
+        self.later.touched.clear();
+        // Move the empty containers into a fresh table, including its new DictId.
+        *self = Self {
+            index: take(&mut self.index),
+            keys: take(&mut self.keys),
+            marks: take(&mut self.marks),
+            generations: take(&mut self.generations),
+            touched: take(&mut self.touched),
+            free: take(&mut self.free),
+            later: Later {
+                marks: take(&mut self.later.marks),
+                touched: take(&mut self.later.touched),
+                ..Later::default()
+            },
+            ..Self::new()
+        };
+    }
+
     /// Begin once per writer evaluation. Only a new cycle releases slots
     /// and clears the cycle delta (TIME-7). A later walk starts with the
     /// membership and validity that the previous walk left.
@@ -662,9 +698,15 @@ impl<'c, V: Stored> In<'c, Dict<V>> {
     pub fn removed(self) -> impl Iterator<Item = i64> {
         let first = self.first_seen();
         self.looked_at().filter_map(move |(dict, at)| {
-            let marks = dict.keys.marks[at as usize];
-            let removed = !first && marks & (WAS_VALID | VALID) == WAS_VALID;
-            removed.then(|| dict.keys.key(at))
+            let keys = &dict.keys;
+            if first || keys.marks[at as usize] & (WAS_VALID | VALID) != WAS_VALID {
+                return None;
+            }
+            // END-5, MAP-10. On a later walk the key may have a new slot
+            // (renew or generation exhaustion). Its value decides the delta.
+            let key = keys.key(at);
+            let restored = keys.again && keys.find(key).is_some_and(|slot| keys.has_value(slot));
+            (!restored).then_some(key)
         })
     }
 
@@ -869,7 +911,7 @@ mod tests {
     /// the next cycle releases the other slots.
     #[test]
     fn a_rewalk_cannot_reuse_an_exhausted_slot() {
-        crate::trial::allow_generations(1);
+        let _generations = crate::trial::allow_generations(1);
         let mut place = Stamped::never(Dict::default());
         for _ in 0..2 {
             at(&mut place, 1, &|out| out.set(1, 10));
@@ -877,7 +919,6 @@ mod tests {
         }
         at(&mut place, 1, &|out| out.set(1, 11));
         at(&mut place, 2, &|out| out.set(2, 12));
-        crate::trial::allow_generations(u32::MAX);
         assert_eq!(place.inside().keys.slots(), 3);
     }
 
@@ -895,13 +936,12 @@ mod tests {
     /// A slot that had all its generations goes to no other key.
     #[test]
     fn a_slot_at_its_last_generation_is_not_used_again() {
-        crate::trial::allow_generations(1);
+        let _generations = crate::trial::allow_generations(1);
         let mut place = Stamped::never(Dict::default());
         for time in 0..4 {
             at(&mut place, 2 * time + 1, &|out| out.set(1, 10));
             at(&mut place, 2 * time + 2, &|out| out.remove(1));
         }
-        crate::trial::allow_generations(u32::MAX);
         // Two entries each.
         assert_eq!(place.inside().keys.slots(), 2);
     }

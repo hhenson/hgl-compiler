@@ -164,7 +164,8 @@ impl TestPlan {
         }
     }
 
-    fn eval(&self, at: Location) -> Option<&Result<RunPlan, Unwritten>> {
+    /// The run here, or its first copy for an unrolled loop (CTRL-12).
+    pub fn eval(&self, at: Location) -> Option<&Result<RunPlan, Unwritten>> {
         self.evals
             .iter()
             .find(|(written, _)| *written == at)
@@ -292,8 +293,8 @@ pub enum Other {
     Bind,
     /// TST-4: the assertion checks an ordinary boolean.
     Assert,
-    /// TST-3: any other value code.
-    Value,
+    /// TST-3: any other value code, named for diagnostics.
+    Value(&'static str),
 }
 
 /// One side of a trace comparison or the value of a trace binding (TST-4, TST-16).
@@ -339,7 +340,7 @@ impl TestStatement {
         if matches!(value.kind, ExprKind::Eval { .. }) {
             Self::Bare
         } else {
-            Self::Other(Other::Value)
+            Self::Other(Other::Value("an expression statement in a test"))
         }
     }
 
@@ -376,8 +377,33 @@ impl TestStatement {
                 code: code.clone(),
                 body: body.iter().map(|s| statement_at(s, locals)).collect(),
             },
-            _ => Self::Other(Other::Value),
+            _ => Self::Other(Other::Value(value_form(statement, locals))),
         }
+    }
+}
+
+/// The form left to ordinary value lowering, for a diagnostic (TST-3).
+fn value_form(statement: &Stmt, locals: &[Local]) -> &'static str {
+    match statement {
+        Stmt::Bind(_) => "a `bind` statement in a test",
+        Stmt::Assert { .. } => "an `assert` statement in a test",
+        Stmt::AssertRaises { .. } => "an `assert raises` statement in a test",
+        Stmt::Declare { local, .. } if locals[*local].kind == LocalKind::Var => {
+            "a `var` statement in a test"
+        }
+        Stmt::Declare { .. } => "a `let` statement in a test",
+        Stmt::Assign { .. } | Stmt::AssignPlace { .. } => "an assignment in a test",
+        Stmt::Output { .. } => "an output assignment in a test",
+        Stmt::ChannelStatus { .. } => "a channel status assignment in a test",
+        Stmt::Inject { .. } => "an `inject` statement in a test",
+        Stmt::Hook { .. } => "a node hook in a test",
+        Stmt::Return { .. } => "a `return` statement in a test",
+        Stmt::Yield { .. } => "a `yield` statement in a test",
+        Stmt::For { .. } => "a `for` loop in a test",
+        Stmt::While { .. } => "a `while` loop in a test",
+        Stmt::Switch { .. } => "a `switch` statement in a test",
+        Stmt::Expr(_) => "an expression statement in a test",
+        Stmt::Unread { .. } => "an unread statement in a test",
     }
 }
 
@@ -520,37 +546,6 @@ impl Runs {
         at: Location,
     ) -> Option<&Result<RunPlan, Unwritten>> {
         self.test(module, test)?.eval(at)
-    }
-
-    /// The plans of test `test` of module `module` of `program`, in the
-    /// order the test runs them, where each of its statements is an `eval`
-    /// and nothing else (TST-3, TST-8). The error is where its first other
-    /// statement is. A `bind` is one: it is in no body, comes before the
-    /// rest, and has each run build and start an adaptor (SVC-11).
-    ///
-    /// Kept for the hgl-rust target until it reads [`Self::test`] (#3102).
-    pub fn bare(
-        &self,
-        program: &Program,
-        module: usize,
-        test: usize,
-    ) -> Result<Vec<&Planned>, Location> {
-        let plan = self
-            .test(module, test)
-            .ok_or(program.modules[module].tests[test].at)?;
-        plan.statements
-            .iter()
-            .map(|at| {
-                if matches!(plan.statement(*at), Some(TestStatement::Bare)) {
-                    plan.evals
-                        .iter()
-                        .find(|(written, _)| written == at)
-                        .ok_or(*at)
-                } else {
-                    Err(*at)
-                }
-            })
-            .collect()
     }
 
     /// Each test, by module and test, and its plans in the
@@ -1088,52 +1083,5 @@ fn refused(at: Location, reason: &'static Reason, detail: Option<String>) -> Unw
         reason,
         parameter: detail,
         instance: None,
-    }
-}
-
-/// The form of the test statement at `at`, where [`Runs::bare`] refused it
-/// (TST-3, TST-8). Bindings stand separately from the body (SVC-11).
-pub fn bare_refusal(program: &Program, module: usize, test: usize, at: Location) -> &'static str {
-    let unit = &program.modules[module];
-    if unit
-        .binds
-        .iter()
-        .any(|bind| bind.test == Some(test) && bind.at == at)
-    {
-        return "a `bind` statement in a test";
-    }
-    let Some(body) = &unit.test_bodies[test] else {
-        return "a test without a lowered body";
-    };
-    let Some(statement) = body
-        .statements
-        .iter()
-        .find(|statement| statement_at(statement, &body.locals) == at)
-    else {
-        return "a test statement without a lowered form";
-    };
-    match statement {
-        Stmt::Expr(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
-            "an `eval` without a run plan"
-        }
-        Stmt::Bind(_) => "a `bind` statement in a test",
-        Stmt::Assert { .. } => "an `assert` statement in a test",
-        Stmt::AssertRaises { .. } => "an `assert raises` statement in a test",
-        Stmt::Declare { local, .. } if body.locals[*local].kind == LocalKind::Var => {
-            "a `var` statement in a test"
-        }
-        Stmt::Declare { .. } => "a `let` statement in a test",
-        Stmt::Assign { .. } | Stmt::AssignPlace { .. } => "an assignment in a test",
-        Stmt::Output { .. } => "an output assignment in a test",
-        Stmt::ChannelStatus { .. } => "a channel status assignment in a test",
-        Stmt::Inject { .. } => "an `inject` statement in a test",
-        Stmt::Hook { .. } => "a node hook in a test",
-        Stmt::Return { .. } => "a `return` statement in a test",
-        Stmt::Yield { .. } => "a `yield` statement in a test",
-        Stmt::For { .. } => "a `for` loop in a test",
-        Stmt::While { .. } => "a `while` loop in a test",
-        Stmt::Switch { .. } => "a `switch` statement in a test",
-        Stmt::Expr(_) => "an expression statement in a test",
-        Stmt::Unread { .. } => "an unread statement in a test",
     }
 }
