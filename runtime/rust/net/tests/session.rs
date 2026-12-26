@@ -26,7 +26,7 @@ fn settings() -> Settings {
         },
         frame: frame::Settings {
             max_frame_bytes: BLOCK as u32,
-            max_pending_bytes: BLOCK as u32,
+            max_pending_bytes: 16 * 1024,
             max_message_bytes: BLOCK as u32,
             max_pending_messages: 1,
         },
@@ -73,6 +73,8 @@ struct Peer {
     beats: Vec<Time>,
     writes: Vec<(Time, usize)>,
     alive: bool,
+    live_since: Option<Time>,
+    record_writes: bool,
 }
 
 impl Peer {
@@ -86,6 +88,8 @@ impl Peer {
             beats: vec![],
             writes: vec![],
             alive: true,
+            live_since: None,
+            record_writes: false,
         }
     }
 
@@ -105,7 +109,10 @@ impl Peer {
             match event {
                 Event::Dial(a) => net.dial(link::Attempt::decode(&a.encode()).unwrap()),
                 Event::Close(a) => net.close(self.id, a),
-                Event::Live(a, s) => assert_eq!(self.session.live(), Some((a, s))),
+                Event::Live(a, s) => {
+                    assert_eq!(self.session.live(), Some((a, s)));
+                    self.live_since = Some(net.now());
+                }
                 Event::End(id, why) => {
                     self.streams.remove(&id).expect("one end per open");
                     self.ends.push((id, why));
@@ -116,7 +123,8 @@ impl Peer {
         }
     }
 
-    fn read(&mut self, now: Time, a: link::Attempt, mut bytes: &[u8]) {
+    fn read(&mut self, net: &mut Network, a: link::Attempt, mut bytes: &[u8]) {
+        let now = net.now();
         while !bytes.is_empty() {
             let mut taken = None;
             let n = self
@@ -144,6 +152,7 @@ impl Peer {
                 })
                 .unwrap();
             assert!(n > 0);
+            self.actions(net);
             if let Some((id, count)) = taken {
                 self.session.taken(now, id, count).unwrap();
             }
@@ -176,7 +185,9 @@ impl Peer {
                 break;
             }
             net.send(self.id, a, &buf[..n]);
-            self.writes.push((net.now(), n));
+            if self.record_writes {
+                self.writes.push((net.now(), n));
+            }
             space -= n;
         }
     }
@@ -208,7 +219,7 @@ impl Pair {
                         self.net.close(id, a);
                     }
                 }
-                network::Event::Read(bytes) => peer.read(now, a, &bytes),
+                network::Event::Read(bytes) => peer.read(&mut self.net, a, &bytes),
                 network::Event::Broken => peer.session.broken(now, a).unwrap(),
             }
             peer.actions(&mut self.net);
@@ -247,6 +258,7 @@ impl Pair {
     }
 
     fn connected(&self) -> link::Attempt {
+        assert_eq!(self.net.connections(), 1);
         let a = self.peers[0].session.live().unwrap();
         assert_eq!(self.peers[1].session.live(), Some(a));
         a.0
@@ -254,49 +266,161 @@ impl Pair {
 }
 
 // #3546.1–2. Simultaneous dials, an interrupted prefix, then a clean transfer.
-#[test]
-fn recover_and_transfer() {
-    for seed in 0..64 {
-        let mut pair = Pair::new(seed, carrier());
-        pair.run(32);
-        let a = pair.connected();
+// Allow two full handshake intervals, maximum backoff and a fresh
+// four-record exchange (200 ms with the settings above).
+fn recover_and_transfer(seed: u64) {
+    let mut pair = Pair::new(seed, carrier());
+    pair.run(32);
+    let a = pair.connected();
+    let now = pair.net.now();
+    let id = pair.peers[0].open(now);
+    pair.peers[0].send(now, id, 100_000);
+    pair.run(12 + seed as usize % 19);
+    let [x, y] = pair.peers.each_ref().map(|p| p.id);
+    match seed % 6 {
+        0 => pair.net.reset(a),
+        1 => pair.net.stall(x, y),
+        2 => {
+            pair.net.stall(x, y);
+            pair.net.stall(y, x);
+        }
+        3 => {
+            pair.net.kill(y);
+            pair.peers[1].alive = false;
+        }
+        4 => pair.restart(0),
+        _ => pair.net.stall(y, x),
+    }
+    pair.run(90 + seed as usize % 33);
+    if !pair.peers[1].alive {
+        pair.restart(1);
+    }
+    pair.net.heal();
+    pair.run(200);
+    assert_ne!(pair.connected(), a);
+    for p in &pair.peers {
+        if p.id == x || p.id == y {
+            assert_eq!(p.ends.len(), 1);
+        }
+        assert!(p.streams.is_empty());
+    }
+    let now = pair.net.now();
+    let id = pair.peers[1].open(now);
+    pair.peers[1].send(now, id, 2048);
+    pair.run(10);
+    pair.peers[0].send(pair.net.now(), id, 512);
+    pair.run(140);
+    assert_eq!(pair.peers[1].streams[&id].received, 512);
+    assert_eq!(pair.peers[0].streams[&id].received, 2048);
+    pair.peers[1].session.close(pair.net.now(), id).unwrap();
+    pair.run(20);
+    for p in &pair.peers {
+        assert!(p.streams.is_empty());
+    }
+}
+
+// #3546.3 and #3530.3. From eligibility, Q plus at most one turn
+// per predecessor plus the entire small turn. Control is in reverse.
+// With one tick in flight, the last byte written in tick t is read at
+// t+1. The first write is in tick zero, so ceil(bytes/rate) includes it.
+fn urgent(seed: u64) {
+    let config = network::Settings {
+        spread: 0,
+        ..carrier()
+    };
+    let mut pair = Pair::new(seed, config);
+    pair.run(16);
+    pair.connected();
+    let now = pair.net.now();
+    let p = &mut pair.peers[0];
+    let bulk = [p.open(now), p.open(now)];
+    let small = p.open(now);
+    for id in bulk {
+        p.send(now, id, 1 << 20);
+    }
+    pair.run(10 + (seed % 12) as usize);
+    assert!(pair.peers[1].streams.contains_key(&small));
+    let size = 1 + seed as usize % 32;
+    let bound =
+        (settings().mux.queue_bytes + bulk.len() * BLOCK + HEADER + size).div_ceil(config.rate);
+    let now = pair.net.now();
+    pair.peers[0].send(now, small, size);
+    pair.run(bound + 1);
+    let receiver = &pair.peers[1];
+    assert_eq!(receiver.streams[&small].received, size);
+    for id in bulk {
+        assert!(receiver.streams[&id].received > 0);
+        assert!(pair.peers[0].streams[&id].remaining > 0);
+    }
+    assert!(receiver.beats.is_empty());
+}
+
+// #3546.5. The carrier can take an entire heartbeat in one tick.
+// Observe every write as well as every decoded heartbeat.
+fn silence(seed: u64) {
+    let config = network::Settings {
+        rate: 96,
+        ..carrier()
+    };
+    let mut pair = Pair::new(seed, config);
+    pair.run(20);
+    pair.connected();
+    let first = pair.peers.each_ref().map(|p| {
         let now = pair.net.now();
-        let id = pair.peers[0].open(now);
-        pair.peers[0].send(now, id, 100_000);
-        pair.run(12);
-        let [x, y] = pair.peers.each_ref().map(|p| p.id);
-        match seed % 5 {
-            0 => pair.net.reset(a),
-            1 => pair.net.stall(x, y),
-            2 => {
-                pair.net.stall(x, y);
-                pair.net.stall(y, x);
-            }
-            3 => {
-                pair.net.kill(y);
-                pair.peers[1].alive = false;
-            }
-            _ => pair.restart(0),
+        let due = p.live_since.unwrap().after(MS * IDLE);
+        assert_eq!(p.session.deadline(), Some(due));
+        assert!(due > now);
+        due
+    });
+    for peer in &mut pair.peers {
+        peer.record_writes = true;
+    }
+    pair.run(80);
+    for (i, p) in pair.peers.iter().enumerate() {
+        let mut by_time = BTreeMap::new();
+        for &(time, n) in &p.writes {
+            *by_time.entry(time).or_insert(0usize) += n;
         }
-        pair.run(90);
-        if !pair.peers[1].alive {
-            pair.restart(1);
+        assert_eq!(by_time.len(), 4);
+        for (j, (time, count)) in by_time.into_iter().enumerate() {
+            assert_eq!(time, first[i].after(MS * (IDLE * j as u32)));
+            assert_eq!(count, HEADER);
         }
-        pair.net.heal();
-        pair.run(200);
-        pair.connected();
-        for p in &pair.peers {
-            assert!(p.streams.is_empty());
-        }
-        let now = pair.net.now();
-        let id = pair.peers[1].open(now);
-        pair.peers[1].send(now, id, 2048);
-        pair.run(110);
-        assert_eq!(pair.peers[0].streams[&id].received, 2048);
-        pair.peers[1].session.close(pair.net.now(), id).unwrap();
-        pair.run(20);
-        for p in &pair.peers {
-            assert!(p.streams.is_empty());
+        assert_eq!(p.beats.len(), 4);
+    }
+    let now = pair.net.now();
+    for p in &mut pair.peers {
+        p.record_writes = false;
+        let id = p.open(now);
+        p.send(now, id, 1 << 20);
+    }
+    pair.run(100);
+    for p in &pair.peers {
+        assert_eq!(p.beats.len(), 4);
+        assert!(p.streams.values().any(|s| s.received > 1024));
+    }
+}
+
+fn replay(test: fn(u64)) {
+    for seed in 0..2048 {
+        if let Err(panic) = std::panic::catch_unwind(|| test(seed)) {
+            eprintln!("replay seed {seed}");
+            std::panic::resume_unwind(panic);
         }
     }
+}
+
+#[test]
+fn partitions_and_restarts() {
+    replay(recover_and_transfer);
+}
+
+#[test]
+fn urgent_delivery() {
+    replay(urgent);
+}
+
+#[test]
+fn heartbeats_only_when_idle() {
+    replay(silence);
 }

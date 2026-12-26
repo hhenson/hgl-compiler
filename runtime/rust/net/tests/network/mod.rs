@@ -195,6 +195,13 @@ impl Network {
         Some((local, a, event))
     }
 
+    /// Number of complete connections once open and close events settle.
+    pub fn connections(&self) -> usize {
+        assert!(self.ends.iter().all(|e| !e.broken && e.opens.is_none()));
+        assert!(self.ends.len().is_multiple_of(2));
+        self.ends.len() / 2
+    }
+
     /// Connections with space to accept a write this tick.
     pub fn writable(&self) -> Vec<(ProcessId, Attempt, usize)> {
         self.ends
