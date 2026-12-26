@@ -1156,7 +1156,7 @@ impl<'a> Typer<'a> {
                 callee,
                 at,
                 condition,
-                "the analyser's limit on combinations of stated requirements was reached",
+                TRIAL_LIMIT,
             ));
             return !reflected;
         }
@@ -1209,7 +1209,7 @@ impl<'a> Typer<'a> {
                     callee,
                     at,
                     condition,
-                    "the analyser's limit on combinations of stated requirements was reached",
+                    TRIAL_LIMIT,
                 ));
                 return !reflected;
             };
@@ -4119,6 +4119,17 @@ fn requires_holds(
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
+        // GEN-10b, GEN-15a: inside a quantifier, keep a bare value
+        // parameter on the constant comparison path. Its written name
+        // alone is not a symbolic type.
+        if !keys.is_empty()
+            && let Type::Parameter { at, .. } = &read.ty
+            && parameters
+                .iter()
+                .any(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
+        {
+            return None;
+        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
@@ -4285,6 +4296,10 @@ fn answered(
     }
     laws
 }
+
+/// GEN-7c.2: no proof when the search cannot cover the admitted choices.
+pub(super) const TRIAL_LIMIT: &str =
+    "the analyser's limit on combinations of stated requirements was reached";
 
 /// Why a condition is not told for want of a law (GEN-18b).
 const LAW_UNKNOWN: &str = "the function's declared law is not known for this call";
@@ -4457,7 +4472,7 @@ fn unjudged(
 
 /// A condition that cannot be judged has the diagnostic of an unmet
 /// requirement and says why this compiler cannot tell whether it holds.
-fn untold_with_reason(
+pub(super) fn untold_with_reason(
     program: &Program,
     (module, declaration): (usize, usize),
     at: Location,
