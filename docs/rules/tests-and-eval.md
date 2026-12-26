@@ -50,6 +50,10 @@ analyser: partial
 - Left: an `assert` in a block outside a test's own statements is not reported as `assert.position`, the code proposed (#2310).
 - Left: a trace declared with `var` is not reported as `trace.variable` (#2331).
 
+hgl-rust: partial
+
+- Executes statements in order through the first failure. Ordinary value code remains unsupported.
+
 ## TST-4
 
 analyser: partial
@@ -65,6 +69,10 @@ hgraph: done
 runner: planned
 
 - Harness comparison and the mismatch report
+
+hgl-rust: partial
+
+- Compares an eval with a literal trace by exact time, presence and data for `i64` and `bool`, reporting the first difference. Other results, comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
@@ -123,6 +131,10 @@ runner: planned
 
 - Dense traces: positions, `_` placeholders, a result ending at its last publication
 
+hgl-rust: partial
+
+- Compares dense scalar publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
+
 ## TST-7
 
 analyser: done
@@ -139,6 +151,10 @@ hgraph: done
   expectation at its recorded timestamps.
 - The C++ harness checks the order of absolute datetime keys in both input
   traces and expectations.
+
+hgl-rust: partial
+
+- Reads literal duration and datetime keys from the simulation start. Computed keys and instants before the start remain unsupported.
 
 ## TST-8
 
@@ -184,6 +200,10 @@ runner: planned
 
 - The block runs once; a matching escaping error passes after cleanup
 
+hgl-rust: partial
+
+- Runs a block once and accepts only a matching execution code after successful cleanup. Ordinary value statements remain unsupported.
+
 ## TST-11
 
 hgraph: done
@@ -194,6 +214,10 @@ hgraph: done
 runner: planned
 
 - What cannot satisfy `raises`
+
+hgl-rust: partial
+
+- Rejects nested assertion failures, panics and failed cleanup as matches. Ordinary lexical bindings remain unsupported.
 
 ## TST-12
 
@@ -234,6 +258,8 @@ runner: done
 
 - When a run succeeds; identity, kind and outcome of each case
 - A test is run by the executor the run is given, and is not run with none
+- The driver preserves complete case outcomes from an interrupted host and
+  explains each failure or skipped case in a mixed report.
 
 hgraph: done
 

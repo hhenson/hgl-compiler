@@ -206,7 +206,7 @@ impl Typer<'_> {
         for &index in defaulted {
             bound[index] = None;
         }
-        self.generic_value_equalities(declaration, generics, &mut bound);
+        self.generic_value_equalities(declaration, generics, &[], &mut bound);
         bound.swap_remove(index)
     }
 

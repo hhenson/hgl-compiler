@@ -54,18 +54,35 @@ impl Operand {
     }
 }
 
+/// RUN-6: a literal bound, in microseconds or explicitly null. A
+/// configuration field can widen a literal to its nullable type.
+pub fn bound(operand: &Operand) -> Option<Option<i64>> {
+    let Operand::Value { value } = operand else {
+        return None;
+    };
+    match &value.value.kind {
+        ExprKind::Literal(Value::Null) => Some(None),
+        ExprKind::Literal(Value::Duration(time)) => Some(Some(*time)),
+        ExprKind::Literal(Value::Temporal(parts)) => parts.epoch_micros().map(Some),
+        _ => None,
+    }
+}
+
 /// `time`, the time of a cell of a timed trace (TST-7), as microseconds from the
-/// run's start, where it is a `duration` literal. A `datetime` is none.
-pub fn micros(time: &Expr) -> Option<i64> {
+/// run's start, where it is a duration offset or a datetime literal.
+pub fn micros(time: &Expr, start: i64) -> Option<i64> {
     match time.kind {
         ExprKind::Literal(Value::Duration(micros)) if !time.widened => Some(micros),
+        ExprKind::Literal(Value::Temporal(ref parts)) if !time.widened => {
+            parts.epoch_micros()?.checked_sub(start)
+        }
         _ => None,
     }
 }
 
 /// `value` as a literal, with a minus or without. One that is taken as a `T?`
 /// (TYPE-14) or as an `f64` (EXPR-5) is none. A cell of a trace is read by it
-/// too: a test of bare `eval`s has no local.
+/// too: it must be written out.
 pub fn literal(value: &Expr) -> Option<Simple> {
     if value.widened {
         return None;

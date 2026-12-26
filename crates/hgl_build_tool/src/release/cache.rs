@@ -40,20 +40,17 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         "crates/hgl_build_tool/Cargo.toml",
     ];
     let environment = ["CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS"];
+    let platform: &[&str] = match target {
+        Target::Macos => &["DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"],
+        Target::Linux => &[],
+    };
     let mut inputs = BTreeMap::from([("target".to_string(), target.triple().to_string())]);
-    inputs.extend(
-        environment
-            .into_iter()
-            .map(|key| (key.to_string(), env::var(key).unwrap_or_default())),
-    );
+    for &key in environment.iter().chain(platform) {
+        inputs.insert(key.to_string(), env::var(key).unwrap_or_default());
+    }
 
     match target {
         Target::Macos => {
-            inputs.extend(
-                ["DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"]
-                    .into_iter()
-                    .map(|key| (key.to_string(), env::var(key).unwrap_or_default())),
-            );
             for (key, command) in [
                 (
                     "compiler",
@@ -85,6 +82,20 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
             }
         }
     }
+    if let Some(file) = env::var_os("CMAKE_TOOLCHAIN_FILE").filter(|file| !file.is_empty()) {
+        inputs.insert(
+            "CMAKE_TOOLCHAIN_FILE".into(),
+            toolchain_key(Path::new(&file))?,
+        );
+    }
+    // hgraph already has HGRAPH_SOURCE_TREE. The other staged sources
+    // are checked only by version, which can outlive a notice or header.
+    for library in super::NATIVE_LIBRARIES.into_iter().chain(["date"]) {
+        let key = format!("HGL_RELEASE_SOURCE_{}", library.to_ascii_uppercase());
+        if let Some(root) = env::var_os(&key).filter(|root| !root.is_empty()) {
+            inputs.insert(key, staged_key(Path::new(&root))?);
+        }
+    }
     for path in recipe {
         inputs.insert(path.to_string(), sha256(fs::read(path)?));
     }
@@ -102,6 +113,65 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
     Ok(sha256(serde_json::to_vec(&inputs)?))
 }
 
+// A toolchain can refer to its own directory. Keep both the name and the
+// contents, including edits made without moving the file (#3411).
+fn toolchain_key(path: &Path) -> Result<String> {
+    // CMake resolves relative names in each dependency's build or source
+    // directory. Reading a namesake in the compiler checkout would be wrong.
+    if !path.is_absolute() {
+        return Err("native-key requires an absolute CMAKE_TOOLCHAIN_FILE".into());
+    }
+    let bytes = fs::read(path).map_err(|error| {
+        format!(
+            "cannot read CMAKE_TOOLCHAIN_FILE {}: {error}",
+            path.display()
+        )
+    })?;
+    Ok(format!(
+        "{}:{}",
+        sha256(path.as_os_str().as_encoded_bytes()),
+        sha256(bytes)
+    ))
+}
+
+// Hash the copy that packaging builds, including the modes inherited by
+// installed notices. Encode names as bytes since Unix paths need not be UTF-8.
+fn staged_key(root: &Path) -> Result<String> {
+    let root = root.canonicalize()?;
+    if !root.is_dir() {
+        return Err(format!("expected a staged source directory: {}", root.display()).into());
+    }
+    let mut tree = Vec::new();
+    for entry in WalkDir::new(&root).min_depth(1).sort_by_file_name() {
+        let entry = entry?;
+        let path = entry.path();
+        let name = path.strip_prefix(&root)?.as_os_str().as_encoded_bytes();
+        let permissions = entry.metadata()?.permissions();
+        #[cfg(unix)]
+        let mode = std::os::unix::fs::PermissionsExt::mode(&permissions);
+        #[cfg(not(unix))]
+        let mode = permissions.readonly();
+        let kind = entry.file_type();
+        let contents = if kind.is_file() {
+            sha256(fs::read(path)?)
+        } else if kind.is_symlink() {
+            // Internal targets have their own entries. If a link is dangling
+            // or escapes the snapshot, packaging can still build uncached.
+            let target = fs::read_link(path)?;
+            if target.is_absolute() || !path.canonicalize()?.starts_with(&root) {
+                return Err(format!("link outside staged source: {}", path.display()).into());
+            }
+            format!("link:{}", sha256(target.as_os_str().as_encoded_bytes()))
+        } else if kind.is_dir() {
+            String::new()
+        } else {
+            return Err(format!("cannot fingerprint special file {}", path.display()).into());
+        };
+        tree.push((name.to_vec(), mode, contents));
+    }
+    Ok(sha256(serde_json::to_vec(&tree)?))
+}
+
 fn compiler(variable: &str, default: &str) -> Command {
     Command::new(
         env::var_os(variable)
@@ -111,12 +181,7 @@ fn compiler(variable: &str, default: &str) -> Command {
 }
 
 fn probe(command: &mut Command) -> Option<String> {
-    command
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|result| result.status.success())
-        .and_then(|result| String::from_utf8(result.stdout).ok())
+    crate::text(command.stderr(Stdio::null())).ok()
 }
 
 fn sha256(bytes: impl AsRef<[u8]>) -> String {
@@ -249,10 +314,60 @@ fn set_times(path: &Path, metadata: &fs::Metadata, link: bool) -> io::Result<()>
     }
 }
 
-// The only test needs Unix symlinks, so the module is Unix-only.
+// Release packaging and the symlink fixtures run on Unix.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolchain_key_tracks_the_file_and_its_release_flags() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("toolchain.cmake");
+        assert!(toolchain_key(&file).is_err());
+        assert!(toolchain_key(Path::new("toolchain.cmake")).is_err());
+        fs::write(&file, "set(CMAKE_CXX_FLAGS_RELEASE -O0 CACHE STRING \"\")")?;
+        let unoptimized = toolchain_key(&file)?;
+        let other = root.path().join("other.cmake");
+        fs::copy(&file, &other)?;
+        assert_ne!(unoptimized, toolchain_key(&other)?);
+        fs::write(&file, "set(CMAKE_CXX_FLAGS_RELEASE -O2 CACHE STRING \"\")")?;
+        assert_ne!(unoptimized, toolchain_key(&file)?);
+        Ok(())
+    }
+
+    // Same staged path and FMT_VERSION, different notice (#3414). Restore
+    // both sets of notices from the cache selected after the edit.
+    #[test]
+    fn revised_fmt_notice_reaches_release_and_debug() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let fmt = root.path().join("fmt");
+        fs::create_dir_all(fmt.join("include/fmt"))?;
+        let header = fmt.join("include/fmt/base.h");
+        fs::write(&header, "#define FMT_VERSION 120100")?;
+        let bundle = root.path().join("bundle");
+        let debug = root.path().join("debug");
+        for path in NATIVE_DIRECTORIES {
+            fs::create_dir_all(bundle.join(path))?;
+        }
+        let release_notice = Path::new("licenses/fmt/LICENSE");
+        let debug_notice = Path::new("libexec/hgraph-debug").join(release_notice);
+        fs::create_dir_all(debug.join(debug_notice.parent().unwrap()))?;
+        let cache = || staged_key(&fmt).map(|key| root.path().join(key));
+        for notice in ["original", "revised"] {
+            fs::write(fmt.join("LICENSE"), notice)?;
+            fs::copy(fmt.join("LICENSE"), bundle.join(release_notice))?;
+            fs::copy(fmt.join("LICENSE"), debug.join(&debug_notice))?;
+            save_native(&bundle, &cache()?, Some(&debug))?;
+        }
+        let restored = root.path().join("restored");
+        let symbols = root.path().join("symbols");
+        copy_native(&cache()?, &restored, Some(&symbols))?;
+        assert_eq!(fs::read(restored.join(release_notice))?, b"revised");
+        assert_eq!(fs::read(symbols.join(debug_notice))?, b"revised");
+        fs::write(header, "#define FMT_VERSION 120100\n// revised")?;
+        assert!(!cache()?.exists());
+        Ok(())
+    }
 
     #[test]
     fn copies_and_reuses_complete_native_caches_with_debug_links() -> Result<()> {

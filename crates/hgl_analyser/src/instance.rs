@@ -96,17 +96,6 @@ impl InstanceArguments<'_> {
     }
 }
 
-impl CheckedInstance {
-    /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
-    /// lines where it reads them (FN-20).
-    pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
-        self.walk_calls(visit);
-        if let Some(lines) = &self.expectations {
-            crate::instance_set::walk_body_calls(&lines.as_body(), visit);
-        }
-    }
-}
-
 impl Program {
     /// Places the operator's generic arguments in a checked configuration default.
     /// Its declaration references still name the operator's defining scope (UNIT-7).
@@ -212,9 +201,20 @@ impl Program {
         };
         let own = named(&|_| true);
         let values = named(&|generic| matches!(generic.kind, crate::GenericKind::Value(_)));
+        // GEN-7r: the callee may have left a whole conjunct to this
+        // instance, even when it has no direct operator answer to pass on.
+        let deferred = || {
+            let owner = self.modules[operator.0].declarations[operator.1].typing_owner();
+            let at = default.value.at;
+            self.deferred_in(owner).iter().any(|use_| {
+                use_.entry == crate::obligations::Entry::Select
+                    && use_.at.file == at.file
+                    && at.span.start <= use_.at.span.start
+                    && use_.at.span.end <= at.span.end
+            })
+        };
         let reread = default.needs_contextual_specialization(&parameter.ty)
-            || uses.is_empty()
-                && default.names_generic_parameter(&values)
+            || (uses.is_empty() && default.names_generic_parameter(&values) || deferred())
                 && crate::values::default_arguments_settled(default, &own, generics, type_packs);
         let type_packs = if reread { type_packs } else { &[] };
         let reports = RefCell::new(Diagnostics::new());
@@ -369,6 +369,7 @@ impl Program {
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
         let mut reread_sources = None;
         let mut reread_body = false;
+        let mut dropped = Vec::new();
         let mut selected_pack_branches = Vec::new();
         let mut branch_types = Vec::new();
         let reread_inputs = InstanceInputs {
@@ -401,6 +402,7 @@ impl Program {
         {
             body = reread.body;
             reread_sources = Some(reread.sources);
+            dropped = reread.dropped;
             selected_pack_branches = reread.branches;
             branch_types = reread.branch_types;
             reread_body = true;
@@ -448,6 +450,7 @@ impl Program {
                 diagnostics.borrow_mut().truncate(before);
                 body = reread.body;
                 reread_sources = Some(reread.sources);
+                dropped = reread.dropped;
                 selected_pack_branches = reread.branches;
                 branch_types = reread.branch_types;
                 reread_body = true;
@@ -526,6 +529,7 @@ impl Program {
                     },
                     &project,
                     body_diagnostics,
+                    &mut dropped,
                 )
             })
             .flatten()
@@ -549,6 +553,7 @@ impl Program {
             body,
             expectations,
             reread_body,
+            dropped,
             selected_pack_branches,
             branch_types,
             result_uses,

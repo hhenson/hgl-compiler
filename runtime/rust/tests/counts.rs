@@ -35,6 +35,10 @@ mod branches;
 #[path = "counts/given.rs"]
 mod given;
 
+#[forbid(unsafe_code)]
+#[path = "counts/reduce.rs"]
+mod reduce;
+
 /// The system's allocator, with a count for each thread. A test runs on a
 /// thread of its own, so the others do not disturb it.
 mod counting {
@@ -233,6 +237,27 @@ const NOTHING: Counts = Counts {
     allocations: 0,
     bytes: 0,
 };
+
+/// SOURCE-2 to SOURCE-4. Include the first suspension, each wake and completion.
+#[test]
+fn yielding_a_value_allocates_nothing() {
+    let mut wiring = Wiring::new();
+    let n = if cfg!(miri) { 5 } else { 1000 };
+    let ticks = wiring.node::<common::sources::Counter>(every(1, n), ());
+    wiring.result(ticks);
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+    let ((), made) = counted(|| {
+        for tick in 0..=n {
+            assert_eq!(run.next(Driver::Simulation), Next::Cycle(START + tick));
+            run.cycle(START + tick).unwrap();
+            let value = run.root().result::<i64>().unwrap().value().copied();
+            assert_eq!(value, (tick > 0).then_some(tick));
+        }
+        assert_eq!(run.next(Driver::Simulation), Next::End);
+    });
+    assert_eq!(made, NOTHING);
+    run.end().unwrap();
+}
 
 /// So many timers, the first with a gap of 1 us, the next 2, and so on. A sink
 /// keeps each.
@@ -882,4 +907,33 @@ impl Piece for Sink {
     ) -> Result<(), Fault> {
         Ok(())
     }
+}
+
+/// TYPE-1. Text allocation and borrowed views of the boundary layout.
+#[test]
+fn text_shares_one_long_block_and_lends_the_layout() {
+    use hgl_engine::types::{Str, put, view};
+    use std::hint::black_box;
+
+    let s = "12345678901234567890123";
+    for end in 0..=22 {
+        let (short, made) = counted(|| Str::from(black_box(&s[..end])));
+        assert_eq!(made, NOTHING);
+        assert_eq!(short.as_str(), &s[..end]);
+    }
+    let (long, made) = counted(|| Str::from(black_box(s)));
+    assert_eq!(made.allocations, 1);
+    let (copy, made) = counted(|| black_box(&long).clone());
+    assert_eq!(made, NOTHING);
+    assert_eq!(copy.as_str().as_ptr(), long.as_str().as_ptr());
+    drop(long);
+    assert_eq!(copy.as_str(), s);
+
+    let values = vec![copy];
+    let mut buffer = Vec::new();
+    put(&values, &mut buffer).unwrap();
+    assert_eq!(counted(|| put(&values, &mut buffer)), (Some(()), NOTHING));
+    let (first, made) = counted(|| view::<Vec<Str>>(&buffer).unwrap().iter().next());
+    assert_eq!(made, NOTHING);
+    assert_eq!(first, Some(s));
 }

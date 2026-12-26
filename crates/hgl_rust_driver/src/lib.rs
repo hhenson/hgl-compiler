@@ -94,6 +94,10 @@ impl TargetDriver for HglRust {
         print_diagnostics(sources, diagnostics)
     }
 
+    fn check_prepare(&self) -> Result<(), ExitCode> {
+        Err(declined("hgl prepare"))
+    }
+
     fn prepare(
         &self,
         _: &Program,

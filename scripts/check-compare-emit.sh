@@ -49,27 +49,26 @@ new_hgl=$scratch/new-hgl
 make_hgl "$base_hgl"
 make_hgl "$new_hgl"
 
-# The tree compare-emit.sh walks, under ROOT. Eight programs: four core tests
+# Set root and build the tree compare-emit.sh walks. Eight programs: four core tests
 # (one name with a newline), one crate fixture, two example directories and the
 # core directory.
 tree() {
-  mkdir -p "$1/spec/hgl_core/tests/sub dir" "$1/spec/hgl_core/hgl" \
-    "$1/crates/one/fixtures" "$1/examples/first" "$1/examples/second case"
-  printf 'x\n' > "$1/spec/hgl_core/tests/plain.hgl"
-  printf 'x\n' > "$1/spec/hgl_core/tests/with space.hgl"
-  printf 'x\n' > "$1/spec/hgl_core/tests/sub dir/nested.hgl"
-  printf 'x\n' > "$1/spec/hgl_core/tests/line
+  root=$scratch/$1
+  mkdir -p "$root/spec/hgl_core/tests/sub dir" "$root/spec/hgl_core/hgl" \
+    "$root/crates/one/fixtures" "$root/examples/first" "$root/examples/second case"
+  printf 'x\n' > "$root/spec/hgl_core/tests/plain.hgl"
+  printf 'x\n' > "$root/spec/hgl_core/tests/with space.hgl"
+  printf 'x\n' > "$root/spec/hgl_core/tests/sub dir/nested.hgl"
+  printf 'x\n' > "$root/spec/hgl_core/tests/line
 break.hgl"
-  printf 'x\n' > "$1/crates/one/fixtures/fixture.hgl"
-  printf 'x\n' > "$1/examples/first/main.hgl"
-  printf 'x\n' > "$1/examples/second case/main.hgl"
-  printf 'x\n' > "$1/spec/hgl_core/hgl/core.hgl"
+  printf 'x\n' > "$root/crates/one/fixtures/fixture.hgl"
+  printf 'x\n' > "$root/examples/first/main.hgl"
+  printf 'x\n' > "$root/examples/second case/main.hgl"
+  printf 'x\n' > "$root/spec/hgl_core/hgl/core.hgl"
 }
 
 # Runs compare-emit.sh under /bin/bash from ROOT with the arguments given after
 # it; sets got_status and got_out (stdout and stderr).
-got_status=0
-got_out=
 run_compare() {
   local root=$1
   shift
@@ -77,75 +76,69 @@ run_compare() {
   got_out=$(cd "$root" && /bin/bash "$compare" "$@" 2>&1) || got_status=$?
 }
 
+compare_pair() { run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-$1"; }
+expect_output() { [[ $got_out == *"$1"* ]] || fails "$2: $got_out"; }
+
 # 1. A matching pair passes, from a root whose path has a space.
-root="$scratch/repo with space"
-tree "$root"
-run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-match"
+tree "repo with space"
+compare_pair match
 [ "$got_status" -eq 0 ] || fails "a matching pair exits $got_status: $got_out"
-case $got_out in
-  *"programs compared: 8 (core tests: 4, crate fixtures: 1, examples: 2, core: 1); files compared: 16; diff exit 0"*) ;;
-  *) fails "matching pair summary: $got_out" ;;
-esac
+expect_output "programs compared: 8 (core tests: 4, crate fixtures: 1, examples: 2, core: 1); files compared: 16; diff exit 0" \
+  "matching pair summary"
 ok "a matching pair passes with eight programs counted, the newline name as one"
 
 # 2. A differing output fails and names the program.
-root=$scratch/changed
-tree "$root"
+tree "changed"
 printf 'x\n' > "$root/spec/hgl_core/tests/sub dir/changed nested.hgl"
-run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-changed"
+compare_pair changed
 [ "$got_status" -eq 1 ] || fails "a differing output exits $got_status, not 1: $got_out"
-case $got_out in *"changed nested"*) ;; *) fails "the differing program is not named: $got_out" ;; esac
-case $got_out in *"diff exit 1"*) ;; *) fails "the summary does not report diff exit 1: $got_out" ;; esac
+expect_output "changed nested" "the differing program is not named"
+expect_output "diff exit 1" "the summary does not report diff exit 1"
 ok "a differing output fails and names the program"
 
 # 3. A differing exit status fails, though the output is the same.
-root=$scratch/status
-tree "$root"
+tree "status"
 printf 'x\n' > "$root/crates/one/fixtures/fails.hgl"
-run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-status"
+compare_pair status
 [ "$got_status" -eq 1 ] || fails "a differing exit status exits $got_status, not 1: $got_out"
-case $got_out in *"> exit 3"*) ;; *) fails "the exit status difference is not shown: $got_out" ;; esac
+expect_output "> exit 3" "the exit status difference is not shown"
 ok "a differing exit status fails"
 
 # 4. The same failing exit on both sides is not a difference.
-root=$scratch/rejected
-tree "$root"
+tree "rejected"
 printf 'x\n' > "$root/crates/one/fixtures/rejected.hgl"
-run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-rejected"
+compare_pair rejected
 [ "$got_status" -eq 0 ] || fails "equal failures exit $got_status: $got_out"
 ok "equal non-zero exits on both sides pass"
 
 # 5. A group with no program fails.
-root=$scratch/empty
-tree "$root"
+tree "empty"
 rm -rf -- "$root/crates"
-run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-empty"
+compare_pair empty
 [ "$got_status" -eq 1 ] || fails "an empty group exits $got_status, not 1: $got_out"
-case $got_out in *"group 'crates fixtures' matched 0 programs"*) ;; *) fails "the empty group is not named: $got_out" ;; esac
+expect_output "group 'crates fixtures' matched 0 programs" "the empty group is not named"
 ok "an empty group fails and is named"
 
 # 6. Two example directories whose names differ only by a trailing newline keep
 # their own output. "flip" differs between the binaries, and the sibling that
 # sorts after it would overwrite the difference if both shared an output name.
-root="$scratch/newline-dir"
-tree "$root"
+tree "newline-dir"
 mkdir -- "$root/examples/flip"
 mkdir -- "$root/examples/flip
 "
-run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-newline"
+compare_pair newline
 [ "$got_status" -eq 1 ] || fails "a difference hidden by a trailing newline exits $got_status, not 1: $got_out"
-case $got_out in *"examples: 4"*) ;; *) fails "the two example directories are not both counted: $got_out" ;; esac
-case $got_out in *"dir_examples_flip"*) ;; *) fails "the differing example is not named: $got_out" ;; esac
+expect_output "examples: 4" "the two example directories are not both counted"
+expect_output "dir_examples_flip" "the differing example is not named"
 ok "a trailing newline does not merge two example outputs"
 
 # 7. Usage and binary errors exit 2.
-root=$scratch/usage
-tree "$root"
+tree "usage"
 run_compare "$root" "$base_hgl" "$new_hgl"
 [ "$got_status" -eq 2 ] || fails "wrong argument count exits $got_status, not 2"
-case $got_out in *usage:*) ;; *) fails "no usage line: $got_out" ;; esac
+expect_output "usage:" "no usage line"
 printf 'not a program\n' > "$scratch/not-executable"
 run_compare "$root" "$scratch/not-executable" "$new_hgl" "$scratch/out-usage"
 [ "$got_status" -eq 2 ] || fails "a non-executable binary exits $got_status, not 2"
-case $got_out in *"binary is not executable"*) ;; *) fails "no binary message: $got_out" ;; esac
+expect_output "binary is not executable" "no binary message"
 ok "usage and a non-executable binary exit 2"

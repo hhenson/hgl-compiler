@@ -21,6 +21,7 @@ analyser: partial
 
 lowering: partial
 
+- Hook values read whole locals by index, including their contextual failure checks (#3556).
 - Says which values are read whole only where all valid: a struct with a field, a tuple, a fixed list (`hgl_lower::types::read_whole_all_valid`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -38,6 +39,10 @@ hgraph: partial
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
+
+hgl-rust: partial
+
+- A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
 
 ## TIME-2
 
@@ -70,7 +75,7 @@ analyser: partial
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name: `valid(a, b)` each input it names, `valid([])` none
 - `valid(out)` names no input: the handler requires `out`, and the default stands beside it, so every temporal input is required too; with `valid([])` beside it none is (#2392)
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
-- What a header admits is its record's (`hir::Header`), which the target reads, and by which the header's and the body's reads are judged: core's `valid` named through an alias, `c::valid(a)`, is the selector; under a configured `&&{...}`, the call of a candidate its configuration selects, nothing is a top-level conjunct and the default stands, which TIME-3 does not say in words
+- What a header admits is its record's (`hir::Header`), which lowering reads, and by which the header's and the body's reads are judged: core's `valid` named through an alias, `c::valid(a)`, is the selector; under a configured `&&{...}`, the call of a candidate its configuration selects, nothing is a top-level conjunct and the default stands, which TIME-3 does not say in words
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
 - `modified(a, b)` names the inputs it subscribes to, each by its name, and `modified([])` none: where the node injects neither `scheduler` nor `alarm`, or uses the one it injects neither in `start` nor in a handler that subscribes to an input and has no `scheduled()` alone or as a top-level conjunct of its header, the selector is warned of (`node.no_activation`) and the source accepted; any use in either place counts, what it does is not followed, and `@suppress_warning("node.no_activation")` before the function acknowledges it
 - `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
@@ -78,7 +83,9 @@ analyser: partial
 
 lowering: partial
 
-- Gives a node's handlers' subscriptions, what wakes each, and what each requires valid (`hgl_lower::nodes`).
+- Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
+- Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
+- Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -96,6 +103,9 @@ hgraph: partial
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
   value wakes nothing and leaves a due alarm its cycle (TIME-11, #2899).
+- Growth from a published empty list to vacant positions delivers the loss
+  after a skipped evaluation. Growth of an unpublished list in a struct
+  remains quiet (END-7, ERR-8, #2982).
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
@@ -120,7 +130,7 @@ lowering: partial
   validity requirements common to executable handlers. Other checks stay in
   their handlers.
 - A node's `expect` line that reads an input counts with the handlers by the
-  inputs it reads, and subscribes to none (FN-20, `hgl_lower::nodes::guarded_inputs`).
+  inputs it reads, and subscribes to none (FN-20, `hgl_lower::nodes::Input::required`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -171,6 +181,11 @@ analyser: partial
 - No value held by a window in `out` is assigned, `out.prices[0] = x` (`binding.immutable`, TYPE-11)
 - What a `return` in a hook, an assignment to `out` and a source's `yield` publish is a complete value of the result or its `delta<T>` (TYPE-16), as core's cases relay a set with `return delta_value(input)` and an `atomic<W?>` result takes `W?` or `delta<atomic<W?>>`; a window's result takes a V, which arrives, and nothing else (`type.mismatch`), but of a nullable V its delta (`delta<atomic<V>>`) as well
 - A `ref` result takes no value: a `return` to it, and `out =` of it, names an endpoint, which it designates, and `out` of it is as a `ref` parameter is (FN-16)
+
+lowering: partial
+
+- Lowers whole output writes and returns in written handlers to `Publish` (#3296).
+- Left: partial writes, designations and distinct changes for deltas and window arrivals.
 
 hgraph: partial
 
@@ -243,6 +258,12 @@ hgraph: partial
   Unsupported reads and writes of `out` and its children are reported.
   Other publication forms are under TYPE-9 and window observation limits are under END-9.
 
+hgl-rust: partial
+
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+- A window exposes the latest arrival during the cycle, including a null.
+  Emitted publications and pass-through remain open.
+
 ## TIME-8
 
 analyser: partial
@@ -297,7 +318,11 @@ analyser: partial
 
 lowering: partial
 
+- `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
+  distinguish endpoints from payloads, and identifies optional reads under admission
+  and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -312,6 +337,12 @@ hgraph: partial
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
+
+hgl-rust: partial
+
+- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
+- The window ring reports validity and readiness by count or span.
+  Emitted endpoint queries remain open.
 
 ## TIME-10
 

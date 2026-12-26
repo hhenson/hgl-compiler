@@ -1,0 +1,53 @@
+module is_tests.hook_loops
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+# TIME-5: state is in scope before the hook starts.
+fn stored<T, const key: str>(tick: i64, args: ...Point) -> i64 {
+    state row: Point = POINT
+    when valid(tick) {
+        for name in row {
+            if name == key { if T is Shape { let s: set<T>? = null } }
+        }
+        return 0
+    }
+}
+
+instantiate stored<i64, "x">
+instantiate stored<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate stored<Round, "x">
+
+# TIME-6: the same applies to an inferred cache binding.
+fn cached<T, const key: str>(tick: i64, args: ...Point) -> i64 {
+    cache row = POINT
+    when valid(tick) {
+        for name in row {
+            if name == key { if T is Shape { let s: set<T>? = null } }
+        }
+        return 0
+    }
+}
+
+instantiate cached<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate cached<Round, "x">
+
+# TIME-1, TYPE-9: the hook reads the ordinary item of the dictionary.
+fn items<T>(rows: dict<str, atomic<Point>>, args: ...Point) -> i64 {
+    when valid(rows) {
+        for k, row in rows {
+            for name in POINT {
+                if type(row) == type(POINT) { if T is Shape { let s: set<T>? = null } }
+            }
+        }
+        return 0
+    }
+}
+
+instantiate items<i64>
+# expect-error(type, "key.unstable")
+instantiate items<Round>

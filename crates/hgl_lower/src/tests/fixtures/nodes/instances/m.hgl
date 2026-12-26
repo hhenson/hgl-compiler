@@ -1,0 +1,14 @@
+module m
+
+# GEN-2. Two concrete node bodies.
+fn echo<T>(value: T) -> T {
+    when { return value }
+}
+fn number(x: i64) -> i64 => echo(x)
+fn text(x: str) -> str => echo(x)
+
+# ERR-15. Read one result connection both whole and as an optional.
+fn observe(whole: result<i64, error>, maybe: i64?) -> bool {
+    when { return maybe == null || is_err(whole) }
+}
+fn both(x: result<i64, error>) -> bool => observe(x, x)

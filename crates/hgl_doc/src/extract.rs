@@ -30,6 +30,11 @@ pub(crate) fn build<'a>(
 ) -> Model<'a> {
     let mut candidates = BTreeMap::<Id, Vec<Id>>::new();
     for (module, data) in program.modules.iter().enumerate() {
+        // UNIT-3, UNIT-14, SDOC-10: only a module's candidates inherit
+        // the visibility of their operator.
+        if data.application && !private {
+            continue;
+        }
         for (index, declaration) in data.declarations.iter().enumerate() {
             if declaration.test_owner.is_none()
                 && let Some((_, Some(operator))) = declaration.kind.candidate()

@@ -363,8 +363,8 @@ pub(crate) fn statement(
             value,
             at,
         } => {
-            let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = place.place_root().kind
-            else {
+            let root = place.place_root();
+            let Some(local) = root.local_read() else {
                 return Ok(None);
             };
             if !(site.is_connection)(local) {
@@ -372,7 +372,7 @@ pub(crate) fn statement(
             }
             (
                 *at,
-                builder.rebound_place(place, operator.is_some(), value, *at),
+                builder.rebound_place(place, &root.ty, operator.is_some(), value, *at),
                 Some(Output::Var(local)),
             )
         }
@@ -541,6 +541,11 @@ impl<'a, 'p> Builder<'a, 'p> {
     pub(crate) fn taken(&mut self, value: &Expr, ty: &Type) -> Operand {
         self.connection(value, ty)
             .unwrap_or_else(|error| self.refused(value, error))
+    }
+
+    /// A result connection that never ticks (CTRL-13).
+    pub(crate) fn silent(&mut self, at: Location, ty: &Type) -> Operand {
+        self.push(at, Wired::Silent { ty: ty.clone() }, ty, false)
     }
 
     /// The key of a selection (CTRL-2, CTRL-15). What it binds is

@@ -75,7 +75,7 @@ impl RunClock {
 }
 
 /// What a report names where the clock itself panics, outside any node.
-const CLOCK: &NodeDesc = &NodeDesc {
+pub(crate) const CLOCK: &NodeDesc = &NodeDesc {
     name: "clock",
     at: Place {
         file: "<run>",
@@ -153,6 +153,11 @@ impl Given {
     pub fn stored(self, plan: &Plan) -> Self {
         let store = Store::new(plan.globals.clone());
         Given { store, ..self }
+    }
+
+    /// Can the system interpret this run's absolute deadlines (CRUN-5)?
+    pub(crate) fn uses_system_clock(&self) -> bool {
+        self.real_time && matches!(self.clock, RunClock::Computer(_))
     }
 
     /// The time on the wall clock, or `None` in a simulation, where there is none.

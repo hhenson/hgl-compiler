@@ -20,7 +20,7 @@
 //!
 //! A node's line that reads an input is no handler: it subscribes to no
 //! input. It counts in the node's validity by the inputs it reads
-//! (TIME-4, `hgl_lower::nodes::guarded_inputs`), so an input that only a
+//! (TIME-4, `hgl_lower::nodes::Input::required`), so an input that only a
 //! handler requires is tested by the handler, and the line is checked
 //! at every evaluation where its own inputs are valid.
 //!

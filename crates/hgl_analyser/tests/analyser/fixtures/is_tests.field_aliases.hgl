@@ -1,0 +1,84 @@
+module is_tests.field_aliases
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct A { a: i64 }
+struct B { b: i64 }
+struct PairAB {
+    first: A
+    second: B
+}
+const PAIR_AB: PairAB = PairAB(first: A(a: 1), second: B(b: 2))
+
+# CTRL-15, CTRL-16: the declaration has already unrolled both loops.
+const fn nested<T, const key: str>() -> i64 {
+    for name, value in PAIR_AB {
+        for sub_name, sub_val in value {
+            if name == "second" {
+                if sub_name == key { if T is Shape { let s: set<T>? = null } }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate nested<Round, "a">
+# expect-error(type, "key.unstable")
+instantiate nested<Round, "b">
+
+# GEN-7j: the inner loop waits for T, the alias does not.
+const fn aliased_loop<T, const key: str>() -> i64 {
+    for name, value in PAIR_AB {
+        let sub = value
+        if T is Shape {
+            for sub_name, sub_val in sub {
+                if name == "second" {
+                    if sub_name == key { if T is Round { let s: set<T>? = null } }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate aliased_loop<Round, "a">
+# expect-error(type, "key.unstable")
+instantiate aliased_loop<Round, "b">
+
+struct Mixed {
+    a: i64
+    b: str
+}
+const MIXED: Mixed = Mixed(a: 1, b: "s")
+
+# TYPE-18: only the second pass selects the type test.
+const fn aliased_query<T>() -> i64 {
+    for name, value in MIXED {
+        let v = value
+        if type(v) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate aliased_query<Round>
+
+struct Reverse {
+    a: str
+    b: i64
+}
+const REVERSE: Reverse = Reverse(a: "s", b: 1)
+
+const fn reversed<T, const key: str>() -> i64 {
+    for name, value in REVERSE {
+        let v = value
+        if name == key {
+            if type(v) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate reversed<Round, "b">
+# expect-error(type, "key.unstable")
+instantiate reversed<Round, "a">

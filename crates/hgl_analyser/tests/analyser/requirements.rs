@@ -3890,6 +3890,11 @@ fn a_known_type_is_in_no_set_whose_symbolic_members_it_cannot_be() {
         ("!(A in {B, str})", "list<i64>", "list<U>", false),
         ("!(A in {B, i64})", "i64", "list<U>", false),
         ("A in {B, str}", "i64", "list<U>", false),
+        // GEN-3d, GEN-7b: strip_null(U) can be i64. The outer list
+        // still rules out i64, and another alternative can settle the set.
+        ("!(A in {strip_null(B), str})", "i64", "U", false),
+        ("!(A in {str, list<strip_null(B)>})", "i64", "U", true),
+        ("A in {strip_null(B), i64}", "i64", "U", true),
     ];
     for expected in [true, false] {
         let (mut source, mut count) = (String::new(), 0);
@@ -5528,6 +5533,25 @@ fn a_test_annotation_is_judged_beside_another_part() {
     }
 }
 
+/// GEN-3, GEN-16 and TYPE-10: a requirement keeps the growing list between
+/// the two fixed lists and each size on the list it describes.
+#[test]
+fn a_requirement_keeps_nested_list_sizes_in_order() {
+    let checked = module(concat!(
+        "operator text<T>(value: T) -> str\n",
+        "impl const fn text(value: list<list<list<i64, 2>>, 3>) -> str => \"ok\"\n",
+        "const fn frame<T>(x: T) -> str requires text(T) -> str => text(x)\n",
+        "const fn fits(x: list<list<list<i64, 2>>, 3>) -> str => frame(x)\n",
+        "const fn reversed(x: list<list<list<i64, 3>>, 2>) -> str => frame(x)\n",
+    ));
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:6:61 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7r and GEN-13: a call that makes an instance whose callee's
 /// requirement the bound leaves untold reports the bound, as a call of the
 /// callee itself does, and not that the `requires` is unmet.
@@ -6733,6 +6757,38 @@ fn a_set_membership_holds_by_a_member_after_an_unknown_one() {
             true,
         ),
     ]);
+}
+
+/// GEN-3d, GEN-7c: a caller supplies U even where only its instances
+/// resolve strip_null(U). Each type the caller admits must work (#3180).
+#[test]
+fn a_strip_null_alternative_depends_on_the_callers_types() {
+    let call = |asked: &str, stated: &str| {
+        format!(
+            "const fn inner<A, B>(a: A, b: B) -> i64 requires {asked} => 1\n\
+             const fn outer<U>(n: i64, x: U) -> i64 {stated} => inner(n, x)\n"
+        )
+    };
+    let positive = "A in {strip_null(B), str}";
+    let negative = "!(A in {str, strip_null(B)})";
+    assert_body_calls(&[
+        (call(positive, "requires U in {i64, i64?}"), true),
+        (call(negative, ""), false),
+        (call(positive, "requires U in {i64, bool}"), false),
+        (call(negative, "requires U in {str, bool?}"), true),
+    ]);
+}
+
+/// GEN-3d, GEN-7c, GEN-17: a quantified member can also be a caller's U.
+#[test]
+fn a_strip_null_alternative_can_read_a_supplied_pack_member() {
+    assert_body_calls(&[(
+        "const fn inner<A, ...Bs>(a: A, b: ...Bs) -> i64\n\
+             requires each k in arg_keys(Bs) { !(A in {str, strip_null(Bs[k])}) } => 1\n\
+         const fn outer<U>(n: i64, x: U) -> i64 => inner(n, x)\n"
+            .to_string(),
+        false,
+    )]);
 }
 
 /// GEN-3, GEN-17: a key a quantifier binds is a constant, and its

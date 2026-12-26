@@ -2,6 +2,7 @@
 
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
 use crate::wire::{Follow, Parts, Position, Selector};
+use hgl_analyser::hir::{ExprKind, Value};
 
 const CHILDREN: &str = include_str!("../../fixtures/children/m.hgl");
 const MADE: &str = include_str!("../../fixtures/made/m.hgl");
@@ -145,27 +146,39 @@ fn overflowing_negation_is_not_folded_to_a_position() {
         "module m
 const minimum: i64 = -9223372036854775808
 fn select(xs: list<i64>) -> i64 => xs[-minimum]
+fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: -minimum, container: xs)
 ",
     )]);
     let run = steps(&program, "select");
-    let [Step::Wire(key), selection] = run.as_slice() else {
-        panic!("offset selection")
+    // EXPR-2: the key written first is evaluated before the parent.
+    let reversed = steps(&program, "reversed");
+    let [Step::Block(block)] = reversed.as_slice() else {
+        panic!("a checked key before its parent")
     };
-    assert!(matches!(
-        key.what,
-        Wired::Constant {
-            value: Operand::Value { .. },
-            ..
-        }
-    ));
-    assert!(matches!(
-        child(selection).1,
-        Selector::Followed {
-            by: Follow::Offset(_),
-            key: Ok(Operand::Temp { name: Temp(0) }),
-            ..
-        }
-    ));
+    let [binding, read] = block.body.as_slice() else {
+        panic!("a binding followed by a read")
+    };
+    assert!(matches!(binding.steps.as_slice(), [Step::Evaluate(_)]));
+    for steps in [run.as_slice(), read.steps.as_slice()] {
+        let [Step::Wire(key), selection] = steps else {
+            panic!("offset selection")
+        };
+        assert!(matches!(
+            key.what,
+            Wired::Constant {
+                value: Operand::Value { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            child(selection).1,
+            Selector::Followed {
+                by: Follow::Offset(_),
+                key: Ok(Operand::Temp { name: Temp(0) }),
+                ..
+            }
+        ));
+    }
 }
 
 /// EXPR-2, TIME-9, TIME-10: a live index follows the parent and the
@@ -246,6 +259,44 @@ fn positions_and_keys_have_distinct_selection_rules() {
     ));
 }
 
+/// IDX-6, GEN-19d, GEN-21a, EXPR-2: a known nonnegative position,
+/// including checked negation, selects one child in either argument order.
+#[test]
+fn written_constant_indices_select_direct_children() {
+    for (zero, key, expected) in [
+        ("0", "ZERO", 0),
+        ("0", "-ZERO", 0),
+        ("0", "-NEGATIVE", 1),
+        ("1 - 1", "ZERO", 0),
+        ("1 - 1", "-ZERO", 0),
+        ("0", "1 - 1", 0),
+    ] {
+        let source = format!(
+            "module m
+const ZERO: i64 = {zero}
+const NEGATIVE: i64 = -1
+fn brackets(xs: list<i64>) -> i64 => xs[{key}]
+fn first(xs: list<i64>) -> i64 => getitem_<list<i64>>(container: xs, key: {key})
+fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: {key}, container: xs)
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        for name in ["brackets", "first", "reversed"] {
+            let run = steps(&program, name);
+            let [step] = run.as_slice() else {
+                panic!("{name} with {key} and ZERO = {zero}: {run:?}");
+            };
+            let Selector::At { index, .. } = child(step).1 else {
+                panic!("expected direct selection for {name} with {key}: {step:?}");
+            };
+            assert!(
+                matches!(index.value.kind, ExprKind::Literal(Value::Int(n)) if n == expected),
+                "{name} with {key}: {index:?}"
+            );
+        }
+    }
+}
+
 /// EXPR-7, TYPE-9 (#1404): a position of an atomic tuple and an ordinary index
 /// into an atomic list, whose list has no children to follow, are each a child
 /// of the one endpoint. A live index into such a list and an entry of an
@@ -256,6 +307,8 @@ fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
         "m.hgl",
         concat!(
             "module m\n",
+            "struct Book { sizes: atomic<list<i64, 2>>? }\n",
+            "fn size(book: Book) -> i64 => book.sizes[1]\n",
             "fn price(pair: atomic<tuple<i64, str>>) -> i64 => pair[0]\n",
             "fn first(xs: atomic<list<i64, 2>>) -> i64 => xs[0]\n",
             "fn last(xs: atomic<list<i64>>) -> i64 => xs[-1]\n",
@@ -274,6 +327,14 @@ fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
         assert_eq!(run.len(), 1, "{name}");
         assert!(matches!(child(&run[0]).1, Selector::At { .. }), "{name}");
     }
+    // TYPE-14: the field may be omitted. Its published type is atomic.
+    let run = steps(&program, "size");
+    assert!(matches!(
+        run.as_slice(),
+        [_, Step::Wire(Wire {
+            what: Wired::Child { parent: hgl_analyser::Type::Atomic(_), by, .. }, ..
+        })] if matches!(**by, Selector::At { .. })
+    ));
     for name in ["live", "entry"] {
         let at = At::new(&program, name, 0);
         let lowered = crate::tests::value(&at.site(false, true), returned(at.body));

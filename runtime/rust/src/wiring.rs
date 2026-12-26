@@ -1,6 +1,6 @@
 //! The wiring of a graph: which nodes there are, and what each one reads.
 //!
-//! Generated code calls [`Wiring::node`] once for each node, sources first,
+//! Generated code calls [`Wiring::node`] or [`Wiring::lifted`], sources first,
 //! and [`Wiring::plan`] at the end. Until then nothing is placed: what the
 //! graph uses, its order and its layout are known only when it is complete.
 //!
@@ -24,12 +24,15 @@ use crate::plan::{self, Followed, Plan, Record};
 use crate::store::Store;
 
 mod branch;
+mod lifted;
 mod map;
+mod reduce;
 mod refs;
 
 pub use branch::{BranchScalar, Cases};
 use map::Outer;
 pub use map::Splits;
+pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
@@ -536,6 +539,8 @@ pub struct Wiring {
     pub(crate) layout: Layout,
     pub(crate) graph: Graph,
     pub(crate) kinds: Kinds,
+    /// FN-3: the first node of each lifted call, used only while wiring.
+    lifted: HashMap<lifted::Call, u32>,
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
@@ -567,6 +572,7 @@ impl Wiring {
             layout: Layout::new(),
             graph: Graph::default(),
             kinds: Kinds::default(),
+            lifted: HashMap::new(),
             sinks: Vec::new(),
             result: None,
             storage: Storage::default(),
@@ -713,7 +719,9 @@ impl Wiring {
 
     /// Ends the wiring. A node whose output reaches no sink and not the
     /// result is left out (FN-3): it has no record, no memory and no hook.
-    pub fn plan(self) -> Plan {
+    pub fn plan(mut self) -> Plan {
+        // Release the sharing table before allocating the plan.
+        self.lifted = HashMap::new();
         plan::assemble(self)
     }
 }
