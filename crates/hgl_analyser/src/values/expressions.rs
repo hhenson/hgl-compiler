@@ -1357,10 +1357,7 @@ impl<'a> Typer<'a> {
                 has_null[side] |= branch_is_null(&part);
                 if !branch_takes_its_type(&part) {
                     let entry = self.expression(&part, Some(&Type::Unknown));
-                    if read[side].is_empty() && !whole(&entry.ty) {
-                        needs_context[side] =
-                            part.operations().any(|op| contextual_leaf(op.view()));
-                    }
+                    needs_context[side] = needs_context[side] || self.needs_sibling(&entry);
                     read[side].push(entry);
                 }
             }
@@ -1386,7 +1383,7 @@ impl<'a> Typer<'a> {
             // null's place. Otherwise let the first entry settle before
             // fitting later literals, e.g. [1] after a pending list<f64>.
             let entries = &known[side];
-            let first = if waits[side] && needs_context[side] {
+            let first = if needs_context[side] {
                 entries.iter().position(|ty| whole(ty)).unwrap_or(0)
             } else {
                 0
@@ -1427,6 +1424,31 @@ impl<'a> Typer<'a> {
             self.check_inferred_key(&ty, node);
         }
         self.pairs(&items, Some(&ty), fit, expected.is_none())
+    }
+
+    /// EXPR-8, EXPR-9, TYPE-14: follow the places a sibling can supply
+    /// through an unfinished aggregate. A call gives its arguments their
+    /// own places, even when it still needs the instance to resolve them.
+    fn needs_sibling(&self, entry: &Expr) -> bool {
+        if whole(&entry.ty) {
+            return false;
+        }
+        if super::lifting::contextual_tail_use(self, entry).is_some() {
+            return true;
+        }
+        let needs = |part: &Expr| self.needs_sibling(part);
+        match &entry.kind {
+            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(needs),
+            ExprKind::Pairs(pairs) => pairs.iter().any(|(key, value)| needs(key) || needs(value)),
+            ExprKind::Construct { arguments, .. } => {
+                arguments.iter().any(|field| needs(&field.value))
+            }
+            ExprKind::Tagged { payload, .. } => needs(payload),
+            _ => entry
+                .kind
+                .branch_values()
+                .is_some_and(|parts| parts.into_iter().any(needs)),
+        }
     }
 
     /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
