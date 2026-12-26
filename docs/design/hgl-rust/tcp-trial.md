@@ -96,12 +96,43 @@ the new peer identity after restart. There was no service discovery.
 
 ## Repeat
 
+The table above used a single outstanding order. The trial now allows
+16 by default. Use `--outstanding 1` to restrict it to the original window.
+
 ```sh
-cargo run --release -p hgl_net_tcp --example trial -- loop 100
+cargo run --locked --release -p hgl_net_tcp --example trial -- loop 100
+cargo run --locked --release -p hgl_net_tcp --example trial -- loop 100 --loss-every 100
 ```
 
-Use `loop 2` for a smoke run or `recovery` for the two faults alone.
-For a trusted pair, run `serve IP:PORT 100` on the server and
-`call IP:PORT 100` on the caller with the same server address. The
-non-loopback deadline is 5 ms. Record the loss profile before starting.
-Only loopback runs the process supervisor. Normal tests never run the trial.
+For a trusted pair, set `ADDR` to the listener's numeric address and port.
+Start the listener first. Set `N=0` on both ends for the baseline, then
+repeat with `N=100` to omit every hundredth echo.
+
+```sh
+cargo run --locked --release -p hgl_net_tcp --example trial -- listen "$ADDR" 100 --deadline-ms 5 --loss-every "$N"
+cargo run --locked --release -p hgl_net_tcp --example trial -- dial "$ADDR" 100 --deadline-ms 5 --loss-every "$N"
+```
+
+The default 100 seconds gives 100,000 planned slots per condition. Both
+roles must agree on the settings. Use `--load orders|deltas|images|held`
+or `--carrier session|plain` for a subset. The deadline defaults to 2 ms
+on loopback and 5 ms elsewhere. The listener suppresses every Nth issued
+order's application echo. Both ends know the schedule, so an omitted echo
+occupies no reply slot. TCP still delivers the request. This measures
+application omissions and does not exercise TCP packet retransmission.
+
+Each end prints one JSON line per condition. After timing, the caller
+sends its order results to the listener. Only the caller times replies,
+from planned issue to receipt. In `orders`, `scheduled = count + skipped`
+and `count = answered + lost`. A slot skipped at a full window or after
+a delayed wake is never issued. Only answers past the deadline are
+`late`. The first reply counts once, with duplicates reported in
+`doubled`. A first reply below the highest sequence seen increments
+`out_of_order`. The `rtt_us` ranks cover replies and `scheduled_us` covers
+all slots, with `null` for a rank beyond the last answer. Each end counts
+its own socket bytes from warm-up through finish, excluding setup and
+the report exchange.
+
+Use `loop 2` for a smoke run. Loopback collects both roles' lines, then
+prints a recovery record for both faults. Use `recovery` for that record
+alone. Normal tests never run the trial.

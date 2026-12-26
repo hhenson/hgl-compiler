@@ -11,6 +11,8 @@ repository.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+clap.workspace = true
+serde_json.workspace = true
 hgl_net = { path = "../net" }
 hgl_alloc_count = { path = "../alloc_count" }
 

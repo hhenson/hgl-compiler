@@ -31,7 +31,7 @@ pub(super) fn serve(addr: SocketAddr, start: ProcessId) -> io::Result<()> {
         let (stream, mut ep) = protocol(
             addr,
             Some(&listener),
-            Traffic::new(false, Load::Orders, 0),
+            Traffic::new(false, Load::Orders, Orders::new(0, 1, 0)),
             pair,
             epoch,
         )?;
@@ -83,7 +83,13 @@ impl Drop for Server {
 }
 
 fn answer(addr: SocketAddr, pair: Session, epoch: Instant) -> io::Result<(Driver, Protocol)> {
-    let (stream, mut ep) = protocol(addr, None, Traffic::new(true, Load::Orders, 0), pair, epoch)?;
+    let (stream, mut ep) = protocol(
+        addr,
+        None,
+        Traffic::new(true, Load::Orders, Orders::new(0, 1, 0)),
+        pair,
+        epoch,
+    )?;
     let mut driver = Driver::new(stream)?;
     // The warm-up is itself a checked 32-byte request and answer.
     drive(&mut driver, &mut ep, Instant::now() + SETUP, true)?;
@@ -106,7 +112,7 @@ fn retry(pair: &mut Session, epoch: Instant) -> io::Result<()> {
 pub(super) fn run() -> io::Result<()> {
     let first = ProcessId(2);
     let second = ProcessId(3);
-    let (mut server, addr) = Server::start("127.0.0.1:0".parse().unwrap(), first)?;
+    let (mut server, addr) = Server::start(loopback(), first)?;
     let epoch = Instant::now();
     let (socket, ep) = answer(addr, session(true, first)?, epoch)?;
     let cut = Instant::now();
@@ -114,7 +120,7 @@ pub(super) fn run() -> io::Result<()> {
     let mut pair = retire(ep)?;
     retry(&mut pair, epoch)?;
     let (socket, ep) = answer(addr, pair, epoch)?;
-    println!("cut_to_answer_us={}", cut.elapsed().as_micros());
+    let cut_us = cut.elapsed().as_micros();
 
     let killed = Instant::now();
     server.0.kill()?;
@@ -129,6 +135,10 @@ pub(super) fn run() -> io::Result<()> {
         .map_err(invalid)?;
     retry(&mut pair, epoch)?;
     let _live = answer(rebound, pair, epoch)?;
-    println!("kill_to_answer_us={}", killed.elapsed().as_micros());
+    let kill_us = killed.elapsed().as_micros();
+    println!(
+        "{}",
+        serde_json::json!({"condition":"recovery","cut_to_answer_us":cut_us,"kill_to_answer_us":kill_us})
+    );
     Ok(())
 }

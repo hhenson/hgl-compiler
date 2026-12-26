@@ -4,6 +4,10 @@
 #[cfg(unix)]
 mod carrier;
 #[cfg(unix)]
+mod options;
+#[cfg(unix)]
+mod orders;
+#[cfg(unix)]
 mod run;
 #[cfg(unix)]
 mod traffic;

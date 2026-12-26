@@ -1,5 +1,6 @@
 //! The same application load and planned issue times on both carriers.
 //! Channel numbers are assigned in order by the lower process.
+use super::orders::Orders;
 use hgl_net::{ChannelId, frame, mux};
 use hgl_net_tcp::BLOCK;
 use std::io;
@@ -13,7 +14,7 @@ pub(super) const MS: Duration = Duration::from_millis(1);
 const STEP: Duration = Duration::from_micros(100);
 const FINISH: u64 = u64::MAX;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum Load {
     Orders,
     Deltas,
@@ -44,38 +45,34 @@ pub(super) struct Traffic {
     pub caller: bool,
     load: Load,
     start: Option<Instant>,
-    pending: Option<u64>,
-    outstanding: Option<u64>,
-    next: usize,
-    pub samples: Vec<Duration>,
+    control: Option<u64>,
+    echoed: bool,
+    pub orders: Orders,
     pub deltas: u64,
     pub images: u64,
     // Actual retained slots. Withhold byte credit for exactly these pieces.
     slots: Box<[u8]>,
     pub release: usize,
     pub held_replies: usize,
-    pub submitted: usize,
     released: bool,
     stopping: bool,
     pub done: bool,
 }
 
 impl Traffic {
-    pub fn new(caller: bool, load: Load, count: usize) -> Self {
+    pub fn new(caller: bool, load: Load, orders: Orders) -> Self {
         Self {
             caller,
             load,
             start: None,
-            pending: caller.then_some(0),
-            outstanding: caller.then_some(0),
-            next: 0,
-            samples: vec![Duration::MAX; if caller { count } else { 0 }],
+            control: caller.then_some(0),
+            echoed: false,
+            orders,
             deltas: 0,
             images: 0,
             slots: vec![0; 2 * PIECE].into_boxed_slice(),
             release: 0,
             held_replies: 0,
-            submitted: 0,
             released: load != Load::Held,
             stopping: false,
             done: false,
@@ -94,8 +91,6 @@ impl Traffic {
         self.start.unwrap().elapsed()
     }
 
-    /// One outstanding order. Never catch up by sending a burst. Every
-    /// unused slot stays at infinity, including slots during a late reply.
     pub fn schedule(&mut self, now: Instant) -> Instant {
         let Some(start) = self.start else {
             return now + MS;
@@ -112,28 +107,22 @@ impl Traffic {
             self.released = true;
             self.release = 2 * PIECE;
         }
-        let due = elapsed.as_millis() as usize;
-        if due >= self.next && self.next < self.samples.len() {
-            self.next = (due + 1).min(self.samples.len());
-            if due < self.samples.len() && self.outstanding.is_none() {
-                self.submit(due as u64 + 1);
-                self.submitted += 1;
-            }
+        if elapsed < self.orders.duration() {
+            return start + self.orders.schedule(elapsed);
         }
-        let end = start + MS * self.samples.len() as u32;
-        if now >= end && self.outstanding.is_none() && !self.stopping {
+        if self.orders.idle() && !self.stopping {
             self.stopping = true;
-            self.submit(FINISH);
+            self.control = Some(FINISH);
         }
-        if now >= end {
-            now + MS
-        } else {
-            start + MS * self.next as u32
-        }
+        now + MS
     }
 
     pub fn check(&self) -> io::Result<()> {
-        if self.caller && self.load == Load::Held && (self.held_replies == 0 || self.images <= 2) {
+        if self.caller
+            && self.load == Load::Held
+            && ((self.held_replies == 0 && self.orders.count > self.orders.suppressed)
+                || self.images <= 2)
+        {
             return Err(io::Error::other("no progress during or after the hold"));
         }
         Ok(())
@@ -142,17 +131,12 @@ impl Traffic {
     // Do not send credit after the final request. The responder can close
     // immediately after its answer without unread input causing a reset.
     pub fn waiting_for_finish(&self) -> bool {
-        self.caller && self.stopping && self.pending.is_none()
-    }
-
-    fn submit(&mut self, sequence: u64) {
-        self.pending = Some(sequence);
-        self.outstanding = Some(sequence);
+        self.caller && self.stopping && self.control.is_none()
     }
 
     pub fn wants(&self, id: ChannelId, now: Instant) -> bool {
         match id {
-            ORDER => self.pending.is_some(),
+            ORDER => self.control.is_some() || self.orders.pending(),
             _ if self.caller || self.stopping => false,
             DELTA => {
                 self.load != Load::Orders
@@ -175,7 +159,7 @@ impl Traffic {
             };
         }
         let seq = match id {
-            ORDER => self.pending.take().unwrap(),
+            ORDER => self.control.take().unwrap_or_else(|| self.orders.take()),
             DELTA => {
                 self.deltas += 1;
                 self.deltas
@@ -208,36 +192,41 @@ impl Traffic {
             return Err(io::Error::other("payload mismatch"));
         }
         if !self.caller {
-            if id != ORDER || self.pending.is_some() {
+            if id != ORDER || self.stopping {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            self.start.get_or_insert(now);
-            self.pending = Some(seq);
-            self.stopping = seq == FINISH;
+            match seq {
+                0 if self.start.is_none() => {
+                    self.start = Some(now);
+                    self.control = Some(0);
+                }
+                FINISH if self.orders.idle() => {
+                    self.stopping = true;
+                    self.control = Some(FINISH);
+                }
+                _ if self.start.is_some() && seq != FINISH => self.orders.echo(seq)?,
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
             return Ok(());
         }
         match id {
-            ORDER if self.outstanding.take() == Some(seq) => {
-                if seq == FINISH {
-                    if bytes[9..17] != self.deltas.to_be_bytes()
-                        || bytes[17..25] != self.images.to_be_bytes()
-                    {
-                        return Err(io::Error::other("lost final revision"));
-                    }
-                    self.done = true;
-                } else if seq != 0 {
-                    let slot = (seq - 1) as usize;
-                    let planned = self.start.unwrap() + MS * slot as u32;
-                    self.samples[slot] = now - planned;
-                    // An answer handled after a slot cannot free it retroactively.
-                    let elapsed = now - self.start.unwrap();
-                    self.next = self
-                        .next
-                        .max(elapsed.as_nanos().div_ceil(MS.as_nanos()) as usize)
-                        .min(self.samples.len());
-                    if !self.released && elapsed < Duration::from_secs(1) {
-                        self.held_replies += 1;
-                    }
+            ORDER if seq == 0 && !self.echoed => self.echoed = true,
+            ORDER if seq == FINISH && self.stopping => {
+                if bytes[9..17] != self.deltas.to_be_bytes()
+                    || bytes[17..25] != self.images.to_be_bytes()
+                {
+                    return Err(io::Error::other("lost final revision"));
+                }
+                self.done = true;
+            }
+            ORDER if seq != 0 && seq != FINISH => {
+                let start = self.start.ok_or(io::ErrorKind::InvalidData)?;
+                let elapsed = now - start;
+                if self.orders.answer(seq, elapsed)?
+                    && !self.released
+                    && elapsed < Duration::from_secs(1)
+                {
+                    self.held_replies += 1;
                 }
             }
             DELTA if seq == self.deltas + 1 => self.deltas = seq,
@@ -254,7 +243,7 @@ impl Traffic {
             }
             _ => return Err(io::Error::other("missing, repeated or unexpected message")),
         }
-        if self.outstanding.is_none() && (!self.bulk() || self.images >= 2) {
+        if self.echoed && (!self.bulk() || self.images >= 2) {
             self.start.get_or_insert(now);
         }
         Ok(())

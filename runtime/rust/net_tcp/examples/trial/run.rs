@@ -1,6 +1,9 @@
 //! Connect a real pair, warm it up, and measure each process independently.
 use super::carrier::{Plain, Protocol, Trial, invalid};
+use super::options::{Carrier, Cli, Options, Role};
+use super::orders::Orders;
 use super::traffic::{Load, MS, PIECE, Traffic};
+use clap::Parser;
 use hgl_net::{
     ProcessId, Time,
     link::Attempt,
@@ -8,8 +11,9 @@ use hgl_net::{
 };
 use hgl_net_tcp::{BLOCK, Driver, QUEUE, dial, listen, ready};
 use rustix::time::{ClockId, clock_gettime};
+use serde_json::{Value, json};
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,55 +25,6 @@ const SETUP: Duration = Duration::from_secs(3);
 
 fn cpu() -> Duration {
     clock_gettime(ClockId::ProcessCPUTime).try_into().unwrap()
-}
-
-fn report(
-    t: &mut Traffic,
-    elapsed: Duration,
-    used: Duration,
-    allocations: u64,
-    peak: usize,
-    overruns: usize,
-    deadline: Duration,
-) {
-    let mib = t.images as f64 * PIECE as f64 / 1048576.;
-    let rate = mib / elapsed.as_secs_f64();
-    let per = if mib == 0. {
-        0.
-    } else {
-        used.as_secs_f64() * 1e6 / mib
-    };
-    println!(
-        "deltas={} pieces={} held_replies={} MiB/s={rate:.2} CPU_us/MiB={per:.1} allocations={allocations} peak_extra={peak} overruns={overruns}",
-        t.deltas, t.images, t.held_replies
-    );
-    if t.caller {
-        t.samples.sort_unstable();
-        let n = t.samples.len();
-        let rank = |p: usize| {
-            let d = t.samples[(n * p).div_ceil(1000) - 1];
-            if d == Duration::MAX {
-                "miss".to_owned()
-            } else {
-                format!("{:.1}", d.as_secs_f64() * 1e6)
-            }
-        };
-        println!(
-            "scheduled={n} us p50={} p99={} p99.9={} worst={} skipped={} unanswered={} misses={} slowest_answer_us={}",
-            rank(500),
-            rank(990),
-            rank(999),
-            rank(1000),
-            n - t.submitted,
-            t.submitted - t.samples.partition_point(|&d| d < Duration::MAX),
-            n - t.samples.partition_point(|&d| d <= deadline),
-            t.samples
-                .iter()
-                .rev()
-                .find(|&&d| d != Duration::MAX)
-                .map_or(0, Duration::as_micros)
-        );
-    }
 }
 
 fn drive(
@@ -111,12 +66,18 @@ fn drive(
     }
 }
 
-fn measure(
+struct Measurement {
     stream: TcpStream,
-    endpoint: &mut impl Trial,
-    seconds: u32,
-    deadline: Duration,
-) -> io::Result<()> {
+    elapsed: Duration,
+    used: Duration,
+    allocations: u64,
+    peak: usize,
+    overruns: usize,
+    sent: u64,
+    received: u64,
+}
+
+fn measure(stream: TcpStream, endpoint: &mut impl Trial, seconds: u32) -> io::Result<Measurement> {
     let mut driver = Driver::new(stream)?;
     drive(&mut driver, endpoint, Instant::now() + SETUP, true)?;
     let start = cpu();
@@ -124,18 +85,18 @@ fn measure(
     let (result, allocations, peak) =
         hgl_alloc_count::measure(|| drive(&mut driver, endpoint, stop, false));
     let used = cpu() - start;
-    let t = endpoint.traffic();
-    report(
-        t,
-        t.elapsed(),
+    let elapsed = endpoint.traffic().elapsed();
+    let (sent, received) = driver.byte_counts();
+    Ok(Measurement {
+        stream: driver.into_stream()?,
+        elapsed,
         used,
         allocations,
         peak,
-        result.as_ref().copied().unwrap_or_default(),
-        deadline,
-    );
-    result?;
-    t.check()
+        overruns: result?,
+        sent,
+        received,
+    })
 }
 
 fn wait(fd: &impl std::os::fd::AsFd, writing: bool, until: Instant) -> io::Result<()> {
@@ -185,6 +146,36 @@ fn exchange(stream: &mut TcpStream, mut bytes: &mut [u8], send: bool) -> io::Res
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
             Err(e) => return Err(e),
         }
+    }
+    Ok(())
+}
+
+// Check both command lines before warm-up. In particular the caller must
+// know exactly which echoes the listener will omit from its reply window.
+fn agree(
+    stream: &mut TcpStream,
+    config: &Options,
+    deadline: Duration,
+    carrier: Carrier,
+    load: Load,
+) -> io::Result<()> {
+    let mut record = [0; 24];
+    let settings = [
+        config.seconds,
+        config.outstanding,
+        config.loss_every,
+        deadline.as_millis() as u32,
+        carrier as u32,
+        load as u32,
+    ];
+    for (field, value) in record.as_chunks_mut::<4>().0.iter_mut().zip(settings) {
+        field.copy_from_slice(&value.to_be_bytes());
+    }
+    let mut other = [0; 24];
+    exchange(stream, &mut record, true)?;
+    exchange(stream, &mut other, false)?;
+    if record != other {
+        return Err(io::Error::other("trial conditions disagree"));
     }
     Ok(())
 }
@@ -246,113 +237,161 @@ fn protocol(
     ))
 }
 
+// After the FINISH echo, the protocol has no pending application bytes.
+// Use the same socket to forward the caller's results, outside measurement.
+// A bounded record prevents peer-supplied lengths from sizing allocations.
+fn round_trips(
+    stream: &mut TcpStream,
+    traffic: &mut Traffic,
+    deadline: Duration,
+) -> io::Result<Value> {
+    let mut summary = [0u8; 1024];
+    if traffic.caller {
+        let stats = traffic.orders.summary(deadline);
+        let mut cursor = &mut summary[..];
+        serde_json::to_writer(&mut cursor, &stats)?;
+        cursor.fill(b' ');
+        exchange(stream, &mut summary, true)?;
+        Ok(stats)
+    } else {
+        exchange(stream, &mut summary, false)?;
+        let stats: Value = serde_json::from_slice(&summary)?;
+        if stats["count"] != traffic.orders.count
+            || stats["suppressed"] != traffic.orders.suppressed
+        {
+            return Err(io::Error::other("order counts disagree"));
+        }
+        Ok(stats)
+    }
+}
+
+fn report(
+    mut m: Measurement,
+    mut t: Traffic,
+    peak: usize,
+    config: &Options,
+    deadline: Duration,
+    carrier: Carrier,
+    load: Load,
+) -> io::Result<()> {
+    let stats = round_trips(&mut m.stream, &mut t, deadline)?;
+    let mib = t.images as f64 * PIECE as f64 / 1048576.;
+    let per = (mib != 0.).then(|| m.used.as_secs_f64() * 1e6 / mib);
+    let condition = json!({
+        "role":if t.caller {"dial"} else {"listen"},
+        "carrier":if carrier==Carrier::Plain {"plain"} else {"session"},
+        "condition":format!("{load:?}").to_lowercase(),
+        "seconds":config.seconds,"deadline_ms":deadline.as_millis(),"outstanding":config.outstanding,
+        "loss":if config.loss_every==0 {"none"} else {"listener suppresses every Nth application echo"},
+        "loss_every":config.loss_every,
+        "orders":stats, "deltas":t.deltas,"pieces":t.images,"held_replies":t.held_replies,
+        "bytes_sent":m.sent,"bytes_received":m.received,"image_bytes":t.images * PIECE as u64,
+        "mib_per_s":mib/m.elapsed.as_secs_f64(),"cpu_us_per_mib":per,
+        "allocations":m.allocations,"peak_extra":m.peak,"peak_heap":peak,"overruns":m.overruns,
+    });
+    println!("{condition}");
+    t.check()
+}
+
 fn suite(
     addr: SocketAddr,
     listener: Option<&TcpListener>,
-    seconds: u32,
-    deadline: Duration,
+    config: &Options,
+    mut child: Option<&mut dyn BufRead>,
 ) -> io::Result<()> {
     let caller = listener.is_none();
-    println!(
-        "seconds={seconds} deadline_us={} threads=1",
-        deadline.as_micros()
-    );
-    for plain in [false, true] {
-        for load in [Load::Orders, Load::Deltas, Load::Images, Load::Held] {
-            println!(
-                "{} {} {load:?}",
-                if caller { "caller" } else { "server" },
-                if plain { "plain" } else { "session" }
+    let deadline = config.deadline(addr);
+    for (carrier, load) in config.conditions() {
+        let (result, _, peak) = hgl_alloc_count::measure(|| -> io::Result<_> {
+            let count = if caller {
+                config.seconds as usize * 1000
+            } else {
+                0
+            };
+            let orders = Orders::new(
+                count,
+                config.outstanding as usize,
+                config.loss_every as usize,
             );
-            let (result, _, peak) = hgl_alloc_count::measure(|| -> io::Result<()> {
-                let traffic = Traffic::new(caller, load, seconds as usize * 1000);
-                if plain {
-                    let stream = if let Some(l) = listener {
-                        accept(l)?
-                    } else {
-                        connect(addr)?
-                    };
-                    measure(stream, &mut Plain::new(traffic), seconds, deadline)?;
+            let traffic = Traffic::new(caller, load, orders);
+            if carrier == Carrier::Plain {
+                let mut stream = if let Some(l) = listener {
+                    accept(l)?
                 } else {
-                    let (stream, mut ep) = protocol(
-                        addr,
-                        listener,
-                        traffic,
-                        session(caller, ProcessId(2))?,
-                        Instant::now(),
-                    )?;
-                    measure(stream, &mut ep, seconds, deadline)?;
-                }
-                Ok(())
-            });
-            result?;
-            println!("peak_heap={peak}");
+                    connect(addr)?
+                };
+                agree(&mut stream, config, deadline, carrier, load)?;
+                let mut ep = Plain::new(traffic);
+                Ok((measure(stream, &mut ep, config.seconds)?, ep.traffic))
+            } else {
+                let (mut stream, mut ep) = protocol(
+                    addr,
+                    listener,
+                    traffic,
+                    session(caller, ProcessId(2))?,
+                    Instant::now(),
+                )?;
+                agree(&mut stream, config, deadline, carrier, load)?;
+                Ok((measure(stream, &mut ep, config.seconds)?, ep.traffic))
+            }
+        });
+        let (measurement, traffic) = result?;
+        report(measurement, traffic, peak, config, deadline, carrier, load)?;
+        if let Some(pipe) = &mut child {
+            // Drain each condition promptly, even with a small pipe buffer.
+            let mut line = String::new();
+            if pipe.read_line(&mut line)? == 0 {
+                return Err(io::Error::other("missing listener report"));
+            }
+            print!("{line}");
         }
     }
     Ok(())
 }
 
+fn loopback() -> SocketAddr {
+    SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0))
+}
+
+fn local(options: &Options) -> io::Result<()> {
+    let mut child = Command::new(env::current_exe()?)
+        .arg("loop-peer")
+        .args(env::args_os().skip(2))
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let result = (|| {
+        let mut pipe = io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        pipe.read_line(&mut line)?;
+        let addr = line
+            .trim()
+            .parse()
+            .map_err(|_| io::Error::other("listener did not start"))?;
+        suite(addr, None, options, Some(&mut pipe))
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    result?;
+    if !status.success() {
+        return Err(io::Error::other("listener failed"));
+    }
+    recovery::run()
+}
+
 pub(super) fn main() -> io::Result<()> {
-    let args: Vec<_> = env::args().collect();
-    let usage = || io::Error::other("trial loop SECONDS | serve ADDR SECONDS | call ADDR SECONDS");
-    if args.len() == 4 && args[1] == "recovery-peer" {
-        return recovery::serve(
-            args[2].parse().map_err(|_| usage())?,
-            ProcessId(args[3].parse().map_err(|_| usage())?),
-        );
-    }
-    if args.len() == 2 && args[1] == "recovery" {
-        return recovery::run();
-    }
-    let seconds = args
-        .last()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|s| (2..=3600).contains(s))
-        .ok_or_else(usage)?;
-    match args.get(1).map(String::as_str) {
-        Some("serve" | "call") if args.len() == 4 => {
-            let addr = args[2].parse().map_err(|_| usage())?;
-            let listener = if args[1] == "serve" {
-                Some(listen(addr)?)
-            } else {
-                None
-            };
-            if let Some(l) = &listener {
-                println!("{}", l.local_addr()?);
-            }
-            suite(
-                addr,
-                listener.as_ref(),
-                seconds,
-                if addr.ip().is_loopback() {
-                    2 * MS
-                } else {
-                    5 * MS
-                },
-            )
+    match Cli::parse().role {
+        Role::Loop(options) => local(&options),
+        Role::LoopPeer(options) => {
+            let listener = listen(loopback())?;
+            let addr = listener.local_addr()?;
+            println!("{addr}");
+            suite(addr, Some(&listener), &options, None)
         }
-        Some("loop") if args.len() == 3 => {
-            let mut child = Command::new(env::current_exe()?)
-                .args(["serve", "127.0.0.1:0", &args[2]])
-                .stdout(Stdio::piped())
-                .spawn()?;
-            let mut pipe = io::BufReader::new(child.stdout.take().unwrap());
-            let mut line = String::new();
-            use std::io::BufRead;
-            pipe.read_line(&mut line)?;
-            let addr = line.trim().parse().map_err(|_| usage())?;
-            let result = suite(addr, None, seconds, 2 * MS);
-            if result.is_err() {
-                let _ = child.kill();
-            }
-            io::copy(&mut pipe, &mut io::stdout())?;
-            let status = child.wait()?;
-            result?;
-            if !status.success() {
-                return Err(io::Error::other("server failed"));
-            }
-            recovery::run()
-        }
-        _ => Err(usage()),
+        Role::Listen { addr, options } => suite(addr, Some(&listen(addr)?), &options, None),
+        Role::Dial { addr, options } => suite(addr, None, &options, None),
+        Role::Recovery => recovery::run(),
+        Role::RecoveryPeer { addr, start } => recovery::serve(addr, ProcessId(start)),
     }
 }

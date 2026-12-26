@@ -71,6 +71,8 @@ pub struct Driver {
     stream: TcpStream,
     input: Box<[u8]>,
     output: Box<[u8]>,
+    sent: u64,
+    received: u64,
     start: usize,
     end: usize,
 }
@@ -94,9 +96,25 @@ impl Driver {
             stream,
             input: vec![0; BLOCK].into_boxed_slice(),
             output: vec![0; BLOCK].into_boxed_slice(),
+            sent: 0,
+            received: 0,
             start: 0,
             end: 0,
         })
+    }
+
+    /// Bytes written and read since setup, including all protocol headers.
+    pub fn byte_counts(&self) -> (u64, u64) {
+        (self.sent, self.received)
+    }
+
+    /// Return the nonblocking socket once the endpoint has finished.
+    /// Fail if an unsent prefix would be lost.
+    pub fn into_stream(self) -> io::Result<TcpStream> {
+        if self.pending() {
+            return Err(io::Error::other("unfinished TCP write"));
+        }
+        Ok(self.stream)
     }
 
     /// Whether any produced bytes still await a socket write.
@@ -125,6 +143,7 @@ impl Driver {
                 match self.stream.read(&mut self.input) {
                     Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                     Ok(n) => {
+                        self.received += n as u64;
                         endpoint.receive(&self.input[..n])?;
                         if endpoint.finished() {
                             break;
@@ -157,6 +176,7 @@ impl Driver {
                 match self.stream.write(&self.output[self.start..self.end]) {
                     Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                     Ok(n) => {
+                        self.sent += n as u64;
                         self.start += n;
                         endpoint.sent(n)?;
                     }
