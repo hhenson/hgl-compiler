@@ -1177,7 +1177,7 @@ fn save_before_publication_and_reject_a_lone_retired_or_withdrawn_report() {
         w.claim(B);
         w.challenge();
         w.tick(1000);
-        let Some(Action::Persist(mut saved)) = w.locator.poll(w.now).unwrap() else {
+        let Some(Action::Persist(saved)) = w.locator.poll(w.now).unwrap() else {
             panic!("expected durable replacement")
         };
         assert!(
@@ -1188,12 +1188,15 @@ fn save_before_publication_and_reject_a_lone_retired_or_withdrawn_report() {
         assert_eq!(saved.current[NAME], w.locator.owner(NAME).cloned());
         let winner = saved.current[NAME].clone().unwrap();
         assert_eq!(winner.process, process(B));
+        saved
+            .commit(w.now, w.reserved.unwrap(), &mut w.disk)
+            .unwrap();
         if withdrawn {
             // The engine has durably withdrawn the winner before restart.
+            let saved = w.disk.as_mut().unwrap();
             assert!(saved.withdraw(NAME, &old).is_err());
             saved.withdraw(NAME, &winner).unwrap();
         }
-        w.disk = Some(saved);
         w.restart(
             2,
             Settings {
@@ -1824,6 +1827,21 @@ fn a_late_report_advances_an_acknowledged_watch_once() {
             .unwrap();
         w.tick(1500);
         assert_eq!(w.poll(), None);
+        // A new session's identical report must not advance this watch.
+        w.locator.disconnect(w.now, a).unwrap();
+        w.clients[A].disconnect(w.now, a).unwrap();
+        let fresh = Peer {
+            session: SessionId(99),
+            ..a
+        };
+        w.locator.connect(w.now, fresh).unwrap();
+        w.clients[A]
+            .connect(w.now, fresh.session, w.locator.epoch(), Duration::ZERO)
+            .unwrap();
+        let same = w.request(A);
+        w.locator.receive(w.now, fresh, &same, |_, _| true).unwrap();
+        assert_eq!(w.notice_from(fresh), None);
+        assert_eq!(w.poll(), None);
         assert_eq!(w.clients[CALLER].known(NAME), Some(&old));
         assert_eq!(
             w.clients[CALLER].take(w.now, NAME),
@@ -1953,4 +1971,184 @@ fn an_unacknowledged_current_grant_recovers_after_epoch_expiry() {
     );
     assert_eq!(w.locator.owner(NAME), Some(&first));
     assert_eq!(w.poll(), None);
+}
+
+// #3534.2, #134 §8. Neither another claim nor an unrelated disconnect
+// at the same instant can run the timeout ahead of the graph's answer.
+#[test]
+fn a_third_peer_cannot_expire_the_contest_before_tick() {
+    for claim in [true, false] {
+        for answer_first in [false, true] {
+            let mut w = World::new(settings());
+            let first = w.grant_a();
+            w.claim(B);
+            let check = w.challenge().1;
+            assert_eq!(w.notice(B), None);
+            w.tick(500);
+            assert_eq!(w.challenge().1, check);
+            w.now = at(1000);
+            let answer = w.clients[A].answer(w.now, &check).unwrap();
+            let mut next = None;
+            for send_answer in [answer_first, !answer_first] {
+                if send_answer {
+                    w.locator.answer(w.now, process(A), &answer).unwrap();
+                } else if claim {
+                    w.claim(CALLER);
+                } else {
+                    w.locator.disconnect(w.now, peer(CALLER)).unwrap();
+                }
+                // C's check can start only after both inputs.
+                if claim && send_answer != answer_first {
+                    let (target, bytes) = w.challenge();
+                    assert_eq!(target, first);
+                    assert_ne!(bytes, check);
+                    next = Some(bytes);
+                }
+                if send_answer {
+                    assert_eq!(
+                        w.notice(B),
+                        Some(Notice::Rejected(NAME.into(), first.clone()))
+                    );
+                    w.deliver(B);
+                } else if claim {
+                    assert_eq!(w.notice(CALLER), None);
+                }
+                assert_eq!(w.poll(), None);
+                assert_eq!(
+                    w.disk.as_ref().unwrap().current[NAME].as_ref(),
+                    Some(&first)
+                );
+            }
+            w.tick(1000);
+            assert_eq!(next.is_some(), claim);
+            if let Some(next) = next {
+                assert!(w.locator.answer(w.now, process(A), &answer).is_err());
+                w.tick(1500);
+                assert_eq!(w.challenge().1, next);
+                let reply = w.clients[A].answer(w.now, &next).unwrap();
+                w.locator.answer(at(2000), process(A), &reply).unwrap();
+                w.tick(2000);
+                assert_eq!(w.notice(A), None); // Idle heartbeat.
+                assert_eq!(
+                    w.notice(CALLER),
+                    Some(Notice::Rejected(NAME.into(), first.clone()))
+                );
+            }
+            assert_eq!(w.locator.owner(NAME), Some(&first));
+        }
+    }
+}
+
+// #134 §3. Drain between simultaneous arrivals. Only an explicit tick
+// can close a still-silent peer at D. Check both peer iteration orders.
+#[test]
+fn polling_between_two_inputs_at_d_keeps_both_sessions() {
+    for [first, second] in [[A, B], [B, A]] {
+        for ms in [6249, 6250] {
+            let mut w = World::new(settings());
+            w.locator.disconnect(w.now, peer(CALLER)).unwrap();
+            w.now = at(ms);
+            for i in [first, second] {
+                w.locator.activity(w.now, peer(i), true).unwrap();
+                while let Some(action) = w.poll() {
+                    assert!(
+                        matches!(action, Action::Session(Traffic::Send(..))),
+                        "{action:?}"
+                    );
+                }
+            }
+            w.tick(6250);
+            assert_eq!(w.poll(), None);
+            for i in [A, B] {
+                w.locator.activity(w.now, peer(i), true).unwrap();
+            }
+        }
+    }
+}
+
+// #3534.2. The first packet is lost. An unrelated write spans both
+// the retry and the answer deadline. The same check must still get out.
+#[test]
+fn a_challenge_retry_crosses_an_unrelated_save() {
+    let mut w = World::new(settings());
+    let first = w.grant_a();
+    w.claim(B);
+    let lost = w.challenge();
+    assert_eq!(w.notice(B), None);
+    w.tick(100);
+    w.clients[CALLER]
+        .register(w.now, "other", "elsewhere")
+        .unwrap();
+    w.deliver(CALLER);
+    let Some(Action::Persist(save)) = w.locator.poll(w.now).unwrap() else {
+        panic!("expected storage")
+    };
+    assert_eq!(w.locator.poll(w.now).unwrap(), None);
+    assert_eq!(w.locator.deadline(), Some(at(500)));
+    w.tick(500);
+    let retry = w.challenge();
+    assert_eq!(retry, lost);
+    assert_eq!(w.locator.deadline(), Some(at(1000)));
+    let reply = w.clients[A].answer(w.now, &retry.1).unwrap();
+    w.locator.answer(at(1000), process(A), &reply).unwrap();
+    w.tick(1000);
+    assert_eq!(w.locator.poll(w.now).unwrap(), None);
+    w.tick(1100);
+    save.clone()
+        .commit(w.now, w.reserved.unwrap(), &mut w.disk)
+        .unwrap();
+    w.locator
+        .persisted(w.now, save.high, save.revision)
+        .unwrap();
+    assert_eq!(
+        w.notice(B),
+        Some(Notice::Rejected(NAME.into(), first.clone()))
+    );
+    assert_eq!(
+        w.disk.as_ref().unwrap().current[NAME].as_ref(),
+        Some(&first)
+    );
+    assert_eq!(w.locator.owner(NAME), Some(&first));
+}
+
+// #134 §8. A delayed write only applies to its own attempt, nonce and
+// challenged holder. A failed condition must leave the durable slot intact.
+#[test]
+fn takeover_commit_checks_the_attempt_nonce_and_durable_holder() {
+    let mut w = World::new(settings());
+    let first = w.grant_a();
+    w.claim(B);
+    w.challenge();
+    w.tick(1000);
+    let Some(Action::Persist(save)) = w.locator.poll(w.now).unwrap() else {
+        panic!("expected takeover");
+    };
+    let epoch = w.reserved.unwrap();
+    let key = (NAME.to_owned(), process(B), 1);
+    let mut wrong = save.clone();
+    wrong.attempts.get_mut(&key).unwrap().nonce = Some(99);
+    assert!(wrong.commit(w.now, epoch, &mut w.disk).is_err());
+    let mut missing = save.clone();
+    missing.attempts.remove(&key);
+    assert!(missing.commit(w.now, epoch, &mut w.disk).is_err());
+    assert_eq!(
+        w.disk.as_ref().unwrap().current[NAME].as_ref(),
+        Some(&first)
+    );
+    let mut changed = w.disk.clone();
+    let mut other = first;
+    other.start += 1;
+    changed
+        .as_mut()
+        .unwrap()
+        .current
+        .insert(NAME.into(), Some(other.clone()));
+    assert!(save.clone().commit(w.now, epoch, &mut changed).is_err());
+    assert_eq!(changed.unwrap().current[NAME].as_ref(), Some(&other));
+    save.clone().commit(w.now, epoch, &mut w.disk).unwrap();
+    save.commit(w.now, epoch, &mut w.disk).unwrap(); // Lost storage receipt.
+    assert_eq!(
+        w.disk.unwrap().current[NAME].as_ref().unwrap().process,
+        process(B)
+    );
 }

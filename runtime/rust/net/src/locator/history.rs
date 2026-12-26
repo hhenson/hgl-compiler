@@ -1,5 +1,6 @@
 //! The part of discovery that survives loss of the locator. The engine
 //! stores this bounded snapshot atomically, outside the deciding layer.
+use super::messages::Check;
 use super::{Error, Grant, Owner, ProcessId, Settings, Time};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -48,6 +49,8 @@ pub struct Attempt {
     pub address: String,
     /// The grant issued for this attempt, or None for a rejected claim.
     pub grant: Option<Grant>,
+    /// Direct check authorising a takeover in this epoch, if any.
+    pub nonce: Option<u64>,
 }
 
 /// Single-writer record saved before publishing decisions (#3534.4).
@@ -67,21 +70,55 @@ pub struct History {
     pub current: BTreeMap<String, Option<Owner>>,
     /// A result per (name, process start, implementation start).
     pub attempts: BTreeMap<(String, ProcessId, u64), Attempt>,
+    // One frozen precondition per pending takeover. Only the writer can
+    // create it, by consuming the active contest. Never stored on disk.
+    pub(super) pending: Vec<(Check, Owner)>,
 }
 
 impl History {
     /// Apply a Persist inside the same transaction as reading the current
     /// reservation and the commit time. A delayed write cannot outlive
     /// either the fixed cutoff or revocation by a newer writer.
-    pub fn commit(self, now: Time, reserved: Epoch, slot: &mut Option<Self>) -> Result<(), Error> {
+    pub fn commit(
+        mut self,
+        now: Time,
+        reserved: Epoch,
+        slot: &mut Option<Self>,
+    ) -> Result<(), Error> {
         reserved.valid(now)?;
-        if self.epoch != reserved
-            || slot.as_ref().is_some_and(|old| {
-                old != &self
-                    && (old.epoch.number, old.revision) >= (self.epoch.number, self.revision)
-            })
-        {
+        let pending = std::mem::take(&mut self.pending);
+        if self.epoch != reserved {
             return Err(Error::Unexpected("superseded locator write"));
+        }
+        if let Some(old) = slot.as_ref() {
+            if old == &self {
+                return Ok(());
+            }
+            if (old.epoch.number, old.revision) >= (self.epoch.number, self.revision) {
+                return Err(Error::Unexpected("superseded locator write"));
+            }
+        }
+        // #134 §8. A timeout authorises only this attempt against this
+        // exact durable holder. Recheck inside the storage transaction.
+        for (check, winner) in pending {
+            let current = slot
+                .as_ref()
+                .and_then(|old| old.current.get(&check.name))
+                .and_then(Option::as_ref);
+            let key = (check.name.clone(), winner.process, winner.start);
+            if check.epoch != reserved.number
+                || !current.is_some_and(|o| {
+                    (o.process, o.start, o.grant) == (check.process, check.start, check.grant)
+                })
+                || self.current.get(&check.name).and_then(Option::as_ref) != Some(&winner)
+                || !self.attempts.get(&key).is_some_and(|a| {
+                    a.nonce == Some(check.nonce)
+                        && a.grant == Some(winner.grant)
+                        && a.address == winner.address
+                })
+            {
+                return Err(Error::Unexpected("stale locator takeover"));
+            }
         }
         *slot = Some(self);
         Ok(())
@@ -104,7 +141,9 @@ impl History {
         Ok(())
     }
 
-    pub(super) fn empty(epoch: Epoch, s: Settings) -> Self {
+    /// Initialise a new writer's record or a buffer for reading a committed
+    /// record. Restore every public field before recovery from storage.
+    pub fn empty(epoch: Epoch, s: Settings) -> Self {
         Self {
             epoch,
             high: Grant(u64::from(epoch.number) << 32),
@@ -112,11 +151,13 @@ impl History {
             check: s.check,
             current: BTreeMap::new(),
             attempts: BTreeMap::new(),
+            pending: Vec::new(),
         }
     }
 
     pub(super) fn validate(&self, epoch: u32, s: Settings) -> Result<(), Error> {
-        if self.high.0 >> 32 != u64::from(self.epoch.number)
+        if !self.pending.is_empty()
+            || self.high.0 >> 32 != u64::from(self.epoch.number)
             || self.epoch.number >= epoch
             || self.check != s.check
             || self.current.len() > s.names

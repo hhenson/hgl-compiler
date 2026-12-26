@@ -228,17 +228,18 @@ impl Session {
     }
 
     pub fn expired(&self, now: Time) -> bool {
-        self.closing || now >= self.expiry()
+        // Polling between inputs at D must leave the remaining peers open.
+        self.closing || now > self.expiry()
     }
 
     pub fn tick(&mut self, now: Time) {
-        self.closing = self.expired(now);
+        self.closing |= now >= self.expiry();
     }
 
     pub fn activity(&mut self, now: Time, inbound: bool) -> Result<(), Error> {
         // #134 §3. At equality inbound progress counts until tick retires
         // the session. Sending alone must never extend the receive deadline.
-        if self.closing || now > self.expiry() || (!inbound && now == self.expiry()) {
+        if self.expired(now) {
             return Err(Error::Unexpected("closed discovery session"));
         }
         if inbound {

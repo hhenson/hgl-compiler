@@ -13,7 +13,11 @@
 //! reports against [`History`] first and hold fresh claims and watch snapshots.
 //! The engine reserves [`Epoch`] in durable storage and passes its number
 //! to clients at session setup. Apply [`Action::Persist`] via [`History::commit`]
-//! before acknowledging it. At [`Action::Renew`] or restart reserve a higher
+//! before acknowledging it. Continue polling during storage. A check already
+//! sent against a durable holder can retry while a save is pending. New
+//! checks and session traffic wait for the commit. Each takeover pins the
+//! claimant, check nonce and previous holder until commit or epoch revocation.
+//! At [`Action::Renew`] or restart reserve a higher
 //! epoch, recover from the last commit and reconnect discovery. This revokes
 //! abandoned attempts. An unacknowledged current grant is still recoverable
 //! by both starts. A retired attempt cannot open a new contest.
@@ -32,7 +36,8 @@
 //! The liveness check goes directly to the advertised serving graph, including
 //! when its discovery session is down. A heartbeat cannot answer it. Only a
 //! matched answer through expiry wins. The check starts on first dispatch.
-//! At equal times pass incoming progress and answers before tick. Once tick
+//! At equal times drain after each input, then tick once after all peers'
+//! progress and answers. The writer epoch has an exclusive cutoff. Once tick
 //! expires a check or a session, late input cannot revive it. Claims queue in
 //! arrival order and each gets its own check. Losing the locator never stops
 //! a service (owner, hgl_std#127, 26 Dec).

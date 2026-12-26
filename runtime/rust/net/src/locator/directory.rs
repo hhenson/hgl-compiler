@@ -58,6 +58,14 @@ struct Claim {
     address: String,
 }
 
+// Only the explicit timer can settle a running contest. Several inputs
+// (including disconnects and new claims) may precede it at the same time.
+#[derive(Clone, Copy)]
+enum Event {
+    Input,
+    Tick,
+}
+
 #[derive(Debug, Default)]
 struct Record {
     // The durable holder reserves the slot even before it reports. Only
@@ -135,6 +143,7 @@ impl Locator {
                     Attempt {
                         address: o.address.clone(),
                         grant: Some(o.grant),
+                        nonce: None,
                     },
                 );
                 locator.names.insert(name.clone(), Record::default());
@@ -207,14 +216,23 @@ impl Locator {
     pub fn disconnect(&mut self, now: Time, peer: Peer) -> Result<(), Error> {
         self.connection(peer)?;
         self.connections.remove(&peer.process);
+        let mut released = Vec::new();
         self.names.retain(|name, r| {
             if r.waiting.front().is_some_and(|c| c.process == peer.process) {
                 r.contest = None;
+                if r.waiting.len() > 1 {
+                    released.push(name.clone());
+                }
             }
             r.waiting.retain(|c| c.process != peer.process);
             !r.waiting.is_empty() || self.history.current.get(name).is_some_and(Option::is_some)
         });
-        self.tick(now)
+        if self.collecting.is_none() && now < self.history.epoch.until {
+            for name in released {
+                self.advance(now, &name, Event::Input)?;
+            }
+        }
+        Ok(())
     }
 
     /// Handle discovery bytes. Also check the engine's issuance evidence for
@@ -341,7 +359,7 @@ impl Locator {
             });
         }
         if self.collecting.is_none() {
-            self.advance(now, name)?;
+            self.advance(now, name, Event::Input)?;
         }
         Ok(())
     }
@@ -418,13 +436,14 @@ impl Locator {
         let Some(c) = r.waiting.pop_front() else {
             return Ok(());
         };
-        r.contest = None;
+        let challenge = r.contest.take().filter(|_| win).map(|c| c.check);
         self.history.revision = revision;
         self.history.attempts.insert(
             (name.to_owned(), c.process, c.start),
             Attempt {
                 address: c.address.clone(),
                 grant,
+                nonce: challenge.as_ref().map(|c| c.nonce),
             },
         );
         if let Some(grant) = grant {
@@ -435,6 +454,9 @@ impl Locator {
                 address: c.address,
                 grant,
             };
+            if let Some(check) = challenge {
+                self.history.pending.push((check, owner.clone()));
+            }
             let old = self
                 .history
                 .current
@@ -457,7 +479,7 @@ impl Locator {
         Ok(())
     }
 
-    fn advance(&mut self, now: Time, name: &str) -> Result<(), Error> {
+    fn advance(&mut self, now: Time, name: &str, event: Event) -> Result<(), Error> {
         loop {
             let Some(r) = self.names.get_mut(name) else {
                 return Ok(());
@@ -478,7 +500,7 @@ impl Locator {
                 continue;
             }
             if let Some(contest) = &r.contest {
-                if contest.expires.is_none_or(|end| now < end) {
+                if matches!(event, Event::Input) || contest.expires.is_none_or(|end| now < end) {
                     return Ok(());
                 }
             } else if let Some(o) = self.history.current.get(name).and_then(Option::as_ref) {
@@ -518,7 +540,7 @@ impl Locator {
             return Err(Error::Unexpected("locator answer"));
         }
         self.complete(now, &check.name, false)?;
-        self.advance(now, &check.name)
+        self.advance(now, &check.name, Event::Input)
     }
 
     /// Earliest collection, check, retry, heartbeat or epoch timer.
@@ -526,8 +548,8 @@ impl Locator {
         if self.renewing {
             return None;
         }
-        // While saving, only tick can make progress. Omit sends until
-        // persisted() lets poll drain them, including overdue retries.
+        // Saving holds session traffic and new checks. Already dispatched
+        // checks retain both their retry and their answer deadline.
         let blocked = self.saved != self.history.revision;
         self.collecting
             .into_iter()
@@ -541,15 +563,7 @@ impl Locator {
                 self.names
                     .values()
                     .filter_map(|r| r.contest.as_ref())
-                    .filter_map(|c| {
-                        c.expires.map(|end| {
-                            if blocked {
-                                end
-                            } else {
-                                end.min(c.retry.unwrap_or(end))
-                            }
-                        })
-                    }),
+                    .flat_map(|c| c.expires.into_iter().chain(c.retry)),
             )
             .min()
     }
@@ -581,7 +595,7 @@ impl Locator {
             .map(|(n, _)| n.clone())
             .collect();
         for name in work {
-            self.advance(now, &name)?;
+            self.advance(now, &name, Event::Tick)?;
         }
         Ok(())
     }
@@ -592,20 +606,27 @@ impl Locator {
         if now >= self.history.epoch.until {
             return Ok((!std::mem::replace(&mut self.renewing, true)).then_some(Action::Renew));
         }
-        if self.saving.is_some() {
-            return Ok(None);
-        }
-        if self.saved != self.history.revision {
+        if self.saving.is_none() && self.saved != self.history.revision {
             self.saving = Some((self.history.high, self.history.revision));
-            return Ok(Some(Action::Persist(self.history.clone())));
+            // Further decisions wait for the next write. A second contest
+            // for this name cannot dispatch until this write commits.
+            let save = self.history.clone();
+            self.history.pending.clear();
+            return Ok(Some(Action::Persist(save)));
         }
         for (name, r) in &mut self.names {
             if let Some(c) = &mut r.contest
+                // A retry repeats only a previously published check of
+                // a durable holder. A change of holder replaces the contest.
+                && (self.saving.is_none() || c.expires.is_some())
                 && let Some(Some(o)) = self.history.current.get(name)
                 && c.dispatch(now, self.settings)
             {
                 return Ok(Some(Action::Challenge(o.clone(), c.check.encode(false))));
             }
+        }
+        if self.saving.is_some() {
+            return Ok(None);
         }
         let traffic = self
             .connections
