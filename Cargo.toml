@@ -5,7 +5,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "runtime/rust", "runtime/rust/net", "runtime/rust/test_host"]
+members = ["crates/*", "runtime/rust", "runtime/rust/alloc_count", "runtime/rust/net", "runtime/rust/test_host"]
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
