@@ -84,9 +84,7 @@ impl Rejections {
             for &id in instances.of_declaration(declaration) {
                 let instance = instances.get(id);
                 if instance.state() == crate::InstanceState::Checked {
-                    hir::walk_statements(&instance.body().statements, &mut |expr| {
-                        errors.checked.insert(expr.at);
-                    });
+                    errors.checked.extend(&instance.checked.dropped);
                 }
             }
         }
@@ -97,6 +95,21 @@ impl Rejections {
             }
         }
         errors
+    }
+
+    /// ERR-9: a successful instance rules out only the rejections of
+    /// other instances, never an error reported directly at the expression.
+    fn rejects(&self, at: Location) -> bool {
+        let sites = if self.checked.contains(&at) {
+            &self.sites[self.instance_sites..]
+        } else {
+            &self.sites
+        };
+        sites.iter().any(|error| {
+            error.file == at.file
+                && error.span.start < at.span.end
+                && at.span.start < error.span.end
+        })
     }
 }
 
@@ -212,8 +225,13 @@ fn no_effect(
         // dropped.
         let block = matches!(body.term(used.term), Term::Region { .. });
         if dropped && !block && gives_value(body, used) && !has_effect(body, used) {
-            found.push(Location::new(file, body.origin(used.at).span));
-            continue;
+            let at = Location::new(file, body.origin(used.at).span);
+            // ERR-9: only a warning on the outer expression subsumes
+            // independent statements inside it, including in a type query.
+            if !errors.rejects(at) {
+                found.push(at);
+                continue;
+            }
         }
         let term = body.term(used.term);
         for (edge, inner) in term.edges() {
@@ -251,18 +269,6 @@ fn no_effect(
     }
     found.sort_by_key(|at| at.span.start);
     for at in found {
-        // What is reported of the expression says more than this (ERR-9).
-        let sites = if errors.checked.contains(&at) {
-            &errors.sites[errors.instance_sites..]
-        } else {
-            &errors.sites
-        };
-        let rejected = sites.iter().any(|error| {
-            error.file == file && error.span.start < at.span.end && at.span.start < error.span.end
-        });
-        if rejected {
-            continue;
-        }
         diagnostics.emit(
             warning(
                 Category::Type,

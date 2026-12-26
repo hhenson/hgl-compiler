@@ -9,8 +9,8 @@ const NONE: [&str; 0] = [];
 
 /// Checks one file of module `m` against the marks on its lines.
 #[track_caller]
-fn lines(text: &str) {
-    marked(&[("m.hgl", &format!("module m\n{text}"))]);
+fn lines(text: &str) -> common::Checked {
+    marked(&[("m.hgl", &format!("module m\n{text}"))])
 }
 
 // ---- `warning.unknown` ----
@@ -125,6 +125,58 @@ const fn given() {
     run_void(fn(x: i64) => seen(x))
 }
 "#,
+    );
+}
+
+/// ERR-9, ERR-10, TYPE-18: a rejected query does not hide an earlier
+/// dropped statement. A valid dropped query warns just once, at the query.
+#[test]
+fn a_rejected_query_keeps_independent_statement_warnings() {
+    let checked = lines(
+        r#"const fn seen(x: i64) -> i64 => x
+const fn q() {
+    type({
+        1 + 1 #! warning/statement.no_effect ERR-10
+        seen(missing) #! name/name.unknown UNIT-10
+    })
+    type({ #! warning/statement.no_effect ERR-10
+        2 + 2
+        seen(0)
+    })
+}
+"#,
+    );
+    assert_eq!(checked.findings[0].primary, "1 + 1");
+}
+
+/// GEN-7, EXPR-1, ERR-10: the successful pack drops the grouped
+/// expression even though the signal pack rejects its payload (TYPE-12).
+#[test]
+fn a_checked_pack_drops_the_grouped_expression() {
+    let checked = lines(
+        r#"fn grouped<...As>(items: ...As) {
+    when { (items[0]) } #! warning/statement.no_effect ERR-10
+}
+fn relay(tick: signal) { grouped(tick, 0) } #! type/type.not_ordinary TYPE-12
+fn relay_value(value: i64) { grouped(value, 0) }
+"#,
+    );
+    assert_eq!(checked.findings[0].primary, "(items[0])");
+}
+
+/// GEN-7, CTRL-16, ERR-10: the successful instance drops the whole
+/// conditional even though its checked body holds only the selected arm.
+#[test]
+fn a_checked_instance_drops_the_folded_conditional() {
+    let checked = lines(
+        r#"const fn drop_if<T>(x: T) => if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+const fn use_it() { drop_if(1) } #! name/name.unknown UNIT-10
+const fn use_text() { drop_if("ok") }
+"#,
+    );
+    assert_eq!(
+        checked.findings[0].primary,
+        "if T is i64 { missing } else { 0 }"
     );
 }
 

@@ -49,7 +49,7 @@ pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
 use env::{BodyKind, Env, InstanceInputs};
-use read_results::{BranchRead, ResolvedWritten};
+use read_results::{InstanceFact, ResolvedWritten};
 use read_state::Anonymous;
 use selection::Candidate;
 pub(crate) use tables::selected_branches;
@@ -771,6 +771,8 @@ pub(crate) fn check(
 pub(crate) struct InstanceRead {
     /// The checked expressions and statements.
     pub(crate) body: hir::Body,
+    /// Expressions read as statements before grouping or selection (ERR-10).
+    pub(crate) dropped: Vec<Location>,
     /// The arms selected by this instance (CTRL-16).
     pub(crate) branches: Vec<Location>,
     /// The types written in the branches that a test of a type selects in
@@ -1095,8 +1097,8 @@ fn read_instance_body<'e>(
         .map(|scope| (scope, Reports::default()));
     let mut typer = Typer::read(env, found.selecting, diagnostics)
         .report_calls(comparison.as_ref().map(|(_, reports)| reports), Part::Body);
-    let selected = RefCell::new(Vec::new());
-    typer.results.collect_pack_branches(&selected);
+    let facts = RefCell::new(Vec::new());
+    typer.results.collect_instance_facts(&facts);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
     // reading could not visit. Use this instance's actual callback bindings.
     let (body, sources) = if owner.phases[declaration] == Some(Phase::Graph) {
@@ -1105,8 +1107,8 @@ fn read_instance_body<'e>(
         let (body, _) = typer.graph();
         if open && typer.selection.unsettled_callback_pair() {
             typer.check_open_pair_reports(found, before);
-            // The independent reading supplies both the branches and the uses.
-            selected.borrow_mut().clear();
+            // Only the independent reading supplies the instance's facts.
+            facts.borrow_mut().clear();
             typer.independent_callback_body(found)
         } else {
             (body, typer.sources)
@@ -1124,14 +1126,17 @@ fn read_instance_body<'e>(
     }
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();
-    for read in selected.into_inner() {
+    let mut dropped = Vec::new();
+    for read in facts.into_inner() {
         match read {
-            BranchRead::Arm(at) => branches.push(at),
-            BranchRead::Type(at, ty) => branch_types.push((at, ty)),
+            InstanceFact::Arm(at) => branches.push(at),
+            InstanceFact::Dropped(at) => dropped.push(at),
+            InstanceFact::Type(at, ty) => branch_types.push((at, ty)),
         }
     }
     Some(InstanceRead {
         body: body?,
+        dropped,
         branches,
         branch_types,
         sources,

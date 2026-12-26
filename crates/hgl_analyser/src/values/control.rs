@@ -186,6 +186,11 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Outcome, Use) {
+        // ERR-10: the warning names the written expression. Grouping
+        // (EXPR-1) and a folded conditional (CTRL-16) lose that span.
+        if value_use == ValueUse::Discarded {
+            self.results.record_dropped(node.at());
+        }
         // "Parentheses select grouping" (EXPR-1).
         let node = &ungrouped(node.clone());
         // SOURCE-4: a block or an `if` whose value is used is a value

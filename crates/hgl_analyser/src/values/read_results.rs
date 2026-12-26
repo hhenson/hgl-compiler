@@ -66,11 +66,13 @@ impl Reports {
 /// resolved during body typing, by owner and term.
 pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
 
-/// What a concrete body reads of the branches it selects (CTRL-16).
+/// Source facts from one concrete reading (GEN-7), before lowering.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum BranchRead {
+pub(super) enum InstanceFact {
     /// The written location of a selected branch.
     Arm(Location),
+    /// The expression whose value is dropped, grouping included (ERR-10).
+    Dropped(Location),
     /// A type written in a branch that a test of a type selects, where it is
     /// written, as the instance has it (GEN-7j).
     Type(Location, Type),
@@ -88,8 +90,8 @@ pub(super) struct Results<'a> {
     pub(super) diagnostics: &'a mut Diagnostics,
     /// Where deferred candidate selections are collected (GEN-7).
     selecting: &'a RefCell<Vec<Selecting>>,
-    /// The committed pack branches a concrete body actually read (CTRL-16).
-    selected_pack_branches: Option<&'a RefCell<Vec<BranchRead>>>,
+    /// The committed reads of a concrete body (CTRL-16, ERR-10).
+    instance_facts: Option<&'a RefCell<Vec<InstanceFact>>>,
     /// Whether a generic field loop needs a concrete struct layout (CTRL-12).
     generic_field_loop: Option<&'a Cell<bool>>,
     /// Whether a type check needs a concrete Type identity (TYPE-18).
@@ -136,7 +138,7 @@ enum Change {
     Selection,
     SelectionRead(Box<SelectionReadEdit>),
     SelectionScope(usize),
-    PackBranch,
+    InstanceFact,
     FieldLoop,
     DeferredFit,
     WrittenType,
@@ -186,7 +188,7 @@ impl<'a> Results<'a> {
         Self {
             diagnostics,
             selecting,
-            selected_pack_branches: None,
+            instance_facts: None,
             generic_field_loop: None,
             deferred_type_fit: None,
             resolved_written: None,
@@ -219,14 +221,14 @@ impl<'a> Results<'a> {
         self.inferred_keys = inferred_keys;
     }
 
-    /// Collects the pack branches a concrete body reads (CTRL-16).
-    pub(super) fn collect_pack_branches(&mut self, target: &'a RefCell<Vec<BranchRead>>) {
-        self.selected_pack_branches = Some(target);
+    /// Collects source facts for a concrete body (GEN-7).
+    pub(super) fn collect_instance_facts(&mut self, target: &'a RefCell<Vec<InstanceFact>>) {
+        self.instance_facts = Some(target);
     }
 
-    /// Collects the pack branches where `outer` does, if it does (CTRL-16).
-    pub(super) fn share_pack_branches(&mut self, outer: &Results<'a>) {
-        self.selected_pack_branches = outer.selected_pack_branches;
+    /// Shares the enclosing instance's source facts (GEN-7).
+    pub(super) fn share_instance_facts(&mut self, outer: &Results<'a>) {
+        self.instance_facts = outer.instance_facts;
     }
 
     /// Collects resolved written types in `target`, or nowhere, and gives
@@ -349,7 +351,7 @@ impl<'a> Results<'a> {
     pub(super) fn sinks(&self) -> Sinks {
         Sinks {
             collecting: [
-                self.selected_pack_branches.is_some(),
+                self.instance_facts.is_some(),
                 self.generic_field_loop.is_some(),
                 self.deferred_type_fit.is_some(),
                 self.resolved_written.is_some(),
@@ -433,8 +435,8 @@ impl<'a> Results<'a> {
             Change::SelectionScope(index) => {
                 self.selecting.borrow_mut()[index].scope = None;
             }
-            Change::PackBranch => {
-                self.selected_pack_branches.unwrap().borrow_mut().pop();
+            Change::InstanceFact => {
+                self.instance_facts.unwrap().borrow_mut().pop();
             }
             Change::FieldLoop => self.generic_field_loop.unwrap().set(false),
             Change::DeferredFit => self.deferred_type_fit.unwrap().set(false),
@@ -526,21 +528,29 @@ impl<'a> Results<'a> {
 
     /// Records the source arms selected by a concrete pack read (CTRL-16).
     pub(super) fn record_pack_branches(&mut self, arms: impl Iterator<Item = Location>) {
-        if let Some(target) = self.selected_pack_branches {
+        if let Some(target) = self.instance_facts {
             let mut selected = target.borrow_mut();
             for arm in arms {
-                selected.push(BranchRead::Arm(arm));
-                self.changes.get_mut().push(Change::PackBranch);
+                selected.push(InstanceFact::Arm(arm));
+                self.changes.get_mut().push(Change::InstanceFact);
             }
+        }
+    }
+
+    /// ERR-10: keep the original statement even if the instance folds it.
+    pub(super) fn record_dropped(&mut self, at: Location) {
+        if let Some(target) = self.instance_facts {
+            target.borrow_mut().push(InstanceFact::Dropped(at));
+            self.changes.get_mut().push(Change::InstanceFact);
         }
     }
 
     /// Records a type written in a branch that this instance selects, for the
     /// instance walk to follow the structs it applies (GEN-3, GEN-7j).
     pub(super) fn record_branch_type(&mut self, at: Location, ty: &Type) {
-        if let Some(target) = self.selected_pack_branches {
-            target.borrow_mut().push(BranchRead::Type(at, ty.clone()));
-            self.changes.get_mut().push(Change::PackBranch);
+        if let Some(target) = self.instance_facts {
+            target.borrow_mut().push(InstanceFact::Type(at, ty.clone()));
+            self.changes.get_mut().push(Change::InstanceFact);
         }
     }
 
@@ -670,7 +680,7 @@ impl<'a> Results<'a> {
 pub(super) struct ResultsState {
     reports: usize,
     changes: usize,
-    selected_pack_branches: Option<Vec<BranchRead>>,
+    instance_facts: Option<Vec<InstanceFact>>,
     unsettled_list_size: bool,
     nested_query_selects: bool,
     generic_field_loop: Option<bool>,
@@ -691,8 +701,8 @@ impl Results<'_> {
         ResultsState {
             reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
-            selected_pack_branches: self
-                .selected_pack_branches
+            instance_facts: self
+                .instance_facts
                 .map(|selected| selected.borrow().clone()),
             unsettled_list_size: self.unsettled_list_size,
             nested_query_selects: self.nested_query_selects,
@@ -731,7 +741,7 @@ impl ResultsState {
         unchanged!(
             reports,
             changes,
-            selected_pack_branches,
+            instance_facts,
             unsettled_list_size,
             nested_query_selects,
             generic_field_loop,
@@ -777,8 +787,10 @@ mod tests {
         let written = RefCell::new(Vec::new());
         let bodies = RefCell::new(Vec::new());
         let reads = RefCell::new(Vec::new());
+        let facts = RefCell::new(Vec::new());
         let mut reports = Diagnostics::new();
         let mut results = Results::new(&selecting, &mut reports).with_warning_reads(&reads);
+        results.collect_instance_facts(&facts);
         results.resolved_written = Some(&written);
         results.direct_anonymous = Some(&bodies);
 
@@ -799,6 +811,7 @@ mod tests {
             category: hir::ValueCategory::Value,
         };
         results.record_direct_body(later, &[], &[local]);
+        results.record_dropped(later);
         results.defer_list_size();
         results.set_nested_query_selects(true);
 
@@ -810,8 +823,11 @@ mod tests {
         assert_eq!(bodies.borrow().len(), 2);
         // UNIT-12: the tentative binding survives the size check alone.
         assert_eq!(reads.borrow().len(), 1);
+        // ERR-10: only committed instance reads can support a warning.
+        assert_eq!(*facts.borrow(), [InstanceFact::Dropped(later)]);
         assert!(results.take_back(&outer));
         assert!(reads.borrow().is_empty());
+        assert!(facts.borrow().is_empty());
         assert!(!results.nested_query_selects);
         assert_eq!(bodies.borrow().len(), 1);
         assert_eq!(bodies.borrow()[0].at, earlier);
