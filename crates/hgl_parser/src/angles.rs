@@ -181,14 +181,15 @@ impl Comparisons {
         for index in path.into_iter().rev() {
             comparison = comparison.children_with_tokens().nth(index)?.into_node()?;
         }
-        // GEN-14: a nested trial can still expose a comma after this
-        // choice. Carry both roots to its list so the builder visits
-        // the nested selection under the comparison arm.
+        // GEN-14, EXPR-35: a nested trial can still expose a comma or a
+        // slice `::` after this choice. Carry both roots to its enclosing
+        // list or index so the builder visits the nested selection under
+        // the comparison arm.
         if may_split && !split {
             let levels = match slot.parent()?.kind() {
                 K::Arg | K::PackSpreadArg => 3,
                 K::ExprStmt => 2,
-                K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr => 1,
+                K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr | K::IndexExpr => 1,
                 _ => return None,
             };
             for _ in 0..levels {
@@ -310,6 +311,12 @@ fn split_list(slot: &SyntaxNode, fragment: GreenNode) -> Option<(SyntaxNode, Gre
         K::ParenExpr => {
             replacement = GreenNode::new(
                 rowan::SyntaxKind(K::TupleExpr.to_raw()),
+                replacement.children().map(|child| child.to_owned()),
+            )
+        }
+        K::IndexExpr => {
+            replacement = GreenNode::new(
+                rowan::SyntaxKind(K::SliceExpr.to_raw()),
                 replacement.children().map(|child| child.to_owned()),
             )
         }
