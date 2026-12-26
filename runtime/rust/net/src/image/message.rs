@@ -82,61 +82,106 @@ impl Header {
         }))
     }
 
+    /// The binding and number precede every record.
+    pub fn write_position(&self, out: &mut Window<'_>) {
+        out.write(&self.binding.to_be_bytes());
+        out.write(&self.number.to_be_bytes());
+    }
+
     /// Write one previously admitted record.
     pub fn encode(&self, change: Change<Rc<[u8]>>) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend(self.binding.to_be_bytes());
-        out.extend(self.number.to_be_bytes());
+        let mut writer = Window::new(&mut out, 0, usize::MAX);
+        self.write_position(&mut writer);
         match change {
             Change::Delta {
                 base,
                 target,
                 pieces,
             } => {
-                out.push(13);
-                out.extend(base.to_be_bytes());
-                out.extend(target.to_be_bytes());
-                out.extend((pieces.len() as u32).to_be_bytes());
+                writer.delta(base, target, pieces.len());
                 for piece in pieces {
-                    piece.write(&mut out);
+                    piece.write(&mut writer);
                 }
             }
-            Change::Unavailable(stale) => out.push(stale.map_or(10, |s| 11 + u8::from(s))),
-            Change::Status(stale) => out.push(u8::from(stale)),
-            Change::Begin(stale) => out.push(2 + u8::from(stale)),
+            Change::Unavailable(stale) => writer.write(&[stale.map_or(10, |s| 11 + u8::from(s))]),
+            Change::Status(stale) => writer.write(&[u8::from(stale)]),
+            Change::Begin(stale) => writer.write(&[2 + u8::from(stale)]),
             Change::End {
                 begin,
                 revision,
                 last,
             } => {
                 // A cut before the last entry cannot turn into an empty End.
-                out.push(if last.is_some() { 9 } else { 6 });
-                out.extend(begin.to_be_bytes());
-                out.extend(revision.to_be_bytes());
+                writer.write(&[if last.is_some() { 9 } else { 6 }]);
+                writer.write(&begin.to_be_bytes());
+                writer.write(&revision.to_be_bytes());
                 if let Some(piece) = last {
-                    piece.write(&mut out);
+                    piece.write(&mut writer);
                 }
             }
-            Change::Piece(piece) => piece.write(&mut out),
+            Change::Piece(piece) => {
+                piece.write(&mut writer);
+            }
         }
         out
     }
 }
 
+/// Encode only the requested byte range of a header or piece. Skipping
+/// an already sent key or value takes constant time, regardless of length.
+pub(super) struct Window<'a> {
+    out: &'a mut Vec<u8>,
+    skip: usize,
+    limit: usize,
+    complete: bool,
+}
+
+impl<'a> Window<'a> {
+    /// Resume at a field-relative offset, up to a block-wide limit.
+    pub fn new(out: &'a mut Vec<u8>, skip: usize, limit: usize) -> Self {
+        Self {
+            out,
+            skip,
+            limit,
+            complete: true,
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let skip = self.skip.min(bytes.len());
+        self.skip -= skip;
+        let bytes = &bytes[skip..];
+        let count = bytes.len().min(self.limit - self.out.len());
+        self.out.extend_from_slice(&bytes[..count]);
+        self.complete &= count == bytes.len();
+    }
+
+    /// Write the rest of a live header after the binding and number.
+    pub fn delta(&mut self, base: u64, target: u64, count: usize) {
+        self.write(&[13]);
+        self.write(&base.to_be_bytes());
+        self.write(&target.to_be_bytes());
+        self.write(&(count as u32).to_be_bytes());
+    }
+}
+
 impl Piece<Rc<[u8]>> {
-    fn write(self, out: &mut Vec<u8>) {
+    /// Return true once the last byte of this edit fits.
+    pub fn write(&self, out: &mut Window<'_>) -> bool {
         if let Some(value) = &self.value {
-            out.push(7);
+            out.write(&[7]);
             // Admission already checked the combined length against a u32.
-            out.extend(((self.key.len() + value.len()) as u32).to_be_bytes());
+            out.write(&((self.key.len() + value.len()) as u32).to_be_bytes());
         } else {
-            out.push(8);
+            out.write(&[8]);
         }
-        out.extend((self.key.len() as u32).to_be_bytes());
-        out.extend_from_slice(&self.key);
-        if let Some(value) = self.value {
-            out.extend_from_slice(&value);
+        out.write(&(self.key.len() as u32).to_be_bytes());
+        out.write(&self.key);
+        if let Some(value) = &self.value {
+            out.write(value);
         }
+        out.complete
     }
 }
 

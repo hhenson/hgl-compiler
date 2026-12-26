@@ -52,6 +52,9 @@ struct Load {
     // A first nonfinal Put proved a larger key existed. Keep this
     // lower bound over resets until an actual larger key accounts for it.
     suffix_after: Option<Rc<[u8]>>,
+    // Once the walk exhausts the known keys, a nonfinal piece proves
+    // at least one more edit, even if a reset hides the next piece.
+    progress_after: Option<u64>,
 }
 
 // #3533.2. A Put proves that its key occupied one slot at that instant.
@@ -275,6 +278,12 @@ impl Reader {
         let (total, bytes) = self
             .partial
             .get_or_insert_with(|| (block.total, Vec::new()));
+        if *total == block.total
+            && block.offset < bytes.len()
+            && bytes.get(block.offset..block.offset + block.bytes.len()) == Some(&block.bytes[..])
+        {
+            return Ok(None);
+        }
         if *total != block.total || bytes.len() != block.offset {
             return Err(Error::Unexpected("image block gap"));
         }
@@ -463,6 +472,7 @@ impl Reader {
                 resets: 0,
                 capacity: Capacity::default(),
                 suffix_after: None,
+                progress_after: None,
             }
         };
         let mut previous = self.cache.begin(now, stale)?;
@@ -479,12 +489,12 @@ impl Reader {
         // Each old key still unseen at End needs a removal. A suffix
         // with no known or subsequently observed member also needed
         // both an insertion and a removal before this cut.
-        let suffix = self
-            .load
-            .as_ref()
-            .is_some_and(|load| load.suffix_after.is_some());
-        let missing = self.unseen.len() as u64 + if suffix { 2 } else { 0 };
-        if revision < self.minimum_revision || revision - self.minimum_revision < missing {
+        let load = self.load.as_ref().ok_or(Error::Unexpected("image end"))?;
+        let missing = self.unseen.len() as u64 + if load.suffix_after.is_some() { 2 } else { 0 };
+        if revision < self.minimum_revision
+            || revision - self.minimum_revision < missing
+            || load.progress_after.is_some_and(|floor| revision <= floor)
+        {
             return Err(Error::Unexpected("image end"));
         }
         Ok(())
@@ -551,6 +561,11 @@ impl Reader {
         }
         self.cache.change(now, &key, value)?;
         if let Some(load) = &mut self.load {
+            if end.is_none() && self.unseen.is_empty() {
+                // A pending correction can be an equal rewrite. Check this
+                // bound separately so observing it later counts only once.
+                load.progress_after = Some(self.minimum_revision);
+            }
             // Bounded by the consecutive message number after Begin.
             load.pieces += 1;
             load.idle = now.after(self.settings.idle);

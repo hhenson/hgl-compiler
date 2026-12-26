@@ -26,8 +26,10 @@
 //!
 //! A continuously served client is at most two deltas behind. Allow the
 //! current and next grant, plus their serialization and scheduling time.
-//! With 10 ms grants, 10,000 pending keys need one 10 ms round trip plus
-//! the time for their bytes. This assumes no refusal, reset or loss.
+//! At 5 ms each way with immediate grants and ample credit, 10,000
+//! pending keys arrive after 15 ms plus transfer time. With instant
+//! writes an edit just missing the first offer waits up to 20 ms to
+//! write and 5 ms more to arrive. This assumes no refusal, reset or loss.
 //!
 //! One offered or writing delta and one collecting delta share
 //! `delta_bytes`. Count the encoded and raw payload bounds together,
@@ -35,7 +37,9 @@
 //! `load_bytes`. Excess resets only that binding after its current write.
 //! Give the carrier the returned offer limits. When it grants space, poll
 //! once for the record or poll blocks through the last byte. The reader
-//! buffers contiguous blocks and commits only at the last one.
+//! buffers contiguous blocks and commits only at the last one. First
+//! write freezes the map. Each turn encodes only its requested bytes,
+//! including headers. Repeated ranges matching retained bytes are inert.
 //!
 //! #3533.2. Walk at most the number of keys present at Begin. Sample live
 //! values ahead and collapse changes behind the last key. Seal the remaining
@@ -51,7 +55,9 @@
 //! costs a revision. A forward visit proves any skipped earlier key absent,
 //! including across resets. The first nonfinal Put also proves a larger
 //! key existed. If no known or later key accounts for that suffix, count
-//! its insertion and removal. An unchanged reload may repeat a revision.
+//! its insertion and removal. After the last known key, a nonfinal
+//! piece proves another edit even if a reset hides it. This could be
+//! an equal rewrite. An unchanged reload may repeat a revision.
 //! At each Put only `keys - 1` other keys could have remained present.
 //! Across resets count forced removals for returning keys and forced
 //! reinsertions for unchanged returns. A changed return already costs
@@ -81,7 +87,8 @@
 //! Its value waits in the separate bounded set of post-cut changes.
 //! Resets share the original byte cap and deadline. The default is 32 MiB
 //! at 1 MiB/s plus 5 s slack. Rates are per binding. Reserve enough idle
-//! time for every framed piece even if it must carry End. If a change
+//! time for every framed piece even if it must carry End. Intervening
+//! status and reset records consume the same idle interval. If a change
 //! would reach the exclusive idle deadline, seal before that change.
 //!
 //! A gap, invalid record, reset limit or expired load retires just that

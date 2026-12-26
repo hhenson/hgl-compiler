@@ -1563,15 +1563,17 @@ fn two_resets_can_share_one_vacated_slot() {
 }
 
 // #3533.1, hgl_std#134 review 14313 P1-2. A healthy link grants
-// one record every 10 ms. A change arrives halfway through every trip.
+// one record every 10 ms. Force overflow immediately after the offer.
 const BOOK_KEYS: u16 = 10_000;
 const RTT: Duration = Duration::from_millis(10);
 
-fn live_book(limit: u16) -> (Publisher, Reader) {
+const TRANSIT: Duration = Duration::from_millis(5);
+
+fn live_book(limit: u16, offer_spare: u32) -> (Publisher, Reader) {
     let (mut source, mut reader) = pair(Settings {
         keys: limit.into(),
         entry_bytes: 2 * u32::from(BOOK_KEYS) + 3,
-        offer_spare: 1,
+        offer_spare,
         ..Settings::default()
     });
     for i in 0..BOOK_KEYS {
@@ -1585,7 +1587,8 @@ fn live_book(limit: u16) -> (Publisher, Reader) {
 }
 
 fn grant_put(
-    now: Time,
+    write: Time,
+    waiting: Time,
     source: &mut Publisher,
     reader: &mut Reader,
     offered: hgl_net::image::Offer,
@@ -1597,8 +1600,15 @@ fn grant_put(
     let key = key.to_be_bytes();
     assert!(record.len() <= offered.encoded as usize);
     assert!(key.len() + value.len() <= offered.decoded as usize);
+    let bound = if write == NOW.after(RTT) {
+        RTT
+    } else {
+        RTT * 2
+    };
+    assert_eq!(write.since(waiting), bound);
+    assert_eq!(write.after(TRANSIT).since(waiting), bound + TRANSIT);
     assert_eq!(
-        reader.receive(now, &record),
+        reader.receive(write.after(TRANSIT), &record),
         Ok(Some(Event::Change(Edit::Put(key.to_vec().into()))))
     );
     assert_eq!(&*reader.complete().unwrap()[&key[..]], value);
@@ -1607,34 +1617,42 @@ fn grant_put(
 
 #[test]
 fn a_new_key_every_ten_ms_never_cancels_a_live_offer() {
-    let (mut source, mut reader) = live_book(2 * BOOK_KEYS);
+    let (mut source, mut reader) = live_book(2 * BOOK_KEYS, 1);
     let mut now = NOW;
     let mut waiting = NOW;
     let mut key = BOOK_KEYS - 1;
     source.change(now, &key.to_be_bytes(), Some(b"1")).unwrap();
     for new in BOOK_KEYS..2 * BOOK_KEYS {
         let offer = source.offer(1).unwrap().unwrap();
-        let arrival = now.after(RTT / 2);
+        let arrival = now;
         source
             .change(arrival, &new.to_be_bytes(), Some(b"1"))
             .unwrap();
         now = now.after(RTT);
-        grant_put(now, &mut source, &mut reader, offer, key, b"1");
-        assert!(now.since(waiting) <= RTT + RTT / 2);
+        grant_put(now, waiting, &mut source, &mut reader, offer, key, b"1");
         waiting = arrival;
         key = new;
     }
     let offer = source.offer(1).unwrap().unwrap();
-    grant_put(now.after(RTT), &mut source, &mut reader, offer, key, b"1");
+    grant_put(
+        now.after(RTT),
+        waiting,
+        &mut source,
+        &mut reader,
+        offer,
+        key,
+        b"1",
+    );
     assert_eq!(source.offer(1), Ok(None));
     assert_eq!(reader.value().len(), usize::from(2 * BOOK_KEYS));
 }
 
 #[test]
 fn a_growing_string_every_ten_ms_always_writes_the_last_fitting_value() {
-    let (mut source, mut reader) = live_book(BOOK_KEYS);
+    let (mut source, mut reader) = live_book(BOOK_KEYS, 1);
     let key = 0_u16.to_be_bytes();
     let mut now = NOW;
+    let mut waiting = now;
     let mut string = String::from("a");
     source.change(now, &key, Some(string.as_bytes())).unwrap();
     for _ in 0..BOOK_KEYS {
@@ -1642,22 +1660,23 @@ fn a_growing_string_every_ten_ms_always_writes_the_last_fitting_value() {
         assert_eq!(offer.decoded as usize, key.len() + string.len() + 1);
         assert_eq!(offer.encoded, 46 + offer.decoded);
         string.push('é');
-        source
-            .change(now.after(RTT / 2), &key, Some(string.as_bytes()))
-            .unwrap();
-        now = now.after(RTT);
+        source.change(now, &key, Some(string.as_bytes())).unwrap();
         grant_put(
-            now,
+            now.after(RTT),
+            waiting,
             &mut source,
             &mut reader,
             offer,
             0,
             &string.as_bytes()[..string.len() - 2],
         );
+        waiting = now;
+        now = now.after(RTT);
     }
     let offer = source.offer(1).unwrap().unwrap();
     grant_put(
         now.after(RTT),
+        waiting,
         &mut source,
         &mut reader,
         offer,
@@ -1667,9 +1686,48 @@ fn a_growing_string_every_ten_ms_always_writes_the_last_fitting_value() {
     assert_eq!(source.offer(1), Ok(None));
 }
 
+// #3533/189495. Spare room lets the next edit join an outstanding
+// offer. The following edit arrives while that cut is in flight.
+#[test]
+fn spare_room_keeps_the_reader_within_two_deltas() {
+    let (mut source, mut reader) = live_book(2 * BOOK_KEYS, 32);
+    let mut now = NOW;
+    let mut value = vec![1];
+    let growing = 0_u16.to_be_bytes();
+    source.change(now, &growing, Some(&value)).unwrap();
+    for key in BOOK_KEYS..2 * BOOK_KEYS {
+        let base = reader.revision().unwrap();
+        let offer = source.offer(1).unwrap().unwrap();
+        let added = key.to_be_bytes();
+        source
+            .change(now.after(TRANSIT), &added, Some(b"x"))
+            .unwrap();
+        now = now.after(RTT);
+        let record = source.poll(1).unwrap().unwrap();
+        assert!(record.len() <= offer.encoded as usize);
+        value.push(1);
+        source.change(now, &growing, Some(&value)).unwrap();
+        // Two outstanding cuts, the first frozen and the next collecting.
+        assert_eq!(reader.revision(), Some(base));
+        assert!(!reader.value().contains_key(&added[..]));
+        assert!(
+            matches!(reader.receive(now.after(TRANSIT),&record), Ok(Some(Event::Delta(edits))) if edits.len() == 2)
+        );
+        assert_eq!(reader.revision(), Some(base + 2));
+        assert_eq!(&*reader.value()[&added[..]], b"x");
+        assert_eq!(&*reader.value()[&growing[..]], &value[..value.len() - 1]);
+    }
+    let offer = source.offer(1).unwrap().unwrap();
+    let record = source.poll(1).unwrap().unwrap();
+    assert!(record.len() <= offer.encoded as usize);
+    reader.receive(now.after(RTT + TRANSIT), &record).unwrap();
+    assert_eq!(&*reader.value()[&growing[..]], value);
+    assert_eq!(source.offer(1), Ok(None));
+}
+
 #[test]
 fn all_ten_thousand_waiting_keys_get_a_turn_despite_continuous_growth() {
-    let (mut source, mut reader) = live_book(BOOK_KEYS);
+    let (mut source, mut reader) = live_book(BOOK_KEYS, 1);
     for i in 0..BOOK_KEYS {
         source.change(NOW, &i.to_be_bytes(), Some(b"1")).unwrap();
     }
@@ -1682,6 +1740,8 @@ fn all_ten_thousand_waiting_keys_get_a_turn_despite_continuous_growth() {
     let mut now = NOW;
     let (mut sibling, mut peer) = pair(Settings::default());
     drain(|| sibling.poll(1).unwrap(), &mut peer);
+    let transfer_time =
+        |bytes: u64| Duration::from_nanos((bytes * 1_000_000_000).div_ceil(1 << 20));
     let mut previous = b"0".as_slice();
     for value in [b"1".as_slice(), b"222"] {
         let limits = source.offer(1).unwrap().unwrap();
@@ -1696,10 +1756,8 @@ fn all_ten_thousand_waiting_keys_get_a_turn_despite_continuous_growth() {
             assert!(block.total <= limits.encoded as usize);
             let last = block.offset + block.bytes.len() == block.total;
             // Give each block its serialization time at one MiB/s.
-            now = now.after(Duration::from_nanos(
-                (block.bytes.len() as u64 * 1_000_000_000).div_ceil(1 << 20),
-            ));
-            let result = reader.receive_block(now, block).unwrap();
+            now = now.after(transfer_time(block.bytes.len() as u64));
+            let result = reader.receive_block(now.after(TRANSIT), block).unwrap();
             if last {
                 assert!(
                     matches!(result, Some(Event::Delta(edits)) if edits.len() == BOOK_KEYS.into())
@@ -1716,7 +1774,7 @@ fn all_ten_thousand_waiting_keys_get_a_turn_despite_continuous_growth() {
             );
             sibling.change(now, b"s", Some(&[blocks])).unwrap();
             let record = sibling.poll(1).unwrap().unwrap();
-            assert!(peer.receive(now, &record).unwrap().is_some());
+            assert!(peer.receive(now.after(TRANSIT), &record).unwrap().is_some());
         }
         assert!(blocks > 1);
         assert!(
@@ -1727,11 +1785,17 @@ fn all_ten_thousand_waiting_keys_get_a_turn_despite_continuous_growth() {
                 .all(|v| v.as_ref() == value)
         );
         if previous == b"0" {
-            assert!(now.since(NOW) < Duration::from_millis(125));
+            let arrival = now.after(TRANSIT).since(NOW);
+            assert_eq!(arrival, RTT + TRANSIT + transfer_time(120_037));
+            assert!(arrival < Duration::from_millis(130));
         }
         previous = value;
     }
-    assert!(now.since(NOW) < Duration::from_millis(270));
+    // The second offer starts at the last write of the first delta.
+    assert_eq!(
+        now.after(TRANSIT).since(NOW),
+        RTT * 2 + TRANSIT + transfer_time(120_037) + transfer_time(140_037)
+    );
     assert_eq!(source.offer(1), Ok(None));
 }
 
@@ -1881,23 +1945,28 @@ fn relay_writes_the_offered_turn_before_the_freshness_boundary() {
     assert!(client.stale());
 }
 
+fn interrupted_bc() -> (Publisher, Reader) {
+    let (mut source, mut reader) = pair(Settings {
+        keys: 2,
+        ..Settings::default()
+    });
+    set(&mut source, 1, 1);
+    set(&mut source, 2, 2);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    remove(&mut source, 1);
+    set(&mut source, 3, 3);
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert_eq!(step(&mut source, &mut reader), put(2));
+    (source, reader)
+}
+
 // #3533.2. B is the first visited key, proving A left even though B and
 // A both return at their old values after the interruption.
 #[test]
 fn a_reset_preserves_absence_before_the_first_walked_key() {
     for revision in [6_u64, 2, 3, 4, 5] {
-        let (mut source, mut reader) = pair(Settings {
-            keys: 2,
-            ..Settings::default()
-        });
-        set(&mut source, 1, 1);
-        set(&mut source, 2, 2);
-        drain(|| source.poll(1).unwrap(), &mut reader);
-        remove(&mut source, 1);
-        set(&mut source, 3, 3);
-        source.reload(NOW);
-        assert_eq!(step(&mut source, &mut reader), Event::Begin);
-        assert_eq!(step(&mut source, &mut reader), put(2));
+        let (mut source, mut reader) = interrupted_bc();
         remove(&mut source, 3);
         set(&mut source, 1, 1);
         source.reload(NOW);
@@ -2202,20 +2271,10 @@ fn numbered_empty_delta_cut_lost_repeated_or_late() {
 // The interruption itself does not cost a revision.
 #[test]
 fn a_returning_suffix_is_counted_only_once() {
-    let (mut source, mut reader) = pair(Settings {
-        keys: 2,
-        ..Settings::default()
-    });
-    set(&mut source, 1, 1);
-    set(&mut source, 2, 2);
-    drain(|| source.poll(1).unwrap(), &mut reader);
-    remove(&mut source, 1);
-    set(&mut source, 3, 3);
-    for _ in 0..2 {
-        source.reload(NOW);
-        assert_eq!(step(&mut source, &mut reader), Event::Begin);
-        assert_eq!(step(&mut source, &mut reader), put(2));
-    }
+    let (mut source, mut reader) = interrupted_bc();
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert_eq!(step(&mut source, &mut reader), put(2));
     assert_eq!(step(&mut source, &mut reader), final_put(3));
     assert_eq!(reader.revision(), Some(4));
     check(&reader, &[(2, 2), (3, 3)]);
@@ -2264,4 +2323,219 @@ fn decoded_overflow_alone_closes_a_whole_cycle() {
     assert_eq!(reader.revision(), Some(5));
     assert_eq!(reader.value().len(), 1);
     assert_eq!(&*reader.value()[&[1][..]], b"large");
+}
+
+// #3533.2. A nonfinal B exhausted the prior book. Either a third
+// key existed or an earlier key needed a correction.
+#[test]
+fn nonfinal_last_known_key_proves_progress_across_reset() {
+    for revision in [4_u64, 3, 2] {
+        let (mut source, mut reader) = pair(Settings {
+            keys: 3,
+            ..Settings::default()
+        });
+        set(&mut source, 1, 1);
+        set(&mut source, 2, 2);
+        drain(|| source.poll(1).unwrap(), &mut reader);
+        if revision != 3 {
+            set(&mut source, 3, 3);
+        }
+        source.reload(NOW);
+        assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        assert_eq!(step(&mut source, &mut reader), put(1));
+        if revision == 3 {
+            set(&mut source, 1, 1);
+        }
+        assert_eq!(step(&mut source, &mut reader), put(2));
+        remove(&mut source, 3);
+        source.reload(NOW);
+        assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        assert_eq!(step(&mut source, &mut reader), put(1));
+        let mut end = source.poll(1).unwrap().unwrap();
+        if revision == 2 {
+            end[25..33].copy_from_slice(&revision.to_be_bytes());
+            assert_eq!(
+                reader.receive(NOW, &end),
+                Err(Error::Unexpected("image end"))
+            );
+            assert!(!reader.value().contains_key(&[2][..]));
+            assert!(reader.initialising() && reader.stale());
+        } else {
+            assert_eq!(reader.receive(NOW, &end), Ok(Some(final_put(2))));
+            assert_eq!(reader.revision(), Some(revision));
+        }
+    }
+}
+
+// #3533, hgl_std#134 §7. Markers consume link time without adding coverage.
+#[test]
+fn markers_share_the_next_pieces_idle_budget() {
+    for (status, reset) in [(false, true), (true, false), (true, true)] {
+        for bytes in [5136_u64, 5120, 5119] {
+            let markers = u64::from(status) + u64::from(reset);
+            let size = bytes - markers * 17 - 42;
+            let (mut source, mut reader) = pair(Settings {
+                entry_bytes: 8192,
+                bytes_per_second: 1024,
+                ..Settings::default()
+            });
+            source
+                .change(NOW, b"k", Some(&vec![1; size as usize - 1]))
+                .unwrap();
+            assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+            assert_eq!(step(&mut source, &mut reader), Event::Begin);
+            if status {
+                source.set_stale(NOW, true);
+                if reset {
+                    assert_eq!(step(&mut source, &mut reader), Event::Status(true));
+                }
+            }
+            if reset {
+                source.reload(NOW);
+            }
+            let marker = source.poll(1);
+            if bytes >= 5120 {
+                assert_eq!(
+                    marker,
+                    Err(Error::TooLong {
+                        asked: bytes,
+                        limit: 5119
+                    })
+                );
+                assert!(source.poll(1).is_err());
+                continue;
+            }
+            let arrival = |n: u64| Time(Duration::from_nanos((n * 1_000_000_000).div_ceil(1024)));
+            reader
+                .receive(arrival(markers * 17), &marker.unwrap().unwrap())
+                .unwrap();
+            assert_eq!(reader.deadline(), Some(at(5)));
+            // One byte of growth would reach the deadline. Seal first.
+            source
+                .change(NOW, b"k", Some(&vec![2; size as usize]))
+                .unwrap();
+            let last = source.poll(1).unwrap().unwrap();
+            assert_eq!(last.len() as u64, size + 42);
+            assert_eq!(
+                reader.receive(arrival(bytes), &last),
+                Ok(Some(final_put(b'k')))
+            );
+            assert_eq!(reader.revision(), Some(1));
+        }
+    }
+}
+
+// #3533.1, hgl_std#134 §7. Only a matching range already retained
+// by the reader can be proved to be a duplicate before completion.
+#[test]
+fn a_repeated_live_block_is_idempotent_before_and_after_commit() {
+    for fault in ["none", "bytes", "total", "gap", "overlap"] {
+        let (mut source, mut reader) = pair(Settings::default());
+        drain(|| source.poll(1).unwrap(), &mut reader);
+        set(&mut source, 1, 1);
+        source.offer(1).unwrap().unwrap();
+        let first = source.poll_block(1, 10).unwrap();
+        let copy = || hgl_net::image::Block {
+            bytes: first.bytes.clone(),
+            ..first
+        };
+        assert_eq!(reader.receive_block(NOW, copy()), Ok(None));
+        let mut repeat = copy();
+        match fault {
+            "bytes" => repeat.bytes[2] ^= 1,
+            "total" => repeat.total += 1,
+            "gap" => repeat.offset = 11,
+            "overlap" => repeat.bytes.push(0),
+            _ => {}
+        }
+        let result = reader.receive_block(NOW, repeat);
+        if fault != "none" {
+            assert_eq!(result, Err(Error::Unexpected("image block gap")));
+            assert!(reader.stale() && !reader.connected());
+            check(&reader, &[]);
+            continue;
+        }
+        assert_eq!(result, Ok(None));
+        let rest = source.poll_block(1, 128).unwrap();
+        assert_eq!(reader.receive_block(NOW, rest), Ok(Some(put(1))));
+        assert_eq!(reader.receive_block(NOW, first), Ok(None));
+        check(&reader, &[(1, 1)]);
+    }
+}
+
+// #3533/189495. Split every header, length, key and value. The next
+// delta must use the granted cut even before the first edit is encoded.
+#[test]
+fn one_byte_blocks_freeze_membership_and_match_whole_records() {
+    let (mut source, mut reader) = pair(Settings::default());
+    source.subscribe(NOW, 2).unwrap();
+    set(&mut source, 1, 1);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    while source.poll(2).unwrap().is_some() {}
+    remove(&mut source, 1);
+    source.change(NOW, b"new", Some(b"value")).unwrap();
+    let mut expected = source.poll(2).unwrap().unwrap();
+    expected[..8].copy_from_slice(&1_u64.to_be_bytes());
+    source.offer(1).unwrap().unwrap();
+    for (offset, byte) in expected.iter().enumerate() {
+        let block = source.poll_block(1, 1).unwrap();
+        assert_eq!(block.offset, offset);
+        assert_eq!(block.bytes, [*byte]);
+        if offset == 0 {
+            set(&mut source, 1, 2);
+            source.change(NOW, b"new", None).unwrap();
+        }
+        let event = reader.receive_block(NOW, block).unwrap();
+        if offset + 1 < expected.len() {
+            assert_eq!(event, None);
+            check(&reader, &[(1, 1)]);
+        } else {
+            assert!(matches!(event, Some(Event::Delta(_))));
+            assert_eq!(&*reader.value()[b"new".as_slice()], b"value");
+        }
+    }
+    assert!(matches!(step(&mut source, &mut reader), Event::Delta(_)));
+    check(&reader, &[(1, 2)]);
+}
+
+// #3533.2. A small piece refreshes idle before the large one. If
+// deletion would skip it, seal the pair before admitting the deletion.
+#[test]
+fn coverage_between_a_framed_reset_and_a_large_tail_matters() {
+    let settings = Settings {
+        framing_bytes: 3,
+        bytes_per_second: 1024,
+        entry_bytes: 8192,
+        ..Settings::default()
+    };
+    for delete in [false, true] {
+        let (mut source, mut reader) = pair(settings);
+        set(&mut source, 1, 1);
+        source
+            .change(NOW, &[2], Some(&vec![1; 5119 - 42 - 3 - 1]))
+            .unwrap();
+        assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+        for _ in 0..2 {
+            source.reload(NOW);
+            assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        }
+        if delete {
+            remove(&mut source, 1);
+        }
+        let first = source.poll(1).unwrap().unwrap();
+        assert_eq!(reader.receive(at(1), &first), Ok(Some(put(1))));
+        assert_eq!(reader.deadline(), Some(at(6)));
+        let last = source.poll(1).unwrap().unwrap();
+        assert_eq!(last.len() + 3, 5119);
+        let arrival = at(1).after(Duration::from_nanos(
+            (5119_u64 * 1_000_000_000).div_ceil(1024),
+        ));
+        assert_eq!(reader.receive(arrival, &last), Ok(Some(final_put(2))));
+        assert_eq!(reader.revision(), Some(2));
+        if delete {
+            let after = source.poll(1).unwrap().unwrap();
+            assert_eq!(reader.receive(at(6), &after), Ok(Some(removed(1))));
+        }
+        assert_eq!(source.poll(1), Ok(None));
+    }
 }

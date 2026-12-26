@@ -47,10 +47,67 @@ pub struct Block {
     pub bytes: Vec<u8>,
 }
 
+// The first write takes ownership of the frozen map in constant time.
+// Move a key into sent only once its complete edit has been encoded.
 struct Writing {
     reserved: u64,
-    bytes: Vec<u8>,
+    base: u64,
+    target: u64,
+    remaining: Pending,
+    total: usize,
     offset: usize,
+    piece_offset: usize,
+}
+
+impl Writing {
+    fn block(
+        &mut self,
+        header: Header,
+        limit: usize,
+        mut sent: Option<&mut BTreeSet<Rc<[u8]>>>,
+    ) -> Result<Block, Error> {
+        let offset = self.offset;
+        let limit = limit.min(self.total - offset);
+        let mut bytes = Vec::with_capacity(limit);
+        let entries = &mut self.remaining.entries;
+        if offset < message::DELTA_HEADER {
+            let mut window = message::Window::new(&mut bytes, offset, limit);
+            header.write_position(&mut window);
+            window.delta(self.base, self.target, entries.len());
+        }
+        while bytes.len() < limit {
+            let (key, value) = entries
+                .first_key_value()
+                .ok_or(Error::Unexpected("short image delta"))?;
+            let piece = Piece {
+                key: key.clone(),
+                value: value.clone(),
+            };
+            let start = bytes.len();
+            let mut window = message::Window::new(&mut bytes, self.piece_offset, limit);
+            if !piece.write(&mut window) {
+                self.piece_offset += bytes.len() - start;
+                break;
+            }
+            self.piece_offset = 0;
+            entries.pop_first();
+            if let Some(keys) = sent.as_deref_mut() {
+                if piece.value.is_some() {
+                    keys.insert(piece.key);
+                } else {
+                    keys.remove(&piece.key);
+                }
+            }
+        }
+        self.offset += bytes.len();
+        Ok(Block {
+            binding: header.binding,
+            number: header.number,
+            offset,
+            total: self.total,
+            bytes,
+        })
+    }
 }
 
 // Keep wide totals while later changes may exceed the offer.
@@ -287,7 +344,7 @@ impl Publisher {
                 // hgl_std#134 §7. Never combine edits across freshness.
                 // With unsent edits, follow the marker with a full reset.
                 if cursor.offered.is_some()
-                    || !cursor.pending.turns.is_empty()
+                    || !cursor.pending.entries.is_empty()
                     || matches!(cursor.phase, Phase::Finish { .. })
                 {
                     cursor.restart();
@@ -381,51 +438,50 @@ impl Publisher {
         }
         let cursor = self
             .readers
-            .get(&binding)
-            .ok_or(Error::Unexpected("image binding"))?;
-        if cursor.writing.is_none() {
-            let reserved = cursor
-                .offered
-                .as_ref()
-                .ok_or(Error::Unexpected("missing image offer"))?
-                .limits
-                .charge();
-            let bytes = self
-                .poll(binding)?
-                .ok_or(Error::Unexpected("missing image delta"))?;
-            let cursor = self
-                .readers
-                .get_mut(&binding)
-                .ok_or(Error::Unexpected("image binding"))?;
-            cursor.writing = Some(Writing {
-                reserved,
-                bytes,
-                offset: 0,
-            });
-        }
-        let cursor = self
-            .readers
             .get_mut(&binding)
             .ok_or(Error::Unexpected("image binding"))?;
+        if cursor.writing.is_none() {
+            let offer = cursor
+                .offered
+                .as_ref()
+                .ok_or(Error::Unexpected("missing image offer"))?;
+            let size = offer.delta.size.limits()?;
+            if size.encoded > offer.limits.encoded || size.decoded > offer.limits.decoded {
+                return Err(Error::Unexpected("image offer exceeded"));
+            }
+            let offer = cursor
+                .offered
+                .take()
+                .ok_or(Error::Unexpected("missing image offer"))?;
+            // offer() already checked that another sequence number is available.
+            cursor.number += 1;
+            cursor.writing = Some(Writing {
+                reserved: offer.limits.charge(),
+                base: std::mem::replace(&mut cursor.base, offer.target),
+                target: offer.target,
+                remaining: offer.delta,
+                total: size.encoded as usize,
+                offset: 0,
+                piece_offset: 0,
+            });
+        }
         let writing = cursor
             .writing
             .as_mut()
             .ok_or(Error::Unexpected("missing image delta"))?;
-        let total = writing.bytes.len();
-        let offset = writing.offset;
-        let end = offset.saturating_add(limit).min(total);
-        let bytes = writing.bytes[offset..end].to_vec();
-        writing.offset = end;
-        if end == total {
+        let sent = matches!(cursor.phase, Phase::Live).then_some(&mut cursor.sent);
+        let block = writing.block(
+            Header {
+                binding,
+                number: cursor.number,
+            },
+            limit,
+            sent,
+        )?;
+        if writing.offset == writing.total {
             cursor.writing = None;
         }
-        Ok(Block {
-            binding,
-            number: cursor.number,
-            offset,
-            total,
-            bytes,
-        })
+        Ok(block)
     }
 
     /// Take a marker, an initial piece or a complete live delta with space to write it.
@@ -451,13 +507,16 @@ impl Publisher {
         if cursor.writing.is_some() {
             return Err(Error::Unexpected("unfinished image blocks"));
         }
+        if cursor.offered.is_some() {
+            return self
+                .poll_block(binding, usize::MAX)
+                .map(|block| Some(block.bytes));
+        }
         let number = cursor
             .number
             .checked_add(1)
             .ok_or(Error::Unexpected("image sequence exhausted"))?;
-        let change = if let Some(offered) = cursor.offered.take() {
-            cursor.delta(offered.delta, offered.target)
-        } else if !self.ready && cursor.availability != Availability::Promised {
+        let change = if !self.ready && cursor.availability != Availability::Promised {
             let stale = self.known.then_some(self.stale);
             if cursor.availability == Availability::Unavailable(stale) {
                 return Ok(None);
@@ -496,6 +555,16 @@ impl Publisher {
                 cursor.room = self.settings.load_bytes - revised;
             }
             let spent = self.settings.charge(cursor.spent, cost)?;
+            if cursor.spent != 0 && (status || starting) {
+                cursor.markers += cost;
+                if let Phase::Walk { last, .. } = &cursor.phase {
+                    cursor.check_next(self.settings, &self.book, last.as_deref())?;
+                }
+            } else {
+                self.settings
+                    .check_idle(cursor.markers.saturating_add(cost))?;
+                cursor.markers = 0;
+            }
             cursor.spent = if ending { 0 } else { spent };
         }
         cursor.number = number;
@@ -529,8 +598,8 @@ enum Phase {
     Live,
 }
 
-/// A rewrite keeps its turn. A cancelled addition also gives up its turn,
-/// so churn cannot leave an unbounded queue of obsolete keys.
+/// Walk corrections retain their turn across rewrites. Live deltas
+/// use map order directly, with no second queue to drain at first write.
 #[derive(Default)]
 struct Pending {
     entries: BTreeMap<Rc<[u8]>, Option<Rc<[u8]>>>,
@@ -545,7 +614,7 @@ impl Pending {
         }
     }
 
-    fn record(&mut self, key: &Rc<[u8]>, value: Option<&Rc<[u8]>>, known: bool) {
+    fn record(&mut self, key: &Rc<[u8]>, value: Option<&Rc<[u8]>>, known: bool, walking: bool) {
         let old = self
             .entries
             .get(key)
@@ -555,7 +624,7 @@ impl Pending {
         self.size.body = self.size.body - old.body + new.body;
         if !known && value.is_none() {
             self.discard(key);
-        } else if self.entries.insert(key.clone(), value.cloned()).is_none() {
+        } else if self.entries.insert(key.clone(), value.cloned()).is_none() && walking {
             self.turns.push_back(key.clone());
         }
     }
@@ -583,6 +652,8 @@ struct Cursor {
     status_due: bool,
     // Bytes already emitted since the first Begin, across resets.
     spent: u64,
+    // Framed markers since the first Begin or most recent checked piece.
+    markers: u64,
     // Spare bytes after reserving all emitted and projected pieces.
     room: u64,
     availability: Availability,
@@ -601,6 +672,27 @@ impl Cursor {
         self.phase = Phase::Begin;
         self.sent.clear();
         self.pending = Pending::default();
+    }
+
+    // Reserve the next coverage even if it has to carry End. A reset
+    // or status can be followed by another marker, but never buys time.
+    fn check_next(
+        &self,
+        settings: Settings,
+        book: &Book,
+        after: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        let lower = after.map_or(Unbounded, Excluded);
+        let bytes = book
+            .range::<[u8], _>((lower, Unbounded))
+            .next()
+            .map_or_else(
+                || settings.record_bytes(message::EMPTY_END),
+                |(key, value)| {
+                    message::piece_bytes(settings, key, Some(value)) + message::FINAL_EXTRA
+                },
+            );
+        settings.check_idle(self.markers.saturating_add(bytes))
     }
 
     // #3533.2–3. Charge only the change in the projected transfer. Ahead
@@ -640,8 +732,20 @@ impl Cursor {
         let suffix = book.range::<Rc<[u8]>, _>((lower, Unbounded));
         let last_unread =
             ahead && value.is_none() && last.is_some() && suffix.clone().nth(1).is_none();
-        if cost <= available && cost + message::FINAL_EXTRA <= settings.idle_limit() && !last_unread
+        // Removing the next key can bring a larger one into this idle window.
+        let mut unread = suffix;
+        let fits = if self.markers == 0
+            || (ahead && unread.next().is_some_and(|(k, _)| key > k.as_ref()))
         {
+            // A smaller key must go first and will refresh idle.
+            cost + message::FINAL_EXTRA <= settings.idle_limit()
+        } else if ahead && value.is_none() {
+            self.check_next(settings, book, Some(key)).is_ok()
+        } else {
+            // A correction can also go first if the walk seals here.
+            self.markers.saturating_add(cost + message::FINAL_EXTRA) <= settings.idle_limit()
+        };
+        if cost <= available && fits && !last_unread {
             self.room = available - cost;
             return;
         }
@@ -654,7 +758,7 @@ impl Cursor {
         };
         let lower = last.as_ref().map_or(Unbounded, Excluded);
         for (k, v) in book.range::<Rc<[u8]>, _>((lower, Unbounded)) {
-            self.pending.record(k, Some(v), false);
+            self.pending.record(k, Some(v), false, true);
         }
         self.seal(book, *begin, revision);
     }
@@ -667,7 +771,13 @@ impl Cursor {
             } if key > last => return,
             _ => {}
         }
-        let known = self.sent.contains(key);
+        // While a delta is being written, membership is split between
+        // completed edits in sent and the still-frozen tail of that delta.
+        let known = self
+            .writing
+            .as_ref()
+            .and_then(|w| w.remaining.entries.get(key))
+            .map_or_else(|| self.sent.contains(key), Option::is_some);
         if let Some(offer) = &mut self.offered {
             // Measure the whole base-to-current delta. The pending map
             // itself starts at the last fitting target, not at the base.
@@ -684,9 +794,10 @@ impl Cursor {
                 offer.projected.raw = offer.projected.raw - old.raw + new.raw;
             }
             self.pending
-                .record(key, value, first.map_or(known, Option::is_some));
+                .record(key, value, first.map_or(known, Option::is_some), false);
         } else {
-            self.pending.record(key, value, known);
+            self.pending
+                .record(key, value, known, matches!(self.phase, Phase::Walk { .. }));
         }
     }
 
@@ -705,7 +816,7 @@ impl Cursor {
                 for (key, value) in std::mem::take(&mut self.pending).entries {
                     offer
                         .delta
-                        .record(&key, value.as_ref(), self.sent.contains(&key));
+                        .record(&key, value.as_ref(), self.sent.contains(&key), false);
                 }
                 offer.target = revision;
                 return;
@@ -819,7 +930,7 @@ impl Cursor {
             // #3533.2. Seal at this poll. An increasing tail cannot extend
             // the walk. Include its values at the same cut as corrections.
             for (key, value) in ahead {
-                self.pending.record(key, Some(value), false);
+                self.pending.record(key, Some(value), false, true);
             }
             let begin = *begin;
             self.seal(book, begin, revision);
@@ -852,6 +963,40 @@ impl Cursor {
 mod tests {
     use super::*;
 
+    // #3533/189495, hgl_std#134 §4. Inspect the encoder's remaining
+    // work at each rotation, independently of the returned block length.
+    #[test]
+    fn encoding_stops_at_each_rotation() {
+        let now = Time::default();
+        let mut source = Publisher::new(Settings {
+            keys: 10_000,
+            ..Settings::default()
+        });
+        source.subscribe(now, 1).unwrap();
+        while source.poll(1).unwrap().is_some() {}
+        for key in 0..10_000_u16 {
+            source.change(now, &key.to_be_bytes(), Some(b"x")).unwrap();
+        }
+        source.offer(1).unwrap().unwrap();
+        let mut encoded = 0;
+        while encoded < 120_037 {
+            let block = source.poll_block(1, 16_384).unwrap();
+            assert_eq!(block.offset, encoded);
+            assert_eq!(block.total, 120_037);
+            encoded = (encoded + 16_384).min(block.total);
+            assert_eq!(block.offset + block.bytes.len(), encoded);
+            let writing = &source.readers[&1].writing;
+            if encoded == block.total {
+                assert!(writing.is_none());
+            } else {
+                let writer = writing.as_ref().unwrap();
+                let body = encoded - message::DELTA_HEADER;
+                assert_eq!(writer.remaining.entries.len(), 10_000 - body / 12);
+                assert_eq!(writer.piece_offset, body % 12);
+            }
+        }
+    }
+
     #[test]
     fn pending_keys_stay_in_the_union_during_churn() {
         let now = Time::default();
@@ -870,7 +1015,7 @@ mod tests {
             source.change(now, b"b", Some(&key)).unwrap();
             let c = &source.readers[&1];
             assert_eq!(c.pending.entries.len(), 3);
-            assert_eq!(c.pending.turns.len(), 3);
+            assert!(c.pending.turns.is_empty());
             for (key, value) in &c.pending.entries {
                 assert_eq!(value.as_ref(), source.book.get(key));
                 assert!(value.is_some() || c.sent.contains(key));
@@ -879,6 +1024,6 @@ mod tests {
         }
         let c = &source.readers[&1];
         assert_eq!(c.pending.entries.len(), 2);
-        assert_eq!(c.pending.turns.len(), 2);
+        assert!(c.pending.turns.is_empty());
     }
 }
