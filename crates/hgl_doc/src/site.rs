@@ -279,15 +279,17 @@ impl<'a> Site<'a> {
             self.targets
                 .insert(declaration.source.at, Target { page, anchor });
         }
-        for (declaration, _) in declarations {
-            // Search locates an operator on the same page as its candidates.
-            if !matches!(
-                declaration.kind,
-                "candidate" | "nativeCandidate" | "nativeCandidateImplementation"
-            ) {
-                let Target { anchor, .. } = &self.targets[&declaration.source.at];
+        // SDOC-10: nested candidates share the operator's result. A named
+        // test's standalone candidate has its own qualified name and article.
+        for declaration in &module.declarations {
+            // NATIVE-2: a completion adds no new candidate.
+            if declaration.kind == "nativeCandidateImplementation" {
+                continue;
+            }
+            for item in std::iter::once(declaration).chain(&declaration.members) {
+                let Target { anchor, .. } = &self.targets[&item.source.at];
                 self.search.push(SearchEntry {
-                    canonical_name: declaration.canonical_name.clone(),
+                    canonical_name: item.canonical_name.clone(),
                     href: format!("modules/{page}#{anchor}"),
                 });
             }

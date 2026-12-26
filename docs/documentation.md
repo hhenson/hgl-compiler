@@ -37,8 +37,12 @@ appears in the site (SDOC-8). Markdown link and image destinations appear
 as text after their labels. HTTP and HTTPS link labels are clickable.
 Image descriptions appear as text. The pages and stylesheet
 use relative paths and open offline. The index searches declaration names
-using a local search index. Inline formulas and `math` fences use the
-bundled KaTeX renderer. `mermaid` fences use the bundled Mermaid renderer.
+using a local search index. Nested candidates share the operator's result.
+With `--private`, a named test's standalone candidate has its own result
+under `module.path::test_name::candidate_name`.
+
+Inline formulas and `math` fences use the bundled KaTeX renderer.
+`mermaid` fences use the bundled Mermaid renderer.
 If a formula or diagram cannot be rendered, its source stays visible.
 A site includes each renderer and its notices when one of its pages
 uses that renderer.

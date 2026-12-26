@@ -112,3 +112,4 @@ docs: done
 docs: done
 
 - Default output documents the exported interface. Private declarations and tests are opt-in, including an application's candidates for exported operators (UNIT-3, UNIT-14).
+- Offline search lists a named test's standalone candidates by test-qualified name with `--private`. Nested candidates share the operator's result.
