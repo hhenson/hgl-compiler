@@ -1113,3 +1113,4 @@ run @0:764..827 sequenced simulation
                 body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
       return: list<i64, 2> = alias %0 @0:445..611
+=== nodes 0

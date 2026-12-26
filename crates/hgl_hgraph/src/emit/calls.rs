@@ -115,19 +115,7 @@ impl Emitter<'_> {
     /// A handler's contextual input or output payload is a checked read,
     /// even when the HIR represents it as a local (TIME-7, EXPR-2).
     pub(super) fn may_fail_here(&self, value: &Expr) -> bool {
-        if may_fail(value) {
-            return true;
-        }
-        let mut checked_read = false;
-        if self.temporal.is_some() {
-            value.walk(&mut |expression| {
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind {
-                    checked_read |= self.role(local) == super::nodes::Role::Out
-                        || self.input_reader(local).is_some();
-                }
-            });
-        }
-        checked_read
+        hgl_lower::code::Reads::may_fail_here(self, value)
     }
 
     /// A call of `callee` with `arguments` as C++ (FN-5, NATIVE-7);
