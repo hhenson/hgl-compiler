@@ -49,7 +49,12 @@ impl ExpressionFit {
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
             Self::Value => None,
-            Self::InputPattern => fitted_input_pattern(supplied, expected),
+            Self::ListParameter
+                if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
+            {
+                None
+            }
+            Self::InputPattern | Self::ListParameter => fitted_input_pattern(supplied, expected),
         }
     }
 }
@@ -89,6 +94,18 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        // EXPR-1, TYPE-10: a block or conditional passes its own
+        // place through to the tail. Literal entries get ordinary places.
+        let fit = if fit == ExpressionFit::ListParameter {
+            let inner = node.ungrouped();
+            if inner.block() || inner.conditional() {
+                fit
+            } else {
+                ExpressionFit::Value
+            }
+        } else {
+            fit
+        };
         // TYPE-9: outside a graph a place takes an ordinary value, and a
         // literal written there is one.
         let ordinary = expected.map(|expected| {
@@ -1326,11 +1343,12 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         }
         if matches!(expected, Some(Type::Dict { .. })) {
-            return self.pairs(&items, expected, fit);
+            return self.pairs(&items, expected, fit, false);
         }
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
         // commit the complete reads only once both types are available.
+        let mut needs_context = [false; 2];
         let mut read = [Vec::new(), Vec::new()];
         let mut has_null = [false, false];
         let mark = self.mark();
@@ -1338,7 +1356,9 @@ impl<'a> Typer<'a> {
             for (side, part) in pair.entries().into_iter().take(2).enumerate() {
                 has_null[side] |= branch_is_null(&part);
                 if !branch_takes_its_type(&part) {
-                    read[side].push(self.expression(&part, Some(&Type::Unknown)));
+                    let entry = self.expression(&part, Some(&Type::Unknown));
+                    needs_context[side] = needs_context[side] || self.needs_sibling(&entry);
+                    read[side].push(entry);
                 }
             }
         }
@@ -1359,8 +1379,21 @@ impl<'a> Typer<'a> {
         let [keys, values] = [0, 1].map(|side: usize| read[side].iter().collect::<Vec<_>>());
         let waits = self.columns_wait([&keys, &values], has_null);
         let [key, value] = std::array::from_fn(|side| {
-            let of = sequence_element(&known[side], has_null[side]);
-            if waits[side] {
+            // EXPR-5, EXPR-9, TYPE-14: a sibling can supply a nested
+            // null's place. Otherwise let the first entry settle before
+            // fitting later literals, e.g. [1] after a pending list<f64>.
+            let entries = &known[side];
+            let first = if needs_context[side] {
+                entries.iter().position(|ty| whole(ty)).unwrap_or(0)
+            } else {
+                0
+            };
+            let of = sequence_element(&entries[first..], has_null[side]);
+            let nested = matches!(
+                not_null(of.as_ref()),
+                Some(Type::Tuple(_) | Type::Dict { .. } | Type::List { .. } | Type::Set(_))
+            );
+            if waits[side] && !(nested && of.as_ref().is_some_and(whole)) {
                 of.map(|ty| match ty {
                     Type::Nullable(_) => Type::Nullable(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
@@ -1379,15 +1412,54 @@ impl<'a> Typer<'a> {
                 "EXPR-9",
             ));
         }
+        // TYPE-1: only an incomplete key that waits for the instance
+        // is checked there. A whole sibling already fixes the key here.
+        let key = key.unwrap_or(Type::Unknown);
+        let check_key = !waits[0] || whole(&key);
         let ty = Type::Dict {
-            key: Box::new(key.unwrap_or(Type::Unknown)),
+            key: Box::new(key),
             value: Box::new(value.unwrap_or(Type::Unknown)),
         };
-        // One that waits for the instance is checked there.
-        if !waits[0] {
+        if check_key {
             self.check_inferred_key(&ty, node);
         }
-        self.pairs(&items, Some(&ty), fit)
+        self.pairs(&items, Some(&ty), fit, expected.is_none())
+    }
+
+    /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can
+    /// supply. A null already given a nullable place by its own collection
+    /// waits for that collection to settle its payload.
+    fn needs_sibling(&self, entry: &Expr) -> bool {
+        if whole(&entry.ty) {
+            return false;
+        }
+        if super::lifting::contextual_tail_use(self, entry).is_some() {
+            return !matches!(
+                (&entry.kind, &entry.ty),
+                (ExprKind::Literal(Value::Null), Type::Nullable(_))
+            );
+        }
+        let needs = |part: &Expr| self.needs_sibling(part);
+        match &entry.kind {
+            // GEN-2b: an open result can take its type from the sibling
+            // when none of the call's inputs can still decide it.
+            ExprKind::Call { arguments, .. } => {
+                super::lifting::pending_function_inference(&entry.kind)
+                    && !arguments.iter().any(|argument| {
+                        super::shared_packs::waiting_for_input(self, &argument.value)
+                    })
+            }
+            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(needs),
+            ExprKind::Pairs(pairs) => pairs.iter().any(|(key, value)| needs(key) || needs(value)),
+            ExprKind::Construct { arguments, .. } => {
+                arguments.iter().any(|field| needs(&field.value))
+            }
+            ExprKind::Tagged { payload, .. } => needs(payload),
+            _ => entry
+                .kind
+                .branch_values()
+                .is_some_and(|parts| parts.into_iter().any(needs)),
+        }
     }
 
     /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
@@ -1466,6 +1538,7 @@ impl<'a> Typer<'a> {
         items: &[SourceUse],
         expected: Option<&Type>,
         fit: ExpressionFit,
+        unplaced: bool,
     ) -> (ExprKind, Type) {
         let sides = match expected {
             Some(Type::Dict { key, value }) => Some(((**key).clone(), (**value).clone())),
@@ -1483,10 +1556,16 @@ impl<'a> Typer<'a> {
             .filter(|item| item.direct() && item.view().pair())
             .filter_map(|pair| {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
-                key_null |= branch_is_null(&key);
-                value_null |= branch_is_null(&value);
-                let key = self.read_source_with_fit(&key, Some(key_type), fit);
-                let value = self.read_source_with_fit(&value, Some(value_type), fit);
+                // EXPR-9, TYPE-14: an incomplete inferred column gives
+                // no context to a null nested inside an entry. A null
+                // entry itself can still take its type from a sibling.
+                let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool| {
+                    *has_null |= branch_is_null(part);
+                    let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
+                    self.read_source_with_fit(part, placed.then_some(ty), fit)
+                };
+                let key = read(&key, key_type, &mut key_null);
+                let value = read(&value, value_type, &mut value_null);
                 Some(if sides.is_some() {
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
@@ -1663,7 +1742,7 @@ impl<'a> Typer<'a> {
         if matches!(expected, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
             || pairs && matches!(expected, Some(Type::Set(_)))
         {
-            return self.pairs(&items, expected, fit);
+            return self.pairs(&items, expected, fit, false);
         }
         let has_null = items.iter().any(branch_is_null);
         let element = match expected {

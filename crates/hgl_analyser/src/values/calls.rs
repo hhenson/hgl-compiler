@@ -22,12 +22,14 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{display_sized_type, open, placed, unsized_at_sized_pattern, whole};
+use super::fit::{
+    display_sized_type, fixed_list_for_parameter, open, placed, unsized_at_sized_pattern, whole,
+};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
-    infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
-    widenable_parameter, widening_input,
+    infer_from_place, known_arguments, may_widen, mentions, pack_bounds, revisit_tuple_inputs,
+    tuple_pack_bindings, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, settle_type};
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
@@ -192,6 +194,24 @@ struct ResolvedCall<'r> {
     /// `generics`, each with its parameter.
     map: &'r [(Location, &'r Argument)],
     pack_types: &'r PackTypes<'r>,
+}
+
+impl Inferred {
+    /// GEN-2b, TYPE-10: a list inferred from an argument fixes the
+    /// size. Infer it again in declaration order so the instance
+    /// distinguishes it from a written or expected unsized list.
+    fn reopen_list_sizes(&mut self, places: &Places) {
+        for argument in &self.arguments {
+            if !whole(&argument.value.ty)
+                && let Some(slot) = argument.parameter
+                && let Some(index) = bare_parameter(present(places.patterns[slot]), places.generics)
+                && self.by_argument[index]
+                && matches!(&self.found[index], Some(Argument::Type(ty)) if takes_any_size(ty))
+            {
+                self.reopened.push(places.generics[index].at);
+            }
+        }
+    }
 }
 
 impl<'a> Typer<'a> {
@@ -454,6 +474,9 @@ impl<'a> Typer<'a> {
                 .collect(),
         };
         let mut read = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        if read.unknown && self.modes.graph() {
+            read.reopen_list_sizes(&places);
+        }
         let defaults = places.defaults;
         // GEN-2, GEN-7: the graph instance decides these.
         for (generic, found) in generics.iter().zip(&mut read.found) {
@@ -1520,6 +1543,9 @@ impl<'a> Typer<'a> {
         if signature.generics.len() != generics.len() {
             return false;
         }
+        // FN-17: a capture can follow any callback. Restore written
+        // positions before replay. Recording rebuilds the captures.
+        arguments.retain(|argument| written_input(signature, argument));
         let listed = owner.declarations[*declaration].kind.role() == Some(Role::Value);
         let place = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
         let place = (place, signature.generics.as_slice());
@@ -1580,31 +1606,9 @@ impl<'a> Typer<'a> {
             }
         }
         let undecided = undecided_parameters(signature, &found, type_packs);
-        // FN-17: synthesized captures are not arguments written at
-        // this call. They do not take part in inference or source replay.
-        let written = |argument: &hir::Argument| {
-            argument
-                .parameter
-                .is_none_or(|slot| slot < signature.parameters.len())
-        };
-        let Some(mut supplied) = arguments
-            .iter()
-            .filter(|argument| written(argument))
-            .enumerate()
-            .map(|(position, argument)| {
-                let replay = contextual
-                    .binary_search_by_key(&position, |source| source.position)
-                    .ok()
-                    .map(|index| &contextual[index]);
-                Some((argument.parameter?, &argument.value, replay))
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
+        let Some(supplied) = supplied_inputs(signature, arguments, contextual) else {
             return false;
         };
-        // Use declaration order for inference, leaving the HIR itself
-        // in written order for evaluation (GEN-12, EXPR-13).
-        supplied.sort_by_key(|(slot, ..)| *slot);
         let declared = &owner.declarations[*declaration];
         let unfound: Vec<_> = signature
             .generics
@@ -1646,7 +1650,7 @@ impl<'a> Typer<'a> {
         let mut packs = type_packs.clone();
         let Some(unsupplied) = self.settle_inputs(
             signature,
-            supplied,
+            &supplied,
             listed,
             &mut found,
             &mut packs,
@@ -1668,6 +1672,7 @@ impl<'a> Typer<'a> {
             call.kind = ExprKind::Unread;
             return true;
         }
+        self.infer_settled_callbacks(signature, &supplied, &mut found, &packs);
         if pending || values.is_some() {
             let before = self.results.diagnostics.len();
             // GEN-10: only new captures, and those whose width was
@@ -1737,8 +1742,6 @@ impl<'a> Typer<'a> {
             self.index_instance_locals();
         }
         let pack_types = PackTypes::new(&signature.generics, &packs);
-        // Category recording rebuilds captures from the completed callbacks.
-        arguments.retain(written);
         let pattern = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
         let undecided = (undecided.as_slice(), signature.generics.as_slice());
         let deciding = deciding_arguments(pattern, undecided, (arguments, contextual));
@@ -1774,6 +1777,10 @@ impl<'a> Typer<'a> {
                     &own,
                 )
             };
+            // TYPE-10, GEN-2b: a written or expected unsized list,
+            // including a written pack entry, accepts the actual size.
+            let any_size = takes_any_size(&parameter.ty)
+                || takes_any_size(&ty) && !mentions(&parameter.ty, undecided.0);
             if let Some((source, node)) = source {
                 if !self.may_reread() {
                     continue;
@@ -1792,7 +1799,7 @@ impl<'a> Typer<'a> {
                     type_pack: None,
                     listed,
                     omits_null: false,
-                    any_size: takes_any_size(&parameter.ty),
+                    any_size,
                 };
                 let given = (signature.generics.as_slice(), deciding[position].as_slice());
                 let pattern = bind_settled_packs(&parameter.ty, given, &packs);
@@ -1809,6 +1816,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             if !matches!(ty, Type::Function(_))
+                && !(any_size && fixed_list_for_parameter(&ty, &argument.value.ty))
                 && !self.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
                 && !self.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
                 && argument.value.ty != ty
@@ -1828,40 +1836,12 @@ impl<'a> Typer<'a> {
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
         if self.results.diagnostics.len() == before {
-            if let Some(missing) =
-                pack_types.written_member_fault(self.env.program, owner, *declaration, &map)
-            {
-                self.pack_member_fault(call.at, &missing);
-            } else {
-                // GEN-18: with the laws of the functions as they settled, of
-                // a call with no type pack too.
-                let laws = self.function_laws(callee, arguments);
-                *defer_pack_members = if packs.is_empty() {
-                    !self.requires_met_with_laws(call.at, callee, &resolved, &laws)
-                } else {
-                    !self.pack_requires_met_with_laws(call.at, callee, &resolved, &packs, &laws)
-                };
-            }
-        }
-        if packs.is_empty() {
-            *requirements = self.answers(callee.0, callee.1, &resolved);
-            // OPS-2, GEN-16: as where the call is read with its types,
-            // a structural `==` answering a requirement has an equality
-            // for each part.
-            self.check_call_parts(
-                call.at,
-                callee,
-                (&resolved, &given_types(arguments)),
-                requirements,
-            );
-        } else if self.results.diagnostics.len() == before && !*defer_pack_members {
-            // GEN-10: so with a type pack, once the graph settles it.
-            *requirements = self.scalar_answers(callee, &resolved, &packs);
-            self.check_pack_call_parts(
+            self.settled_requirements(
                 call.at,
                 callee,
                 (&resolved, &packs),
-                &given_types(arguments),
+                arguments,
+                (requirements, defer_pack_members),
             );
         }
         call.ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
@@ -1881,6 +1861,126 @@ impl<'a> Typer<'a> {
             super::arguments::CheckedArguments::Settled,
         );
         true
+    }
+
+    /// GEN-2, FN-17: in parameter order, let each callback decide its
+    /// result after the ordinary inputs and before applying defaults.
+    fn infer_settled_callbacks(
+        &mut self,
+        signature: &Signature,
+        supplied: &[Supplied<'_>],
+        found: &mut [Option<Argument>],
+        packs: &[hir::TypePackArgument],
+    ) {
+        if found.iter().all(Option::is_some) {
+            return;
+        }
+        let pack_types = PackTypes::new(&signature.generics, packs);
+        // FN-17d, GEN-12: a later result can supply an earlier input.
+        // Each further pass must have fewer undecided parameters.
+        let missing = |values: &[Option<Argument>]| values.iter().filter(|v| v.is_none()).count();
+        let mut open = missing(found);
+        while open > 0 {
+            for &(slot, _, replay) in supplied {
+                let Some(source) = replay else {
+                    continue;
+                };
+                let pattern = &signature.parameters[slot].ty;
+                if !matches!(pattern, Type::Function(_)) {
+                    continue;
+                }
+                if signature
+                    .generics
+                    .iter()
+                    .zip(&*found)
+                    .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
+                    && let Some(node) = self.contextual_source(source.at)
+                    && self.may_reread()
+                {
+                    self.index_instance_locals();
+                    let previous = self.replay_facts(source);
+                    // GEN-10: the scalar table holds only a placeholder
+                    // for each pack. Expand settled sequences before the
+                    // callback trial, keeping its result pattern for inference.
+                    let projected = (!packs.is_empty()).then(|| {
+                        let map = known_arguments(&signature.generics, found, None);
+                        pack_types.project_known(pattern, &map, &[]).0
+                    });
+                    self.infer_function_argument(
+                        &node,
+                        projected.as_ref().unwrap_or(pattern),
+                        &signature.generics,
+                        found,
+                        false,
+                        &[],
+                    );
+                    self.flow.replace_facts(previous);
+                }
+            }
+            let remaining = missing(found);
+            if remaining >= open {
+                break;
+            }
+            open = remaining;
+        }
+    }
+
+    /// GEN-3, GEN-16, GEN-18: judge a graph call with all input types
+    /// and callback laws known, and keep the answers for this instance.
+    pub(super) fn settled_requirements(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (resolved, packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[hir::Argument],
+        (requirements, deferred): (&mut Vec<hir::Answer>, &mut bool),
+    ) {
+        // GEN-17b.5: a member written in the signature must exist
+        // before checking requirements, even if only an ordinary input
+        // waited for the instance and the call wrote the entire pack.
+        if !packs.is_empty() {
+            let owner = &self.env.program.modules[callee.0];
+            let Detail::Callable(signature) = &owner.details[callee.1] else {
+                return;
+            };
+            let map: Vec<_> = signature
+                .generics
+                .iter()
+                .map(|g| g.at)
+                .zip(resolved)
+                .collect();
+            let types = PackTypes::new(&signature.generics, packs);
+            if let Some(missing) =
+                types.written_member_fault(self.env.program, owner, callee.1, &map)
+            {
+                self.pack_member_fault(at, &missing);
+                return;
+            }
+        }
+        let before = self.results.diagnostics.len();
+        let laws = self.function_laws(callee, arguments);
+        *deferred = if packs.is_empty() {
+            !self.requires_met_with_laws(at, callee, resolved, &laws)
+        } else {
+            !self.pack_requires_met_with_laws(at, callee, resolved, packs, &laws)
+        };
+        if self.results.diagnostics.len() != before || *deferred {
+            return;
+        }
+        // OPS-2, GEN-10: check structural equality part by part,
+        // including the requirements on the members of a type pack.
+        if packs.is_empty() {
+            *requirements = self.answers(callee.0, callee.1, resolved);
+            self.check_call_parts(
+                at,
+                callee,
+                (resolved, &given_types(arguments)),
+                requirements,
+            );
+        } else {
+            *requirements = self.scalar_answers(callee, resolved, packs);
+            self.check_pack_call_parts(at, callee, (resolved, packs), &given_types(arguments));
+        }
     }
 
     /// GEN-2b, TYPE-5: reads each field kept with a construction again, in
@@ -2249,7 +2349,8 @@ impl<'a> Typer<'a> {
     /// retained argument that names one is read where the known parameters
     /// place it, so that its `null`, empty sequence or `.member` reports the
     /// context it lacks (TYPE-14, EXPR-9, TYPE-7), as it does where no graph
-    /// has to settle first. Where none does, the call reports what is unresolved.
+    /// has to settle first. A callback can fail selection even when no
+    /// pack is open (FN-17d). Otherwise report what is unresolved.
     fn report_open_packs(
         &mut self,
         at: Location,
@@ -2266,16 +2367,10 @@ impl<'a> Typer<'a> {
             .filter(|(generic, argument)| is_pack(generic) && argument.is_none())
             .map(|(generic, _)| generic.at)
             .collect();
-        let known: Vec<_> = generics
-            .iter()
-            .zip(found)
-            .filter(|(generic, _)| !is_pack(generic))
-            .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
-            .collect();
+        let known = known_arguments(generics, found, None);
         let pack_types = PackTypes::new(generics, packs);
         self.index_instance_locals();
-        // Captures synthesized for a callback (FN-17) follow the written
-        // arguments, which these positions count.
+        // FN-17: these positions count only the written arguments.
         for source in contextual {
             let Some(parameter) = arguments
                 .get(source.position)
@@ -2283,7 +2378,8 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if !mentions(&parameter.ty, &open) || matches!(parameter.ty, Type::Function(_)) {
+            let callback = matches!(parameter.ty, Type::Function(_));
+            if !callback && !mentions(&parameter.ty, &open) {
                 continue;
             }
             let Some(node) = self.contextual_source(source.at) else {
@@ -2295,7 +2391,13 @@ impl<'a> Typer<'a> {
                 (found[index].is_some() && pack.forwarded_from.is_none())
                     .then(|| pack.types.clone())
             };
-            let place = if type_pack(parameter, generics).is_some() {
+            let place = if callback {
+                // FN-17d: settled inputs can select the callback while
+                // the result it would supply is still unknown.
+                let unknown = Argument::Type(Type::Unknown);
+                let map = known_arguments(generics, found, Some(&unknown));
+                pack_types.project_known(&parameter.ty, &map, &open).0
+            } else if type_pack(parameter, generics).is_some() {
                 Type::Unknown
             } else {
                 let pattern = bind_packs(&parameter.ty, generics, &bound);
@@ -2303,7 +2405,11 @@ impl<'a> Typer<'a> {
             };
             let from = self.results.diagnostics.len();
             let previous = self.replay_facts(source);
-            self.report_missing_context(&node, &place, (generics, &open), (from, false));
+            if callback {
+                self.report_unsettled_argument(&node, &place, from);
+            } else {
+                self.report_missing_context(&node, &place, (generics, &open), (from, false));
+            }
             self.flow.replace_facts(previous);
         }
         if self.results.diagnostics.len() == before {
@@ -2316,11 +2422,32 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-8, ERR-9: every graph value has settled and `call` has not. Each
-    /// argument kept for it is read alone, so that its `null`, its empty
-    /// sequence or a call in it says what it lacks (TYPE-14, EXPR-9), as where
-    /// no graph settles first. Where none does, the call says what it leaves
-    /// unresolved.
+    /// GEN-8, EXPR-9: use the places recovered from the other arguments.
+    /// FN-17d: the inputs can select a callback before its result is known.
+    /// Keep only the reports of this reading (ERR-9).
+    fn report_unsettled_argument(&mut self, node: &SourceUse, place: &Type, from: usize) {
+        self.report_alone(
+            node,
+            from,
+            |typer| {
+                if let Type::Function(template) = place {
+                    if template
+                        .ordinary_parameters()
+                        .all(|input| whole(input.ty()))
+                    {
+                        typer.function_argument(node, template);
+                    }
+                } else {
+                    typer.read_source(node, whole(place).then_some(place));
+                }
+            },
+            |_| true,
+        );
+    }
+
+    /// GEN-8, ERR-9: once the graph settles, report an argument's own
+    /// fault first (TYPE-14, EXPR-9). Otherwise name the parameters the
+    /// call still leaves open.
     pub(super) fn report_unsettled_call(&mut self, call: &Expr, reported: usize) {
         let ExprKind::Call {
             callee:
@@ -2332,6 +2459,7 @@ impl<'a> Typer<'a> {
                     contextual,
                     ..
                 },
+            arguments,
             ..
         } = &call.kind
         else {
@@ -2341,26 +2469,61 @@ impl<'a> Typer<'a> {
         else {
             return;
         };
-        if contextual.is_empty() || !super::lifting::pending_function_inference(&call.kind) {
+        if !super::lifting::pending_function_inference(&call.kind)
+            || self.explained(call.at, reported)
+        {
             return;
         }
+        // ERR-9: a source argument with a fault of its own (for
+        // example an unplaced null in a tuple) supplies no type. It
+        // has already been reported where the body was declared.
+        if contextual.is_empty() && arguments.iter().any(|argument| !whole(&argument.value.ty)) {
+            return;
+        }
+        // GEN-8: a failed inference trial commits no bindings. Recover
+        // the inputs and callback results before naming what is missing.
+        let mut found: Vec<_> = generics
+            .iter()
+            .map(|argument| {
+                (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
+            })
+            .collect();
+        let listed = self.env.program.modules[*module].declarations[*declaration]
+            .kind
+            .role()
+            == Some(Role::Value);
         self.index_instance_locals();
-        for source in contextual {
-            if let Some(node) = self.contextual_source(source.at) {
-                let previous = self.replay_facts(source);
-                self.read_alone(&node, reported);
-                self.flow.replace_facts(previous);
-            }
+        let Some(mut supplied) = supplied_inputs(signature, arguments, contextual) else {
+            return;
+        };
+        if self.infer_settled_inputs(signature, &supplied, listed, &mut found) {
+            self.infer_settled_callbacks(signature, &supplied, &mut found, type_packs);
+        }
+        let own: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        // EXPR-13: replay reports in source order, skipping captures.
+        supplied.sort_by_key(|(_, _, source)| source.map(|source| source.position));
+        for (slot, _, replay) in supplied {
+            let Some(source) = replay else { continue };
+            let Some(node) = self.contextual_source(source.at) else {
+                continue;
+            };
+            let previous = self.replay_facts(source);
+            let place = generic_value_place(&signature.parameters[slot].ty, &own, &found);
+            self.report_unsettled_argument(&node, &place, reported);
+            self.flow.replace_facts(previous);
         }
         if !self.explained(call.at, reported) {
-            let found: Vec<_> = generics
-                .iter()
-                .map(|argument| {
-                    (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
-                })
-                .collect();
-            let callee = (*module, *declaration);
-            self.report_unresolved_after_pack(call.at, callee, signature, &found, type_packs);
+            self.report_unresolved_after_pack(
+                call.at,
+                (*module, *declaration),
+                signature,
+                &found,
+                type_packs,
+            );
         }
     }
 
@@ -2371,7 +2534,7 @@ impl<'a> Typer<'a> {
     fn settle_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<Supplied<'_>>,
+        supplied: &[Supplied<'_>],
         listed: bool,
         found: &mut [Option<Argument>],
         packs: &mut Vec<hir::TypePackArgument>,
@@ -2485,7 +2648,7 @@ impl<'a> Typer<'a> {
     fn infer_settled_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<Supplied<'_>>,
+        supplied: &[Supplied<'_>],
         listed: bool,
         found: &mut [Option<Argument>],
     ) -> bool {
@@ -2494,7 +2657,7 @@ impl<'a> Typer<'a> {
         let mut inputs: Vec<(Type, Type, &[usize])> = Vec::new();
         // GEN-2, EXPR-9: these decide only what the others leave open.
         let mut last = Vec::new();
-        for (slot, value, replay) in supplied {
+        for &(slot, value, replay) in supplied {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
@@ -3234,6 +3397,35 @@ fn ready_values(
 /// was kept where it is to be read again.
 type Supplied<'a> = (usize, &'a Expr, Option<&'a hir::ContextualArgument>);
 
+/// FN-17: captures use slots beyond the declared parameters.
+fn written_input(signature: &Signature, argument: &hir::Argument) -> bool {
+    argument
+        .parameter
+        .is_none_or(|slot| slot < signature.parameters.len())
+}
+
+/// GEN-12, EXPR-13: match contextual sources by written position,
+/// then infer in declaration order without changing evaluation order.
+fn supplied_inputs<'a>(
+    signature: &Signature,
+    arguments: &'a [hir::Argument],
+    contextual: &'a [hir::ContextualArgument],
+) -> Option<Vec<Supplied<'a>>> {
+    let mut supplied = Vec::new();
+    let written = arguments
+        .iter()
+        .filter(|argument| written_input(signature, argument));
+    for (position, argument) in written.enumerate() {
+        let replay = contextual
+            .binary_search_by_key(&position, |source| source.position)
+            .ok()
+            .map(|index| &contextual[index]);
+        supplied.push((argument.parameter?, &argument.value, replay));
+    }
+    supplied.sort_by_key(|(slot, ..)| *slot);
+    Some(supplied)
+}
+
 /// GEN-2, GEN-10: the parameters the arguments of a call still decide.
 fn undecided_parameters(
     signature: &Signature,
@@ -3727,10 +3919,16 @@ impl<'a> Typer<'a> {
                         *found = None;
                     }
                 }
-                if !reopened.is_empty() || read.generics.iter().any(is_pack) {
+                // EXPR-9: an empty nested collection can need the
+                // settled field type even when no pack is involved.
+                if !contextual.is_empty()
+                    || !reopened.is_empty()
+                    || read.generics.iter().any(is_pack)
+                {
                     pending.contextual = contextual;
                     self.set_reported_aside(before, &mut arguments, &mut pending.contextual);
-                    pending.width = self.modes.graph()
+                    pending.width = read.generics.iter().any(is_pack)
+                        && self.modes.graph()
                         && !type_packs
                             .iter()
                             .any(|pack| pack.bounds_judged || pack.types.iter().all(whole));

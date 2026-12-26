@@ -702,6 +702,10 @@ impl<'a> Typer<'a> {
             }
         }
 
+        // CTRL-10, TYPE-10: an unsized input gives each branch its
+        // element type. The branches still decide the actual list size,
+        // including when their types settle in the graph instance.
+        let fixed_place = told && fit != ExpressionFit::ListParameter;
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -710,7 +714,7 @@ impl<'a> Typer<'a> {
             (Outcome::Returns, Some(outcome)) | (outcome, Some(Outcome::Returns)) => outcome,
             (Outcome::Value(_), Some(Outcome::Value(_))) => {
                 let ty = match (expected, &mut other) {
-                    (Some(expected), _) if told => expected.clone(),
+                    (Some(expected), _) if fixed_place => expected.clone(),
                     // CTRL-10 gives the one type to "an `if` whose value
                     // is used". One whose value is dropped has branches
                     // of any types.
@@ -769,7 +773,7 @@ impl<'a> Typer<'a> {
             &then.outcome,
             other.as_ref().map(|other| &other.outcome),
         ) {
-            (true, Outcome::Value(_), Some(Outcome::Value(_))) if !told => IfInference::Both,
+            (true, Outcome::Value(_), Some(Outcome::Value(_))) if !fixed_place => IfInference::Both,
             (true, Outcome::Value(_), Some(Outcome::Returns)) => IfInference::Then,
             (true, Outcome::Returns, Some(Outcome::Value(_))) => IfInference::Otherwise,
             _ => IfInference::None,
