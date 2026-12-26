@@ -1514,13 +1514,6 @@ impl<'a> Typer<'a> {
             .or_else(|| list.callee())
             .unwrap_or_else(|| list.clone());
         let name = named.name()?;
-        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
-        // be a list, a dictionary or a tuple.
-        if callable.is_none()
-            && let Some(read) = self.settled_index_read(deferred, list.view(), arguments)
-        {
-            return Some(read);
-        }
         let map: Vec<_> = self
             .env
             .instance()
@@ -1540,6 +1533,14 @@ impl<'a> Typer<'a> {
                 .collect(),
             declined: given.declined.clone(),
         });
+        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
+        // this call a member or index read before candidate selection.
+        if callable.is_none()
+            && let Some(read) =
+                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
+        {
+            return Some(read);
+        }
         self.index_instance_locals();
         let selected = self.with_position(
             Modes::CALLABLE,
@@ -2574,6 +2575,14 @@ impl<'a> Typer<'a> {
                                 .to_string(),
                             "EXPR-2",
                         ));
+                        // EXPR-2: recover at the next free position, as
+                        // function calls do. The misplaced argument does
+                        // not give an earlier named parameter twice.
+                        position += public
+                            .positional_parameters()
+                            .skip(position)
+                            .take_while(|(index, _)| filled.contains(index))
+                            .count();
                     }
                     // FN-18: a surplus positional argument cannot fill a
                     // configuration slot, even where it has no default.

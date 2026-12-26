@@ -61,6 +61,11 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
+        krate: "hgl_engine",
+        program: Program::Test("types"),
+        tests: &["shared_value_pairs"],
+    },
+    Check {
         krate: "hgl_net",
         program: Program::Test("layers"),
         tests: &[
@@ -215,7 +220,10 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_rust",
         program: Program::Lib,
-        tests: &["natives::tests::every_entry_is_a_native_candidate_of_core"],
+        tests: &[
+            "natives::tests::every_entry_is_a_native_candidate_of_core",
+            "natives::tenors::each_native_has_edges_and_seeded_cases",
+        ],
     },
     Check {
         krate: "hgl_rust",

@@ -7,11 +7,20 @@ use std::sync::Arc;
 
 use crate::config::Bounds;
 use crate::failure::{Failure, Failures};
-use crate::given::Given;
+use crate::given::{CLOCK, Given};
 use crate::instance::Instance;
 use crate::plan::Plan;
 use crate::sched::{Driver, Next, Sched};
 use crate::views::Time;
+
+/// Which wall clocks a real-time driver can wait on (CRUN-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockSource {
+    /// The driver uses absolute deadlines on the operating system clock.
+    System,
+    /// The driver shares the run's clock, including a supplied one.
+    Run,
+}
 
 /// A run of a graph.
 ///
@@ -53,14 +62,34 @@ impl Run {
         Ok(Run { root, sched })
     }
 
-    /// What follows: see [`Sched::next`].
+    /// The wall clock for the caller of [`Driver::RealTime`] (CRUN-5).
+    /// A simulation or an incompatible clock gives no time and reads no
+    /// clock. As in a cycle, a clock panic ends the run (CRUN-6).
+    pub fn wall_clock(&mut self, source: ClockSource) -> Result<Option<Time>, Failures> {
+        use crate::failure::{Phase, caught};
+        if source == ClockSource::System && !self.sched.given().uses_system_clock() {
+            return Ok(None);
+        }
+        caught(|| self.sched.given().wall_clock()).map_err(|said| {
+            let first = Failure::panicked(said, CLOCK, Phase::Run);
+            Failures::new(first, self.end())
+        })
+    }
+
+    /// What follows: see [`Sched::next`]. An ended run stays ended (CRUN-6).
     pub fn next(&mut self, driver: Driver) -> Next {
+        if self.root.ended() {
+            return Next::End;
+        }
         self.sched.next(&mut self.root, driver)
     }
 
     /// Runs the cycle at `now`. If a node fails, or the clock of the run, the graph is
-    /// ended.
+    /// ended. After the end this does nothing.
     pub fn cycle(&mut self, now: Time) -> Result<(), Failures> {
+        if self.root.ended() {
+            return Ok(());
+        }
         let begun = self.sched.begin(&mut self.root, now);
         let done = begun.and_then(|()| self.root.cycle(now, &mut self.sched));
         done.map_err(|first| Failures::new(first, self.end()))

@@ -109,6 +109,8 @@ mod sources;
 mod struct_names;
 #[path = "emit/struct_templates.rs"]
 mod struct_templates;
+#[path = "emit/trace_bindings.rs"]
+mod trace_bindings;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
@@ -158,6 +160,20 @@ fn emit(files: &[(&str, &str)]) -> Emitted {
 /// names.
 fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted {
     emit_named(files, provides, false)
+}
+
+/// The C++ unit for module `m` when the runtime supports the whole program.
+#[track_caller]
+fn module(text: &str) -> String {
+    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    emitted
+        .output
+        .files
+        .into_iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the module is written")
+        .text
 }
 
 /// [`emit_with`], where `named` gives the target the files' names, so that
@@ -6751,7 +6767,7 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list_",
         "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index_",
         "::hglrt::select_element(list_, index_, out_);",
-        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, ::hglrt::neg__i64(1));",
+        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, (-1));",
         "::hgraph::wire<selected_00_>(wiring_, values_hgl, port_01_).as<::hgraph::TS<::hgraph::Int>>()",
         // A `const` parameter's value is not known where the graph is
         // written, so its read is the selection too, the value wired as
@@ -6762,7 +6778,7 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         "::hglrt::element_port(values_hgl, 1)",
         // A fixed list's index is unchanged: its positions are all known
         // when the graph is wired.
-        "::hglrt::element_port(values_hgl, ::hglrt::neg__i64(1))",
+        "::hglrt::element_port(values_hgl, (-1))",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }

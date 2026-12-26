@@ -1,6 +1,6 @@
 //! The wiring of a graph: which nodes there are, and what each one reads.
 //!
-//! Generated code calls [`Wiring::node`] once for each node, sources first,
+//! Generated code calls [`Wiring::node`] or [`Wiring::lifted`], sources first,
 //! and [`Wiring::plan`] at the end. Until then nothing is placed: what the
 //! graph uses, its order and its layout are known only when it is complete.
 //!
@@ -20,14 +20,17 @@ use std::slice;
 
 use crate::memory::{Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
-use crate::plan::{self, Plan, Record};
+use crate::plan::{self, Followed, Plan, Record};
 use crate::store::Store;
 
+mod lifted;
 mod map;
+mod reduce;
 mod refs;
 
 use map::Outer;
 pub use map::Splits;
+pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
@@ -255,6 +258,16 @@ impl Kinds {
         )
     }
 
+    /// Only reference producers with a live resolver need its stamp (END-6).
+    pub(crate) fn connect_resolvers(&mut self, graph: &Graph, used: &[bool]) {
+        for (&source, &resolver) in &graph.refs.follows {
+            if used[resolver as usize] {
+                let node = &graph.nodes[source as usize];
+                self.all[node.kind as usize].followed(node.of_kind, resolver);
+            }
+        }
+    }
+
     /// Gives `node` its place in the frame, and counts its record.
     pub(crate) fn place(
         &mut self,
@@ -266,9 +279,9 @@ impl Kinds {
         self.all[node.kind as usize].place(node.of_kind, readers, layout, room)
     }
 
-    /// Where the output of a placed node lies. Panics if it is no `T`.
-    fn link<T: Stored>(&self, node: &Wired) -> Link<T> {
-        let mut found: Option<Link<T>> = None;
+    /// Finds a placed node's output or resolution links. A type mismatch panics.
+    fn links<L: 'static>(&self, node: &Wired) -> L {
+        let mut found: Option<L> = None;
         self.all[node.kind as usize].link(node.of_kind, &mut found);
         found.expect("a wire has the type of its node's output")
     }
@@ -282,7 +295,6 @@ impl Kinds {
             graph,
             node,
             edges,
-            candidates: 0,
         };
         self.all[kind as usize].record(of_kind, &mut from, readers, to);
     }
@@ -310,8 +322,6 @@ pub struct Sources<'w> {
     /// The node itself.
     node: u32,
     edges: slice::Iter<'w, Edge>,
-    /// How many candidates the inputs so far have.
-    candidates: u32,
 }
 
 impl Sources<'_> {
@@ -325,7 +335,7 @@ impl Sources<'_> {
     }
 
     fn link<T: Stored>(&self, node: u32) -> Link<T> {
-        self.kinds.link(&self.graph.nodes[node as usize])
+        self.kinds.links(&self.graph.nodes[node as usize])
     }
 }
 
@@ -339,8 +349,11 @@ pub(crate) struct Hooks {
 
 /// The nodes of one type, for code that does not know the type.
 trait Kind: Any {
+    /// A piece reads its resolver's stamp. A port has no body to read it.
+    fn followed(&mut self, _: u32, _: u32) {}
+
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks;
-    /// Sets `into`, if it is an `Option<Link<T>>` for the `T` that they give.
+    /// Sets the output link, or both resolution links for a followed producer.
     fn link(&self, node: u32, into: &mut dyn Any);
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
 }
@@ -360,14 +373,25 @@ struct Typed<P: Piece> {
     /// Taken when the record is made. A `Cell`, as the kinds are shared then:
     /// a node may read one of its own type.
     consts: Cell<Option<P::Consts>>,
+    /// Where the last resolved designation is held, if followed.
+    resolver: Option<u32>,
     /// Its place, once it has one.
     at: Option<Off<Node<P::Out, P>>>,
 }
 
 impl<P: Piece> Kind for KindOf<P> {
+    fn followed(&mut self, node: u32, resolver: u32) {
+        self.0[node as usize].resolver = Some(resolver);
+    }
+
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        self.0[node as usize].at = Some(layout.place());
-        room.add::<Record<P>>(readers);
+        let node = &mut self.0[node as usize];
+        node.at = Some(layout.place());
+        if node.resolver.is_some() {
+            room.add::<Followed<P>>(readers);
+        } else {
+            room.add::<Record<P>>(readers);
+        }
         Hooks {
             starts: P::STARTS,
             stops: P::STOPS || P::DROPS,
@@ -385,7 +409,14 @@ impl<P: Piece> Kind for KindOf<P> {
         let at = node.at.expect("every node was placed");
         let consts = node.consts.take().expect("a node has one record");
         let links = P::In::link(from);
-        to.push(Record::<P>::new(at, links, consts), readers.all);
+        let record = Record::<P>::new(at, links, consts);
+        if let Some(resolver) = node.resolver {
+            let resolution = from.kinds.links(&from.graph.nodes[resolver as usize]);
+            let followed = Followed { record, resolution };
+            to.push(followed, readers.all);
+        } else {
+            to.push(record, readers.all);
+        }
     }
 }
 
@@ -451,6 +482,8 @@ pub struct Wiring {
     pub(crate) layout: Layout,
     pub(crate) graph: Graph,
     pub(crate) kinds: Kinds,
+    /// FN-3: the first node of each lifted call, used only while wiring.
+    lifted: HashMap<lifted::Call, u32>,
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
@@ -482,6 +515,7 @@ impl Wiring {
             layout: Layout::new(),
             graph: Graph::default(),
             kinds: Kinds::default(),
+            lifted: HashMap::new(),
             sinks: Vec::new(),
             result: None,
             storage: Storage::default(),
@@ -504,6 +538,7 @@ impl Wiring {
         let of_kind = nodes.len() as u32;
         nodes.push(Typed {
             consts: Cell::new(Some(consts)),
+            resolver: None,
             at: None,
         });
         let wire = self.add(kind, of_kind, [P::PASSIVE, P::SWITCHED], |edges| {
@@ -578,7 +613,7 @@ impl Wiring {
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
             node,
-            link: |kinds, node| Box::new(kinds.link::<T>(node)),
+            link: |kinds, node| Box::new(kinds.links::<Link<T>>(node)),
         });
     }
 
@@ -598,7 +633,9 @@ impl Wiring {
 
     /// Ends the wiring. A node whose output reaches no sink and not the
     /// result is left out (FN-3): it has no record, no memory and no hook.
-    pub fn plan(self) -> Plan {
+    pub fn plan(mut self) -> Plan {
+        // Release the sharing table before allocating the plan.
+        self.lifted = HashMap::new();
         plan::assemble(self)
     }
 }

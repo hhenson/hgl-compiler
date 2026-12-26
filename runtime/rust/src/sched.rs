@@ -176,6 +176,16 @@ impl Sched {
         InstanceId(self.numbered)
     }
 
+    /// The first cycle for an instance starting at `now`, including one
+    /// that joins the cycle already under way (TIME-10, CRUN-3).
+    pub(crate) fn first_cycle(&self, now: Time) -> Time {
+        if self.began(now) {
+            now
+        } else {
+            now.max(self.earliest)
+        }
+    }
+
     /// Whether the cycle at `now` is under way.
     pub(crate) fn began(&self, now: Time) -> bool {
         self.began == Some(now)

@@ -3,7 +3,10 @@
 use hgl_analyser::{Scalar, Type};
 
 use crate::canonical::{canonical, canonical_argument};
-use crate::types::{empty_struct, fields_of, inherited, read_whole_all_valid};
+use crate::types::{
+    ancestors, empty_struct, fields_of, holds_atomic, holds_itself, holds_window, inherited,
+    inherits, parent_structs, property_type, read_whole_all_valid, recursive_struct, structs_in,
+};
 
 use super::{declaration, program, signature};
 
@@ -168,4 +171,88 @@ fn read(empty: Empty, data: Data, fixed: list<i64, 2>, growing: list<i64>,
             ("atom", false, false),
         ]
     );
+}
+
+/// TYPE-6: recursion can end with an empty atomic list or a null field.
+/// Reaching someone else's cycle does not make the owner recursive.
+#[test]
+fn self_holding_follows_lists_nullable_fields_and_other_structs() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Tree { children: atomic<list<Tree>> = [] }
+struct Link { next: Link? }
+struct Left { children: atomic<list<Right>> = [] }
+struct Right { left: Left? }
+struct Holder { first: Left? }
+struct Box<T> { value: T }
+fn read(link: Link, nested: tuple<Box<Link?>, list<Tree>, Link>, holder: Holder) {}
+"#,
+    )]);
+    let module = program.module_index("m").unwrap();
+    let decl = |name| (module, declaration(&program.modules[module], name));
+    for name in ["Tree", "Link", "Left", "Right"] {
+        assert!(holds_itself(&program, decl(name)), "{name}");
+    }
+    let args = &signature(&program, "m", "read").parameters;
+    assert!(recursive_struct(&program, &args[0].ty));
+    assert!(!recursive_struct(&program, &args[1].ty));
+    assert!(!recursive_struct(&program, &args[2].ty));
+    assert_eq!(
+        structs_in(&args[1].ty),
+        [decl("Box"), decl("Link"), decl("Tree"), decl("Link")]
+    );
+}
+
+/// TYPE-3: substitute each parent's arguments before going up another level.
+#[test]
+fn ancestors_compose_two_levels_of_generic_arguments() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base<T> { value: T }
+abstract struct Mid<U> : Base<list<U>> {}
+struct Leaf<V> : Mid<V?> {}
+fn read(leaf: Leaf<i64>, mid: Mid<i64?>, base: Base<list<i64?>>, other: Base<list<i64>>) {}
+"#,
+    )]);
+    let module = program.module_index("m").unwrap();
+    let decl = |name| (module, declaration(&program.modules[module], name));
+    let parents = parent_structs(&program);
+    assert!(parents.contains(&decl("Base")));
+    assert!(parents.contains(&decl("Mid")));
+    assert!(!parents.contains(&decl("Leaf")));
+    assert_eq!(ancestors(&program, decl("Leaf")).len(), 2);
+    let args = &signature(&program, "m", "read").parameters;
+    let leaf = &args[0].ty;
+    assert!(inherits(&program, leaf, &args[1].ty));
+    assert!(inherits(&program, leaf, &args[2].ty));
+    assert!(!inherits(&program, leaf, &args[3].ty));
+}
+
+/// TYPE-9, TYPE-11, TYPE-16: a window publishes an arrival, an atomic
+/// publishes its whole payload, and a list publishes its own delta.
+#[test]
+fn nested_windows_and_atomics_keep_distinct_delta_properties() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Box<T> { value: T }
+fn read(w: Box<rolling_window<i64, 3>>, a: Box<atomic<list<i64>>>, l: Box<list<i64>>,
+        arrival: i64?, whole: list<i64>?, change: delta<list<i64>>?) {}
+"#,
+    )]);
+    let args = &signature(&program, "m", "read").parameters;
+    let [window, atomic, list, arrival, whole, change] = args.as_slice() else {
+        panic!("three boxes and their delta property types");
+    };
+    assert!(holds_window(&window.ty));
+    assert!(!holds_atomic(&window.ty));
+    assert!(holds_atomic(&atomic.ty));
+    assert!(!holds_window(&atomic.ty));
+    assert!(!holds_window(&list.ty) && !holds_atomic(&list.ty));
+    for (boxed, expected) in [(window, arrival), (atomic, whole), (list, change)] {
+        let fields = fields_of(&program, &boxed.ty).unwrap();
+        assert_eq!(property_type(&fields[0].1), expected.ty);
+    }
 }

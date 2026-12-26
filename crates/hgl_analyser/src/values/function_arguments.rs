@@ -22,11 +22,11 @@ use super::dependent_packs::PackTypes;
 use super::inference::{ExplicitGenerics, mentions, settle_tuple_inputs, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
-use super::requirement_solver::Asking;
+use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
-use crate::declared::{same_type, substitute_within};
+use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
 use crate::program::{Declaration, OperatorRef, REQUEST_TIMEOUT, Role};
 use crate::types::{
@@ -227,14 +227,26 @@ impl<'a> Typer<'a> {
         if template.named_pack.is_some() || !template.types().any(|ty| mentions(ty, &own)) {
             return read;
         }
-        let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
-        if read.is_none() {
+        let selected = if let Some(read) = read {
+            read
+        } else {
+            let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
             if !matches!(&refused[..], [report] if report.code.as_str() == codes::TYPE_MISMATCH) {
-                return read;
+                return None;
             }
             self.results.drop_diagnostics(reported);
-            if !self.states_callback(node, name, operator, (template, inputs))
-                && !self.listed_types_select(node, name, operator, (template, inputs))
+            let mut actual = template.clone();
+            // GEN-1b, FN-17c: where the receiving result is open, a
+            // deferred void operator already binds it to none.
+            if open_result(template, inputs.requested_result(node, template, &[]))
+                && matches!(&self.env.program.modules[operator.module].details[operator.declaration],
+                    Detail::Callable(public) if public.result.is_none())
+            {
+                actual.result = None;
+                actual.result_admits_none = false;
+            }
+            if !self.states_callback(node, name, operator, (&actual, inputs))
+                && !self.listed_types_select(node, name, operator, (&actual, inputs))
             {
                 self.results.drop_diagnostics(reported);
                 for report in refused {
@@ -242,9 +254,10 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-        }
+            (Callee::Unread, actual)
+        };
         self.defer_use(node, crate::program_tables::Entry::Select, node.at());
-        read.or_else(|| Some((Callee::Unread, template.clone())))
+        Some(selected)
     }
 
     /// GEN-16: whether the body's `requires` states the call that a
@@ -258,6 +271,32 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> bool {
+        // GEN-1b, GEN-6d, FN-17: an unarrowed requirement alone says
+        // nothing about a result. A result-only parameter can bind to none.
+        let Detail::Callable(public) =
+            &self.env.program.modules[operator.module].details[operator.declaration]
+        else {
+            return false;
+        };
+        // FN-17b, GEN-6d.4: a fixed result must agree with the template.
+        // A candidate can also give the plain value of a nullable or result.
+        if let Some(expected) = &template.result
+            && let Some(fixed) = super::requirements::result_for_inputs(
+                public,
+                template.ordinary_parameters().map(|input| input.ty()),
+            )
+            && !agree(expected, &fixed)
+            && !matches!(&fixed, Type::Nullable(value) | Type::Result { value, .. }
+                if agree(expected, value))
+        {
+            return false;
+        }
+        if public.result.is_some() != template.result.is_some()
+            && !(template.result.is_none()
+                && function_type(public, template.value).result_admits_none)
+        {
+            return false;
+        }
         let operands = template
             .ordinary_parameters()
             .map(|input| (node.clone(), input.ty().clone()))
@@ -282,7 +321,13 @@ impl<'a> Typer<'a> {
         }
         template.value
             && self.callable(
-                (operator, &Asking::default()),
+                (
+                    operator,
+                    &Asking {
+                        callback: true,
+                        ..Asking::default()
+                    },
+                ),
                 (self.env.file, operands),
                 template.result.as_ref(),
                 node,
@@ -507,7 +552,7 @@ impl<'a> Typer<'a> {
         // rejection, reported at the operator reference: nothing here
         // reports beside it.
         let cycles_before = self.solver.cycles();
-        let (mut matches, mut unknown) = self.operator_callback_matches(
+        let (mut matches, mut unknown, mut fault) = self.operator_callback_matches(
             node,
             (operator, public, &candidates),
             (template, inputs),
@@ -525,7 +570,7 @@ impl<'a> Typer<'a> {
             && matches.is_empty()
             && !unknown
         {
-            (matches, unknown) = self.operator_callback_matches(
+            (matches, unknown, fault) = self.operator_callback_matches(
                 node,
                 (operator, public, &candidates),
                 (template, inputs),
@@ -534,6 +579,10 @@ impl<'a> Typer<'a> {
             );
         }
         if self.solver.cycles() > cycles_before {
+            return None;
+        }
+        // ERR-9: only the final callback reading owns this diagnostic.
+        if unknown && self.report_unjudged(fault, at) {
             return None;
         }
         if !unknown
@@ -576,26 +625,29 @@ impl<'a> Typer<'a> {
                     at,
                 );
             }
-            let operator_generics = explicit.map_or_else(Vec::new, |reference| {
-                let mut found: Vec<_> = reference
-                    .generics
-                    .into_iter()
-                    .map(|argument| {
-                        (!matches!(argument, Argument::Type(Type::Unknown))).then_some(argument)
-                    })
-                    .collect();
-                if let (Some(pattern), Some(result)) = (&public.result, &actual.result) {
-                    infer(pattern, result, &public.generics, &mut found);
-                }
-                found
-                    .into_iter()
-                    .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
-                    .collect()
-            });
+            // GEN-6g, UNIT-8: an inherited default sees the public
+            // bindings of the fitted call, including omitted value arguments.
+            let (operator_generics, operator_type_packs) = if explicit.is_some()
+                || public
+                    .parameters
+                    .iter()
+                    .any(|p| p.configuration && p.has_default)
+            {
+                let written = explicit.as_ref().map(OperatorReference::known_arguments);
+                self.public_bindings(
+                    operator,
+                    public,
+                    (taken, (&chosen.type_packs, &chosen.bound)),
+                    (actual.result.as_ref(), written.as_deref()),
+                    &given,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
             let callee = Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_generics,
-                operator_type_packs: Vec::new(),
+                operator_type_packs,
                 module,
                 declaration,
                 generics: chosen.generics,
@@ -657,7 +709,11 @@ impl<'a> Typer<'a> {
             bool,
         ),
         (explicit, given): (Option<&OperatorReference<'a>>, &mut [Given]),
-    ) -> (Vec<Chosen<'a>>, bool) {
+    ) -> (
+        Vec<Chosen<'a>>,
+        bool,
+        Option<super::requirement_solver::Unjudged>,
+    ) {
         let reflected = template.named_pack.is_some();
         let request = explicit.map_or(template, |operator| &operator.signature);
         if reflected && explicit.is_some() {
@@ -718,13 +774,7 @@ impl<'a> Typer<'a> {
         }
         // What the reference settles, for the operator's own requirement
         // (GEN-3).
-        let said_public: Option<Vec<_>> = explicit.map(|operator| {
-            let known = |argument: &Argument| !matches!(argument, Argument::Type(ty) if !whole(ty));
-            let generics = operator.generics.iter();
-            generics
-                .map(|argument| known(argument).then(|| argument.clone()))
-                .collect()
-        });
+        let said_public = explicit.map(OperatorReference::known_arguments);
         // FN-17c, condition 2: a result nothing has resolved, and that
         // admits none, asks for none of a candidate.
         let place = inputs.requested_result(node, request, result_shapes);
@@ -749,7 +799,7 @@ impl<'a> Typer<'a> {
         self.with_callback_role(template, |typer, role| {
             let at = node.at();
             let cycles_before = typer.solver.cycles();
-            let (((selected, untold), excluded), _) =
+            let (((selected, untold), excluded), unjudged) =
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
                     typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });
@@ -771,7 +821,11 @@ impl<'a> Typer<'a> {
             }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
-            (selected, untold || typer.solver.cycles() > cycles_before)
+            (
+                selected,
+                untold || typer.solver.cycles() > cycles_before,
+                unjudged.filter(|why| why.unvalued == Some(Unvalued::FailedOption)),
+            )
         })
     }
 
@@ -1433,6 +1487,18 @@ struct OperatorReference<'a> {
     among: Option<Vec<Type>>,
 }
 
+impl OperatorReference<'_> {
+    /// GEN-2: keep bindings fixed by the reference and infer the rest.
+    fn known_arguments(&self) -> Vec<Option<Argument>> {
+        self.generics
+            .iter()
+            .map(|argument| {
+                (!matches!(argument, Argument::Type(ty) if !whole(ty))).then(|| argument.clone())
+            })
+            .collect()
+    }
+}
+
 /// The source and raw arguments shared across trials of a reference.
 struct ReferenceBindings<'a> {
     specified: Option<&'a CallArguments>,
@@ -1790,7 +1856,7 @@ fn reflected_arguments<'a>(
                 let possible = typer
                     .operator_reference((node, name), (operator, bindings), (template, &given))
                     .is_some_and(|reference| {
-                        let (matches, unknown) = typer.operator_callback_matches(
+                        let (matches, unknown, _) = typer.operator_callback_matches(
                             node,
                             (operator, public, candidates),
                             (template, inputs),

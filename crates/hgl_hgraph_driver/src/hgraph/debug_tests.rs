@@ -197,15 +197,16 @@ fn prepare(
 ) -> Result<Plan, ExitCode> {
     let interrupt = Interrupt::watch(None).map_err(build_error)?;
     let request = BuildRequest::debug_tests(arguments, directory);
-    let inputs = match paths {
-        Some(paths) => ProgramSources::read_paths(paths)?,
-        None => ProgramSources::read(&arguments.roots)?,
-    };
-    // A warm call can validate selectors from the complete stamped inventory.
-    // A new directory is opened only after validation finds work to build.
-    let existing = directory
-        .is_dir()
-        .then(|| request.keyed_session(&inputs, &interrupt));
+    // Lock a warm workspace before discovery. Create a new directory only
+    // after validation finds work to build.
+    let workspace = directory.is_dir().then(|| request.lock());
+    let paths = request.discover(
+        paths,
+        workspace.as_ref().and_then(|result| result.as_ref().ok()),
+    )?;
+    let inputs = ProgramSources::read_paths(&paths)?;
+    let open = |workspace| request.keyed_session(workspace, &inputs, &interrupt);
+    let existing = workspace.map(|result| result.and_then(open));
     if let Some(Ok((session, key))) = &existing
         && let Some(previous) = &session.previous
         && let Some(cases) = previous.test_inventory(key)
@@ -218,7 +219,7 @@ fn prepare(
         if previous.tests_reusable(&session.workspace, key, &selected.stems())
             && let Some(description) = session
                 .toolchain
-                .prepared(&session.cache, &session.toolchain_key)
+                .prepared(&session.workspace.cache, &session.toolchain_key)
         {
             hgl_driver::progress::build_reused();
             interrupt.finish().map_err(build_error)?;
@@ -235,7 +236,7 @@ fn prepare(
         return Ok(selected.plan(Vec::new()));
     }
     let (session, key) = existing
-        .unwrap_or_else(|| request.keyed_session(&inputs, &interrupt))
+        .unwrap_or_else(|| request.lock().and_then(open))
         .map_err(build_error)?;
     session.begin().map_err(build_error)?;
     let description = session

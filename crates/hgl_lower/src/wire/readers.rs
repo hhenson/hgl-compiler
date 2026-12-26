@@ -5,8 +5,10 @@ use super::reads::reader_chain;
 use super::{Reading, reader_inner, reader_operand};
 use crate::calls::runtime_arguments;
 use crate::instances::Instances;
-use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, walk_statements};
-use hgl_analyser::{Detail, Phase, Program, Type};
+use hgl_analyser::hir::{
+    Body, Callee, Expr, ExprKind, NodeMut, Stmt, Value, walk_statement_nodes_mut, walk_statements,
+};
+use hgl_analyser::{Constant, ConstantValue, Detail, Phase, Program, Type};
 use std::collections::BTreeMap;
 
 type InstanceKey = (usize, usize, Option<String>);
@@ -16,8 +18,55 @@ type InstanceKey = (usize, usize, Option<String>);
 // lowering. The printer receives only the selected reads.
 #[derive(PartialEq)]
 struct Variant {
-    forms: Vec<Expr>,
+    forms: Vec<Form>,
     reads: Vec<Reading>,
+}
+
+/// The full operand shape, with float literals compared as constants.
+#[derive(PartialEq)]
+struct Form {
+    shape: Stmt,
+    floats: Vec<Constant>,
+}
+
+impl Form {
+    fn of(value: &Expr) -> Self {
+        let mut shape = Stmt::Expr(value.clone());
+        let mut floats = Vec::new();
+        // The mutable HIR walk starts at a slice of statements.
+        take_floats(std::slice::from_mut(&mut shape), &mut floats);
+        Self { shape, floats }
+    }
+}
+
+/// Move float literals from a copy of the HIR into its constant identity
+/// in traversal order, leaving their positions in the shape (GEN-13, UNIT-13).
+pub(crate) fn take_floats(statements: &mut [Stmt], floats: &mut Vec<Constant>) {
+    walk_statement_nodes_mut(statements, &mut |node| {
+        let NodeMut::Expression(expression) = node else {
+            return;
+        };
+        let callee = match &mut expression.kind {
+            ExprKind::Literal(Value::Float(value)) => {
+                // GEN-13, UNIT-13: Constant equality matches NaNs and
+                // distinguishes the two signed zeros. The shape retains
+                // each literal's position while the value is compared here.
+                floats.push(Constant {
+                    text: String::new(),
+                    value: ConstantValue::Float(*value),
+                });
+                *value = 0.0;
+                return;
+            }
+            ExprKind::Call { callee, .. } => callee,
+            ExprKind::StaticCallable(callee) => callee.as_mut(),
+            _ => return,
+        };
+        // The HIR walk follows call arguments, with anonymous bodies separate.
+        if let Callee::Anonymous(function) = callee {
+            take_floats(&mut function.body.statements, floats);
+        }
+    });
 }
 
 /// Physical input variants used by calls in the program, including
@@ -153,7 +202,7 @@ fn node_reads(
                 parameter,
                 reads: reader_chain(&argument.value),
             };
-            Some((argument.value.clone(), reading))
+            Some((Form::of(&argument.value), reading))
         })
         .unzip();
     let suffix = instance.map(|instance| instance.suffix.clone());

@@ -23,7 +23,7 @@
 //! it is read") is a function that gives a reference to one value, made
 //! the first time it is read.
 
-use hgl_analyser::hir::{Body, Expectations, ExprKind, Raise, walk_statements};
+use hgl_analyser::hir::{Body, Expectations};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::optimise::constant_with_bytes;
@@ -183,23 +183,10 @@ impl Emitter<'_> {
     ) -> Option<()> {
         let mut scope = Scope::with_names(self.program, body, local_names.clone());
         scope.result = result.cloned();
-        let mut propagates = false;
-        let mut returned = |expression: &hgl_analyser::hir::Expr| {
-            propagates |= matches!(
-                expression.kind,
-                ExprKind::Raised {
-                    raise: Raise::Return,
-                    ..
-                } | ExprKind::NullRead {
-                    raise: Raise::Return,
-                    ..
-                }
-            );
-        };
-        walk_statements(&body.statements, &mut returned);
+        let mut propagation = scope.propagation();
         if let Some((expectations, _)) = guarded {
             for line in &expectations.lines {
-                line.condition.walk(&mut returned);
+                line.condition.walk(&mut |expr| propagation.observe(expr));
             }
         }
         let raising = Raising::of(result);
@@ -209,7 +196,9 @@ impl Emitter<'_> {
                 emitter.guards(expectations, &guards, names, raising, depth, text);
             }
         };
-        if propagates && let Some(Type::Result { error, .. }) = result {
+        if (propagation.result || propagation.nullable)
+            && let Some(Type::Result { error, .. }) = result
+        {
             let error = self.written_type(error, at)?;
             let library = runtime::NAMESPACE;
             // ERR-5: only a contextual return becomes the function's

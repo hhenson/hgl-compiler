@@ -13,6 +13,7 @@
 //! it", so either is held to its type as any connection is.
 
 use crate::hir::TypePackArgument;
+use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Type};
 
 /// True when a connection of `given` is taken by a temporal place of
@@ -39,22 +40,40 @@ pub(crate) fn crosses(
 impl Type {
     /// The type under a `?` that marks a temporal input or a field
     /// that may be left out; any other type as it is. TYPE-14: on a
-    /// type that is no ordinary value, `rolling_window<f64, 5>?`,
-    /// `atomic<Quote>?`, `signal?`, the `?` "just means the value can be
-    /// omitted", and is no part of what is given or published. The
-    /// analyser and a target both ask this here, so that they agree.
+    /// type that is no ordinary value, such as `atomic<Quote>` or
+    /// `dict<str, atomic<Quote>>`, the `?` marks omission and is no part
+    /// of what is given or published. The analyser and a target both call
+    /// this so that binding and schema selection agree.
     pub fn omission_removed(&self) -> &Type {
+        self.omission_removed_with(&stays_atomic)
+    }
+
+    /// TYPE-14: the same shape check with the caller's proof that an
+    /// atomic payload will remain atomic.
+    pub(crate) fn omission_removed_with(&self, atomic: &impl Fn(&Type) -> bool) -> &Type {
         match self {
-            Type::Nullable(inner)
-                if matches!(
-                    **inner,
-                    Type::Signal | Type::Atomic(_) | Type::RollingWindow { .. }
-                ) =>
-            {
-                inner
-            }
+            Type::Nullable(inner) if non_ordinary_shape(inner, atomic) => inner,
             other => other,
         }
+    }
+}
+
+/// TYPE-12: a list, dictionary or tuple with a non-ordinary child is
+/// non-ordinary. Dictionary keys are ordinary, and a delta is ordinary
+/// regardless of its operand. Named types require their declarations.
+fn non_ordinary_shape(ty: &Type, atomic: &impl Fn(&Type) -> bool) -> bool {
+    match ty {
+        Type::Signal | Type::RollingWindow { .. } => true,
+        // TYPE-9: an unresolved atomic payload can normalize to a scalar,
+        // so it cannot decide that the enclosing `?` only marks omission.
+        Type::Atomic(payload) => atomic(payload),
+        Type::List { element, .. } | Type::Dict { value: element, .. } => {
+            non_ordinary_shape(element, atomic)
+        }
+        Type::Tuple(elements) => elements
+            .iter()
+            .any(|element| non_ordinary_shape(element, atomic)),
+        _ => false,
     }
 }
 

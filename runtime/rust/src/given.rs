@@ -75,7 +75,7 @@ impl RunClock {
 }
 
 /// What a report names where the clock itself panics, outside any node.
-const CLOCK: &NodeDesc = &NodeDesc {
+pub(crate) const CLOCK: &NodeDesc = &NodeDesc {
     name: "clock",
     at: Place {
         file: "<run>",
@@ -155,9 +155,20 @@ impl Given {
         Given { store, ..self }
     }
 
+    /// Can the system interpret this run's absolute deadlines (CRUN-5)?
+    pub(crate) fn uses_system_clock(&self) -> bool {
+        self.real_time && matches!(self.clock, RunClock::Computer(_))
+    }
+
     /// The time on the wall clock, or `None` in a simulation, where there is none.
     pub(crate) fn wall_clock(&self) -> Option<Time> {
         self.real_time.then(|| self.clock.get().utc())
+    }
+
+    /// The default start, before any node can report a clock panic (CRUN-1).
+    pub(crate) fn default_start(&self) -> Result<Time, Failure> {
+        caught(|| self.wall_clock().unwrap_or(crate::NEVER + 1))
+            .map_err(|said| Failure::panicked(said, CLOCK, Phase::Start))
     }
 
     /// From now on it notes when a cycle begins.
