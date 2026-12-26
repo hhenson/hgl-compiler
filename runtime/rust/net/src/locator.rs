@@ -1,1 +1,155 @@
-//! Who serves a name: registration, lookup and takeover.
+//! Who serves a name (hgl-compiler#3534, hgl_std#127 and #134).
+//!
+//! The engine supplies authenticated process starts and fresh sessions. Open
+//! both ends with the same [`Peer`], drain `poll(now)` after each input, and
+//! call `tick` at the deadline. A close discards that session's traffic. The
+//! next session repeats registrations and lookups and takes a new snapshot
+//! of each watch. Register once per service per process start.
+//!
+//! A restart forgets the directory. Its caller reserves a strictly increasing
+//! epoch before starting it. This keeps even a grant issued after recovery
+//! above a missing owner's number. During collection we reconcile verified
+//! reports first and hold fresh claims and watch snapshots. A partitioned
+//! owner can still serve old callers until they learn of a higher grant.
+//! Use [`Fence`] at receivers. This alone cannot serialise external effects.
+//!
+//! The liveness check goes directly to the advertised serving graph, including
+//! when its discovery session is down. A heartbeat cannot answer it. Only a
+//! matched answer strictly before expiry wins. Competing claims queue in
+//! arrival order and each gets its own check. Losing the locator never stops
+//! a service (owner, hgl_std#127, 26 Dec).
+//!
+//! Discovery messages have per-session sequence numbers and cumulative
+//! acknowledgements. Retry gaps in order. A slow reader exhausting its window
+//! loses just that session and must take a new snapshot. Names are bounded
+//! for the lifetime of each part. Settings are prototype values.
+
+mod client;
+mod directory;
+mod messages;
+
+use crate::{Error, Grant, ProcessId, SessionId, Time};
+pub use client::{Client, Notice};
+pub use directory::{Action, Locator};
+use std::time::Duration;
+
+/// Limits and timings for both ends of discovery.
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    /// Distinct names per directory, watcher or client.
+    pub names: usize,
+    /// Concurrent processes, also bounding claimants per name.
+    pub peers: usize,
+    /// Unacknowledged messages per direction and session.
+    pub window: usize,
+    /// UTF-8 bytes in one service name or advertised endpoint.
+    pub text: u32,
+    /// Time to collect reports before new grants.
+    pub collect: Duration,
+    /// Upper bound on the caller-sampled delay before replay.
+    pub spread: Duration,
+    /// Silence before sending a heartbeat.
+    pub heartbeat: Duration,
+    /// Inbound silence before closing the discovery session.
+    pub dead: Duration,
+    /// Retry interval for discovery messages and the second direct check.
+    pub retry: Duration,
+    /// Maximum time to answer the direct check.
+    pub check: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            names: 256,
+            peers: 64,
+            window: 512,
+            text: 512,
+            collect: Duration::from_secs(5),
+            spread: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(2),
+            dead: Duration::from_millis(6250),
+            retry: Duration::from_millis(500),
+            check: Duration::from_secs(1),
+        }
+    }
+}
+
+impl Settings {
+    fn validate(self) -> Result<Self, Error> {
+        if self.window == 0
+            || self.retry.is_zero()
+            || self.check.is_zero()
+            || self.heartbeat.is_zero()
+            || self.dead <= self.heartbeat
+        {
+            return Err(Error::Malformed("locator settings"));
+        }
+        Ok(self)
+    }
+
+    fn field(self, value: &str) -> Result<(), Error> {
+        if value.is_empty() {
+            return Err(Error::Malformed("empty locator field"));
+        }
+        if value.len() > self.text as usize {
+            return Err(full(value.len(), self.text as usize));
+        }
+        Ok(())
+    }
+}
+
+fn full(asked: usize, limit: usize) -> Error {
+    Error::TooLong {
+        asked: asked as u64,
+        limit: limit as u64,
+    }
+}
+
+/// Authenticated discovery session, unique even across restarts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Peer {
+    /// The client process start.
+    pub process: ProcessId,
+    /// The agreed session with the locator.
+    pub session: SessionId,
+}
+
+/// One service instance. The address is a direct route to that process.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Owner {
+    /// The serving process start.
+    pub process: ProcessId,
+    /// The locator's never-reused number.
+    pub grant: Grant,
+    /// The advertised endpoint.
+    pub address: String,
+}
+
+/// Highest verified grant and process for one name. Keep across reconnects.
+#[derive(Clone, Debug, Default)]
+pub struct Fence(Option<(Grant, ProcessId)>);
+
+impl Fence {
+    /// Observe an authenticated binding. Reject regressions and impostors.
+    pub fn accept(&mut self, process: ProcessId, grant: Grant) -> bool {
+        if grant.0 == 0
+            || self
+                .0
+                .is_some_and(|(g, p)| grant < g || (grant == g && process != p))
+        {
+            return false;
+        }
+        self.0 = Some((grant, process));
+        true
+    }
+}
+
+/// What to do next on a discovery session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Traffic {
+    /// Send one complete message.
+    Send(Peer, Vec<u8>),
+    /// Stop using this session and close it.
+    Close(Peer),
+}
