@@ -771,16 +771,23 @@ impl Template {
                 plan.levels.add(frame.due(), reader);
             }
         }
+        // CTRL-2. Reserve for all returning members while the time index
+        // is still empty, before the first start inserts a deadline.
+        // For sparse joins member_hosts ends at the highest started slot,
+        // excluding any trailing keys still waiting for a match.
+        if !self.sources.is_empty() {
+            let frames = if match_slots {
+                own.member_hosts.len()
+            } else {
+                own.members.len()
+            };
+            own.hints
+                .reserve_for_flip(plan.nodes(), plan.starts.len(), frames);
+        }
         let member = &mut own.members[slot as usize];
         let number = number(slot, member.generation);
         #[cfg(test)]
         crate::trial::starts(number);
-        // CTRL-2. Size through the highest started slot. Unmatched keys
-        // of a sparse join need no timer storage of their own.
-        if !self.sources.is_empty() {
-            own.hints
-                .reserve_for_flip(plan.nodes(), plan.starts.len(), slot as usize + 1);
-        }
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         cx.walk = turn.walk;
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {

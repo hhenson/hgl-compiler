@@ -14,7 +14,9 @@ use crate::common::members::{
 use crate::common::timed::Sum;
 use crate::common::waits::{Earliest, PastAlarm};
 use crate::common::{Alone, START, Ticks};
-use hgl_engine::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wire, Wiring, stored};
+use hgl_engine::{
+    Alarm, Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Time, Timer, Wire, Wiring, stored,
+};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -356,13 +358,106 @@ fn first_member_alarms_on_return() {
 }
 
 fn check_alarms(w: Wiring, result: Wire<i64>, before: (hgl_engine::Time, i64)) {
-    let last = count_flips(
+    let (last, _) = count_flips(
         w,
         result,
         before,
         &[(26, Some(99)), (27, Some(5)), (31, Some(-5))],
     );
     assert_eq!(last, 31, "a superseded hint must not wake the graph");
+}
+
+stored! { struct Delays { initial: Time, earlier: Time } }
+stored! { struct AlarmSink { alarm: Alarm } }
+
+impl Piece for AlarmSink {
+    const DESC: &'static NodeDesc = &desc("alarm sink", 103);
+    const STARTS: bool = true;
+    const SINK: bool = true;
+    type Consts = Delays;
+    type In = (i64,);
+    type Out = ();
+
+    fn init(_: &Delays) -> Result<Self, Fault> {
+        Ok(Self {
+            alarm: Alarm::new(),
+        })
+    }
+
+    fn timer(&mut self) -> Option<Timer<'_>> {
+        Some(Timer::Alarm(&mut self.alarm))
+    }
+
+    fn start(&mut self, delays: &Delays, cx: &mut Cx<'_>) -> Result<(), Fault> {
+        self.alarm.after(delays.initial, cx, Self::DESC.at)
+    }
+
+    fn run(
+        &mut self,
+        delays: &Delays,
+        (x,): (In<'_, i64>,),
+        _: &mut Out<'_, ()>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if x.modified() {
+            self.alarm.after(delays.earlier, cx, Self::DESC.at)?;
+        }
+        Ok(())
+    }
+}
+
+fn alarm_sinks(w: &mut Wiring, x: Wire<i64>, initial: [Time; 8], earlier: [Time; 8]) {
+    for (initial, earlier) in initial.into_iter().zip(earlier) {
+        w.node::<AlarmSink>(Delays { initial, earlier }, (x,));
+    }
+}
+
+/// CTRL-2, TIME-11. At START + 1 these deadlines hash to consecutive
+/// buckets across the end of the table. Removing all sixteen can leave
+/// deleted buckets even though the index is empty.
+#[test]
+fn clustered_alarms_on_return() {
+    let initial = [23, 27, 31, 33, 38, 64, 79, 103];
+    let earlier = [6, 7, 9, 10, 11, 12, 15, 21];
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (2, false), (3, true)]);
+    let held = w.replay(vec![(0, 5)]);
+    let other = w.replay(vec![(0, 99)]);
+    let result = w.if_else(
+        IF,
+        side,
+        |a| {
+            let x = a.outer(held);
+            alarm_sinks(a, x, initial, earlier);
+            x
+        },
+        |b| b.outer(other),
+    );
+    check_cluster(w, result, 5, earlier);
+}
+
+/// CTRL-2, TIME-11. The same cluster in a larger index, with three
+/// members starting in turn. The first start fills the index in part.
+#[test]
+fn clustered_member_alarms_on_return() {
+    let initial = [65, 70, 72, 78, 92, 114, 125, 132];
+    let earlier = [13, 18, 20, 24, 26, 30, 45, 52];
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (2, false), (3, true)]);
+    let d = dict(&mut w, vec![(0, vec![Set(1, 1), Set(2, 1), Set(3, 1)])]);
+    let result = map_counts(&mut w, side, d, Some(99), |m, _, x| {
+        alarm_sinks(m, x, initial, earlier);
+        m.node::<Counted>((), (x,))
+    });
+    check_cluster(w, result, 3, earlier);
+}
+
+fn check_cluster(w: Wiring, result: Wire<i64>, value: i64, earlier: [Time; 8]) {
+    let mut checks = vec![(2, Some(99)), (3, Some(value))];
+    checks.extend(earlier.map(|delay| (3 + delay, Some(value))));
+    let (last, cycles) = count_flips(w, result, (1, value), &checks);
+    assert_eq!(last, 3 + earlier[7]);
+    assert_eq!(cycles, 2 + checks.len(), "stale deadline woke the graph");
 }
 
 /// CTRL-2, TIME-11. Two timers per member. One wakes after four
@@ -459,9 +554,10 @@ fn count_flips(
     result: Wire<i64>,
     before_flip: (hgl_engine::Time, i64),
     flips: &[(hgl_engine::Time, Option<i64>)],
-) -> hgl_engine::Time {
+) -> (Time, usize) {
     w.result(result);
     let mut last = 0;
+    let mut cycles = 0;
     let before = Cell::new(super::counts());
     let mut measured = Vec::with_capacity(flips.len());
     drive(
@@ -470,6 +566,7 @@ fn count_flips(
         |time, result: In<'_, i64>| {
             let made = super::counts() - before.get();
             last = time;
+            cycles += 1;
             if time == before_flip.0 {
                 assert_eq!(result.value(), Some(&before_flip.1));
             }
@@ -487,5 +584,5 @@ fn count_flips(
         measured.iter().all(|(_, made)| made.allocations == 0),
         "{measured:?}"
     );
-    last
+    (last, cycles)
 }
