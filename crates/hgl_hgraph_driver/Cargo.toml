@@ -23,6 +23,7 @@ hgl_lower.workspace = true
 hgl_runner.workspace = true
 hgl_source.workspace = true
 object.workspace = true
+same-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

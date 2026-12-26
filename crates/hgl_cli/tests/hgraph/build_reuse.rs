@@ -1969,6 +1969,100 @@ fn ninja_stops_when_hgl_is_killed() {
     assert_eq!(ninja.calls(), 2);
 }
 
+/// #3456, RUN-1: neither launch may consume a source as its result file.
+/// Moving the application out of the way restores the ordinary publication.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn application_launches_preserve_both_explicit_inputs() {
+    if !sdk_named() {
+        return;
+    }
+    for (name, result, command) in [
+        (
+            "run-input",
+            "out/results/app-demo-app.run.txt",
+            &["run", "--target", "hgraph", "--keep", "out"][..],
+        ),
+        (
+            "debug-input",
+            "out/results.txt",
+            &[
+                "build",
+                "--target",
+                "hgraph",
+                "--debug",
+                "--application",
+                "demo.app",
+                "--format",
+                "json",
+                "--out",
+                "out",
+            ][..],
+        ),
+    ] {
+        let root = scratch(name);
+        let source = write(&root, "stamped.hgl", SOURCE);
+        let app = write(&root, result, APP);
+        let invoke = |application: &str| {
+            Command::new(env!("CARGO_BIN_EXE_hgl"))
+                .current_dir(&root)
+                .env(super::common::PROGRESS, "off")
+                .args(command)
+                .args(["stamped.hgl", application])
+                .output()
+                .unwrap()
+        };
+        let rejected = invoke(result);
+        assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+        assert_eq!(fs::read(&app).unwrap(), APP.as_bytes());
+        let stderr = text(&rejected.stderr);
+        assert_eq!(rejected.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("would overwrite input"), "{stderr}");
+        assert!(rejected.stdout.is_empty());
+
+        let moved = root.join("app.hgl");
+        fs::rename(app, &moved).unwrap();
+        let stdout = success(invoke("app.hgl"));
+        if command[0] == "run" {
+            assert!(stdout.contains("Z  51\n"), "{stdout}");
+        } else {
+            let description: Value = serde_json::from_str(&stdout).unwrap();
+            let launch = &description["debugLaunch"];
+            let output = Command::new(launch["executable"].as_str().unwrap())
+                .args(
+                    launch["arguments"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_str().unwrap()),
+                )
+                .current_dir(launch["workingDirectory"].as_str().unwrap())
+                .envs(
+                    launch["environment"]
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .map(|(k, v)| (k, v.as_str().unwrap())),
+                )
+                .output()
+                .unwrap();
+            let record = success(output);
+            assert!(
+                record
+                    .lines()
+                    .any(|line| line.starts_with("published ") && line.ends_with("Z 51")),
+                "{record}"
+            );
+            assert_eq!(
+                fs::read(launch["arguments"][0].as_str().unwrap()).unwrap(),
+                record.as_bytes()
+            );
+        }
+        assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+        assert_eq!(fs::read(moved).unwrap(), APP.as_bytes());
+    }
+}
+
 /// The new debug command builds the requested workspace and reports an
 /// executable with HGL line mappings for its debugger (RUN-1).
 #[test]

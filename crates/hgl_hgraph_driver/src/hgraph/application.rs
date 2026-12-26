@@ -31,6 +31,7 @@ use std::thread;
 use std::time::Duration;
 
 use hgl_driver::progress::{self, Phase};
+use hgl_driver::tree::SourcePath;
 use hgl_hgraph::application_stem;
 
 use super::build::Workspace;
@@ -185,18 +186,47 @@ pub(super) fn debug_path(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("debug launch path is not UTF-8: {}", path.display()))
 }
 
+/// An explicit source can have any extension (#3456). Check file identity
+/// before removing an old result or telling the debugger to truncate it.
+fn check_results(results: &Path, roots: &[SourcePath]) -> Result<(), String> {
+    match fs::metadata(results) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", results.display())),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(format!("{} is not a regular file", results.display()));
+        }
+        Ok(_) => {}
+    }
+    let result = same_file::Handle::from_path(results)
+        .map_err(|error| format!("{}: {error}", results.display()))?;
+    for root in roots {
+        let input = same_file::Handle::from_path(&root.path)
+            .map_err(|error| format!("{}: {error}", root.path.display()))?;
+        if result == input {
+            return Err(format!(
+                "application results at {} would overwrite input {}",
+                results.display(),
+                root.path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The launch description consumed by a native debugger, of a build that
 /// links `hgraph`.
 pub(super) fn debug_launch(
     workspace: &Workspace,
+    roots: &[SourcePath],
     path: &str,
     libraries: Libraries,
     hgraph: &Hgraph,
 ) -> Result<DebugLaunch, String> {
-    let results = debug_path(&workspace.directory.join("results.txt"))?;
+    let results = workspace.directory.join("results.txt");
+    check_results(&results, roots)?;
     DebugLaunch::new(
         &workspace.application(path),
-        vec![results, "--debug-console".to_string()],
+        vec![debug_path(&results)?, "--debug-console".to_string()],
         &libraries,
         hgraph,
     )
@@ -207,16 +237,17 @@ pub(super) fn debug_launch(
 /// asked, and reads what became of the run from the results it writes.
 pub(super) fn launch(
     workspace: &Workspace,
+    roots: &[SourcePath],
     path: &str,
     libraries: &Libraries,
     stop: &Stop,
 ) -> RanApplication {
     let stem = application_stem(path);
     let relative = format!("results/{stem}.run.txt");
-    let results = workspace
-        .directory
-        .join("results")
-        .join(format!("{stem}.run.txt"));
+    let results = workspace.directory.join(&relative);
+    if let Err(reason) = check_results(&results, roots) {
+        return RanApplication::NotRun(reason);
+    }
     // What an earlier run recorded is not this run's.
     let cleared = match fs::remove_file(&results) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -348,7 +379,49 @@ fn unescaped(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{RanApplication, read_run, unescaped};
+    use super::*;
+    use crate::hgraph::sdk::Build;
+
+    /// #3456: even without an executable, launch used to unlink its second
+    /// input before spawn failed. A debugger would also truncate a hard link.
+    #[test]
+    fn application_results_cannot_replace_an_explicit_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let source = root.join("stamped.hgl");
+        let app = root.join("results/app-demo-app.run.txt");
+        fs::create_dir(root.join("results")).unwrap();
+        fs::write(&source, "module demo.stamped").unwrap();
+        fs::write(&app, "application demo.app").unwrap();
+        let roots = [
+            SourcePath::given(source.clone()),
+            SourcePath::given(app.clone()),
+        ];
+        let run = launch(&workspace, &roots, "demo.app", &None, &Stop::new());
+        assert!(
+            matches!(run, RanApplication::NotRun(reason) if reason.contains("would overwrite input"))
+        );
+        assert_eq!(fs::read(&app).unwrap(), b"application demo.app");
+
+        let debug = root.join("results.txt");
+        fs::hard_link(&app, &debug).unwrap();
+        let hgraph = Hgraph {
+            build: Build::Debug,
+            sdk: root.into(),
+            deps: root.into(),
+            debug_sources: None,
+            found: String::new(),
+            tag_mismatch: None,
+        };
+        let launch = debug_launch(&workspace, &roots, "demo.app", None, &hgraph);
+        assert!(matches!(launch, Err(reason) if reason.contains("would overwrite input")));
+        assert_eq!(fs::read(&source).unwrap(), b"module demo.stamped");
+        assert_eq!(fs::read(&app).unwrap(), b"application demo.app");
+        fs::remove_file(&debug).unwrap();
+        fs::write(&debug, "previous result").unwrap();
+        assert!(debug_launch(&workspace, &roots, "demo.app", None, &hgraph).is_ok());
+    }
 
     #[test]
     fn the_hosts_text_reads_back() {

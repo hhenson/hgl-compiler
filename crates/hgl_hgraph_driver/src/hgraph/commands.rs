@@ -462,7 +462,13 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
     ran(
         &app.path,
         hgl_hgraph::TARGET,
-        application::launch(&build.workspace, &app.path, &libraries, &stop),
+        application::launch(
+            &build.workspace,
+            request.roots,
+            &app.path,
+            &libraries,
+            &stop,
+        ),
     )
 }
 
@@ -498,6 +504,7 @@ fn legacy_debug(
         .map_err(build_error)?;
     let launch = application::debug_launch(
         &session.workspace,
+        request.roots,
         &app.path,
         sdk::library_path(&description),
         session.toolchain.hgraph(),
@@ -646,6 +653,7 @@ fn build_description(
     {
         let launch = application::debug_launch(
             workspace,
+            &arguments.roots,
             path,
             sdk::library_path(&built.description),
             hgraph,
