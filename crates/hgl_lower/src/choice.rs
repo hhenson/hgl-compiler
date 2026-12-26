@@ -11,16 +11,16 @@
 //! An arm and a block share the graph's locals: what they hold is lowered
 //! here, statement by statement, each with what is bound where it stands.
 
-use hgl_analyser::hir::{
-    Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
-};
+use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
 use hgl_diagnostics::Location;
 
-use crate::graphs::{alternative_statements, may_return, parts, returning, switch_cases_cover};
+use crate::graphs::{
+    alternative_statements, anonymous_captures, may_return, parts, returning, switch_cases_cover,
+};
 use crate::reasons;
 use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
-use crate::wire::{Builder, Operand, Unwritten, Wired};
+use crate::wire::{Builder, Operand, Unwritten};
 
 /// `if n > 0 { .. } else { .. }`, `switch n { .. }` over an ordinary value
 /// (CTRL-1, CTRL-11, CTRL-15).
@@ -75,7 +75,12 @@ pub struct Block {
 
 /// `statement`, an `if`, a `switch` or a block over ordinary values, as the
 /// step it is. `None` for any other.
-pub(crate) fn statement(site: &Site, statement: &Stmt, in_value: bool) -> Option<Step> {
+pub(crate) fn statement(
+    site: &Site,
+    statement: &Stmt,
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
+    in_value: bool,
+) -> Option<Step> {
     match statement {
         Stmt::Switch {
             selector,
@@ -86,6 +91,7 @@ pub(crate) fn statement(site: &Site, statement: &Stmt, in_value: bool) -> Option
             site,
             (statement, selector, *at),
             (cases, default.as_deref()),
+            case_reads,
             in_value,
         ))),
         Stmt::Expr(
@@ -153,6 +159,7 @@ fn switch(
     site: &Site,
     (statement, selector, at): (&Stmt, &Expr, Location),
     (cases, default): (&[Case], Option<&[Stmt]>),
+    case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Choice {
     let on = statement::ordinary(site, selector);
@@ -168,7 +175,7 @@ fn switch(
         let statements = hoisted_body(statements, &hoisted, site.locals);
         Arm {
             key,
-            body: statement::run(&site, &statements, in_value).0,
+            body: statement::run_with_case_reads(&site, &statements, case_reads, in_value).0,
             gives: None,
         }
     };
@@ -285,20 +292,17 @@ fn gives(
     statements: &[Stmt],
     given: Option<&Expr>,
 ) -> (Vec<Statement>, Operand) {
-    let (mut body, bound) = statement::run(site, statements, false);
+    let (mut body, bound) = statement::run_with_tail(site, statements, given, false);
+    let refused = statement::result_after_case_refusal(&mut body);
     let site = Site {
         bound: &bound,
         ..*site
     };
     let mut last = Builder::new(&site);
-    let (at, from) = match given {
-        Some(given) => (given.at, last.taken(given, &value.ty)),
-        None => {
-            let silent = Wired::Silent {
-                ty: value.ty.clone(),
-            };
-            (value.at, last.push(value.at, silent, &value.ty, false))
-        }
+    let at = given.map_or(value.at, |given| given.at);
+    let from = match given.filter(|_| !refused) {
+        Some(given) => last.taken(given, &value.ty),
+        None => last.silent(at, &value.ty),
     };
     body.push(Statement {
         at,
@@ -336,7 +340,7 @@ impl Arm {
 /// less those a `switch` around it has declared, `hoisted`.
 pub fn outliving(statement: &Stmt, statements: &[Stmt], hoisted: &[LocalId]) -> Vec<LocalId> {
     let mut bound = Vec::new();
-    case_bindings(std::slice::from_ref(statement), &mut bound);
+    case_bindings(std::slice::from_ref(statement), false, &mut bound);
     bound.retain(|local| {
         !hoisted.contains(local)
             && mentions(statements, *local) > mentions(std::slice::from_ref(statement), *local)
@@ -344,26 +348,26 @@ pub fn outliving(statement: &Stmt, statements: &[Stmt], hoisted: &[LocalId]) -> 
     bound
 }
 
-/// The locals `statements` declare, each once: a case's own bindings,
-/// and those of the cases of an ordinary `switch` nested in it, which
-/// bind in the block around the outer `switch` too (UNIT-12: a case has
-/// no scope of its own). A `switch` over a connection is a child graph
-/// of its own (CTRL-15), whose bindings are `selection`'s.
-fn case_bindings(statements: &[Stmt], out: &mut Vec<LocalId>) {
+/// Collects declarations in the same lexical scope, including nested cases
+/// (UNIT-12). Ordinary switches hoist only through other ordinary switches.
+/// A temporal switch's escape check also looks through child graphs (CTRL-15)
+/// and includes store bindings introduced by an injection (FN-9, CAP-6).
+pub(crate) fn case_bindings(statements: &[Stmt], include_temporal: bool, out: &mut Vec<LocalId>) {
     for statement in statements {
         match statement {
             Stmt::Declare { local, .. } => out.push(*local),
+            Stmt::Inject { local, .. } if include_temporal => out.push(*local),
             Stmt::Switch {
                 selector,
                 cases,
                 default,
                 ..
-            } if !selector.is_connection() => {
+            } if include_temporal || !selector.is_connection() => {
                 for case in cases {
-                    case_bindings(&case.body, out);
+                    case_bindings(&case.body, include_temporal, out);
                 }
                 if let Some(default) = default {
-                    case_bindings(default, out);
+                    case_bindings(default, include_temporal, out);
                 }
             }
             _ => {}
@@ -412,19 +416,8 @@ fn mentions(statements: &[Stmt], local: LocalId) -> usize {
         {
             found += 1;
         }
-        Node::Expression(expression) => {
-            // The capture list names locals in this body. The anonymous
-            // function's own body uses a separate local table.
-            let callee = match &expression.kind {
-                ExprKind::Call { callee, .. } => callee,
-                ExprKind::StaticCallable(callee) => callee.as_ref(),
-                _ => return,
-            };
-            if let Callee::Anonymous(function) = callee
-                && function.captures.contains(&local)
-            {
-                found += 1;
-            }
+        Node::Expression(expression) if anonymous_captures(expression).contains(&local) => {
+            found += 1;
         }
         _ => {}
     });
