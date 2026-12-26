@@ -548,6 +548,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("lookup.rs", [0, 2, 0, 0]),
     ("store_keys.rs", [0, 0, 0, 1]),
     ("values.rs", [0, 2, 0, 0]),
+    ("values/attribute_reads.rs", [1, 0, 0, 0]),
     ("values/call_checks.rs", [3, 0, 0, 0]),
     ("values/calls.rs", [2, 0, 0, 0]),
     ("values/children.rs", [4, 0, 0, 0]),
