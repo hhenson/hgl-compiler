@@ -1245,3 +1245,65 @@ fn callback_context_keeps_independent_tuple_parameters() {
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-2b, GEN-5, GEN-6b, EXPR-5, EXPR-9, TYPE-10: even when the first
+/// literal fits the peer, the next can have a typed member or a different
+/// length. The candidate can still take the peer as any.
+#[test]
+fn callback_context_checks_every_argument_for_the_same_generic() {
+    let checked = module(concat!(
+        "operator rows<T>(f: const fn(T) -> i64, x: T, y: T, z: T) -> i64\n",
+        "impl const fn rows<V, W>(f: const fn(list<tuple<V, W>>) -> i64, x: list<tuple<V, W>>, y: list<tuple<V, W>>, z: any) -> i64 => f(x)\n",
+        "const fn nested(v: i64, items: list<tuple<f64, f64>, 1>) -> i64 => rows(fn(p) => 10, [(1, 2)], [(1, v)], items)\n",
+        "operator sizes<T>(f: const fn(T) -> i64, x: T, y: T, z: T) -> i64\n",
+        "impl const fn sizes<V>(f: const fn(list<V>) -> i64, x: list<V>, y: list<V>, z: any) -> i64 requires V == i64 => f(x)\n",
+        "const fn lengths(items: list<f64, 1>) -> i64 => sizes(fn(a) => 42, [1], [1, 2], items)\n",
+        "operator pairs<T>(f: const fn(T) -> i64, x: T, y: T, z: T) -> i64\n",
+        "impl const fn pairs<V, W>(f: const fn(tuple<V, W>) -> i64, x: tuple<V, W>, y: tuple<V, W>, z: any) -> i64 => f(x)\n",
+        "const fn plain(v: i64) -> i64 => pairs(fn(p) => 10, (1, 2), (1, v), (2.5, 3.5))\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b, EXPR-5, EXPR-9, FN-17: an empty sequence or null needs its
+/// own context and says nothing about the other tuple member.
+#[test]
+fn callback_context_keeps_peers_beside_untyped_tuple_members() {
+    let checked = module(concat!(
+        "operator pick<T, U>(f: const fn(T) -> bool, x: tuple<T, U>, y: T, z: U) -> bool\n",
+        "impl const fn pick<T, U>(f: const fn(T) -> bool, x: tuple<T, U>, y: T, z: U) -> bool requires T == f64 => f(y)\n",
+        "const fn empty_list() -> bool => pick(fn(a) => true, (1, []), 2.5, [\"ok\"])\n",
+        "operator maybe<T, U>(f: const fn(T) -> bool, x: tuple<T, U?>, y: T, z: U) -> bool\n",
+        "impl const fn maybe<T, U>(f: const fn(T) -> bool, x: tuple<T, U?>, y: T, z: U) -> bool requires T == f64 => f(y)\n",
+        "const fn absent() -> bool => maybe(fn(a) => true, (1, null), 2.5, \"ok\")\n",
+        "operator pick_pack<T, U, ...Ps>(f: const fn(T, ...{Ps}) -> bool, x: tuple<T, U>, y: T, z: U) -> bool\n",
+        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, x: tuple<T, U>, y: T, z: U) -> bool requires T == f64 => f(y)\n",
+        "const fn reflected() -> bool => pick_pack(fn(a) => a == 2.5, (1, []), 2.5, [\"ok\"])\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-5, EXPR-5, EXPR-9, TYPE-10: without an any candidate, wrong
+/// lengths, entry syntax and typed integer members still reject.
+#[test]
+fn callback_context_rejects_incompatible_inputs_without_a_fallback() {
+    for (parameters, arguments) in [
+        ("items: list<f64, 2>", "[1], items"),
+        ("items: dict<str, f64>", "[(\"a\", 1)], items"),
+        ("items: set<tuple<str, i64>>", "[\"a\": 1], items"),
+        ("v: i64", "(1, v), (2.5, 3.5)"),
+    ] {
+        let checked = module(&format!(
+            "operator same<T>(f: const fn(T) -> i64, x: T, y: T) -> i64\n\
+             impl const fn same<T>(f: const fn(T) -> i64, x: T, y: T) -> i64 => f(x)\n\
+             const fn bad({parameters}) -> i64 =>\n\
+                 same(fn(a) => 42, {arguments})\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:1 operator/operator.no_candidate GEN-5"],
+            "{arguments}: {}",
+            checked.report
+        );
+    }
+}

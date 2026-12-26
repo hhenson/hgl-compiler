@@ -634,9 +634,9 @@ impl<'a> Typer<'a> {
         (Some(inferred), literal_only)
     }
 
-    /// GEN-2b, FN-17: check the peer's binding against the argument that
-    /// first supplied this generic. Keep the other bindings from that
-    /// reading so a literal-only U in tuple<T, U> cannot decide T too.
+    /// GEN-2b, FN-17: the peer must type every masked argument that
+    /// supplies this generic. Keep the other bindings from the probe
+    /// so a literal-only U in tuple<T, U> cannot decide T too.
     fn types_callback_literals(
         &mut self,
         public: &Signature,
@@ -646,42 +646,46 @@ impl<'a> Typer<'a> {
         index: usize,
         decided: &Argument,
     ) -> bool {
-        for (slot, parameter) in public.parameters.iter().enumerate() {
+        let bindings: Vec<_> = public
+            .generics
+            .iter()
+            .zip(by_literal)
+            .enumerate()
+            .filter_map(|(i, (generic, value))| {
+                let value = if i == index { decided } else { value.as_ref()? };
+                Some((generic.at, value))
+            })
+            .collect();
+        let mut matched = false;
+        for argument in probe {
+            let Some(slot) = argument.key.public_parameter(public) else {
+                continue;
+            };
             let Some(mask) = masked[slot].filter(|ty| !whole(ty)) else {
                 continue;
             };
-            let Some(argument) = probe
-                .iter()
-                .find(|arg| arg.key.public_parameter(public) == Some(slot))
-            else {
-                continue;
-            };
+            let pattern = &public.parameters[slot].ty;
             let mut found = vec![None; public.generics.len()];
-            super::unification::infer(&parameter.ty, argument.ty(), &public.generics, &mut found);
+            super::unification::infer(pattern, argument.ty(), &public.generics, &mut found);
             if found[index].is_none() {
                 continue;
             }
-            let bindings: Vec<_> = public
-                .generics
-                .iter()
-                .zip(by_literal)
-                .enumerate()
-                .filter_map(|(i, (generic, value))| {
-                    let value = if i == index { decided } else { value.as_ref()? };
-                    Some((generic.at, value))
-                })
-                .collect();
-            let expected = substitute_within(&parameter.ty, &bindings);
+            matched = true;
+            let expected = substitute_within(pattern, &bindings);
+            if !types_literals(&expected, argument.ty(), mask) {
+                return false;
+            }
             // EXPR-9, TYPE-10: only the written brackets tell whether
             // entries are pairs and whether the fixed length is right.
-            return whole(argument.ty())
-                && types_literals(&expected, mask)
-                && (!argument
-                    .ty()
-                    .any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false)
-                    || self.fits_argument_place(argument, &expected, true));
+            if argument
+                .ty()
+                .any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false)
+                && !self.fits_argument_place(argument, &expected, true)
+            {
+                return false;
+            }
         }
-        false
+        matched
     }
 
     /// Reads the arguments of a named call in source order, against what
@@ -2955,55 +2959,63 @@ fn mask_literals(ty: &Type, values: &[&Expr]) -> Type {
     masked.unwrap_or_else(|| ty.clone())
 }
 
-/// GEN-2b, EXPR-5: in the mask of a whole argument, only an integer
-/// literal leaves a hole. A typed i64 keeps its type. A nullable value
-/// keeps its '?' even where an ordinary read could remove it (TYPE-14).
+/// GEN-2b, EXPR-5: a part already unknown in the probe, such as [] or
+/// null, gave no type. Only a part made unknown by masking is an integer
+/// literal. Typed integers and nullable values keep their types (TYPE-14).
 /// The caller checks the bracket syntax and list length (EXPR-9, TYPE-10).
-fn types_literals(decided: &Type, literal: &Type) -> bool {
-    match (decided, literal) {
-        (Type::Scalar(Scalar::I64 | Scalar::F64), Type::Unknown) => true,
-        (Type::Nullable(decided), Type::Nullable(literal)) => types_literals(decided, literal),
-        (Type::Nullable(decided), literal) => types_literals(decided, literal),
-        (Type::Tuple(decided), Type::Tuple(literal)) => {
-            decided.len() == literal.len()
+fn types_literals(decided: &Type, probed: &Type, mask: &Type) -> bool {
+    match (decided, probed, mask) {
+        (_, Type::Unknown, _) => true,
+        (Type::Scalar(Scalar::I64 | Scalar::F64), _, Type::Unknown) => true,
+        (Type::Nullable(decided), Type::Nullable(probed), Type::Nullable(mask)) => {
+            types_literals(decided, probed, mask)
+        }
+        (Type::Nullable(decided), _, _) => types_literals(decided, probed, mask),
+        (Type::Tuple(decided), Type::Tuple(probed), Type::Tuple(mask)) => {
+            decided.len() == probed.len()
                 && decided
                     .iter()
-                    .zip(literal)
-                    .all(|(decided, literal)| types_literals(decided, literal))
+                    .zip(probed)
+                    .zip(mask)
+                    .all(|((decided, probed), mask)| types_literals(decided, probed, mask))
         }
         (
             Type::List { element, size },
             Type::List {
-                element: literal,
-                size: literal_size,
+                element: probed,
+                size: actual,
             },
-        ) => (literal_size.is_none() || size == literal_size) && types_literals(element, literal),
-        (
+            Type::List { element: mask, .. },
+        ) => (actual.is_none() || size == actual) && types_literals(element, probed, mask),
+        (Type::Set(decided), Type::Set(probed), Type::Set(mask))
+        | (
             Type::Set(decided),
-            Type::Set(literal)
-            | Type::List {
-                element: literal,
+            Type::List {
+                element: probed,
                 size: None,
             },
-        ) => types_literals(decided, literal),
+            Type::List { element: mask, .. },
+        ) => types_literals(decided, probed, mask),
         (
             Type::Dict { key, value },
             Type::List {
-                element,
+                element: probed,
                 size: None,
             },
+            Type::List { element: mask, .. },
         ) => {
-            matches!(&**element, Type::Tuple(parts) if matches!(parts.as_slice(), [k, v]
-                if types_literals(key, k) && types_literals(value, v)))
+            let (Type::Tuple(parts), Type::Tuple(masks)) = (&**probed, &**mask) else {
+                return false;
+            };
+            matches!((parts.as_slice(), masks.as_slice()), ([k, v], [mk, mv])
+                if types_literals(key, k, mk) && types_literals(value, v, mv))
         }
         (
             Type::Dict { key, value },
-            Type::Dict {
-                key: literal_key,
-                value: literal_value,
-            },
-        ) => types_literals(key, literal_key) && types_literals(value, literal_value),
-        _ => decided == literal,
+            Type::Dict { key: k, value: v },
+            Type::Dict { key: mk, value: mv },
+        ) => types_literals(key, k, mk) && types_literals(value, v, mv),
+        _ => decided == probed,
     }
 }
 
