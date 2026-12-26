@@ -17,11 +17,12 @@ analyser: partial
 
 lowering: done
 
-- Graph and lifted inputs and the arguments held for a run retain the parameter's `const` mark, including on defaults (FN-6, EXPR-2).
+- Graph and lifted inputs and the arguments held for a run retain the parameter's `const` mark, including on defaults (FN-6, EXPR-2). A `capture` or `map` parent reads that mark by the child's input position (ERR-7, MAP-1).
 
-hgraph: done
+hgraph: partial
 
-- A constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). Tested by `bytes_in_blocks` and `constant_arguments`.
+- During composition a constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). This includes a default converted from a fixed list and a scalar native call that leaves out an argument. Tested by `constant_arguments`.
+- Value calls and hooks use the same runtime scope (`bytes_in_blocks`). A fixed-list default converted to an unsized list in a value call still misses it (#3005).
 
 ## FN-2
 

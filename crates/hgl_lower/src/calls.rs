@@ -11,10 +11,31 @@
 pub use hgl_analyser::call_inputs::*;
 
 use crate::optimise::{constant_with_bytes, reads_no_parameter};
-use crate::wire::Operand;
+use crate::wire::{Operand, Wire, Wired};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Stmt};
 use hgl_analyser::{Detail, Program, Type};
 use hgl_diagnostics::Location;
+use std::collections::BTreeSet;
+
+impl Wire {
+    /// ERR-7, MAP-1, FN-1: positions the parent supplies to a callback's
+    /// `const` parameters. Use the child input number, since a named
+    /// argument or an injected key can change the parameter order.
+    pub fn constant_inputs(&self) -> BTreeSet<usize> {
+        let call = match &self.what {
+            Wired::Call { call } => call.as_ref(),
+            Wired::Lifted { lifted } => &lifted.call,
+            _ => return BTreeSet::new(),
+        };
+        call.inputs
+            .iter()
+            .filter_map(|input| match input.from {
+                Ok(Operand::Input { index }) if input.constant.is_some() => Some(index),
+                _ => None,
+            })
+            .collect()
+    }
+}
 
 impl Operand {
     /// FN-1, TYPE-24: the type and place of an argument to a `const`
@@ -22,12 +43,23 @@ impl Operand {
     /// input has already been evaluated where it was held.
     pub fn constant_configuration(&self, program: &Program) -> Option<(&Type, Location)> {
         let expr = match self {
-            Operand::Value { value } => &value.value,
-            Operand::Default { value, .. } => &value.value,
+            Operand::Value { value } if reads_no_parameter(&value.value) => &value.value,
+            // UNIT-7, UNIT-8: a checked default has its own scope. In
+            // particular the iteration binding that converts a fixed list
+            // to an unsized one (TYPE-10) reads no enclosing parameter.
+            Operand::Default { value, .. } => {
+                let mut generic = false;
+                value.value.walk(&mut |part| {
+                    generic |= matches!(part.kind, ExprKind::GenericValue { .. });
+                });
+                if generic {
+                    return None;
+                }
+                &value.value
+            }
             _ => return None,
         };
-        (configuration_with_bytes(program, expr) && reads_no_parameter(expr))
-            .then_some((&expr.ty, expr.at))
+        configuration_with_bytes(program, expr).then_some((&expr.ty, expr.at))
     }
 }
 
@@ -57,10 +89,48 @@ fn configuration_with_bytes(program: &Program, value: &Expr) -> bool {
             callee, arguments, ..
         } if let Some(result) = simple_result(program, callee) => {
             // Look through one body only, even if the helper calls itself.
-            constant_with_bytes(program, result) || arguments.iter().any(|arg| needs(&arg.value))
+            expression_with_bytes(program, result) || arguments.iter().any(|arg| needs(&arg.value))
         }
-        _ => constant_with_bytes(program, value),
+        _ => expression_with_bytes(program, value),
     }
+}
+
+/// FN-1, UNIT-8: an ordinary scalar native call can read bytes in an
+/// omitted default. That expression is absent from the call's children.
+/// Treat a computed default conservatively without expanding a recursive
+/// chain of defaults.
+fn expression_with_bytes(program: &Program, value: &Expr) -> bool {
+    if constant_with_bytes(program, value) {
+        return true;
+    }
+    let mut found = false;
+    value.walk(&mut |part| {
+        if !found
+            && let ExprKind::Call {
+                callee, arguments, ..
+            } = &part.kind
+            && let Some((module, index)) = callee.declaration()
+            && let Detail::Callable(signature) = &program.modules[module].details[index]
+        {
+            for (slot, parameter) in signature.parameters.iter().enumerate() {
+                if arguments.iter().any(|arg| arg.parameter == Some(slot)) {
+                    continue;
+                }
+                if let Some(LeftOut::Default(default)) = left_out(program, callee, slot, parameter)
+                    && !matches!(
+                        default.kind,
+                        ExprKind::Literal(_)
+                            | ExprKind::EnumMember { .. }
+                            | ExprKind::Constant { .. }
+                    )
+                {
+                    found = true;
+                    break;
+                }
+            }
+        }
+    });
+    found
 }
 
 /// A helper that evaluates just its return expression. Defaults and guards

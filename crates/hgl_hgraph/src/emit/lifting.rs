@@ -533,6 +533,7 @@ impl Emitter<'_> {
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut outer = vec![WIRING.to_string()];
         let (producers, call) = capture.child.call();
+        let constants = call.constant_inputs();
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.
@@ -561,6 +562,12 @@ impl Emitter<'_> {
                     "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
                 ));
                 let configured = printer.supply(self, scope, &input.from);
+                let configured = match &input.from {
+                    Ok(value) if constants.contains(&index) => {
+                        self.constant_operand(value, configured)?
+                    }
+                    _ => configured,
+                };
                 let argument = super::configuration::given(
                     program,
                     ty,
