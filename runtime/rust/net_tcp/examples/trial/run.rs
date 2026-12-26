@@ -207,32 +207,43 @@ fn session(caller: bool, server: ProcessId) -> io::Result<Session> {
 }
 
 fn protocol(
-    stream: &mut TcpStream,
+    addr: SocketAddr,
+    listener: Option<&TcpListener>,
     traffic: Traffic,
     mut session: Session,
     epoch: Instant,
-) -> io::Result<Protocol> {
-    let attempt = if traffic.caller {
+) -> io::Result<(TcpStream, Protocol)> {
+    let (stream, attempt, accepted_at) = if let Some(listener) = listener {
+        let mut stream = accept(listener)?;
+        let accepted_at = Time(epoch.elapsed());
+        let mut bytes = [0; 48];
+        exchange(&mut stream, &mut bytes, false)?;
+        (
+            stream,
+            Attempt::decode(&bytes).map_err(invalid)?,
+            accepted_at,
+        )
+    } else {
         session.tick(Time(epoch.elapsed()), 0).map_err(invalid)?;
         let Some(Event::Dial(a)) = session.poll() else {
             return Err(io::Error::other("dial not due"));
         };
-        exchange(stream, &mut a.encode(), true)?;
-        a
-    } else {
-        let mut bytes = [0; 48];
-        exchange(stream, &mut bytes, false)?;
-        Attempt::decode(&bytes).map_err(invalid)?
+        let mut stream = connect(addr)?;
+        exchange(&mut stream, &mut a.encode(), true)?;
+        (stream, a, Time(epoch.elapsed()))
     };
     session
-        .opened(Time(epoch.elapsed()), attempt)
+        .opened(Time(epoch.elapsed()), attempt, accepted_at)
         .map_err(invalid)?;
-    Ok(Protocol {
-        session,
-        attempt,
-        epoch,
-        traffic,
-    })
+    Ok((
+        stream,
+        Protocol {
+            session,
+            attempt,
+            epoch,
+            traffic,
+        },
+    ))
 }
 
 fn suite(
@@ -248,11 +259,6 @@ fn suite(
     );
     for plain in [false, true] {
         for load in [Load::Orders, Load::Deltas, Load::Images, Load::Held] {
-            let mut stream = if let Some(l) = listener {
-                accept(l)?
-            } else {
-                connect(addr)?
-            };
             println!(
                 "{} {} {load:?}",
                 if caller { "caller" } else { "server" },
@@ -261,10 +267,16 @@ fn suite(
             let (result, _, peak) = hgl_alloc_count::measure(|| -> io::Result<()> {
                 let traffic = Traffic::new(caller, load, seconds as usize * 1000);
                 if plain {
+                    let stream = if let Some(l) = listener {
+                        accept(l)?
+                    } else {
+                        connect(addr)?
+                    };
                     measure(stream, &mut Plain::new(traffic), seconds, deadline)?;
                 } else {
-                    let mut ep = protocol(
-                        &mut stream,
+                    let (stream, mut ep) = protocol(
+                        addr,
+                        listener,
                         traffic,
                         session(caller, ProcessId(2))?,
                         Instant::now(),
@@ -324,10 +336,10 @@ pub(super) fn main() -> io::Result<()> {
                 .args(["serve", "127.0.0.1:0", &args[2]])
                 .stdout(Stdio::piped())
                 .spawn()?;
-            let mut pipe = child.stdout.take().unwrap();
+            let mut pipe = io::BufReader::new(child.stdout.take().unwrap());
             let mut line = String::new();
             use std::io::BufRead;
-            io::BufReader::new(&mut pipe).read_line(&mut line)?;
+            pipe.read_line(&mut line)?;
             let addr = line.trim().parse().map_err(|_| usage())?;
             let result = suite(addr, None, seconds, 2 * MS);
             if result.is_err() {

@@ -28,9 +28,9 @@ pub(super) fn serve(addr: SocketAddr, start: ProcessId) -> io::Result<()> {
     let epoch = Instant::now();
     let mut pair = session(false, start)?;
     loop {
-        let mut stream = accept(&listener)?;
-        let mut ep = protocol(
-            &mut stream,
+        let (stream, mut ep) = protocol(
+            addr,
+            Some(&listener),
             Traffic::new(false, Load::Orders, 0),
             pair,
             epoch,
@@ -83,13 +83,7 @@ impl Drop for Server {
 }
 
 fn answer(addr: SocketAddr, pair: Session, epoch: Instant) -> io::Result<(Driver, Protocol)> {
-    let mut stream = connect(addr)?;
-    let mut ep = protocol(
-        &mut stream,
-        Traffic::new(true, Load::Orders, 0),
-        pair,
-        epoch,
-    )?;
+    let (stream, mut ep) = protocol(addr, None, Traffic::new(true, Load::Orders, 0), pair, epoch)?;
     let mut driver = Driver::new(stream)?;
     // The warm-up is itself a checked 32-byte request and answer.
     drive(&mut driver, &mut ep, Instant::now() + SETUP, true)?;

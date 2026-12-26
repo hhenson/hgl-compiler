@@ -102,7 +102,7 @@ impl Endpoint for Protocol {
         }
         let n = self
             .session
-            .write(t, self.attempt, block, |id: ChannelId, out| {
+            .prepare(t, self.attempt, block, |id: ChannelId, out| {
                 self.traffic.fill(id, out)
             })
             .map_err(invalid)?;
@@ -110,8 +110,12 @@ impl Endpoint for Protocol {
         Ok(n)
     }
 
-    fn sent(&mut self, _: usize) -> io::Result<()> {
-        Ok(())
+    fn sent(&mut self, bytes: usize) -> io::Result<()> {
+        let now = Time(self.epoch.elapsed());
+        self.session
+            .written(now, self.attempt, bytes)
+            .map_err(invalid)?;
+        self.events(now)
     }
 }
 
