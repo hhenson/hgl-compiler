@@ -1652,6 +1652,17 @@ impl Emitter<'_> {
                 "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
                 ns = runtime::NAMESPACE,
             ));
+        } else {
+            // TYPE-18, TYPE-8, TYPE-9: a struct that holds a `Type` has no
+            // temporal form and no delta, but an `any` or an abstract struct
+            // may hold it, and the library writes its value and its name.
+            traits.push_str(&self.type_named_traits(
+                index,
+                &qualified,
+                None,
+                &specialized,
+                &parameters[..read.generics.len()],
+            ));
         }
         layout.traits = traits;
         self.piece.is_type = true;

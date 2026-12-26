@@ -71,6 +71,8 @@ mod made;
 mod negative_indices;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
+#[path = "emit/out_places.rs"]
+mod out_places;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]

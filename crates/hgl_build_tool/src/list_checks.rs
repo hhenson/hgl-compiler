@@ -192,6 +192,11 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_rust",
+        program: Program::Test("boundary"),
+        tests: &["no_source_reads_an_expression_or_a_callee"],
+    },
+    Check {
+        krate: "hgl_rust",
         program: Program::Test("runtime"),
         tests: &["the_carried_crates_have_the_dependencies_their_manifests_name"],
     },

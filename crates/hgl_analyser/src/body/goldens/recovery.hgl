@@ -9,4 +9,7 @@ const fn missing(a: i64) -> i64 {
 
 const fn extra(a: i64) -> i64 => g(a, %) + a[1 2] + (a b)
 
+# EXPR-35: a slice is a gap until the analyser types it (#2936).
+const fn part_of(xs: list<i64>) -> list<i64> => xs[1::2]
+
 fn half(

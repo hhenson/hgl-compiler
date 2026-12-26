@@ -6,6 +6,7 @@ mod adaptors;
 mod assembly;
 mod binds;
 mod body_tree;
+mod channel_lengths;
 mod channels;
 mod core;
 mod corpus;

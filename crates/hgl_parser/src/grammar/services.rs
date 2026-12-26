@@ -290,7 +290,7 @@ impl Parser<'_> {
         if !self.at(Ident) {
             return false;
         }
-        let qualified = self.nth(1) == ColonColon && self.nth(2) == Ident && !self.nl_at(1);
+        let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
         if !matches!(self.nth(after), LBrace | Lt) {
             return false;

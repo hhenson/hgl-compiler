@@ -53,6 +53,13 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
 | natives | Value natives in `hgl_value_rules`; a library's own in `native/rust/<module>.rs` beside a generated `<module>.decl.rs`; natives with `unsafe` of their own are a crate without the `forbid` | [S] |
 | generated | One crate per HGL module, opt 0 in dev: pieces, value functions, wiring, descriptions. `#![forbid(unsafe_code)]`, which refuses `unsafe impl`: `Stored` is written by a `macro_rules!` of the engine that checks each field. No `static`, derive, proc macro or `format!` | [S] |
 
+**As built (R2.1, hgl-compiler#3097).**
+- A module's crate has its path as its name, `.` as `_` and `_` as `_1`: `a.b_c` is `a_b_1c`. A name that Rust, a carried crate or
+  another module has gets a `_` at its end, and so does an HGL name inside a crate that Rust or the generated code has a use for.
+- A call names its function with a path, `crate::f` or `::other_crate::f`, so no local hides it. The tests of a module are in its
+  `pub mod tests`, away from its functions. A connection with no name in HGL is `temp0`, `temp1` within its statement.
+- Rust compiles no call of a function that is not there: what reaches a form not written is left out with it, and a test says which.
+
 ## 4. Shared lowering and the node IR [D 7] [S]
 **Behaviour.** A move of a decision into lowering leaves the hgraph target's C++ byte for byte, temporary numbers
 included; a change of C++ text is a pull request of its own. Test: C++ goldens, `compare-emit.sh`, a falling count of
@@ -490,6 +497,10 @@ disk is the recording. The reader's connector polls through the loop.
 
 ## 17. Record, replay, checkpoint, operations
 `record` and `replay` are core's HGL; the engine has its own for scalars until slice 3 and one case then runs both.
+The engine's `replay` (R2.2, hgl-compiler#3098) is one node, generic over the type, with no input. Its `const` is the list of cells,
+each the time since the start and the value; `_` is no cell. In `start` it asks for the wake of the first, and with each value it
+publishes for that of the next: one hint, no allocation in a tick, no wake for an empty list. The list is `Cells<T>`, the one
+`Stored` type that owns a list for a `const`; the plan holds it and drops it. The test host reads the result after each cycle, in place of `record`.
 Every input not fixed by T passes the tap, which can log `(T, channel, count taken)`: a real-time run replays over
 that log and the kept queues. A checkpoint is kept possible (`init` apart from `restore`, all named by path), not
 built. Operations: static descriptions, a status page and an event ring written by the graph thread, in the walk only.

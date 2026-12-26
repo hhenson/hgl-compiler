@@ -136,6 +136,56 @@ test coll_4_remove_value_and_state {
     assert eval drop_from_set_state(day: ["mon", "sat", "sun"]) == [2, 1, 0]
 }
 
+# TYPE-1: an unstable key fails alike in a container never filled, one that
+# `remove` emptied, which equals it, and one with an entry (hgl-compiler#3134).
+# The key is a struct that holds the `any`: a call of a native candidate with an
+# `any` of its own is not written yet.
+struct Key {
+    held: any
+}
+
+const fn stable() -> Key => Key(held: "a")
+
+const fn unstable() -> Key => Key(held: 1.5)
+
+const fn removed(values: dict<Key, i64>, key: Key) -> dict<Key, i64> {
+    var rest = values
+    remove(rest, key)
+    return rest
+}
+
+const fn removed_member(values: set<Key>, key: Key) -> set<Key> {
+    var rest = values
+    remove(rest, key)
+    return rest
+}
+
+test type_1_unstable_keys_fail_in_an_empty_container {
+    let none: dict<Key, i64> = {:}
+    let one: dict<Key, i64> = {stable(): 1}
+    let emptied = removed(one, stable())
+    assert emptied == none
+    assert !has(none, stable())
+    assert has(one, stable())
+    assert raises("key.unstable") { has(none, unstable()) }
+    assert raises("key.unstable") { has(emptied, unstable()) }
+    assert raises("key.unstable") { has(one, unstable()) }
+    assert raises("key.unstable") { removed(none, unstable()) }
+    assert raises("key.unstable") { removed(emptied, unstable()) }
+    assert raises("key.unstable") { removed(one, unstable()) }
+
+    let no_members: set<Key> = {,}
+    let member: set<Key> = {stable(),}
+    let cleared = removed_member(member, stable())
+    assert cleared == no_members
+    assert raises("key.unstable") { has(no_members, unstable()) }
+    assert raises("key.unstable") { has(cleared, unstable()) }
+    assert raises("key.unstable") { has(member, unstable()) }
+    assert raises("key.unstable") { removed_member(no_members, unstable()) }
+    assert raises("key.unstable") { removed_member(cleared, unstable()) }
+    assert raises("key.unstable") { removed_member(member, unstable()) }
+}
+
 test coll_5_lifted_len_and_has {
     # COLL-5: both traces of `listed`
     assert eval listed(
@@ -213,7 +263,7 @@ fn collection_operations_run_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.ends_with(
-            "rejection cases: 4 passed, 0 failed\nexecutable cases: 4 passed, 0 failed, 0 not run\n"
+            "rejection cases: 4 passed, 0 failed\nexecutable cases: 5 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );
