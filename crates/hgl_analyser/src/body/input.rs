@@ -83,7 +83,7 @@ impl ParsedFile {
 }
 
 /// One silent parser result for the bundled core (UNIT-11). Only the green
-/// tree crosses threads. Each attachment has its own root and file ID.
+/// tree crosses threads. Each attachment has its own root and the same supplied id.
 #[derive(Debug)]
 pub struct CoreInput {
     source: Arc<hgl_source::SourceFile>,

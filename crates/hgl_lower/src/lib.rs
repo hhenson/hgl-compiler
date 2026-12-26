@@ -84,6 +84,7 @@ pub mod services;
 pub mod simple;
 mod sinks;
 pub mod statement;
+pub mod store;
 pub mod types;
 pub mod wire;
 pub mod writes;

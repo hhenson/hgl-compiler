@@ -13,8 +13,10 @@
 //! order, its tests, its store and run statements, directly invoked
 //! anonymous functions and its `instantiate` instances. A location is
 //! written `@file:start..end`, the file's [`hgl_source::FileId`] and the
-//! byte span. A payload is its derived `Debug` text, broken over lines
-//! where it is wider than [`WIDTH`]. Nothing printed is a pointer or the
+//! byte span. A supplied file is written `sK`, where K is its zero-based
+//! position in the bundle, both in locations and in the module's file list.
+//! A payload is its derived `Debug` text, broken over lines where it is
+//! wider than [`WIDTH`]. Nothing printed is a pointer or the
 //! iteration order of a hash table: the one hash map printed is sorted
 //! first, and every other record holds vectors, B-tree sets and plain
 //! values only.
@@ -29,9 +31,19 @@
 use std::fmt::{Debug, Write};
 
 use hgl_diagnostics::Location;
+use hgl_source::FileId;
 
 use crate::instance::InstanceInputs;
 use crate::program::{Module, Program};
+
+/// In the module's list of files, print just the id as in a location.
+struct DumpFile(FileId);
+
+impl Debug for DumpFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 /// The widest a payload line is before it is broken at its outer brackets.
 const WIDTH: usize = 100;
@@ -64,7 +76,7 @@ fn dump_module(out: &mut String, program: &Program, index: usize, module: &Modul
     let files: Vec<_> = module
         .files
         .iter()
-        .map(|file| (file.file.index(), file.part.as_deref()))
+        .map(|file| (DumpFile(file.file), file.part.as_deref()))
         .collect();
     field(out, "files", &files);
     field(out, "prelude_names", &module.prelude_names);
@@ -325,12 +337,12 @@ fn field(out: &mut String, label: &str, value: &dyn Debug) {
 
 /// A location as `@file:start..end`.
 fn short(at: Location) -> String {
-    format!("@{}:{}..{}", at.file.index(), at.span.start, at.span.end)
+    format!("@{}:{}..{}", at.file, at.span.start, at.span.end)
 }
 
 /// A sort key for a location: file, then start, then end.
-fn key(at: Location) -> (usize, u32, u32) {
-    (at.file.index(), at.span.start, at.span.end)
+fn key(at: Location) -> (FileId, u32, u32) {
+    (at.file, at.span.start, at.span.end)
 }
 
 /// Rewrites each derived `Debug` of a `Location`, and then of a bare
@@ -363,8 +375,16 @@ fn replace_numbers(text: &str, parts: &[&str], write: impl Fn(&[&str]) -> String
         let mut numbers = Vec::new();
         let mut whole = true;
         for part in &parts[1..] {
-            let digits = cursor.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 || !cursor[digits..].starts_with(part) {
+            // A supplied FileId has an s before its digits.
+            let prefix = usize::from(
+                numbers.is_empty() && parts[0].ends_with("FileId(") && cursor.starts_with('s'),
+            );
+            let digits = prefix
+                + cursor[prefix..]
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+            if digits == prefix || !cursor[digits..].starts_with(part) {
                 whole = false;
                 break;
             }
@@ -482,6 +502,10 @@ mod tests {
     fn locations_are_short_and_wide_text_is_broken() {
         let text = "Location { file: FileId(2), span: Span { start: 3, end: 9 } } Span { start: 1, end: 4 }";
         assert_eq!(shorten_locations(text), "@2:3..9 1..4");
+        assert_eq!(
+            shorten_locations(&text.replace("FileId(2)", "FileId(s3)")),
+            "@s3:3..9 1..4"
+        );
         let mut out = String::new();
         let wide = format!("A {{ x: \"{}, (\", y: [1, 2] }}", "q".repeat(100));
         layout(&mut out, 0, &wide);
