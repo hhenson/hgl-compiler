@@ -191,17 +191,10 @@ impl Builder<'_, '_> {
                 source,
             });
         }
-        // ERR-17.3: a call is at the name it calls, and the typed call is
-        // where the boundary is.
-        let written = call.at;
-        let call = &Expr {
-            at: named,
-            ..call.clone()
-        };
         let mut child = Builder::new(site);
         let result = signature.result.as_ref().map(|_| &call.ty);
         let target = if lifted {
-            child.lift(call, &given, &[], result, None)?
+            child.lift(call, named, &given, &[], result, None)?
         } else {
             let positions: Vec<_> = given.iter().map(|(pos, _)| *pos).collect();
             child.call(
@@ -211,6 +204,7 @@ impl Builder<'_, '_> {
                     defaults: &[],
                     raw: &raw,
                     widened: &[],
+                    named: Some(named),
                 },
             )?
         };
@@ -221,9 +215,6 @@ impl Builder<'_, '_> {
             unreachable!("the child ends in a call")
         };
         debug_assert_eq!(name.0 as usize, producers.len());
-        if let Wired::Call { call } = &mut last.what {
-            call.site = written;
-        }
         last.gives = result.cloned().map(Output::Returned);
         let gives = last.gives.iter().cloned().collect();
         if matches!(last.what, Wired::Alias { of: Err(_), .. }) {
@@ -232,7 +223,7 @@ impl Builder<'_, '_> {
         let child = Graph {
             captures: Rc::new(captures),
             body: vec![Statement {
-                at: call.at,
+                at: named,
                 steps: child.steps,
                 ends: false,
             }],
@@ -243,7 +234,7 @@ impl Builder<'_, '_> {
             origin,
             inputs,
             child,
-            at: call.at,
+            at: named,
         });
         Ok(self.push(
             value.at,

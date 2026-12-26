@@ -306,6 +306,9 @@ pub struct Held<'a> {
     pub raw: &'a [usize],
     /// Arguments held as a `T` where the parameter is a `T?` (TYPE-14).
     pub widened: &'a [usize],
+    /// ERR-17.3: where a captured call's callable is named, which is where
+    /// that call is. Any other call is where its expression is.
+    pub named: Option<Location>,
 }
 
 /// A call made by a harness or by a child with inputs held already.
@@ -689,7 +692,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                 Ok(Operand::Local { local: *local })
             }
             ExprKind::Call { .. } if expr.is_lifted() => {
-                self.lift(expr, &[], &[], Some(&expr.ty), None)
+                self.lift(expr, expr.at, &[], &[], Some(&expr.ty), None)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } if property(expr).is_none() => self
                 .child(expr)

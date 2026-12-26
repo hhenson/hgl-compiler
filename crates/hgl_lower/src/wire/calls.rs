@@ -44,9 +44,10 @@ impl Order {
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, expr: &Expr, held: Held) -> Result<Operand, Unwritten> {
+        let at = held.named.unwrap_or(expr.at);
         let site = self.site;
         let program = site.program;
-        let unknown = || Unwritten::new(expr.at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
         let ExprKind::Call {
             callee, arguments, ..
         } = &expr.kind
@@ -87,7 +88,7 @@ impl Builder<'_, '_> {
                     if kind == InterfaceKind::Channel {
                         // SVC-12: an adaptor's body gives its call the
                         // instance. Only such a body calls one (SVC-13).
-                        let inputs = ChannelInput::ALL.map(|input| input.parameter(expr.at));
+                        let inputs = ChannelInput::ALL.map(|input| input.parameter(at));
                         taken.parameters.extend(inputs);
                     }
                     signature = taken;
@@ -109,7 +110,7 @@ impl Builder<'_, '_> {
                                     || arg.parameter.is_none_or(|i| i >= declared.parameters.len())
                             }))
                 {
-                    return Ok(self.refused(expr, Unwritten::new(expr.at, &reasons::WIRE_NATIVE)));
+                    return Ok(self.refused(expr, Unwritten::new(at, &reasons::WIRE_NATIVE)));
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(
@@ -117,7 +118,7 @@ impl Builder<'_, '_> {
                             .find_call(program, callee, arguments)
                             .ok_or_else(|| Unwritten {
                                 instance: Some(Box::new((callee.clone(), arguments.clone()))),
-                                ..Unwritten::new(expr.at, &reasons::WIRE_INSTANCE)
+                                ..Unwritten::new(at, &reasons::WIRE_INSTANCE)
                             })?,
                     )
                 } else {
@@ -163,6 +164,7 @@ impl Builder<'_, '_> {
         arguments: &[Argument],
         instance: Option<&Instance>,
     ) -> Result<Operand, Unwritten> {
+        let at = held.named.unwrap_or(expr.at);
         let site = self.site;
         let program = site.program;
         let interface = callee.declaration().and_then(|(module, declaration)| {
@@ -338,7 +340,7 @@ impl Builder<'_, '_> {
                 order.include(timeout);
                 Ok(self.ordinary(timeout))
             } else {
-                self.omitted(expr.at, callee, declared, parameter, &mut order)
+                self.omitted(at, callee, declared, parameter, &mut order)
             };
             inputs[index] = Some(Input::new(index, parameter, from, None));
         }
@@ -354,7 +356,7 @@ impl Builder<'_, '_> {
             graph: self.anonymous(callee),
         };
         Ok(self.push(
-            expr.at,
+            at,
             Wired::Call {
                 call: Box::new(call),
             },

@@ -200,6 +200,7 @@ fn held_inputs_are_named_without_rewiring() {
             defaults: &[5],
             raw: &[],
             widened: &[],
+            named: None,
         },
     )
     .unwrap();
@@ -421,7 +422,8 @@ fn lifted(price: f64) -> f64 => capture(
     halved, price).value
 "#;
     let program = program(&[("m.hgl", source)]);
-    for (graph, callable, line) in [("node", "clipped", 11), ("lifted", "halved", 13)] {
+    for (graph, callable, line, given) in [("node", "clipped", 11, 2), ("lifted", "halved", 13, 1)]
+    {
         let steps = steps(&program, graph);
         let Step::Wire(boundary) = &steps[0] else {
             panic!("the boundary")
@@ -442,19 +444,18 @@ fn lifted(price: f64) -> f64 => capture(
             assert_eq!(program.slice(at), Some(callable));
             assert_eq!(program.line_of(at), Some(line));
         }
-        let inputs = match &call.what {
-            Wired::Call { call } => {
-                // SVC-13: the place that its typed call has.
-                assert_eq!(call.site, boundary.at);
-                &call.inputs
-            }
+        let made = match &call.what {
+            Wired::Call { call } => &**call,
             Wired::Lifted { lifted } => {
                 assert_eq!(program.slice(lifted.at), Some(callable));
-                &lifted.call.inputs
+                &lifted.call
             }
             _ => panic!("a call"),
         };
-        for (position, input) in inputs.iter().enumerate() {
+        // SVC-13: the place that its typed call has.
+        assert_eq!(made.site, boundary.at);
+        assert_eq!(made.inputs.len(), given);
+        for (position, input) in made.inputs.iter().enumerate() {
             assert!(
                 matches!(input.from, Ok(Operand::Input { index }) if index == position),
                 "{:?}",

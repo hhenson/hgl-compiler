@@ -193,7 +193,7 @@ impl Builder<'_, '_> {
             } | ExprKind::OrNull { reader: false, .. }
         ) {
             if input.is_lifted() {
-                return Some(self.lift(input, &[], &[], Some(&value.ty), Some(value)));
+                return Some(self.lift(input, input.at, &[], &[], Some(&value.ty), Some(value)));
             }
             if let ExprKind::Call { callee, .. } = &input.kind
                 && let Some((module, index)) = callee.declaration()
