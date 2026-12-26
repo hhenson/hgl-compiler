@@ -193,8 +193,8 @@ enum Place {
     RefInput,
     /// A node's result marked `ref`.
     RefResult,
-    /// A type of a value function's signature. FN-1 asks an ordinary value
-    /// type of it (`type.not_ordinary`), which is judged of the argument.
+    /// An ordinary input or result of a value function. FN-1 checks the
+    /// argument for `type.not_ordinary` and treats callbacks separately.
     ValueInput,
     /// Any other place.
     Other,
@@ -242,7 +242,10 @@ fn written_types<'p>(
             .nth(index as usize)
     };
     let input = |parameter: &'p Parameter| {
-        let place = if value {
+        // FN-1, FN-17: the callback's own phase governs its inputs.
+        let place = if matches!(parameter.ty, Type::Function(_)) {
+            Place::Other
+        } else if value {
             Place::ValueInput
         } else if parameter.constant {
             Place::Other
@@ -677,14 +680,17 @@ fn miscounted(
 }
 
 /// FN-1, FN-17, GEN-10, TYPE-12: only a temporal function type admits a
-/// signal in its named input pack. Supply the pack directly so callback
-/// matching cannot reject the argument before the instance check (#3193).
+/// signal in its named input pack, whatever the receiver's phase.
+/// Supply the pack directly so callback matching cannot reject the
+/// argument before the instance check (#3193).
 #[test]
 fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
     let program = crate::body::tests::analyse_callback(
         "module m\n\
          fn value<...Ts>(f: const fn(...{Ts}) -> bool) -> bool => true\n\
-         fn temporal<...Ts>(f: fn(...{Ts}) -> bool) -> bool => true\n",
+         fn temporal<...Ts>(f: fn(...{Ts}) -> bool) -> bool => true\n\
+         const fn receiver<...Ts>(f: const fn(...{Ts}) -> bool) -> bool => true\n\
+         const fn accepts<...Ts>(f: fn(...{Ts}) -> bool) -> bool => true\n",
     );
     let reports = |declaration, last| {
         let pack = TypePackArgument::positional(0, vec![Type::Scalar(crate::Scalar::I64), last]);
@@ -698,12 +704,14 @@ fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
         );
         diagnostics
     };
-    assert!(reports(0, Type::Scalar(crate::Scalar::I64)).is_empty());
-    assert!(reports(1, Type::Signal).is_empty());
-    let rejected = reports(0, Type::Signal);
-    assert_eq!(rejected.len(), 1);
-    assert_eq!(
-        rejected.as_slice()[0].code,
-        hgl_diagnostics::Code::Catalogued(codes::SIGNAL_POSITION)
-    );
+    for (value, temporal) in [(0, 1), (2, 3)] {
+        assert!(reports(value, Type::Scalar(crate::Scalar::I64)).is_empty());
+        assert!(reports(temporal, Type::Signal).is_empty());
+        let rejected = reports(value, Type::Signal);
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(
+            rejected.as_slice()[0].code,
+            hgl_diagnostics::Code::Catalogued(codes::SIGNAL_POSITION)
+        );
+    }
 }

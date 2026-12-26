@@ -231,7 +231,8 @@ fn f1(tick: signal? = null) -> f64 => local(tick)
 
 /// FN-16, TYPE-11, TYPE-12: a node cannot mark a signal input or a window
 /// input or result as `ref`. GEN-7p, GEN-10, GEN-17: the outer call supplies
-/// the type or the member selected by the key (#3193).
+/// the type or the member selected by the key, even when only an inferred
+/// pack passes the type on (GEN-1a, #3193).
 #[test]
 fn a_ref_mark_rejects_at_the_call_that_supplies_a_signal_or_window() {
     assert_eq!(
@@ -253,6 +254,9 @@ fn f(w: rolling_window<f64, 3>) -> i64 => optional(w)
 fn g(w: rolling_window<f64, 3>) -> i64 => keyed<1>(w, 1, w)
 fn h(w: rolling_window<f64, 3>) -> f64 => forward(w)[0]
 fn i(w: rolling_window<f64, 3>) -> i64 => relay(w)
+fn relay_key<T>(x: T) -> i64 => keyed<0>(x, x)
+fn good_key(n: i64) -> i64 => relay_key(n)
+fn j(w: rolling_window<f64, 3>) -> i64 => relay_key(w)
 "
         ),
         [
@@ -265,6 +269,7 @@ fn i(w: rolling_window<f64, 3>) -> i64 => relay(w)
             "14:43 function-kind/ref.position",
             "15:43 function-kind/ref.position",
             "16:43 function-kind/ref.position",
+            "19:43 function-kind/ref.position",
         ]
     );
 }
