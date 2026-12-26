@@ -26,6 +26,7 @@
 //! * [`graphs`] writes the body of each graph under `=== graphs`: its
 //!   parameters, what it gives, and each of its statements (#1657). An
 //!   anonymous function's graph follows the call that is made of it.
+//! * [`nodes`] follows the graphs with written nodes and their variants.
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -66,8 +67,11 @@ use crate::wire::{
     Operand, Parent, Parts, Position, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
 };
 
+mod nodes;
 mod services;
 mod tests;
+
+pub use nodes::nodes;
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;

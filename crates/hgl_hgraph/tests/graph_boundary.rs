@@ -10,7 +10,7 @@ use proc_macro2::{Spacing, TokenStream, TokenTree};
 /// before the walk moved (#1657): the one read left names a local that a
 /// child takes as configuration. `keyed.rs` is the node family's, held at its
 /// count until that moves: its walk names every form, so the two of a test of
-/// a value (EXPR-34, #2779) are two more.
+/// a value (EXPR-34, #2779) are two more. The node and scheduling rows start at 169cb154 (#3002).
 const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("graphs.rs", 16, 1),
     ("graphs/children.rs", 0, 0),
@@ -26,6 +26,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 17),
+    ("nodes.rs", 17, 16),
+    ("scheduling.rs", 6, 6),
     ("store.rs", 32, 2),
 ];
 

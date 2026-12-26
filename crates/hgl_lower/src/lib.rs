@@ -128,6 +128,8 @@ pub struct Lowered<'a> {
     /// The body of each graph, whole: a declaration's, an instance's and an
     /// adaptor's (FN-3, #1657). An anonymous function's hangs on its call.
     pub graphs: Graphs,
+    /// Written nodes, their instances and input variants (FN-2, GEN-2, ERR-15).
+    pub nodes: nodes::Nodes,
 }
 
 /// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
@@ -158,6 +160,7 @@ pub fn lower<'a>(
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
+    let nodes = nodes::Nodes::of(program, &instances, &readers);
     let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
     graphs.mark_runs(program, &instances, &mut runs);
@@ -168,6 +171,7 @@ pub fn lower<'a>(
         runs,
         services,
         graphs,
+        nodes,
     }
 }
 

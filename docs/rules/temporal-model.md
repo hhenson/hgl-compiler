@@ -78,7 +78,7 @@ analyser: partial
 
 lowering: partial
 
-- Gives a node's handlers' subscriptions, what wakes each, and what each requires valid (`hgl_lower::nodes`).
+- Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -120,7 +120,7 @@ lowering: partial
   validity requirements common to executable handlers. Other checks stay in
   their handlers.
 - A node's `expect` line that reads an input counts with the handlers by the
-  inputs it reads, and subscribes to none (FN-20, `hgl_lower::nodes::guarded_inputs`).
+  inputs it reads, and subscribes to none (FN-20, `hgl_lower::nodes::Input::required`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

@@ -7,11 +7,11 @@ returns plans that preserve its places and source spans. The first pass
 uses the checked Core string operator and the body's local declarations.
 Further passes belong beside it in `hgl_lower::optimise`.
 
-The one entry is `lower(program, limits, diagnostics) -> Lowered`. The
+The one entry is `lower(program, limits, passes, diagnostics) -> Lowered`. The
 limits are the target's (FN-17); a target's driver supplies them. `Lowered`
 (`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
-its `Runs` and its `Services`.
-A transpiler takes a `&Lowered` and makes neither itself.
+its `Runs`, `Services`, `Graphs` and `Nodes`.
+A transpiler reads these from `&Lowered`.
 
 | Module | What it decides | Rules |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `wire` | Orders graph calls, calls of services (a `Call` of the interface, whose `path` is set aside and whose `timeout` is an input), lifted calls, reads, captures, constants, silent inputs, views and bindings as flat steps. Each temporary has one use. A capture owns a child graph. `Child` selects a member, a position settled at composition or a child to follow. `Made` assembles a fixed list or replaces a member, innermost first. Lowering places a read at the producer, at the consumer or in a separate step. The `hgl_hgraph` boundary test uses `proc-macro2` to count the remaining HIR paths in the printer (#1656). | FN-3, FN-6, FN-7, FN-11, FN-16, EXPR-2, EXPR-7, EXPR-9, EXPR-15, CTRL-14, TIME-9, TIME-10, TYPE-9, TYPE-12, TYPE-14, UNIT-8, ERR-4, ERR-7, ERR-12, ERR-15 |
 | `simple` | An ordinary value that is a literal, with a minus or without, or a local (`Simple`), and the time of a trace's cell that is a `duration` literal (`micros`), for the hgl-rust target, which reads no typed tree. Slice N3 of the node IR replaces it | EXPR-2, LEX-7, UNIT-7, TST-7 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
-| `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
+| `nodes` | The interface, storage, checks and executable hooks of each written node. Also which inputs a `ref` result designates and how | FN-2, FN-16, FN-20, TIME-3 to TIME-10, GEN-2, ERR-15 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` and `bytes` assignments append in place, which concatenations are written as ordered append pieces, and which constant expressions may make a `bytes` | TYPE-1, TYPE-24, EXPR-3 |
 | `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 49 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
@@ -57,6 +57,34 @@ requires is the call of its candidate and what it gives is settled.
 A lifted call's arguments that are connections are its node's inputs,
 and the rest its configuration. The targets read them (compiler issue
 270).
+
+## Written nodes
+
+`Lowered::nodes` holds one `Node` per concrete body and input variant.
+`NodeId` names its declaration, optional instance suffix (GEN-2) and
+optional reader number (ERR-15). Sources and native nodes stay separate.
+Locals keep their body indices and roles. Settings and inputs follow
+the signature. The output may be a reference (FN-16). State and cache
+cells keep their initialisers in source order, before the start hook
+(TIME-5, TIME-6). Injections include the timer and any capability a target
+may decline.
+
+`Work::Handlers` omits handlers that need a timer when none is injected
+(TIME-3). A header selects every input, named inputs or none. The last
+makes `modified([])` true in the body. Mixed selectors remain a refusal
+at the written position, so a target can still report an earlier
+unsupported injection first. `Typed` indexes a hook or initialiser in
+the original body or its instance. The condition positions refer to
+the header's conjuncts.
+
+An input is active if any surviving handler subscribes. A hook that
+calls `activate` marks it switched (END-5). Common validity includes
+only inputs every surviving handler requires and every evaluation check
+reads (TIME-4, FN-20). With no handler it is empty. A reference counts
+only under explicit validity (TIME-10). Each check keeps the typed line
+and its inputs. With none it runs at start. Only infallible conversions
+belong to `Input::reads`. The failure watches for #2157, startup filter,
+loss records, designation and fixed-list observers stay in hgraph.
 
 ## Admission of a run's services
 
@@ -161,17 +189,20 @@ what lowering gives without a target (#1949, #1942 stage 1).
   panic on a broken rule. So `cargo test --workspace` checks every run
   that its fixtures and goldens lower. A release build checks nothing.
   `tests/check.rs` breaks each rule of a run once, and `tests/runs.rs`
-  each rule of a run's plan.
+  each rule of a run's plan. `check::nodes` checks distinct identities,
+  local roles, selectors, timer availability, activity and validity.
+  `tests/check.rs` also breaks each node invariant in turn.
 
 The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
 program, lowered under the default target's limits. It prints nothing
 where analysis or lowering reports an error. Then it prints
 `print::graphs`: the body of each graph, by module, declaration and
 suffix (`=== graphs`). An anonymous function's follows its call.
+`print::nodes` follows with `=== nodes` in identity order, omitting defaults.
 
 Each fixture under `crates/hgl_lower/src/tests/fixtures/` has a golden
 in `crates/hgl_lower/src/tests/goldens/`. A golden holds the fixture's
-`Lowered`, then the body of each graph of module `m`. Renew them with
+`Lowered`, then the graphs and nodes of module `m`. Renew them with
 
 ```sh
 HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden

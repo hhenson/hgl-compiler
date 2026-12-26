@@ -203,6 +203,7 @@ pub(crate) fn module(
         runs,
         services,
         graphs,
+        nodes: &lowered.nodes,
         sites: None,
         called: Vec::new(),
         test: None,
@@ -284,6 +285,8 @@ struct Emitter<'a> {
     services: &'a Services,
     /// The body of each graph, as lowering gives it.
     graphs: &'a Graphs,
+    /// Concrete written nodes including their reader variants (ERR-15).
+    nodes: &'a hgl_lower::nodes::Nodes,
     /// What the body being written calls of services, or what the entry's
     /// call of the run being written does (`services`).
     sites: Option<&'a Sites>,

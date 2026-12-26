@@ -427,3 +427,4 @@
           body inputs [b#2, x#3] configured [] stores [] gives [%0: i64]
             steps
       return: i64 = alias %0 @0:250..281
+=== nodes 0
