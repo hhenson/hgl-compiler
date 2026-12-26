@@ -862,6 +862,22 @@ fn gives_entry(found: Option<&EntryKey>, wanted: Option<&EntryKey>) -> bool {
     found == wanted || matches!(found, None | Some(EntryKey::Parameter(_)))
 }
 
+/// GEN-7a: like a pack selector, a parameter in a child index can
+/// support the fixed index on another branch, subject to fitting.
+fn gives_path(guard: &[WrittenStep], path: &[WrittenStep]) -> bool {
+    guard.len() == path.len()
+        && guard.iter().zip(path).all(|(given, wanted)| {
+            given == wanted
+                || matches!(
+                    (given, wanted),
+                    (
+                        WrittenStep::Constant(ConstantValue::Parameter { .. }),
+                        WrittenStep::Constant(_)
+                    )
+                )
+        })
+}
+
 /// TIME-1, TIME-4: a branch guarding a whole collection with `all_valid`
 /// also admits the immediate child tested on another branch. Preserve
 /// just that child's validity when the two alternatives meet.
@@ -892,11 +908,55 @@ fn gives_deferred_child(
         } if *input == pack => (&[][..], DeferredProof::AllValid),
         _ => return false,
     };
-    (given == proof && guard == path)
-        || (given == DeferredProof::AllValid
-            && ((proof == DeferredProof::Valid
-                && path.split_last().is_some_and(|(_, parent)| parent == guard))
-                || (proof == DeferredProof::Collection && guard == path)))
+    match (given, proof) {
+        (DeferredProof::Valid, DeferredProof::Valid) => gives_path(guard, path),
+        (DeferredProof::AllValid, DeferredProof::Valid) => {
+            path.split_last().is_some_and(|(_, parent)| parent == guard)
+        }
+        (DeferredProof::AllValid, DeferredProof::Collection) => guard == path,
+        _ => given == proof && guard == path,
+    }
+}
+
+/// TIME-4, GEN-7a: with `all_valid(items[0].q) || valid(items[K].q.bid)`,
+/// neither branch spells out the common candidate `items[0].q.bid`.
+/// Try the child at the parent's fixed entry. Every branch must still
+/// support that candidate, and the instance checks the actual K.
+fn deferred_children_at_fixed_entries(paths: &[&[Fact]]) -> Vec<Fact> {
+    let facts = paths.iter().copied().flatten();
+    let mut candidates = Vec::new();
+    for fact in facts.clone() {
+        let Fact::DeferredChildGuard {
+            pack,
+            key: Some(entry @ (EntryKey::Key(_) | EntryKey::FromEnd(_))),
+            path: parent,
+            proof: DeferredProof::AllValid,
+        } = fact
+        else {
+            continue;
+        };
+        for child in facts.clone() {
+            if let Fact::DeferredChildGuard {
+                pack: input,
+                key: None | Some(EntryKey::Parameter(_)),
+                path,
+                proof: DeferredProof::Valid,
+            } = child
+                && input == pack
+                && path
+                    .split_last()
+                    .is_some_and(|(_, prefix)| prefix == parent)
+            {
+                candidates.push(Fact::DeferredChildGuard {
+                    pack: *pack,
+                    key: Some(entry.clone()),
+                    path: path.clone(),
+                    proof: DeferredProof::Valid,
+                });
+            }
+        }
+    }
+    candidates
 }
 
 /// What holds where `paths` meet: each fact that all of them have (ERR-3,
@@ -937,7 +997,8 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
         _ => found == fact,
     };
     let mut met: Vec<&Fact> = Vec::new();
-    for fact in paths.iter().copied().flatten() {
+    let candidates = deferred_children_at_fixed_entries(paths);
+    for fact in paths.iter().copied().flatten().chain(&candidates) {
         let on_each = |path: &&[Fact]| path.iter().any(|found| gives(found, fact));
         if !met.contains(&fact) && paths.iter().all(on_each) {
             met.push(fact);
