@@ -40,14 +40,24 @@ pub enum Said {
 }
 
 /// What `recorded`, the text of a results file, says of each of the
-/// `count` tests of its plan, in the plan's order. A line that names
-/// no test of the plan, or says nothing known, is passed over, and of
-/// the lines that name a test with an outcome the last one counts.
+/// `count` tests of its plan, in the plan's order. Only complete lines
+/// that name a test of the plan and say something known count. Of the
+/// lines that name a test with an outcome the last one counts.
 pub fn read_results(recorded: &str, count: usize) -> Vec<Recorded> {
+    read_results_bytes(recorded.as_bytes(), count)
+}
+
+/// Reads each complete line on its own, so a cut UTF-8 character at the
+/// end of the file cannot discard the lines that came before it.
+pub(crate) fn read_results_bytes(recorded: &[u8], count: usize) -> Vec<Recorded> {
     let mut read = vec![Recorded::default(); count];
-    for line in recorded.split_inclusive('\n') {
-        let whole = line.ends_with('\n');
-        let line = line.trim_end_matches('\n');
+    for line in recorded.split_inclusive(|&byte| byte == b'\n') {
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
+        };
+        let Ok(line) = std::str::from_utf8(line) else {
+            continue;
+        };
         let mut parts = line.splitn(3, ' ');
         let (Some(what), Some(number)) = (parts.next(), parts.next()) else {
             continue;
@@ -58,16 +68,11 @@ pub fn read_results(recorded: &str, count: usize) -> Vec<Recorded> {
         let rest = parts.next().unwrap_or("");
         match what {
             "start" => read[number].started = true,
-            // A line the process stopped in the middle of says nothing.
-            "eval" | "cell" | "ended" | "broke" => {
-                if whole {
-                    read[number].runs.push(if rest.is_empty() {
-                        what.to_string()
-                    } else {
-                        format!("{what} {rest}")
-                    });
-                }
-            }
+            "eval" | "cell" | "ended" | "broke" => read[number].runs.push(if rest.is_empty() {
+                what.to_string()
+            } else {
+                format!("{what} {rest}")
+            }),
             "passed" => read[number].said = Some(Said::Passed),
             "failed" => {
                 let (line, text) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -143,5 +148,29 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_short_outcome_cannot_change_an_earlier_test() {
+        let mut recorded = String::from("start 0\npassed 0\nstart 1\nfailed 1 52 boom\n");
+        for number in 2..10 {
+            use std::fmt::Write as _;
+            writeln!(recorded, "start {number}\npassed {number}").unwrap();
+        }
+        recorded.push_str("start 10\npassed 1");
+        let mut expected = read_results(&recorded, 11);
+        assert_eq!(
+            expected[1].said,
+            Some(Said::Failed {
+                line: Some(52),
+                message: "boom".to_string(),
+            })
+        );
+        assert!(expected[10].started);
+        assert_eq!(expected[10].said, None);
+
+        recorded.push_str("0\n");
+        expected[10].said = Some(Said::Passed);
+        assert_eq!(read_results(&recorded, 11), expected);
     }
 }

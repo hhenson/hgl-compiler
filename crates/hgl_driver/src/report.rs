@@ -136,12 +136,25 @@ pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
     if cases.is_empty() {
         return print_empty_test_selection(false);
     }
+    show_outcomes(cases, |line| println!("{line}"))
+}
+
+/// Renders the case rows and totals, one line at a time.
+fn show_outcomes(
+    cases: &[(&str, CaseKind, CaseOutcome)],
+    mut line: impl FnMut(std::fmt::Arguments<'_>),
+) -> ExitCode {
     let mut rejected = 0;
     let mut rejection_failures = 0;
     let mut passed = 0;
     let mut failed = 0;
     let mut skipped = 0;
-    let mut untargeted = 0;
+    let all_untargeted = cases.iter().all(|(_, kind, outcome)| match outcome {
+        CaseOutcome::NotRun(reason) => {
+            *kind == CaseKind::Executable && reason == hgl_runner::NO_TARGET
+        }
+        _ => *kind == CaseKind::Rejection,
+    });
     for (identity, kind, outcome) in cases {
         let label = match outcome {
             CaseOutcome::Passed => "passed",
@@ -152,35 +165,37 @@ pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
             CaseKind::Rejection => "rejection",
             CaseKind::Executable => "executable",
         };
-        println!("{label:<8} {kind_label:<11} {identity}");
+        line(format_args!("{label:<8} {kind_label:<11} {identity}"));
         match (kind, outcome) {
             (CaseKind::Rejection, CaseOutcome::Passed) => rejected += 1,
             (CaseKind::Rejection, CaseOutcome::Failed(_)) => rejection_failures += 1,
             (CaseKind::Executable, CaseOutcome::Passed) => passed += 1,
             (CaseKind::Executable, CaseOutcome::Failed(_)) => failed += 1,
-            (_, CaseOutcome::NotRun(reason)) => {
-                skipped += 1;
-                untargeted += usize::from(reason == hgl_runner::NO_TARGET);
-            }
+            (_, CaseOutcome::NotRun(_)) => skipped += 1,
         }
-        if let CaseOutcome::Failed(details) | CaseOutcome::NotRun(details) = outcome
-            && details != hgl_runner::NO_TARGET
-        {
-            for line in details.lines() {
-                println!("    {line}");
-            }
+        let details = match outcome {
+            CaseOutcome::Failed(details) => details,
+            CaseOutcome::NotRun(details) if !all_untargeted => details,
+            _ => continue,
+        };
+        for detail in details.lines() {
+            line(format_args!("    {detail}"));
         }
     }
-    println!("rejection cases: {rejected} passed, {rejection_failures} failed");
+    line(format_args!(
+        "rejection cases: {rejected} passed, {rejection_failures} failed"
+    ));
     if passed + failed + skipped == 0 {
-        println!("executable cases: none selected");
-    } else if untargeted == skipped && passed + failed == 0 {
-        println!(
+        line(format_args!("executable cases: none selected"));
+    } else if all_untargeted {
+        line(format_args!(
             "executable cases: {skipped} not run: {}",
             hgl_runner::NO_TARGET
-        );
+        ));
     } else {
-        println!("executable cases: {passed} passed, {failed} failed, {skipped} not run");
+        line(format_args!(
+            "executable cases: {passed} passed, {failed} failed, {skipped} not run"
+        ));
     }
     if rejection_failures + failed > 0 {
         ExitCode::from(EXIT_REJECTED)
@@ -195,4 +210,80 @@ pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
 pub fn count(number: usize, noun: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
     format!("{number} {noun}{plural}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use hgl_runner::{NO_TARGET, Outcome};
+
+    use super::*;
+
+    /// TST-14 and TST-15: mixed outcomes keep the reason with each case.
+    #[test]
+    fn mixed_reports_keep_each_explanation() {
+        for (outcome, label, status) in [
+            (Outcome::NotRun(NO_TARGET.into()), "not run", EXIT_FAILED),
+            (
+                Outcome::FailedRun(NO_TARGET.into()),
+                "FAILED",
+                EXIT_REJECTED,
+            ),
+        ] {
+            let cases = [
+                ("m::first", CaseKind::Executable, CaseOutcome::Passed),
+                (
+                    "m::second",
+                    CaseKind::Executable,
+                    CaseOutcome::from_runner(&outcome, &SourceMap::new()),
+                ),
+                (
+                    "m::third",
+                    CaseKind::Executable,
+                    CaseOutcome::NotRun("the target gave it no outcome".into()),
+                ),
+            ];
+            let mut output = String::new();
+            assert_eq!(
+                show_outcomes(&cases, |line| writeln!(output, "{line}").unwrap()),
+                ExitCode::from(status)
+            );
+            assert!(
+                output.contains(&format!(
+                    "{label:<8} executable  m::second\n    {NO_TARGET}\n"
+                )),
+                "{output}"
+            );
+            assert!(
+                output
+                    .contains("not run  executable  m::third\n    the target gave it no outcome\n"),
+                "{output}"
+            );
+        }
+    }
+
+    /// An untargeted run shares one reason across all executable cases.
+    #[test]
+    fn all_untargeted_cases_share_one_explanation() {
+        let cases = [
+            (
+                "m::first",
+                CaseKind::Executable,
+                CaseOutcome::NotRun(NO_TARGET.into()),
+            ),
+            (
+                "m::second",
+                CaseKind::Executable,
+                CaseOutcome::NotRun(NO_TARGET.into()),
+            ),
+        ];
+        let mut output = String::new();
+        assert_eq!(
+            show_outcomes(&cases, |line| writeln!(output, "{line}").unwrap()),
+            ExitCode::from(EXIT_FAILED)
+        );
+        assert_eq!(output.matches(NO_TARGET).count(), 1);
+        assert!(output.contains(&format!("executable cases: 2 not run: {NO_TARGET}\n")));
+    }
 }

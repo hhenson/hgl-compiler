@@ -78,6 +78,12 @@ hgraph: done
 - Names the selected zero policy as a native template argument. The provider supplies
   signed infinities, NaNs, error data or escaping failures as selected.
 
+hgl-rust: partial
+
+- The duration ratio implements `.ieee`, `.nan`, `.error` and `.fail`. The
+  shared cases check signed infinities, NaNs, returned errors and escaping
+  failures. Temporal and result emission still wait.
+
 ## NUM-4
 
 hgraph: done
@@ -160,8 +166,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- The native table names all numeric `.error` bodies. The transpiler still
-  declines the result type.
+- The native table names the numeric and duration `.error` bodies, with
+  `result<f64, error>`, `result<i64, error>` or `result<duration, error>`
+  as the operation requires. The transpiler still declines result types.
 
 ## NUM-10
 
@@ -172,8 +179,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Checked division value rules distinguish a returned zero-divisor error from
-  escaping integer overflow. Whole-result publication and reading still wait.
+- Checked division and modulo return zero-divisor errors as values. Out-of-range
+  errors still escape in integer floor division and in duration quotients and
+  floor quotients. Whole-result publication and reading still wait.
 
 ## NUM-11
 
@@ -197,6 +205,12 @@ hgraph: done
 
 - Writes native division with the analysed zero policy for the applicable numeric or
   duration signature.
+
+hgl-rust: partial
+
+- The duration ratio has bodies for all four policies. Division by a number,
+  floor division and modulo of two durations have `.fail` and `.error` bodies.
+  The emitter still needs temporal and result types.
 
 ## NUM-13
 
@@ -230,6 +244,9 @@ hgl-rust: partial
 
 - The shared text and byte cases check concatenation and text repetition, including
   the negative-count failure. Text and byte storage and emission still wait.
+- The native table covers unzoned temporal arithmetic, including `date + time`,
+  shifts and differences, and duration arithmetic. Temporal emission and
+  zoned operations (V3b) still wait.
 
 ## OPS-2
 
@@ -268,8 +285,12 @@ hgraph: partial
 hgl-rust: partial
 
 - The shared cases check Unicode code-point order for text, unsigned octet order
-  for bytes, and the equivalent outcome for equal values. The emitter still needs
-  text, byte and enum types and the shared generic `compare_` candidate.
+  for bytes, and the equivalent outcome for equal values.
+- Temporal cases test order and equality for `date`, `time`, `datetime`,
+  `civil_datetime` and `duration`. Civil chronology follows the proposed
+  sentence of OPS-2.
+- Left: emission of text, byte, enum and temporal types, dispatch of the shared
+  generic `compare_` candidate, and zoned equality (V3b).
 
 ## OPS-3
 
@@ -280,8 +301,9 @@ analyser: done
 hgl-rust: partial
 
 - The shared numeric and Boolean cases verify the four outcome values and their
-  numbers. The text and byte cases verify the three ordered outcomes through the
-  same Rust type. The emitter still needs the HGL enum representation.
+  numbers. The text, byte and temporal cases check the three ordered outcomes
+  through the same Rust type. The emitter still needs the HGL enum representation
+  and generic dispatch.
 
 ## OPS-4
 
@@ -296,6 +318,11 @@ hgraph: partial
 - Emits the selected core conversion with its result type and native template arguments.
   An admitted integer literal can be written directly as an f64.
 - Left: struct text candidates (#751).
+
+hgl-rust: partial
+
+- The native table binds `date` to `datetime` and `datetime` to `date` through
+  UTC. Both directions have shared cases. Temporal emission still waits.
 
 ## OPS-5
 
@@ -327,6 +354,9 @@ hgraph: done
 
 hgl-rust: partial
 
+- The temporal natives convert a date to UTC midnight and an instant to its
+  UTC date. The cases cover instants on both sides of the epoch. Temporal
+  emission still waits.
 - Writes the five infallible lifted conversions between `i64`, `f64` and
   `bool`. Shared cases also test scalar text, UTF-8 conversions, round-tripping
   integers and octets, and rounded conversions. The emitter still needs text,
@@ -390,6 +420,12 @@ hgraph: done
 - Uses the duration and instant natives with microsecond rounding and checked ranges for
   the selected arithmetic.
 
+hgl-rust: partial
+
+- The shared cases check unzoned arithmetic with range checking, ties rounded
+  to the even microsecond, and a date shifted from midnight. Temporal
+  emission and zoned arithmetic (V3b) still wait.
+
 ## OPS-11
 
 analyser: done
@@ -414,8 +450,10 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Shared text and byte cases check that equality agrees with the
-  `equivalent` comparison outcome. Emission of core's HGL defaults still waits.
+- The shared text, byte and temporal cases check that equality agrees with the
+  `equivalent` comparison outcome.
+  The shared generic `compare_` declaration and HGL comparison defaults
+  still need dispatch and emission.
 
 ## OPS-13
 
@@ -430,6 +468,12 @@ hgraph: done
   sign, and the least duration `% -1us` is `0us`. `.fail`, the default, raises
   `numeric.division_by_zero`; `.error` returns `result<duration, error>`. `.ieee` and `.nan`
   stay `operator.no_candidate`.
+
+hgl-rust: partial
+
+- Both duration modulo bodies use the exact floor remainder. The least
+  duration modulo `-1us` is `0us`. Shared cases distinguish a returned
+  zero-divisor error from a raised one. Temporal and result emission still wait.
 
 ## OPS-14
 
