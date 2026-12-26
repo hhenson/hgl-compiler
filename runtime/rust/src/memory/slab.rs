@@ -97,14 +97,14 @@ impl Slab {
         assert!(self.holds(slot), "the slot holds no frame");
         // Both keep the exclusive borrow of the slab that this took.
         let slab = &*self;
-        let frame = FrameMut::new(slab.bytes(slot), &slab.layout);
+        let frame = FrameMut::new(slab.bytes(slot), &slab.layout, None);
         (frame, Others { slab, but: slot })
     }
 
     /// A shared view of the frame in a slot. Panics if it holds none.
     pub(crate) fn read(&self, slot: u32) -> Lower<'_> {
         assert!(self.holds(slot), "the slot holds no frame");
-        Lower::whole(self.bytes(slot), &self.layout)
+        Lower::whole(self.bytes(slot), &self.layout, None)
     }
 }
 

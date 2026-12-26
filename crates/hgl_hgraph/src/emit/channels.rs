@@ -247,21 +247,6 @@ impl Emitter<'_> {
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
         let ends = Ends::of(&signature_of(program, instance)?);
-        // No call takes a delta of its own type yet (SVC-16, #2483). An
-        // instance that nothing calls drops its offers.
-        if let Some(ty) = ends.result.as_ref().filter(|ty| own_delta(ty))
-            && plan
-                .sends
-                .iter()
-                .any(|send| send.instance == served.instance)
-        {
-            let channel = &program.modules[instance.interface.0].declarations[instance.interface.1];
-            self.refuse(
-                bind.at,
-                reasons::with(&reasons::NATIVE_ARRIVAL, &[&channel.name, adaptor, &ty]),
-            );
-            return None;
-        }
         let types = self.channel_types(&ends, bind.at)?;
         let mut made = Converters::new(module, bind.at);
         let received = match &ends.result {
@@ -598,17 +583,6 @@ impl Converters {
             named: BTreeMap::new(),
             declared: Vec::new(),
         }
-    }
-}
-
-/// Whether the delta of the result type `ty` is a type of its own, and no value
-/// of `ty` (TYPE-16).
-fn own_delta(ty: &Type) -> bool {
-    match ty {
-        Type::Atomic(value) => matches!(**value, Type::Nullable(_)),
-        Type::Named { kind, .. } => *kind == NamedKind::Struct,
-        Type::Scalar(_) | Type::Result { .. } => false,
-        _ => true,
     }
 }
 

@@ -1,10 +1,13 @@
 #include "venue_link.hpp"
 
+#include <hglrt/failure.h>
+
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <format>
 #include <memory>
 #include <semaphore>
-#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -13,12 +16,19 @@ namespace hgl_native::examples_hgl::venue_link_hgl::n_
 {
 namespace
 {
+/// The largest `max_ahead` the semaphore can hold with one slot kept for
+/// `Venue::stop()`'s wake-up `release()` (C++20 [thread.sema.cnt]).
+constexpr ::std::ptrdiff_t max_ahead_limit = ::std::counting_semaphore<>::max() - 1;
+static_assert(max_ahead_limit >= 1);
+
 /// A venue played by a thread, as a socket's reader would be one.
 class Venue final : public simulated_venue_hgl
 {
   public:
     Venue(const options& given, connector& out)
-        : given_{given}, out_{out}, room_{::std::make_shared<::std::counting_semaphore<>>(given.max_ahead_hgl)}
+        : given_{given},
+          out_{out},
+          room_{::std::make_shared<::std::counting_semaphore<>>(static_cast<::std::ptrdiff_t>(given.max_ahead_hgl))}
     {
     }
     ~Venue() override
@@ -37,7 +47,9 @@ class Venue final : public simulated_venue_hgl
     {
         stopped_ = true;
         // The reader may be waiting for the program to be done with a quote.
-        room_->release();
+        // Release at most once for this semaphore's lifetime so the count
+        // stays within `counting_semaphore::max()`.
+        if (!stop_released_.exchange(true)) { room_->release(); }
     }
 
     /// Asked for its symbols, once in a run: their quotes come from a thread,
@@ -74,6 +86,7 @@ class Venue final : public simulated_venue_hgl
     const options given_;
     connector& out_;
     ::std::atomic<bool> stopped_{false};
+    ::std::atomic<bool> stop_released_{false};
     /// Room for the quotes that the program may have and not be done with:
     /// `max_ahead` of them. The reader of a socket would read no more while it
     /// has as many.
@@ -85,8 +98,14 @@ class Venue final : public simulated_venue_hgl
 ::std::unique_ptr<simulated_venue_hgl> simulated_venue_hgl::make(const options& given, connector& out)
 {
     // The options hold for the whole run, so a wrong one is told here, before
-    // the run starts. With no room the venue would never send a quote.
-    if (given.max_ahead_hgl <= 0) { throw ::std::invalid_argument{"`max_ahead` is more than zero"}; }
+    // the run starts. With no room the venue would never send a quote, and one
+    // slot is kept below `counting_semaphore::max()` for `stop()`'s wake-up.
+    if (given.max_ahead_hgl <= 0 || ::std::cmp_greater(given.max_ahead_hgl, max_ahead_limit))
+    {
+        ::hglrt::fail(::hglrt::codes::out_of_range,
+                      ::std::format("`max_ahead` must be between 1 and {}, got {}", max_ahead_limit,
+                                    given.max_ahead_hgl));
+    }
     return ::std::make_unique<Venue>(given, out);
 }
 }

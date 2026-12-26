@@ -819,7 +819,9 @@ fn a_generic_graph_needs_its_continuation_where_it_is_declared() {
 }
 
 /// CTRL-6 and CTRL-14: a returning final switch can complete a graph
-/// when its selector settles to an enum whose members it covers.
+/// when its selector settles to an enum whose members it covers. Labels
+/// that name too few of them do so in no instance, and the graph rejects
+/// where it is declared (GEN-7a).
 #[test]
 fn an_instance_can_complete_its_return_in_a_final_switch() {
     let checked = module(concat!(
@@ -855,8 +857,8 @@ fn an_instance_can_complete_its_return_in_a_final_switch() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:14:4 type/return.missing FN-7",
             "m.hgl:19:4 type/return.missing FN-7",
-            "m.hgl:28:31 type/return.missing FN-7",
         ],
         "{}",
         checked.report

@@ -461,7 +461,7 @@ fn record(name: &str, cases: &[Case], record: &mut String) {
         let mut wiring = Wiring::new();
         wire(&mut wiring);
         let failed = simulate(&Arc::new(wiring.plan()), |time, run| {
-            for text in published(run).into_iter().chain(PUBLISHED.take()) {
+            for text in published::<i64>(run).into_iter().chain(PUBLISHED.take()) {
                 writeln!(record, "cell {time} {text}").unwrap();
             }
         })

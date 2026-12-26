@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use common::keyed::{Load, checked, every_key, moving, one_key};
+use common::selects::{Turn, chosen, chosen_inside, churn, owned};
 use common::{Alone, Program, START, Ticking, Ticks, every};
 use counting::{Counts, counts};
 use hgl_engine::{
@@ -263,6 +264,29 @@ fn a_run_with_timers_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// A tick of a trace, and the last one. What is made is made before the start, and
+/// goes with the plan.
+#[test]
+fn a_tick_of_a_trace_allocates_nothing() {
+    let cycles = if cfg!(miri) { 10 } else { 1000 };
+    let ((), made) = counted(|| {
+        let mut wiring = Wiring::new();
+        let x = wiring.replay((0..cycles).map(|at| (2 * at, at)).collect());
+        let on = wiring.replay((0..cycles).map(|at| (2 * at, at % 2 == 0)).collect());
+        wiring.node::<Sink>((), (x,));
+        wiring.result(on);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+        assert_eq!(
+            counted(|| run.next(Driver::Simulation)),
+            (Next::End, NOTHING)
+        );
+        run.end().expect("it stops");
+    });
+    assert_eq!(made.bytes, 0);
+}
+
 /// What it takes to end one instance, and to find the next cycle after it, with
 /// so many others in the run: allocations, questions for an instance, and the
 /// hints that went.
@@ -379,8 +403,9 @@ fn a_member_takes_96_bytes_beside_its_key_and_frame() {
         println!("  beside {source:.1} for its entry in the source");
         assert!(host <= 96.0, "{host} bytes for a member of {keys}");
         // A block of the slab has 64 members, and no member has one of its own.
+        // Each list of the host doubles some 18 times. There are at most 12.
         let made = with.allocations - without.allocations;
-        assert!(made <= keys as u64 / 64 + 200, "{made} for {keys} members");
+        assert!(made <= keys as u64 / 64 + 220, "{made} for {keys} members");
     }
 }
 
@@ -392,12 +417,119 @@ fn the_plan_of_a_map_is_the_same_for_any_number_of_members() {
     assert_eq!(one, many);
 }
 
+/// Runs members that select from a dictionary of `keys` keys.
+fn selecting(members: i64, who: Turn, keys: i64, d: Turn) -> Run {
+    let mut wiring = Wiring::new();
+    let who = churn(&mut wiring, members, keys, who);
+    let d = churn(&mut wiring, keys, i64::MAX, d);
+    let made = chosen(&mut wiring, who, d);
+    wiring.result(made);
+    Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts")
+}
+
+/// The turns of a host whose members select by key: a key that ticks, a member that
+/// moves to another key, and members and keys that come and go.
+#[test]
+fn members_that_select_allocate_nothing_once_they_have_grown() {
+    let (members, cycles) = if cfg!(miri) { (3, 12) } else { (100, 1000) };
+    for (who, d) in [
+        (Turn::Quiet, Turn::Each),
+        (Turn::Quiet, Turn::All),
+        (Turn::Each, Turn::Quiet),
+        (Turn::All, Turn::Each),
+        (Turn::Moves, Turn::All),
+        (Turn::Each, Turn::Moves),
+    ] {
+        let mut run = selecting(members, who, members, d);
+        walk(&mut run, cycles);
+        let made = counted(|| walk(&mut run, cycles));
+        assert_eq!(made, ((), NOTHING), "{who:?} and {d:?}");
+        run.end().expect("it stops");
+    }
+}
+
+/// The same for members of members, whose hosts want keys of the host around.
+#[test]
+fn members_of_members_that_select_allocate_nothing_once_they_have_grown() {
+    let (members, cycles) = if cfg!(miri) { (2, 10) } else { (10, 500) };
+    for (who, d) in [
+        (Turn::Quiet, Turn::Each),
+        (Turn::Each, Turn::All),
+        (Turn::Moves, Turn::Each),
+    ] {
+        let mut wiring = Wiring::new();
+        let rows = churn(&mut wiring, 4, 4, Turn::Quiet);
+        let who = churn(&mut wiring, members, members, who);
+        let d = churn(&mut wiring, members, i64::MAX, d);
+        let made = chosen_inside(&mut wiring, rows, who, d);
+        wiring.result(made);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        walk(&mut run, cycles);
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
+        run.end().expect("it stops");
+    }
+}
+
+/// The plan has no part that grows with the members: it is made before there is
+/// one, and no start, no key and no want adds to it.
+#[test]
+fn the_plan_of_members_that_select_is_the_same_for_any_number() {
+    let [one, many] = [1, 100_000].map(|members| {
+        let mut wiring = Wiring::new();
+        let who = churn(&mut wiring, members, 100, Turn::Each);
+        let d = churn(&mut wiring, 100, i64::MAX, Turn::Each);
+        let made = chosen(&mut wiring, who, d);
+        wiring.result(made);
+        let (plan, made) = counted(|| wiring.plan());
+        let bytes = plan.frame_bytes();
+        (made, bytes)
+    });
+    assert_eq!(one, many);
+}
+
+/// What a member takes more that selects an entry than one that reads its own: a
+/// resolver in its frame, and its want. It is reported, and has no limit of its own.
+#[test]
+fn a_selection_in_a_member_takes_little_more_than_an_entry() {
+    let members = if cfg!(miri) { 100 } else { 100_000 };
+    let held = |selects: bool| {
+        let mut wiring = Wiring::new();
+        let who = churn(&mut wiring, members, 100, Turn::Quiet);
+        let d = churn(&mut wiring, 100, i64::MAX, Turn::Quiet);
+        let made = if selects {
+            chosen(&mut wiring, who, d)
+        } else {
+            owned(&mut wiring, who)
+        };
+        wiring.result(made);
+        let plan = Arc::new(wiring.plan());
+        let (mut run, held) = counted(|| {
+            let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+            walk(&mut run, 1);
+            run
+        });
+        run.end().expect("it stops");
+        held.bytes
+    };
+    let (own, selected) = (held(false), held(true));
+    let more = (selected - own) as f64 / members as f64;
+    println!("{selected} bytes against {own}, {more:.1} more a member of {members}");
+    assert!(selected > own);
+}
+
 /// What the members hold goes with them, and with the run.
 #[test]
 fn a_map_gives_back_what_it_holds() {
     let (keys, cycles) = if cfg!(miri) { (3, 10) } else { (100, 300) };
     let ((), made) = counted(|| {
         let (mut run, _) = holding(moving(i64::MAX, keys), true);
+        walk(&mut run, cycles);
+        run.end().expect("it stops");
+    });
+    assert_eq!(made.bytes, 0);
+    let ((), made) = counted(|| {
+        let mut run = selecting(keys, Turn::Moves, keys, Turn::Moves);
         walk(&mut run, cycles);
         run.end().expect("it stops");
     });

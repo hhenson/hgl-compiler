@@ -3743,6 +3743,175 @@ fn a_type_that_an_instance_can_make_the_other_is_not_told_apart() {
     }
 }
 
+/// GEN-7b, GEN-7c: a recursive generic candidate keeps substituted compound
+/// types that mention its own generic parameters when checking its `requires`
+/// (`!=`, `!(==)`, `==`, and alongside option guards) (#3063).
+#[test]
+fn a_recursive_candidate_requires_keeps_substituted_compound_types() {
+    for guard in ["Box<V> != i64", "!(Box<V> == i64)"] {
+        let checked = module(&format!(
+            "struct Box<X> {{ value: X }}\n\
+             operator depth<V>(value: V, n: i64) -> i64\n\
+             impl const fn depth<V>(value: V, n: i64) -> i64 requires {guard} {{\n\
+                 if n <= 0 {{ return 1 }}\n\
+                 return depth(Box(value: value), n - 1)\n\
+             }}\n"
+        ));
+        assert!(!checked.rejected, "{guard}: {}", checked.report);
+    }
+
+    let step = module(concat!(
+        "operator step<A, B>(a: A, b: B, n: i64) -> i64\n",
+        "impl const fn step<A, B>(a: A, b: B, n: i64) -> i64 requires A == list<B> {\n",
+        "    if n <= 0 { return 1 }\n",
+        "    let xs: list<B> = [b]\n",
+        "    return step(xs, b, n - 1)\n",
+        "}\n",
+        "const fn used() -> i64 => step([1], 1, 2)\n",
+    ));
+    assert!(!step.rejected, "{}", step.report);
+
+    // Shadowed parameter name in a non-recursive caller and option guard alongside
+    // a recursive compound-type `requires` both remain accepted.
+    let combined = module(concat!(
+        "enum Mode { fast, slow }\n",
+        "struct Box<X> { value: X }\n",
+        "operator non_int<V>(value: V) -> i64\n",
+        "impl const fn non_int<V>(value: V) -> i64 requires Box<V> != i64 => 1\n",
+        "const fn caller<V>(value: V) -> i64 => non_int(value)\n",
+        "operator opt_depth<V, const mode: Mode = .fast>(value: V, n: i64) -> i64\n",
+        "impl const fn opt_depth<V, const mode: Mode = .fast>(value: V, n: i64) -> i64\n",
+        "    requires mode == .fast && Box<V> != i64\n",
+        "{\n",
+        "    if n <= 0 { return 1 }\n",
+        "    return opt_depth(Box(value: value), n - 1)\n",
+        "}\n",
+    ));
+    assert!(!combined.rejected, "{}", combined.report);
+}
+
+/// GEN-5, GEN-7b, GEN-7c: preserving symbolic compound types in recursive
+/// candidate admission does not admit unmet `requires`, types that an instance
+/// can still equate, shadowed unstated parameters, or unsupplied (`NoResult`)
+/// parameters (#3063).
+#[test]
+fn a_recursive_candidate_requires_still_rejects_unmet_and_unsupplied() {
+    let unmet_eq = module(concat!(
+        "struct Box<X> { value: X }\n",
+        "operator bad_eq<V>(value: V, n: i64) -> i64\n",
+        "impl const fn bad_eq<V>(value: V, n: i64) -> i64 requires Box<V> == i64 {\n",
+        "    if n <= 0 { return 1 }\n",
+        "    return bad_eq(Box(value: value), n - 1)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        unmet_eq.summary(),
+        ["m.hgl:6:12 operator/operator.no_candidate GEN-5"],
+        "{}",
+        unmet_eq.report
+    );
+
+    let unmet_step = module(concat!(
+        "operator bad_step<A, B>(a: A, b: B, n: i64) -> i64\n",
+        "impl const fn bad_step<A, B>(a: A, b: B, n: i64) -> i64 requires A == list<B> {\n",
+        "    if n <= 0 { return 1 }\n",
+        "    let xs: list<A> = [a]\n",
+        "    return bad_step(xs, b, n - 1)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        unmet_step.summary(),
+        ["m.hgl:6:12 operator/operator.no_candidate GEN-5"],
+        "{}",
+        unmet_step.report
+    );
+
+    // `list<V>` can still meet `list<i64>` (when `V = i64`), so `V != list<i64>`
+    // does not prove `list<V> != list<i64>`.
+    let may_meet = module(concat!(
+        "operator bad_list<V>(value: V, n: i64) -> i64\n",
+        "impl const fn bad_list<V>(value: V, n: i64) -> i64 requires V != list<i64> {\n",
+        "    if n <= 0 { return 1 }\n",
+        "    return bad_list([value], n - 1)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        may_meet.summary(),
+        ["m.hgl:5:12 operator/operator.no_candidate GEN-5"],
+        "{}",
+        may_meet.report
+    );
+
+    // Truly unsupplied callee generic parameter in a recursive self-call
+    // must stay unknown rather than being confused with the caller's own `U`.
+    let unsupplied = module(concat!(
+        "operator make<T, U>(x: T, n: i64) -> U?\n",
+        "impl const fn make<T, U>(x: T, n: i64) -> U? requires U != i64 {\n",
+        "    if n <= 0 { return null }\n",
+        "    let ignored = make(x, n - 1)\n",
+        "    return null\n",
+        "}\n",
+    ));
+    assert_eq!(
+        unsupplied.summary(),
+        ["m.hgl:5:19 operator/operator.no_candidate GEN-5"],
+        "{}",
+        unsupplied.report
+    );
+
+    // Shadowed parameter name in a non-recursive caller without stating the bound.
+    let shadowed = module(concat!(
+        "operator non_int<V>(value: V) -> i64\n",
+        "impl const fn non_int<V>(value: V) -> i64 requires V != i64 => 1\n",
+        "const fn caller<V>(value: V) -> i64 => non_int(value)\n",
+    ));
+    assert_eq!(
+        shadowed.summary(),
+        ["m.hgl:4:40 operator/operator.no_candidate GEN-5"],
+        "{}",
+        shadowed.report
+    );
+}
+
+/// GEN-3, GEN-7b, GEN-7c: a set member that names a parameter of the caller
+/// is ruled out for a known type that no instance makes it, `list<U>` for an
+/// `i64`, and is not told for one that an instance can (#3063).
+#[test]
+fn a_known_type_is_in_no_set_whose_symbolic_members_it_cannot_be() {
+    let cases = [
+        // The condition, the types of the two arguments, and whether it holds.
+        ("!(A in {B, str})", "i64", "list<U>", true),
+        ("!(A in {str, B})", "i64", "list<U>", true),
+        ("!(A in {list<B>, str})", "i64", "U", true),
+        ("!(A in {B, str})", "list<str>", "list<list<U>>", true),
+        ("A in {B, i64}", "i64", "list<U>", true),
+        ("!(A in {B, str})", "i64", "U", false),
+        ("!(A in {B, str})", "list<i64>", "list<U>", false),
+        ("!(A in {B, i64})", "i64", "list<U>", false),
+        ("A in {B, str}", "i64", "list<U>", false),
+    ];
+    for expected in [true, false] {
+        let (mut source, mut count) = (String::new(), 0);
+        for (index, (asked, a, b, held)) in cases.iter().enumerate() {
+            if *held == expected {
+                count += 1;
+                source += &format!(
+                    "operator keep{index}<A, B>(a: A, b: B) -> i64\n\
+                     impl const fn keep{index}<A, B>(a: A, b: B) -> i64 requires {asked} => 1\n\
+                     const fn outer{index}<U>(n: {a}, xs: {b}) -> i64 => keep{index}(n, xs)\n"
+                );
+            }
+        }
+        let checked = module(&source);
+        let refused = if expected { 0 } else { count };
+        assert_eq!(checked.findings.len(), refused, "{}", checked.report);
+        for finding in &checked.findings {
+            assert_eq!(finding.code, "operator/operator.no_candidate");
+            assert_eq!(finding.rule, "GEN-5");
+        }
+    }
+}
+
 /// GEN-3, GEN-16: a struct's operator requirement that waits for a
 /// candidate's own `requires` is told for each instance, and is not
 /// refused where the struct is applied with the body's parameter.

@@ -404,7 +404,9 @@ pub(super) fn index_result(ty: &Type, position: Option<i64>) -> Option<&Type> {
     match atomic_payload(ty) {
         Type::List { element, .. } => Some(element),
         Type::Dict { value, .. } => Some(value),
-        Type::Tuple(elements) => elements.get(usize::try_from(position?).ok()?),
+        Type::Tuple(elements) => {
+            elements.get(crate::hir::resolve_index(position?, elements.len())?)
+        }
         _ => None,
     }
 }

@@ -1,5 +1,6 @@
 // Unit tests of core's native collection operations (collection_operations.h,
 // COLL-1 to COLL-4): `len`, `has` of a dictionary and of a set, and `remove`.
+#include <hglrt/any.h>
 #include <hglrt/collection_operations.h>
 
 #include <doctest/doctest.h>
@@ -9,12 +10,15 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace {
 
+using hglrt::any;
 using hglrt::bytes;
 using hglrt::dict;
 using hglrt::f64;
@@ -43,6 +47,20 @@ bytes cut_at(const std::string& text, std::initializer_list<std::size_t> cuts) {
     }
     joined.append(bytes{std::string_view{text}.substr(from)});
     return joined;
+}
+
+/// `call` fails with `key.unstable`, raised at the line
+/// of the check: the place of the call, and none in the library (ERR-1).
+template <class F>
+void check_unstable(F&& call, std::source_location first = std::source_location::current()) {
+    try {
+        call();
+        FAIL_CHECK("expected key.unstable");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::key_unstable);
+        CHECK(std::string{failure.where().file_name()} == first.file_name());
+        CHECK(failure.where().line() == first.line());
+    }
 }
 
 } // namespace
@@ -170,4 +188,56 @@ TEST_CASE("remove deletes from a dictionary or set place and keeps copies isolat
     // Absent member leaves the set unchanged and does not fail.
     hglrt::remove_set_T__T<str>(days, "mon");
     CHECK(days == set<str>{"sun"});
+}
+
+TEST_CASE("has and remove reject an unstable key whatever the container holds (TYPE-1, COLL-2 to COLL-4, ERR-1)") {
+    const any unstable{f64{1.5}};
+    const any stable{i64{1}};
+
+    // Never filled, emptied by `remove`, and filled: equal values fail alike,
+    // whether or not the standard library hashes the key.
+    dict<any, i64> emptied{{stable, 1}};
+    hglrt::remove_dict_K__V__K<any, i64>(emptied, stable);
+    REQUIRE(emptied == dict<any, i64>{});
+    for (dict<any, i64> values : {dict<any, i64>{}, emptied, dict<any, i64>{{stable, 1}}}) {
+        CAPTURE(values.size());
+        const dict<any, i64> before = values;
+        check_unstable([&] { static_cast<void>(hglrt::has_dict_K__V__K<any, i64>(values, unstable)); });
+        check_unstable([&] { hglrt::remove_dict_K__V__K<any, i64>(values, unstable); });
+        CHECK(values == before);
+        CHECK(hglrt::has_dict_K__V__K<any, i64>(values, stable) == !values.empty());
+        hglrt::remove_dict_K__V__K<any, i64>(values, stable);
+        CHECK(values.empty());
+    }
+
+    set<any> emptied_set{stable};
+    hglrt::remove_set_T__T<any>(emptied_set, stable);
+    REQUIRE(emptied_set == set<any>{});
+    for (set<any> values : {set<any>{}, emptied_set, set<any>{stable}}) {
+        CAPTURE(values.size());
+        const set<any> before = values;
+        check_unstable([&] { static_cast<void>(hglrt::has_set_T__T<any>(values, unstable)); });
+        check_unstable([&] { hglrt::remove_set_T__T<any>(values, unstable); });
+        CHECK(values == before);
+        CHECK(hglrt::has_set_T__T<any>(values, stable) == !values.empty());
+        hglrt::remove_set_T__T<any>(values, stable);
+        CHECK(values.empty());
+    }
+}
+
+TEST_CASE("has and remove find an unstable any at any depth of a key, and take a plain f64 (TYPE-1, COLL-2 to COLL-4)") {
+    using Pair = std::tuple<any, i64>;
+    const Pair unstable{any{f64{1.5}}, 1};
+    dict<Pair, i64> pairs;
+    check_unstable([&] { static_cast<void>(hglrt::has_dict_K__V__K<Pair, i64>(pairs, unstable)); });
+    check_unstable([&] { hglrt::remove_dict_K__V__K<Pair, i64>(pairs, unstable); });
+    set<Pair> members;
+    check_unstable([&] { static_cast<void>(hglrt::has_set_T__T<Pair>(members, unstable)); });
+    check_unstable([&] { hglrt::remove_set_T__T<Pair>(members, unstable); });
+
+    // A key that is an `f64` and no `any` is a key as before (NUM-5).
+    dict<f64, i64> numbers;
+    CHECK_FALSE(hglrt::has_dict_K__V__K<f64, i64>(numbers, 1.5));
+    hglrt::remove_dict_K__V__K<f64, i64>(numbers, 1.5);
+    CHECK(numbers.empty());
 }

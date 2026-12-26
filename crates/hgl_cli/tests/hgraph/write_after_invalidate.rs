@@ -448,6 +448,90 @@ test a_write_of_a_part_in_a_later_handler_fails {
     assert eval later(clear: [false, true], step: [1.0]) == [Quote(bid: 1.0, ask: 1.0), delta<Quote>(removed: ["ask"])]
     assert raises("value.write_after_invalidate") { eval later(clear: [false, true], step: [1.0, 2.0]) }
 }
+
+# An index or a key on the path (hgl-compiler#3077): a write beside the part
+# that was taken is published, and one of the part fails.
+struct Wide {
+    rows: list<i64>
+    ask: i64
+    book: dict<str, i64>
+}
+
+const LAST: i64 = -1
+
+fn beside(tick: signal) -> list<i64, 2> {
+    inject out
+    when modified(tick) {
+        out = [1, 2]
+        invalidate(out[0])
+        out[1] = 5
+    }
+}
+
+fn position(step: i64, i: i64) -> list<i64, 2> {
+    inject out
+    when {
+        if step == 0 { out = [1, 2] } else { invalidate(out[0]) }
+        if step == 1 { out[i] = 5 }
+        if step == 2 { out[-2] = 5 }
+        if step == 3 { out[LAST] = 6 }
+    }
+}
+
+test a_position_fails_where_it_is_the_one_invalidated {
+    let kept = delta<list<i64, 2>>(updated: [1: 5], removed: [0])
+    assert eval beside(tick: [true]) == [delta<list<i64, 2>>(updated: [1: 5])]
+    assert eval position(step: [0, 1], i: [1]) == [[1, 2], kept]
+    assert eval position(step: [0, 1], i: [-1]) == [[1, 2], kept]
+    assert eval position(step: [0, 3], i: [0]) == [[1, 2], delta<list<i64, 2>>(updated: [1: 6], removed: [0])]
+    assert raises("value.write_after_invalidate") { eval position(step: [0, 1], i: [0]) }
+    assert raises("value.write_after_invalidate") { eval position(step: [0, 1], i: [-2]) }
+    assert raises("value.write_after_invalidate") { eval position(step: [0, 2], i: [0]) }
+}
+
+# The position in the list is no field of the struct it holds.
+fn field_at(step: i64, i: i64) -> list<Quote, 2> {
+    inject out
+    when {
+        if step == 0 { out = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0)] } else { invalidate(out[0].ask) }
+        if step == 1 { out[i].ask = 9.0 }
+        if step == 2 { out[0].bid = 9.0 }
+        if step == 3 { out[0] = Quote(bid: 9.0, ask: 9.0) }
+        if step == 4 { out[1] = Quote(bid: 9.0, ask: 9.0) }
+    }
+}
+
+test a_field_below_a_position_fails_where_it_is_the_one_invalidated {
+    let whole: list<Quote, 2> = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0)]
+    let taken = delta<Quote>(removed: ["ask"])
+    assert eval field_at(step: [0, 1], i: [1]) == [whole, delta<list<Quote, 2>>(updated: [0: taken, 1: delta<Quote>(ask: 9.0)])]
+    assert eval field_at(step: [0, 2], i: [0]) == [whole, delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 9.0, removed: ["ask"])])]
+    assert eval field_at(step: [0, 4], i: [0]) == [whole, delta<list<Quote, 2>>(updated: [0: taken, 1: delta<Quote>(bid: 9.0, ask: 9.0)])]
+    assert raises("value.write_after_invalidate") { eval field_at(step: [0, 1], i: [0]) }
+    assert raises("value.write_after_invalidate") { eval field_at(step: [0, 3], i: [0]) }
+}
+
+fn wide(step: i64, i: i64) -> Wide {
+    inject out
+    when {
+        if step < 4 { invalidate(out.ask) }
+        if step == 4 || step == 5 { invalidate(out.rows) }
+        if step == 6 { invalidate(out.book) }
+        if step == 1 || step == 4 { out.rows[0] = 5 }
+        if step == 2 || step == 5 { out.rows[i] = 5 }
+        if step == 3 || step == 6 { out.book["a"] = 5 }
+    }
+}
+
+test a_position_or_an_entry_of_a_field_fails_where_the_field_was_invalidated {
+    let row = delta<Wide>(rows: delta<list<i64>>(updated: [0: 5], size_modified: 1))
+    assert eval wide(step: [1], i: [0]) == [row]
+    assert eval wide(step: [2], i: [0]) == [row]
+    assert eval wide(step: [3], i: [0]) == [delta<Wide>(book: delta<dict<str, i64>>(updated: ["a": 5]))]
+    assert raises("value.write_after_invalidate") { eval wide(step: [4], i: [0]) }
+    assert raises("value.write_after_invalidate") { eval wide(step: [5], i: [0]) }
+    assert raises("value.write_after_invalidate") { eval wide(step: [6], i: [0]) }
+}
 "#;
 
 /// TIME-7: "Any other violation fails at the write as the program runs".
@@ -463,7 +547,7 @@ fn a_write_after_an_invalidate_fails_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 24 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

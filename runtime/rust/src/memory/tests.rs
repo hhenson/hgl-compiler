@@ -25,6 +25,7 @@ use crate::flow::{Flow, Job};
 use crate::hints::Hints;
 use crate::outer::{ABSENT, GONE, MOST_SPLITS, Split, Splits, Up};
 use crate::piece::Cx;
+use crate::replay::Cells;
 use crate::sched::InstanceId;
 use values::{Gibibyte, Loud, Sum, Text, Token, Wide, dropped};
 
@@ -288,6 +289,29 @@ fn a_frame_drops_each_value_once_last_first() {
     assert_eq!(dropped(), []);
     drop(frame);
     assert_eq!(dropped(), [3, 2, 1]);
+}
+
+/// The cells of a trace own their memory and what they hold. They are read from
+/// two threads, and moved, as a plan is.
+#[test]
+fn the_cells_of_a_trace_are_dropped_with_what_they_hold() {
+    let text = |text: &str| Text(text.to_owned());
+    let (frame, at) = holding(Cells::new(vec![(0, text("one")), (3, text("two"))]));
+    let read = || {
+        let cells = frame.read().at(at).0.iter();
+        cells.map(|(at, text)| (*at, text.0.clone())).collect()
+    };
+    let expected: Vec<_> = vec![(0, "one".to_owned()), (3, "two".to_owned())];
+    let other = std::thread::scope(|scope| scope.spawn(read).join());
+    assert_eq!(
+        (read(), other.expect("the thread ends")),
+        (expected.clone(), expected)
+    );
+
+    let (frame, _) = holding(Cells::new(vec![(0, Loud(1)), (1, Loud(2))]));
+    assert_eq!(dropped(), []);
+    drop(frame);
+    assert_eq!(dropped(), [1, 2]);
 }
 
 #[test]
@@ -959,12 +983,12 @@ fn members_start_in_any_slot() {
         assert_eq!(members.start(slot, 20, id, 3), Ok(true));
         assert_eq!(members.read(slot), (5, &*id.to_string(), true));
         let mut frame = members.slab.one(slot).0;
-        assert_eq!((frame.started(), &*frame.due()), (20, &[0, 0][..]));
+        assert_eq!((frame.read().started(), &*frame.due()), (20, &[0, 0][..]));
     }
     // It did not move, nor change.
     assert_eq!(members.read(70), (6, "100", true));
     let mut frame = members.slab.one(70).0;
-    assert_eq!((frame.started(), &*frame.due()), (10, &[0, 9][..]));
+    assert_eq!((frame.read().started(), &*frame.due()), (10, &[0, 9][..]));
 
     assert_eq!(
         [1, 71, 5000].map(|slot| members.slab.holds(slot)),

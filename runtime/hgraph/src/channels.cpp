@@ -515,12 +515,6 @@ bool served_in_hgl(std::string_view name) {
     return set && !set->channels.contains(name) && set->instances.contains(name);
 }
 
-void no_delta(std::string_view name) {
-    fail_uncoded(std::format("the channel {} has a native adaptor, and a result whose delta is no value of it, which "
-                             "is not written yet (hgl-compiler#2483)",
-                             name));
-}
-
 void opened(std::string_view name, std::type_index types, void* end, Instance& instance) {
     const auto set = services::detail::composing();
     if (!set) {

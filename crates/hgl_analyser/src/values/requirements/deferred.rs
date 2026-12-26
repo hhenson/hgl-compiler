@@ -151,7 +151,12 @@ impl<'a> Typer<'a> {
                     }
                 }),
             },
-            Type::PackMember { pack, name, key } => Type::PackMember {
+            Type::PackMember {
+                pack,
+                name,
+                key,
+                by_position,
+            } => Type::PackMember {
                 pack: *pack,
                 name: name.clone(),
                 key: if crate::constant::has_deferred_type_query(&key.value) {
@@ -162,6 +167,7 @@ impl<'a> Typer<'a> {
                 } else {
                     key.clone()
                 },
+                by_position: *by_position,
             },
             Type::Tuple(elements) => Type::Tuple(
                 elements

@@ -5,6 +5,7 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Type};
 
+use super::generics::Generics;
 use super::shape::{Flow, Join, Shape, Source};
 use super::state::{Known, Path, State};
 use super::{Children, Flows};
@@ -168,14 +169,20 @@ impl<'a> Flows<'a> {
                 self.levels(base, levels, path);
                 let known = self.known(index, path.state.as_ref());
                 let by = self.expression(index, path).whole();
-                let count = positions(&base.ty).filter(|_| !index.is_connection());
-                levels.push(match count {
-                    Some(count) => match position(known, count) {
+                let resolved = self.generics.resolve_type(&base.ty);
+                let level = if index.is_connection() {
+                    Level::Part(by)
+                } else if let Some(count) = positions(&resolved) {
+                    match position(known, count) {
                         Some(index) => Level::Child { index, count },
                         None => Level::SomeChild,
-                    },
-                    None => Level::Part(by),
-                });
+                    }
+                } else if element(&resolved) {
+                    Level::SomeChild
+                } else {
+                    Level::Part(by)
+                };
+                levels.push(level);
             }
             // GEN-21c.7: a place in a `T?` is one in the T.
             ExprKind::NullRead { value, .. } => self.levels(value, levels, path),
@@ -186,12 +193,13 @@ impl<'a> Flows<'a> {
     /// The number of fields of `ty`, where each is a child selected by
     /// structure (TYPE-9).
     fn fields(&self, ty: &Type) -> Option<usize> {
+        let resolved = self.generics.resolve_type(ty);
         let Type::Named {
             kind: NamedKind::Struct,
             module,
             declaration,
             ..
-        } = ty
+        } = resolved.as_ref()
         else {
             return None;
         };
@@ -213,11 +221,22 @@ impl<'a> Flows<'a> {
     /// The value of the ordinary `value` at `state`, where it is known
     /// before the graph is built.
     pub(super) fn known(&self, value: &Expr, state: Option<&State>) -> Option<Known> {
+        self.known_with(value, state, &self.generics)
+    }
+
+    /// [`Flows::known`] with explicit `generics` substitutions in scope.
+    pub(super) fn known_with(
+        &self,
+        value: &Expr,
+        state: Option<&State>,
+        generics: &Generics,
+    ) -> Option<Known> {
         if value.is_connection() {
             return None;
         }
         let locals = state.map(State::known_locals).unwrap_or_default();
-        self.known_as(self.program.known_value(value, &locals)?)
+        let value = generics.substitute_expr(self.program, value);
+        self.known_as(self.program.known_value(&value, &locals)?)
     }
 
     fn known_as(&self, value: Expr) -> Option<Known> {
@@ -382,7 +401,8 @@ impl<'a> Flows<'a> {
             }
             ExprKind::Field { base, member } => {
                 let from = self.parent(base, path);
-                match &base.ty {
+                let resolved = self.generics.resolve_type(&base.ty);
+                match resolved.as_ref() {
                     Type::Named {
                         kind: NamedKind::Struct,
                         ..
@@ -398,7 +418,8 @@ impl<'a> Flows<'a> {
             ExprKind::Sequence(entries) => {
                 let entries = entries.iter();
                 let entries = entries.map(|entry| self.expression(entry, path)).collect();
-                assembled(entries, &value.ty)
+                let resolved = self.generics.resolve_type(&value.ty);
+                assembled(entries, &resolved)
             }
             ExprKind::Construct { arguments, .. } => self.constructed(arguments, value, path),
             ExprKind::ListComprehension {
@@ -410,9 +431,10 @@ impl<'a> Flows<'a> {
                 let passes = self.passes(names, sequence, path, &mut |flows, path| {
                     flows.expression(entry, path)
                 });
+                let resolved = self.generics.resolve_type(&value.ty);
                 match passes {
-                    Passes::Each(entries) => assembled(entries, &value.ty),
-                    Passes::Any(entry) if element(&value.ty) => Shape::each(entry),
+                    Passes::Each(entries) => assembled(entries, &resolved),
+                    Passes::Any(entry) if element(&resolved) => Shape::each(entry),
                     Passes::Any(entry) => Shape::Leaf(entry.whole()),
                 }
             }
@@ -541,13 +563,26 @@ impl<'a> Flows<'a> {
         let from = self.parent(base, path);
         let known = self.known(index, path.state.as_ref());
         let by = self.expression(index, path).whole();
-        let Some(count) = positions(&base.ty).filter(|_| !index.is_connection()) else {
-            return node(from.whole().with(&by), path);
-        };
-        match position(known, count) {
-            Some(position) => from.part(position),
-            None => from.some_part(),
+        let resolved = self.generics.resolve_type(&base.ty);
+        if !index.is_connection() {
+            if let Some(count) = positions(&resolved) {
+                return match position(known, count) {
+                    Some(position) => from.part(position),
+                    None => from.some_part(),
+                };
+            }
+            if element(&resolved) {
+                // EXPR-7: a fixed list whose size is still symbolic selects one
+                // element by structure rather than joining every element as
+                // certain. A non-negative constant index names its slot; any
+                // negative or unknown index selects some element.
+                return match non_negative_position(known) {
+                    Some(position) => from.part(position),
+                    None => from.some_part(),
+                };
+            }
         }
+        node(from.whole().with(&by), path)
     }
 
     /// TYPE-9: a struct of connections is assembled with no node.
@@ -578,9 +613,23 @@ impl<'a> Flows<'a> {
             return Passes::Each(Vec::new());
         };
         let locals = state.known_locals();
-        let bound = |bound: &Expr| self.program.range_bound(bound, &locals);
+        let bound = |bound: &Expr| {
+            let bound = self.generics.substitute_expr(self.program, bound);
+            self.program.range_bound(&bound, &locals)
+        };
         let count = pass_count(sequence, &bound, &|key| {
-            self.program.collection_key(key, &locals)
+            let key = self.generics.substitute_expr(self.program, key);
+            self.program.collection_key(&key, &locals)
+        })
+        .or_else(|| {
+            let resolved = self.generics.resolve_type(&sequence.ty);
+            let Type::List { size, .. } = resolved.as_ref() else {
+                return None;
+            };
+            let ConstantValue::Int(count) = fixed_list_size(size.as_ref())?.value else {
+                return None;
+            };
+            u64::try_from(count).ok().map(PassCount::exact)
         });
         let first = match &sequence.kind {
             ExprKind::Range { lower, .. } => bound(lower).map(|first| (first, (**lower).clone())),
@@ -810,6 +859,15 @@ fn position(index: Option<Known>, count: usize) -> Option<usize> {
             .and_then(|back| count.checked_sub(back)),
     };
     Some(from_start.unwrap_or(usize::MAX))
+}
+
+/// A non-negative constant index into a fixed list whose length is still
+/// symbolic (EXPR-7). Negative or unknown indices return `None`.
+fn non_negative_position(index: Option<Known>) -> Option<usize> {
+    let ExprKind::Literal(Value::Int(index)) = index?.value.kind else {
+        return None;
+    };
+    usize::try_from(index).ok()
 }
 
 /// EXPR-9: a fixed list of connections is assembled by element. Any other
