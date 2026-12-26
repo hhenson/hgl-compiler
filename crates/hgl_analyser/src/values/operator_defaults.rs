@@ -64,9 +64,16 @@ pub(super) fn check(
     }
     for (unit, module) in program.modules.iter().enumerate() {
         for (declaration, body) in module.bodies.iter().enumerate() {
+            let owner = module.declarations[declaration].owner;
+            let mut declared = |value: &Expr| visit(value, owner);
             if let Some(body) = source.body((unit, declaration)).or(body.as_ref()) {
-                let owner = module.declarations[declaration].owner;
-                hir::walk_statements(&body.statements, &mut |value| visit(value, owner));
+                hir::walk_statements(&body.statements, &mut declared);
+            }
+            // FN-20: each expect condition is stored separately from the body.
+            if let Some(lines) = module.expectations.get(declaration) {
+                for line in &lines.lines {
+                    line.condition.walk(&mut declared);
+                }
             }
         }
         let mut visit = |value: &Expr| visit(value, None);
@@ -276,16 +283,18 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
                     })
             })
     };
-    if unit.selecting.get(declaration).is_some_and(|calls| {
-        calls
-            .iter()
-            .any(|call| has_default((call.operator.module, call.operator.declaration)))
-    }) {
+    if [&unit.selecting, &unit.expect_selecting]
+        .iter()
+        .any(|sites| {
+            sites.get(declaration).is_some_and(|calls| {
+                calls
+                    .iter()
+                    .any(|call| has_default((call.operator.module, call.operator.declaration)))
+            })
+        })
+    {
         return true;
     }
-    let Some(Some(body)) = unit.bodies.get(declaration) else {
-        return false;
-    };
     fn in_body(
         program: &Program,
         body: &Body,
@@ -328,14 +337,30 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
         });
         found
     }
-    let owner = unit.declarations[declaration].typing_owner();
+    let Some(owner) = unit
+        .declarations
+        .get(declaration)
+        .and_then(|declared| declared.owner)
+    else {
+        return false;
+    };
     let deferred = program.deferred_uses.borrow();
-    in_body(
-        program,
-        body,
-        &has_default,
-        deferred.of(owner).map_or(&[], Vec::as_slice),
-    )
+    let needs_instance = |body: &Body| {
+        in_body(
+            program,
+            body,
+            &has_default,
+            deferred.of(owner).map_or(&[], Vec::as_slice),
+        )
+    };
+    unit.bodies
+        .get(declaration)
+        .and_then(Option::as_ref)
+        .is_some_and(needs_instance)
+        || unit
+            .expectations
+            .get(declaration)
+            .is_some_and(|lines| !lines.lines.is_empty() && needs_instance(&lines.as_body()))
 }
 
 /// UNIT-8: uses the specialized body's actual candidate and argument slots.
@@ -354,7 +379,7 @@ pub(super) fn check_instance(
         graph_diagnostics.emit(report.clone());
     }
     let mut reports = instance.faults().placing.clone();
-    instance.checked.walk_calls(&mut |value| {
+    instance.checked.walk_calls_with_lines(&mut |value| {
         if matches!(
             value.kind,
             ExprKind::Call { .. } | ExprKind::Construct { .. }

@@ -1404,4 +1404,13 @@ impl CheckedInstance {
     pub(crate) fn walk_calls(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
         walk_body_calls(&self.body, visit);
     }
+
+    /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
+    /// lines where it reads them (FN-20).
+    pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
+        self.walk_calls(visit);
+        if let Some(lines) = &self.expectations {
+            walk_body_calls(&lines.as_body(), visit);
+        }
+    }
 }

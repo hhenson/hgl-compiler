@@ -96,17 +96,6 @@ impl InstanceArguments<'_> {
     }
 }
 
-impl CheckedInstance {
-    /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
-    /// lines where it reads them (FN-20).
-    pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
-        self.walk_calls(visit);
-        if let Some(lines) = &self.expectations {
-            crate::instance_set::walk_body_calls(&lines.as_body(), visit);
-        }
-    }
-}
-
 impl Program {
     /// Places the operator's generic arguments in a checked configuration default.
     /// Its declaration references still name the operator's defining scope (UNIT-7).

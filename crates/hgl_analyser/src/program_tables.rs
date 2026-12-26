@@ -713,7 +713,15 @@ pub(crate) struct InstanceResultRead {
 
 /// GEN-16h: readings of a constant option in its declaring scope, by
 /// the distinct generic value types of the visible candidates.
-pub(crate) type OptionReadings = Arc<[(Type, crate::types::Constant)]>;
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OptionReadings {
+    /// The contexts that accepted the expression, before candidate guards.
+    pub(crate) fits: Vec<(Type, crate::types::Constant)>,
+    /// The reading without context, used to detect literal widening (GEN-5h).
+    pub(crate) original: Option<crate::types::Constant>,
+    /// GEN-13: bindings to reread the source when a dependent slot resolves.
+    pub(crate) scope: Option<Vec<(Location, Type, Option<Argument>)>>,
+}
 
 /// One argument of an operator's call, before a candidate is selected.
 #[derive(Debug, Clone, PartialEq)]
@@ -725,7 +733,7 @@ pub(crate) struct Given {
     pub(crate) node: Option<SourceUse>,
     /// GEN-16h: a requirement option read in its declaring scope, once
     /// for each distinct generic value type the candidates accept.
-    pub(crate) constant: Option<OptionReadings>,
+    pub(crate) constant: Option<Arc<OptionReadings>>,
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub(crate) by_place: bool,

@@ -2976,10 +2976,19 @@ impl<'a> Typer<'a> {
     ) -> bool {
         // GEN-16h.3: hold a requirement's constant to this candidate's
         // type, just as when binding its generic argument.
-        if matches!(place, Place::Generic(_)) && given.constant.is_some() {
-            return self
-                .option_constant(given, Some(ty))
-                .is_some_and(|read| read.is_ok());
+        if matches!(place, Place::Generic(_))
+            && let Some(readings) = &given.constant
+        {
+            let Some(Ok(value)) = self.option_constant(given, Some(ty)) else {
+                return false;
+            };
+            // GEN-5h, GEN-5i: only the second pass admits an integer
+            // literal widened to float, even if the exact fit failed A6.
+            return widening
+                || readings.original.as_ref().is_none_or(|raw| {
+                    raw.value.same(&value) == Some(true)
+                        || !widens_default_literals(&raw.value, &value)
+                });
         }
         match (ty, given.ty()) {
             (Type::Function(template), Type::Function(actual)) => {

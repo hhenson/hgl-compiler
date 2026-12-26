@@ -56,7 +56,7 @@ pub(super) struct RequiredOption {
     /// in place.
     pub(super) given: Argument,
     /// GEN-16h: contextual constant readings for candidate admission.
-    pub(super) readings: Option<crate::program_tables::OptionReadings>,
+    pub(super) readings: Option<std::sync::Arc<crate::program_tables::OptionReadings>>,
     /// The constant's type, as a candidate declares it, or the type itself.
     pub(super) ty: Type,
 }
@@ -66,6 +66,19 @@ pub(super) struct RequiredOption {
 impl PartialEq for RequiredOption {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name && self.given == other.given
+    }
+}
+
+impl RequiredOption {
+    /// GEN-16h: equal values alone cannot justify reusing admission.
+    /// A dependent slot will also reread the original expression.
+    fn same_readings(&self, other: &Self) -> bool {
+        self.readings == other.readings
+            && (self
+                .readings
+                .as_ref()
+                .is_none_or(|read| read.scope.is_none())
+                || self.node == other.node)
     }
 }
 
@@ -1465,7 +1478,17 @@ impl Solver {
             && let Some((index, answer)) = self
                 .admission_answered
                 .as_ref()
-                .and_then(|cache| cache.iter().position(|(tested, _)| *tested == *key))
+                .and_then(|cache| {
+                    cache.iter().position(|(tested, _)| {
+                        tested == key
+                            && tested
+                                .3
+                                .options
+                                .iter()
+                                .zip(&key.3.options)
+                                .all(|(a, b)| a.same_readings(b))
+                    })
+                })
                 .map(|index| {
                     (
                         index,

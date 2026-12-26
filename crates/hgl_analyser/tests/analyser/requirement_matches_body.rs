@@ -910,3 +910,195 @@ fn incomplete_reports_only_the_mismatched_option() {
         assert!(checked.report.contains(text), "{}", checked.report);
     }
 }
+
+/// GEN-16h.2: the option belongs to the callee's generic scope.
+#[test]
+fn required_options_keep_the_declaring_parameters_type() {
+    assert_found(
+        &[
+            "operator paced<T>(v: T) -> T",
+            "impl const fn paced<const step: i64>(v: bool) -> bool => v",
+            "impl const fn paced<const step: bool>(v: str) -> str => v",
+            "const fn take<const N: i64>(v: str) -> str requires paced{step: N}(str) -> str => v",
+            "const BAD: str = take<1>(\"x\")",
+            "const fn take_bool<const N: bool>(v: str) -> str requires paced{step: N}(str) -> str => paced{step: N}(v)",
+            "const GOOD: str = take_bool<true>(\"x\")",
+        ],
+        &[
+            "m.hgl:5:53 warning/requires.unused GEN-16i",
+            "m.hgl:6:18 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-13, GEN-16h.3: a dependent slot takes the type the operand binds.
+#[test]
+fn required_options_fit_the_resolved_value_parameter() {
+    assert_found(
+        &[
+            "operator pick<T>(v: T) -> T",
+            "impl const fn pick<U, const fallback: U>(v: U) -> U => v",
+            "const fn take<T>(v: T) -> T requires pick{fallback: \"b\"}(T) -> T => v",
+            "const GOOD: str = take(\"a\")",
+            "const BAD: i64 = take(1)",
+        ],
+        &[
+            "m.hgl:4:38 warning/requires.unused GEN-16i",
+            "m.hgl:6:18 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-5h, GEN-5i: an integer fit settles precision before its guard fails.
+#[test]
+fn required_integer_option_keeps_precision_when_a_guard_fails() {
+    assert_found(
+        &[
+            "operator paced<T>(v: T) -> i64",
+            "impl const fn paced<T, const step: i64>(v: T) -> i64 requires step == 2 => step",
+            "impl const fn paced<const step: f64>(v: str) -> i64 => 1",
+            "const fn take<T>(v: T) -> i64 requires paced{step: 1}(T) -> i64 => 1",
+            "const fn float_step<T>(v: T) -> i64 requires paced{step: 1.0}(T) -> i64 => 1",
+            "const BAD: i64 = take(\"a\")",
+            "const GOOD: i64 = float_step(\"a\")",
+        ],
+        &[
+            "m.hgl:5:40 warning/requires.unused GEN-16i",
+            "m.hgl:6:46 warning/requires.unused GEN-16i",
+            "m.hgl:7:18 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+const INTEGER_STEP: &str = "impl const fn paced<const step: i64>(v: bool) -> bool => v";
+const FLOAT_STEP: &str = "impl const fn paced<const step: f64>(v: str) -> str => v";
+
+/// GEN-16h, EXPR-5: identical i64 readings need not have the same f64 reading.
+#[test]
+fn cached_requirements_separate_literal_and_typed_options() {
+    let literal = "paced{step: 1}(str) -> str";
+    let typed = "paced{step: STEP}(str) -> str";
+    for (first, second) in [(INTEGER_STEP, FLOAT_STEP), (FLOAT_STEP, INTEGER_STEP)] {
+        for (left, right) in [(literal, typed), (typed, literal)] {
+            assert_found(
+                &[
+                    "const STEP: i64 = 1",
+                    "operator paced<T>(v: T) -> T",
+                    first,
+                    second,
+                    "operator outer(v: str) -> str",
+                    &format!("impl const fn outer(v: str) -> str requires {left} && {right} => v"),
+                    "const fn check_it(v: str) -> str requires outer(str) -> str => v",
+                    "const BAD: str = check_it(\"x\")",
+                ],
+                &[
+                    "m.hgl:8:43 warning/requires.unused GEN-16i",
+                    "m.hgl:9:18 constraint/requires.unmet GEN-3",
+                ],
+            );
+        }
+    }
+}
+
+const PACED: &str = "operator paced(v: i64) -> i64";
+const PACED_IMPL: &str = "impl const fn paced<const step: i64>(v: i64) -> i64 => v";
+const DISPATCH: &str =
+    "operator dispatch<const N: i64>(v: i64) -> i64 requires paced{step: 1 // N}(i64) -> i64";
+const DISPATCH_IMPL: &str = "impl const fn dispatch<const N: i64>(v: i64) -> i64 => v";
+
+/// ERR-9, GEN-15: only a guard reached first can skip a failing option.
+#[test]
+fn nested_option_failure_survives_a_true_alternative() {
+    assert_found(
+        &[
+            PACED,
+            PACED_IMPL,
+            DISPATCH,
+            DISPATCH_IMPL,
+            "const fn take<const M: i64>(v: i64) -> i64 requires dispatch{N: M}(i64) -> i64 || M == 0 => v",
+            "const fn skip<const M: i64>(v: i64) -> i64 requires M == 0 || dispatch{N: M}(i64) -> i64 => v",
+            "const GOOD: i64 = take<1>(1)",
+            "const SAFE: i64 = skip<0>(1)",
+            "const BAD: i64 = take<0>(1)",
+        ],
+        &["m.hgl:10:18 type/constant.failure ERR-9"],
+    );
+}
+
+/// ERR-9, FN-17: a final callback reference retains its admission fault.
+#[test]
+fn callback_option_failure_is_not_a_template_mismatch() {
+    assert_found(
+        &[
+            PACED,
+            PACED_IMPL,
+            DISPATCH,
+            DISPATCH_IMPL,
+            "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
+            "const GOOD: i64 = apply(dispatch<1>, 1)",
+            "const BAD: i64 = apply(dispatch<0>, 1)",
+        ],
+        &["m.hgl:8:24 type/constant.failure ERR-9"],
+    );
+}
+
+/// GEN-6d, GEN-7b, FN-17: an omitted arrow cannot change a fixed result.
+#[test]
+fn unarrowed_requirement_respects_the_fixed_callback_result() {
+    assert_found(
+        &[
+            "operator measure<T>(x: T) -> i64",
+            "impl const fn measure(x: i64) -> i64 => 1",
+            "const fn run_val<T>(f: const fn(T) -> str, x: T) -> str => f(x)",
+            "const fn bad<T>(x: T) -> str requires measure(T) => run_val(measure, x)",
+            "operator open_result<T, R>(x: T) -> R",
+            "impl const fn open_result(x: i64) -> str => \"value\"",
+            "const fn good<T>(x: T) -> str requires open_result(T) => run_val(open_result, x)",
+            "const GOOD: str = good(1)",
+        ],
+        &["m.hgl:5:61 type/type.mismatch FN-17"],
+    );
+}
+
+/// FN-20, UNIT-8, GEN-7r: expect lines omit defaults just like the body.
+#[test]
+fn expect_lines_check_omitted_callback_defaults() {
+    assert_found(
+        &[
+            "const fn need_add<T>() -> i64 requires add_(T, T) -> T => 1",
+            "const fn relay<U>{opt: i64 = need_add<U>()}(v: U) -> i64 => opt",
+            "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
+            "const fn direct(x: bool) -> bool",
+            "    expect apply(relay, x) > 0 raises \"numeric.out_of_range\"",
+            "{ return x }",
+            "const fn generic<T>(x: T) -> T",
+            "    expect apply(relay, x) > 0 raises \"numeric.out_of_range\"",
+            "{ return x }",
+            "const GOOD: i64 = generic(1)",
+            "const BAD: bool = generic(true)",
+        ],
+        &[
+            "m.hgl:2:40 warning/requires.unused GEN-16i",
+            "m.hgl:6:18 constraint/requires.unmet GEN-3",
+            "m.hgl:12:19 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-16i, EXPR-5: the stated type decides a literal's contextual reading.
+#[test]
+fn a_stated_constant_fits_literals_in_both_candidate_orders() {
+    for (first, second) in [(INTEGER_STEP, FLOAT_STEP), (FLOAT_STEP, INTEGER_STEP)] {
+        assert_found(
+            &[
+                "const STEP: i64 = 1",
+                "operator paced<T>(v: T) -> T",
+                first,
+                second,
+                "const fn lit<T>(v: T) -> T requires paced{step: 1.0}(T) -> T => paced{step: 1}(v)",
+                "const fn typed<T>(v: T) -> T requires paced{step: 1.0}(T) -> T => paced{step: STEP}(v)",
+            ],
+            &["m.hgl:7:67 warning/requires.incomplete GEN-16i"],
+        );
+    }
+}

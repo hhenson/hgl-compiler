@@ -2361,7 +2361,13 @@ impl<'a> Typer<'a> {
         };
         // GEN-16b, condition 5: which kind of candidate the body's own
         // requirement asks for says nothing of a use it states.
-        let asking = self.asking((false, operator), call, &type_at, &[], &Cell::new(None))?;
+        let asking = self.asking(
+            (false, operator),
+            call,
+            &type_at,
+            (&self.env.signature.generics, &[]),
+            &Cell::new(None),
+        )?;
         Some((operator, operands, result, asking))
     }
 
@@ -2970,7 +2976,7 @@ fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
 /// The public result fixed independently of the operator's generics. An open
 /// or operand-dependent result cannot supply an arbitrary arrowed result
 /// (GEN-7, GEN-16).
-fn determined_public_result(public: &Signature) -> Option<Type> {
+pub(super) fn determined_public_result(public: &Signature) -> Option<Type> {
     let result = public.result.as_ref()?;
     let own: Vec<Location> = fixed(&public.generics).collect();
     (!mentions(result, &own) && whole(result)).then(|| result.clone())
@@ -3010,7 +3016,7 @@ pub(super) fn read_requirement(
     owner: (usize, usize),
     call: &SourceUse,
     written: &RequirementType<'_>,
-    bound: &[(Location, &Argument)],
+    scope: (&[GenericParameter], &[(Location, &Argument)]),
     unvalued: &Cell<Option<Unvalued>>,
 ) -> Option<Read> {
     let operator = named_operator(typer.env.program, call)?;
@@ -3024,7 +3030,7 @@ pub(super) fn read_requirement(
     }
     let result = call.requirement_result(written)?;
     let temporal = asks_as_graph(typer.env.program, owner);
-    let asking = typer.asking((temporal, operator), call, written, bound, unvalued)?;
+    let asking = typer.asking((temporal, operator), call, written, scope, unvalued)?;
     Some((operator, operands, result, asking))
 }
 

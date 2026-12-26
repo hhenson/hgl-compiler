@@ -265,11 +265,35 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// ERR-9, GEN-15: preserve an evaluated failure through an enclosing
+    /// disjunction. Only this nested admission can supply its cause.
+    fn test_required_call(
+        &mut self,
+        (operator, operands, result, asking): Read,
+        node: &SourceUse,
+        unvalued: &Cell<Option<Unvalued>>,
+    ) -> Option<bool> {
+        let earlier = self.solver.replace_unjudged(None);
+        let held = self.callable(
+            (operator, &asking),
+            (node.at().file, operands),
+            result.as_ref(),
+            node,
+        );
+        if let Some(why) = self.solver.replace_unjudged(earlier) {
+            if why.unvalued == Some(Unvalued::FailedOption) {
+                unvalued.set(why.unvalued);
+            }
+            self.solver.note_unjudged(why);
+        }
+        held
+    }
+
     /// A declaration-time member trial may compare a parameter whose
     /// identity the reflected bounds have established (GEN-3, GEN-7).
     pub(super) fn requires_for_trial(
         &mut self,
-        owner @ (module, declaration): (usize, usize),
+        owner: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
         trial: TrialFacts<'_>,
@@ -277,8 +301,6 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let (parameters, condition) = required(program, owner)?;
         let condition = trial.part.cloned().unwrap_or(condition);
-        let declared = &program.modules[module].declarations[declaration];
-        let file = declared.at.file;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
         // As `admits_call` supplies them, for a condition that does not
@@ -324,15 +346,9 @@ impl<'a> Typer<'a> {
                     let ty = placed(ty, &own);
                     whole(&ty).then_some(ty)
                 };
-                read_requirement(&typer, owner, node, &written, &map, &unvalued)
+                read_requirement(&typer, owner, node, &written, (parameters, &map), &unvalued)
             }?;
-            let (operator, operands, result, asking) = read;
-            typer.borrow_mut().callable(
-                (operator, &asking),
-                (file, operands),
-                result.as_ref(),
-                node,
-            )
+            typer.borrow_mut().test_required_call(read, node, &unvalued)
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
@@ -352,12 +368,11 @@ impl<'a> Typer<'a> {
                           written: &RequirementType<'_>,
                           entries: &[PackEntry]|
          -> Option<bool> {
-            let file = declared.at.file;
             let read = {
                 let typer = typer.borrow();
-                read_requirement(&typer, owner, call, written, &map, &unvalued)
+                read_requirement(&typer, owner, call, written, (parameters, &map), &unvalued)
             }?;
-            let (operator, operands, result, asking) = read;
+            let (_, operands, result, _) = &read;
             // GEN-10: a read at a site required of every member is kept,
             // once however often the condition's reading comes to it.
             let kept = trial.member_reads.filter(|member| {
@@ -369,19 +384,19 @@ impl<'a> Typer<'a> {
                         .iter()
                         .any(|(at, (_, kept, arrow, _))| {
                             at.site() == site
-                                && arrow == &result
+                                && arrow == result
                                 && kept
                                     .iter()
                                     .map(|(_, ty)| ty)
                                     .eq(operands.iter().map(|(_, ty)| ty))
                         })
             });
-            let read = kept.map(|_| (operator, operands.clone(), result.clone(), asking.clone()));
+            let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
-            let held = typer.callable((operator, &asking), (file, operands), result.as_ref(), call);
+            let held = typer.test_required_call(read, call, &unvalued);
             typer.nullable_ties.ask_on_passes(&[]);
-            if let (Some(true), Some(member), Some(read)) = (held, kept, read) {
+            if let (Some(true), Some(member), Some(read)) = (held, kept, retained) {
                 member.reads.borrow_mut().push((call.clone(), read));
             }
             held
@@ -475,7 +490,16 @@ impl<'a> Typer<'a> {
         };
         calls
             .iter()
-            .map(|call| read_requirement(self, owner, call, &written, &map, &Cell::new(None)))
+            .map(|call| {
+                read_requirement(
+                    self,
+                    owner,
+                    call,
+                    &written,
+                    (parameters, &map),
+                    &Cell::new(None),
+                )
+            })
             .collect()
     }
 

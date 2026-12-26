@@ -22,7 +22,7 @@ use super::dependent_packs::PackTypes;
 use super::inference::{ExplicitGenerics, mentions, settle_tuple_inputs, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
-use super::requirement_solver::Asking;
+use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
 use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
@@ -278,6 +278,14 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
+        // GEN-6d, GEN-7b.4: an unarrowed requirement leaves the public
+        // result intact. Only a genuinely open result can wait.
+        if let Some(expected) = &template.result
+            && let Some(fixed) = super::requirements::determined_public_result(public)
+            && !self.admits(expected, &fixed)
+        {
+            return false;
+        }
         if public.result.is_some() != template.result.is_some()
             && !(template.result.is_none()
                 && function_type(public, template.value).result_admits_none)
@@ -539,7 +547,7 @@ impl<'a> Typer<'a> {
         // rejection, reported at the operator reference: nothing here
         // reports beside it.
         let cycles_before = self.solver.cycles();
-        let (mut matches, mut unknown) = self.operator_callback_matches(
+        let (mut matches, mut unknown, mut fault) = self.operator_callback_matches(
             node,
             (operator, public, &candidates),
             (template, inputs),
@@ -557,7 +565,7 @@ impl<'a> Typer<'a> {
             && matches.is_empty()
             && !unknown
         {
-            (matches, unknown) = self.operator_callback_matches(
+            (matches, unknown, fault) = self.operator_callback_matches(
                 node,
                 (operator, public, &candidates),
                 (template, inputs),
@@ -566,6 +574,10 @@ impl<'a> Typer<'a> {
             );
         }
         if self.solver.cycles() > cycles_before {
+            return None;
+        }
+        // ERR-9: only the final callback reading owns this diagnostic.
+        if unknown && self.report_unjudged(fault, at) {
             return None;
         }
         if !unknown
@@ -692,7 +704,11 @@ impl<'a> Typer<'a> {
             bool,
         ),
         (explicit, given): (Option<&OperatorReference<'a>>, &mut [Given]),
-    ) -> (Vec<Chosen<'a>>, bool) {
+    ) -> (
+        Vec<Chosen<'a>>,
+        bool,
+        Option<super::requirement_solver::Unjudged>,
+    ) {
         let reflected = template.named_pack.is_some();
         let request = explicit.map_or(template, |operator| &operator.signature);
         if reflected && explicit.is_some() {
@@ -778,7 +794,7 @@ impl<'a> Typer<'a> {
         self.with_callback_role(template, |typer, role| {
             let at = node.at();
             let cycles_before = typer.solver.cycles();
-            let (((selected, untold), excluded), _) =
+            let (((selected, untold), excluded), unjudged) =
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
                     typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });
@@ -800,7 +816,11 @@ impl<'a> Typer<'a> {
             }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).
-            (selected, untold || typer.solver.cycles() > cycles_before)
+            (
+                selected,
+                untold || typer.solver.cycles() > cycles_before,
+                unjudged.filter(|why| why.unvalued == Some(Unvalued::FailedOption)),
+            )
         })
     }
 
@@ -1831,7 +1851,7 @@ fn reflected_arguments<'a>(
                 let possible = typer
                     .operator_reference((node, name), (operator, bindings), (template, &given))
                     .is_some_and(|reference| {
-                        let (matches, unknown) = typer.operator_callback_matches(
+                        let (matches, unknown, _) = typer.operator_callback_matches(
                             node,
                             (operator, public, candidates),
                             (template, inputs),

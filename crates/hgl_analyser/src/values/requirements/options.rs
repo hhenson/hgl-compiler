@@ -5,15 +5,16 @@
 use super::{OperatorRef, RequirementType, SourceUse, names_value_parameter};
 use crate::body::{TokenSite, terms::Role as InputRole};
 use crate::constant::{Fault, Typed};
+use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, Phase, Program};
-use crate::program_tables::{Given, Key};
+use crate::program_tables::{Given, Key, OptionReadings};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Scalar, Signature,
     Type,
 };
 use crate::values::Typer;
 use crate::values::call_terms::options_of;
-use crate::values::fit::{is_integer_literal, not_null};
+use crate::values::fit::{is_integer_literal, not_null, whole};
 use crate::values::operands::constant_text;
 use crate::values::requirement_solver::{Asking, RequiredOption};
 use crate::{TestCandidateScope, codes, error};
@@ -277,6 +278,15 @@ impl Typer<'_> {
         expected: &RequiredOption,
         given: &[Given],
     ) -> bool {
+        if let (Argument::Constant(_), Argument::Constant(wanted)) =
+            (&supplied.given, &expected.given)
+        {
+            // EXPR-5, GEN-16i: the stated constant supplies the context,
+            // regardless of the order of candidates.
+            return self
+                .given_constant(&supplied.node, Some(&expected.ty))
+                .is_ok_and(|value| value.same(&wanted.value) == Some(true));
+        }
         supplied == expected
             || matches!(
                 (&supplied.given, &expected.given),
@@ -289,6 +299,73 @@ impl Typer<'_> {
                 }))
     }
 
+    /// GEN-16h.2–3: read a value option with the declaring parameters
+    /// and the arguments of this use. Keep the unplaced reading for R3
+    /// and the scope only where a candidate still has to infer its type.
+    fn required_option_readings(
+        &self,
+        node: &SourceUse,
+        types: Vec<Type>,
+        parameters: &[GenericParameter],
+        bound: &[(Location, &Argument)],
+    ) -> Result<OptionReadings, super::Unvalued> {
+        let program = self.env.program;
+        let parameter = |at| {
+            let generic = parameters.iter().find(|p| p.at == at)?;
+            super::declared_value_type(program, generic, bound).or_else(|| {
+                let (_, argument) = bound.iter().find(|(site, _)| *site == at)?;
+                let Argument::Constant(value) = argument else {
+                    return None;
+                };
+                crate::constant::given_type(program, &value.value)
+            })
+        };
+        let text = constant_text(node);
+        let read =
+            |expected: Option<&Type>| self.typed_in_scope(node.view(), expected, &parameter, bound);
+        let original = read(None).ok().map(|value| Constant {
+            text: text.clone(),
+            value: value.value,
+        });
+        let mut fits = Vec::with_capacity(types.len());
+        for ty in types {
+            let Ok(value) = read(Some(&ty)) else { continue };
+            if value.evaluation_failed() {
+                return Err(super::Unvalued::FailedOption);
+            }
+            if let Ok(value) = crate::constant::fit(value, Some(&ty), program) {
+                fits.push((
+                    ty,
+                    Constant {
+                        text: text.clone(),
+                        value,
+                    },
+                ));
+            }
+        }
+        let scope = fits
+            .iter()
+            .any(|(ty, _)| names_parameter(ty) || !whole(ty))
+            .then(|| {
+                parameters
+                    .iter()
+                    .filter_map(|p| {
+                        let ty = parameter(p.at)?;
+                        let argument = bound
+                            .iter()
+                            .find(|(site, _)| *site == p.at)
+                            .map(|(_, a)| (*a).clone());
+                        Some((p.at, ty, argument))
+                    })
+                    .collect()
+            });
+        Ok(OptionReadings {
+            fits,
+            original,
+            scope,
+        })
+    }
+
     /// What the constraint call `call` asks of `operator` beside its types,
     /// `temporal` where a graph states it. `written` reads a type and
     /// `bound` gives the declaration's generic arguments. Return `None`
@@ -299,7 +376,7 @@ impl Typer<'_> {
         (temporal, operator): (bool, OperatorRef),
         call: &SourceUse,
         written: &RequirementType<'_>,
-        bound: &[(Location, &Argument)],
+        (parameters, bound): (&[GenericParameter], &[(Location, &Argument)]),
         unvalued: &std::cell::Cell<Option<super::Unvalued>>,
     ) -> Option<Asking> {
         let program = self.env.program;
@@ -309,37 +386,12 @@ impl Typer<'_> {
             let (given, ty) =
                 match declared(program, self.env.test_candidates, operator, &name.text) {
                     Declared::Constant(types) => {
-                        let supplied = |at| {
-                            bound.iter().find(|(declared, _)| *declared == at).and_then(
-                                |(_, given)| match given {
-                                    Argument::Constant(given) => Some(given.value.clone()),
-                                    Argument::Type(_) | Argument::NoResult => None,
-                                },
-                            )
-                        };
-                        // GEN-16h, GEN-6f: each candidate expects its own
-                        // type. Fitting to a nullable first must not change
-                        // a named constant's type for the next candidate.
-                        let text = constant_text(&node);
-                        let mut fits = Vec::with_capacity(types.len());
-                        for ty in types {
-                            let Ok(value) = self.source_constant(&node, Some(&ty)) else {
-                                continue;
-                            };
-                            if crate::constant::fails_when_given(&value, &supplied) {
-                                unvalued.set(Some(super::Unvalued::FailedOption));
-                                return None;
-                            }
-                            fits.push((
-                                ty,
-                                Constant {
-                                    text: text.clone(),
-                                    value: value.substituted(&supplied),
-                                },
-                            ));
-                        }
-                        let (ty, constant) = fits.first()?.clone();
-                        readings = Some(fits.into());
+                        let read = self
+                            .required_option_readings(&node, types, parameters, bound)
+                            .inspect_err(|why| unvalued.set(Some(*why)))
+                            .ok()?;
+                        let (ty, constant) = read.fits.first()?.clone();
+                        readings = Some(std::sync::Arc::new(read));
                         (Argument::Constant(constant), ty)
                     }
                     Declared::Type => {
@@ -475,13 +527,32 @@ impl Typer<'_> {
         expected: Option<&Type>,
     ) -> Option<Result<ConstantValue, Fault>> {
         if let Some(readings) = &given.constant {
-            if let Some((_, constant)) = readings.iter().find(|(ty, _)| Some(ty) == expected) {
+            if let Some((_, constant)) = readings.fits.iter().find(|(ty, _)| Some(ty) == expected) {
                 return Some(Ok(constant.value.clone()));
             }
-            // An open generic parameter can acquire its type during inference.
-            let (ty, constant) = readings.first()?;
-            let read = Typed::of(constant.value.clone(), Some(ty.clone()));
-            return Some(crate::constant::fit(read, expected, self.env.program));
+            // GEN-13: fit the original expression once a dependent
+            // parameter has a type. A previous slot is not its type.
+            if let Some(scope) = &readings.scope {
+                let parameter = |at| {
+                    scope
+                        .iter()
+                        .find(|(site, ..)| *site == at)
+                        .map(|(_, ty, _)| ty.clone())
+                };
+                let bound: Vec<_> = scope
+                    .iter()
+                    .filter_map(|(site, _, arg)| Some((*site, arg.as_ref()?)))
+                    .collect();
+                let read =
+                    self.typed_in_scope(given.node.as_ref()?.view(), expected, &parameter, &bound);
+                return Some(
+                    read.and_then(|read| crate::constant::fit(read, expected, self.env.program)),
+                );
+            }
+            if expected.is_none() {
+                return Some(Ok(readings.fits.first()?.1.value.clone()));
+            }
+            return Some(Err(Fault::Mismatch(Some(Box::new(given.ty().clone())))));
         }
         Some(self.given_constant(given.node.as_ref()?, expected))
     }
