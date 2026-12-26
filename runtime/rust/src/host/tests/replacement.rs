@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::common::Alone;
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{
-    Both, Hooked, INNER, OUTER, Pair, Shown, cells, desc, dict, gives, maybe, said, say, value,
+    Both, Clears, Hooked, INNER, OUTER, Pair, Shown, cells, desc, dict, gives, maybe, said, say,
+    value,
 };
 use crate::common::refs::{Item, Sample};
 use crate::memory::Stamped;
@@ -234,6 +235,8 @@ impl Piece for StopLoss {
         if let Some(value) = x.value() {
             say(format!("tick held {}", x.held_before()));
             out.write(*value);
+        } else if x.lost() {
+            say(format!("loss held {}", x.held_before()));
         }
         Ok(())
     }
@@ -248,6 +251,81 @@ impl Piece for StopLoss {
         say(format!("lost {} held {}", x.lost(), x.held_before()));
         Ok(())
     }
+}
+
+/// END-4, CTRL-13, MAP-10. Both entries stay in the first map while
+/// their values alternate. At 11 advance_splits checks the queue bound
+/// and the second map must start from the last walk's two empty entries.
+#[test]
+fn repeated_flips_queue_each_member_once() {
+    let starts = || {
+        crate::trial::numbers()
+            .into_iter()
+            .map(crate::host::slot_of)
+            .collect::<Vec<_>>()
+    };
+    let mut graph = Wiring::new();
+    let both = |value| vec![Set(1, value), Set(2, value)];
+    let mut script = vec![(1, both(1))];
+    for walk in 0..13 {
+        script.push((2 + walk, both(walk % 2)));
+    }
+    script.extend([
+        (15, both(1)),
+        (16, vec![Remove(1), Remove(2)]),
+        (17, vec![Set(1, 1)]),
+        (18, vec![Set(1, 0)]),
+        (19, vec![Set(1, 1), Set(3, 1)]),
+        (20, vec![Set(1, 0), Set(3, 0)]),
+    ]);
+    let source = dict(&mut graph, script);
+    let values = graph.map(OUTER, Join::Inner, (source,), |inner, (x,)| {
+        inner.node::<Clears>((), (x,))
+    });
+    // A removal at 11 takes both splits away from the same member.
+    let result = graph.map(INNER, Join::Inner, (source, values), |inner, (_, x)| {
+        inner.node::<StopLoss>((), (x,))
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 8).unwrap();
+    let mut step = |now| {
+        run.wake(source.node());
+        run.cycle(now).unwrap();
+        said()
+    };
+    said();
+    crate::trial::numbers();
+    assert_eq!(
+        step(9),
+        ["start 9", "start 9", "tick held false", "tick held false"]
+    );
+    let first = starts();
+    assert_eq!(first.len(), 4);
+    for walk in 0..13 {
+        let expected = if walk % 2 == 0 {
+            "loss held true"
+        } else {
+            "tick held true"
+        };
+        assert_eq!(step(10), [expected; 2]);
+    }
+    assert_eq!(step(11), ["tick held false"; 2]);
+    assert_eq!(step(11), ["lost true held false"; 2]);
+
+    // A return at 11 needs fresh slots. At 12 a different key can use
+    // the ones released by the two removals (MAP-7).
+    assert_eq!(step(11), ["start 11", "tick held false"]);
+    let fresh = starts();
+    assert_eq!(fresh.len(), 2);
+    assert!(fresh.iter().all(|slot| !first.contains(slot)));
+    assert_eq!(step(11), ["loss held false"]);
+    assert_eq!(step(12), ["start 12", "tick held false", "tick held false"]);
+    let reused = starts();
+    assert_eq!(reused.len(), 2);
+    assert!(reused.iter().all(|slot| first.contains(slot)));
+    assert_eq!(step(13), ["loss held true"; 2]);
+    run.stop().unwrap();
+    assert_eq!(said(), ["lost true held true"; 2]);
 }
 
 /// END-4, CTRL-2, CTRL-13, ERR-8. At 10 the first walk supplies x.
