@@ -466,11 +466,15 @@ ordinary value here: a node that publishes one is not written yet.
 A `Quote` declares its own `==`: two quotes match on their price,
 whichever venue sent them. A tuple, a list, a dictionary or a nullable
 that holds quotes compares each one by that candidate, not field by
-field ([OPS-2][core-scalar], [TYPE-14][types]):
+field ([OPS-2][core-scalar], [TYPE-14][types]).
+The equality in `no_quote` fixes its result to `Quote?`, so the body
+can return `null` ([GEN-7d][generics]).
 
 ```hgl
 /** Two quotes match on their price, whichever venue sent them. */
 impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+
+const fn no_quote<Q>() -> Q requires Q == Quote? => null
 
 test quotes_compare_by_their_own_equality_inside_values {
     let price = Money(currency: "GBP", minor: 150)
@@ -482,6 +486,7 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert ["best": first] != ["best": dearer]
     let held: Quote? = first
     assert held == second
+    assert no_quote() == null
 }
 ```
 

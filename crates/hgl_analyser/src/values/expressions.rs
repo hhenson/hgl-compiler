@@ -625,6 +625,40 @@ impl<'a> Typer<'a> {
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
     }
 
+    /// GEN-7d, GEN-3b.5, TYPE-14: a parameter admits a null literal when
+    /// every remaining choice is nullable. An empty or incomplete set of
+    /// trials proves nothing.
+    fn admits_null_literal(&self, expected: &Type) -> bool {
+        let Type::Parameter { at, .. } = expected else {
+            return matches!(expected, Type::Nullable(_));
+        };
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return false;
+        };
+        // A conjunct such as P != T can exclude a choice for P. Independent
+        // parameters need not multiply the number of trials.
+        let related = self.related_parameters(&condition, &self.env.signature.generics, [*at]);
+        let domains = self.finite_domains();
+        let choices: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(of, _)| related.contains(of))
+            .collect();
+        if !choices.iter().any(|(of, _)| of == at) {
+            return false;
+        }
+        let trials = self.admitted_trials(&domains, &choices);
+        !trials.is_empty()
+            && trials.len() <= crate::INSTANCES
+            && trials.iter().all(|trial| {
+                trial.iter().any(|(of, given)| {
+                    of == at
+                        && matches!(given, Argument::Type(ty)
+                        if matches!(ty.omission_removed(), Type::Nullable(_)))
+                })
+            })
+    }
+
     /// A literal, with the type its form gives it. `null` has the type
     /// its place expects, which is a nullable one (TYPE-14).
     fn literal(
@@ -639,9 +673,9 @@ impl<'a> Typer<'a> {
         let read = match atom {
             Literal::Null => {
                 return match expected {
-                    // TYPE-14: "`T?` denotes an ordinary value that is
-                    // either a T or null."
-                    Some(expected @ Type::Nullable(_)) => {
+                    // Keep the declared type so a sibling expression of
+                    // type P still agrees with the literal (GEN-7d).
+                    Some(expected) if self.admits_null_literal(expected) => {
                         (ExprKind::Literal(Value::Null), expected.clone())
                     }
                     // "It does not make null an admitted value of

@@ -1,0 +1,33 @@
+module sheet.nullable_results
+
+# GEN-7d, TYPE-14. An equality and a singleton membership give null its type.
+const fn none<P>() -> P requires P == i64? => null
+const fn absent<P>() -> P requires P in {i64?} { return null }
+const fn cleared<P>(x: P, clear: bool) -> P requires P == i64? =>
+    if clear { null } else { x }
+const fn missing<P>() -> P requires P in {i64?, str?} => null
+const fn narrowed<P, T>(x: T) -> P requires P in {i64?, i64} && T == i64 && P != T => null
+
+test nullable_results {
+    let inferred = none()
+    assert inferred == null
+    assert absent<i64?>() == null
+    assert cleared<i64?>(7, true) == null
+    assert cleared<i64?>(7, false) == 7
+    assert missing<str?>() == null
+    assert narrowed<i64?, i64>(1) == null
+}
+
+# GEN-7d, TYPE-14. Each admitted type must allow null.
+# expect-error(type, "type.mismatch")
+const fn bare<P>() -> P => null
+# expect-error(type, "type.mismatch")
+const fn required<P>() -> P requires P == i64 => null
+# expect-error(type, "type.mismatch")
+const fn mixed<P>() -> P requires P in {i64?, i64} => null
+
+# GEN-3b.5. Ruling out every member authorizes nothing.
+# expect-error(type, "type.mismatch")
+const fn impossible<P>() -> P requires P in {i64?} && P != i64? => null
+# expect-error(type, "type.mismatch")
+const fn excluded<P, T>(x: T) -> P requires P == i64? && T == i64? && P != T => null

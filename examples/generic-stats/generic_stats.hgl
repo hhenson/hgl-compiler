@@ -219,6 +219,8 @@ export struct Quote {
 /** Two quotes match on their price, whichever venue sent them. */
 impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
 
+const fn no_quote<Q>() -> Q requires Q == Quote? => null
+
 test quotes_compare_by_their_own_equality_inside_values {
     let price = Money(currency: "GBP", minor: 150)
     let first = Quote(venue: "north", price: price)
@@ -229,6 +231,7 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert ["best": first] != ["best": dearer]
     let held: Quote? = first
     assert held == second
+    assert no_quote() == null
 }
 
 /** Whether two values of any type that has `==` are equal. */
