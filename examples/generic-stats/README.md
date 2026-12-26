@@ -28,6 +28,9 @@ function compares two values of any struct field by field.
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
+- A lifted call to `calibrated(reading)` inherits the operator's factors
+  `[1]`. For an `f64` reading the candidate takes a `list<f64>`, so the
+  default multiplies each reading by `1.0` ([GEN-6g][generics], [FN-6][functions]).
 - A generic struct, `Summary<T>` ([TYPE-3][types], [GEN-1][generics],
   [GEN-2][generics]).
 - A generic node, `summary<T>`, taking and returning an `atomic<...>`

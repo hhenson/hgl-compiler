@@ -21,6 +21,9 @@ use hgl_analyser::{Detail, LocalKind, Parameter, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
 
+#[cfg(test)]
+mod omitted;
+
 /// FN-11: how a lifted connection supplies its argument.
 #[derive(Debug, Clone)]
 pub struct Admits {
@@ -336,7 +339,17 @@ impl Builder<'_, '_> {
                 order.failing += usize::from(may_fail(&default));
                 default_operand(declared, default)
             };
-            inputs[index] = Some(Input::new(index, parameter, Ok(from), None));
+            // FN-6: hold a const input as the selected parameter type.
+            // The default itself may still need widening to that type.
+            let mut input = Input::new(index, parameter, Ok(from), None);
+            if !generics.is_empty()
+                && concrete.is_none()
+                && native_pack.is_none()
+                && let Some((ty, _)) = &mut input.constant
+            {
+                *ty = program.checked_layout_type(ty, &generics);
+            }
+            inputs[index] = Some(input);
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),

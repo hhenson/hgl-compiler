@@ -627,6 +627,29 @@ pub fn left_out<'p>(
     index: usize,
     parameter: &Parameter,
 ) -> Option<LeftOut<'p>> {
+    // GEN-2, GEN-6g, UNIT-8: a caller may still have the declaration's
+    // signature. The selected candidate supplies the expected type for
+    // both admitting a default and reading its literals (EXPR-5).
+    let taken;
+    let parameter = if !callee.generics().is_empty()
+        && crate::type_facts::mentions_any(&parameter.ty)
+        && let Some((module, declaration)) = callee.declaration()
+        && let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
+    {
+        let arguments: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(callee.generics())
+            .collect();
+        taken = Parameter {
+            ty: program.checked_layout_type(&parameter.ty, &arguments),
+            ..parameter.clone()
+        };
+        &taken
+    } else {
+        parameter
+    };
     // GEN-4c, GEN-6g: the operator owns the default of its configuration
     // parameter, and gives that of any other the candidate writes none for.
     if let Callee::Candidate {
