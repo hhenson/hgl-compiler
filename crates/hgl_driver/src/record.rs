@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::cases::NativeTest;
@@ -106,9 +106,24 @@ impl RecordFile {
         }
     }
 
-    /// The requested path, which must be kept apart from a launch's results.
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
+    /// Compares the open record's identity with the file at `path`.
+    #[cfg(unix)]
+    pub(crate) fn shares_file_with(&self, path: &Path) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+
+        // A file's device and inode identify it even through another mount.
+        // Reading metadata also works for files that cannot be opened for reading.
+        let other = path.metadata()?;
+        let record = self.file.metadata()?;
+        Ok((record.dev(), record.ino()) == (other.dev(), other.ino()))
+    }
+
+    /// Compares the open record's identity with the file at `path`.
+    #[cfg(not(unix))]
+    pub(crate) fn shares_file_with(&self, path: &Path) -> io::Result<bool> {
+        let other = same_file::Handle::from_path(path)?;
+        let record = same_file::Handle::from_file(self.file.try_clone()?)?;
+        Ok(record == other)
     }
 
     /// Writes `tests`, each with its full name, in their order.

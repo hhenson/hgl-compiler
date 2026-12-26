@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,9 +24,6 @@ use crate::progress::{self, Phase};
 use crate::record::{RecordFile, TestRecord};
 use crate::report::print_outcomes;
 use crate::results::{Said, read_results_bytes};
-
-#[cfg(all(test, unix))]
-mod tests;
 
 /// A built program, as its tests are launched.
 pub struct Host<'a> {
@@ -91,12 +88,7 @@ pub fn print_cases(
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
 ) -> ExitCode {
-    let ran = collect_cases(
-        cases,
-        run,
-        record.is_some(),
-        record.as_ref().map(RecordFile::path),
-    );
+    let ran = collect_cases(cases, run, record.is_some(), record.as_ref());
     let (outcomes, records): (Vec<_>, Vec<_>) = cases
         .iter()
         .zip(ran)
@@ -125,13 +117,12 @@ pub fn run_cases(
     collect_cases(cases, run, recording, None)
 }
 
-/// Runs the selected cases, taking account of a record path the caller
-/// opened before the run.
+/// Runs the selected cases while protecting the caller's open record.
 fn collect_cases(
     cases: &[&TestCase],
     run: Result<&Host, &str>,
     recording: bool,
-    record_path: Option<&Path>,
+    record: Option<&RecordFile>,
 ) -> Vec<(CaseOutcome, TestRecord)> {
     let mut recorded = BTreeMap::new();
     let mut outcomes: Vec<_> = cases
@@ -177,7 +168,7 @@ fn collect_cases(
         if runs > 0 {
             progress::begin_counted(Phase::Testing, runs);
         }
-        let launched = launch_all(host, &launches, recording, record_path);
+        let launched = launch_all(host, &launches, recording, record);
         recorded.extend(launched.records);
         for (slot, outcome) in launched.outcomes {
             outcomes[slot] = outcome;
@@ -219,7 +210,7 @@ fn launch_all(
     host: &Host,
     launches: &[Launch],
     recording: bool,
-    record_path: Option<&Path>,
+    record: Option<&RecordFile>,
 ) -> LaunchBatch {
     let threads = host
         .jobs
@@ -240,7 +231,7 @@ fn launch_all(
                         let Some(launch) = launches.get(taken) else {
                             break;
                         };
-                        let launched = launch_one(host, launch, taken, recording, record_path);
+                        let launched = launch_one(host, launch, taken, recording, record);
                         // Only the cases that ran are counted, whether or
                         // not the launch started or ran to its end.
                         let ran = launched
@@ -287,7 +278,7 @@ fn launch_one(
     launch: &Launch,
     position: usize,
     recording: bool,
-    record_path: Option<&Path>,
+    record: Option<&RecordFile>,
 ) -> LaunchBatch {
     let stem = launch.stem;
     let all = |reason: String| LaunchBatch {
@@ -304,21 +295,26 @@ fn launch_one(
         .directory
         .join("results")
         .join(format!("{stem}.{position}.txt"));
-    // The caller has already opened the record. Check aliases too, before
-    // removing the old results or letting the host open the path.
-    if let Some(record) = record_path
-        && (record == results
-            || matches!((record.canonicalize(), results.canonicalize()),
-                (Ok(record), Ok(results)) if record == results))
-    {
-        return all(format!(
-            "its results file {} is also the requested record",
-            results.display()
-        ));
+    if let Some(record) = record {
+        match record.shares_file_with(&results) {
+            Ok(true) => {
+                return all(format!(
+                    "its results file {} is also the requested record",
+                    results.display()
+                ));
+            }
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return all(format!(
+                    "its results file {} could not be checked against the requested record: {error}",
+                    results.display()
+                ));
+            }
+            _ => {}
+        }
     }
     // What an earlier run recorded is not this run's.
     let cleared = match fs::remove_file(&results) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(format!(
             "{} could not be removed: {error}",
             results.display()
         )),
