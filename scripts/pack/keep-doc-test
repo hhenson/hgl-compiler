@@ -1,0 +1,8 @@
+#!/bin/sh
+# The runner that rustdoc starts a compiled documentation test with, from its crate. It
+# keeps the program for the tester and does not run it. Its name has the crate's directory,
+# with `@` for each `/`.
+set -eu
+crate=$(pwd -P)
+crate=$(printf %s "${crate#"$HGL_PACK_SOURCE/"}" | tr / @)
+cp "$1" "$HGL_PACK_DOC_TESTS/$crate-doc-$$"
