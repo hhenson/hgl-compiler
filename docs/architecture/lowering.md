@@ -90,9 +90,35 @@ A statement `If` has a block for each arm, with its tail dropped
 (CTRL-10). A whole assignment to `out` publishes and continues. A
 return publishes to the implicit output and leaves, or only leaves
 when bare (TIME-7, FN-7). Both actions keep the return's location.
-Expressions, endpoint bindings, designations, partial writes and
-loops still use typed code. Typed containers and lifted nodes use
-the same publication and binding decisions.
+
+A hook’s guards, bindings, conditions and publications carry `code::Value`
+trees (#3556). Each operation records its concrete type, source location
+and conservative failure and change flags (EXPR-2, ERR-17.3). Failure
+uses the same ordering rule as typed calls, including contextual reads.
+A block with statements or a call that can assign a place counts as a
+change, even inside a conditional operand (FN-15). The C++ writer
+separately checks whether a later exit can move past an earlier read.
+
+- `Read` and `Proved` name whole locals. `Ask` keeps the question and the
+  written input list, distinguishing all inputs from an empty list.
+  In a handler selected by `modified([])` the same question in the body
+  gives literal true (TIME-1, TIME-3, TIME-9).
+- `Literal` covers written values, named constants and enum members.
+  `Convert` widens an integer literal (EXPR-5). `OrNull` and `Take`
+  distinguish a failed result read as null from a checked or proved
+  payload read (ERR-3, ERR-5, ERR-12, ERR-15). The enclosing body
+  handles failure. A typed function keeps its propagation context
+  outside the take.
+- `TestNull` tests a binding as declared even after narrowing. `Not`,
+  `And` and `Or` preserve short-circuit order (EXPR-6).
+- `If` selects one value. `Do` keeps a block’s statements and optional
+  tail. `Flow` distinguishes plain choices, statement runs and exits
+  from the enclosing body (CTRL-10).
+
+Calls, constructions, child paths, endpoint bindings, designations,
+partial writes and loops still have typed forms. Typed containers use
+the same lowering entry for values, bindings and publications. The
+hgraph families still choose the physical view of a local or question.
 
 An input is active if any surviving handler subscribes. A hook that
 calls `activate` marks it switched (END-5). Common validity includes

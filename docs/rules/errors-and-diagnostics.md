@@ -32,6 +32,11 @@ hgraph: done
 
 ## ERR-3
 
+lowering: partial
+
+- A hook's proved payload read records the success or error arm and its payload type (`code::Taken`, #3556).
+- Left: tag tests and child endpoint paths still use typed expressions.
+
 hgraph: done
 
 - Emits the result tag test and the corresponding success or error payload read after
@@ -246,6 +251,7 @@ analyser: done
 
 lowering: done
 
+- Hook values distinguish testing the declared optional, reading a proved binding and taking a checked payload (#3556).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
 
 hgraph: partial
@@ -312,6 +318,7 @@ analyser: partial
 
 lowering: done
 
+- In hooks, `OrNull` and `Take` keep the result read at its use, including where a failure goes (#3556).
 - Gives the reads a producer makes before publication and those its consumer makes (`hgl_lower::wire::readers`).
 
 hgraph: done
@@ -333,6 +340,11 @@ analyser: done
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 
 ## ERR-17
+
+lowering: partial
+
+- Hook values keep the source location of each operation, including a checked result or nullable read (ERR-17.3, #3556).
+- Left: attributing a failure to the call site (ERR-17.4) and reporting the first failure of a run.
 
 hgraph: planned
 
