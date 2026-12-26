@@ -7,6 +7,8 @@
 //! test body, run statement --[Runs::of]--> RunPlan --> (target prints its entry and run)
 //! ```
 //!
+//! A [`TestPlan`] lists the statements of one test in order (TST-3),
+//! naming the runs it makes, keeps and compares by place (TST-4, TST-16).
 //! A [`RunPlan`] says, with no target's words, what a run evaluates
 //! before its entry is wired and in what order (EXPR-2, EXPR-13): its
 //! bounds (RUN-6, CRUN-2), then each trace a core `replay` gives an
@@ -20,9 +22,11 @@
 //! lowering's, of its `RUNS` list. Whether a target can write a type is
 //! the target's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
-use hgl_analyser::hir::{Cell, ConfigEntry, Expr, ExprKind, LocalId, Stmt, walk_statements};
+use hgl_analyser::hir::{
+    Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
+};
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
     Type,
@@ -39,13 +43,349 @@ use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
 /// The plan of one eval, by the place of its `eval` expression.
 pub type Planned = (Location, Result<RunPlan, Unwritten>);
 
-/// The runs of a program: each eval of each test, by where it is
-/// written, and each application's run statement.
+/// A test's statements and the runs they use (TST-3). A place names a
+/// statement even inside value code, where a target can reach it while
+/// writing a loop or a branch. Only the lists give execution order.
+#[derive(Default)]
+pub struct TestPlan {
+    /// TST-3, SVC-11: bindings first, then the body. Look each place up
+    /// with [`Self::statement`], as for the body of [`TestStatement::Raises`].
+    pub statements: Vec<Location>,
+    by_place: HashMap<Location, TestStatement>,
+    // CTRL-12, TYPE-18: the analyser unrolls a field loop before lowering.
+    // Only additional passes need the typed input to distinguish copies.
+    passes: HashMap<Location, Vec<(Stmt, TestStatement)>>,
+    pass_evals: HashMap<Location, Vec<(Expr, Planned)>>,
+    evals: Vec<Planned>,
+}
+
+/// The trace a binding keeps, even through aliases (TST-16).
+#[derive(Debug)]
+pub struct TraceOrigin<'a> {
+    /// Where the result call or the literal is written (TST-14).
+    pub at: Location,
+    /// The recorded result or the literal's payload, before taking its delta.
+    pub ty: &'a Type,
+    /// How the trace was produced.
+    pub kind: TraceKind,
+}
+
+/// The forms of a test trace (TST-5 to TST-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceKind {
+    /// An eval's recorded publications.
+    Recording,
+    /// A cell per step, including gaps.
+    Dense,
+    /// Each publication carries its own key.
+    Timed,
+}
+
+impl TraceKind {
+    /// TST-6, TST-7: a literal without keys is dense.
+    pub fn of_cells(cells: &[Cell]) -> Self {
+        if cells.iter().any(|cell| cell.time.is_some()) {
+            Self::Timed
+        } else {
+            Self::Dense
+        }
+    }
+}
+
+impl TestPlan {
+    /// What the test does at `at`, including inside a nested block.
+    /// For a repeated place this gives the first pass. Use [`Self::statement_for`]
+    /// while writing the statements of an unrolled loop.
+    pub fn statement(&self, at: Location) -> Option<&TestStatement> {
+        self.by_place.get(&at)
+    }
+
+    /// The action for a typed copy, including after a branch has been
+    /// cloned for emission (CTRL-12). A hoisted declaration can have
+    /// its initializer removed (UNIT-12), but keeps its local.
+    pub fn statement_for(&self, statement: &Stmt, locals: &[Local]) -> Option<&TestStatement> {
+        let at = statement_at(statement, locals);
+        self.pass(at, statement)
+            .map(|(_, action)| action)
+            .or_else(|| self.statement(at))
+    }
+
+    fn pass(&self, at: Location, statement: &Stmt) -> Option<&(Stmt, TestStatement)> {
+        self.passes
+            .get(&at)?
+            .iter()
+            .find(|(original, _)| match (original, statement) {
+                (Stmt::Declare { local, .. }, Stmt::Declare { local: id, .. }) => local == id,
+                _ => original == statement,
+            })
+    }
+
+    /// Follow bindings to a literal or a recording (TST-16). A window's
+    /// trace names only its arrivals, so take the result type from the run
+    /// (TYPE-11). For a refused run or other value expression, leave the
+    /// diagnostic to the initializer at its own place (TST-14).
+    pub fn trace_origin(&self, mut local: LocalId, locals: &[Local]) -> Option<TraceOrigin<'_>> {
+        loop {
+            let at = locals.get(local)?.at;
+            let declaration = Stmt::Declare { local, value: None };
+            let (source, action) = match self.pass(at, &declaration) {
+                Some((original, action)) => (original, action),
+                None => (&declaration, self.statement(at)?),
+            };
+            let TestStatement::Let {
+                value: Some(value), ..
+            } = action
+            else {
+                return None;
+            };
+            match value {
+                Side::Local(earlier) => local = *earlier,
+                Side::Cells { at, ty, cells } => {
+                    return Some(TraceOrigin {
+                        at: *at,
+                        ty,
+                        kind: TraceKind::of_cells(cells),
+                    });
+                }
+                Side::Eval(place) => {
+                    let run = self
+                        .eval_in(*place, Node::Statement(source))?
+                        .as_ref()
+                        .ok()?;
+                    let record = run.record.as_ref()?;
+                    record.record.as_ref().ok()?;
+                    return Some(TraceOrigin {
+                        at: run.call_at,
+                        ty: &record.ty,
+                        kind: TraceKind::Recording,
+                    });
+                }
+            }
+        }
+    }
+
+    fn eval(&self, at: Location) -> Option<&Result<RunPlan, Unwritten>> {
+        self.evals
+            .iter()
+            .find(|(written, _)| *written == at)
+            .map(|(_, plan)| plan)
+    }
+
+    /// The run at `at` in the typed statement or expression being
+    /// written. Only an unrolled loop can need a different plan for
+    /// each copy of the same source expression (CTRL-12, TYPE-18).
+    pub fn eval_in(&self, at: Location, source: Node<'_>) -> Option<&Result<RunPlan, Unwritten>> {
+        let Some(copies) = self.pass_evals.get(&at) else {
+            return self.eval(at);
+        };
+        let mut found = None;
+        let mut visit = |value: &Expr| {
+            if value.at == at
+                && let Some((_, (_, plan))) = copies.iter().find(|(expr, _)| expr == value)
+            {
+                found = Some(plan);
+            }
+        };
+        match source {
+            Node::Expression(value) => visit(value),
+            Node::Statement(statement) => {
+                hgl_analyser::hir::walk_statements(std::slice::from_ref(statement), &mut visit)
+            }
+        }
+        found.or_else(|| self.eval(at))
+    }
+
+    /// CTRL-10: like graphs::alternative_statements, count a discarded
+    /// block's tail and a non-block `else if` as statements. The typed
+    /// walk sees only expressions here. Value blocks keep their tails.
+    fn discarded(&mut self, value: &Expr) {
+        match &value.kind {
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => self.discarded_statement(tail),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                for arm in std::iter::once(then.as_ref()).chain(otherwise.as_deref()) {
+                    if let Some(tail) = crate::graphs::parts(arm).1 {
+                        self.discarded_statement(tail);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn discarded_statement(&mut self, value: &Expr) {
+        self.by_place
+            .entry(value.at)
+            .or_insert_with(|| TestStatement::expression(value));
+        self.discarded(value);
+    }
+
+    fn insert(&mut self, statement: &Stmt, locals: &[Local]) {
+        let at = statement_at(statement, locals);
+        let action = TestStatement::of(statement, locals);
+        match self.by_place.entry(at) {
+            Entry::Vacant(entry) => {
+                entry.insert(action);
+            }
+            // CTRL-12: declarations and comparisons can name different
+            // locals in each copy. The enclosing pass blocks share a
+            // place too, but all are ordinary value code.
+            Entry::Occupied(entry)
+                if matches!(statement, Stmt::Declare { .. } | Stmt::Assert { .. })
+                    && !(matches!(entry.get(), TestStatement::Other(_))
+                        && matches!(action, TestStatement::Other(_))) =>
+            {
+                self.passes
+                    .entry(at)
+                    .or_default()
+                    .push((statement.clone(), action));
+            }
+            _ => {}
+        }
+        if let Stmt::Expr(value) = statement {
+            self.discarded(value);
+        }
+    }
+}
+
+/// What a test does at one place (TST-3). A run is named by its place
+/// in [`Runs::eval`] so it shares the plan that later passes update.
+#[derive(Debug)]
+pub enum TestStatement {
+    /// A bare `eval` or `run` at the statement's own place (TST-8, TST-17).
+    Bare,
+    /// A trace bound once (TST-16).
+    Let {
+        /// The local the test reads it from.
+        local: LocalId,
+        /// The run, cells or alias it keeps. For other initializers, such
+        /// as a conditional, the statement supplies ordinary value code.
+        value: Option<Side>,
+    },
+    /// A harness comparison (TST-4, EXPR-2).
+    Compare {
+        /// The trace evaluated first.
+        left: Side,
+        /// The trace evaluated second.
+        right: Side,
+        /// True for `!=`.
+        negated: bool,
+    },
+    /// Expect an escaping failure from this block (TST-10, TST-11).
+    Raises {
+        /// The execution code to match.
+        code: String,
+        /// The block's statements in order, as in [`TestPlan::statements`].
+        body: Vec<Location>,
+    },
+    /// What the run plan leaves to another part of lowering.
+    Other(Other),
+}
+
+/// Why a statement has no action in the run plan.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Other {
+    /// SVC-11: a binding supplies services to each run.
+    Bind,
+    /// TST-4: the assertion checks an ordinary boolean.
+    Assert,
+    /// TST-3: any other value code.
+    Value,
+}
+
+/// One side of a trace comparison or the value of a trace binding (TST-4, TST-16).
+#[derive(Debug)]
+pub enum Side {
+    /// A recording, by its place in [`Runs::eval`].
+    Eval(Location),
+    /// A trace written out (TST-5 to TST-7).
+    Cells {
+        /// Where the trace is written.
+        at: Location,
+        /// The payload type before taking its delta. Boxing it keeps a
+        /// pair of sides small even when neither is a literal.
+        ty: Box<Type>,
+        /// The publications, including their times and gaps.
+        cells: Vec<Cell>,
+    },
+    /// A trace bound earlier in the test.
+    Local(LocalId),
+}
+
+impl Side {
+    fn of(value: &Expr) -> Option<Self> {
+        match &value.kind {
+            // CTRL-10: an empty value block only supplies its tail.
+            ExprKind::Block {
+                statements,
+                value: Some(inner),
+            } if statements.is_empty() => Self::of(inner),
+            ExprKind::Eval { .. } => Some(Self::Eval(value.at)),
+            ExprKind::Trace(cells) => Some(Self::Cells {
+                at: value.at,
+                ty: Box::new(value.ty.trace_payload()?),
+                cells: cells.clone(),
+            }),
+            _ => value.local_read().map(Self::Local),
+        }
+    }
+}
+
+impl TestStatement {
+    fn expression(value: &Expr) -> Self {
+        if matches!(value.kind, ExprKind::Eval { .. }) {
+            Self::Bare
+        } else {
+            Self::Other(Other::Value)
+        }
+    }
+
+    fn of(statement: &Stmt, locals: &[Local]) -> Self {
+        match statement {
+            Stmt::Expr(value) => Self::expression(value),
+            Stmt::Declare {
+                local,
+                value: Some(value),
+            } if matches!(locals[*local].ty, Type::Trace { .. }) => Self::Let {
+                local: *local,
+                value: Side::of(value),
+            },
+            Stmt::Assert { condition, .. }
+                if let ExprKind::TraceCompare {
+                    left,
+                    right,
+                    negated,
+                } = &condition.kind
+                    && let (Some(left), Some(right)) = (Side::of(left), Side::of(right)) =>
+            {
+                Self::Compare {
+                    left,
+                    right,
+                    negated: *negated,
+                }
+            }
+            Stmt::Assert { .. } => Self::Other(Other::Assert),
+            Stmt::AssertRaises {
+                code: Some(code),
+                body,
+                ..
+            } => Self::Raises {
+                code: code.clone(),
+                body: body.iter().map(|s| statement_at(s, locals)).collect(),
+            },
+            _ => Self::Other(Other::Value),
+        }
+    }
+}
+
+/// The tests of a program and each application's run statement.
 #[derive(Default)]
 pub struct Runs {
-    /// By the module's position and the test's, each eval of the test
-    /// by the location of its `eval` expression.
-    evals: BTreeMap<(usize, usize), Vec<Planned>>,
+    /// Each test by the module's position and the test's.
+    tests: BTreeMap<(usize, usize), TestPlan>,
     /// By the module's position, its application's run statement
     /// (UNIT-14).
     applications: BTreeMap<usize, Result<RunPlan, Unwritten>>,
@@ -75,23 +415,52 @@ impl Runs {
                     result: None,
                     passes,
                 };
-                let mut found = Vec::new();
+                let mut plan = TestPlan::default();
+                // SVC-11: the analyser keeps bindings outside the body.
+                for bind in unit.binds.iter().filter(|bind| bind.test == Some(test)) {
+                    plan.statements.push(bind.at);
+                    plan.by_place
+                        .insert(bind.at, TestStatement::Other(Other::Bind));
+                }
+                plan.statements.extend(
+                    body.statements
+                        .iter()
+                        .map(|s| statement_at(s, &body.locals)),
+                );
                 // RUN-3: an eval stands only among a test's statements;
                 // one given as another's trace is found inside it.
                 // A compound assignment, `items[i] += 1`, keeps its place
                 // and a copy of it in the call it makes (EXPR-3): an eval
                 // read there is one eval, planned once.
-                walk_statements(&body.statements, &mut |value| {
-                    if matches!(value.kind, ExprKind::Eval { .. })
-                        && !found.iter().any(|(at, _): &Planned| *at == value.at)
-                    {
-                        found.push((value.at, eval(&site, value)));
+                let mut first = HashMap::new();
+                walk_statement_nodes(&body.statements, &mut |node| match node {
+                    Node::Statement(statement) => plan.insert(statement, &body.locals),
+                    Node::Expression(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
+                        let at = value.at;
+                        let original = match first.entry(at) {
+                            Entry::Vacant(entry) => {
+                                entry.insert(value);
+                                plan.evals.push((at, eval(&site, value)));
+                                return;
+                            }
+                            Entry::Occupied(entry) => *entry.get(),
+                        };
+                        // CTRL-12: a pass can change the inputs of the run
+                        // itself. A copied place in an assignment is identical.
+                        if original == value {
+                            return;
+                        }
+                        let copies = plan.pass_evals.entry(at).or_default();
+                        if !copies.iter().any(|(expr, _)| expr == value) {
+                            let copy = (at, eval(&site, value));
+                            crate::check::debug_runs(std::slice::from_ref(&copy), &site);
+                            copies.push((value.clone(), copy));
+                        }
                     }
+                    Node::Expression(_) => {}
                 });
-                if !found.is_empty() {
-                    crate::check::debug_runs(&found, &site);
-                    runs.evals.insert((module, test), found);
-                }
+                crate::check::debug_runs(&plan.evals, &site);
+                runs.tests.insert((module, test), plan);
             }
             // UNIT-14, RUN-1: an application's run statement, read with
             // its own locals: the injected `run_config`, and those
@@ -136,19 +505,21 @@ impl Runs {
             .map(|(module, plan)| (*module, plan))
     }
 
+    /// TST-3: the statements of a test, even where it has no runs.
+    pub fn test(&self, module: usize, test: usize) -> Option<&TestPlan> {
+        self.tests.get(&(module, test))
+    }
+
     /// The plan of the eval written at `at` in test `test` of module
-    /// `module`. `None` where no eval stands there.
+    /// `module`. `None` where no eval stands there. For a field loop
+    /// this gives the first pass. [`TestPlan::eval_in`] resolves each copy.
     pub fn eval(
         &self,
         module: usize,
         test: usize,
         at: Location,
     ) -> Option<&Result<RunPlan, Unwritten>> {
-        self.evals
-            .get(&(module, test))?
-            .iter()
-            .find(|(written, _)| *written == at)
-            .map(|(_, plan)| plan)
+        self.test(module, test)?.eval(at)
     }
 
     /// The plans of test `test` of module `module` of `program`, in the
@@ -157,40 +528,32 @@ impl Runs {
     /// statement is. A `bind` is one: it is in no body, comes before the
     /// rest, and has each run build and start an adaptor (SVC-11).
     ///
-    /// It is for the hgl-rust target, which reads no statement of the typed
-    /// tree. Slice N5 of `docs/design/hgl-rust/PLAN.md` puts every statement
-    /// of a test in the run plan and takes this away.
+    /// Kept for the hgl-rust target until it reads [`Self::test`] (#3102).
     pub fn bare(
         &self,
         program: &Program,
         module: usize,
         test: usize,
     ) -> Result<Vec<&Planned>, Location> {
-        let unit = &program.modules[module];
-        let body = unit.test_bodies[test].as_ref();
-        let body = body.ok_or(unit.tests[test].at)?;
-        if let Some(bind) = unit.binds.iter().find(|bind| bind.test == Some(test)) {
-            return Err(bind.at);
-        }
-        let planned = self
-            .evals
-            .get(&(module, test))
-            .map_or(&[][..], Vec::as_slice);
-        body.statements
+        let plan = self
+            .test(module, test)
+            .ok_or(program.modules[module].tests[test].at)?;
+        plan.statements
             .iter()
-            .map(|statement| {
-                let alone = match statement {
-                    Stmt::Expr(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
-                        planned.iter().find(|(at, _)| *at == value.at)
-                    }
-                    _ => None,
-                };
-                alone.ok_or_else(|| statement_at(statement, &body.locals))
+            .map(|at| {
+                if matches!(plan.statement(*at), Some(TestStatement::Bare)) {
+                    plan.evals
+                        .iter()
+                        .find(|(written, _)| written == at)
+                        .ok_or(*at)
+                } else {
+                    Err(*at)
+                }
             })
             .collect()
     }
 
-    /// Each test with evals, by module and test, and its plans in the
+    /// Each test, by module and test, and its plans in the
     /// order the walk of the test's statements first meets each eval,
     /// for the printed form. That is not always the order written: the
     /// walk meets an eval among a call's arguments before one in the
@@ -198,28 +561,32 @@ impl Runs {
     /// first (EXPR-2). A target finds a plan by its place
     /// ([`Runs::eval`]), not by this order.
     pub fn tests(&self) -> impl Iterator<Item = ((usize, usize), &[Planned])> {
-        self.evals
+        self.tests
             .iter()
-            .map(|(key, plans)| (*key, plans.as_slice()))
+            .map(|(key, plan)| (*key, plan.evals.as_slice()))
     }
 
-    /// The number of plans.
+    /// The number of distinct source runs, counting an unrolled site once.
     pub fn len(&self) -> usize {
-        self.evals.values().map(Vec::len).sum::<usize>() + self.applications.len()
+        self.tests
+            .values()
+            .map(|plan| plan.evals.len())
+            .sum::<usize>()
+            + self.applications.len()
     }
 
     /// True where the program has no run.
     pub fn is_empty(&self) -> bool {
-        self.evals.is_empty() && self.applications.is_empty()
+        self.applications.is_empty() && self.tests.values().all(|plan| plan.evals.is_empty())
     }
 
     /// Every planned run in `self`, mutable, for post-lowering passes such as
     /// sink marking (FN-3).
     pub(crate) fn plans_mut(&mut self) -> impl Iterator<Item = &mut Result<RunPlan, Unwritten>> {
-        let evals = self
-            .evals
-            .values_mut()
-            .flat_map(|plans| plans.iter_mut().map(|(_, plan)| plan));
+        let evals = self.tests.values_mut().flat_map(|test| {
+            let copies = test.pass_evals.values_mut().flatten().map(|(_, plan)| plan);
+            test.evals.iter_mut().chain(copies).map(|(_, plan)| plan)
+        });
         evals.chain(self.applications.values_mut())
     }
 }
@@ -231,6 +598,8 @@ impl Runs {
 pub struct RunPlan {
     /// The `eval` expression, or the run statement.
     pub at: Location,
+    /// The target call, for diagnostics on the result (TST-5).
+    pub call_at: Location,
     /// RUN-6, CRUN-2: evaluated before `given` (EXPR-13).
     pub bounds: Bounds,
     /// What the run evaluates before its entry is wired, in evaluation
@@ -645,6 +1014,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     });
     Ok(RunPlan {
         at: run_at,
+        call_at: call.at,
         bounds,
         given,
         sequenced,

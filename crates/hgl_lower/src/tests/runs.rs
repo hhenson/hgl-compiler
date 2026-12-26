@@ -2,7 +2,7 @@
 //! finds it, what the checker holds of it, and the printed form of a
 //! refused one.
 
-use hgl_analyser::hir::{ExprKind, walk_statements};
+use hgl_analyser::hir::{ExprKind, Stmt, walk_statements};
 use hgl_diagnostics::{Diagnostics, Location};
 
 use super::{PASSES, program};
@@ -11,7 +11,7 @@ use crate::instances::CallableLimits;
 use crate::instances::Instances;
 use crate::print::Printer;
 use crate::reasons;
-use crate::runs::{Given, Mode, RunPlan, Runs};
+use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, TraceKind};
 use crate::selection::Step;
 use crate::wire::readers::Readers;
 use crate::wire::{Operand, Unwritten, Wire, Wired};
@@ -361,4 +361,216 @@ test only {
     assert_eq!(lines("names"), Err(13));
     assert_eq!(lines("binds"), Err(18));
     assert_eq!(lines("only"), Err(23));
+}
+
+/// TST-3, TST-4, TST-10, TST-16, SVC-11: bindings precede the body,
+/// runs within `raises` stay there, and value assertions keep their evals.
+#[test]
+fn golden_of_test_statements() {
+    let source = r#"module m
+feed prices() -> i64
+adaptor still serves prices { prices = 0 }
+fn divide(x: i64) -> i64 => 12 // x
+const fn first(seen: list<tuple<datetime, i64>>) -> i64 => seen[0][1]
+test mixed {
+    bind still
+    let seen = eval divide([0s: 2])
+    let saved = seen
+    assert saved != [0s: 7]
+    assert eval divide([3]) == eval divide([3])
+    assert raises("numeric.division_by_zero") {
+        eval divide([4])
+        eval divide([0])
+    }
+    assert first(eval divide([6])) == 2
+}
+test values {
+    let n = 1
+    assert n == 1
+}
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let printed = crate::print::lowered(&lowered);
+    let start = printed.find("=== runs").unwrap();
+    let end = printed.find("=== services").unwrap_or(printed.len());
+    let runs = &printed[start..end];
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/tests/goldens/test_statements.lowered");
+    if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
+        std::fs::write(file, runs).unwrap();
+    } else {
+        assert_eq!(runs, std::fs::read_to_string(file).unwrap());
+    }
+}
+
+/// TST-3, TST-4, TST-17: a branch's statements are reachable by place
+/// without promoting them to statements of the enclosing test.
+#[test]
+fn nested_comparisons_stay_in_their_branch() {
+    let source = "module m
+fn pass(x: i64) -> i64 => x
+integration_test nested {
+    run pass([1])
+    if true {
+        let seen = eval pass([2])
+        assert seen == [2]
+    }
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let (module, test) = test_of(&program, "nested");
+    let plan = lowered.runs.test(module, test).unwrap();
+    let &[run, branch] = plan.statements.as_slice() else {
+        panic!("only the run and the branch");
+    };
+    assert!(matches!(plan.statement(run), Some(TestStatement::Bare)));
+    assert!(
+        matches!(lowered.runs.eval(module, test, run), Some(Ok(run)) if run.mode == Mode::RealTime)
+    );
+    assert!(matches!(
+        plan.statement(branch),
+        Some(TestStatement::Other(Other::Value))
+    ));
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let mut found = Vec::new();
+    hgl_analyser::hir::walk_statement_nodes(&body.statements, &mut |node| {
+        if let hgl_analyser::hir::Node::Statement(statement) = node {
+            let at = crate::statement::statement_at(statement, &body.locals);
+            found.push(plan.statement(at).unwrap());
+        }
+    });
+    assert!(matches!(found.as_slice(), [
+        _, _,
+        TestStatement::Let { local, value: Some(Side::Eval(_)) },
+        TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
+    ] if local == read));
+}
+
+/// CTRL-10, TST-16: the conditional supplies a trace through value code.
+/// Its evals are expressions inside a single trace binding.
+#[test]
+fn a_conditional_trace_keeps_its_binding() {
+    let source = "module m
+fn pass(x: i64) -> i64 => x
+test conditional {
+    let seen = if true { eval pass([1]) } else { eval pass([2]) }
+    assert seen == [1]
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "conditional");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let &[binding, comparison] = plan.statements.as_slice() else {
+        panic!("expected just a binding and a comparison");
+    };
+    assert!(matches!(
+        (plan.statement(binding), plan.statement(comparison)),
+        (Some(TestStatement::Let { local, value: None }),
+         Some(TestStatement::Compare { left: Side::Local(read), .. })) if local == read
+    ));
+    assert!(crate::print::lowered(&lowered).contains("let seen#0 = value expression"));
+}
+
+/// TST-14, TST-16: an alias needs the recording's result and diagnostic
+/// place. As in a_refused_run_prints_its_reason, simulate a refused eval
+/// and check that neither binding asks the target to write a trace type.
+#[test]
+fn trace_aliases_follow_the_run_even_when_refused() {
+    let source = "module m
+fn pass(x: i64) -> i64 => x
+test copied {
+    let seen = eval pass([1])
+    let saved = seen
+    assert saved == seen
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "copied");
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let mut diagnostics = Diagnostics::new();
+    let mut lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let runs = &mut lowered.runs;
+    let plan = runs.test(module, test).unwrap();
+    let at = evals(&program, test)[0];
+    let run = runs.eval(module, test, at).unwrap().as_ref().unwrap();
+    let [
+        Stmt::Declare { local: seen, .. },
+        Stmt::Declare { local: saved, .. },
+        ..,
+    ] = body.statements.as_slice()
+    else {
+        panic!("expected a binding and its alias");
+    };
+    for &local in [seen, saved] {
+        let origin = plan.trace_origin(local, &body.locals).unwrap();
+        assert_eq!(origin.kind, TraceKind::Recording);
+        assert_eq!(origin.at, run.call_at);
+        assert_eq!(origin.ty, &run.record.as_ref().unwrap().ty);
+    }
+    *runs.plans_mut().next().unwrap() = Err(Unwritten {
+        at,
+        reason: &reasons::EVAL_TARGET,
+        parameter: None,
+        instance: None,
+    });
+    let plan = runs.test(module, test).unwrap();
+    for &local in [seen, saved] {
+        assert!(plan.trace_origin(local, &body.locals).is_none());
+    }
+}
+
+/// CTRL-10, TST-3, TST-8, TST-17: a discarded block tail becomes a
+/// statement when its enclosing branch or block is emitted. An expression
+/// used to initialise a binding is not a discarded tail.
+#[test]
+fn discarded_tails_have_actions_without_becoming_top_level_runs() {
+    let source = "module m
+fn pass(x: i64) -> i64 => x
+integration_test tails {
+    if true { run pass([1]) } else if false { eval pass([2]) } else { eval pass([0]) }
+    { eval pass([3]) }
+    let seen = { eval pass([4]) }
+    assert { seen } == eval pass([4])
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "tails");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let Stmt::Expr(branch) = &body.statements[0] else {
+        panic!("expected the outer if");
+    };
+    let ExprKind::If { otherwise, .. } = &branch.kind else {
+        panic!("expected the outer if");
+    };
+    let alternative = crate::graphs::alternative_statements(otherwise.as_deref());
+    assert!(matches!(
+        plan.statement_for(&alternative[0], &body.locals),
+        Some(TestStatement::Other(Other::Value))
+    ));
+    let places = evals(&program, test);
+    assert_eq!(places.len(), 6);
+    for &at in &places[..4] {
+        assert!(matches!(plan.statement(at), Some(TestStatement::Bare)));
+    }
+    assert!(plan.statement(places[4]).is_none());
+    let &[_, _, binding, comparison] = plan.statements.as_slice() else {
+        panic!("only the four outer statements");
+    };
+    // TST-4, TST-16: the empty blocks keep the trace and comparison.
+    assert!(
+        matches!(plan.statement(binding), Some(TestStatement::Let { value: Some(Side::Eval(at)), .. }) if *at == places[4])
+    );
+    assert!(
+        matches!(plan.statement(comparison), Some(TestStatement::Compare { left: Side::Local(_), right: Side::Eval(at), .. }) if *at == places[5])
+    );
 }

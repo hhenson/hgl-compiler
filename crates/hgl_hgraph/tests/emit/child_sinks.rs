@@ -3,20 +3,7 @@
 //! passive no-output reader (`::hglrt::keep`) in the enclosing graph; one
 //! whose children hold no sink gets nothing.
 
-use super::emit_with;
-
-fn module(text: &str) -> String {
-    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .expect("the module is written")
-        .text
-        .clone()
-}
+use super::module;
 
 fn graph_section<'a>(unit: &'a str, name: &str) -> &'a str {
     let start = unit
