@@ -363,6 +363,15 @@ fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool
     run(command, checks)
 }
 
+/// Finds a check's crate in the workspace, including the Rust runtime.
+fn crate_dir(root: &Path, krate: &str) -> PathBuf {
+    if krate == "hgl_engine" {
+        root.join("runtime/rust")
+    } else {
+        root.join("crates").join(krate)
+    }
+}
+
 /// Runs each program of `checks`, built already, from its crate.
 fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
@@ -373,11 +382,7 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
             Program::Bin => ("bin", check.krate),
             Program::Test(name) => ("test", name),
         };
-        let crate_dir = if check.krate == "hgl_engine" {
-            root.join("runtime/rust")
-        } else {
-            root.join("crates").join(check.krate)
-        };
+        let crate_dir = crate_dir(root, check.krate);
         let packed_name = crate_dir.file_name().unwrap().to_string_lossy();
         let mut command = Command::new(directory.join(format!("{packed_name}-{kind}-{target}")));
         command.current_dir(crate_dir);
