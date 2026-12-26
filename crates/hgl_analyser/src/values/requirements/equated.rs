@@ -4,10 +4,15 @@
 
 use hgl_diagnostics::Location;
 
+use super::super::quantifiers;
 use super::super::unification::infer;
-use super::{conjoined_relations, mentions, same_type, substitute_within};
+use super::{
+    conjoined_relations, mentions, same_type, strip_null_where_resolved, substitute_within,
+    types_may_meet,
+};
 use crate::body::terms::Predicate;
 use crate::program::{Binding, Declaration};
+use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type,
 };
@@ -32,7 +37,7 @@ impl Typer<'_> {
     }
 
     /// GEN-3c, GEN-10b: which parameters a positive equality or an
-    /// `any` over a deferred view could bind, and the inputs each needs.
+    /// `any` could bind, and the inputs each binding needs.
     pub(in crate::values) fn binding_sources(
         &self,
         declaration: &Declaration,
@@ -42,7 +47,7 @@ impl Typer<'_> {
     ) -> Vec<(usize, Vec<usize>)> {
         let mut conjuncts = Vec::new();
         if let Some(condition) = declaration.written_condition(self.env.program) {
-            super::super::quantifiers::positive(&condition, &mut conjuncts);
+            quantifiers::positive(&condition, &mut conjuncts);
         }
         let parameter = |operand: &SourceUse| match self.binding(operand)? {
             Binding::Local { at, .. } => generics.iter().position(|generic| generic.at == *at),
@@ -57,61 +62,88 @@ impl Typer<'_> {
             .collect();
         let mut sources = Vec::new();
         for conjunct in conjuncts {
-            // GEN-10b/f: the instance supplies the view, then its first
-            // matching element can supply a parameter in the body.
-            let (relation, view) = if let Some(domain) = conjunct.iteration_domain() {
-                let Some((callee, subject)) =
-                    super::field_view(domain.clone()).or_else(|| super::pack_view(domain))
-                else {
-                    continue;
-                };
-                let (Some(slot), Some(body)) = (parameter(&subject), conjunct.iteration_body())
-                else {
-                    continue;
-                };
-                if bound[slot] || self.binding(&callee).is_some() {
-                    continue;
-                }
-                (body.condition_term(), Some(slot))
-            } else {
-                (conjunct.condition_term(), None)
-            };
+            let body = conjunct.iteration_body();
+            let relation = body.as_ref().unwrap_or(&conjunct).condition_term();
             let Some((left, right)) = relation.predicate_pair() else {
                 continue;
             };
-            let mut record = |follows: &SourceUse, other: &SourceUse| {
-                if let Some(index) = follows.named_type().then(|| parameter(follows)).flatten() {
-                    let mut inputs: Vec<_> = view.into_iter().collect();
-                    other.visit(|part| {
-                        inputs.extend(parameter(part));
-                        true
-                    });
-                    sources.push((index, inputs));
-                    return;
-                }
-                let written = |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
-                if let (Some(pattern), Some(actual)) = (written(follows), written(other)) {
-                    pattern_sources(
-                        &pattern.ty,
-                        &actual.ty,
-                        view,
-                        generics,
-                        &known,
-                        &mut sources,
-                    );
+            let mut consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
+                let mut record = |follows: &SourceUse, other: &SourceUse| {
+                    if let Some(index) = follows.named_type().then(|| parameter(follows)).flatten()
+                    {
+                        let mut inputs: Vec<_> = view.into_iter().collect();
+                        other.visit(|part| {
+                            inputs.extend(parameter(part));
+                            true
+                        });
+                        sources.push((index, inputs));
+                        return;
+                    }
+                    let written =
+                        |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
+                    if let (Some(pattern), Some(actual)) = (written(follows), written(other)) {
+                        pattern_sources(
+                            &pattern.ty,
+                            &actual.ty,
+                            view,
+                            generics,
+                            bindings,
+                            &mut sources,
+                        );
+                    }
+                };
+                match relation.predicate() {
+                    Some(Predicate::Equal) => {
+                        record(&left, &right);
+                        record(&right, &left);
+                    }
+                    Some(Predicate::Membership) if body.is_some() && right.constraint_set() => {
+                        for alternative in right.parts() {
+                            record(&alternative, &left);
+                        }
+                    }
+                    _ => {}
                 }
             };
-            match relation.predicate() {
-                Some(Predicate::Equal) => {
-                    record(&left, &right);
-                    record(&right, &left);
-                }
-                Some(Predicate::Membership) if view.is_some() && right.constraint_set() => {
-                    for alternative in right.parts() {
-                        record(&alternative, &left);
-                    }
-                }
-                _ => {}
+            let Some(domain) = conjunct.iteration_domain() else {
+                consider(None, &known);
+                continue;
+            };
+            let field = super::field_view(domain.clone());
+            let is_field = field.is_some();
+            let Some((callee, subject)) = field.or_else(|| super::pack_view(domain)) else {
+                continue;
+            };
+            if self.binding(&callee).is_some() {
+                continue;
+            }
+            let slot = parameter(&subject);
+            if let Some(pending) = slot.filter(|&slot| !bound[slot]) {
+                consider(Some(pending), &known);
+                continue;
+            }
+            // GEN-10b/f: even a fixed field view can wait for a body
+            // input. Try each field with the witness in place.
+            if !is_field {
+                continue;
+            }
+            let program = self.env.program;
+            let Some(name) = conjunct.quantifier_name() else {
+                continue;
+            };
+            let Some(ty) = quantifiers::field_subject(program, &subject, slot, found) else {
+                continue;
+            };
+            let Some(Some(fields)) = super::field_types(program, &ty) else {
+                continue;
+            };
+            let at = Location::new(declaration.at.file, name.span);
+            let mut bindings = known.clone();
+            let elements: Vec<_> = fields.into_iter().map(Argument::Type).collect();
+            for element in &elements {
+                bindings.push((at, element));
+                consider(None, &bindings);
+                bindings.pop();
             }
         }
         sources
@@ -233,8 +265,9 @@ fn pattern_sources(
     known: &[(Location, &Argument)],
     sources: &mut Vec<(usize, Vec<usize>)>,
 ) {
-    let pattern = substitute_within(pattern, known);
-    let actual = substitute_within(actual, known);
+    // GEN-3d: read resolved strips, leaving the others as dependencies.
+    let pattern = strip_null_where_resolved(substitute_within(pattern, known));
+    let actual = strip_null_where_resolved(substitute_within(actual, known));
     // Visit each side once per parameter, independently of the number
     // of slots the pattern can bind (#3187).
     let slots = |ty: &Type| {
@@ -248,18 +281,33 @@ fn pattern_sources(
     }
     let inputs = slots(&actual);
     let mut inferred = vec![None; generics.len()];
-    if view.is_none() && inputs.is_empty() {
+    let checked = if view.is_none() && inputs.is_empty() {
         infer(&pattern, &actual, generics, &mut inferred);
         let trial: Vec<_> = generics
             .iter()
             .zip(&inferred)
             .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
             .collect();
-        if same_type(&substitute_within(&pattern, &trial), &actual) != Some(true) {
-            return;
-        }
+        strip_null_where_resolved(substitute_within(&pattern, &trial))
     } else {
+        // A later argument decides the actual type. A self-match tells
+        // us only which slots inference can reach in the pattern.
         infer(&pattern, &pattern, generics, &mut inferred);
+        pattern
+    };
+    // GEN-7c: an open part may still meet its opposite, but cannot
+    // repair a mismatch elsewhere. Closed types must agree exactly.
+    let compatible = if mentions_any(&checked) || mentions_any(&actual) {
+        types_may_meet(&checked, &actual, &|at| {
+            generics
+                .iter()
+                .any(|generic| generic.at == at && matches!(generic.kind, GenericKind::Pack { .. }))
+        })
+    } else {
+        same_type(&checked, &actual) == Some(true)
+    };
+    if !compatible {
+        return;
     }
     for &index in &needed {
         if inferred[index].is_some() {

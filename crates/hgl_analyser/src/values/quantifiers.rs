@@ -5,6 +5,8 @@
 //! both sides are known equal, so a failed earlier pack entry cannot leak
 //! its tentative inference into the entry that follows.
 
+use std::borrow::Cow;
+
 use super::SourceUse;
 use crate::body::terms::{CollectionMode, Predicate};
 use hgl_diagnostics::Location;
@@ -116,18 +118,7 @@ fn view_elements(
         if !unbound(&callee) {
             return None;
         }
-        let written;
-        let ty = match parameter(&subject) {
-            Some(index) => match found[index].as_ref()? {
-                Argument::Type(ty) => ty,
-                _ => return None,
-            },
-            // `field_types(Row)` names a struct where it is written.
-            None => {
-                written = super::requirements::named_subject(program, &subject)?;
-                &written
-            }
-        };
+        let ty = &field_subject(program, &subject, parameter(&subject), found)?;
         let fields = super::requirements::field_types(program, ty)??;
         return Some(fields.into_iter().map(Argument::Type).collect());
     }
@@ -160,6 +151,23 @@ pub(super) fn positive(node: &SourceUse, conjuncts: &mut Vec<SourceUse>) {
         &|part| part.relation() || part.quantifier() == Some(CollectionMode::Any),
         conjuncts,
     )
+}
+
+/// GEN-10b: the subject of a fixed field view, borrowed from a bound
+/// argument or resolved from the name of a struct such as `Row`.
+pub(super) fn field_subject<'a>(
+    program: &Program,
+    subject: &SourceUse,
+    slot: Option<usize>,
+    found: &'a [Option<Argument>],
+) -> Option<Cow<'a, Type>> {
+    match slot {
+        Some(index) => match found[index].as_ref()? {
+            Argument::Type(ty) => Some(Cow::Borrowed(ty)),
+            _ => None,
+        },
+        None => super::requirements::named_subject(program, subject).map(Cow::Owned),
+    }
 }
 
 fn equality(

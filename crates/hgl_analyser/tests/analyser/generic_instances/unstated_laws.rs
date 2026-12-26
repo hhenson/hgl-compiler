@@ -366,23 +366,34 @@ fn a_law_cannot_wait_for_an_equality_with_an_unbound_operand() {
     assert!(given.findings.is_empty(), "{}", given.report);
 }
 
+/// GEN-8d: check the declaration and both choices of the deferred call.
+fn check_instances(source: &str) {
+    let checked = module(&format!(
+        "{source}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         const fn from_int() -> bool => outer(sub, 1)\n\
+         const fn from_text() -> bool => outer(sub, \"a\")\n"
+    ));
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+}
+
+/// GEN-3c: after the argument gives k, the condition can bind other,
+/// then the equality supplies law before defaults.
+fn check_other(declared: &str, condition: &str, argument: &str) {
+    check_instances(&format!(
+        "{declared}const fn g<S, const law: bool = associative(op), const k: bool, const other: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool \
+            requires law == (k && other) && {condition} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), {argument})\n"
+    ));
+}
+
 /// GEN-3c, GEN-8d: the instance gives both k and S, and matching S
 /// against Box<other> then gives the last operand of the equality (#3187).
 #[test]
 fn a_law_can_wait_for_a_binding_inside_a_type_pattern() {
     for equality in ["S == Box<other>", "Box<other> == S"] {
-        let source = format!(
-            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool, const other: bool>(\
-                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool \
-                requires law == (k && other) && {equality} => k\n\
-             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
-                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n\
-             const fn sub(a: i64, b: i64) -> i64 => a - b\n\
-             const fn from_int() -> bool => outer(sub, 1)\n\
-             const fn from_text() -> bool => outer(sub, \"a\")\n"
-        );
-        let checked = module(&source);
-        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+        check_other(WAITING, equality, "wrap(x)");
     }
 }
 
@@ -396,19 +407,46 @@ fn a_law_can_wait_for_a_witness_from_a_deferred_field_view() {
         impl const fn wrap(x: i64) -> Box<true> => Box<true>(tag: Flag<true>(x: x))\n\
         impl const fn wrap(x: str) -> Box<false> => Box<false>(tag: Flag<false>(x: 0))\n";
     for witness in ["U == Flag<other>", "Flag<other> == U", "U in {Flag<other>}"] {
-        let source = format!(
-            "{declared}const fn g<S, const law: bool = associative(op), const k: bool, const other: bool>(\
-                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool \
-                requires law == (k && other) && any U in field_types(S) {{ {witness} }} => law\n\
-             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
-                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n\
-             const fn sub(a: i64, b: i64) -> i64 => a - b\n\
-             const fn from_int() -> bool => outer(sub, 1)\n\
-             const fn from_text() -> bool => outer(sub, \"a\")\n"
+        check_other(
+            declared,
+            &format!("any U in field_types(S) {{ {witness} }}"),
+            "wrap(x)",
         );
-        let checked = module(&source);
-        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
     }
+}
+
+/// GEN-3c, GEN-10b/f, GEN-8d: the fields are known, but only k
+/// decides which of the two witnesses can supply other.
+#[test]
+fn a_fixed_field_view_can_wait_for_a_body_input() {
+    let declared = format!(
+        "{WAITING}struct Row {{ a: tuple<Box<true>, Box<true>>\nb: tuple<Box<false>, Box<false>> }}\n\
+         const fn row() -> Row => Row(a: (wrap(1), wrap(1)), b: (wrap(\"\"), wrap(\"\")))\n"
+    );
+    for condition in [
+        "any U in field_types(Row) { U == tuple<Box<k>, Box<other>> }",
+        "any U in field_types(S) { tuple<Box<k>, Box<other>> == U }",
+        "any U in field_types(Row) { U in {tuple<Box<k>, Box<other>>} }",
+    ] {
+        check_other(&declared, condition, "row()");
+    }
+}
+
+/// GEN-3c/d, GEN-8d: strip_null cannot bind S. Once the instance
+/// supplies S, both wrap results strip to i64 and law binds to true.
+#[test]
+fn a_law_can_wait_for_a_strip_in_the_same_pattern() {
+    check_instances(
+        "struct Box<const b: bool> { x: i64 }\n\
+         operator wrap<T, R>(x: T) -> R\n\
+         impl const fn wrap(x: i64) -> i64 => x\n\
+         impl const fn wrap(x: str) -> i64? => null\n\
+         const fn g<S, const law: bool = associative(op)>(\
+            op: const fn(i64, i64) -> i64, b: S) -> bool \
+            requires tuple<Box<law>, strip_null(S)> == tuple<Box<true>, i64> => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {i64, str} => g(op, wrap(x))\n",
+    );
 }
 
 /// GEN-3c, GEN-7c, GEN-18b.5: an unrelated wait for k cannot change
@@ -419,10 +457,15 @@ fn a_fixed_incompatible_type_cannot_supply_an_unstated_law() {
         "S == Box<law>",
         "Box<law> == S",
         "S == tuple<Box<law>, Box<k>>",
+        "tuple<Box<law>, S> == tuple<Box<k>, str>",
+        "tuple<Box<k>, str> == tuple<Box<law>, S>",
+        "tuple<Box<law>, strip_null(S)> == tuple<Box<k>, str>",
+        "any U in field_types(Row) { U == tuple<Box<law>, Box<k>> }",
         "any U in field_types(S) { U == Box<law> }",
     ] {
         let source = format!(
-            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+            "{WAITING}struct Row {{ a: tuple<Box<true>, str> }}\n\
+             const fn g<S, const law: bool = associative(op), const k: bool>(\
                 op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => k\n\
              const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
                 requires T in {{i64, str}} => g(op, wrap(x), 1)\n"
