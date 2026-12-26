@@ -401,13 +401,23 @@ fn silence(seed: u64) {
     }
 }
 
+// #3546.4. Even the simulator and observer allocations count against
+// the two endpoints' combined frame, turn and writer allowances.
 fn replay(test: fn(u64)) {
+    let s = settings();
+    let per_path = s.frame.max_pending_bytes as usize + s.frame.max_frame_bytes as usize;
+    let budget = 2 * (s.link.max_connections * per_path + s.mux.queue_bytes + s.mux.block_bytes);
+    let mut high = 0;
     for seed in 0..2048 {
-        if let Err(panic) = std::panic::catch_unwind(|| test(seed)) {
-            eprintln!("replay seed {seed}");
-            std::panic::resume_unwind(panic);
-        }
+        let (_, _, peak) = std::panic::catch_unwind(|| hgl_alloc_count::measure(|| test(seed)))
+            .unwrap_or_else(|panic| {
+                eprintln!("replay seed {seed}");
+                std::panic::resume_unwind(panic)
+            });
+        high = high.max(peak);
+        assert!(peak < budget, "seed {seed}: {peak} >= {budget}");
     }
+    eprintln!("peak {high} bytes of {budget}");
 }
 
 #[test]
@@ -423,4 +433,65 @@ fn urgent_delivery() {
 #[test]
 fn heartbeats_only_when_idle() {
     replay(silence);
+}
+
+// #3546.4. Exercise the frame and mux checks separately, with a full
+// channel table. A fatal record must end each channel exactly once.
+fn rubbish(seed: u64) {
+    let mut pair = Pair::new(seed, carrier());
+    pair.run(20);
+    let a = pair.connected();
+    let now = pair.net.now();
+    let index = seed as usize % 2;
+    let victim = &mut pair.peers[index];
+    for _ in 0..settings().mux.channels {
+        victim.open(now);
+    }
+    assert!(victim.session.open(now).is_err());
+    let mut input = [0; BLOCK];
+    for b in &mut input {
+        *b = pair.net.sample() as u8;
+    }
+    let length = if seed % 4 < 2 {
+        input[0] = 0xff;
+        input.len()
+    } else {
+        // Each side has read exactly two handshake controls.
+        let mut writer = frame::Writer::new(settings().frame).unwrap();
+        let head = frame::MessageHead {
+            kind: frame::Kind::Data,
+            session: victim.session.live().unwrap().1,
+            channel: ChannelId(0),
+            sequence: 2,
+        };
+        let len = 1 + pair.net.sample() as usize % (BLOCK - frame::HEADER_LEN);
+        input[0] = 0xff;
+        writer
+            .start(now, head, 0, len as u32, &input[..len])
+            .unwrap();
+        writer.write(now, &mut input)
+    };
+    let cut = 1 + pair.net.sample() as usize % (frame::HEADER_LEN - 1);
+
+    assert_eq!(
+        victim.session.read(now, a, &input[..cut], |_| panic!()),
+        Ok(cut)
+    );
+    assert!(
+        victim
+            .session
+            .read(now, a, &input[cut..length], |_| panic!())
+            .is_err()
+    );
+    victim.actions(&mut pair.net);
+    assert_eq!(victim.ends.len(), settings().mux.channels);
+    assert!(victim.ends.iter().all(|(_, r)| *r == Reason::Protocol));
+    assert!(victim.session.read(now, a, &input, |_| panic!()).is_err());
+    pair.run(200);
+    assert_ne!(pair.connected(), a);
+}
+
+#[test]
+fn malformed_input_retires_the_path() {
+    replay(rubbish);
 }
