@@ -1119,6 +1119,92 @@ fn a_trace_goes_to_a_const_fn_and_nowhere_else() {
     );
 }
 
+/// TST-3 reports an eval trace at the name of its `var`, even when the
+/// trace is read from a `let` or wrapped in a list (hgl-compiler#2331).
+#[test]
+fn trace_variable_rejects_eval_bindings() {
+    let checked = module(
+        r#"test reassigned {
+    var seen = eval pass(value: [1])
+    seen = eval pass(value: [2])
+    assert seen == [2]
+}
+test copied {
+    let seen = eval pass(value: [1])
+    var copy = seen
+    var listed = [seen]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:32:9 type/trace.variable TST-3",
+            "m.hgl:38:9 type/trace.variable TST-3",
+            "m.hgl:39:9 type/trace.variable TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-3 also applies to a run trace in an integration test (TST-17).
+#[test]
+fn trace_variable_rejects_run_bindings() {
+    let checked = module(
+        r#"integration_test live {
+    var seen = run pass(value: [1])
+    assert seen == [1]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:32:9 type/trace.variable TST-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-3 permits `let` with a trace and `var` with ordinary data made
+/// from a trace by a `const fn` (TST-16).
+#[test]
+fn trace_variable_allows_immutable_traces_and_mutable_data() {
+    let checked = module(
+        r#"test immutable {
+    let seen = eval pass(value: [1])
+    assert seen == [1]
+    var kept = close(seen, [1])
+    kept = false
+    assert !kept
+}
+integration_test live {
+    let seen = run pass(value: [1])
+    assert seen == [1]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TST-3 reports trace storage in a field where it occurs.
+#[test]
+fn trace_variable_preserves_trace_escape() {
+    let checked = module(
+        r#"test escaped {
+    let seen = eval pass(value: [1])
+    var boxed = Boxed(value: seen)
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:33:30 type/trace.escape TST-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TST-7: distinct timed traces may use relative or absolute keys.
 /// Both are timed, including the expectation of an eval with a relative input.
 #[test]
