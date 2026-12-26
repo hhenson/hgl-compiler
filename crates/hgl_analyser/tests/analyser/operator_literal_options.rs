@@ -1170,3 +1170,78 @@ fn a_later_argument_types_literals_without_dropping_their_null() {
         assert_eq!(codes, expected, "{call}: {}", checked.report);
     }
 }
+
+/// GEN-5, GEN-6b condition 4, EXPR-5: a candidate may take the peer as
+/// `any`. Its type cannot turn an integer literal into a string, boolean
+/// or struct, or a typed integer in a partly literal tuple into a float.
+#[test]
+fn callback_context_leaves_incompatible_peers_to_the_candidate() {
+    let checked = module(concat!(
+        "struct Item { n: i64 }\n",
+        "operator mix<T>(f: const fn(T) -> i64, x: T, y: T) -> i64\n",
+        "impl const fn mix<V>(f: const fn(list<V>) -> i64, x: list<V>, y: any) -> i64 => f(x)\n",
+        "const fn run_str() -> i64 => mix(fn(a) => 42, [1], [\"hello\"])\n",
+        "const fn run_bool() -> i64 => mix(fn(a) => 42, [-1], [true])\n",
+        "const fn run_struct(item: Item) -> i64 => mix(fn(a) => 42, [1], [item])\n",
+        "operator mix_pair<T>(f: const fn(T) -> i64, x: T, y: T) -> i64\n",
+        "impl const fn mix_pair<V>(f: const fn(tuple<V, i64>) -> i64, x: tuple<V, i64>, y: any) -> i64 => f(x)\n",
+        "const fn run_pair(v: i64) -> i64 => mix_pair(fn(p) => 10, (1, v), (2.5, 3.5))\n",
+        "operator both<T>(f: const fn(T) -> i64, x: T, y: T) -> i64\n",
+        "impl const fn both<V, W>(f: const fn(tuple<V, W>) -> i64, x: tuple<V, W>, y: any) -> i64 => f(x)\n",
+        "const fn run_both(v: i64) -> i64 => both(fn(p) => 10, (1, v), (2.5, 3.5))\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b, EXPR-9, TYPE-10, FN-17: the peer supplies the bracket reading
+/// for the reflected callback and the candidate's requirement, in either
+/// order, even when no result place supplies the type.
+#[test]
+fn callback_context_keeps_the_peers_collection_type() {
+    for (ty, literal) in [
+        ("list<f64, 2>", "[1, 2]"),
+        ("set<i64>", "[1, 2]"),
+        ("dict<str, f64>", "[\"a\": 1]"),
+    ] {
+        let checked = module(&format!(
+            "operator check_pack<T, ...Ps>(f: const fn(...{{Ps}}) -> T, a: T, b: T) -> T\n\
+             impl const fn check_pack<T>(f: const fn() -> T, a: T, b: T) -> T => f()\n\
+             operator guarded<T>(f: const fn(T) -> bool, a: T, b: T) -> bool\n\
+             impl const fn guarded<T>(f: const fn(T) -> bool, a: T, b: T) -> bool requires T == {ty} => f(a)\n\
+             const fn placed(items: {ty}) -> {ty} => check_pack(fn() => items, {literal}, items)\n\
+             const fn run_checks(items: {ty}) -> bool {{\n\
+                 let first = check_pack(fn() => items, {literal}, items)\n\
+                 let last = check_pack(fn() => items, items, {literal})\n\
+                 let accepted = guarded(fn(a) => true, {literal}, items)\n\
+                 return guarded(fn(a) => true, items, {literal})\n\
+             }}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{ty}: {}", checked.report);
+    }
+}
+
+/// EXPR-9, TYPE-10, GEN-6b: neither the wrong length nor tuple entries
+/// written without colons can take the peer's reading. Only the candidate
+/// treating that peer as `any` can accept the call.
+#[test]
+fn callback_context_checks_the_written_sequence() {
+    let checked = module(concat!(
+        "operator mix<T>(f: const fn(T) -> i64, x: T, y: T) -> i64\n",
+        "impl const fn mix<V>(f: const fn(list<V>) -> i64, x: list<V>, y: any) -> i64 => f(x)\n",
+        "const fn short(items: list<f64, 2>) -> i64 => mix(fn(a) => 42, [1], items)\n",
+        "const fn tuples(items: dict<str, f64>) -> i64 => mix(fn(a) => 42, [(\"a\", 1)], items)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b, EXPR-5: a second, literal-only generic in the tuple does
+/// not prevent the peer from supplying the first one's type.
+#[test]
+fn callback_context_keeps_independent_tuple_parameters() {
+    let checked = module(concat!(
+        "operator pick<T, U>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn pick<T, U>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
+        "const fn picked() -> bool => pick(fn(a) => true, (1, 2), 2.5)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

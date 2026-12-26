@@ -603,26 +603,85 @@ impl<'a> Typer<'a> {
             let non_literal_refs: Vec<Option<&Type>> =
                 non_literal.iter().map(Option::as_ref).collect();
             self.infer_operator_inputs(public, &mut inferred, &non_literal_refs);
-            for (index, literal) in by_literal.into_iter().enumerate() {
+            for (index, literal) in by_literal.iter().enumerate() {
                 // GEN-2b: a later argument types the integer literals of
                 // an earlier one, and nothing else that one says: its `?`
                 // stands, so `if c { 1 } else { null }` beside an `i64`
                 // is still an `i64?`.
-                let unresolved = match (&inferred[index], &literal) {
+                let unresolved = match (&inferred[index], literal) {
                     (None, _) => true,
-                    (Some(Argument::Type(ty)), Some(Argument::Type(literal))) => {
-                        !whole(ty) || !types_literals(ty, literal)
+                    (Some(decided @ Argument::Type(ty)), Some(Argument::Type(literal))) => {
+                        !whole(ty)
+                            || ty != literal
+                                && !self.types_callback_literals(
+                                    public,
+                                    &probe,
+                                    &non_literal_refs,
+                                    &by_literal,
+                                    index,
+                                    decided,
+                                )
                     }
                     (Some(Argument::Type(ty)), _) => !whole(ty),
                     _ => false,
                 };
                 if unresolved && literal.is_some() {
-                    inferred[index] = literal;
+                    inferred[index] = literal.clone();
                     literal_only.push(public.generics[index].at);
                 }
             }
         }
         (Some(inferred), literal_only)
+    }
+
+    /// GEN-2b, FN-17: check the peer's binding against the argument that
+    /// first supplied this generic. Keep the other bindings from that
+    /// reading so a literal-only U in tuple<T, U> cannot decide T too.
+    fn types_callback_literals(
+        &mut self,
+        public: &Signature,
+        probe: &[Given],
+        masked: &[Option<&Type>],
+        by_literal: &[Option<Argument>],
+        index: usize,
+        decided: &Argument,
+    ) -> bool {
+        for (slot, parameter) in public.parameters.iter().enumerate() {
+            let Some(mask) = masked[slot].filter(|ty| !whole(ty)) else {
+                continue;
+            };
+            let Some(argument) = probe
+                .iter()
+                .find(|arg| arg.key.public_parameter(public) == Some(slot))
+            else {
+                continue;
+            };
+            let mut found = vec![None; public.generics.len()];
+            super::unification::infer(&parameter.ty, argument.ty(), &public.generics, &mut found);
+            if found[index].is_none() {
+                continue;
+            }
+            let bindings: Vec<_> = public
+                .generics
+                .iter()
+                .zip(by_literal)
+                .enumerate()
+                .filter_map(|(i, (generic, value))| {
+                    let value = if i == index { decided } else { value.as_ref()? };
+                    Some((generic.at, value))
+                })
+                .collect();
+            let expected = substitute_within(&parameter.ty, &bindings);
+            // EXPR-9, TYPE-10: only the written brackets tell whether
+            // entries are pairs and whether the fixed length is right.
+            return whole(argument.ty())
+                && types_literals(&expected, mask)
+                && (!argument
+                    .ty()
+                    .any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false)
+                    || self.fits_argument_place(argument, &expected, true));
+        }
+        false
     }
 
     /// Reads the arguments of a named call in source order, against what
@@ -2896,12 +2955,13 @@ fn mask_literals(ty: &Type, values: &[&Expr]) -> Type {
     masked.unwrap_or_else(|| ty.clone())
 }
 
-/// GEN-2b, EXPR-5: true where `decided` is `literal`, an argument's type with
-/// its integer literals read as `i64`, but for what those literals are typed
-/// as. A `T` widens to a decided `T?` (TYPE-14); a `T?` is no decided `T`.
+/// GEN-2b, EXPR-5: in the mask of a whole argument, only an integer
+/// literal leaves a hole. A typed i64 keeps its type. A nullable value
+/// keeps its '?' even where an ordinary read could remove it (TYPE-14).
+/// The caller checks the bracket syntax and list length (EXPR-9, TYPE-10).
 fn types_literals(decided: &Type, literal: &Type) -> bool {
     match (decided, literal) {
-        (_, Type::Scalar(Scalar::I64)) => true,
+        (Type::Scalar(Scalar::I64 | Scalar::F64), Type::Unknown) => true,
         (Type::Nullable(decided), Type::Nullable(literal)) => types_literals(decided, literal),
         (Type::Nullable(decided), literal) => types_literals(decided, literal),
         (Type::Tuple(decided), Type::Tuple(literal)) => {
@@ -2917,8 +2977,25 @@ fn types_literals(decided: &Type, literal: &Type) -> bool {
                 element: literal,
                 size: literal_size,
             },
-        ) => size == literal_size && types_literals(element, literal),
-        (Type::Set(decided), Type::Set(literal)) => types_literals(decided, literal),
+        ) => (literal_size.is_none() || size == literal_size) && types_literals(element, literal),
+        (
+            Type::Set(decided),
+            Type::Set(literal)
+            | Type::List {
+                element: literal,
+                size: None,
+            },
+        ) => types_literals(decided, literal),
+        (
+            Type::Dict { key, value },
+            Type::List {
+                element,
+                size: None,
+            },
+        ) => {
+            matches!(&**element, Type::Tuple(parts) if matches!(parts.as_slice(), [k, v]
+                if types_literals(key, k) && types_literals(value, v)))
+        }
         (
             Type::Dict { key, value },
             Type::Dict {
