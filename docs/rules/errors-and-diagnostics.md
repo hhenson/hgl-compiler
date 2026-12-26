@@ -157,7 +157,7 @@ hgraph: partial
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).
 - Left: Capturing an unsupported target or unemitted callable instance (for
-  example, direct capture of temporal `reduce` or `map`, a native temporal
+  example, direct capture of temporal `reduce`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.
@@ -183,12 +183,15 @@ hgraph: partial
   A parent node retains both outputs. A feed read inside contributes a tick too.
 - The caller supplies its designation as data across both boundaries. The
   part restores the reference and follows clears. A new request client samples
-  a held argument when it joins. The same directly wired node keeps its first
-  error identity across attempts when its name identifies a single node in
-  the part. For ambiguous names the SDK supplies the identity.
+  a held argument when it joins. The raising node's wiring slot identifies
+  errors across attempts. Nested graphs keep their own identities.
+- `capture(map, f, xs)` includes the keyed map and all its members in the
+  part. A fresh result replaces retained window history. Separate key-set
+  notifications keep silent changes of dictionary membership visible.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
   The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
-- Start and stop failures must escape even through nested boundaries (#2079).
+- Captured children run their hooks in runs with no cycles. HGL start and
+  stop failures escape enclosing boundaries. Host exceptions remain #2079.
 - An input reader that missed an evaluation can still observe the loss of
   a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
 - Left: Capture support follows the unsupported callable and instance limits

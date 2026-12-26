@@ -121,13 +121,12 @@ fn guarded(value: i64) -> i64 {
 }
 fn each_member(book: dict<str, i64>) -> dict<str, i64> => map(guarded, book)
 
-fn attempts(book: dict<str, i64>) -> dict<str, i64> => map(attempt_number, book)
 fn whole_map(book: dict<str, i64>) -> error {
-    let seen = capture(attempts, book)
+    let seen = capture(map, attempt_number, book)
     return seen.error
 }
 fn whole_values(book: dict<str, i64>) -> dict<str, i64> {
-    let seen = capture(attempts, book)
+    let seen = capture(map, attempt_number, book)
     return seen.value
 }
 fn guarded_error(value: i64) -> error {

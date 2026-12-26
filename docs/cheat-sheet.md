@@ -221,7 +221,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | With a `map` | What a failure ends | What restarts | hgraph's form |
 | --- | --- | --- | --- |
 | `map(guarded, book)`, a `capture` in `guarded` | That member alone: the others go on, in the same cycle too | That member on its next input tick | `map_` of a graph with a `try_except` |
-| `capture(attempts, book)`, a `map` in `attempts` | The whole `map`, with the state of every member. One error, with no key | All current members on the next input tick | `try_except` round the `map_` |
+| `capture(map, attempt_number, book)` | The whole `map`, with the state of every member. One error, with no key | All current members on the next input tick | `try_except` round the `map_` |
 | `map(guarded_error, book)` | As the first, and it gives the errors by key | As the first | `exception_time_series` of a `map_` |
 
 | Write | Get | In hgraph | Rule |

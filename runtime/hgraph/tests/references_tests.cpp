@@ -198,6 +198,16 @@ struct None {
     }
 };
 
+TEST_CASE("a valid empty designation survives capture (TIME-10, ERR-8)") {
+    present_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto probe = replayed(wiring, Dense<i64>{1, 2});
+        const auto none = hgraph::wire<None>(wiring, replayed(wiring, Dense<i64>{std::nullopt, 1}));
+        hglrt::keep(wiring, hglrt::capture<CapturedPresent>(wiring, probe, none.as<hgraph::TS<i64>>()));
+    });
+    CHECK(present_seen == std::vector<Seen>{{start, false, false}, {start + 1us, true, false}});
+}
+
 TEST_CASE("an ordinary reader of a `ref` result observes the endpoint it designates (FN-16, TIME-10)") {
     const hglrt::testing::Recording<i64> recorded =
         hglrt::testing::evaluate<i64>([](hgraph::Wiring& wiring, datetime) {

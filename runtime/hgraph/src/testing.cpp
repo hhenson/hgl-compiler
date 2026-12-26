@@ -1,4 +1,5 @@
 // The test host's assertions, traces and runs (testing.h, traces.h).
+#include "capture_run.h"
 #include "host_state.h"
 #include "list_growth.h"
 #include "nested.h"
@@ -444,6 +445,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
     // either": a run with no end ends at the latest end, which hgraph's own
     // last time is later than.
     const datetime end = given_end.value_or(latest_end());
+    hglrt::detail::CaptureRun captures(end <= start);
     RunClock clock(start);
     const ClockGuard tracking(clock);
     hglrt::detail::ListGrowth list_growth;
@@ -473,6 +475,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
     }();
     record.begin();
     try {
+        const ObserverGuard capture_operations(executor.view(), captures.needed ? &captures : nullptr);
         ConstructionClock construction_clock(clock);
         const ObserverGuard observing(executor.view(),
                                       clock.needed ? &construction_clock : nullptr);

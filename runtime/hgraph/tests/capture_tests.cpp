@@ -175,6 +175,29 @@ TEST_CASE("a capture of a call with no result is its error alone, with where it 
     CHECK(errors[1].context->node == errors[0].context->node);
 }
 
+struct TwoChecks {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> a,
+                        hgraph::Port<hgraph::TS<i64>> b) {
+        hgraph::wire<Check>(wiring, a);
+        hgraph::wire<Check>(wiring, b);
+    }
+};
+
+TEST_CASE("identically named nodes keep separate origins across attempts (ERR-4)") {
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto boundary = hglrt::capture<TwoChecks>(wiring, replayed(wiring, Dense<i64>{0, 1, 0}),
+                                                        replayed(wiring, Dense<i64>{1, 0, 1}));
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    });
+    REQUIRE(errors.size() == 3);
+    for (const auto& failure : errors) {
+        REQUIRE(failure.context.has_value());
+    }
+    CHECK(errors[0].context->node != errors[1].context->node);
+    CHECK(errors[0].context->node == errors[2].context->node);
+}
+
 /// `fn fail_at_start(value: i64) -> i64 { start { fail } when { return value } }`.
 struct FailAtStart {
     static constexpr auto name = "test::fail_at_start";
@@ -202,6 +225,25 @@ TEST_CASE("a failure of a start escapes a capture (ERR-8)") {
             const auto boundary = hglrt::capture<CapturedStart>(wiring, replayed(wiring, Dense<i64>{1}));
             hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
         });
+    } catch (const std::exception& failure) {
+        escaped = hglrt::carried_error(failure);
+    }
+    REQUIRE(escaped.has_value());
+    CHECK(escaped->code == "numeric.division_by_zero");
+}
+
+TEST_CASE("a capture runs hooks without an evaluation cycle (CRUN-1, ERR-8)") {
+    Attempt::stops.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hglrt::keep(wiring, hglrt::capture<CapturedAttempt>(wiring, replayed(wiring, Dense<i64>{5})));
+    }, {.length = 0us});
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+
+    std::optional<hglrt::error> escaped;
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            hglrt::keep(wiring, hglrt::capture<CapturedStart>(wiring, replayed(wiring, Dense<i64>{5})));
+        }, {.length = 0us});
     } catch (const std::exception& failure) {
         escaped = hglrt::carried_error(failure);
     }
@@ -238,6 +280,66 @@ TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-
     REQUIRE(escaped.has_value());
     CHECK(escaped->code == "numeric.division_by_zero");
     CHECK(Attempt::stops == std::vector<datetime>{start});
+    CHECK(errors.empty());
+}
+
+template <class Inner>
+struct NestedCapture {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        const auto boundary = hglrt::capture<Inner>(wiring, value);
+        return hglrt::captured_value(boundary);
+    }
+};
+
+TEST_CASE("the stop of a failed part escapes every enclosing capture (ERR-8)") {
+    Attempt::stops.clear();
+    errors.clear();
+    std::optional<hglrt::error> escaped;
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            const auto outer = hglrt::capture<NestedCapture<CapturedStop>>(wiring, replayed(wiring, Dense<i64>{-1}));
+            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(outer));
+        });
+    } catch (const std::exception& failure) {
+        escaped = hglrt::carried_error(failure);
+    }
+    REQUIRE(escaped.has_value());
+    CHECK(escaped->code == "numeric.division_by_zero");
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+    CHECK(errors.empty());
+}
+
+struct RestartHook {
+    static constexpr auto name = "test::restart_hook";
+    static void start(hgraph::DateTime now) {
+        if (now != hglrt_test::start) {
+            hglrt::fail(hglrt::codes::division_by_zero, "restarting");
+        }
+    }
+    static void eval(hgraph::DateTime) {}
+};
+
+struct CapturedRestart {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        hgraph::wire<RestartHook>(wiring);
+        return hgraph::wire<Attempt>(wiring, value);
+    }
+};
+
+TEST_CASE("a restart failure escapes the enclosing capture (ERR-8)") {
+    errors.clear();
+    std::optional<hglrt::error> escaped;
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            const auto outer = hglrt::capture<NestedCapture<CapturedRestart>>(
+                wiring, replayed(wiring, Dense<i64>{-1, 2}));
+            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(outer));
+        });
+    } catch (const std::exception& failure) {
+        escaped = hglrt::carried_error(failure);
+    }
+    REQUIRE(escaped.has_value());
+    CHECK(escaped->code == "numeric.division_by_zero");
     CHECK(errors.empty());
 }
 

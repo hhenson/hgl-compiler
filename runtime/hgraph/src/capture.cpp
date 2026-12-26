@@ -1,6 +1,9 @@
 // The lifetime of a captured part (ERR-8, CTRL-2). Each running switch
 // has its own selector in its enclosing graph, even when the same wiring
 // runs in many map members. No mutable state belongs to the wiring.
+#include "capture_run.h"
+#include "map_entries.h"
+
 #include <hglrt/capture.h>
 #include <hglrt/keyed.h>
 
@@ -16,6 +19,11 @@
 #include <string_view>
 
 namespace hglrt::detail {
+
+bool lifecycle_only() noexcept {
+    return CaptureRun::active && CaptureRun::active->lifecycle_only;
+}
+
 namespace {
 
 constexpr const char* selector_name = "hgl.capture_key";
@@ -31,30 +39,20 @@ struct Attempt {
     std::map<std::size_t, std::string> origins;
     std::optional<error> replacement;
 
-    void remember_origin(const hgraph::GraphView& graph, const error& failure, hgraph::DateTime now) {
+    void remember_origin(hgraph::GraphValue* graph, const error& failure, hgraph::DateTime now) {
         replacement.reset();
-        if (propagated_failure() || !failure.context || failure.context->evaluation_time != now) {
+        const auto* run = CaptureRun::active;
+        // An inner graph owns its own slots. Never attribute its failure
+        // to a similarly named node of this graph.
+        if (!run || run->failed.graph != graph || propagated_failure() ||
+            !failure.context || failure.context->evaluation_time != now) {
             return;
         }
         const auto& identity = failure.context->node;
-        const auto name = std::string_view{identity}.substr(0, identity.find('@'));
-        std::optional<std::size_t> slot;
-        for (std::size_t i = 0; i < graph.node_count(); ++i) {
-            const auto* schema = graph.node_at(i).schema();
-            if (schema && schema->display_name && name == schema->display_name) {
-                if (slot) {
-                    // Two calls of one function need distinct identities.
-                    return;
-                }
-                slot = i;
-            }
-        }
-        if (slot) {
-            const auto& first = origins.try_emplace(*slot, identity).first->second;
-            if (first != identity) {
-                replacement = failure;
-                replacement->context->node = first;
-            }
+        const auto& first = origins.try_emplace(run->failed.slot, identity).first->second;
+        if (first != identity) {
+            replacement = failure;
+            replacement->context->node = first;
         }
     }
 
@@ -62,25 +60,24 @@ struct Attempt {
         return *static_cast<Attempt*>(selector.runtime_cache());
     }
 
-    static void start(const hgraph::NodeView& selector, hgraph::DateTime) {
-        of(selector) = Attempt{};
+    void select(const hgraph::NodeView& selector, hgraph::DateTime now) {
+        key = key == 1 ? 2 : 1;
+        ended = false;
+        const hgraph::Value value{key};
+        static_cast<void>(selector.output(now).begin_mutation(now).copy_value_from(value.view()));
+    }
+
+    static void start(const hgraph::NodeView& selector, hgraph::DateTime now) {
+        auto& state = of(selector);
+        state = Attempt{};
+        state.select(selector, now);
     }
 
     static void evaluate(const hgraph::NodeView& selector, hgraph::DateTime now) {
         auto& state = of(selector);
-        if (state.key != 0 && !state.ended) {
-            return;
+        if (state.ended && selector.input(now).indexed_child_at(0).modified()) {
+            state.select(selector, now);
         }
-        // A cleanup wake with no publication selects the silent branch.
-        // A simultaneous input goes straight to the next live key.
-        if (selector.input(now).indexed_child_at(0).modified()) {
-            state.key = state.key == 1 ? 2 : 1;
-            state.ended = false;
-        } else {
-            state.key = 0;
-        }
-        const hgraph::Value key{state.key};
-        static_cast<void>(selector.output(now).begin_mutation(now).copy_value_from(key.view()));
     }
 };
 
@@ -133,9 +130,14 @@ struct CaptureResult {
             } else if (state.following) {
                 keyed_detail::forward_map_entry(held, value);
             } else {
+                // ERR-8.5: only now is there a replacement for the old
+                // result. Clear history even in dynamic collection slots.
+                clear_windows(held, WindowReset::Handover);
                 keyed_detail::publish_map_entry(held, value);
             }
             state.following = true;
+        } else if (value.valid() && state.following && keyed_detail::holds_dictionary(*value.schema())) {
+            keyed_detail::forward_silent_keys(held, value);
         } else if (!failed && state.following && !value.valid()) {
             keyed_detail::forward_map_entry(held, value);
         }
@@ -169,40 +171,63 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::
     if (!failure.modified()) {
         return;
     }
+    // The phase of a retained error describes its origin. The operation
+    // that raised it determines whether an enclosing capture may take it.
+    const auto& raised = checked_value(failure);
+    if ((CaptureRun::active && CaptureRun::active->failed.hook) ||
+        (!propagated_failure() && raised.context && raised.context->phase != "evaluate")) {
+        throw hgraph::ExecutionFailure{raised};
+    }
     const auto selector = selector_of(node.graph(), now);
     auto& attempt = Attempt::of(selector);
     if (auto* part = std::exchange(attempt.part, nullptr)) {
         attempt.ended = true;
-        attempt.remember_origin(part->view(), checked_value(failure), now);
+        attempt.remember_origin(part, raised, now);
         // The SDK has finished evaluating this child. Stop outside the
         // catch so teardown failures escape and completed writes survive.
         part->view().stop();
-        // Retire the enclosing try_except_ before it can forward any
-        // stale wake. The selector runs before the switch by construction.
-        if (now < hgraph::MAX_DT - hgraph::MIN_TD) {
-            selector.graph().schedule_node(selector.node_index(), now + hgraph::MIN_TD);
-        }
+        // Leave the inactive shell selected until an actual input tick.
+        // A cleanup wake would extend simulation by a cycle (CRUN-4).
     }
 }
 
-hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks) {
-    const std::array inputs{ticks.erased()};
+/// Cached compute nodes accept invalid inputs and observe every input.
+template <class State>
+static hgraph::NodeTypeDescriptor cached_compute(const char* name,
+                                                  const hgraph::TSValueTypeMetaData* inputs,
+                                                  const hgraph::TSValueTypeMetaData* output,
+                                                  std::size_t count) {
     hgraph::NodeTypeMetaData schema;
-    schema.display_name = selector_name;
+    schema.display_name = name;
     schema.node_kind = hgraph::NodeKind::Compute;
-    schema.input_schema = hgraph::TypeRegistry::instance().un_named_tsb({{"ticks", inputs[0].schema}});
-    schema.output_schema = inputs[0].schema;
-    schema.active_inputs = std::vector<std::size_t>{0};
+    schema.input_schema = inputs;
+    schema.output_schema = output;
+    std::vector<std::size_t> active;
+    for (std::size_t i = 0; i < count; ++i) {
+        active.push_back(i);
+    }
+    schema.active_inputs = std::move(active);
     schema.valid_inputs = std::vector<std::size_t>{};
     const std::array cache{hgraph::NodeStorageField{
         .name = hgraph::node_runtime_cache_field,
-        .plan = &hgraph::MemoryUtils::plan_for<Attempt>(),
+        .plan = &hgraph::MemoryUtils::plan_for<State>(),
     }};
     hgraph::NodeTypeDescriptor descriptor;
     descriptor.storage_plan = &hgraph::node_storage_plan_for(schema, cache);
     descriptor.schema = std::move(schema);
+    descriptor.callbacks.evaluate = &State::evaluate;
+    return descriptor;
+}
+
+hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks) {
+    if (CaptureRun::active) {
+        CaptureRun::active->needed = true;
+    }
+    const std::array inputs{ticks.erased()};
+    auto& types = hgraph::TypeRegistry::instance();
+    auto descriptor = cached_compute<Attempt>(selector_name, types.un_named_tsb({{"ticks", inputs[0].schema}}),
+                                              inputs[0].schema, inputs.size());
     descriptor.callbacks.start = &Attempt::start;
-    descriptor.callbacks.evaluate = &Attempt::evaluate;
     auto builder = hgraph::NodeBuilder::from_descriptor(std::move(descriptor));
     builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(
         builder.type().schema()->input_schema, inputs));
@@ -211,24 +236,16 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
 }
 
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef branch,
-                                     const hgraph::Port<CaptureKey>& key) {
-    const std::array inputs{std::move(branch), key.erased()};
-    hgraph::NodeTypeMetaData schema;
-    schema.display_name = result_name;
-    schema.node_kind = hgraph::NodeKind::Compute;
-    schema.input_schema = hgraph::TypeRegistry::instance().un_named_tsb(
-        {{"branch", inputs[0].schema}, {"key", inputs[1].schema}});
-    schema.output_schema = inputs[0].schema;
-    schema.active_inputs = std::vector<std::size_t>{0, 1};
-    schema.valid_inputs = std::vector<std::size_t>{};
-    const std::array cache{hgraph::NodeStorageField{
-        .name = hgraph::node_runtime_cache_field,
-        .plan = &hgraph::MemoryUtils::plan_for<CaptureResult>(),
-    }};
-    hgraph::NodeTypeDescriptor descriptor;
-    descriptor.storage_plan = &hgraph::node_storage_plan_for(schema, cache);
-    descriptor.schema = std::move(schema);
-    descriptor.callbacks.evaluate = &CaptureResult::evaluate;
+                                     const hgraph::Port<CaptureKey>& key, const hgraph::WiringPortRef* moved) {
+    std::vector<hgraph::WiringPortRef> inputs{std::move(branch), key.erased()};
+    auto& types = hgraph::TypeRegistry::instance();
+    const auto* schema = types.un_named_tsb({{"branch", inputs[0].schema}, {"key", inputs[1].schema}});
+    if (moved) {
+        inputs.push_back(*moved);
+        schema = types.un_named_tsb({{"branch", inputs[0].schema}, {"key", inputs[1].schema},
+                                     {"keys", inputs[2].schema}});
+    }
+    auto descriptor = cached_compute<CaptureResult>(result_name, schema, inputs[0].schema, inputs.size());
     return hgraph::graph_wiring_detail::add_concrete_node(
         wiring, typeid(CaptureResult), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),
         inputs, hgraph::Value{});

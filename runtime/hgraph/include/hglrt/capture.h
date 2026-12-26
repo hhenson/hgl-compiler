@@ -76,31 +76,23 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
 
 /// ERR-8 item 5: store both results outside the switch.
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef branch,
-                                     const hgraph::Port<CaptureKey>& key);
+                                     const hgraph::Port<CaptureKey>& key, const hgraph::WiringPortRef* moved);
 
 /// The switch hosting the clients of a capture, or the original child.
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result);
 
-/// Start the first attempt even for a graph without an input.
-struct BeginCapture {
-    static constexpr auto name = "hgl.begin_capture";
-    static constexpr bool schedule_on_start = true;
-    static void eval(hgraph::Out<CaptureKey> out) { out.set(i64{1}); }
-};
+/// CRUN-1: a run without evaluations still starts and stops its children.
+bool lifecycle_only() noexcept;
 
-/// END-10: a REF input observes the designation itself. Invalidations
-/// and clearing a designation do not wake an ended part.
+/// END-10: only a publication ticks. A valid empty designation is a
+/// publication too, while a withdrawal is not.
 template <class S>
 struct CaptureTick {
     static constexpr auto name = "hgl.capture_tick";
     static void eval(hgraph::In<"previous", CaptureKey, hgraph::InputValidity::Unchecked> previous,
                      hgraph::In<"input", S, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<CaptureKey> out) {
-        bool tick = fn_modified(input);
-        if constexpr (referenced<S>::value) {
-            tick = tick && !input.value().is_empty();
-        }
-        if (tick || fn_modified(previous)) {
+        if (fn_modified(input) || fn_modified(previous)) {
             out.set(i64{1});
         }
     }
@@ -148,9 +140,12 @@ struct ReadDesignation {
 
     static void eval(hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
                      hgraph::Out<CaptureReference> out) {
-        // Send a clear explicitly so a live part observes the withdrawal.
-        // Only the original REF is watched for restart ticks.
-        out.set(designation(target));
+        // TIME-10: retain validity separately from the designation.
+        if (target.valid()) {
+            out.set(target.value());
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
     }
 };
 
@@ -240,7 +235,7 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
 
     template <class... Args>
     static auto ticks(hgraph::Wiring& wiring, bool restart, const Args&... args) {
-        auto pulse = hgraph::wire<BeginCapture>(wiring);
+        auto pulse = never<CaptureKey>(wiring);
         if (restart) {
             ([&] {
                 using Parameter = std::remove_cvref_t<P>;
@@ -262,6 +257,14 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
 template <class G, class... Args>
 auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... args) {
     using Branches = detail::CaptureBranches<G>;
+    using Result = typename Branches::Result;
+    if (detail::lifecycle_only()) {
+        // No selector evaluation is possible. The SDK starts an unconditional
+        // try child with the parent, including any captures inside it.
+        auto child = compile_shaped_child<G>(wiring, args...);
+        return Result{wiring, hgraph::compiled::try_except_(
+            wiring, child.inputs, std::move(child.graph), capture_options)};
+    }
     auto ticks = Branches::ticks(wiring, restart, args...);
     const auto inputs = Branches::inputs(wiring, args...);
     auto live = std::apply([&](const auto&... ports) {
@@ -283,7 +286,13 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     hgraph::SwitchBranchGraph fallback{{}, std::move(live.graph)};
     auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
                                             std::move(fallback));
-    return typename Branches::Result{wiring, detail::capture_result(wiring, std::move(branch), key)};
+    using Keys = key_ticks::KeyTicks<typename Result::schema>;
+    if constexpr (Keys::any) {
+        const auto moved = Keys::of(wiring, Result{wiring, branch}).erased();
+        return Result{wiring, detail::capture_result(wiring, std::move(branch), key, &moved)};
+    } else {
+        return Result{wiring, detail::capture_result(wiring, std::move(branch), key, nullptr)};
+    }
 }
 
 /// ERR-7: a capture with the default restart policy.

@@ -1,4 +1,5 @@
 // HGL's execution failures (failure.h).
+#include "capture_run.h"
 #include "instant_text.h"
 #include "nested.h"
 
@@ -25,6 +26,9 @@ std::uint64_t failures_raised() noexcept {
 }
 
 void count_failure(bool propagated) noexcept {
+    if (auto* run = detail::CaptureRun::active) {
+        run->failed = run->current;
+    }
     ++raised;
     propagated_origin = propagated;
 }

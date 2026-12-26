@@ -347,8 +347,8 @@ TEST_CASE("a captured failure cancels the client and drops pending replies (ERR-
     timeout = 1000us;
     delays = {{1, 3}};
     // Failure in the cycle of the reply removes the request immediately.
-    CHECK(run_request(Row::third, in_capture({1}, {1, _, _, 9})).lines ==
-          std::vector<std::string>{"0: requests {1}", "3: requests {}"});
+    CHECK(run_request(Row::third, in_capture({1}, {1, _, _, 9})) ==
+          Ran{{"0: requests {1}", "3: requests {}"}, 2});
     // A new client can send when both inputs tick after the first failure.
     CHECK(run_request(Row::third, in_capture({_, 1}, {9, 1})) ==
           Ran{{"0: requests {}", "1: requests {1}", "4: got 1 -> 2", "5: requests {}"}, 4});
@@ -357,8 +357,8 @@ TEST_CASE("a captured failure cancels the client and drops pending replies (ERR-
           Ran{{"0: requests {}", "1: requests {1}", "4: got 1 -> 2", "5: requests {}"}, 4});
     delays = {{1, -1}};
     timeout = 3us;
-    CHECK(run_request(Row::third, in_capture({1}, {1, _, _, 9})).lines ==
-          std::vector<std::string>{"0: requests {1}", "3: requests {}"});
+    CHECK(run_request(Row::third, in_capture({1}, {1, _, _, 9})) ==
+          Ran{{"0: requests {1}", "3: requests {}"}, 2});
 }
 
 // ---- Clients ---------------------------------------------------------------------------

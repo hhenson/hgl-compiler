@@ -290,7 +290,7 @@ TEST_CASE("each feed tick restarts the part and samples the failing argument (ER
               const auto boundary = hglrt::capture<GuardedFeed>(wiring, replayed(wiring, Dense<i64>{9}));
               hgraph::wire<ReadFailure>(wiring, hglrt::captured_error(boundary));
               return boundary.node();
-          }).lines == std::vector<std::string>{"0: failed", "1: failed", "2: failed"});
+          }) == Ran{{"0: failed", "1: failed", "2: failed"}, 3});
 }
 
 /// Designates `one` while `pick` is 1, and `other` while it is 0.

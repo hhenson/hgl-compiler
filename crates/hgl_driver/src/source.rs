@@ -384,8 +384,23 @@ pub fn parse_program_as_written(
     limits: Limits,
     documentation_examples: bool,
 ) -> Result<Parsed, ExitCode> {
-    parse_sources_inner(
+    parse_sources_as_written(
         &ProgramSources::read(roots)?,
+        limits,
+        documentation_examples,
+    )
+}
+
+/// Like [`parse_program_as_written`] for an in-memory snapshot. Every
+/// file stays in the program, so an annotated core header still supplies
+/// core (UNIT-11, TST-18).
+pub fn parse_sources_as_written(
+    inputs: &ProgramSources,
+    limits: Limits,
+    documentation_examples: bool,
+) -> Result<Parsed, ExitCode> {
+    parse_sources_inner(
+        inputs,
         limits,
         None,
         Examples::of(documentation_examples),

@@ -154,93 +154,29 @@ test restart_policy {
 
 # ERR-8, ERR-4: the three Core regressions in captured_failures,
 # capture_progress and error_provenance, with the new lifetime expectations.
-const fn checked_attempt(value: i64, attempt: i64) -> result<i64, error> {
-    if value < 0 { return err(error(message: "negative input")) }
-    return ok(attempt)
+# ERR-8.5: the new window replaces the old history on its first arrival.
+fn rolling(x: i64) -> rolling_window<i64, 2, 1> {
+    when { return 56 // x }
 }
+fn samples(w: rolling_window<i64, 2, 1>) -> list<i64> {
+    when { return w }
+}
+fn fresh_window(x: i64) -> list<i64> => samples(capture(rolling, x).value)
 
-fn attempt_number(value: i64) -> i64 {
-    state attempt: i64 = 0
-    when {
-        attempt += 1
-        return checked_attempt(value, attempt)
-    }
-}
+# ERR-8.6: one failing member ends the part containing all members.
+fn whole(xs: dict<str, i64>) -> dict<str, i64> => capture(map, attempt_number, xs).value
 
-fn successful_attempts(value: i64) -> i64 {
-    let boundary = capture(attempt_number, value)
-    return boundary.value
-}
-
-fn publish_before_dividing(const d: i64, const move_wake: bool) -> i64 {
-    inject scheduler, out
-    start {
-        schedule(scheduler, 1us, tag: "first")
-        schedule(scheduler, 3us, tag: "next")
-    }
-    when scheduled() {
-        if scheduler.is_scheduled {
-            if move_wake { schedule(scheduler, 4us, tag: "next") }
-            out = 6
-            out = 7
-            return 12 // d
-        }
-        return 8
-    }
-}
-
-fn describe_pass(x: i64, failure: error) -> str {
-    when valid([]) {
-        if modified(failure) {
-            if failure.code == "numeric.division_by_zero" && modified(x) && x == 7 {
-                return "7 and failure"
-            }
-            return "unexpected failure"
-        }
-        if modified(x) {
-            if valid(failure) && x == 8 { return "8 after failure" }
-            return convert<str>(x)
-        }
-        return "no change"
-    }
-}
-
-fn watch_pass(const d: i64, const move_wake: bool) -> str {
-    let c = capture(publish_before_dividing, d, move_wake)
-    return describe_pass(c.value, c.error)
-}
-
-fn forward_or_raise_again(first: error, repeat: bool) -> error {
-    when modified(first) && valid(first) { return first }
-    when modified(repeat) && valid(first) {
-        let failure: result<error, error> = err(first)
-        return failure
-    }
-}
-
-fn handled_inside(value: i64, repeat: bool) -> error {
-    let inner = capture(attempt_number, value)
-    return forward_or_raise_again(inner.error, repeat)
-}
-
-fn original_time(first: error, repeated: error) -> datetime? {
-    when modified(repeated) && valid(first, repeated) {
-        let original = first.context
-        let again = repeated.context
-        if original == null || again == null { return null }
-        if original.node != again.node { return null }
-        if original.phase != "evaluate" || again.phase != "evaluate" { return null }
-        if original.evaluation_time != again.evaluation_time { return null }
-        return again.evaluation_time
-    }
-}
-
-fn time_at_outer_boundary(value: i64, repeat: bool) -> datetime? {
-    let outer = capture(handled_inside, value, repeat)
-    return original_time(outer.value, outer.error)
-}
+# SET-1: adding and removing a silent member changes the key set alone.
+fn positive(x: i64) -> i64 { when { if x > 0 { return x } } }
+fn observed_keys(xs: dict<i64, i64>) -> set<i64> => keys(capture(map, positive, xs).value)
 
 test fresh_parts {
+    assert eval observed_keys([{2: 7}, delta<dict<i64, i64>>(updated: {1: 0}),
+        delta<dict<i64, i64>>(removed: {1,})]) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,})]
+    assert eval fresh_window([8, 0, 7, 8]) == [[7], _, [8], [8, 7]]
+    assert eval whole([["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1]),
+        delta<dict<str, i64>>(updated: ["a": 9, "b": 6])]) ==
+        [["a": 1, "b": 1], _, delta<dict<str, i64>>(updated: ["a": 1, "b": 1])]
     assert eval successful_attempts(value: [8, -1, _, 9]) == [1, _, _, 1]
     assert eval watch_pass(d: 0, move_wake: false) == [_, "7 and failure"]
     assert eval watch_pass(d: 0, move_wake: true) == [_, "7 and failure"]
@@ -252,40 +188,6 @@ test fresh_parts {
 }
 
 # SOURCE-3, ERR-8: examples.closing_prices.
-fn price_at(x: i64) -> i64 {
-    when { return 12 // x }
-}
-fn close_at(const t: datetime) -> i64 {
-    yield t + 3us: 7
-    yield t + 5us: 8
-}
-fn session(x: i64, const t: datetime) -> i64 {
-    let p = price_at(x)
-    return if p > 0 { close_at(t) } else { -1 }
-}
-fn status(value: i64, problem: error) -> i64 {
-    when modified(problem) && valid(problem) {
-        if modified(value) { return -9 }
-        if problem.code == "numeric.division_by_zero" { return 0 }
-        return -8
-    }
-    when modified(value) && valid(value) { return value }
-}
-fn day(x: i64, const t: datetime) -> i64 {
-    let c = capture(session, x, t)
-    return status(c.value, c.error)
-}
-fn stamped(const t: datetime) -> i64 {
-    inject clock
-    {
-        yield t + 3us: 7
-        let at = clock.evaluation_time
-        if at == t + 3us { yield t + 5us: 3 }
-        else if at == t + 4us { yield t + 5us: 4 }
-        else { yield t + 5us: 5 }
-    }
-}
-
 fn timed(x: i64, const t: datetime) -> i64 {
     let p = price_at(x)
     return if p > 0 { stamped(t) } else { -1 }
@@ -304,6 +206,26 @@ test source_restart {
 }
 "#;
 
+/// ERR-8, SOURCE-3: use the pinned programs with the revised assertions.
+/// Each Core part starts with its helpers, then the first documented test.
+fn capture_source() -> String {
+    let mut source = SOURCE.to_owned();
+    for part in [
+        include_str!("../../../../spec/hgl_core/tests/conformance/runtime/captured_failures.hgl"),
+        include_str!("../../../../spec/hgl_core/tests/conformance/runtime/capture_progress.hgl"),
+        include_str!("../../../../spec/hgl_core/tests/conformance/runtime/error_provenance.hgl"),
+    ] {
+        let (_, body) = part.split_once('\n').expect("module header");
+        source.push_str(body.split_once("/**").expect("first test").0);
+    }
+    let spec = include_str!("../../../../spec/hgl_spec/spec/language/control-flow-and-sources.md");
+    let (_, prices) = spec
+        .split_once("module examples.closing_prices\n")
+        .expect("closing prices");
+    source.push_str(prices.split_once("```").expect("end of module").0);
+    source
+}
+
 /// ERR-7: `capture` "names a callable and gives it the arguments its own
 /// call takes".
 #[test]
@@ -313,7 +235,7 @@ fn captured_function_parameters_run_on_the_sdk() {
         return;
     }
     let root = scratch("captured-functions");
-    let file = write(&root, "probe.captured_function.hgl", SOURCE);
+    let file = write(&root, "probe.captured_function.hgl", &capture_source());
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));

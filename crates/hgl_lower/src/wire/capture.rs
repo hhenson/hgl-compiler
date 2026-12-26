@@ -6,6 +6,7 @@ use super::{
     Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, anonymous_signature,
     reader_inner, reader_operand,
 };
+use crate::calls::{KeyedMapInput, keyed_map_call};
 use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
@@ -96,7 +97,13 @@ impl Builder<'_, '_> {
             );
             (declared, arguments, temporal)
         };
-        let concrete = if origin.is_some()
+        // ERR-8.6: map is wired by the mapping lowerer. Its callback is
+        // static and the split collections are inputs of the whole part.
+        let mapping = keyed_map_call(site.program, call)
+            .transpose()
+            .map_err(|_| unknown())?;
+        let concrete = if mapping.is_none()
+            && origin.is_some()
             && (callee.test_candidates().is_some()
                 && site.instances.instanced_call(site.program, callee)
                 || declared
@@ -135,6 +142,43 @@ impl Builder<'_, '_> {
             // though it does not cross the boundary as a runtime input.
             let changing = order.include(arg);
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
+                continue;
+            }
+            if let Some(map) = &mapping {
+                let configured = map.join == Some(position)
+                    || map.inputs.iter().any(
+                        |input| matches!(input, KeyedMapInput::Configuration(i) if *i == position),
+                    );
+                let connection = map.keys == Some(position) || map.inputs.iter().any(|input|
+                    matches!(input, KeyedMapInput::Split(i) | KeyedMapInput::Whole(i) if *i == position));
+                if !configured && !connection {
+                    continue;
+                }
+                let (from, source) = if configured {
+                    captures.configured.push(inputs.len());
+                    (
+                        Ok(self.ordinary(arg)),
+                        CaptureSource::Configuration(format!("option_{position}")),
+                    )
+                } else {
+                    captures.inputs.push(inputs.len());
+                    let kind = if arg.is_connection() {
+                        CaptureSource::Connection
+                    } else {
+                        CaptureSource::Constant
+                    };
+                    (self.connection(arg, &arg.ty), kind)
+                };
+                if changing && from.is_ok() {
+                    bind_expression(&mut self.bound, arg);
+                }
+                given.push((position, connection.then(|| arg.ty.clone())));
+                inputs.push(CaptureInput {
+                    from,
+                    ty: arg.ty.clone(),
+                    at: arg.at,
+                    source,
+                });
                 continue;
             }
             let index = concrete.map_or_else(
@@ -192,8 +236,48 @@ impl Builder<'_, '_> {
             });
         }
         let mut child = Builder::new(site);
-        let result = signature.result.as_ref().map(|_| &call.ty);
-        let target = if lifted {
+        let result = mapping
+            .as_ref()
+            .map_or_else(|| signature.result.is_some(), |map| map.has_result)
+            .then_some(&call.ty);
+        let target = if mapping.is_some() {
+            let positions: Vec<_> = given.iter().map(|(pos, _)| *pos).collect();
+            let mapped = child
+                .mapping(
+                    call,
+                    &Held {
+                        given: &positions,
+                        ..Held::default()
+                    },
+                )
+                .ok_or_else(unknown)??;
+            // FN-14: a callback's free variables come from outside the
+            // capture as well. Move their parent operands out one scope.
+            if let Some(Step::KeyedMap(map)) = child.steps.last_mut() {
+                for (slot, input) in map.inputs.iter_mut().enumerate() {
+                    let super::MapSource::Captured(from) = &mut input.source else {
+                        continue;
+                    };
+                    let index = inputs.len();
+                    let source = if map.child.captures.configured.contains(&slot) {
+                        captures.configured.push(index);
+                        CaptureSource::Configuration(format!("captured_{index}"))
+                    } else {
+                        captures.inputs.push(index);
+                        CaptureSource::Connection
+                    };
+                    inputs.push(CaptureInput {
+                        from: std::mem::replace(from, Ok(Operand::Input { index })),
+                        ty: input.ty.clone(),
+                        at: input.at,
+                        source,
+                    });
+                }
+            }
+            // The map produces the connection. The terminal alias makes it
+            // the return of the capture graph, like any other child call.
+            child.push(call.at, Wired::Alias { of: Ok(mapped) }, &call.ty, false)
+        } else if lifted {
             child.lift(call, &given, &[], result, None)?
         } else {
             let positions: Vec<_> = given.iter().map(|(pos, _)| *pos).collect();

@@ -74,7 +74,7 @@ struct SplitReference {
                      hgraph::Out<hgraph::REF<V>> out) {
         // MAP-8: an absent split is invalid even if another input keeps
         // this child alive. Publishing an empty REF would tick modified().
-        if (!entry.valid() || (Capture && entry.value().is_empty())) {
+        if (!entry.valid()) {
             if (out.valid()) {
                 static_cast<void>(out.begin_mutation(out.evaluation_time()).invalidate());
             }

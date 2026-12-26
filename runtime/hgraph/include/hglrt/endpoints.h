@@ -696,7 +696,8 @@ namespace detail {
 
 /// END-4, END-9: invalidate an entire output, or clean up only the gaps
 /// left by sampling a collection whose other windows are still live.
-enum class WindowReset { All, Withdrawn };
+// Handover also visits dynamic slots, which survive a capture restart.
+enum class WindowReset { All, Withdrawn, Handover };
 
 /// Discard retained samples without publishing a change to the parent.
 void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);

@@ -517,12 +517,16 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let program = self.program;
         // FN-17: an anonymous function has no declaration, and no name.
+        let (producers, call) = capture.child.call();
         let mut callee_name = "fn";
         if let Some((module, declaration)) = capture.origin {
             let declared = &program.modules[module].declarations[declaration];
             if matches!(
                 declared.kind,
                 DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
+            ) && !matches!(
+                producers.last(),
+                Some(hgl_lower::selection::Step::KeyedMap(_))
             ) && self.native_wiring_name(module, declaration).is_none()
             {
                 return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
@@ -536,7 +540,6 @@ impl Emitter<'_> {
             let value = printer.operand(self, scope, option)?;
             outer.push(Printer::hold(self, scope, "restart", "bool", value));
         }
-        let (producers, call) = capture.child.call();
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.
