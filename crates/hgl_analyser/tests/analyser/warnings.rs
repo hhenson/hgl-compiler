@@ -149,6 +149,67 @@ const fn q() {
     assert_eq!(checked.findings[0].primary, "1 + 1");
 }
 
+/// GEN-7, CTRL-6: the label requires both instances to be checked.
+/// Only the signal needs a body reread. TYPE-12 rejects at its call.
+#[track_caller]
+fn check_shared_drop(expect: &str, body: &str, expression: &str) {
+    let source = format!(
+        r#"fn drop_one<const k: i64, T>(x: T, n: i64) -> i64{expect}
+{{
+    when {{
+        {body}
+        switch n {{
+            case k: return 1
+            default: return 0
+        }}
+    }}
+}}
+fn bad(t: signal, n: i64) -> i64 => drop_one<0>(t, n) #! type/type.not_ordinary TYPE-12
+"#
+    );
+    let rejected = lines(&source.replace(" #! warning/statement.no_effect ERR-10", ""));
+    assert_eq!(rejected.findings[0].primary, "drop_one<0>(t, n)");
+    let mut mixed = source;
+    mixed.push_str("fn good(v: i64, n: i64) -> i64 => drop_one<0, i64>(v, n)\n");
+    let checked = lines(&mixed);
+    assert_eq!(checked.findings[0].primary, expression);
+    // TYPE-12: naming signal explicitly adds its own position error.
+    let explicit = mixed.replace("drop_one<0>", "drop_one<0, signal>").replace(
+        "type/type.not_ordinary TYPE-12",
+        "type/type.not_ordinary TYPE-12; type/signal.position TYPE-12",
+    );
+    lines(&explicit);
+}
+
+/// ERR-9, ERR-10, EXPR-1: when an instance keeps the declaration body,
+/// it also keeps the written expression a hook drops, grouping included.
+#[test]
+fn a_reused_body_keeps_its_dropped_expressions() {
+    for value in ["(x)", "x"] {
+        check_shared_drop(
+            "",
+            &format!("{value} #! warning/statement.no_effect ERR-10"),
+            value,
+        );
+    }
+}
+
+/// FN-20, ERR-9, ERR-10: a condition reads its own statements even if
+/// the instance reuses the declaration body.
+#[test]
+fn an_instance_keeps_the_dropped_expressions_of_its_expectations() {
+    for value in ["(x)", "x"] {
+        let expect = format!(
+            r#"
+    expect {{
+        {value} #! warning/statement.no_effect ERR-10
+        true
+    }} raises "numeric.out_of_range""#
+        );
+        check_shared_drop(&expect, "", value);
+    }
+}
+
 /// GEN-7, EXPR-1, ERR-10: the successful pack drops the grouped
 /// expression even though the signal pack rejects its payload (TYPE-12).
 #[test]

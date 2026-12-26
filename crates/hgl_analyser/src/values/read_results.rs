@@ -90,6 +90,8 @@ pub(super) struct Results<'a> {
     pub(super) diagnostics: &'a mut Diagnostics,
     /// Where deferred candidate selections are collected (GEN-7).
     selecting: &'a RefCell<Vec<Selecting>>,
+    /// Position of a declaration whose body can be reused by an instance.
+    declared_body: Option<usize>,
     /// The committed reads of a concrete body (CTRL-16, ERR-10).
     instance_facts: Option<&'a RefCell<Vec<InstanceFact>>>,
     /// Whether a generic field loop needs a concrete struct layout (CTRL-12).
@@ -127,7 +129,7 @@ pub(super) struct Results<'a> {
 /// reading sets ([`Results::sinks`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sinks {
-    collecting: [bool; 9],
+    collecting: [bool; 10],
     unsettled_list_size: bool,
     nested_query_selects: bool,
 }
@@ -188,6 +190,7 @@ impl<'a> Results<'a> {
         Self {
             diagnostics,
             selecting,
+            declared_body: None,
             instance_facts: None,
             generic_field_loop: None,
             deferred_type_fit: None,
@@ -209,13 +212,16 @@ impl<'a> Results<'a> {
     /// Collects what a body leaves to its instances: a type check that
     /// needs a concrete Type identity (TYPE-18), a field loop that needs a
     /// concrete struct layout (CTRL-12) and, for a generic declaration,
-    /// the inferred brace keys that need a generic argument.
+    /// the inferred brace keys that need a generic argument. Instances
+    /// reusing the body also take its dropped expressions (ERR-10).
     pub(super) fn collect_deferrals(
         &mut self,
+        declaration: usize,
         type_fit: &'a Cell<bool>,
         field_loop: &'a Cell<bool>,
         inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
     ) {
+        self.declared_body = Some(declaration);
         self.deferred_type_fit = Some(type_fit);
         self.generic_field_loop = Some(field_loop);
         self.inferred_keys = inferred_keys;
@@ -351,6 +357,7 @@ impl<'a> Results<'a> {
     pub(super) fn sinks(&self) -> Sinks {
         Sinks {
             collecting: [
+                self.declared_body.is_some(),
                 self.instance_facts.is_some(),
                 self.generic_field_loop.is_some(),
                 self.deferred_type_fit.is_some(),
@@ -542,6 +549,11 @@ impl<'a> Results<'a> {
         if let Some(target) = self.instance_facts {
             target.borrow_mut().push(InstanceFact::Dropped(at));
             self.changes.get_mut().push(Change::InstanceFact);
+        } else if let (Some(declaration), Some(reads)) = (self.declared_body, self.warning_reads) {
+            // GEN-7: a placed body keeps the reads of the declaration.
+            reads
+                .borrow_mut()
+                .push(WarningRead::Dropped { declaration, at });
         }
     }
 
@@ -776,6 +788,30 @@ mod tests {
     use super::*;
     use hgl_diagnostics::Category;
     use hgl_source::{SourceMap, Span};
+
+    /// ERR-10, GEN-7: reusing a body must not bring back statements
+    /// from a discarded reading.
+    #[test]
+    fn a_reused_body_keeps_only_committed_drops() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "xy").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let selecting = RefCell::new(Vec::new());
+        let reads = RefCell::new(Vec::new());
+        let mut reports = Diagnostics::new();
+        let fit = Cell::new(false);
+        let field_loop = Cell::new(false);
+        let mut results = Results::new(&selecting, &mut reports).with_warning_reads(&reads);
+        results.collect_deferrals(3, &fit, &field_loop, None);
+        results.record_dropped(at);
+        let mark = results.mark();
+        results.record_dropped(Location::new(file, Span::new(1, 2)));
+        assert!(results.take_back(&mark));
+        assert_eq!(
+            *reads.borrow(),
+            [WarningRead::Dropped { declaration: 3, at }]
+        );
+    }
 
     #[test]
     fn partial_size_rollback_keeps_results_for_the_enclosing_mark() {

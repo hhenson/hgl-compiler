@@ -532,7 +532,7 @@ impl Program {
                 )
             })
             .flatten()
-            .and_then(|lines| {
+            .and_then(|(lines, sites)| {
                 // The lines' own pack entries, which an anonymous
                 // function written in them carries (FN-17, FN-19), and
                 // not the body's: the body may forward none.
@@ -545,7 +545,10 @@ impl Program {
                     changed_results: RefCell::new(Vec::new()),
                     ..arguments
                 };
-                self.placed_expectations(&lines, &placing, &functions)
+                let placed = self.placed_expectations(&lines, &placing, &functions)?;
+                // FN-20: the conditions are read even when the body is reused.
+                dropped.extend(sites);
+                Some(placed)
             });
         Some(CheckedInstance {
             signature: taken,

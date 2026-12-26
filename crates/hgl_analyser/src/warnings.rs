@@ -80,11 +80,28 @@ impl Rejections {
         }
         // ERR-10: a successful instance can drop a value where another
         // rejects, e.g. indexing a pack of values or one of signals.
+        let mut reused = HashSet::new();
         for declaration in rejected {
             for &id in instances.of_declaration(declaration) {
                 let instance = instances.get(id);
                 if instance.state() == crate::InstanceState::Checked {
                     errors.checked.extend(&instance.checked.dropped);
+                    if !instance.checked.reread_body {
+                        reused.insert(declaration);
+                    }
+                }
+            }
+        }
+        // GEN-7: a placed body uses the original read, including the
+        // grouping that disappears from the checked expression (EXPR-1).
+        if !reused.is_empty() {
+            for (index, module) in program.modules.iter().enumerate() {
+                for &read in module.warning_reads.borrow().iter() {
+                    if let WarningRead::Dropped { declaration, at } = read
+                        && reused.contains(&(index, declaration))
+                    {
+                        errors.checked.insert(at);
+                    }
                 }
             }
         }

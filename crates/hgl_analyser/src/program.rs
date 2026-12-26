@@ -530,10 +530,12 @@ impl Program {
     }
 }
 
-/// What a direct call or type query leaves for warnings after its locals
-/// and checked expressions go out of scope (UNIT-12, FN-7, TYPE-18).
+/// Written sites and types needed for warnings after lowering
+/// (UNIT-12, FN-7, TYPE-18, ERR-10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WarningRead {
+    /// A statement in the original body, for instances that reuse it (GEN-7).
+    Dropped { declaration: usize, at: Location },
     /// Whether a binding of known type has a function type.
     Binding { at: Location, function: bool },
     /// Whether a checked anonymous function has no result.

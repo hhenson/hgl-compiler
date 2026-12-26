@@ -383,6 +383,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -408,6 +409,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -442,6 +444,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -819,7 +822,8 @@ pub(crate) fn reread_instance_body(
 /// decides is read and judged there, the type a selected candidate gives
 /// and each use of it (I3), the failure type of its result, a dependent
 /// pattern, the labels of a `switch` and a pack's entries. What reading
-/// them so reports is put in `diagnostics`, and gives `None`.
+/// them so reports is put in `diagnostics`, and gives `None`. A successful
+/// reading also supplies the statements its conditions drop (ERR-10).
 pub(crate) fn reread_instance_expectations(
     program: &Program,
     (module, declaration): (usize, usize),
@@ -827,7 +831,7 @@ pub(crate) fn reread_instance_expectations(
     inputs: crate::InstanceInputs<'_>,
     project: &dyn Fn(&Type) -> Type,
     diagnostics: &mut Diagnostics,
-) -> Option<hir::Expectations> {
+) -> Option<(hir::Expectations, Vec<Location>)> {
     let phase = program.modules[module]
         .phases
         .get(declaration)
@@ -841,14 +845,27 @@ pub(crate) fn reread_instance_expectations(
         project,
         |env, found, _| {
             let mut reports = Diagnostics::new();
-            let lines = Typer::from_env(env, found.selecting, &mut reports).expectations(phase);
+            let facts = RefCell::new(Vec::new());
+            let mut typer = Typer::from_env(env, found.selecting, &mut reports);
+            typer.results.collect_instance_facts(&facts);
+            let lines = typer.expectations(phase);
             let failed = reports.has_errors();
             for report in reports.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
                     diagnostics.emit(report.clone());
                 }
             }
-            (!failed).then_some(lines)
+            (!failed).then(|| {
+                let dropped = facts
+                    .into_inner()
+                    .into_iter()
+                    .filter_map(|fact| match fact {
+                        InstanceFact::Dropped(at) => Some(at),
+                        _ => None,
+                    })
+                    .collect();
+                (lines, dropped)
+            })
         },
     )
 }
