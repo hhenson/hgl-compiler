@@ -236,7 +236,7 @@ fn settled_pack_uses_independent_parts_of_written_constants() {
 }
 
 /// The same call where every type is known at the first reading.
-fn early_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
+pub(super) fn early_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
     module(&format!(
         "{declaration}\n\
          const fn run_it() -> bool {{\n\
@@ -246,13 +246,18 @@ fn early_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
     ))
 }
 
+/// The diagnostic codes from one reading of the call, in source order.
+pub(super) fn call_codes(checked: &Checked) -> Vec<String> {
+    checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.clone())
+        .collect()
+}
+
 /// The codes a call reports, read at once and in a graph instance.
-pub(super) fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
-    [early_pack_call, late_pack_call].map(|check| {
-        let checked = check(declaration, chosen, call);
-        let codes = checked.findings.iter().map(|finding| finding.code.clone());
-        codes.collect()
-    })
+fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
+    [early_pack_call, late_pack_call].map(|check| call_codes(&check(declaration, chosen, call)))
 }
 
 /// The codes a call reports in a graph instance alone.

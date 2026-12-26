@@ -5,7 +5,8 @@
 use std::marker::PhantomData;
 use std::mem::offset_of;
 
-use super::{Dict, LayoutId, Off, Stamped, Stored};
+use super::{LayoutId, Off, Stamped, Stored};
+use crate::dict::Dict;
 
 /// What a node has in a frame: its output, which others read, and its own.
 #[repr(C)]
@@ -14,8 +15,9 @@ pub(crate) struct Node<T, S> {
     pub(crate) own: S,
 }
 
-// SAFETY: two `Stored` values.
-unsafe impl<T: Stored, S: Stored> Stored for Node<T, S> {}
+crate::stored::registered! {
+    [T: Stored, S: Stored] Node<T, S> { Self { out, own } }
+}
 
 /// Where the output of a node lies: a `Stamped<T>` inside its [`Node`].
 ///

@@ -25,6 +25,8 @@ pub enum Simple {
     Float(f64),
     /// `true` or `false`.
     Bool(bool),
+    /// The literal `null` (TYPE-14).
+    Null,
     /// A local of the body the value stands in.
     Local(LocalId),
 }
@@ -72,6 +74,7 @@ pub fn literal(value: &Expr) -> Option<Simple> {
         ExprKind::Literal(Value::Int(value)) => Some(Simple::Int(*value)),
         ExprKind::Literal(Value::Float(value)) if value.is_finite() => Some(Simple::Float(*value)),
         ExprKind::Literal(Value::Bool(value)) => Some(Simple::Bool(*value)),
+        ExprKind::Literal(Value::Null) => Some(Simple::Null),
         // A minus is a call of core's candidate for the literal's type
         // (EXPR-13). An option in braces is an argument before the operand.
         ExprKind::Call {
@@ -82,7 +85,7 @@ pub fn literal(value: &Expr) -> Option<Simple> {
             [operand] => match literal(&operand.value)? {
                 Simple::Int(value) => value.checked_neg().map(Simple::Int),
                 Simple::Float(value) => Some(Simple::Float(-value)),
-                Simple::Bool(_) | Simple::Local(_) => None,
+                Simple::Bool(_) | Simple::Null | Simple::Local(_) => None,
             },
             _ => None,
         },
