@@ -5610,19 +5610,12 @@ fn a_condition_settled_otherwise_reports_no_candidate() {
     }
 }
 
-/// FMT-5 and GEN-13: a list's text requires its element's, one
-/// requirement of `convert` deeper for each list, and the specification
-/// sets no depth at which a list has none (#711). Seven, eight and nine
-/// deep were the old bound's edge; ninety is near the deepest the
-/// parser reads (`hgl_parser::Limits`), and is read on the stack the
-/// compiler gives the analyser for that (`hgl_analyser::stack_size`).
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn a_list_nested_deep_has_a_text() {
+fn check_nested_list_text_depths(depths: &[usize]) {
+    let depths = depths.to_vec();
     let deep = std::thread::Builder::new()
         .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
-        .spawn(|| {
-            for depth in [7, 8, 9, 90] {
+        .spawn(move || {
+            for depth in depths {
                 let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
                 let checked = module(&format!(
                     "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
@@ -5634,6 +5627,25 @@ fn a_list_nested_deep_has_a_text() {
     // `join` waits; a panic in the thread carries on here.
     deep.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// FMT-5 and GEN-13: a list's text requires its element's, one
+/// requirement of `convert` deeper for each list, and the specification
+/// sets no depth at which a list has none (#711). Seven, eight and nine
+/// deep were the old bound's edge; twenty checks well past it in the
+/// ordinary suite (#2406).
+#[test]
+fn a_list_nested_deep_has_a_text() {
+    check_nested_list_text_depths(&[7, 8, 9, 20]);
+}
+
+/// FMT-5 and GEN-13: deeper nested lists, up to ninety near the parser's
+/// limit (`hgl_parser::Limits`), read on the stack the compiler gives the
+/// analyser for that (`hgl_analyser::stack_size`) (#711, #2406).
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
+#[test]
+fn a_list_nested_very_deep_has_a_text() {
+    check_nested_list_text_depths(&[40, 90]);
 }
 
 /// GEN-16: "a named operator requirement tests callability with the
