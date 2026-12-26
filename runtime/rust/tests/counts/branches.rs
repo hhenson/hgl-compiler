@@ -2,7 +2,7 @@
 //! Count the retained bytes separately from the allocation-free cycles.
 
 use super::counted;
-use crate::common::branches::{IF, SWITCH, desc, map_in_branch};
+use crate::common::branches::{IF, SWITCH, StoppingCounter, Toggle, desc, map_in_branch};
 use crate::common::keyed::Counted;
 use crate::common::members::drive;
 use crate::common::{Alone, START, Ticks};
@@ -36,29 +36,6 @@ impl Piece for Probe {
         runs[*id as usize] += 1;
         RUNS.set(runs);
         out.write(*x.value().unwrap());
-        Ok(())
-    }
-}
-
-stored! { struct Toggle { side: bool } }
-
-impl Piece for Toggle {
-    const DESC: &'static NodeDesc = &desc("toggle", 1);
-    type Consts = ();
-    type In = ();
-    type Out = bool;
-    fn init(_: &()) -> Result<Self, Fault> {
-        Ok(Self { side: false })
-    }
-    fn run(
-        &mut self,
-        _: &(),
-        (): (),
-        out: &mut Out<'_, bool>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
-        self.side = !self.side;
-        out.write(self.side);
         Ok(())
     }
 }
@@ -170,16 +147,36 @@ fn nested_flips_reuse_storage() {
 #[test]
 fn map_reuses_storage_for_held_keys() {
     for other in [None, Some(99)] {
-        check_map_flip(other);
+        check_map_flip(other, |m, x| m.node::<Counted>((), (x,)));
     }
 }
 
-fn check_map_flip(other: Option<i64>) {
+/// CTRL-2, MAP-7. Each returning member needs its own switch storage.
+#[test]
+fn map_reuses_member_switches() {
+    check_map_flip(Some(99), |m, x| {
+        let key = m.key();
+        m.switch(SWITCH, key, |cases| {
+            cases.default(|b| {
+                let x = b.outer(x);
+                b.node::<Counted>((), (x,))
+            })
+        })
+    });
+}
+
+/// END-4. Ending a map needs no list of deferred removals.
+#[test]
+fn map_stops_without_allocating() {
+    check_map_flip(Some(99), |m, x| m.node::<StoppingCounter>((), (x,)));
+}
+
+fn check_map_flip(other: Option<i64>, member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>) {
     let mut w = Wiring::new();
-    let result = map_in_branch(&mut w, other);
+    let result = map_in_branch(&mut w, other, member);
     w.result(result);
     let before = Cell::new(super::counts());
-    let mut returned = false;
+    let mut returns = 0;
     drive(
         w,
         |_| before.set(super::counts()),
@@ -188,17 +185,19 @@ fn check_map_flip(other: Option<i64>) {
             if time == 2 {
                 assert_eq!(result.value(), Some(&3));
             }
-            if time == 3 {
+            if matches!(time, 3 | 5 | 9) {
                 assert_eq!(result.value().copied(), other);
-                assert_eq!(made.allocations, 0, "{made:?}");
+                assert_eq!(made.allocations, 0, "time={time} {made:?}");
             }
-            if time == 4 {
+            // CTRL-2, END-10. Held keys, different keys, then a return
+            // after all members had left before the previous exit.
+            if matches!(time, 4 | 7 | 11) {
                 assert_eq!(result.value(), Some(&2));
-                assert_eq!(made.allocations, 0, "{made:?}");
-                returned = true;
+                assert_eq!(made.allocations, 0, "time={time} {made:?}");
+                returns += 1;
             }
         },
     )
     .unwrap();
-    assert!(returned);
+    assert_eq!(returns, if other.is_some() { 3 } else { 1 });
 }

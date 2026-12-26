@@ -37,27 +37,57 @@ node! {
 /// Repeating the selector changes neither answer.
 #[test]
 fn nested_loss_at_stop() {
+    check_loss_at_stop(
+        |_, inner| inner,
+        |a, inner, x| {
+            a.switch(SWITCH, inner, |cases| {
+                cases.case(10, |b| {
+                    let x = b.outer(x);
+                    b.node::<LossAtStop>((), (x,))
+                });
+            })
+        },
+    );
+}
+
+/// CTRL-2, END-4. The enclosing branch's input history also applies to
+/// a whole input reached through a map member at stop.
+#[test]
+fn member_loss_at_stop() {
+    use crate::common::members::{MAP, Row};
+    check_loss_at_stop(
+        |w, inner| w.node::<Row>((), (inner,)),
+        |a, d, x| {
+            let values = a.map(MAP, hgl_engine::Join::Inner, (d,), |m, (_,)| {
+                let x = m.outer(x);
+                m.node::<LossAtStop>((), (x,))
+            });
+            a.node::<branches::Total>((), (values,))
+        },
+    );
+}
+
+fn check_loss_at_stop<T: hgl_engine::Stored>(
+    prepare: impl Fn(&mut Wiring, Wire<i64>) -> Wire<T>,
+    wire: impl Fn(&mut Wiring, Wire<T>, Wire<i64>) -> Wire<i64>,
+) {
     for (later, repeat) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut w = Wiring::new();
         let outer = w.node::<Play>(1, ());
         let inner = w.node::<Play>(2, ());
         let x = w.node::<Play>(3, ());
+        let input = prepare(&mut w, inner);
         let result = w.switch(SWITCH, outer, |cases| {
             cases.case(1, |a| {
-                let inner = a.outer(inner);
+                let input = a.outer(input);
                 let x = a.outer(x);
-                a.switch(SWITCH, inner, |cases| {
-                    cases.case(1, |b| {
-                        let x = b.outer(x);
-                        b.node::<LossAtStop>((), (x,))
-                    });
-                })
+                wire(a, input, x)
             });
         });
         w.result(result);
         let mut run = Run::start(w.plan());
         let (outer, inner, x) = (outer.node(), inner.node(), x.node());
-        run.walk(10, &[inner, x], &[(2, Write(1)), (3, Write(7))]);
+        run.walk(10, &[inner, x], &[(2, Write(10)), (3, Write(7))]);
         if later {
             run.walk(10, &[outer], &[(1, Write(1))]);
             assert_eq!(run.result(), Some((7, 10)));
@@ -80,6 +110,35 @@ fn nested_loss_at_stop() {
             "later={later} repeat={repeat}"
         );
     }
+}
+
+/// CTRL-2, END-4/5, TIME-3. A passive value can return without waking
+/// the branch. Its loss on a later walk still counts when the key ticks.
+#[test]
+fn passive_loss_after_entry() {
+    let mut w = Wiring::new();
+    let key = w.node::<Play>(1, ());
+    let x = w.node::<Play>(2, ());
+    let result = w.switch(SWITCH, key, |cases| {
+        cases.case(1, |a| {
+            let key = a.outer(key);
+            let x = a.outer(x);
+            a.node::<crate::nodes::Aside>(3, (key, x))
+        });
+    });
+    w.result(result);
+    let mut run = Run::start(w.plan());
+    let (key, x) = (key.node(), x.node());
+    run.walk(10, &[x], &[(2, Write(7))]);
+    run.walk(10, &[key, x], &[(1, Write(1)), (2, Lose)]);
+    assert_eq!(run.walk(10, &[key], &[(1, Write(1))]), ["run 3 1 new -"]);
+    assert!(run.walk(10, &[x], &[(2, Write(8))]).is_empty());
+    assert_eq!(
+        run.walk(10, &[key, x], &[(1, Write(1)), (2, Lose)]),
+        ["run 3 1 new - lost"]
+    );
+    run.0.stop().unwrap();
+    log();
 }
 
 /// CTRL-2, END-4. Two inputs can have identical loss stamps but differ in

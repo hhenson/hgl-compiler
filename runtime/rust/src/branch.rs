@@ -63,17 +63,25 @@ pub(crate) struct Host<K, V> {
 /// keep the storage of its own hosts here, recursively (CTRL-2).
 struct Slot {
     slab: Slab,
-    saved: Box<[Exchange]>,
+    saved: Saved,
     unseen: Box<[Option<Source>]>,
 }
 
-impl Slot {
-    fn exchange(&mut self) {
-        if self.saved.is_empty() {
+/// Reusable host buffers for one branch or one map member. Exchange
+/// them only with a fresh frame or one whose stops have finished.
+pub(crate) struct Saved(Box<[Exchange]>);
+
+impl Saved {
+    pub(crate) fn new(hosts: &[Nested]) -> Self {
+        Self(hosts.iter().map(|make| make()).collect())
+    }
+
+    pub(crate) fn exchange(&mut self, slab: &mut Slab, slot: u32) {
+        if self.0.is_empty() {
             return;
         }
-        let mut frame = self.slab.one(0).0;
-        for swap in &mut self.saved {
+        let mut frame = slab.one(slot).0;
+        for swap in &mut self.0 {
             swap(frame.again());
         }
     }
@@ -211,7 +219,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
         if stopped.is_ok() {
-            slot.exchange();
+            slot.saved.exchange(&mut slot.slab, 0);
         }
         // Scalar results were copied. No reader needs the old frame (CTRL-13).
         slot.slab.clear(0);
@@ -252,14 +260,14 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         }
         let slot = own.storage.slots[index].get_or_insert_with(|| Slot {
             slab: Slab::new(Arc::clone(&plan.layout)),
-            saved: branch.nested.iter().map(|make| make()).collect(),
+            saved: Saved::new(&branch.nested),
             unseen: vec![None; branch.ports.len()].into_boxed_slice(),
         });
         graph::make(plan, |inits| {
             slot.slab.start(0, cx.now(), |start| inits.run(start))
         })
         .map_err(|failure| self.inside(failure, key))?;
-        slot.exchange();
+        slot.saved.exchange(&mut slot.slab, 0);
         let up = up(host, cx, cx.now(), cx.walk, false, &[]);
         let mut frame = slot.slab.one(0).0.inside(&up);
         let mut child =
@@ -334,7 +342,9 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
                 let (news, valid) = tell(&frame.read(), now, child.report());
                 if first {
                     unseen[port] = (!valid).then_some(*source);
-                } else if valid {
+                } else if valid || news == News::Value {
+                    // A passive input may have returned without waking us.
+                    // A reported loss proves it held a value (END-5, TIME-3).
                     unseen[port] = None;
                 }
                 for &reader in plan.ports[port].hearing(news) {

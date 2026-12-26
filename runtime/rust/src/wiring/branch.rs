@@ -10,7 +10,7 @@ use crate::branch::{Branch, Host, Nested, State, nested_switch};
 use crate::memory::{Layout, Records, Room, Stored};
 use crate::piece::NodeDesc;
 
-/// The enclosing branch collects just the hosts placed in its plan
+/// Each branch or member collects just the hosts placed in its plan
 /// (FN-3). Only the finished list of typed places goes into the plan.
 pub(super) type NestedHosts = Rc<RefCell<Vec<Nested>>>;
 
@@ -137,7 +137,7 @@ impl Wiring {
             mut uses,
             ..
         } = cases;
-        if self.in_branch() {
+        if self.kinds.nested.is_some() {
             // Even without user hooks, end the live child and drain its
             // wakes before its enclosing branch saves the storage.
             uses.stops = true;
@@ -194,17 +194,14 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
             .into_iter()
             .map(|(key, mut child)| {
                 let ports = child.branch_ports(from);
-                let hosts = child.kinds.nested.clone();
-                let plan = child.plan();
+                let (plan, nested) = child.plan_with_hosts();
                 let result = plan.result().expect("a branch has a result");
                 Branch {
                     key,
                     plan,
                     ports,
                     result,
-                    nested: hosts
-                        .map(|h| h.take().into_boxed_slice())
-                        .unwrap_or_default(),
+                    nested,
                 }
             })
             .collect();

@@ -7,7 +7,7 @@ use hgl_engine::{
 
 use super::START;
 use super::keyed::Counted;
-use super::members::Act::{Remove, Set};
+use super::members::Act::{Clear, Remove, Set};
 use super::members::{MAP, Random, dict, drive, maybe};
 use super::refs::row;
 use super::waits::PastAlarm;
@@ -123,6 +123,27 @@ pub fn in_map(w: &mut Wiring) -> Wire<Dict<i64>> {
 }
 
 node! {
+    /// A selector that changes at every wake.
+    Toggle, 1, { side: bool = false }, () -> bool,
+    |own, out, _cx| {
+        own.side = !own.side;
+        out.write(own.side);
+    }
+}
+
+node! {
+    /// Count valid inputs and require a stop even without a nested host.
+    StoppingCounter, 44, { count: i64 = 0 }, (x: i64) -> i64,
+    |own, out, _cx| {
+        if x.valid() {
+            own.count += 1;
+            out.write(own.count);
+        }
+    }
+    const STOPS: bool = true;
+}
+
+node! {
     /// Sum of the counters of the live keys.
     Total, 43, {}, (d: Dict<i64>) -> i64,
     |_own,out,_cx| {
@@ -132,21 +153,31 @@ node! {
 
 /// CTRL-2, MAP-7. A new map sees every held key.
 pub fn in_branch(w: &mut Wiring) -> Wire<i64> {
-    map_in_branch(w, None)
+    map_in_branch(w, None, |m, x| m.node::<Counted>((), (x,)))
 }
 
 /// The held-key replay, optionally with a second arm to measure warm flips.
-pub fn map_in_branch(w: &mut Wiring, other: Option<i64>) -> Wire<i64> {
-    let side = w.replay(vec![(0, false), (1, true), (3, false), (4, true)]);
-    let d = dict(
-        w,
-        vec![(0, vec![Set(1, 1)]), (2, vec![Set(1, 2), Set(2, 3)])],
-    );
+pub fn map_in_branch(
+    w: &mut Wiring,
+    other: Option<i64>,
+    member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
+) -> Wire<i64> {
+    let mut sides = vec![(0, false), (1, true), (3, false), (4, true)];
+    let mut inputs = vec![(0, vec![Set(1, 1)]), (2, vec![Set(1, 2), Set(2, 3)])];
+    if other.is_some() {
+        // Extend the counts run with changed keys and an empty map at exit.
+        sides.extend([(5, false), (7, true), (9, false), (11, true)]);
+        inputs.extend([
+            (6, vec![Clear, Set(3, 7), Set(4, 8)]),
+            (8, vec![Clear]),
+            (10, vec![Set(1, 9), Set(2, 10)]),
+        ]);
+    }
+    let side = w.replay(sides);
+    let d = dict(w, inputs);
     let counts = |b: &mut Wiring| {
         let d = b.outer(d);
-        let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| {
-            m.node::<Counted>((), (x,))
-        });
+        let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| member(m, x));
         b.node::<Total>((), (counts,))
     };
     if let Some(value) = other {

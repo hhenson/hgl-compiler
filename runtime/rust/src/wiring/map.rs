@@ -31,7 +31,7 @@ use crate::refs::Ref;
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
     /// Only a map member has a key and can subscribe by key.
-    pub(super) member: bool,
+    member: bool,
     /// The number of that wiring's layout.
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
@@ -300,12 +300,13 @@ impl Map {
                 }
             }
         }
-        let plan = inner.plan();
+        let (plan, nested) = inner.plan_with_hosts();
         let result = plan.result().expect("a member has a result");
         let template = Template {
             desc,
             join,
             plan: Arc::new(plan),
+            nested,
             splits: splits.into(),
             wholes: wholes.into(),
             by_key: by_key.into(),
@@ -428,6 +429,11 @@ impl Wiring {
     pub(super) fn child(&mut self, member: bool) -> Wiring {
         Wiring {
             storage: self.storage,
+            // A branch saves the hosts in each of its members too (CTRL-2).
+            kinds: Kinds {
+                nested: (!member || self.kinds.nested.is_some()).then(Default::default),
+                ..Kinds::default()
+            },
             outer: Some(Outer {
                 member,
                 around: self.layout.id(),
