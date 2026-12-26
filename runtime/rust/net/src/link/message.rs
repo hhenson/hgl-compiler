@@ -14,6 +14,7 @@ pub struct Attempt {
     /// Monotonically increasing, starting at one.
     pub number: u64,
     /// The latest session known to have ended, including all earlier choices.
+    /// Use `None` before the first session. Session numbers start at one.
     pub replaces: Option<SessionId>,
 }
 

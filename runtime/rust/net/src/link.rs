@@ -32,8 +32,10 @@
 //! The lower side closes competing dials. The higher waits for closure, a
 //! confirmation or the fixed handshake timeout. Repeat answers on the same
 //! attempt without extending that timeout. Silence ends a half-open winner.
-//! Progress assumes eventual timely delivery and timers, and fresh identities
-//! before counters wrap.
+//! Progress assumes eventual timely delivery and timers. The last session
+//! number can still be confirmed and used. Once it ends, or a new dial
+//! would wrap its counter, close remaining candidates and emit [Action::Renew]
+//! once. Wait for a fresh pair of process starts before further admission.
 //!
 //! Start the first dial immediately. After failure, let pending candidates
 //! finish or expire, then sample once for the retry. Delay is relative to
@@ -275,8 +277,9 @@ impl Link {
     /// its teardown is followed by [Action::Close] for the expired arrival.
     ///
     /// # Errors
-    /// Refuse stale, duplicate, misdirected or excess admissions and undrained
-    /// actions. Discard the refused arrival, leaving existing handles alone.
+    /// Refuse stale, duplicate, misdirected or excess admissions, arrivals
+    /// after renewal was requested and undrained actions. Discard the refused
+    /// arrival, leaving existing handles alone.
     pub fn opened(&mut self, now: Time, a: Attempt, accepted_at: Time) -> Result<(), Error> {
         self.ready()?;
         let path = if a.from == self.local {
@@ -293,6 +296,11 @@ impl Link {
             }
             if !self.observe_dial(now, a) {
                 return Err(Error::Unexpected("dial"));
+            }
+            if self.sessions_spent() {
+                self.actions.push_back(Action::Close(a));
+                self.exhausted();
+                return Ok(());
             }
             if now > expires {
                 // Errors leave no new actions to drain. When the old path
@@ -337,9 +345,11 @@ impl Link {
     fn observe_dial(&mut self, now: Time, a: Attempt) -> bool {
         // Option orders None before Some. Only the lower identity can
         // have issued a number this side hasn't seen yet.
-        if a.from != self.peer
+        if matches!(self.retry, Retry::Exhausted)
+            || a.from != self.peer
             || a.to != self.local
             || a.number <= self.incoming
+            || a.replaces == Some(SessionId(0))
             || a.replaces < self.peer_session
             || (self.local < self.peer && a.replaces > Some(self.session))
         {
@@ -537,6 +547,9 @@ impl Link {
             self.actions.push_back(Action::Close(a));
             self.retry = Retry::Sample(now);
         }
+        if self.sessions_spent() {
+            self.exhausted();
+        }
         Ok(())
     }
 
@@ -588,7 +601,9 @@ impl Link {
                 c.heartbeat_pending = true;
             }
         }
-        if self.choice.is_none() && self.waiting.is_empty() {
+        if self.sessions_spent() {
+            self.exhausted();
+        } else if self.choice.is_none() && self.waiting.is_empty() {
             self.retry(now, sample);
         }
         Ok(())
@@ -616,9 +631,7 @@ impl Link {
                 from: self.local,
                 to: self.peer,
                 number,
-                replaces: (self.session.0 != 0)
-                    .then_some(self.session)
-                    .max(self.peer_session),
+                replaces: self.latest_session(),
             };
             self.waiting.push(Candidate {
                 attempt: a,
@@ -629,8 +642,70 @@ impl Link {
         }
     }
 
+    // An authenticated retry may name a session we never saw chosen.
+    fn latest_session(&self) -> Option<SessionId> {
+        (self.session.0 != 0)
+            .then_some(self.session)
+            .max(self.peer_session)
+    }
+
+    fn sessions_spent(&self) -> bool {
+        self.choice.is_none() && self.latest_session() == Some(SessionId(u64::MAX))
+    }
+
     fn exhausted(&mut self) {
+        if matches!(self.retry, Retry::Exhausted) {
+            return;
+        }
+        self.close_others();
         self.retry = Retry::Exhausted;
         self.actions.push_back(Action::Renew);
+    }
+}
+
+// Only the peer can send a maximum session in one step. Seed the local
+// counters here to exercise their last valid values without a test API.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_local_session_cannot_start_another_dial() {
+        let mut l = Link::new(ProcessId(1), ProcessId(2), Settings::default()).unwrap();
+        let now = Time::default();
+        l.session = SessionId(u64::MAX - 1);
+        l.tick(now, 0).unwrap();
+        let Some(Action::Dial(a)) = l.poll() else {
+            panic!("missing dial")
+        };
+        l.opened(now, a, now).unwrap();
+        assert_eq!(
+            l.poll(),
+            Some(Action::Send(a, Message::Choose(SessionId(u64::MAX))))
+        );
+        l.broken(now, a).unwrap();
+        assert_eq!(l.poll(), Some(Action::Close(a)));
+        assert_eq!(l.poll(), Some(Action::Renew));
+        assert_eq!(l.deadline(), None);
+    }
+
+    #[test]
+    fn dial_exhaustion_survives_late_arrivals_and_failures() {
+        let mut l = Link::new(ProcessId(1), ProcessId(2), Settings::default()).unwrap();
+        l.outgoing = u64::MAX;
+        let now = Time::default();
+        l.tick(now, 0).unwrap();
+        assert_eq!(l.poll(), Some(Action::Renew));
+        let a = Attempt {
+            from: l.peer,
+            to: l.local,
+            number: 1,
+            replaces: None,
+        };
+        assert!(l.opened(now, a, now).is_err());
+        l.broken(now, a).unwrap();
+        l.tick(now, 0).unwrap();
+        assert_eq!(l.poll(), None);
+        assert_eq!(l.deadline(), None);
     }
 }
