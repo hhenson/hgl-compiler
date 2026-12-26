@@ -1,0 +1,57 @@
+/** Arithmetic between connections: each call is a node of its own (FN-6). */
+module bench.arithmetic
+# eval-run: compiler, 18 tests: hgraph's record of them is compared with that of the Rust target
+
+fn scaled(x: i64, y: i64) -> i64 => x * y + 1
+fn divided(x: i64, y: i64) -> i64 => (x // y) % 7 - -y
+fn less(x: i64, const by: i64) -> i64 {
+    let a = x * by
+    return a - x
+}
+fn twice(x: i64, y: i64) -> i64 => (x + y) + (x + y)
+export fn chained(x: i64, const n: i64) -> i64 {
+    var last = x
+    for k in 0..<n { last = last + k }
+    return last
+}
+fn unread(x: i64) -> i64 {
+    let unused = 12 // x
+    return x
+}
+fn floored(x: i64, const by: i64) -> i64 => x // by
+fn rest(x: i64, const by: i64) -> i64 => x % by
+fn from(const top: i64, x: i64) -> i64 => top - x
+fn turned(x: i64) -> i64 => -x
+fn paired(x: i64, const n: i64) -> i64 {
+    var last = x
+    for k in 0..<n { last = (last + k) + (last + k) }
+    return last
+}
+
+/** An `f64` that nothing reads, beside the result. */
+fn halves(x: i64) -> i64 {
+    let half = x / 2
+    let share = 1.5 * half - 0.25
+    let whole = share // x + x % share
+    let signed = -(whole / 0.0)
+    return x + 1
+}
+
+test scaled_all { eval scaled(x: [1, _, 2], y: [3]) }
+test scaled_over { eval scaled(x: [1, 9223372036854775807], y: [3]) }
+test divided_all { eval divided(x: [-100, _, 5], y: [7, 3, -2]) }
+test divided_by_zero { eval divided(x: [100, _, 5], y: [7, 0]) }
+test less_all { eval less(x: [1, _, 2], by: 3) }
+test twice_all { eval twice(x: [1, 2], y: [_, 3]) }
+test chained_3 { eval chained(x: [1, _, 2], n: 3) }
+test chained_100 { eval chained(x: [1, _, 2], n: 100) }
+test unread_all { eval unread(x: [1, 0]) }
+test equal_again { eval scaled(x: [2, 2, 3], y: [3, _, 2]) }
+test floored_all { eval floored(x: [7, -7, 0, -9223372036854775808], by: -2) }
+test floored_over { eval floored(x: [1, -9223372036854775808], by: -1) }
+test rest_all { eval rest(x: [7, -7, 0, -9223372036854775808], by: -3) }
+test rest_by_zero { eval rest(x: [1], by: 0) }
+test from_all { eval from(top: 10, x: [1, _, -3]) }
+test turned_over { eval turned(x: [5, -9223372036854775808]) }
+test paired_3 { eval paired(x: [1, _, -1], n: 3) }
+test halves_all { eval halves(x: [1, 0]) }

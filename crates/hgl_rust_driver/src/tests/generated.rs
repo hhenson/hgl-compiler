@@ -1,12 +1,15 @@
 //! Programs that the transpiler writes whole, through `hgl test`: compiled with
 //! Cargo and run. No node of HGL is written yet: what gives their graphs a value is
-//! the engine's own `replay` of a trace.
+//! the engine's own `replay` of a trace. `arithmetic` is of the nodes that calls of
+//! core's natives are.
 //!
 //! The HGL of `tests/goldens/traces` is such a program, and `hgraph.txt` beside it is
 //! hgraph's record of it, made in that directory with
 //! `hgl test hgl --target hgraph --record hgraph.txt`.
 
 use super::*;
+
+mod arithmetic;
 
 /// Names that Rust or the generated code has a use for, as functions,
 /// parameters, locals and tests; a function, a parameter and a local that
@@ -121,7 +124,7 @@ fn the_record_of_the_traces_is_hgraphs() {
 fn a_test_that_is_not_written_leaves_the_others_to_run() {
     let source = "module m\n\
         fn passed(x: i64) -> i64 => x\n\
-        fn more(x: i64) -> i64 => x + 1\n\
+        fn more(x: i64) -> bool => x > 1\n\
         test runs { eval passed(x: [_, 7]) }\n\
         test waits { eval more(x: [1]) }\n\
         test also_runs { eval passed(x: [8]) }\n";

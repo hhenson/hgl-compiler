@@ -49,7 +49,7 @@ ignoring case.
 
 `--target hgl-rust` is accepted, and neither the help nor the list of possible
 values names it: its transpiler writes graphs, and tests of bare `eval`s with the
-[traces](runner.md#a-trace-on-the-hgl-rust-target) they are given, and no node yet ([the plan](../design/hgl-rust/PLAN.md), slices R2.1 to R2.7).
+[traces](runner.md#a-trace-on-the-hgl-rust-target) they are given, with core's native arithmetic between connections. It writes no node of HGL yet ([the plan](../design/hgl-rust/PLAN.md), slices R2.1 to R2.7).
 
 | Command | What it does |
 | --- | --- |
