@@ -50,6 +50,20 @@ fn routed(side: Side, a: i64, b: i64) -> i64 {
     }
 }
 
+fn pick(x: i64, const key: i64) -> i64 {
+    switch key {
+        case 0: return x
+        default: let y = x + 1
+    }
+    return (fn(v: i64) => v + y)(x)
+}
+
+# CTRL-6, CTRL-11, UNIT-12, FN-14: the call captures the default's binding.
+test switch_default_capture {
+    assert eval pick(x: [3], key: 9) == [7]
+    assert eval pick(x: [3], key: 0) == [3]
+}
+
 fn has_value(value: i64) -> bool {
     when valid([]) { return valid(value) }
 }
