@@ -157,3 +157,23 @@ fn outer_guards_limit_the_passes_that_reach_a_type_test() {
         include_str!("fixtures/is_tests.outer_guards.hgl"),
     );
 }
+
+/// CTRL-16, GEN-7j, TYPE-18: open requests leave a guard undecided. A
+/// concrete field pass supplies the field value's type for a cold query.
+#[test]
+fn outer_guards_distinguish_open_arguments_from_runtime_values() {
+    as_annotated(
+        "is_tests.open_guards.hgl",
+        include_str!("fixtures/is_tests.open_guards.hgl"),
+    );
+}
+
+/// CTRL-15, CTRL-16, GEN-7j: open layouts defer selection. A loop under
+/// another selection or inside a hook uses the domain's payload layout.
+#[test]
+fn field_passes_follow_the_instance_domain() {
+    as_annotated(
+        "is_tests.field_domains.hgl",
+        include_str!("fixtures/is_tests.field_domains.hgl"),
+    );
+}

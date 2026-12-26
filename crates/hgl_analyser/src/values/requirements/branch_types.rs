@@ -2,23 +2,24 @@
 //! condition 2): "The one selected is judged here alone". Part of [`super`].
 //!
 //! Two readers ask. The instance walk ([`super::instances`]) reaches every
-//! instance, and reads the conditions alone, with the instance's arguments and
-//! the pack keys and field names of each pass ([`InstanceBranches`]).
+//! instance, and reads the enclosing domains and conditions with its
+//! arguments and the bindings of each pass ([`InstanceBranches`]).
 //! The reading of an instance's body judges the branch where it reads it
 //! ([`Typer::branch_types`]). Neither judges a branch whose condition names
 //! what a loop binds ([`tables::loop_named_branches`], hgl-compiler#3166).
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::terms::Predicate;
+use crate::body::terms::{IterationKind, Predicate};
 use crate::body::walk::Edge;
-use crate::body::{OwnerId, Site, TermKey};
-use crate::hir::{FIELD_LOOP_LOCAL_PREFIX, Local, PackKey};
-use crate::program::{Binding, Program};
-use crate::types::{Argument, Detail, Type};
+use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
+use crate::hir::{FIELD_LOOP_LOCAL_PREFIX, Local, PackKey, TypePackArgument};
+use crate::program::{Binding, LocalKind, Program};
+use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::whole;
 use crate::values::operands::ungrouped;
@@ -133,7 +134,7 @@ pub(in crate::values) fn branches_left_out(
     InstanceBranches::of(program, callee, map, packs).left_out
 }
 
-/// The pack keys and field names around a branch in one pass, outermost
+/// The pack keys, field names and field value types in one pass, outermost
 /// first, each with where the loop declares it (CTRL-16, GEN-17).
 type Pass = Vec<(Location, Argument)>;
 
@@ -149,7 +150,7 @@ pub(super) struct InstanceBranches {
     left_out: Vec<Site>,
 }
 
-/// What a condition that holds a test of a type selects (CTRL-16).
+/// What an enclosing condition or a test of a type selects (CTRL-16).
 enum Selects {
     /// The branch where it holds, or the one where it does not.
     One(bool),
@@ -159,14 +160,20 @@ enum Selects {
     Open,
 }
 
-/// CTRL-16: a loop over pack keys or struct fields.
-struct KeyLoop {
-    /// What it repeats.
-    body: Site,
-    /// Where it declares its name.
-    name: Location,
-    /// The keys, in order. `None` where the pack is not known.
-    keys: Option<Vec<Argument>>,
+impl Selects {
+    fn admits(&self, holds: bool) -> bool {
+        match self {
+            Self::One(selected) => *selected == holds,
+            Self::Both => true,
+            Self::Open => false,
+        }
+    }
+}
+
+/// The loops and ordinary guards on the way to a type test (CTRL-16).
+enum Enclosing {
+    Loop(SourceUse),
+    Guard(SourceUse, bool),
 }
 
 impl InstanceBranches {
@@ -202,13 +209,45 @@ impl InstanceBranches {
         };
         let mut env = Env::new(program, unit, declared, &signature, found);
         env.inputs.type_packs = Some(packs);
+        // GEN-8, GEN-17: the constant reader needs an entry even for a
+        // pack left open by a request. Its membership is then symbolic
+        // inside a larger condition, while a runtime operand still fails
+        // the constant read. Keep the actual packs for type projection.
+        let mut open = Vec::new();
+        for (slot, parameter) in signature.generics.iter().enumerate() {
+            if matches!(parameter.kind, GenericKind::Pack { .. })
+                && !packs.bindings().iter().any(|(at, _)| *at == parameter.at)
+            {
+                let mut pack = TypePackArgument::positional(slot, Vec::new());
+                pack.infer_from_arguments = true;
+                open.push(pack);
+            }
+        }
+        let supplied;
+        let inputs = if open.is_empty() {
+            packs
+        } else {
+            open.extend(packs.bindings().iter().map(|(_, pack)| (*pack).clone()));
+            supplied = PackTypes::new(&signature.generics, &open);
+            &supplied
+        };
         env.inputs.pack_inputs = Some(PackInputs {
             values: &[],
-            types: packs,
+            types: inputs,
         });
         let body = unit.bodies.get(declaration).and_then(Option::as_ref);
         let locals = body.map_or(&[][..], |body| body.locals.as_slice());
-        let loops = key_loops(&env, owner, locals, map, packs);
+        let loops = tables::iterations(program, owner)
+            .into_iter()
+            .map(|node| (node.used.term, node))
+            .collect();
+        let reader = BranchReader {
+            env,
+            locals,
+            map,
+            packs,
+            loops,
+        };
         let loop_named = tables::loop_named_branches(program, owner);
         let in_loop_named = |site: Site| {
             (loop_named.iter()).any(|&branch| program.body_tree.contains_site(branch, site))
@@ -223,24 +262,8 @@ impl InstanceBranches {
             let Some(guard) = conditional.guard().map(ungrouped) else {
                 continue;
             };
-            let outer = outer_guards(program, &conditional, &loops);
-            for pass in passes(program, &loops, site) {
+            for pass in reader.passes(&conditional, &branches) {
                 if !branches.reaches(program, site, &pass) {
-                    continue;
-                }
-                let given = with_pass(map, &pass);
-                let arguments = given.iter().map(|(at, given)| (*at, (*given).clone()));
-                let env = env.clone().with_arguments(arguments.collect());
-                let mut silent = Diagnostics::new();
-                let mut typer = Typer::from_env(env, found.selecting, &mut silent);
-                if !outer.iter().all(|(guard, holds)| {
-                    match typer.read_pack_condition(guard, None) {
-                        Ok(selected) => selected == *holds,
-                        // Membership awaiting a pack selects neither branch.
-                        // An ordinary nonconstant condition checks both.
-                        Err(_) => guard.predicate() != Some(Predicate::Membership),
-                    }
-                }) {
                     continue;
                 }
                 let arms = [true, false].map(|holds| {
@@ -252,13 +275,10 @@ impl InstanceBranches {
                     branches.loop_named.extend(arms.map(|(_, branch)| branch));
                     break;
                 }
-                let selects = typer.selects(&guard, &given, packs);
+                let selects =
+                    reader.read(&pass, |typer, given| typer.selects(&guard, given, packs));
                 for (holds, branch) in arms {
-                    if match selects {
-                        Selects::One(selected) => selected == holds,
-                        Selects::Both => true,
-                        Selects::Open => false,
-                    } {
+                    if selects.admits(holds) {
                         branches.selected.push((branch, pass.clone()));
                     }
                 }
@@ -357,7 +377,7 @@ impl InstanceBranches {
     }
 }
 
-/// What an instance gives in `pass`: its arguments, and the keys.
+/// The arguments and loop bindings of this instance in `pass`.
 fn with_pass<'a>(
     map: &[(Location, &'a Argument)],
     pass: &'a Pass,
@@ -366,157 +386,254 @@ fn with_pass<'a>(
     map.iter().copied().chain(keys).collect()
 }
 
-/// CTRL-16: membership selects in any body. Other ordinary conditions
-/// select only inside a pass, even if the nested test is itself in a loop.
-/// The walk already tracks enclosing type tests in [`InstanceBranches::reaches`].
-fn outer_guards(program: &Program, test: &SourceUse, loops: &[KeyLoop]) -> Vec<(SourceUse, bool)> {
-    let mut guards = Vec::new();
-    let parents = std::iter::successors(test.parent_edge(), |(node, _)| node.parent_edge());
-    for (parent, edge) in parents {
-        let Edge::ArmBody(index) = edge else { continue };
-        let Some(guard) = parent.guard().map(ungrouped) else {
-            continue;
-        };
-        let in_pass = || {
-            let site = tables::branch_site(program, parent.owner, parent.used);
-            loops
-                .iter()
-                .any(|around| program.body_tree.contains_site(around.body, site))
-        };
-        if guard.predicate() == Some(Predicate::Membership)
-            || (in_pass() && !tables::selects_branch(program, guard.owner, guard.used))
-        {
-            // A Boolean selection writes its true arm first, then its default.
-            guards.push((guard, index == 0));
-        }
+/// The inputs for reading only the domains and conditions that lead to a
+/// type test. Each pass has its own scope for TYPE-18 queries (GEN-7j).
+struct BranchReader<'a> {
+    env: Env<'a>,
+    locals: &'a [Local],
+    map: &'a [(Location, &'a Argument)],
+    packs: &'a PackTypes<'a>,
+    loops: HashMap<TermId, SourceUse>,
+}
+
+impl BranchReader<'_> {
+    /// No diagnostics or changes to the surrounding read escape a trial.
+    fn read<R>(
+        &self,
+        pass: &Pass,
+        read: impl FnOnce(&mut Typer<'_>, &[(Location, &Argument)]) -> R,
+    ) -> R {
+        let given = with_pass(self.map, pass);
+        let arguments = given.iter().map(|(at, given)| (*at, (*given).clone()));
+        let env = self.env.clone().with_arguments(arguments.collect());
+        let selecting = RefCell::new(Vec::new());
+        let mut silent = Diagnostics::new();
+        let mut typer = Typer::from_env(env, &selecting, &mut silent);
+        let mark = typer.mark();
+        let result = read(&mut typer, &given);
+        typer.take_back(mark, false);
+        result
     }
-    guards.reverse();
-    guards
-}
 
-/// CTRL-15, CTRL-16: the names of the fields of a struct iterated by
-/// this instance. Use the resolved domain type without reading the body.
-fn field_keys(
-    env: &Env<'_>,
-    domain: &SourceUse,
-    locals: &[Local],
-    map: &[(Location, &Argument)],
-    packs: &PackTypes<'_>,
-) -> Option<Vec<Argument>> {
-    // A field loop already unrolled by the declaration holds the entire
-    // sequence in a local, even when a call supplied it (CTRL-17).
-    let held = locals
-        .iter()
-        .find(|local| local.at == domain.at() && local.name.starts_with(FIELD_LOOP_LOCAL_PREFIX));
-    // Inside a deferred branch the declaration may never have read the
-    // loop. A parameter or a module constant still gives its layout.
-    let ty = if let Some(held) = held {
-        &held.ty
-    } else {
-        match env.program.binding_of(domain.owner, domain.used) {
-            Some(Binding::Local { at, .. }) => env
-                .signature
-                .parameters
-                .iter()
-                .find(|parameter| parameter.at == *at)
-                .map(|parameter| &parameter.ty)
-                .or_else(|| {
-                    locals
-                        .iter()
-                        .find(|local| local.at == *at)
-                        .map(|local| &local.ty)
-                })?,
-            Some(Binding::Declarations {
-                module,
-                declarations,
-            }) => {
-                let Detail::Constant(ty) = env.program.modules[*module]
-                    .details
-                    .get(*declarations.first()?)?
-                else {
-                    return None;
-                };
-                ty
+    /// CTRL-16: walk from outside in. A guard sees only loops that enclose
+    /// that guard. An unselected arm never needs its inner loop's domain.
+    fn passes(&self, test: &SourceUse, branches: &InstanceBranches) -> Vec<Pass> {
+        let program = self.env.program;
+        let parents = std::iter::successors(test.parent_edge(), |(node, _)| node.parent_edge());
+        let mut path = Vec::new();
+        for (parent, edge) in parents {
+            match edge {
+                Edge::Body => {
+                    if let Some(node) = self.loops.get(&parent.used.term) {
+                        path.push(Enclosing::Loop(node.clone()));
+                    }
+                }
+                Edge::ArmBody(index) => {
+                    let Some(guard) = parent.guard().map(ungrouped) else {
+                        continue;
+                    };
+                    if guard.predicate() == Some(Predicate::Membership)
+                        || !tables::selects_branch(program, guard.owner, guard.used)
+                    {
+                        // The true arm comes first, followed by the default.
+                        path.push(Enclosing::Guard(guard, index == 0));
+                    }
+                }
+                _ => {}
             }
-            None => env.written_of(domain.owner, domain.used)?,
         }
-    };
-    let Type::Named {
-        module,
-        declaration,
-        ..
-    } = packs.project(ty, map).ok()?
-    else {
-        return None;
-    };
-    let Detail::Struct(layout) = env.program.modules[module].details.get(declaration)? else {
-        return None;
-    };
-    layout
-        .members
-        .iter()
-        .map(|field| pack_key_argument(&PackKey::Name(field.name.clone())))
-        .collect()
-}
+        let mut passes = vec![Pass::new()];
+        for step in path.into_iter().rev() {
+            match step {
+                Enclosing::Guard(guard, holds) => {
+                    let mut queries = Vec::new();
+                    crate::values::type_queries::outermost_type_queries(&guard, &mut queries);
+                    passes.retain(|pass| {
+                        if pass.is_empty() && guard.predicate() != Some(Predicate::Membership) {
+                            return true;
+                        }
+                        self.read(pass, |typer, given| {
+                            // TYPE-18: a different field may supply the operand
+                            // type on every pass, or leave it open (GEN-8).
+                            if !queries.is_empty() {
+                                self.scope(typer, &guard, given);
+                            }
+                            let mut open = false;
+                            for query in &queries {
+                                let (ty, _) = typer.type_query_operand(query);
+                                open |= !followed(&ty);
+                            }
+                            typer.pass_selects(&guard, open).admits(holds)
+                        })
+                    });
+                }
+                Enclosing::Loop(node) => {
+                    let mut next = Vec::new();
+                    for pass in passes {
+                        if branches.reaches(program, node.site(), &pass) {
+                            self.expand(&node, pass, &mut next);
+                        }
+                    }
+                    passes = next;
+                }
+            }
+        }
+        passes
+    }
 
-/// CTRL-16, GEN-17: loops whose name is constant in each pass, in source order.
-fn key_loops(
-    env: &Env<'_>,
-    owner: OwnerId,
-    locals: &[Local],
-    map: &[(Location, &Argument)],
-    packs: &PackTypes<'_>,
-) -> Vec<KeyLoop> {
-    let program = env.program;
-    let mut loops = Vec::new();
-    for node in tables::iterations(program, owner) {
-        let (Some(domain), Some(repeated), Some(name)) =
-            (node.iteration_domain(), node.iteration_body(), node.name())
+    /// GEN-17, CTRL-15: give each pass its key or field name, and the
+    /// type of its field value. A still open domain supplies no passes.
+    fn expand(&self, node: &SourceUse, pass: Pass, next: &mut Vec<Pass>) {
+        let Term::Iterate {
+            kind: IterationKind::Each,
+            binders,
+            ..
+        } = node.term()
         else {
-            continue;
+            next.push(pass);
+            return;
         };
-        let domain = ungrouped(domain);
-        let keys = if let Some(pack) = pack_operand(&domain) {
-            let Some(Binding::Local { at, .. }) = program.binding_of(pack.owner, pack.used) else {
+        let Some(domain) = node.iteration_domain().map(ungrouped) else {
+            return;
+        };
+        let binding = |i: usize| {
+            Some(Location::new(
+                self.env.file,
+                binders.get(i)?.name.as_ref()?.span,
+            ))
+        };
+        let Some(name) = binding(0) else { return };
+        if pack_operand(&domain).is_some() {
+            self.read(&pass, |typer, _| {
+                if let Some(pack) = typer.iterable_pack(&domain) {
+                    for key in pack.keys.iter().filter_map(pack_key_argument) {
+                        let mut inner = pass.clone();
+                        inner.push((name, key));
+                        next.push(inner);
+                    }
+                }
+            });
+            return;
+        }
+        let ty = self.read(&pass, |typer, given| {
+            // CTRL-17: a field loop already read holds its entire sequence.
+            if let Some(held) = self.locals.iter().find(|local| {
+                local.at == domain.at() && local.name.starts_with(FIELD_LOOP_LOCAL_PREFIX)
+            }) {
+                return self.packs.project(&held.ty, given).ok();
+            }
+            self.scope(typer, &domain, given);
+            let ty = typer.in_type_query(|typer| typer.loop_iterable(&domain).ty);
+            self.packs.project(&ty, given).ok()
+        });
+        let Some(ty) = ty else { return };
+        // TIME-4: a hook can hold a child endpoint for a one-name loop.
+        let ty = match &ty {
+            Type::Endpoint(payload) => payload.as_ref(),
+            ty => ty,
+        };
+        if matches!(
+            ty,
+            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+        ) {
+            return;
+        }
+        let Some(fields) = crate::call_inputs::fields_of(self.env.program, ty) else {
+            // An ordinary iterable supplies no constant name.
+            next.push(pass);
+            return;
+        };
+        for (field, ty) in fields {
+            let Some(key) = pack_key_argument(&PackKey::Name(field.name.clone())) else {
                 continue;
             };
-            let given = packs.bindings().iter().find(|(own, pack)| {
-                own == at && !pack.infer_from_arguments && pack.forwarded_from.is_none()
-            });
-            given.and_then(|(_, pack)| pack.keys.iter().map(pack_key_argument).collect())
-        } else if let Some(fields) = field_keys(env, &domain, locals, map, packs) {
-            Some(fields)
-        } else {
-            continue;
-        };
-        loops.push(KeyLoop {
-            body: tables::branch_site(program, owner, repeated.used),
-            name: Location::new(env.file, name.span),
-            keys,
-        });
-    }
-    loops
-}
-
-/// Each pass of `loops` that reaches `site`: one with no key where no loop is
-/// around it, and none where the keys of one are not known.
-fn passes(program: &Program, loops: &[KeyLoop], site: Site) -> Vec<Pass> {
-    let mut passes = vec![Pass::new()];
-    for around in loops {
-        if !program.body_tree.contains_site(around.body, site) {
-            continue;
+            let mut inner = pass.clone();
+            inner.push((name, key));
+            if let Some(value) = binding(1) {
+                inner.push((value, Argument::Type(ty)));
+            }
+            next.push(inner);
         }
-        let keys = around.keys.as_deref().unwrap_or_default();
-        let next = |pass: Pass| {
-            keys.iter().map(move |key| {
-                let mut pass = pass.clone();
-                pass.push((around.name, key.clone()));
-                pass
-            })
-        };
-        passes = passes.into_iter().flat_map(next).collect();
     }
-    passes
+
+    /// Restore the bindings needed by a deferred loop domain or a cold
+    /// guard. Replay only the initializers it references, in lexical order.
+    fn scope(&self, typer: &mut Typer<'_>, node: &SourceUse, given: &[(Location, &Argument)]) {
+        let program = self.env.program;
+        let body = node.body();
+        let mut needed = HashSet::new();
+        let mut references = |used: Use, needed: &mut HashSet<Location>| {
+            for reference in walk::references(body, used) {
+                let Some(Binding::Local { at, kind }) = program.binding_of(node.owner, reference)
+                else {
+                    continue;
+                };
+                if *kind == LocalKind::GenericParameter || typer.flow.declared().contains_key(at) {
+                    continue;
+                }
+                let ty = given
+                    .iter()
+                    .find_map(|(own, arg)| {
+                        if own != at {
+                            return None;
+                        }
+                        match arg {
+                            Argument::Type(ty) => Some(ty.clone()),
+                            Argument::Constant(value) => {
+                                crate::constant::given_type(program, &value.value)
+                            }
+                            _ => None,
+                        }
+                    })
+                    .or_else(|| {
+                        let ty = self
+                            .env
+                            .signature
+                            .parameters
+                            .iter()
+                            .find(|p| p.at == *at)
+                            .map(|p| &p.ty)
+                            .or_else(|| self.locals.iter().find(|l| l.at == *at).map(|l| &l.ty))?;
+                        Some(self.packs.project(ty, given).unwrap_or(Type::Unknown))
+                    });
+                if let Some(ty) = ty
+                    && let Some(name) = walk::name(body, reference)
+                {
+                    typer.declare(&name.text, *at, *kind, ty, true);
+                } else {
+                    needed.insert(*at);
+                }
+            }
+        };
+        references(node.used, &mut needed);
+        if needed.is_empty() {
+            return;
+        }
+        let mut replay = Vec::new();
+        // Resolve dependencies backwards so a local can depend on an
+        // earlier one without recursively replaying a chain of bindings.
+        for site in walk::written(body, walk::roots(body)).into_iter().rev() {
+            if needed.is_empty() {
+                break;
+            }
+            let Term::Bind { binder } = body.term(site.term) else {
+                continue;
+            };
+            let Some(name) = &binder.name else { continue };
+            if needed.remove(&Location::new(self.env.file, name.span)) {
+                if let Some(value) = binder.default {
+                    references(value, &mut needed);
+                }
+                replay.push(node.to(Use {
+                    term: site.term,
+                    at: site.site,
+                }));
+            }
+        }
+        for local in replay.iter().rev() {
+            typer.in_type_query(|typer| typer.local(local));
+        }
+    }
 }
 
 /// Whether the structs that `ty` applies are known, for the instance walk.
@@ -525,6 +642,26 @@ fn followed(ty: &Type) -> bool {
 }
 
 impl Typer<'_> {
+    /// CTRL-16, GEN-7j: a symbolic constant waits for an instance. An
+    /// ordinary runtime value requires both branches even beside an open pack.
+    fn pass_selects(&self, guard: &SourceUse, open_query: bool) -> Selects {
+        match self.pack_pass_constant(guard, &Type::Scalar(Scalar::Bool), None) {
+            Ok(ConstantValue::Bool(value)) => Selects::One(value),
+            Ok(value)
+                if open_query
+                    || value.names_one_of(&self.env.generic_locations())
+                    || guard.operations().any(|part| {
+                        part.predicate() == Some(Predicate::Membership)
+                            && self.read_pack_condition(&part, None).is_err()
+                    }) =>
+            {
+                Selects::Open
+            }
+            _ if guard.predicate() == Some(Predicate::Membership) => Selects::Open,
+            _ => Selects::Both,
+        }
+    }
+
     /// EXPR-34, CTRL-16: what `guard` selects with the arguments `map` and the
     /// packs `packs`.
     fn selects(
