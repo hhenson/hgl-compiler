@@ -270,7 +270,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   modified, and nothing is lost (CTRL-2). Its entry left one of two dictionaries now: `lost`, not valid, no `last_modified`; an
   entry that had no value is not `lost` (END-5).
 - Keys and entries tick apart (MAP-10), so the list of an output's readers has two parts: a host that splits the dictionary
-  hears also of a key that comes or goes without a value.
+  hears also of a key that comes or goes without a value. A dictionary that is itself an entry and leaves with such keys alone
+  is told in the same way, in the member and in every graph inside it (hgl-compiler#3177).
 
 **As built (R1b.2, hgl-compiler#3040): a member wakes by one key.**
 - A dictionary that members read by key (`inner.outer_dict(d)`) makes the host due when it changes, and no member by itself. A

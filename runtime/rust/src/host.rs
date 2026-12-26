@@ -29,7 +29,7 @@ use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
-use crate::outer::{ABSENT, GONE, MOST_SPLITS, Split, Splits, Tell, Up};
+use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Split, Splits, Tell, Up, is_slot};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
 use crate::sched::InstanceId;
@@ -81,10 +81,10 @@ pub(crate) struct State {
     /// Which dictionaries were there at the last turn.
     there: [bool; MOST_SPLITS],
     members: Vec<Member>,
-    /// For each member, the slot of its key in each dictionary, or [`ABSENT`]
-    /// or [`GONE`].
+    /// For each member, the slot of its key in each dictionary, or [`ABSENT`],
+    /// [`GONE`] or [`LEFT`].
     slots: Vec<u32>,
-    /// The places in `slots` that are [`GONE`].
+    /// The places in `slots` that are [`GONE`] or [`LEFT`].
     gone: Vec<usize>,
     due: Due,
     /// The slots for which step 2 has to look whether a member stops or starts.
@@ -129,11 +129,11 @@ impl State {
         }
     }
 
-    /// An entry that left in an earlier turn is no longer lost now.
+    /// An entry that left in an earlier turn does not leave now.
     fn forget_gone(&mut self) {
         for at in self.gone.drain(..) {
             // Its key may have come back.
-            if self.slots[at] == GONE {
+            if !is_slot(self.slots[at]) {
                 self.slots[at] = ABSENT;
             }
         }
@@ -325,7 +325,7 @@ impl Template {
             // It was an entry itself, and has left with all its keys.
             for slot in 0..turn.own.members.len() as u32 {
                 let place = slot as usize * self.splits.len() + split;
-                if turn.own.slots[place] < GONE {
+                if is_slot(turn.own.slots[place]) {
                     self.lose_key(turn, split, slot);
                 }
             }
@@ -347,7 +347,7 @@ impl Template {
         };
         let own = &mut *turn.own;
         let place = &mut own.slots[slot as usize * self.splits.len() + split];
-        let had = *place < GONE;
+        let had = is_slot(*place);
         if !held {
             if had {
                 self.lose_key(turn, split, slot);
@@ -373,15 +373,15 @@ impl Template {
         let place = slot as usize * self.splits.len() + split;
         let member = &mut own.members[slot as usize];
         // Where the entry had no value, none is lost (END-5). A `map` over the
-        // entry still hears of it.
-        let news = if member.valid & 1 << split != 0 {
-            own.slots[place] = GONE;
-            own.gone.push(place);
-            News::Value
+        // entry still hears of it, and so does a reference to an entry of it, here
+        // and in the graphs inside.
+        let (mark, news) = if member.valid & 1 << split != 0 {
+            (GONE, News::Value)
         } else {
-            own.slots[place] = ABSENT;
-            News::Keys
+            (LEFT, News::Keys)
         };
+        own.slots[place] = mark;
+        own.gone.push(place);
         member.sources -= 1;
         look_at(&mut own.look, member, slot);
         if member.live {
@@ -538,7 +538,7 @@ impl Template {
             let old = &mut own.slots[slot as usize * splits + split];
             let at = std::mem::replace(old, ABSENT);
             // What the old member lost, the new one never had.
-            let at = if at == GONE { ABSENT } else { at };
+            let at = if is_slot(at) { at } else { ABSENT };
             own.slots[new as usize * splits + split] = at;
         }
         new

@@ -377,7 +377,7 @@ impl Sources {
 }
 
 /// Wires a reader of a reference, and a follower of it. Both tell.
-fn told(wiring: &mut Wiring, at: Wire<i64>, letter: char, wire: Wire<i64>) {
+pub(super) fn told(wiring: &mut Wiring, at: Wire<i64>, letter: char, wire: Wire<i64>) {
     let letter = || Letter {
         letter: i64::from(u32::from(letter)),
     };
