@@ -1090,3 +1090,50 @@ fn refused(at: Location, reason: &'static Reason, detail: Option<String>) -> Unw
         instance: None,
     }
 }
+
+/// The form of the test statement at `at`, where [`Runs::bare`] refused it
+/// (TST-3, TST-8). Bindings stand separately from the body (SVC-11).
+pub fn bare_refusal(program: &Program, module: usize, test: usize, at: Location) -> &'static str {
+    let unit = &program.modules[module];
+    if unit
+        .binds
+        .iter()
+        .any(|bind| bind.test == Some(test) && bind.at == at)
+    {
+        return "a `bind` statement in a test";
+    }
+    let Some(body) = &unit.test_bodies[test] else {
+        return "a test without a lowered body";
+    };
+    let Some(statement) = body
+        .statements
+        .iter()
+        .find(|statement| statement_at(statement, &body.locals) == at)
+    else {
+        return "a test statement without a lowered form";
+    };
+    match statement {
+        Stmt::Expr(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
+            "an `eval` without a run plan"
+        }
+        Stmt::Bind(_) => "a `bind` statement in a test",
+        Stmt::Assert { .. } => "an `assert` statement in a test",
+        Stmt::AssertRaises { .. } => "an `assert raises` statement in a test",
+        Stmt::Declare { local, .. } if body.locals[*local].kind == LocalKind::Var => {
+            "a `var` statement in a test"
+        }
+        Stmt::Declare { .. } => "a `let` statement in a test",
+        Stmt::Assign { .. } | Stmt::AssignPlace { .. } => "an assignment in a test",
+        Stmt::Output { .. } => "an output assignment in a test",
+        Stmt::ChannelStatus { .. } => "a channel status assignment in a test",
+        Stmt::Inject { .. } => "an `inject` statement in a test",
+        Stmt::Hook { .. } => "a node hook in a test",
+        Stmt::Return { .. } => "a `return` statement in a test",
+        Stmt::Yield { .. } => "a `yield` statement in a test",
+        Stmt::For { .. } => "a `for` loop in a test",
+        Stmt::While { .. } => "a `while` loop in a test",
+        Stmt::Switch { .. } => "a `switch` statement in a test",
+        Stmt::Expr(_) => "an expression statement in a test",
+        Stmt::Unread { .. } => "an unread statement in a test",
+    }
+}

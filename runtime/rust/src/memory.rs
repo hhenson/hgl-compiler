@@ -14,7 +14,7 @@
 //! lie in a `Slab`. The rest of the engine sees either as a `FrameMut`. A plan
 //! keeps the records of its nodes in a block of a second kind, `Records`.
 //!
-//! This is the only module that may use `unsafe`. It rests on these rules:
+//! The code that interprets bytes rests on these rules:
 //!
 //! 1. An `Off<T>` comes from `Layout::place` alone. It is aligned for `T`, no
 //!    two values of a layout overlap, and later ones lie higher. A `Link<T>`
@@ -48,8 +48,6 @@ pub(crate) use link::{Link, Node};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
-use crate::dict::Dict;
-use crate::host::State;
 use crate::outer::Up;
 pub(crate) use crate::places::LayoutId;
 use crate::places::after;
@@ -63,8 +61,8 @@ const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of anoth
 
 /// A type whose values may lie in the block of a graph's instance.
 ///
-/// The engine implements it for its own types. Generated code has it from
-/// [`stored!`](crate::stored!), which checks each field.
+/// The engine registers its own types beside their definitions. Generated code
+/// has it from [`stored!`](crate::stored!). Both macros check each field.
 ///
 /// # Safety
 ///
@@ -84,31 +82,6 @@ pub unsafe trait Stored: 'static + Send + Sync {
         NEVER
     }
 }
-
-/// `Stored`, for types of the engine that owe it nothing more.
-macro_rules! plain {
-    ($($name:ty),*) => {$(
-        // SAFETY: numbers, marks and collections, which change only through `&mut`.
-        unsafe impl Stored for $name {}
-    )*};
-}
-plain!(i64, f64, bool, (), Wakes, crate::wants::Want, State);
-plain!(crate::activity::Activity);
-plain!(crate::alarm::Alarm, crate::scheduler::Scheduler);
-// SAFETY: plain too. It holds no `T`.
-unsafe impl<T: 'static> Stored for crate::refs::Ref<T> {}
-// SAFETY: a time and a `Stored` value.
-unsafe impl<T: Stored> Stored for Stamped<T> {}
-// SAFETY: collections and a slab, which change only through `&mut`.
-unsafe impl<V: Stored> Stored for Dict<V> {
-    fn keys_at(&self) -> Time {
-        self.keys.at()
-    }
-}
-// SAFETY: times and `Stored` values in a `Box`, which has a `drop`.
-unsafe impl<T: Stored> Stored for crate::replay::Cells<T> {}
-// SAFETY: a number and a `Wakes`.
-unsafe impl<T: Stored> Stored for crate::replay::Replay<T> {}
 
 /// `Clone` and `Copy`, whatever `T` is: `derive` would ask that `T` has them.
 macro_rules! copied {

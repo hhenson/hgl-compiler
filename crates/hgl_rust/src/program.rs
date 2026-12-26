@@ -15,10 +15,11 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role};
+use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::pieces::{Found, Used, blocked};
+use hgl_lower::runs::bare_refusal;
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, unsupported};
@@ -40,11 +41,7 @@ const ALLOWED: &str = "#![allow(\n    dead_code,\n    non_snake_case,\n    unrea
 pub(crate) const FAILED: &str = "
 /// The execution failure of an operation at `at` (NUM-2, NUM-3).
 fn failed(fault: hgl_value_rules::Fault, at: Place) -> Fault {
-    let code = match fault {
-        hgl_value_rules::Fault::OutOfRange => \"numeric.out_of_range\",
-        hgl_value_rules::Fault::ZeroDivisor => \"numeric.division_by_zero\",
-    };
-    Fault::new(code, at)
+    Fault::new(fault.code(), at)
 }
 ";
 
@@ -187,13 +184,39 @@ fn declared(lowered: &Lowered, names: &ProgramNames, module: usize, declaration:
         (kind, _) => return named(&kind.describe()),
     }
     let graph = lowered.graphs.body(BodyId::Declared((module, declaration)));
-    match (graph, &unit.details[declaration]) {
-        (Some(Ok(graph)), Detail::Callable(signature)) => {
-            Writer::new(lowered, names, module).graph(declaration, signature, graph)
-        }
-        (Some(Err(unwritten)), _) => Piece::left_out(unwritten.at, unwritten.reason.text),
+    let Detail::Callable(signature) = &unit.details[declaration] else {
+        return named("graph");
+    };
+    match graph {
+        Some(Ok(graph)) => Writer::new(lowered, names, module).graph(declaration, signature, graph),
+        Some(Err(unwritten)) => Piece::left_out(unwritten.at, refusal(unwritten.reason, None)),
         // GEN-2: its body is lowered for each instance (slice R2.7).
-        _ => named("generic function"),
+        None if !signature.generics.is_empty() => named("generic function"),
+        None => {
+            // FN-8, FN-17, FN-19: a pack or a callable can require a separate
+            // body for each call even on a declaration with no generics.
+            for parameter in &signature.parameters {
+                let kind = if parameter.pack.is_some() {
+                    "pack parameter"
+                } else if matches!(parameter.ty, Type::Function(_)) {
+                    "callable parameter"
+                } else {
+                    continue;
+                };
+                return Piece::left_out(
+                    parameter.at,
+                    format!("the {kind} `{}` of `{}`", parameter.name, written.name),
+                );
+            }
+            if lowered
+                .instances
+                .instanced(lowered.program, module, declaration)
+            {
+                named("specialized function")
+            } else {
+                named("graph declaration")
+            }
+        }
     }
 }
 
@@ -208,7 +231,7 @@ fn written_test(
     let mut statements = Vec::new();
     match lowered.runs.bare(lowered.program, module, index) {
         Err(at) => {
-            test = Piece::left_out(at, "a statement of a test that is no bare `eval`");
+            test = Piece::left_out(at, bare_refusal(lowered.program, module, index, at));
         }
         Ok(planned) => {
             for (at, plan) in planned {
@@ -219,7 +242,10 @@ fn written_test(
                     Ok(plan) => {
                         Writer::new(lowered, names, module).eval(index, plan, statements.len())
                     }
-                    Err(unwritten) => Piece::left_out(unwritten.at, refusal(unwritten)),
+                    Err(unwritten) => Piece::left_out(
+                        unwritten.at,
+                        refusal(unwritten.reason, unwritten.parameter.as_deref()),
+                    ),
                 };
                 test.text.push_str(&made.text);
                 test.reach.uses.extend(made.reach.uses);

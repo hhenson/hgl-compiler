@@ -1,39 +1,72 @@
-//! The candidates of core that the target writes itself, and the node of a lifted
-//! call of one (FN-6). Part of the hgl-rust transpiler: `graphs` finds the entry of
-//! a call and says what its operands are, and the text of the node is made here.
-//!
-//! `x * y` over connections calls `mul_`, which core declares with no body
-//! (NATIVE-1) in `native/scalar_operators.hgl`. The arithmetic is that of
-//! `hgl_value_rules`, or Rust's own operator where that has the same result: the
-//! head of that crate says for which. A test holds each entry to its declaration
-//! there. Slice R2.5 of `docs/design/hgl-rust/PLAN.md` replaces this table by the
-//! checked list of N4a.
+//! The Rust transpiler's table of core's native functions (NATIVE-1) and the
+//! Rust for a node of a lifted call (FN-6).
 
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::Signature;
 
-use Scalar::{F64, I64};
+mod later;
+mod numbers;
+mod temporal;
+mod tenors;
+mod text;
 
-/// One native candidate, for one policy of its divisor.
+/// The policy argument a candidate takes (NUM-3, NUM-12, OPS-7, OPS-8).
+/// An argument with no known member cannot select a Rust body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Policy<'a> {
+    /// The candidate has no policy parameter.
+    None,
+    /// The supplied member of `ZeroPolicy`, if known.
+    Zero(Option<&'a str>),
+    /// The supplied member of `InvalidPolicy`, if known.
+    Invalid(Option<&'a str>),
+}
+
+/// A native body for one set of declared types and one policy.
 #[derive(Debug)]
 pub(crate) struct Native {
-    /// Its name in core.
+    /// The name of the function in core.
     pub(crate) name: &'static str,
-    /// The types of its parameters. With the name they say which candidate it is.
-    pub(crate) parameters: &'static [Scalar],
-    /// The member of core's `ZeroPolicy` that `rust` has (NUM-3, NUM-12). `None`
-    /// for a candidate with no such argument.
-    pub(crate) zero: Option<&'static str>,
-    /// The type of its result.
-    pub(crate) result: Scalar,
-    /// The Rust, over the candidate's parameters by their names in core.
+    /// The declared HGL parameter types, in their canonical spelling.
+    pub(crate) parameters: &'static [&'static str],
+    /// The declared HGL result type, which can itself be a `result`.
+    pub(crate) result: &'static str,
+    /// The policy this Rust body implements.
+    pub(crate) policy: Policy<'static>,
+    /// The Rust expression, over the parameters by their names in core.
     pub(crate) rust: &'static str,
+    /// True when the Rust expression can raise an execution failure.
+    pub(crate) fails: bool,
 }
 
 impl Native {
-    /// Whether `rust` is a `Result`, whose error is a `hgl_value_rules::Fault`.
-    /// Only what gives an `i64` can fail (NUM-2, NUM-3).
-    pub(crate) fn fails(&self) -> bool {
-        self.result == I64
+    /// A body with no policy or escaping failure.
+    const fn new(
+        name: &'static str,
+        parameters: &'static [&'static str],
+        result: &'static str,
+        rust: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            parameters,
+            result,
+            policy: Policy::None,
+            rust,
+            fails: false,
+        }
+    }
+
+    /// A body for the given member of a policy enumeration.
+    const fn with_policy(mut self, policy: Policy<'static>) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// A body whose Rust returns `Result<_, hgl_value_rules::Fault>` for an
+    /// escaping failure. This is independent of HGL's `result<T, error>`.
+    const fn raises(mut self) -> Self {
+        self.fails = true;
+        self
     }
 
     /// Whether `rust` names the crate `hgl_value_rules`.
@@ -41,6 +74,19 @@ impl Native {
         self.rust.contains("hgl_value_rules::")
     }
 }
+
+/// Every family contributes its written bodies to the same lookup.
+const WRITTEN: &[&[Native]] = &[
+    numbers::WRITTEN,
+    text::WRITTEN,
+    temporal::WRITTEN,
+    tenors::WRITTEN,
+    later::WRITTEN,
+];
+
+/// An unwritten declaration's signature and why it waits.
+#[cfg(test)]
+type Deferred = (&'static str, &'static str);
 
 /// What the text of a node names of the engine without a path.
 pub(crate) const ENGINE: [&str; 8] = [
@@ -84,7 +130,7 @@ impl Node<'_> {
 
     /// The type `node`, whose value is that of `native`. It fails as the call at
     /// `place`, the Rust of a place, does (ERR-17.5).
-    pub(crate) fn text(&self, native: &Native, node: &str, place: &str) -> String {
+    pub(crate) fn text(&self, native: &Native, result: &str, node: &str, place: &str) -> String {
         let (unread, constant, ty) = match &self.constant {
             None => ("()", "()".to_string(), "()"),
             Some(Given { name, ty, .. }) => ("_", format!("&{name}"), *ty),
@@ -99,9 +145,7 @@ impl Node<'_> {
             .map(|Given { name, .. }| format!("let Some(&{name}) = {name}.value()"));
         let valid = valid.collect::<Vec<_>>().join(" && ");
         let (hgl, rust) = (native.name, native.rust);
-        // Rust has HGL's word for it.
-        let result = Type::Scalar(native.result);
-        let failure = if native.fails() {
+        let failure = if native.fails {
             "                let result = result.map_err(|fault| crate::failed(fault, Self::DESC.at))?;\n"
         } else {
             ""
@@ -144,78 +188,23 @@ impl Node<'_> {
     }
 }
 
-/// The entry of the candidate `name` of core whose parameters are of the types
-/// `parameters`. Its `zero` is not looked at.
-pub(crate) fn find<'a>(
-    name: &str,
-    parameters: impl Iterator<Item = &'a Type> + Clone,
-) -> Option<&'static Native> {
-    NATIVES.iter().find(|native| {
-        let types = native.parameters.iter().map(|scalar| Type::Scalar(*scalar));
-        native.name == name && parameters.clone().cloned().eq(types)
-    })
+/// The written bodies with the declaration's name and input types. A call
+/// also has to match a body by result and policy.
+pub(crate) fn candidates<'a>(
+    name: &'a str,
+    signature: &Signature,
+) -> impl Iterator<Item = &'static Native> + 'a {
+    let parameters: Vec<_> = signature
+        .parameters
+        .iter()
+        .map(|p| p.ty.to_string())
+        .collect();
+    WRITTEN
+        .iter()
+        .copied()
+        .flatten()
+        .filter(move |native| native.name == name && native.parameters == parameters)
 }
-
-/// An entry with no divisor.
-const fn plain(
-    name: &'static str,
-    parameters: &'static [Scalar],
-    result: Scalar,
-    rust: &'static str,
-) -> Native {
-    Native {
-        name,
-        parameters,
-        zero: None,
-        result,
-        rust,
-    }
-}
-
-/// An entry with a divisor, for the policy `zero`.
-const fn divides(
-    name: &'static str,
-    parameters: &'static [Scalar],
-    zero: &'static str,
-    result: Scalar,
-    rust: &'static str,
-) -> Native {
-    Native {
-        zero: Some(zero),
-        ..plain(name, parameters, result, rust)
-    }
-}
-
-/// Every candidate that is written. Of a mixed pair the `i64` becomes the nearest
-/// `f64` first (NUM-1). Where core has no native for a pair, as for an `f64` and an
-/// `i64` in `+`, its candidate is written in HGL and is not here.
-#[rustfmt::skip]
-pub(crate) const NATIVES: &[Native] = &[
-    plain("add_", &[I64, I64], I64, "hgl_value_rules::add(lhs, rhs)"),
-    plain("add_", &[F64, F64], F64, "lhs + rhs"),
-    plain("add_", &[I64, F64], F64, "lhs as f64 + rhs"),
-    plain("sub_", &[I64, I64], I64, "hgl_value_rules::subtract(lhs, rhs)"),
-    plain("sub_", &[F64, F64], F64, "lhs - rhs"),
-    plain("sub_", &[I64, F64], F64, "lhs as f64 - rhs"),
-    plain("sub_", &[F64, I64], F64, "lhs - rhs as f64"),
-    plain("mul_", &[I64, I64], I64, "hgl_value_rules::multiply(lhs, rhs)"),
-    plain("mul_", &[F64, F64], F64, "lhs * rhs"),
-    plain("mul_", &[I64, F64], F64, "lhs as f64 * rhs"),
-    plain("neg_", &[I64], I64, "hgl_value_rules::negate(value)"),
-    plain("neg_", &[F64], F64, "-value"),
-    divides("div_", &[I64, I64], "ieee", F64, "hgl_value_rules::divide(lhs, rhs)"),
-    divides("div_", &[F64, F64], "ieee", F64, "lhs / rhs"),
-    divides("div_", &[I64, F64], "ieee", F64, "lhs as f64 / rhs"),
-    divides("div_", &[F64, I64], "ieee", F64, "lhs / rhs as f64"),
-    divides("floordiv_", &[I64, I64], "fail", I64, "hgl_value_rules::floor_divide(lhs, rhs)"),
-    divides("floordiv_", &[F64, F64], "ieee", F64, "hgl_value_rules::floor_divide_f64(lhs, rhs)"),
-    divides("floordiv_", &[I64, F64], "ieee", F64, "hgl_value_rules::floor_divide_f64(lhs as f64, rhs)"),
-    divides("floordiv_", &[F64, I64], "ieee", F64, "hgl_value_rules::floor_divide_f64(lhs, rhs as f64)"),
-    divides("mod_", &[I64, I64], "fail", I64, "hgl_value_rules::modulo(lhs, rhs)"),
-    divides("mod_", &[F64, F64], "ieee", F64, "hgl_value_rules::modulo_f64(lhs, rhs)"),
-    divides("mod_", &[I64, F64], "ieee", F64, "hgl_value_rules::modulo_f64(lhs as f64, rhs)"),
-    divides("mod_", &[F64, I64], "ieee", F64, "hgl_value_rules::modulo_f64(lhs, rhs as f64)"),
-];
 
 #[cfg(test)]
 #[path = "natives_tests.rs"]

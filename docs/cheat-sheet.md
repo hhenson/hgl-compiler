@@ -293,6 +293,8 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
 | `map(sub_, sizes, by)` | A symbol by its name: `add_`, `sub_`, `mul_`, `div_`, `floordiv_`, `mod_`, `neg_`, `eq_`, `ne_`, `lt_`, `le_`, `gt_`, `ge_`, `and_`, `or_`, `not_`, `getitem_`, `getattr_` | the same names | [EXPR-19][expr], [EXPR-20][expr] |
 | `all_(true, 1 < 2)`, `any_(false, true)` | `&&` or <code>&#124;&#124;</code> of any number | `all_`, `any_` | [EXPR-20][expr] |
+| `and_(market_open, venue_ready)`, `not_(market_open)` | Lifted Boolean calls on hgraph and `hgl-rust`; `or_` also lifts | `and_`, `not_` | [OPS-5][ops], [FN-6][fn] |
+| `convert<f64>(ticks)` | Lift an `i64` connection to `f64` on hgraph and `hgl-rust`. The infallible conversions between `i64`, `f64` and `bool` also lift | `float` | [OPS-6][ops], [FN-6][fn] |
 | `make_set_(1, 2)`, `make_dict_(("a", 1))` | The set or the dictionary of its arguments, `{1, 2}` and `{"a": 1}` | none | [COLL-7][coll] |
 | `len(sizes)` | How many a list, set, dictionary, `str` or `bytes` holds | `len_` | [COLL-1][coll] |
 | `has(book, "a")`, `remove(next, "a")` | Of a dictionary or a set: whether it is there; taken out of a `var` or a `state` | `contains_`; none | [COLL-2][coll], [COLL-4][coll] |

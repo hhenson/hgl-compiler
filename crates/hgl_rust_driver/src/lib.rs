@@ -24,7 +24,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Category, Diagnostics, Severity};
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::case_outcome::{CaseOutcome, place};
 use hgl_driver::cases::{Action, NativeTest, TestCase};
@@ -37,6 +37,7 @@ use hgl_driver::report::{
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
 use hgl_driver::tree::{SourcePath, SourceTrees};
+use hgl_lower::Lowered;
 use hgl_runner::{Case, CaseKind, Report, Selection};
 use hgl_rust::{CALLABLE_LIMITS, Output, RETURNING_PASSES, TARGET};
 use hgl_source::SourceMap;
@@ -63,7 +64,17 @@ impl TargetDriver for HglRust {
         mut diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode {
-        let output = transpiled(program, &mut diagnostics);
+        let lowered = lower(program, &mut diagnostics);
+        // RUN-2: a build error can belong to an admitted run.
+        let rejected = diagnostics.as_slice().iter().any(|diagnostic| {
+            diagnostic.severity == Severity::Error && diagnostic.category != Category::Build
+        });
+        if rejected {
+            progress::end();
+            println!("nothing written: the program is rejected");
+            return print_diagnostics(sources, diagnostics);
+        }
+        let output = hgl_rust::transpile(&lowered, &mut diagnostics);
         progress::end();
         if diagnostics.has_errors() {
             println!("nothing written: the {TARGET} target does not write all of the program yet");
@@ -142,9 +153,13 @@ fn declined(command: &str) -> ExitCode {
 
 /// What the target writes for `program`.
 fn transpiled(program: &Program, diagnostics: &mut Diagnostics) -> Output {
+    hgl_rust::transpile(&lower(program, diagnostics), diagnostics)
+}
+
+/// Lowers the program and collects language, admission and build diagnostics.
+fn lower<'a>(program: &'a Program, diagnostics: &mut Diagnostics) -> Lowered<'a> {
     progress::begin(Phase::Lowering);
-    let lowered = hgl_lower::lower(program, CALLABLE_LIMITS, RETURNING_PASSES, diagnostics);
-    hgl_rust::transpile(&lowered, diagnostics)
+    hgl_lower::lower(program, CALLABLE_LIMITS, RETURNING_PASSES, diagnostics)
 }
 
 /// Checks the program's cases and runs its tests. The status is an error where
@@ -176,6 +191,7 @@ fn test(
         &prepared.report,
         &sources,
         arguments,
+        paths.unwrap_or(&arguments.roots),
         selection,
         record,
     ))
@@ -188,6 +204,7 @@ fn run_tests(
     report: &Report,
     sources: &SourceMap,
     arguments: &TestArgs,
+    source_paths: &[SourcePath],
     selection: &Selection,
     record: Option<RecordFile>,
 ) -> ExitCode {
@@ -206,7 +223,7 @@ fn run_tests(
         return print_cases(&chosen, Err("the target gave it no outcome"), record);
     }
     // The workspace's lock is held until the last test has ended.
-    let built = Workspace::open(arguments.keep.as_deref(), &arguments.roots)
+    let built = Workspace::open(arguments.keep.as_deref(), source_paths)
         .and_then(|workspace| Ok((workspace.build(output, arguments.jobs)?, workspace)));
     match built {
         Ok((built, workspace)) => {
