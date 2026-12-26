@@ -8,6 +8,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::operands::SourceUse;
+use super::slots::must_be_given;
 use crate::body::terms::Operand;
 use crate::body::{Slot, TokenSite};
 use crate::constant::Fault;
@@ -338,12 +339,14 @@ impl Typer<'_> {
                 value: read,
             });
         }
+        // SVC-11 item 4 uses function configuration rules: a nullable
+        // option has an implicit null default (UNIT-8).
         let missing = signature
             .parameters
             .iter()
             .enumerate()
             .filter(|(place, parameter)| {
-                !parameter.has_default && !given.iter().any(|(given, _)| given == place)
+                must_be_given(parameter) && !given.iter().any(|(given, _)| given == place)
             });
         for (_, Parameter { name: option, .. }) in missing {
             self.results.diagnostics.emit(error(
