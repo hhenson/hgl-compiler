@@ -771,6 +771,7 @@ fn a_node_reads_the_frames_of_its_hosts() {
         ] {
             assert_eq!((input.modified(), input.lost()), (modified, false));
             assert_eq!(input.last_modified(), Some(since));
+            assert_eq!(input.held_before(), !modified);
         }
         let sum = [own, one_up, two_up]
             .into_iter()
@@ -1119,6 +1120,149 @@ fn published(value: i64) -> Stamped<i64> {
     place
 }
 
+/// CTRL-13, references §4.1 example 3. Quote has no storage of its own.
+/// A reader leaving it at 20 could remove only ask, even on the next walk.
+#[test]
+fn quote_remembers_which_fields_were_held_before_the_cycle() {
+    let mut layout = Layout::new();
+    let [bid, ask] = [layout.place(), layout.place()];
+    let mut frame = start(&Arc::new(layout), |start| {
+        start.make(
+            bid,
+            Node {
+                out: Stamped::never(0),
+                own: (),
+            },
+        );
+        start.make(
+            ask,
+            Node {
+                out: published(101),
+                own: (),
+            },
+        );
+    });
+    let quote = [bid.link(), ask.link()];
+    let mut model = [None, Some(101)];
+    for (now, walks) in [(20, 2), (30, 1), (40, 1)] {
+        let before = model.map(|value| value.is_some());
+        for walk in 0..walks {
+            if now == 20 {
+                // TIME-7, TIME-9. Both tick on both walks.
+                for (i, node) in [bid, ask].into_iter().enumerate() {
+                    let mut out = Out::new(&mut frame.write().split(node).1.out, now);
+                    assert_eq!(out.was_valid(), model[i].is_some());
+                    let value = [100, 102][i] + walk;
+                    out.write(value);
+                    model[i] = Some(value);
+                }
+            } else if now == 30 {
+                Out::new(&mut frame.write().split(ask).1.out, now).invalidate();
+                model[1] = None;
+            }
+            let fields = quote.map(|link| frame.read().input(link, now));
+            assert_eq!(fields.map(In::held_before), before, "at {now}, walk {walk}");
+            assert_eq!(fields.map(|field| field.value().copied()), model);
+            assert_eq!(fields.map(In::modified), [now == 20; 2]);
+            assert_eq!(fields.map(In::lost), [false, now == 30]);
+            assert_eq!(
+                fields.map(In::last_modified),
+                [Some(20), model[1].map(|_| 20)]
+            );
+        }
+    }
+}
+
+/// CTRL-2, CTRL-13, END-6. Even on another walk, a graph that started
+/// at 20 had no value before 20. Its evaluation can still see a loss.
+#[test]
+fn outside_history_starts_with_the_reader() {
+    let mut place = published(1);
+    for start in [20, -20] {
+        let input = In::outside(&place, 20, start);
+        assert!(!input.held_before());
+        assert!(input.modified());
+        assert_eq!(input.last_modified(), Some(20));
+    }
+    Out::new(&mut place, 20).invalidate();
+    assert!(!In::outside(&place, 20, 20).lost());
+    let again = In::outside(&place, 20, -20);
+    assert!(again.lost());
+    assert!(!again.held_before());
+    assert!(In::outside(&place, 20, 10).held_before());
+}
+
+/// END-4, END-5, TIME-7. Evaluation entry decides loss and rollback.
+/// Cycle entry decides what a reader held, even across a loss and a write.
+#[test]
+fn a_second_walk_keeps_the_history_of_an_in_place_publication() {
+    for mut place in [Stamped::never(0), published(1)] {
+        let before = In::new(&place, 20).valid();
+        let mut out = Out::new(&mut place, 20);
+        *out.inside() = 2;
+        out.publish();
+        assert!(out.changed());
+        assert_eq!(In::new(&place, 20).held_before(), before);
+
+        let mut out = Out::new(&mut place, 20);
+        assert!(out.was_valid());
+        out.invalidate();
+        assert!(out.changed());
+        assert_eq!(place.stamp(), -20);
+        assert!(In::new(&place, 20).lost());
+        assert_eq!(In::new(&place, 20).held_before(), before);
+
+        let mut out = Out::new(&mut place, 20);
+        out.write(3);
+        out.take_back();
+        assert!(!out.changed());
+        assert_eq!(place.stamp(), -20);
+        assert_eq!(In::new(&place, 20).held_before(), before);
+        Out::new(&mut place, 20).write(4);
+        assert_eq!(In::new(&place, 20).held_before(), before);
+    }
+}
+
+/// END-5, END-6, CTRL-13. Taking back a repeated name and lending the
+/// stop hook another time both restore the first publication's mark.
+#[test]
+fn restoring_a_stamp_keeps_its_history() {
+    let mut place = published(1);
+    let mut out = Out::new(&mut place, 20);
+    out.write(1);
+    out.take_back();
+    assert!(!out.changed());
+    assert_eq!(place.stamp(), 10);
+    assert!(!In::new(&place, 10).held_before());
+    assert!(In::new(&place, 20).held_before());
+
+    let request = place.replace_stamp(-20);
+    assert_eq!(request, 10);
+    assert!(In::new(&place, 20).lost());
+    assert_eq!(place.replace_stamp(request), -20);
+    assert_eq!(place.stamp(), 10);
+    assert!(!In::new(&place, 10).held_before());
+}
+
+/// END-4, END-6. One word holds either sign even at the last cycle.
+#[test]
+fn a_scalar_stamp_fits_one_word_through_the_last_cycle() {
+    assert_eq!(size_of::<Stamped<()>>(), 8);
+    assert_eq!(size_of::<Stamped<i64>>(), 16);
+    let mut place = Stamped::never(0_i64);
+    let now = crate::FOREVER - 1;
+    Out::new(&mut place, now).write(1);
+    assert_eq!(place.stamp(), now);
+    assert_eq!(seen(&place, now), (Some(1), true, false, Some(now)));
+    assert!(!In::new(&place, now).held_before());
+    let mut out = Out::new(&mut place, now);
+    assert_eq!(out.last_modified(), Some(now));
+    out.invalidate();
+    assert_eq!(place.stamp(), -now);
+    assert_eq!(seen(&place, now), (None, false, true, None));
+    assert!(!In::new(&place, now).held_before());
+}
+
 #[test]
 fn a_place_that_never_had_a_value_shows_none() {
     assert_eq!(seen(&Stamped::never(5), 10), (None, false, false, None));
@@ -1173,6 +1317,8 @@ fn a_write_then_invalidate_of_an_invalid_place_is_silent() {
         out.write(2);
         assert!(out.valid());
         out.invalidate();
+        assert!(!out.changed());
+        assert!(!In::new(place, 30).held_before());
         assert_eq!(seen(place, 30), (None, false, false, None));
         // Repeated while invalid, it is silent too.
         Out::new(place, 40).invalidate();

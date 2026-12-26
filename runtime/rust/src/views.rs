@@ -12,13 +12,45 @@ pub type Time = i64;
 /// The time of what has not happened: core's `never`.
 pub const NEVER: Time = 0;
 
+/// CTRL-13. The low bit says the place was empty before the cycle of
+/// this change. Even FOREVER fits with a bit to spare.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+struct Stamp(Time);
+
+registered! {
+    [] Stamp { Self(word) }
+}
+
+impl Stamp {
+    fn time(self) -> Time {
+        // A signed right shift keeps a loss negative, even with the bit set.
+        self.0 >> 1
+    }
+
+    fn held_before(self, now: Time) -> bool {
+        if self.time().abs() == now {
+            self.0 & 1 == 0
+        } else {
+            self.time() > NEVER
+        }
+    }
+
+    /// A later walk can even lose the first walk's publication. Carry the
+    /// same history through both signs of the time (END-4, CTRL-13).
+    fn changed(self, time: Time) -> Self {
+        let empty = !self.held_before(time.abs());
+        Self((time << 1) | Time::from(empty))
+    }
+}
+
 /// A value and its stamp, the time of its last change of state.
 ///
 /// Above 0, it is valid and was published then. Below 0, it lost its value
 /// at that time, negated. At 0, it never had one.
 #[repr(C)]
 pub struct Stamped<T> {
-    stamp: Time,
+    stamp: Stamp,
     value: T,
 }
 
@@ -31,18 +63,21 @@ impl<T> Stamped<T> {
     /// no view shows.
     pub const fn never(placeholder: T) -> Self {
         Stamped {
-            stamp: NEVER,
+            stamp: Stamp(NEVER),
             value: placeholder,
         }
     }
 
     pub(crate) fn stamp(&self) -> Time {
-        self.stamp
+        self.stamp.time()
     }
 
-    /// Replaces a reference stamp and returns the previous one (END-6).
+    /// Lend the stop hook the designation time without disturbing the
+    /// request's history when its own time is restored (END-6).
     pub(crate) fn replace_stamp(&mut self, stamp: Time) -> Time {
-        std::mem::replace(&mut self.stamp, stamp)
+        let previous = self.stamp();
+        self.stamp = Stamp((stamp << 1) | (self.stamp.0 & 1));
+        previous
     }
 
     /// What lies there, valid or not. Only the engine sees it.
@@ -124,13 +159,22 @@ impl<'c, T> In<'c, T> {
 
     /// The value, or `None` where it is not valid.
     pub fn value(self) -> Option<&'c T> {
-        let place = self.place.filter(|place| place.stamp > NEVER)?;
+        let place = self.place.filter(|place| place.stamp() > NEVER)?;
         Some(&place.value)
     }
 
     /// Whether it has a value.
     pub fn valid(self) -> bool {
-        self.place.is_some_and(|place| place.stamp > NEVER)
+        self.place.is_some_and(|place| place.stamp() > NEVER)
+    }
+
+    /// Whether this reader held a value before the cycle's first walk
+    /// (CTRL-13). A reader starting in this cycle held nothing (CTRL-2).
+    pub fn held_before(self) -> bool {
+        match self.place {
+            Some(place) => !self.first_seen() && place.stamp.held_before(self.now),
+            None => self.lost(),
+        }
     }
 
     /// Whether it was published in this cycle, or is new to a graph that
@@ -141,7 +185,7 @@ impl<'c, T> In<'c, T> {
 
     /// Whether it lost its value in this cycle, which wakes a reader (END-4).
     pub fn lost(self) -> bool {
-        let lost = |place: &Stamped<T>| place.stamp == -self.now;
+        let lost = |place: &Stamped<T>| place.stamp() == -self.now;
         self.now > NEVER && self.started != self.now && self.place.is_none_or(lost)
     }
 
@@ -149,8 +193,8 @@ impl<'c, T> In<'c, T> {
     /// was published outside before the reader's graph started counts from that
     /// start on, in later cycles too (CTRL-2).
     pub fn last_modified(self) -> Option<Time> {
-        let place = self.place.filter(|place| place.stamp > NEVER)?;
-        Some(place.stamp.max(self.started.abs()))
+        let stamp = self.place?.stamp();
+        (stamp > NEVER).then(|| stamp.max(self.started.abs()))
     }
 
     /// Whether this is outside, and the reader's graph started in this cycle.
@@ -220,7 +264,7 @@ impl<T: Stored> In<'_, T> {
 pub struct Out<'c, T> {
     place: &'c mut Stamped<T>,
     now: Time,
-    entry: Time,
+    entry: Stamp,
     /// END-6. For a reference the resolver stamps its designation, while
     /// `entry` tracks the request that wakes the resolver.
     pub(crate) last: Time,
@@ -241,7 +285,7 @@ impl<'c, T> Out<'c, T> {
             place,
             now,
             entry,
-            last: entry,
+            last: entry.time(),
             changed: false,
             begun: false,
             named: None,
@@ -253,18 +297,20 @@ impl<'c, T> Out<'c, T> {
     ///
     /// The generated code, not this, refuses a write after `invalidate` (TIME-7).
     pub fn write(&mut self, value: T) {
-        self.place.stamp = self.now;
+        self.publish();
         self.place.value = value;
-        self.changed = true;
     }
 
     /// Takes the value away (END-4). Where the place was not valid before
     /// the evaluation, nothing has happened and it keeps its earlier stamp
     /// (END-5).
     pub fn invalidate(&mut self) {
-        let had_value = self.entry > NEVER;
-        self.place.stamp = if had_value { -self.now } else { self.entry };
-        self.changed = had_value;
+        if self.was_valid() {
+            self.place.stamp = self.entry.changed(-self.now);
+            self.changed = true;
+        } else {
+            self.take_back();
+        }
     }
 
     /// Whether the evaluation so far published a value or lost the one from
@@ -286,12 +332,12 @@ impl<'c, T> Out<'c, T> {
 
     /// Whether it was valid before the evaluation.
     pub(crate) fn was_valid(&self) -> bool {
-        self.entry > NEVER
+        self.entry.time() > NEVER
     }
 
     /// Publishes what lies there, as changed in place.
     pub(crate) fn publish(&mut self) {
-        self.place.stamp = self.now;
+        self.place.stamp = self.entry.changed(self.now);
         self.changed = true;
     }
 
@@ -309,7 +355,7 @@ impl<'c, T> Out<'c, T> {
 
     /// Whether it has a value after the writes so far.
     pub fn valid(&self) -> bool {
-        self.place.stamp > NEVER
+        self.place.stamp() > NEVER
     }
 
     /// When it was last published before this evaluation, or `None` where it
