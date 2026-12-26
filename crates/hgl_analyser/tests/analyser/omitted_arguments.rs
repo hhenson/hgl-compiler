@@ -608,6 +608,8 @@ fn a_named_requirement_rules_out_an_earlier_witness() {
         concat!(
             "operator supported(x: i64) -> i64\n",
             "impl const fn supported(x: i64) -> i64 => x\n",
+            // GEN-16i: this requirement only filters the witness trials.
+            "@suppress_warning(\"requires.unused\")\n",
             "const fn pick<K, ...Ts>(xs: ...Ts) -> list<K>\n",
             "    requires any T in types(Ts) { T == list<K> } && supported(K) -> K => []\n",
             "const fn f(names: list<str>, sizes: list<i64>) -> i64 {\n",
@@ -1001,11 +1003,11 @@ fn recursive_arguments_supply_their_own_size() {
     );
 }
 
-/// GEN-10b.5: a later alternative that leaves K open cannot claim the
-/// rank of an earlier element that only fits by binding K.
+/// GEN-10b.2: a plain alternative prevents this membership from binding K,
+/// even when the first pack entry fits the alternative that names it.
 #[test]
-fn a_witness_is_ranked_without_extending_it() {
-    assert_locals(
+fn a_plain_alternative_leaves_the_witness_unresolved() {
+    assert_reports(
         concat!(
             "const fn pick<K, ...Ts>(values: ...Ts) -> list<K>\n",
             "    requires any T in types(Ts) { T in {i64, list<K>} } => []\n",
@@ -1014,7 +1016,29 @@ fn a_witness_is_ranked_without_extending_it() {
             "    return 1\n",
             "}\n",
         ),
-        &["names: list<str>", "chosen: list<str>"],
+        &["m.hgl:10:18 type/generic.unresolved GEN-8"],
+    );
+}
+
+/// GEN-10b.2,5: where both alternatives name K, the first matching
+/// entry decides, then the first matching alternative of that entry.
+#[test]
+fn a_witness_is_ranked_without_extending_it() {
+    assert_locals(
+        concat!(
+            "const fn pick<K, ...Ts>(values: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T in {list<K>, K} } => []\n",
+            "const fn f(names: list<str>) -> i64 {\n",
+            "    let chosen = pick(names, 1)\n",
+            "    let reversed = pick(1, names)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "names: list<str>",
+            "chosen: list<str>",
+            "reversed: list<i64>",
+        ],
     );
 }
 
