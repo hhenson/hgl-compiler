@@ -297,6 +297,29 @@ fn steps(program: &hgl_analyser::Program, name: &str) -> Vec<Step> {
         .steps
 }
 
+/// ERR-17.3, ERR-17.5, LEX-3: neither grouping nor a symbol inside a
+/// comment moves a lifted operation away from its token.
+#[test]
+fn a_lifted_symbol_keeps_its_own_span() {
+    let source = r#"module m
+fn quotient(a: i64, b: i64) -> i64 => (
+    (a) /* // */ # //
+        // /* // */
+        b)
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let steps = steps(&program, "quotient");
+    let [Step::Wire(wire)] = steps.as_slice() else {
+        panic!("one wire")
+    };
+    let Wired::Lifted { lifted } = &wire.what else {
+        panic!("a lifted operator")
+    };
+    assert_eq!(program.slice(lifted.at), Some("//"));
+    assert_eq!(program.line_of(lifted.at), Some(4));
+    assert_eq!(program.line_of(wire.at), Some(3));
+}
+
 /// FN-6, FN-11, EXPR-2: the nested producer precedes the lifted helper.
 /// Its local inputs follow written order and omitted configuration comes last.
 #[test]
