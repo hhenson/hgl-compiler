@@ -91,6 +91,13 @@ hgraph: partial
 - Mapping children start on entry (CTRL-7, MAP-7).
 - Left: several split growing lists (#370), and separate structural inputs (#2049).
 
+hgl-rust: partial
+
+- A reader starts with no prior scalar value. A later walk at the same time
+  can lose a value first seen then, including at stop before gather
+  (`outside_history_starts_with_the_reader` and `loss_at_stop`, #3615).
+- Composite deltas on selection remain open (4e).
+
 ## CTRL-3
 
 analyser: done
@@ -370,6 +377,14 @@ hgraph: partial
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- Scalar inputs remember validity before the cycle across writes, losses
+  and repeated walks. The hand-wired `Quote` checks two independent fields
+  in `memory/tests.rs`. `loss_at_stop` checks split inputs across dictionary
+  replacement (#3615).
+- Building the composite delta on a change of endpoint remains open (4e).
 
 ## CTRL-14
 

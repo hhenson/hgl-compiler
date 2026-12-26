@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::common::Alone;
-use crate::common::members::Act::Set;
+use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{
     Both, Hooked, INNER, OUTER, Pair, Shown, cells, desc, dict, gives, maybe, said, say, value,
 };
@@ -209,6 +209,7 @@ type StopLoss = Stamped<bool>;
 
 impl Piece for StopLoss {
     const DESC: &'static NodeDesc = &desc("stop loss", 2);
+    const STARTS: bool = true;
     const STOPS: bool = true;
     type Consts = ();
     type In = (i64,);
@@ -218,6 +219,11 @@ impl Piece for StopLoss {
         Ok(Stamped::never(false))
     }
 
+    fn start(&mut self, _: &(), cx: &mut Cx<'_>) -> Result<(), Fault> {
+        say(format!("start {}", cx.now()));
+        Ok(())
+    }
+
     fn run(
         &mut self,
         _: &(),
@@ -225,7 +231,10 @@ impl Piece for StopLoss {
         out: &mut Out<'_, i64>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        out.write(*x.value().unwrap());
+        if let Some(value) = x.value() {
+            say(format!("tick held {}", x.held_before()));
+            out.write(*value);
+        }
         Ok(())
     }
 
@@ -236,46 +245,97 @@ impl Piece for StopLoss {
         _: In<'_, i64>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        say(format!("lost {}", x.lost()));
+        say(format!("lost {} held {}", x.lost(), x.held_before()));
         Ok(())
     }
 }
 
-/// END-4, CTRL-2, ERR-8. A member that saw a value on walk one loses it
-/// when walk two removes its key, even if only the stop hook gets to run.
-fn loss_at_stop(next: i64) {
+/// END-4, CTRL-2, CTRL-13, ERR-8. At 10 the first walk supplies x.
+/// Lose it on the next walk, even on failure before gather. An older
+/// member starts at 9 with another input keeping it alive, with or without x.
+fn loss_at_stop(previous: Option<i64>, next: i64, loss: i64) {
     let mut graph = Wiring::new();
-    let tick = value(&mut graph, vec![(1, 1), (2, next)]);
+    let mut script = Vec::new();
+    if let Some(key) = previous {
+        script.push((1, key));
+    }
+    script.extend([(2, 1), (3, next)]);
+    let tick = value(&mut graph, script);
+    let keep = previous.map(|_| dict(&mut graph, vec![(1, vec![Set(1, 1)]), (3, vec![Remove(1)])]));
     let books = graph.node::<Books>((), (tick,));
     let result = graph.map(OUTER, Join::Inner, (books,), |outer, (book,)| {
-        outer.map(INNER, Join::Inner, (book,), |inner, (x,)| {
-            inner.node::<StopLoss>((), (x,))
-        })
+        if let Some(keep) = keep {
+            let keep = outer.outer_dict(keep);
+            outer.map(INNER, Join::Outer, (keep, book), |inner, (_, x)| {
+                inner.node::<StopLoss>((), (x,))
+            })
+        } else {
+            outer.map(INNER, Join::Inner, (book,), |inner, (x,)| {
+                inner.node::<StopLoss>((), (x,))
+            })
+        }
     });
     graph.result(result);
-    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    let mut run = Alone::start(&Arc::new(graph.plan()), 8).unwrap();
     said();
+    if let Some(keep) = keep {
+        run.wake(keep.node());
+        run.wake(tick.node());
+        run.cycle(9).unwrap();
+    }
     run.wake(tick.node());
     run.cycle(10).unwrap();
+    if let Some(keep) = keep {
+        run.wake(keep.node());
+    }
     run.wake(tick.node());
-    let done = run.cycle(10);
+    let done = run.cycle(loss);
     if next < 0 {
         assert_eq!(done.unwrap_err().code, "test.after_write");
     } else {
         done.unwrap();
     }
     run.stop().unwrap();
-    assert_eq!(said(), ["lost true"]);
+    let mut expected = match previous {
+        None => vec!["start 10"],
+        Some(0) => vec!["start 9"],
+        Some(_) => vec!["start 9", "tick held false"],
+    };
+    let held = previous == Some(1);
+    expected.push(if held {
+        "tick held true"
+    } else {
+        "tick held false"
+    });
+    expected.push(if held || loss > 10 {
+        "lost true held true"
+    } else {
+        "lost true held false"
+    });
+    assert_eq!(said(), expected, "previous {previous:?}, loss {loss}");
 }
 
 #[test]
 fn a_member_removed_on_another_walk_sees_the_loss_at_stop() {
-    loss_at_stop(0);
+    for previous in [None, Some(0), Some(1)] {
+        loss_at_stop(previous, 0, 10);
+    }
 }
 
 #[test]
 fn a_failure_before_gather_on_another_walk_preserves_the_loss_at_stop() {
-    loss_at_stop(-2);
+    for previous in [None, Some(0), Some(1)] {
+        loss_at_stop(previous, -2, 10);
+    }
+}
+
+/// CTRL-13. The first value at 10 was held before 11, even if the
+/// replacement fails before the host's first turn at 11.
+#[test]
+fn the_next_cycle_counts_a_split_first_seen_on_the_last_one() {
+    for next in [0, -2] {
+        loss_at_stop(Some(0), next, 11);
+    }
 }
 
 /// CTRL-2. A member first started on the second walk never had the
@@ -298,7 +358,7 @@ fn a_new_member_stopped_on_its_first_walk_has_lost_nothing() {
     run.wake(who.node());
     run.cycle(10).unwrap();
     run.stop().unwrap();
-    assert_eq!(said(), ["lost false"]);
+    assert_eq!(said(), ["start 10", "lost false held false"]);
 }
 
 /// MAP-7, MAP-10, TYPE-16. Losing the old slot signals a value change.

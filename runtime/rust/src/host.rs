@@ -57,14 +57,27 @@ struct Member {
     generation: u32,
     /// How many dictionaries have the key.
     sources: u8,
-    /// In which of them its entry has a value: a bit for each. It says nothing of
-    /// one that has not the key.
+    /// One bit per split for current validity, then the same bits for
+    /// cycle entry (CTRL-13). Both fit in the existing byte.
     valid: u8,
     /// Whether there is a member. That is not the same as a key of the result:
     /// the member of a `mesh` may be no key of it.
     live: bool,
     /// Whether it is in [`State::look`].
     looked_at: bool,
+}
+
+impl Member {
+    /// Save current validity for the next cycle without changing it.
+    fn remember(&mut self) {
+        const { assert!(2 * MOST_SPLITS <= u8::BITS as usize) }
+        let current = self.valid & ((1 << MOST_SPLITS) - 1);
+        self.valid = current | (current << MOST_SPLITS);
+    }
+
+    fn before(&self) -> u8 {
+        self.valid >> MOST_SPLITS
+    }
 }
 
 /// What a host keeps from one entry to the next, also inside one turn. Its
@@ -97,8 +110,8 @@ pub(crate) struct State {
     /// For each member, the slot of its key in each dictionary, or [`ABSENT`],
     /// [`GONE`] or [`LEFT`].
     slots: Vec<u32>,
-    /// The places in `slots` that are [`GONE`] or [`LEFT`].
-    gone: Vec<usize>,
+    /// Positions in `slots` that lost a key or changed validity this cycle.
+    changed_splits: Vec<usize>,
     due: Due,
     /// The slots for which step 2 has to look whether a member stops or starts.
     look: Vec<u32>,
@@ -123,7 +136,7 @@ registered! {
     [] State {
         Self {
             turn, gathered, walking, changed, begun, there, splits, by_key,
-            publications, members, slots, gone, due, look, ended, raised,
+            publications, members, slots, changed_splits, due, look, ended, raised,
             hints, wakes, wants, failed, unstopped,
         }
     }
@@ -144,7 +157,7 @@ impl State {
             publications: None,
             members: Vec::new(),
             slots: Vec::new(),
-            gone: Vec::new(),
+            changed_splits: Vec::new(),
             due: Due::new(),
             look: Vec::new(),
             ended: Vec::new(),
@@ -157,9 +170,11 @@ impl State {
         }
     }
 
-    /// An entry that left in an earlier turn does not leave now.
-    fn forget_gone(&mut self) {
-        for at in self.gone.drain(..) {
+    /// CTRL-13. Advance only the splits that changed, once per cycle.
+    /// Even a stop before gather must see the preceding cycle's final bits.
+    fn advance_splits(&mut self, splits: usize) {
+        for at in self.changed_splits.drain(..) {
+            self.members[at / splits].remember();
             // Its key may have come back.
             if !is_slot(self.slots[at]) {
                 self.slots[at] = ABSENT;
@@ -338,7 +353,7 @@ impl Template {
                 }
             }
             own.raised = 0;
-            own.forget_gone();
+            own.advance_splits(self.splits.len());
         }
         let members = &own.members;
         turn.keys.begin(*now, |slot| {
@@ -424,7 +439,8 @@ impl Template {
             None => return,
         };
         let own = &mut *turn.own;
-        let place = &mut own.slots[slot as usize * self.splits.len() + split];
+        let position = slot as usize * self.splits.len() + split;
+        let place = &mut own.slots[position];
         let had = is_slot(*place);
         if !held {
             if had {
@@ -434,8 +450,13 @@ impl Template {
         }
         *place = at;
         let member = &mut own.members[slot as usize];
-        let valid = u8::from(from.has_value(at));
-        member.valid = member.valid & !(1 << split) | valid << split;
+        let bit = 1 << split;
+        if from.has_value(at) != (member.valid & bit != 0) {
+            member.valid ^= bit;
+            if member.live {
+                own.changed_splits.push(position);
+            }
+        }
         if !had {
             member.sources += 1;
             look_at(&mut own.look, member, slot);
@@ -465,7 +486,8 @@ impl Template {
             (LEFT, News::Keys)
         };
         own.slots[place] = mark;
-        own.gone.push(place);
+        own.changed_splits.push(place);
+        member.valid &= !(1 << split);
         member.sources -= 1;
         look_at(&mut own.look, member, slot);
         if member.live {
@@ -657,12 +679,17 @@ impl Template {
 
         let own = &mut *turn.own;
         let (frame, others) = turn.slab.one(slot);
+        // CTRL-2. This member held nothing before its start. Seed the
+        // next cycle here so starting a member needs no change list entry.
+        let member = &mut own.members[slot as usize];
+        member.remember();
         let up = Up {
             host: turn.host,
             parent: None,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
-            valid: own.members[slot as usize].valid,
+            valid: member.valid,
+            before: 0,
             started: now,
             stops: false,
             others: Some(others),
@@ -718,6 +745,7 @@ impl Template {
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
+            before: own.members[slot as usize].before(),
             started,
             stops: true,
             others: None,
@@ -757,6 +785,7 @@ impl Template {
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
+            before: own.members[slot as usize].before(),
             started,
             stops: false,
             others: Some(others),
@@ -843,7 +872,7 @@ impl Template {
     /// again, and no wake of theirs comes. The first failure is returned.
     fn stop(&self, turn: &mut Turn<'_>) -> Result<(), Box<Failure>> {
         if turn.own.turn != turn.now {
-            turn.own.forget_gone();
+            turn.own.advance_splits(self.splits.len());
         }
         turn.own.wakes = Wakes::new();
         let mut first = turn.own.unstopped.take().map_or(Ok(()), Err);

@@ -23,14 +23,22 @@ registered! {
 }
 
 impl Stamp {
+    fn new(time: Time, held: bool) -> Self {
+        Self((time << 1) | Time::from(!held))
+    }
+
     fn time(self) -> Time {
         // A signed right shift keeps a loss negative, even with the bit set.
         self.0 >> 1
     }
 
+    fn held(self) -> bool {
+        self.0 & 1 == 0
+    }
+
     fn held_before(self, now: Time) -> bool {
         if self.time().abs() == now {
-            self.0 & 1 == 0
+            self.held()
         } else {
             self.time() > NEVER
         }
@@ -39,8 +47,7 @@ impl Stamp {
     /// A later walk can even lose the first walk's publication. Carry the
     /// same history through both signs of the time (END-4, CTRL-13).
     fn changed(self, time: Time) -> Self {
-        let empty = !self.held_before(time.abs());
-        Self((time << 1) | Time::from(empty))
+        Self::new(time, self.held_before(time.abs()))
     }
 }
 
@@ -76,7 +83,7 @@ impl<T> Stamped<T> {
     /// request's history when its own time is restored (END-6).
     pub(crate) fn replace_stamp(&mut self, stamp: Time) -> Time {
         let previous = self.stamp();
-        self.stamp = Stamp((stamp << 1) | (self.stamp.0 & 1));
+        self.stamp = Stamp::new(stamp, self.stamp.held());
         previous
     }
 
@@ -105,7 +112,9 @@ pub struct In<'c, T> {
     /// started: the first that it saw of a value from before (CTRL-2). `NEVER`
     /// for a place in the reader's own graph. Negated when an earlier
     /// walk at the start time could already have given it a value.
-    started: Time,
+    /// Its low bit carries the outside input's history for this cycle,
+    /// including where a split port no longer has a place (CTRL-13).
+    started: Stamp,
 }
 
 // By hand: `derive` would ask that `T` has them.
@@ -123,7 +132,7 @@ impl<'c, T> In<'c, T> {
         In {
             place: Some(place),
             now,
-            started: NEVER,
+            started: Stamp(NEVER),
         }
     }
 
@@ -131,10 +140,7 @@ impl<'c, T> In<'c, T> {
     /// `started`. In that cycle it held nothing before, so what is valid is
     /// modified. Later it still counts from there (CTRL-2, END-6).
     pub(crate) fn outside(place: &'c Stamped<T>, now: Time, started: Time) -> Self {
-        In {
-            started,
-            ..In::new(place, now)
-        }
+        In::new(place, now).for_reader(started, place.stamp.held_before(now))
     }
 
     /// The view of an entry that left its dictionary in the cycle at `now`.
@@ -142,8 +148,15 @@ impl<'c, T> In<'c, T> {
         In {
             place: None,
             now,
-            started: NEVER,
+            started: Stamp(NEVER),
         }
+    }
+
+    /// The host supplies the history of a split port, whose place can
+    /// be replaced or lost entirely. Whole inputs use their own stamp.
+    pub(crate) fn for_reader(mut self, started: Time, before: bool) -> Self {
+        self.started = Stamp::new(started, before);
+        self
     }
 
     /// The view of an entry that left in the cycle at `now` and had no value. That is
@@ -171,9 +184,11 @@ impl<'c, T> In<'c, T> {
     /// Whether this reader held a value before the cycle's first walk
     /// (CTRL-13). A reader starting in this cycle held nothing (CTRL-2).
     pub fn held_before(self) -> bool {
-        match self.place {
-            Some(place) => !self.first_seen() && place.stamp.held_before(self.now),
-            None => self.lost(),
+        if self.started.time() == NEVER {
+            self.place
+                .is_some_and(|place| place.stamp.held_before(self.now))
+        } else {
+            !self.first_seen() && self.started.held()
         }
     }
 
@@ -186,7 +201,7 @@ impl<'c, T> In<'c, T> {
     /// Whether it lost its value in this cycle, which wakes a reader (END-4).
     pub fn lost(self) -> bool {
         let lost = |place: &Stamped<T>| place.stamp() == -self.now;
-        self.now > NEVER && self.started != self.now && self.place.is_none_or(lost)
+        self.now > NEVER && self.started.time() != self.now && self.place.is_none_or(lost)
     }
 
     /// When it was last published, or `None` where it is not valid (END-6). What
@@ -194,12 +209,12 @@ impl<'c, T> In<'c, T> {
     /// start on, in later cycles too (CTRL-2).
     pub fn last_modified(self) -> Option<Time> {
         let stamp = self.place?.stamp();
-        (stamp > NEVER).then(|| stamp.max(self.started.abs()))
+        (stamp > NEVER).then(|| stamp.max(self.started.time().abs()))
     }
 
     /// Whether this is outside, and the reader's graph started in this cycle.
     pub(crate) fn first_seen(self) -> bool {
-        self.started.abs() == self.now
+        self.started.time().abs() == self.now
     }
 
     /// What lies there, valid or not. Only the engine sees it.
@@ -209,11 +224,8 @@ impl<'c, T> In<'c, T> {
 
     /// The view that the same reader has of a part.
     pub(crate) fn part<U>(self, part: &'c Stamped<U>) -> In<'c, U> {
-        In {
-            place: Some(part),
-            now: self.now,
-            started: self.started,
-        }
+        // A part has its own history, even when its parent is a split.
+        In::outside(part, self.now, self.started.time())
     }
 
     /// The time of the cycle, where there is a place.

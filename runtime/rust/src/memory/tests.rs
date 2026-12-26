@@ -724,6 +724,7 @@ fn up(host: Lower<'_>) -> Up<'_> {
         splits: &NO_SPLITS,
         slots: &[],
         valid: 0,
+        before: 0,
         started: 5,
         stops: false,
         others: None,
@@ -1190,6 +1191,22 @@ fn outside_history_starts_with_the_reader() {
     assert!(again.lost());
     assert!(!again.held_before());
     assert!(In::outside(&place, 20, 10).held_before());
+}
+
+/// CTRL-13, END-4. A split can outlive its dictionary or get a fresh
+/// place. The split's history belongs to that port alone.
+#[test]
+fn a_split_keeps_its_history_without_giving_it_to_a_child() {
+    let mut place = Stamped::never(Dict::default());
+    Out::new(&mut place, 10).set(1, 42_i64);
+    let split = In::new(&place, 10).for_reader(9, true);
+    assert!(split.held_before());
+    assert!(!split.get(1).unwrap().held_before());
+
+    for held in [false, true] {
+        let gone = In::<i64>::gone(10).for_reader(9, held);
+        assert_eq!((gone.lost(), gone.held_before()), (true, held));
+    }
 }
 
 /// END-4, END-5, TIME-7. Evaluation entry decides loss and rollback.
