@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
+use exact::callback_input_from_arguments;
 mod literals;
 mod public_conditions;
 mod report;
@@ -5320,119 +5321,6 @@ fn infer_payload<'t>(
         }
         _ => actual,
     }
-}
-
-/// GEN-5 and FN-17: a candidate can take an inferred callback's inputs
-/// without widening and keep the value of its unwritten result.
-fn callback_match(
-    (left, left_place, left_type): (&Chosen, Place, Option<&Type>),
-    (right, right_place, right_type): (&Chosen, Place, Option<&Type>),
-    given: &[Given],
-) -> Specific {
-    let (
-        Some(Type::Function(left_type)),
-        Some(Type::Function(right_type)),
-        Some(left_index),
-        Some(right_index),
-    ) = (
-        left_type,
-        right_type,
-        left_place.parameter(),
-        right_place.parameter(),
-    )
-    else {
-        return Specific::Same;
-    };
-    let result = if right_type.result.is_none()
-        && left.valued_anonymous_parameters.contains(&left_index)
-    {
-        Specific::More
-    } else if left_type.result.is_none() && right.valued_anonymous_parameters.contains(&right_index)
-    {
-        Specific::Less
-    } else {
-        Specific::Same
-    };
-    let (Type::Function(left_written), Type::Function(right_written)) = (
-        &left.declared.parameters[left_index].ty,
-        &right.declared.parameters[right_index].ty,
-    ) else {
-        return result;
-    };
-    let fits_without_widening = |(plain, written, chosen): (
-        &FunctionType,
-        &FunctionType,
-        &Chosen,
-    ),
-                                 widened: &FunctionType| {
-        let arity = plain.ordinary_parameters().count();
-        arity == widened.ordinary_parameters().count()
-                && arity == written.ordinary_parameters().count()
-                && plain
-                    .ordinary_parameters()
-                    .zip(widened.ordinary_parameters())
-                    .zip(written.ordinary_parameters())
-                    .all(|((plain, widened), written)| {
-                        plain.ty() == widened.ty()
-                            || matches!(widened.ty(), Type::Nullable(inner) if inner.as_ref() == plain.ty())
-                                && callback_input_from_arguments(chosen, given, written.ty())
-                    })
-    };
-    let left_exact = fits_without_widening((left_type, left_written, left), right_type);
-    let right_exact = fits_without_widening((right_type, right_written, right), left_type);
-    let reflected = reflected_match((left, left_index), (right, right_index));
-    result.and(reflected).and(match (left_exact, right_exact) {
-        (true, false) => Specific::More,
-        (false, true) => Specific::Less,
-        _ => Specific::Same,
-    })
-}
-
-/// GEN-5e, GEN-5m: compare the same written argument in each trial.
-/// Different exact readings tie only at that argument.
-fn reflected_match(left: (&Chosen, usize), right: (&Chosen, usize)) -> Specific {
-    use InputMatch::{Exact, Widened};
-
-    fn inputs<'a>((chosen, slot): (&'a Chosen, usize)) -> Option<&'a InferredInputs> {
-        chosen
-            .inferred_inputs
-            .as_deref()
-            .filter(|inputs| inputs.slot == slot)
-    }
-    let (Some(left), Some(right)) = (inputs(left), inputs(right)) else {
-        return Specific::Same;
-    };
-    let mut order = Specific::Same;
-    for pair in left.supplied.iter().zip(&right.supplied) {
-        order = order.and(match pair {
-            (Some(Exact(a)), Some(Widened(b))) if a == b => Specific::More,
-            (Some(Widened(a)), Some(Exact(b))) if a == b => Specific::Less,
-            _ => Specific::Same,
-        });
-    }
-    order
-}
-
-/// A callback input's type variable also occurs in an ordinary parameter
-/// whose argument supplies its type, including inside a structured type
-/// and when the supplied argument widens into the candidate's nullable
-/// slot (GEN-5, #879): the callback takes the argument as supplied.
-fn callback_input_from_arguments(chosen: &Chosen, given: &[Given], input: &Type) -> bool {
-    bare_parameter(input, &chosen.declared.generics).is_some()
-        && given.iter().zip(&chosen.bound).any(|(argument, &place)| {
-            !argument.by_function
-                && parameter_type(&chosen.taken, &chosen.type_packs, place).is_some_and(
-                    |parameter| {
-                        parameter == argument.ty()
-                            || matches!(
-                                parameter,
-                                Type::Nullable(inner) if inner.as_ref() == argument.ty()
-                            )
-                    },
-                )
-                && parameter_type(chosen.declared, &chosen.type_packs, place)
-                    .is_some_and(|parameter| parameter.any_part(&|part| part == input, &|_| false))
-        })
 }
 
 /// True when an integer literal was widened among the entries of a
