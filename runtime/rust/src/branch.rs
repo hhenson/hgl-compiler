@@ -535,10 +535,9 @@ mod tests {
     fn paused_branches() {
         let (seeds, steps) = if cfg!(miri) { (1, 25) } else { (40, 500) };
         for seed in 0..seeds {
-            trial::wait_one_in(Some(2), seed);
+            let _waits = trial::wait_one_in(Some(2), seed);
             branches::random(seed, steps);
         }
-        trial::wait_one_in(None, 0);
     }
 
     /// All outer links are bound once in the plan, never on a start (CTRL-2).
