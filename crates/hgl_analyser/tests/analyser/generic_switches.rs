@@ -567,3 +567,111 @@ fn type_query_labels_are_settled_by_the_instance() {
         checked.report
     );
 }
+
+/// CTRL-6, CTRL-10, CTRL-14, FN-7, GEN-7: only the surviving branch
+/// supplies a value. The instance with a third member still rejects.
+#[test]
+fn a_returning_switch_leaves_the_other_branch_to_give_the_value() {
+    for (function, input, column) in [("const fn", "value", 29), ("fn", "const value", 23)] {
+        let checked = module(&format!(
+            "{PICK}{function} via_let<T>({input}: T, cond: bool) -> i64 {{
+    let chosen = side(value)
+    let a: i64 = if cond {{ 5 }} else {{
+        switch chosen {{
+            case .buy: return 1
+            case .sell: return 2
+        }}
+    }}
+    return a
+}}
+{function} via_tail<T>({input}: T, cond: bool) -> i64 {{
+    let chosen = side(value)
+    if cond {{
+        switch chosen {{
+            case .buy: return 1
+            case .sell: return 2
+        }}
+    }} else {{ 5 }}
+}}
+{function} use_both() -> i64 => via_let(1, true) + via_tail(1, true)
+{function} wide_a() -> i64 => via_let(true, true)
+{function} wide_b() -> i64 => via_tail(true, true)
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                format!("m.hgl:32:{column} type/type.mismatch CTRL-10"),
+                format!("m.hgl:33:{column} type/return.missing FN-7"),
+            ],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-17c, GEN-7: the returns give the anonymous function its result
+/// even when the selector's type must wait for an instance.
+#[test]
+fn a_deferred_switch_can_supply_an_inferred_result() {
+    for (start, end) in [("(", ")(x)"), ("apply(", ", x)")] {
+        let checked = module(&format!(
+            "{PICK}const fn apply<T, R>(f: const fn(T) -> R, x: T) -> R => f(x)
+const fn call<T>(x: T) -> i64 {{
+    let found = {start}fn(value) {{
+        let chosen = side(value)
+        switch chosen {{
+            case .buy: return 1
+            case .sell: return 2
+        }}
+    }}{end}
+    return found
+}}
+const fn called() -> i64 => call(5)
+const fn wide() -> i64 => call(true)
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:24:27 type/return.missing FN-7"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-6, CTRL-12, CTRL-15, GEN-7a D1: no selector can have two concrete
+/// types. A default removes the need for coverage but not type agreement.
+#[test]
+fn incompatible_explicit_labels_reject_without_a_call() {
+    let checked = module(&format!(
+        "{PREDICATE}{}",
+        concat!(
+            "enum Side { buy, sell }\n",
+            "enum Other { buy, sell }\n",
+            "enum Wide { buy, sell, hold }\n",
+            "fn enums<T>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { Side.buy }\n",
+            "    switch side {\n        case Side.buy: return x\n        case Other.buy: return -x\n    }\n",
+            "}\n",
+            "fn mixed<T, const Key: bool>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { Wide.buy }\n",
+            "    switch side {\n        case Wide.buy: return x\n        case Wide.sell: return -x\n        case Key: return 0\n    }\n",
+            "}\n",
+            "fn fallback<T, const Key: bool>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { Side.buy }\n",
+            "    switch side {\n        case Key: return x\n        case Side.buy: return -x\n        default: return 0\n    }\n",
+            "}\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:14 type/type.mismatch EXPR-5",
+            "m.hgl:20:14 type/type.mismatch EXPR-5",
+            "m.hgl:27:14 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

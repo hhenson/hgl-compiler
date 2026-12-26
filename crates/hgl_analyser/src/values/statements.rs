@@ -220,6 +220,14 @@ impl<'a> Typer<'a> {
             statements.push(last);
             null_end = null;
         }
+        // FN-17c: once the returns give an anonymous function a result,
+        // its paths have the same coverage check as a written result.
+        let given = match result {
+            Some(result) if self.env.anonymous.is_some() && !whole(result) => {
+                self.given_result(&mut statements, null_end, result, at)
+            }
+            _ => result.cloned(),
+        };
         // FN-7: "A `const fn` that declares a result ends every path in
         // `return value` or in its body's value". A graph's body does
         // too, in a branch selected at runtime (CTRL-14) or not
@@ -228,7 +236,11 @@ impl<'a> Typer<'a> {
         // is judged in the instance: a graph's by its own check
         // (`Typer::graph`), any other as the instance reads its body
         // again (GEN-7, I3).
-        if let Some(result) = result
+        let expected = match result {
+            Some(Type::Unknown) => given.as_ref(),
+            _ => result,
+        };
+        if let Some(result) = expected
             && required(result)
             && !self.flow.returned()
             && !self.flow.unsure()
@@ -241,13 +253,7 @@ impl<'a> Typer<'a> {
                 self.defer_use(body, Entry::ResultUse, body.at());
             }
         }
-        let result = match result {
-            Some(result) if self.env.anonymous.is_some() && !whole(result) => {
-                self.given_result(&mut statements, null_end, result, at, name)
-            }
-            _ => result.cloned(),
-        };
-        Some((statements, result))
+        Some((statements, given))
     }
 
     /// The result an anonymous function gives, where its place leaves
@@ -270,7 +276,6 @@ impl<'a> Typer<'a> {
         null_end: bool,
         result: &Type,
         at: Location,
-        name: &str,
     ) -> Option<Type> {
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
@@ -326,16 +331,9 @@ impl<'a> Typer<'a> {
             self.flow.record_return();
         }
         // A result known in part was checked as the body was read.
-        if open(result) && required(&given.ty) {
-            if !self.modes.graph() {
-                for at in bare {
-                    self.results.diagnostics.emit(bare_return(at, &given.ty));
-                }
-            }
-            if !self.flow.returned() && !self.flow.unsure() {
-                self.results
-                    .diagnostics
-                    .emit(missing_return(at, name, &given.ty));
+        if open(result) && required(&given.ty) && !self.modes.graph() {
+            for at in bare {
+                self.results.diagnostics.emit(bare_return(at, &given.ty));
             }
         }
         Some(given.ty)
