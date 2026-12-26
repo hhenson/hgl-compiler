@@ -325,9 +325,9 @@ with hgraph's in every `cargo test`:
 | --- | --- |
 | `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
 | `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
-| `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
+| `runtime/rust/tests/common/`, `crates/hgl_build_tool/tests/baseline/w107.rs` | Hand-written nodes. The engine's own tests also use the shared nodes in `tests/common/` |
 | `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, or with the `start`, `end` and `length` in its `eval` and a clock that is a script, writes the record `target hgl-rust` and runs `compare-records` |
-| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing. It is empty |
+| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing |
 
 `check-core --target` does not offer `hgl-rust`: no suite runs on it.
 
@@ -341,8 +341,9 @@ To add a program:
    `hgl test runtime/rust/tests/baseline --target hgraph --record runtime/rust/tests/baseline/hgraph.txt`.
    An SDK test of `crates/hgl_cli/tests/hgraph/records.rs` makes the record too
    and fails where the file differs.
-3. Write its nodes in `tests/common/` and its row in `baseline.rs`. Where the
-   engine cannot run it yet, name the test in the engine's
+3. Write its nodes in `tests/common/` or beside `baseline.rs`, and register
+   the case with the baseline harness. Where the engine cannot run it yet,
+   name the test in the engine's
    `unsupported_cases.toml` instead. Once it runs, the comparison fails until
    the name is taken off.
 
