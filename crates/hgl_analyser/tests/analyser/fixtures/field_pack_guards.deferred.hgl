@@ -29,6 +29,15 @@ const fn generic_pack_guard<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S i
     return 0
 }
 
+const fn nested_fields<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for outer in POINT {
+        for name, value in row {
+            if !(KEY in arg_keys(Ps)) && name == "x" { let s: i64 = true }
+        }
+    }
+    return 0
+}
+
 const fn compared<...Ps>(args: ...{Ps}) -> i64 {
     for name, value in POINT {
         if (KEY in arg_keys(Ps)) == false { let s: i64 = true }
@@ -47,6 +56,10 @@ const GENERIC_ABSENT: i64 = generic_fields<Point>(POINT, b: 1)
 const GENERIC_PACK_PRESENT: i64 = generic_pack_guard<Point>(POINT, a: 1)
 # expect-error(type, "type.mismatch")
 const GENERIC_PACK_ABSENT: i64 = generic_pack_guard<Point>(POINT, b: 1)
+
+const NESTED_PRESENT: i64 = nested_fields<Point>(POINT, a: 1)
+# expect-error(type, "type.mismatch")
+const NESTED_ABSENT: i64 = nested_fields<Point>(POINT, b: 1)
 
 const COMPARED_PRESENT: i64 = compared(a: 1)
 # expect-error(type, "type.mismatch")
@@ -74,6 +87,8 @@ const fn generic_guard_checks<S, ...Ps>(row: S, flag: bool, args: ...{Ps}) -> i6
     for name, value in row {
         # expect-error(type, "type.mismatch")
         if !(NOT_KEY in arg_keys(Ps)) { }
+        # expect-error(type, "type.mismatch")
+        if !(NOT_KEY in arg_keys(Ps)) && name == "x" { }
         if !(KEY in arg_keys(Ps)) && flag {
             # expect-error(type, "type.mismatch")
             let s: i64 = true
@@ -84,3 +99,84 @@ const fn generic_guard_checks<S, ...Ps>(row: S, flag: bool, args: ...{Ps}) -> i6
     }
     return 0
 }
+
+const fn field_key<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(name in arg_keys(Ps)) && name == "x" { let s: i64 = true }
+    }
+    return 0
+}
+
+const FIELD_KEY_PRESENT: i64 = field_key<Point>(POINT, x: 1)
+# expect-error(type, "type.mismatch")
+const FIELD_KEY_ABSENT: i64 = field_key<Point>(POINT, y: 1)
+
+const fn needs_integer<T>(v: T) -> i64 requires T == i64 => 0
+
+const fn declared_checks<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) {
+            # expect-error(operator, "operator.no_candidate")
+            let less = v < v
+            # expect-error(constraint, "requires.unmet")
+            let needed = needs_integer(v)
+        }
+    }
+    return 0
+}
+
+const fn needs_x<const Name: str>() -> i64 requires Name == "x" => 0
+
+const fn field_requirement<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) && name == "x" { let n = needs_x<name>() }
+    }
+    return 0
+}
+
+const FIELD_REQUIREMENT: i64 = field_requirement<Point>(POINT, b: 1)
+
+const fn guarded_name<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { let n = not_bound() }
+    }
+    return 0
+}
+
+const SKIP_UNKNOWN: i64 = guarded_name(a: 1)
+# expect-error(name, "name.unknown")
+const READ_UNKNOWN: i64 = guarded_name(b: 1)
+
+const fn runtime_names<S, ...Ps>(row: S, flag: bool, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) && flag {
+            # expect-error(name, "name.unknown")
+            let n = unbound_then()
+        } else {
+            # expect-error(name, "name.unknown")
+            let n = unbound_else()
+        }
+    }
+    return 0
+}
+
+const fn guarded_type<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { } else { let n: Ps[KEY]? = null }
+    }
+    return 0
+}
+
+const SKIP_MEMBER: i64 = guarded_type(b: 1)
+const READ_MEMBER: i64 = guarded_type(a: 1)
+
+const fn missing_type<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { let n: Ps[KEY]? = null }
+    }
+    return 0
+}
+
+const SKIP_MISSING_TYPE: i64 = missing_type(a: 1)
+# expect-error(type, "pack.name")
+const READ_MISSING_TYPE: i64 = missing_type(b: 1)

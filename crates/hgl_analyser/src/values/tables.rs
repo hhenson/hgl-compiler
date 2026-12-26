@@ -9,7 +9,7 @@ use hgl_diagnostics::Location;
 use super::{
     PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
 };
-use crate::body::terms::{Head, Match, Predicate, Primitive};
+use crate::body::terms::{CollectionMode, Head, IterationKind, Match, Predicate, Primitive};
 use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
 use crate::program::{Binding, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
@@ -673,6 +673,44 @@ pub(super) fn selects_branch(program: &Program, owner: OwnerId, guard: Use) -> b
         || tests_a_type(program, owner, guard)
 }
 
+/// CTRL-16: whether source diagnostics and written pack lookups wait for
+/// an arm to be read, including compound membership in a loop body.
+pub(super) fn defers_branch_reports(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    selects_branch(program, owner, guard) || loop_pack_guard(program, owner, guard)
+}
+
+/// GEN-17c: whether a condition asks for a type pack's key.
+pub(super) fn holds_pack_membership(store: &BodyStore, owner: OwnerId, guard: Use) -> bool {
+    let body = store.owner(owner);
+    walk::written(body, [guard])
+        .into_iter()
+        .any(|part| body.origin(part.site).form == WrittenForm::PackKeyMembership)
+}
+
+/// CTRL-16: a compound membership guard in a loop body can select an arm
+/// once the field layout is known. The body reader admits both arms when
+/// the loop or the guard calls for runtime checks.
+pub(super) fn loop_pack_guard(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    let body = program.body_tree.owner(owner);
+    let mut child = guard.term;
+    while let Some((parent, edge)) = body.parents.parent(child) {
+        if edge == walk::Edge::Body
+            && matches!(
+                body.term(parent.term),
+                Term::Iterate {
+                    kind: IterationKind::Each,
+                    collect: CollectionMode::Nothing,
+                    ..
+                }
+            )
+        {
+            return holds_pack_membership(&program.body_tree, owner, guard);
+        }
+        child = parent.term;
+    }
+    false
+}
+
 /// EXPR-34, CTRL-16: whether `condition` holds a test of a type. Where it is a
 /// constant expression, one branch is selected. The typer alone tells that,
 /// and judges both branches where it is not (`Typer::conditional`).
@@ -706,10 +744,10 @@ pub(super) fn names_type(program: &Program, owner: OwnerId, used: Use) -> bool {
         )
 }
 
-/// CTRL-16: written branch sites of the conditionals that compose the branch
-/// they select ([`selects_branch`]).
+/// CTRL-16: written branch sites whose source diagnostics and pack lookups
+/// are checked where their arms are read ([`defers_branch_reports`]).
 pub(crate) fn selected_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
-    branches_on(program, owner, selects_branch)
+    branches_on(program, owner, defers_branch_reports)
 }
 
 /// GEN-7j, condition 2: the branches of [`selected_branches`] that a test of a

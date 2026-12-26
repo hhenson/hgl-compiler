@@ -96,9 +96,7 @@ impl Typer<'_> {
 
     /// Whether a guard asks for a type pack's key (GEN-17c).
     pub(in crate::values) fn holds_pack_membership(condition: &SourceUse) -> bool {
-        condition
-            .operations()
-            .any(|part| part.predicate() == Some(Predicate::Membership))
+        tables::holds_pack_membership(&condition.store, condition.owner, condition.used)
     }
 
     /// CTRL-16: a constant guard can wait for an instance's arguments.

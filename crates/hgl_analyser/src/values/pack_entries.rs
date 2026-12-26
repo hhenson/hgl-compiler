@@ -7,7 +7,7 @@ use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
 use crate::hir::{Expr, ExprKind, LocalId, PackKey, TypePackArgument, ValueCategory};
 use crate::program::Binding;
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
@@ -240,22 +240,10 @@ impl<'a> Typer<'a> {
             .map(|(at, value)| (*at, value))
             .chain(key)
             .collect();
-        let parameter = |at| {
-            let generic = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == at)?;
-            match &generic.kind {
-                GenericKind::Value(ty) => Some(ty.clone()),
-                _ => None,
-            }
-        };
         let scope = Scope {
             program: self.env.program,
             file: self.env.file,
-            parameter: &parameter,
+            parameter: &|at| self.value_parameter(at),
             arguments: &arguments,
             type_packs: packs.bindings(),
             constants: &self.constants,
@@ -278,7 +266,7 @@ impl<'a> Typer<'a> {
         self.results.record_pack_branches(
             std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (super::tables::selects_branch(
+                (super::tables::defers_branch_reports(
                     self.env.program,
                     parent.owner,
                     parent.guard()?.used,

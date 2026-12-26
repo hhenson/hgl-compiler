@@ -7,7 +7,7 @@ use crate::body::{
     Slot, Term, TokenSite, Use,
     terms::{Head, Match, Operand, Predicate, Primitive},
 };
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::expressions::ExpressionFit;
@@ -437,6 +437,8 @@ impl<'a> Typer<'a> {
         };
         let otherwise = node.branch(false);
         let guard = ungrouped(condition.clone());
+        let loop_pack_guard =
+            super::tables::loop_pack_guard(self.env.program, guard.owner, guard.used);
         let mut checked_condition = None;
         // CTRL-16: "an `if` in any body whose condition is a constant
         // expression that holds a test of a type" (EXPR-34). The condition
@@ -511,27 +513,25 @@ impl<'a> Typer<'a> {
                     }
                     self.active_field_condition(&condition)
                 });
-            if selected.is_none()
-                && (!self.flow.field_passes().is_empty() || !self.flow.field_names().is_empty())
-                && Self::holds_pack_membership(&guard)
-            {
-                checked_condition.get_or_insert_with(|| self.condition(&condition));
-                if self.condition_needs_instance(&guard) {
-                    // CTRL-16, GEN-7j: a field loop's guard can wait for
-                    // the call's pack keys without reading a field name.
-                    self.env.program.defer_to_instances(
-                        self.env.declaration.typing_owner(),
-                        (guard.owner, guard.used),
-                        crate::obligations::Entry::Pass,
-                        guard.at(),
-                    );
-                    let branches = (&then, otherwise.as_ref());
-                    return self.instance_branches(
-                        ExprKind::DeferredPackCondition,
-                        branches,
-                        (expected, value_use, fit),
-                        node,
-                    );
+            if selected.is_none() && loop_pack_guard {
+                // GEN-7j: hold projected arm types until the instance
+                // has checked the guard in the loop's concrete scope.
+                if self.env.inputs.arguments.is_none() {
+                    self.defer_use(&guard, Entry::Pass, guard.at());
+                }
+                if !self.flow.field_passes().is_empty() || !self.flow.field_names().is_empty() {
+                    checked_condition.get_or_insert_with(|| self.condition(&condition));
+                    if self.condition_needs_instance(&guard) {
+                        let branches = (&then, otherwise.as_ref());
+                        let place = (expected, value_use, fit);
+                        self.check_field_pack_admission(branches, place);
+                        return self.instance_branches(
+                            ExprKind::DeferredPackCondition,
+                            branches,
+                            place,
+                            node,
+                        );
+                    }
                 }
             }
             selected
@@ -590,10 +590,12 @@ impl<'a> Typer<'a> {
         }
         // CTRL-16: "A condition that is no constant expression checks both
         // branches, as any `if` does", with the types written in them.
-        if by_type.is_some() {
+        if by_type.is_some() || loop_pack_guard {
             for branch in [Some(&then), otherwise.as_ref()].into_iter().flatten() {
                 self.report_pack_branch(branch);
-                self.branch_types(branch);
+                if by_type.is_some() {
+                    self.branch_types(branch);
+                }
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
@@ -805,6 +807,45 @@ impl<'a> Typer<'a> {
             outcome,
             node.used,
         )
+    }
+
+    /// GEN-7b.3, GEN-7c.4–5: a membership guard leaves arm selection to the
+    /// instance. The declaration still admits the operators and calls in
+    /// each arm. Keep those diagnostics from a trial of the written arm.
+    fn check_field_pack_admission(
+        &mut self,
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
+        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
+    ) {
+        if self.env.inputs.arguments.is_some() {
+            return;
+        }
+        for branch in [Some(then), otherwise].into_iter().flatten() {
+            let mark = self.mark();
+            let first = self.results.diagnostics.len();
+            let program = self.env.program;
+            let rejected = program.rejected_instances.borrow().len();
+            self.with_position(Modes::NAMING_TESTS, true, |typer| {
+                typer.flow_with_fit(branch, expected, value_use, fit);
+            });
+            let reports: Vec<_> = self.results.diagnostics.as_slice()[first..]
+                .iter()
+                .filter(|report| {
+                    matches!(
+                        report.code,
+                        Code::Catalogued(codes::OPERATOR_NO_CANDIDATE | codes::REQUIRES_UNMET)
+                    )
+                })
+                .cloned()
+                .collect();
+            self.take_back(mark, false);
+            program.rejected_instances.borrow_mut().truncate(rejected);
+            for report in reports {
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.results.diagnostics.emit(report);
+                }
+            }
+        }
     }
 
     /// The body of a loop. CTRL-11: a `var` is "never [assigned] by a
@@ -1213,7 +1254,10 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.field_names().is_empty() || !self.flow.field_passes().is_empty() {
+        if self.flow.field_names().is_empty()
+            || !self.flow.field_passes().is_empty()
+            || Self::holds_pack_membership(condition)
+        {
             return false;
         }
         let mut names = false;
