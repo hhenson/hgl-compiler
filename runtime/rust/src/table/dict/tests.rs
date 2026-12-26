@@ -296,8 +296,8 @@ fn bound_writes_check_identity_and_invalidation() {
     });
 }
 
-/// END-5, MAP-10. The writer, drain and delta reader need no index
-/// access for a live member whose identity the caller already holds.
+/// END-5, MAP-10. Once splits settle, the writer, drain and delta reader
+/// need no index access for a live member bound by identity.
 #[cfg(feature = "table-reads")]
 #[test]
 fn bound_update_skips_index() {
@@ -306,6 +306,7 @@ fn bound_update_skips_index() {
     for k in 0..1000 {
         d.evaluate(k + 1, |out| out.set(k, k)).unwrap();
     }
+    assert!(!d.table.index.growing());
     let id = d.id(&123).unwrap();
     reads::start();
     d.evaluate(1001, |out| out.set(123, 42)).unwrap();
@@ -318,4 +319,34 @@ fn bound_update_skips_index() {
     assert!(d.delta(1002).unwrap().eq([Updated(&123, &43)]));
     let [_, keys, values, stamps, index, touched, _] = reads::totals();
     assert_eq!((keys, values, stamps, index, touched), (1, 1, 1, 0, 3));
+}
+
+/// END-10. A bound write skips lookup but still pays for a pending split.
+#[cfg(feature = "table-reads")]
+#[test]
+fn bound_update_counts_split_reads() {
+    use crate::table::reads;
+
+    let mut d = Dict::<i64, i64>::default();
+    // All 17 members lie in bucket zero on both sides of the first split.
+    let keys = (0_i64..).filter(|k| hash(k) & 3 == 0).take(17);
+    d.evaluate(1, |out| {
+        for k in keys {
+            out.set(k, k).unwrap();
+        }
+    });
+    assert!(d.table.index.growing());
+    let id = d.id(&0).unwrap();
+    let before = d.table.index.moves;
+    reads::start();
+    d.evaluate(2, |out| assert_eq!(out.set_at(id, 42), Ok(true)));
+    let [words, keys, _, _, index, _, _] = reads::totals();
+    let moved = (d.table.index.moves - before) as u64;
+    assert_eq!(moved, 4);
+    // Five overflow links on promotion, three already moved. Each move
+    // reads the pending bucket, a slot hash and the destination bucket.
+    assert_eq!(index, 2 * moved + 2);
+    assert_eq!(keys, 0);
+    assert_eq!(words, 17 + 3 + moved); // drain, resolve/edit/finish, split
+    assert!(d.delta(2).unwrap().eq([Updated(&0, &42)]));
 }

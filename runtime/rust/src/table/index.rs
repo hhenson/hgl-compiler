@@ -11,9 +11,16 @@ const STEPS: usize = 4;
 const PER_BUCKET: u32 = 8;
 const INLINE: usize = 12;
 
+// Align only the heap buckets. The pending bucket lives in the collection
+// header, which must fit the frame's alignment (engine-core A7).
+#[derive(Default)]
+#[repr(align(64))]
+struct HeapBucket(Bucket);
+
+const _: () = assert!(size_of::<HeapBucket>() == 64);
+
 // A bucket costs 64 bytes per eight members, plus one u32 link per slot.
 // Low bits select the bucket. High bits distinguish its occupants.
-#[repr(align(64))]
 struct Bucket {
     tags: [u8; INLINE],
     slots: [u32; INLINE],
@@ -36,6 +43,7 @@ impl Default for Bucket {
 
 impl Bucket {
     fn insert(&mut self, at: u32, hash: u32, links: &mut Blocks<u32>) {
+        record(Field::Index, self);
         if let Some(i) = self.slots.iter().position(|&slot| slot == NONE) {
             self.slots[i] = at;
             self.tags[i] = tag(hash);
@@ -46,8 +54,10 @@ impl Bucket {
     }
 
     fn pop(&mut self, links: &Blocks<u32>) -> Option<u32> {
+        record(Field::Index, self);
         if self.overflow != NONE {
             let at = self.overflow;
+            record(Field::Index, &links[at]);
             self.overflow = links[at];
             return Some(at);
         }
@@ -108,7 +118,7 @@ impl Bucket {
 
 #[derive(Default)]
 pub(super) struct Index {
-    heads: Blocks<Bucket>,
+    heads: Blocks<HeapBucket>,
     links: Blocks<u32>,
     buckets: u32,
     // The unexamined tail of the bucket currently being split.
@@ -127,7 +137,7 @@ impl Index {
         if at == SMALL {
             self.buckets = SMALL / PER_BUCKET;
             for _ in 0..self.buckets {
-                self.heads.push(Bucket::default());
+                self.heads.push(HeapBucket::default());
             }
             for slot in 0..SMALL {
                 self.links.push(NONE);
@@ -137,7 +147,7 @@ impl Index {
             }
         }
         if at.is_multiple_of(PER_BUCKET) {
-            self.heads.push(Bucket::default());
+            self.heads.push(HeapBucket::default());
         }
         self.links.push(NONE);
     }
@@ -156,7 +166,7 @@ impl Index {
     pub(super) fn insert(&mut self, at: u32, hash: u32) {
         if self.buckets != 0 {
             let bucket = self.bucket(hash);
-            self.heads[bucket].insert(at, hash, &mut self.links);
+            self.heads[bucket].0.insert(at, hash, &mut self.links);
             #[cfg(test)]
             {
                 self.moves += 1;
@@ -170,13 +180,16 @@ impl Index {
         for _ in 0..STEPS {
             if let Some(pending) = &mut self.pending {
                 if let Some(at) = pending.pop(&self.links) {
+                    record(Field::Word, &slots[at].word);
                     self.insert(at, slots[at].word.hash);
                 } else {
                     self.pending = None;
                 }
             } else if self.buckets < self.heads.len() {
                 let split = self.buckets ^ (1 << self.buckets.ilog2());
-                self.pending = Some(std::mem::take(&mut self.heads[split]));
+                let source = &mut self.heads[split].0;
+                record(Field::Index, source);
+                self.pending = Some(std::mem::take(source));
                 self.buckets += 1;
             } else {
                 break;
@@ -198,6 +211,7 @@ impl Index {
             return (0..slots.len()).find(|&at| slots[at].word.occupied() && candidate(at));
         }
         self.heads[self.bucket(hash)]
+            .0
             .find(hash, &self.links, &candidate)
             .or_else(|| self.pending.as_ref()?.find(hash, &self.links, &candidate))
     }
@@ -207,7 +221,7 @@ impl Index {
             return;
         }
         let bucket = self.bucket(hash);
-        if !self.heads[bucket].remove(at, &mut self.links) {
+        if !self.heads[bucket].0.remove(at, &mut self.links) {
             assert!(
                 self.pending
                     .as_mut()

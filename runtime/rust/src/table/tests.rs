@@ -11,6 +11,22 @@ use crate::common::members::Random;
 type Model<K> = BTreeMap<K, bool>;
 type Delta<K> = BTreeMap<K, Change>;
 
+/// Engine-core A7. Frame storage is aligned like u128 (memory::BLOCK_ALIGN).
+/// Only the heap buckets may need stronger alignment.
+#[test]
+fn collection_headers_fit_frame_alignment() {
+    for alignment in [
+        align_of::<Table<i64>>(),
+        align_of::<dict::Dict<i64, f64>>(),
+        align_of::<set::Set<i64>>(),
+    ] {
+        assert!(
+            alignment <= align_of::<u128>(),
+            "collection alignment {alignment}"
+        );
+    }
+}
+
 /// S1 and S6. Check both directions, including lookups through a split.
 fn agrees<K: Default + Eq + Hash + Ord>(table: &Table<K>, model: &Model<K>) -> bool {
     table.members().count() == model.len()

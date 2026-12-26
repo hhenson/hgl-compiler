@@ -160,19 +160,18 @@ fn main() {
     );
     if std::env::args().any(|arg| arg == "--bench") {
         updates::report();
-        if cfg!(feature = "table-reads") {
-            return;
+        if !cfg!(feature = "table-reads") {
+            println!("members   Table / stand-in / Dict / HashMap, ns (update, change keys)");
+            for size in [16, 1000, 100_000, 1_000_000] {
+                times(size);
+            }
+            let mut table = Table::default();
+            worst_insert("Table", |k| step(&mut table, k + 1, None, k));
+            black_box(table);
+            let mut dict = Dict::default();
+            worst_insert("Dict", |k| write(&mut dict, k + 1, None, k));
+            black_box(dict);
         }
-        println!("members   Table / stand-in / Dict / HashMap, ns (update, change keys)");
-        for size in [16, 1000, 100_000, 1_000_000] {
-            times(size);
-        }
-        let mut table = Table::default();
-        worst_insert("Table", |k| step(&mut table, k + 1, None, k));
-        black_box(table);
-        let mut dict = Dict::default();
-        worst_insert("Dict", |k| write(&mut dict, k + 1, None, k));
-        black_box(dict);
     }
     if std::env::args().any(|arg| arg == "--large") {
         large();
