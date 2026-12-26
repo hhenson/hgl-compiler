@@ -539,7 +539,10 @@ impl<'a> Writer<'a> {
         }
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
-            self.decline(at, "a call that reads what its connections hold");
+            self.decline(
+                at,
+                format!("the lifted call of `{name}`, which reads what its connections hold"),
+            );
         }
         let mut node = Node::default();
         for (parameter, input) in signature.parameters.iter().zip(&call.inputs) {

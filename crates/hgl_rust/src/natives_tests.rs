@@ -35,6 +35,9 @@ fn every_entry_is_a_native_candidate_of_core() {
     let mut files = hgl_analyser::CORE_FILES.iter();
     let core = files.find(|(name, _)| name.ends_with("native/scalar_operators.hgl"));
     let (_, core) = core.unwrap();
+    // A declaration that core writes over more lines is one line here.
+    let core = core.replace("(\n    ", "(").replace(",\n    ", ", ");
+    let core = core.replace(",\n)", ")");
     let ours = |line: &&str| {
         let Some(rest) = line.strip_prefix("native impl const fn ") else {
             return false;

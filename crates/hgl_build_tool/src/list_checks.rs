@@ -192,6 +192,11 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_rust",
+        program: Program::Lib,
+        tests: &["natives::tests::every_entry_is_a_native_candidate_of_core"],
+    },
+    Check {
+        krate: "hgl_rust",
         program: Program::Test("boundary"),
         tests: &["no_source_reads_an_expression_or_a_callee"],
     },
