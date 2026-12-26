@@ -3,7 +3,7 @@ use super::messages::{Check, Message, Session};
 use super::{
     Error, Fence, Grant, Owner, Peer, ProcessId, SessionId, Settings, Time, Traffic, full,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 /// A local result of handling a locator message.
@@ -15,10 +15,26 @@ pub enum Notice {
     Rejected(String, Owner),
     /// End just this service. A higher grant won.
     Retired(String, Owner),
-    /// Initial lookup, refreshed snapshot or change of owner.
+    /// No capacity for this registration. Other requests continue.
+    Full(String),
+    /// No capacity for this watch.
+    WatchFull(String),
+    /// The saved registration has been withdrawn. Stop this service.
+    Withdrawn(String),
+    /// Initial lookup or watch snapshot. On change this is the break before
+    /// any delivery from the new owner. Discard the old binding's payloads.
     Current(String, Option<Owner>),
     /// Only an older grant has reported since restart. Keep watching.
     Stale(String),
+}
+
+/// Opaque engine handles waiting for core, bounded per watched name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// One queued update.
+    Update(u64),
+    /// One queued reply.
+    Reply(u64),
 }
 
 #[derive(Debug)]
@@ -26,15 +42,28 @@ struct Registration {
     address: String,
     grant: Option<Grant>,
     pending: bool,
+    sent: Option<Time>,
 }
 
 #[derive(Default, Debug)]
 struct Interest {
+    start: u64,
     registration: Option<Registration>,
     watch: bool,
     pending: bool,
     known: Option<Owner>,
     fence: Fence,
+    queue: VecDeque<Delivery>,
+}
+
+impl Interest {
+    // One ordered cut. A handle already taken belongs to core.
+    fn install(&mut self, owner: Option<Owner>) {
+        if self.known != owner {
+            self.queue.clear();
+            self.known = owner;
+        }
+    }
 }
 
 /// The discovery part of one process start.
@@ -119,10 +148,15 @@ impl Client {
         if entry.registration.is_some() {
             return Err(Error::Unexpected("duplicate registration"));
         }
+        entry.start = entry
+            .start
+            .checked_add(1)
+            .ok_or(Error::Unexpected("renew process start"))?;
         entry.registration = Some(Registration {
             address: address.to_owned(),
             grant: None,
             pending: true,
+            sent: None,
         });
         Ok(())
     }
@@ -142,6 +176,31 @@ impl Client {
         self.names.get(name)?.known.as_ref()
     }
 
+    /// Queue only for the current binding, including both starts and address.
+    pub fn enqueue(
+        &mut self,
+        _now: Time,
+        name: &str,
+        owner: &Owner,
+        item: Delivery,
+    ) -> Result<(), Error> {
+        let i = self
+            .names
+            .get_mut(name)
+            .filter(|i| i.known.as_ref() == Some(owner))
+            .ok_or(Error::Unexpected("retired route"))?;
+        if i.queue.len() >= self.settings.deliveries {
+            return Err(full(i.queue.len() + 1, self.settings.deliveries));
+        }
+        i.queue.push_back(item);
+        Ok(())
+    }
+
+    /// Transfer the next handle to core. A route change drops the untaken suffix.
+    pub fn take(&mut self, _now: Time, name: &str) -> Option<Delivery> {
+        self.names.get_mut(name)?.queue.pop_front()
+    }
+
     /// The grant under which this process is currently serving.
     pub fn serving(&self, name: &str) -> Option<Grant> {
         self.names.get(name)?.registration.as_ref()?.grant
@@ -151,7 +210,13 @@ impl Client {
     /// The graph must still be serving the checked instance.
     pub fn answer(&self, _now: Time, bytes: &[u8]) -> Result<Vec<u8>, Error> {
         let check = Check::read(bytes, false, self.settings)?;
-        if check.process != self.process || self.serving(&check.name) != Some(check.grant) {
+        if check.process != self.process
+            || self.serving(&check.name) != Some(check.grant)
+            || self
+                .names
+                .get(&check.name)
+                .is_none_or(|i| i.start != check.start)
+        {
             return Err(Error::Unexpected("locator challenge"));
         }
         Ok(check.encode(true))
@@ -167,45 +232,80 @@ impl Client {
         let Some(message) = self.active(peer)?.read(now, bytes)? else {
             return Ok(None);
         };
+        let result = self.apply(now, message)?;
+        self.active(peer)?.commit();
+        Ok(result)
+    }
+
+    fn apply(&mut self, now: Time, message: Message) -> Result<Option<Notice>, Error> {
+        let withdrawn = matches!(message, Message::Withdrawn(..));
         let notice = match message {
-            Message::Cancelled(_) => {
-                self.active(peer)?.commit();
-                return Ok(None);
+            Message::WatchFull(name) => {
+                let i = self.interest_mut(&name)?;
+                i.watch = false;
+                i.install(None);
+                Notice::WatchFull(name)
             }
-            Message::Decision(name, owner) => {
-                let interest = self
-                    .names
-                    .get_mut(&name)
-                    .ok_or(Error::Unexpected("registration"))?;
-                let r = interest
+            Message::Withdrawn(name, start) | Message::Full(name, start) => {
+                let i = self.interest_mut(&name)?;
+                if i.start != start || i.registration.is_none() {
+                    return Ok(None);
+                }
+                if withdrawn {
+                    i.registration = None;
+                    i.install(None);
+                    Notice::Withdrawn(name)
+                } else {
+                    if i.registration.as_ref().is_some_and(|r| r.grant.is_some()) {
+                        return Err(Error::Unexpected("refusal of running service"));
+                    }
+                    i.registration = None;
+                    Notice::Full(name)
+                }
+            }
+            Message::Decision(name, start, owner, valid) => {
+                let process = self.process;
+                let i = self.interest_mut(&name)?;
+                // A recheck and the unsolicited retirement can cross.
+                if i.start != start || i.registration.is_none() {
+                    return Ok(None);
+                }
+                let r = i
                     .registration
                     .as_mut()
                     .ok_or(Error::Unexpected("decision"))?;
-                if owner.process == self.process {
-                    if r.address != owner.address
-                        || r.grant.is_some()
-                        || !interest.fence.accept(owner.process, owner.grant)
-                    {
+                if owner.process == process && owner.start == start {
+                    if r.address != owner.address || r.grant.is_some() {
                         return Err(Error::Unexpected("grant"));
                     }
+                    let sent = r.sent.ok_or(Error::Unexpected("unsolicited grant"))?;
+                    if now >= sent.after(valid) {
+                        // Received after the offer could have been superseded.
+                        // Retry the same attempt. Only a new check may activate it.
+                        r.pending = true;
+                        return Ok(None);
+                    }
+                    if !i.fence.accept(owner.process, owner.grant) {
+                        return Err(Error::Unexpected("obsolete grant"));
+                    }
                     r.grant = Some(owner.grant);
+                    if i.known.as_ref().is_some_and(|o| o != &owner) {
+                        i.install(None);
+                    }
                     Notice::Granted(name, owner.grant)
                 } else {
                     if r.grant.is_some_and(|g| g >= owner.grant) {
                         return Err(Error::Unexpected("retirement"));
                     }
                     let serving = r.grant.is_some();
-                    if !interest.fence.accept(owner.process, owner.grant) {
-                        if serving {
-                            return Err(Error::Unexpected("obsolete retirement"));
-                        }
-                        interest.registration = None;
-                        self.active(peer)?.commit();
-                        return Ok(Some(Notice::Stale(name)));
+                    if !i.fence.accept(owner.process, owner.grant) {
+                        return Err(Error::Unexpected("obsolete decision"));
                     }
-                    interest.registration = None;
-                    if interest.watch {
-                        interest.known = Some(owner.clone());
+                    i.registration = None;
+                    // A saved decision may identify a holder that has yet to
+                    // report after restart. Only a watch supplies a live route.
+                    if i.known.as_ref().is_some_and(|o| o != &owner) {
+                        i.install(None);
                     }
                     if serving {
                         Notice::Retired(name, owner)
@@ -215,26 +315,29 @@ impl Client {
                 }
             }
             Message::Current(name, owner) => {
-                let interest = self
-                    .names
-                    .get_mut(&name)
-                    .filter(|i| i.watch)
-                    .ok_or(Error::Unexpected("unwatched name"))?;
+                let i = self.interest_mut(&name)?;
+                if !i.watch {
+                    return Err(Error::Unexpected("unwatched name"));
+                }
                 if let Some(o) = &owner
-                    && !interest.fence.accept(o.process, o.grant)
+                    && !i.fence.accept(o.process, o.grant)
                 {
-                    // A recovering directory may not yet have heard our last owner.
-                    interest.known = None;
+                    i.install(None);
                     Notice::Stale(name)
                 } else {
-                    interest.known.clone_from(&owner);
+                    i.install(owner.clone());
                     Notice::Current(name, owner)
                 }
             }
             _ => return Err(Error::Unexpected("locator reply")),
         };
-        self.active(peer)?.commit();
         Ok(Some(notice))
+    }
+
+    fn interest_mut(&mut self, name: &str) -> Result<&mut Interest, Error> {
+        self.names
+            .get_mut(name)
+            .ok_or(Error::Unexpected("unknown interest"))
     }
 
     /// First replay, retransmission, heartbeat or session expiry.
@@ -263,7 +366,13 @@ impl Client {
                 if let Some(r) = &mut i.registration
                     && r.pending
                 {
-                    session.send(Message::Register(name.clone(), r.address.clone(), r.grant));
+                    session.send(Message::Register(
+                        name.clone(),
+                        r.address.clone(),
+                        i.start,
+                        r.grant,
+                    ));
+                    r.sent = Some(now);
                     r.pending = false;
                 }
                 if session.room() && i.pending {

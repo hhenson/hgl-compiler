@@ -4,15 +4,19 @@
 //! both ends with the same [`Peer`], drain `poll(now)` after each input, and
 //! call `tick` at the deadline. A close discards that session's traffic. The
 //! next session repeats registrations and lookups and takes a new snapshot
-//! of each watch. Register once per service per process start.
+//! of each watch. Each explicit registration starts a new implementation.
+//! Automatic retries keep its number within that process and name.
 //!
-//! A restart forgets the directory. Its caller reserves a strictly increasing
-//! epoch before starting it. This keeps even a grant issued after recovery
+//! A restart forgets live sessions and routes. Its caller reserves a strictly
+//! increasing epoch. This keeps even a grant issued after recovery
 //! above a missing owner's number. During collection we reconcile verified
-//! reports first and hold fresh claims and watch snapshots. A partitioned
+//! reports against [`History`] first and hold fresh claims and watch snapshots.
+//! The engine atomically saves each [`Action::Persist`] before acknowledging
+//! it. On restart pass the last committed history to [`Locator::recover`].
+//! No decision or watch change escapes ahead of its durable record. A partitioned
 //! owner can still serve old callers until they learn of a higher grant.
-//! A watch that sees only an older report returns [`Notice::Stale`] until
-//! the directory catches up. The engine owns authentication, durable epoch
+//! A retired report alone never supplies a route, even during collection.
+//! The engine owns authentication, durable epoch
 //! reservation, prior-grant verification and transport of direct checks.
 //! Use [`Fence`] at receivers. This alone cannot serialise external effects.
 //!
@@ -22,18 +26,31 @@
 //! arrival order and each gets its own check. Losing the locator never stops
 //! a service (owner, hgl_std#127, 26 Dec).
 //!
+//! A grant reply permits **starting** only before the earliest possible
+//! takeover. The locator gives at most one check interval, shortened to
+//! the remaining time of any check already running. The client measures
+//! it from sending the request, which precedes the decision. An expired
+//! reply triggers a recheck of the same attempt. This needs elapsed time
+//! advancing at the same rate (including pauses). Clock origins can differ.
+//! Keep the check interval across restarts. A running service never needs
+//! to renew this permission to continue.
+//!
 //! Discovery messages have per-session sequence numbers and cumulative
-//! acknowledgements. Retry gaps in order. A slow reader exhausting its window
+//! acknowledgements. Retry gaps in order. A change of owner breaks the old
+//! binding and drops its pending deliveries together with the cached route.
+//! A slow reader exhausting its window or missing the ack deadline
 //! loses just that session and must take a new snapshot. Names are bounded
 //! for the lifetime of each part. Settings are prototype values.
 
 mod client;
 mod directory;
+mod history;
 mod messages;
 
 use crate::{Error, Grant, ProcessId, SessionId, Time};
-pub use client::{Client, Notice};
+pub use client::{Client, Delivery, Notice};
 pub use directory::{Action, Locator};
+pub use history::{Attempt, History};
 use std::time::Duration;
 
 /// Limits and timings for both ends of discovery.
@@ -43,8 +60,12 @@ pub struct Settings {
     pub names: usize,
     /// Concurrent processes, also bounding claimants per name.
     pub peers: usize,
+    /// Retained attempt outcomes across all names and process starts.
+    pub attempts: usize,
     /// Unacknowledged messages per direction and session.
     pub window: usize,
+    /// Local deliveries waiting for core per watched name.
+    pub deliveries: usize,
     /// UTF-8 bytes in one service name or advertised endpoint.
     pub text: u32,
     /// Time to collect reports before new grants.
@@ -66,7 +87,9 @@ impl Default for Settings {
         Self {
             names: 256,
             peers: 32,
+            attempts: 16384,
             window: 512,
+            deliveries: 64,
             text: 512,
             collect: Duration::from_secs(20),
             spread: Duration::from_secs(2),
@@ -123,6 +146,8 @@ pub struct Peer {
 pub struct Owner {
     /// The serving process start.
     pub process: ProcessId,
+    /// Implementation start within the process and name.
+    pub start: u64,
     /// The locator's never-reused number.
     pub grant: Grant,
     /// The advertised endpoint.

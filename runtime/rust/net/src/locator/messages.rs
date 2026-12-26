@@ -2,14 +2,17 @@
 use super::{Error, Grant, Owner, Peer, ProcessId, Settings, Time, Traffic};
 use crate::wire::{Reader, Writer};
 use std::collections::VecDeque;
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
-    Register(String, String, Option<Grant>),
+    Register(String, String, u64, Option<Grant>),
     Watch(String),
-    Decision(String, Owner),
+    Decision(String, u64, Owner, Duration),
     Current(String, Option<Owner>),
-    Cancelled(String),
+    Full(String, u64),
+    Withdrawn(String, u64),
+    WatchFull(String),
 }
 
 fn text(r: &mut Reader<'_>, s: Settings) -> Result<String, Error> {
@@ -20,12 +23,14 @@ fn text(r: &mut Reader<'_>, s: Settings) -> Result<String, Error> {
 
 fn owner(r: &mut Reader<'_>, s: Settings) -> Result<Owner, Error> {
     let process = ProcessId(r.u128()?);
+    let start = r.u64()?;
     let grant = Grant(r.u64()?);
-    if grant.0 == 0 {
+    if grant.0 as u32 == 0 || start == 0 {
         return Err(Error::Malformed("grant"));
     }
     Ok(Owner {
         process,
+        start,
         grant,
         address: text(r, s)?,
     })
@@ -36,22 +41,32 @@ impl Message {
         let (tag, name) = match self {
             Self::Register(n, ..) => (2, n),
             Self::Watch(n) => (3, n),
-            Self::Decision(n, _) => (4, n),
+            Self::Decision(n, ..) => (4, n),
             Self::Current(n, Some(_)) => (5, n),
             Self::Current(n, None) => (6, n),
-            Self::Cancelled(n) => (9, n),
+            Self::Full(n, _) => (9, n),
+            Self::Withdrawn(n, _) => (10, n),
+            Self::WatchFull(n) => (11, n),
         };
         w.u8(tag);
         w.bytes(name.as_bytes());
         match self {
-            Self::Register(_, address, grant) => {
+            Self::Register(_, address, start, grant) => {
                 w.bytes(address.as_bytes());
+                w.u64(*start);
                 w.u64(grant.map_or(0, |g| g.0));
             }
-            Self::Decision(_, o) | Self::Current(_, Some(o)) => {
+            Self::Full(_, start) | Self::Withdrawn(_, start) => w.u64(*start),
+            Self::Decision(_, _, o, _) | Self::Current(_, Some(o)) => {
                 w.u128(o.process.0);
+                w.u64(o.start);
                 w.u64(o.grant.0);
                 w.bytes(o.address.as_bytes());
+                if let Self::Decision(_, start, _, valid) = self {
+                    w.u64(*start);
+                    w.u64(valid.as_secs());
+                    w.u32(valid.subsec_nanos());
+                }
             }
             _ => {}
         }
@@ -62,14 +77,29 @@ impl Message {
         Ok(match tag {
             2 => {
                 let address = text(r, s)?;
+                let start = r.u64()?;
+                if start == 0 {
+                    return Err(Error::Malformed("implementation start"));
+                }
                 let grant = r.u64()?;
-                Self::Register(name, address, (grant != 0).then_some(Grant(grant)))
+                Self::Register(name, address, start, (grant != 0).then_some(Grant(grant)))
             }
             3 => Self::Watch(name),
-            4 => Self::Decision(name, owner(r, s)?),
+            4 => {
+                let holder = owner(r, s)?;
+                let start = r.u64()?;
+                let secs = r.u64()?;
+                let nanos = r.u32()?;
+                if nanos >= 1_000_000_000 {
+                    return Err(Error::Malformed("activation interval"));
+                }
+                Self::Decision(name, start, holder, Duration::new(secs, nanos))
+            }
             5 => Self::Current(name, Some(owner(r, s)?)),
             6 => Self::Current(name, None),
-            9 => Self::Cancelled(name),
+            9 => Self::Full(name, r.u64()?),
+            10 => Self::Withdrawn(name, r.u64()?),
+            11 => Self::WatchFull(name),
             _ => return Err(Error::Malformed("locator message")),
         })
     }
@@ -82,6 +112,7 @@ pub(super) struct Check {
     pub nonce: u64,
     pub name: String,
     pub process: ProcessId,
+    pub start: u64,
     pub grant: Grant,
 }
 
@@ -93,6 +124,7 @@ impl Check {
         w.u64(self.nonce);
         w.bytes(self.name.as_bytes());
         w.u128(self.process.0);
+        w.u64(self.start);
         w.u64(self.grant.0);
         w.finish()
     }
@@ -107,6 +139,7 @@ impl Check {
             nonce: r.u64()?,
             name: text(&mut r, s)?,
             process: ProcessId(r.u128()?),
+            start: r.u64()?,
             grant: Grant(r.u64()?),
         };
         r.end()?;
@@ -119,6 +152,7 @@ struct Pending {
     seq: u64,
     message: Message,
     retry: Option<Time>,
+    break_at: Option<Time>,
 }
 
 #[derive(Clone, Debug)]
@@ -150,7 +184,13 @@ impl Session {
     }
 
     pub fn expired(&self, now: Time) -> bool {
-        self.closing || now >= self.dead
+        self.closing
+            || now >= self.dead
+            || self
+                .queue
+                .front()
+                .and_then(|p| p.break_at)
+                .is_some_and(|end| now >= end)
     }
 
     pub fn activity(&mut self, now: Time, inbound: bool) -> Result<(), Error> {
@@ -169,19 +209,6 @@ impl Session {
         self.queue.len() < self.settings.window && !self.closing
     }
 
-    // If the grant reply was lost, fill its slot without activating the
-    // retired owner. If just its ack was lost, the receiver already skipped
-    // past this slot. Either way the new decision must follow in order.
-    pub fn retire(&mut self, name: &str, old: &Owner, next: &Owner) {
-        for pending in &mut self.queue {
-            if matches!(&pending.message,Message::Decision(n,o) if n == name && o == old) {
-                pending.message = Message::Cancelled(name.to_owned());
-                pending.retry = pending.retry.map(|_| Time::default());
-            }
-        }
-        self.send(Message::Decision(name.to_owned(), next.clone()));
-    }
-
     pub fn send(&mut self, message: Message) {
         let Some(seq) = self.sent.checked_add(1).filter(|_| self.room()) else {
             self.closing = true;
@@ -192,13 +219,15 @@ impl Session {
             seq,
             message,
             retry: None,
+            break_at: None,
         });
     }
 
     pub fn deadline(&self) -> Time {
         self.queue
             .iter()
-            .filter_map(|p| p.retry)
+            .flat_map(|p| [p.retry, p.break_at])
+            .flatten()
             .fold(self.dead.min(self.beat), Time::min)
     }
 
@@ -220,6 +249,10 @@ impl Session {
         if let Some(p) = next {
             w.u64(p.seq);
             p.message.write(&mut w);
+            // Even a lost final change must break discovery if unrelated
+            // traffic keeps the heartbeat alive but no ack ever arrives.
+            p.break_at
+                .get_or_insert_with(|| now.after(self.settings.dead));
             p.retry = Some(now.after(self.settings.retry));
         } else {
             w.u64(0);
