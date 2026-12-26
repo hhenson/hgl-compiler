@@ -117,6 +117,8 @@ std::string written_order(const T& left, const T& right) {
 /// The result of a row's operation on its operands, or the name that the table
 /// gives its failure.
 std::string result_of(const std::string& operation, const std::string& left, const std::string& right) {
+    const bool unary = operation == "negate" || operation == "date_in_utc" || operation == "datetime_date";
+    REQUIRE(right.empty() == unary);
     const auto count = [](const std::string& text) { return i64{std::stoll(text)}; };
     const auto real = [](const std::string& text) { return std::bit_cast<f64>(std::stoull(text, nullptr, 16)); };
     const auto time = [&](const std::string& text) { return duration{count(text)}; };

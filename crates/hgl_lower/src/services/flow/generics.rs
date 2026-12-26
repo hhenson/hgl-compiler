@@ -4,10 +4,11 @@
 use std::borrow::Cow;
 
 use hgl_analyser::hir::{
-    BinaryOperator, Expr, ExprKind, NodeMut, Stmt, UnaryOperator, Value, ValueCategory,
-    walk_statement_nodes_mut,
+    Expr, ExprKind, NodeMut, Stmt, Value, ValueCategory, walk_statement_nodes_mut,
 };
-use hgl_analyser::{Argument as GenericArgument, Constant, ConstantValue, Detail, Program, Type};
+use hgl_analyser::{
+    Argument as GenericArgument, Constant, ConstantValue, Detail, Program, Type, substitute_within,
+};
 use hgl_diagnostics::Location;
 
 use super::Id;
@@ -17,12 +18,8 @@ use super::Id;
 /// deterministic without requiring `Ord` on [`Location`].
 #[derive(Debug, Clone, Default)]
 pub(super) struct Generics {
-    /// Known concrete constant values, keyed by the generic parameter's
-    /// declaration location.
-    values: Vec<(Location, ConstantValue)>,
-    /// Known concrete types, keyed by the generic parameter's declaration
-    /// location.
-    types: Vec<(Location, Type)>,
+    /// Known arguments keyed by the generic parameter's declaration location.
+    arguments: Vec<(Location, GenericArgument)>,
 }
 
 impl Generics {
@@ -45,7 +42,13 @@ impl Generics {
             match argument {
                 GenericArgument::Constant(constant) => {
                     if let Some(value) = outer.resolve_constant(&constant.value) {
-                        found.values.push((parameter.at, value));
+                        found.arguments.push((
+                            parameter.at,
+                            GenericArgument::Constant(Constant {
+                                text: constant.text.clone(),
+                                value,
+                            }),
+                        ));
                     }
                 }
                 GenericArgument::Type(ty) => {
@@ -54,7 +57,9 @@ impl Generics {
                         resolved,
                         Type::Parameter { .. } | Type::Unknown | Type::PackMember { .. }
                     ) {
-                        found.types.push((parameter.at, resolved));
+                        found
+                            .arguments
+                            .push((parameter.at, GenericArgument::Type(resolved)));
                     }
                 }
                 GenericArgument::NoResult => {}
@@ -66,125 +71,64 @@ impl Generics {
     /// Drops every known generic substitution, used when recursion passes
     /// [`super::KNOWN_DEPTH`].
     pub(super) fn clear(&mut self) {
-        self.values.clear();
-        self.types.clear();
+        self.arguments.clear();
     }
 
     /// True where no generic parameter has a known substitution.
     pub(super) fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.types.is_empty()
+        self.arguments.is_empty()
     }
 
     fn value(&self, at: Location) -> Option<&ConstantValue> {
-        self.values
+        self.arguments
             .iter()
-            .find_map(|(declared, value)| (*declared == at).then_some(value))
-    }
-
-    fn ty(&self, at: Location) -> Option<&Type> {
-        self.types
-            .iter()
-            .find_map(|(declared, ty)| (*declared == at).then_some(ty))
+            .find_map(|(declared, argument)| match argument {
+                GenericArgument::Constant(constant) if *declared == at => Some(&constant.value),
+                _ => None,
+            })
     }
 
     /// Deterministic cache key for [`super::Key`].
     pub(super) fn key(&self, program: &Program) -> Vec<(Location, String)> {
-        let values = self
-            .values
+        self.arguments
             .iter()
-            .map(|(at, value)| (*at, format!("v:{value:?}")));
-        let types = self.types.iter().map(|(at, ty)| {
-            let text =
-                crate::canonical::canonical(program, ty).unwrap_or_else(|| format!("{ty:?}"));
-            (*at, format!("t:{text}"))
-        });
-        values.chain(types).collect()
+            .filter_map(|(at, argument)| {
+                let text = match argument {
+                    GenericArgument::Constant(constant) => format!("v:{:?}", constant.value),
+                    GenericArgument::Type(ty) => {
+                        let text = crate::canonical::canonical(program, ty)
+                            .unwrap_or_else(|| format!("{ty:?}"));
+                        format!("t:{text}")
+                    }
+                    GenericArgument::NoResult => return None,
+                };
+                Some((*at, text))
+            })
+            .collect()
     }
 
-    /// Resolves `value` to a concrete constant when every generic parameter it
-    /// mentions is known in `self`.
+    /// Resolves a known value using the analyser's constant rules (EXPR-6, GEN-8).
     pub(super) fn resolve_constant(&self, value: &ConstantValue) -> Option<ConstantValue> {
-        match value {
-            ConstantValue::Int(_)
-            | ConstantValue::Float(_)
-            | ConstantValue::Bool(_)
-            | ConstantValue::Str(_)
-            | ConstantValue::Null
-            | ConstantValue::Duration(_)
-            | ConstantValue::Tenor(_)
-            | ConstantValue::Temporal(_)
-            | ConstantValue::Member(_) => Some(value.clone()),
-            ConstantValue::List(items) => {
-                let items: Option<Vec<_>> = items
-                    .iter()
-                    .map(|item| self.resolve_constant(item))
-                    .collect();
-                Some(ConstantValue::List(items?))
-            }
-            ConstantValue::Tuple(items) => {
-                let items: Option<Vec<_>> = items
-                    .iter()
-                    .map(|item| self.resolve_constant(item))
-                    .collect();
-                Some(ConstantValue::Tuple(items?))
-            }
-            ConstantValue::Parameter { at, .. } => self.value(*at).cloned(),
-            ConstantValue::Unary(operator, inner) => {
-                fold_unary(*operator, self.resolve_constant(inner)?)
-            }
-            ConstantValue::Binary(operator, left, right) => fold_binary(
-                *operator,
-                self.resolve_constant(left)?,
-                self.resolve_constant(right)?,
-            ),
-            ConstantValue::RangeLength(lower, upper) => {
-                let (ConstantValue::Int(lower), ConstantValue::Int(upper)) =
-                    (self.resolve_constant(lower)?, self.resolve_constant(upper)?)
-                else {
-                    return None;
-                };
-                let length = if lower < upper {
-                    i64::try_from(lower.abs_diff(upper)).ok()?
-                } else {
-                    0
-                };
-                Some(ConstantValue::Int(length))
-            }
-            _ => None,
-        }
+        value.known_after_substitution(&|at| self.value(at).cloned())
     }
 
-    /// Resolves top-level generic type parameters and fixed-list sizes in `ty`.
-    pub(super) fn resolve_type<'t>(&'t self, ty: &'t Type) -> Cow<'t, Type> {
-        if self.is_empty() {
+    /// Substitutes known generic types and fixed extents throughout `ty` (GEN-2).
+    pub(super) fn resolve_type<'t>(&self, ty: &'t Type) -> Cow<'t, Type> {
+        if self.is_empty() || matches!(ty, Type::Scalar(_) | Type::Unknown) {
             return Cow::Borrowed(ty);
         }
-        match ty {
-            Type::Parameter { at, .. } => match self.ty(*at) {
-                Some(resolved) => Cow::Borrowed(resolved),
-                None => Cow::Borrowed(ty),
-            },
-            Type::List {
-                element,
-                size: Some(size),
-            } => match self.resolve_constant(&size.value) {
-                Some(value) => Cow::Owned(Type::List {
-                    element: element.clone(),
-                    size: Some(Constant {
-                        value,
-                        ..size.clone()
-                    }),
-                }),
-                None => Cow::Borrowed(ty),
-            },
-            _ => Cow::Borrowed(ty),
-        }
+        let bindings: Vec<_> = self
+            .arguments
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Cow::Owned(substitute_within(ty, &bindings))
     }
 
     /// Replaces any [`ExprKind::GenericValue`] in `expr` whose parameter has a
     /// known value in `self` so constant evaluation can fold it.
     pub(super) fn substitute_expr<'e>(&self, program: &Program, expr: &'e Expr) -> Cow<'e, Expr> {
-        if self.values.is_empty() {
+        if self.is_empty() {
             return Cow::Borrowed(expr);
         }
         let mut mentions = false;
@@ -205,9 +149,13 @@ impl Generics {
             };
             if let ExprKind::GenericValue { at, .. } = &part.kind
                 && let Some(value) = self.value(*at)
-                && let Some(kind) = constant_expr_kind(program, value, &part.ty, part.at)
             {
-                part.kind = kind;
+                // EXPR-7: the constant reader needs the concrete aggregate type.
+                let ty = self.resolve_type(&part.ty);
+                if let Some(value) = constant_expr(program, value, ty.into_owned(), part.at) {
+                    part.kind = value.kind;
+                    part.ty = value.ty;
+                }
             }
         });
         let [Stmt::Expr(owned)] = statements else {
@@ -217,102 +165,42 @@ impl Generics {
     }
 }
 
-/// Folds a unary constant operator over a resolved operand using HGL's
-/// arithmetic rules (NUM-1, NUM-2).
-fn fold_unary(operator: UnaryOperator, operand: ConstantValue) -> Option<ConstantValue> {
-    match (operator, operand) {
-        (UnaryOperator::Negate, ConstantValue::Int(value)) => {
-            hgl_value_rules::negate(value).ok().map(ConstantValue::Int)
-        }
-        (UnaryOperator::Negate, ConstantValue::Float(value)) => Some(ConstantValue::Float(-value)),
-        (UnaryOperator::Not, ConstantValue::Bool(value)) => Some(ConstantValue::Bool(!value)),
-        _ => None,
+/// Converts a known constant to the typed HIR read by constant evaluation.
+fn constant_expr(
+    program: &Program,
+    value: &ConstantValue,
+    mut ty: Type,
+    at: Location,
+) -> Option<Expr> {
+    if matches!(
+        ty,
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+    ) {
+        ty = value.inferred_type(program).unwrap_or_else(|| match value {
+            ConstantValue::List(_) => Type::List {
+                element: Box::new(Type::Unknown),
+                size: None,
+            },
+            ConstantValue::Tuple(items) => Type::Tuple(vec![Type::Unknown; items.len()]),
+            _ => ty,
+        });
     }
+    // A present aggregate has a payload the constant reader can project.
+    if matches!(value, ConstantValue::List(_) | ConstantValue::Tuple(_))
+        && let Type::Nullable(payload) = ty
+    {
+        ty = *payload;
+    }
+    let kind = constant_expr_kind(program, value, &ty, at)?;
+    Some(Expr {
+        kind,
+        ty,
+        at,
+        category: ValueCategory::Value,
+        widened: false,
+    })
 }
 
-/// Folds a binary constant operator over two resolved operands using HGL's
-/// arithmetic rules (NUM-1, NUM-2, NUM-3, NUM-12).
-fn fold_binary(
-    operator: BinaryOperator,
-    left: ConstantValue,
-    right: ConstantValue,
-) -> Option<ConstantValue> {
-    let finite_or_inf = |value: f64| (!value.is_nan()).then_some(ConstantValue::Float(value));
-    match (operator, left, right) {
-        (BinaryOperator::Add, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            hgl_value_rules::add(a, b).ok().map(ConstantValue::Int)
-        }
-        (BinaryOperator::Subtract, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            hgl_value_rules::subtract(a, b).ok().map(ConstantValue::Int)
-        }
-        (BinaryOperator::Multiply, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            hgl_value_rules::multiply(a, b).ok().map(ConstantValue::Int)
-        }
-        (BinaryOperator::Divide, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            finite_or_inf(hgl_value_rules::divide(a, b))
-        }
-        (BinaryOperator::FloorDivide, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            hgl_value_rules::floor_divide(a, b)
-                .ok()
-                .map(ConstantValue::Int)
-        }
-        (BinaryOperator::Modulo, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            hgl_value_rules::modulo(a, b).ok().map(ConstantValue::Int)
-        }
-        (BinaryOperator::Add, ConstantValue::Float(a), ConstantValue::Float(b)) => {
-            finite_or_inf(a + b)
-        }
-        (BinaryOperator::Subtract, ConstantValue::Float(a), ConstantValue::Float(b)) => {
-            finite_or_inf(a - b)
-        }
-        (BinaryOperator::Multiply, ConstantValue::Float(a), ConstantValue::Float(b)) => {
-            finite_or_inf(a * b)
-        }
-        (BinaryOperator::Divide, ConstantValue::Float(a), ConstantValue::Float(b)) => {
-            finite_or_inf(a / b)
-        }
-        (BinaryOperator::FloorDivide, ConstantValue::Float(a), ConstantValue::Float(b)) => {
-            finite_or_inf(hgl_value_rules::floor_divide_f64(a, b))
-        }
-        (BinaryOperator::Modulo, ConstantValue::Float(a), ConstantValue::Float(b)) => {
-            finite_or_inf(hgl_value_rules::modulo_f64(a, b))
-        }
-        (BinaryOperator::Equal, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            Some(ConstantValue::Bool(a == b))
-        }
-        (BinaryOperator::NotEqual, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            Some(ConstantValue::Bool(a != b))
-        }
-        (BinaryOperator::Less, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            Some(ConstantValue::Bool(a < b))
-        }
-        (BinaryOperator::LessEqual, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            Some(ConstantValue::Bool(a <= b))
-        }
-        (BinaryOperator::Greater, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            Some(ConstantValue::Bool(a > b))
-        }
-        (BinaryOperator::GreaterEqual, ConstantValue::Int(a), ConstantValue::Int(b)) => {
-            Some(ConstantValue::Bool(a >= b))
-        }
-        (BinaryOperator::Equal, ConstantValue::Bool(a), ConstantValue::Bool(b)) => {
-            Some(ConstantValue::Bool(a == b))
-        }
-        (BinaryOperator::NotEqual, ConstantValue::Bool(a), ConstantValue::Bool(b)) => {
-            Some(ConstantValue::Bool(a != b))
-        }
-        (BinaryOperator::And, ConstantValue::Bool(a), ConstantValue::Bool(b)) => {
-            Some(ConstantValue::Bool(a && b))
-        }
-        (BinaryOperator::Or, ConstantValue::Bool(a), ConstantValue::Bool(b)) => {
-            Some(ConstantValue::Bool(a || b))
-        }
-        _ => None,
-    }
-}
-
-/// Converts a concrete [`ConstantValue`] into the HIR [`ExprKind`] that
-/// constant evaluation reads.
 fn constant_expr_kind(
     program: &Program,
     value: &ConstantValue,
@@ -350,15 +238,7 @@ fn constant_expr_kind(
             };
             let entries = items
                 .iter()
-                .map(|item| {
-                    Some(Expr {
-                        kind: constant_expr_kind(program, item, element, at)?,
-                        ty: element.clone(),
-                        at,
-                        category: ValueCategory::Value,
-                        widened: false,
-                    })
-                })
+                .map(|item| constant_expr(program, item, element.clone(), at))
                 .collect::<Option<Vec<_>>>()?;
             Some(ExprKind::Sequence(entries))
         }
@@ -372,17 +252,224 @@ fn constant_expr_kind(
                 .enumerate()
                 .map(|(index, item)| {
                     let part_ty = parts.get(index).cloned().unwrap_or(Type::Unknown);
-                    Some(Expr {
-                        kind: constant_expr_kind(program, item, &part_ty, at)?,
-                        ty: part_ty,
-                        at,
-                        category: ValueCategory::Value,
-                        widened: false,
-                    })
+                    constant_expr(program, item, part_ty, at)
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(ExprKind::Tuple(entries))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_analyser::Scalar;
+    use hgl_source::{SourceMap, Span};
+
+    fn argument(value: ConstantValue) -> GenericArgument {
+        GenericArgument::Constant(Constant {
+            text: String::new(),
+            value,
+        })
+    }
+
+    /// GEN-8, EXPR-7, NUM-2, OPS-1 and OPS-2: a forwarded generic
+    /// argument uses the same operations as a written constant.
+    #[test]
+    fn forwarded_constants_use_the_analyser_operations() {
+        use ConstantValue as V;
+        use hgl_analyser::hir::BinaryOperator as Op;
+
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "K").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let parameter = || {
+            Box::new(V::Parameter {
+                name: "K".into(),
+                at,
+            })
+        };
+        for (given, operator, right, expected) in [
+            (
+                V::Str("on".into()),
+                Op::Equal,
+                V::Str("on".into()),
+                V::Bool(true),
+            ),
+            (
+                V::Str("on".into()),
+                Op::Less,
+                V::Str("up".into()),
+                V::Bool(true),
+            ),
+            (
+                V::Str("on".into()),
+                Op::Add,
+                V::Str("_v2".into()),
+                V::Str("on_v2".into()),
+            ),
+            (V::Float(0.5), Op::Greater, V::Float(0.0), V::Bool(true)),
+            (V::Int(1), Op::Add, V::Float(0.5), V::Float(1.5)),
+            (V::Duration(1), Op::Greater, V::Duration(0), V::Bool(true)),
+            (V::Duration(1), Op::Add, V::Duration(2), V::Duration(3)),
+        ] {
+            let generics = Generics {
+                arguments: vec![(at, argument(given))],
+            };
+            let forwarded = V::Binary(operator, parameter(), Box::new(right));
+            let value = generics
+                .resolve_constant(&forwarded)
+                .expect("known constant");
+            assert_eq!(value.same(&expected), Some(true), "{value:?}");
+        }
+        for given in [
+            V::List(vec![V::Bool(true), V::Bool(false)]),
+            V::Tuple(vec![V::Bool(true), V::Bool(false)]),
+        ] {
+            let generics = Generics {
+                arguments: vec![(at, argument(given))],
+            };
+            let forwarded = V::Entry(parameter(), Box::new(V::Int(0)));
+            assert!(matches!(
+                generics.resolve_constant(&forwarded),
+                Some(V::Bool(true))
+            ));
+        }
+    }
+
+    /// EXPR-7, GEN-13: a generic value's type argument determines how the
+    /// constant reader reads the aggregate before indexing it.
+    #[test]
+    fn a_generic_typed_aggregate_keeps_its_concrete_type() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "T XS").unwrap();
+        let type_at = Location::new(file, Span::new(0, 1));
+        let value_at = Location::new(file, Span::new(2, 4));
+        let boolean = Type::Scalar(Scalar::Bool);
+        let expr = |kind, ty| Expr {
+            kind,
+            ty,
+            at: value_at,
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let parameter = Type::Parameter {
+            name: "T".into(),
+            at: type_at,
+        };
+        let list = |element| Type::List {
+            element: Box::new(element),
+            size: None,
+        };
+        let yes = || ConstantValue::Bool(true);
+        let booleans = || ConstantValue::List(vec![yes()]);
+        let string = Type::Scalar(Scalar::Str);
+        let program = Program::default();
+        let outer = Generics {
+            arguments: vec![(type_at, GenericArgument::Type(list(boolean.clone())))],
+        };
+        let forwarded = list(Type::Nullable(Box::new(parameter.clone())));
+        assert_eq!(
+            outer.resolve_type(&forwarded).into_owned(),
+            list(Type::Nullable(Box::new(list(boolean.clone())))),
+        );
+        for (declared, given_type, value, positions, result, expected) in [
+            (
+                parameter.clone(),
+                list(boolean.clone()),
+                booleans(),
+                &[0][..],
+                boolean.clone(),
+                yes(),
+            ),
+            (
+                parameter.clone(),
+                Type::Tuple(vec![boolean.clone()]),
+                ConstantValue::Tuple(vec![yes()]),
+                &[0][..],
+                boolean.clone(),
+                yes(),
+            ),
+            (
+                list(parameter.clone()),
+                list(boolean.clone()),
+                ConstantValue::List(vec![booleans()]),
+                &[0, 0][..],
+                boolean.clone(),
+                yes(),
+            ),
+            (
+                Type::Tuple(vec![Type::Nullable(Box::new(parameter)), boolean.clone()]),
+                list(boolean.clone()),
+                ConstantValue::Tuple(vec![booleans(), yes()]),
+                &[1][..],
+                boolean.clone(),
+                yes(),
+            ),
+            (
+                Type::Unknown,
+                Type::Unknown,
+                booleans(),
+                &[0][..],
+                boolean.clone(),
+                yes(),
+            ),
+            (
+                Type::Unknown,
+                Type::Unknown,
+                ConstantValue::Tuple(vec![booleans(), yes()]),
+                &[1][..],
+                boolean,
+                yes(),
+            ),
+            (
+                Type::Unknown,
+                Type::Unknown,
+                ConstantValue::Str("on".into()),
+                &[0][..],
+                string,
+                ConstantValue::Str("o".into()),
+            ),
+        ] {
+            let generics = Generics {
+                arguments: vec![
+                    (value_at, argument(value)),
+                    (type_at, GenericArgument::Type(given_type)),
+                ],
+            };
+            let mut indexed = expr(
+                ExprKind::GenericValue {
+                    name: "XS".into(),
+                    at: value_at,
+                },
+                declared,
+            );
+            for (step, &position) in positions.iter().enumerate() {
+                let ty = if step + 1 == positions.len() {
+                    result.clone()
+                } else {
+                    Type::Unknown
+                };
+                indexed = expr(
+                    ExprKind::Index {
+                        base: Box::new(indexed),
+                        index: Box::new(expr(
+                            ExprKind::Literal(Value::Int(position)),
+                            Type::Scalar(Scalar::I64),
+                        )),
+                    },
+                    ty,
+                );
+            }
+            let substituted = generics.substitute_expr(&program, &indexed);
+            let known = program
+                .known_value(&substituted, &[])
+                .expect("known projection");
+            let ExprKind::Literal(value) = known.kind else {
+                panic!("expected a literal, got {:?}", known.kind);
+            };
+            assert_eq!(ConstantValue::from(value).same(&expected), Some(true));
+        }
     }
 }
