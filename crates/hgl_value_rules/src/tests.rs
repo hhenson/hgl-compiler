@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// Dates, times and durations.
 mod numbers;
+/// Dates, times and durations.
 mod temporal;
 mod tenors;
 /// The texts, and what `write` writes.
@@ -14,6 +14,15 @@ mod text;
 /// says what a row is. `include_str!` puts its text in the test program,
 /// which then runs with no checkout.
 const CASES: &str = include_str!("../../../runtime/hgraph/tests/scalar_cases.inc");
+
+/// ERR-15, NUM-2, NUM-3, OPS-7 and TEN-2 give these execution error codes.
+#[test]
+fn native_faults_have_catalogued_codes() {
+    assert_eq!(Fault::OutOfRange.code(), "numeric.out_of_range");
+    assert_eq!(Fault::ZeroDivisor.code(), "numeric.division_by_zero");
+    assert_eq!(Fault::InvalidConversion.code(), "convert.invalid");
+    assert_eq!(Fault::MixedTenorUnits.code(), "tenor.mixed_units");
+}
 
 /// An operand or a result of a row that is an `i64`.
 fn whole(text: &str) -> i64 {

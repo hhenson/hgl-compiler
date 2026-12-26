@@ -1,87 +1,182 @@
-//! The table of [`super::NATIVES`] against core, and the node of a lifted call as
-//! text. `crates/hgl_rust_driver` compiles and runs such nodes with Cargo.
+//! The Rust target's native table against pinned core, and the node of a lifted
+//! call as text. `crates/hgl_rust_driver` compiles and runs such nodes with Cargo.
 
-use super::{
-    Native, Policy, later,
-    numbers::{self, WRITTEN as NATIVES},
-    temporal, tenors, text,
-};
+use std::collections::BTreeSet;
+
+use hgl_analyser::{CORE_FILES, DeclarationKind, Detail, ParsedFile, Program, analyse};
+use hgl_diagnostics::{Diagnostics, render};
+use hgl_lexer::{TokenKind, lex};
+use hgl_parser::{Entry, Limits, parse};
+use hgl_source::SourceMap;
+
+use super::{Native, Policy, later, numbers, temporal, tenors, text};
 use crate::program::FAILED;
 use crate::tests::{module, written};
 
-/// The declaration of the candidate of `native`, as core writes it.
-fn declaration(native: &Native) -> String {
-    let zero = match native.policy {
-        Policy::Zero(zero) => zero,
-        _ => None,
-    };
-    let zero = zero.map(|zero| format!("<const zero: ZeroPolicy = .{zero}>"));
-    let names: &[&str] = match native.parameters.len() {
-        1 => &["value"],
-        _ => &["lhs", "rhs"],
-    };
-    let parameters = names.iter().zip(native.parameters);
-    let parameters = parameters.map(|(name, ty)| format!("{name}: {}", ty));
-    format!(
-        "native impl const fn {}{}({}) -> {}",
-        native.name,
-        zero.unwrap_or_default(),
-        parameters.collect::<Vec<_>>().join(", "),
-        native.result,
-    )
+/// Read pinned core with the same parser and analyser as a program. The
+/// analyser's bundled-core check keeps `CORE_FILES` in sync with the pin.
+fn core() -> Program {
+    let mut diagnostics = Diagnostics::new();
+    let mut sources = SourceMap::new();
+    let files = CORE_FILES.map(|(name, source)| {
+        let file = sources.add(name, source).unwrap();
+        let tokens = lex(&sources, file, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        ParsedFile::new(file, &tree).with_source(sources.file(file).clone())
+    });
+    let program = analyse(&files, &mut diagnostics);
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    program
 }
 
-/// NATIVE-1: every entry is a native candidate of core, with the default policy it
-/// declares, and core has no other of these names over `i64` and `f64` alone. The
-/// other policies of one candidate stand in its `requires`, and `.error` is that of
-/// a candidate with no default.
+/// Normalize whitespace and comments without changing literals or token
+/// boundaries. Keep constraints because two declarations can share a signature.
+fn declaration_tokens(source: &str) -> Vec<String> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("declaration.hgl", source).unwrap();
+    lex(&sources, file, &mut Diagnostics::new())
+        .into_iter()
+        .filter(|token| !token.kind.is_trivia() && token.kind != TokenKind::Newline)
+        .map(|token| source[token.span.range()].to_owned())
+        .collect()
+}
+
+/// Check that a written body names a policy parameter of the declaration
+/// and a member used in its signature or constraint.
+fn has_policy(native: &Native, tokens: &[String]) -> bool {
+    let (name, ty, member) = match native.policy {
+        Policy::None => {
+            return !tokens
+                .windows(2)
+                .any(|pair| pair == ["const", "zero"] || pair == ["const", "invalid"]);
+        }
+        Policy::Zero(member) => ("zero", "ZeroPolicy", member),
+        Policy::Invalid(member) => ("invalid", "InvalidPolicy", member),
+    };
+    tokens
+        .windows(4)
+        .any(|part| part == ["const", name, ":", ty])
+        && member.is_some_and(|member| tokens.windows(2).any(|part| part == [".", member]))
+}
+
+/// NATIVE-1, NATIVE-3: every native function in the pinned native parts occurs
+/// once in the inventory. One declaration may have bodies for several
+/// policy members (NUM-3, NUM-12, OPS-7, OPS-8).
 #[test]
 fn every_entry_is_a_native_candidate_of_core() {
-    for rows in [
-        numbers::DEFERRED,
-        text::DEFERRED,
-        temporal::DEFERRED,
-        tenors::DEFERRED,
-        later::DEFERRED,
-    ] {
-        assert!(rows.iter().all(|(_, reason)| !reason.is_empty()));
-    }
-    let mut files = hgl_analyser::CORE_FILES.iter();
-    let core = files.find(|(name, _)| name.ends_with("native/scalar_operators.hgl"));
-    let (_, core) = core.unwrap();
-    // A declaration that core writes over more lines is one line here.
-    let core = core.replace("(\n    ", "(").replace(",\n    ", ", ");
-    let core = core.replace(",\n)", ")");
-    let ours = |line: &&str| {
-        let Some(rest) = line.strip_prefix("native impl const fn ") else {
-            return false;
+    let program = core();
+    let core = &program.modules[program.core().unwrap()];
+    let mut declarations = Vec::new();
+    let mut declared = BTreeSet::new();
+    for (item, detail) in core.declarations.iter().zip(&core.details) {
+        if !matches!(
+            item.kind,
+            DeclarationKind::NativeCandidate(..)
+                | DeclarationKind::NativeFunction(_)
+                | DeclarationKind::NativeCandidateImplementation(_)
+                | DeclarationKind::NativeImplementation(_)
+        ) {
+            continue;
+        }
+        let source = program.source(item.at.file).unwrap();
+        if !source.name().starts_with("<core>/native/") {
+            continue;
+        }
+        let Detail::Callable(signature) = detail else {
+            panic!("no signature for {}", item.name);
         };
-        let name = rest.split(['<', '(']).next().unwrap();
-        let types = rest
-            .split_once('(')
-            .unwrap()
-            .1
-            .split(") -> ")
-            .next()
-            .unwrap();
-        let numbers = types.split(", ").all(|parameter| {
-            let ty = parameter.split(": ").nth(1);
-            ["i64", "f64"].map(Some).contains(&ty)
-        });
-        let no_default = rest.contains("ZeroPolicy>");
-        NATIVES.iter().any(|native| native.name == name) && numbers && !no_default
-    };
-    let mut declared: Vec<_> = core.lines().filter(ours).map(str::to_string).collect();
-    let mut entries: Vec<_> = NATIVES.iter().map(declaration).collect();
-    declared.sort();
-    entries.sort();
-    assert_eq!(entries, declared);
-    assert_eq!(entries.len(), 24);
-    // The Rust names each parameter, and makes an `i64` beside an `f64` one (NUM-1).
-    for native in NATIVES {
-        let mixed = native.parameters.contains(&"i64") && native.parameters.contains(&"f64");
-        assert_eq!(native.rust.contains(" as f64"), mixed, "{native:?}");
+        let tokens = declaration_tokens(source.slice(item.span()));
+        let parameters: Vec<_> = signature
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty.to_string())
+            .collect();
+        let result = signature.result.as_ref().map(ToString::to_string);
+        assert!(
+            declared.insert(tokens.clone()),
+            "duplicate declaration: {}",
+            tokens.join(" ")
+        );
+        declarations.push((&item.name, parameters, result, tokens));
     }
+
+    let mut accounted = BTreeSet::new();
+    for (name, written, deferred) in [
+        ("numbers", numbers::WRITTEN, numbers::DEFERRED),
+        ("text", text::WRITTEN, text::DEFERRED),
+        ("temporal", temporal::WRITTEN, temporal::DEFERRED),
+        ("tenors", tenors::WRITTEN, tenors::DEFERRED),
+        ("later", later::WRITTEN, later::DEFERRED),
+    ] {
+        let mut implemented = BTreeSet::new();
+        for (index, native) in written.iter().enumerate() {
+            let matches: Vec<_> = declarations
+                .iter()
+                .filter(|(name, parameters, result, tokens)| {
+                    native.name == *name
+                        && native.parameters == *parameters
+                        && Some(native.result) == result.as_deref()
+                        && has_policy(native, tokens)
+                })
+                .collect();
+            let [(_, _, _, key)] = matches.as_slice() else {
+                panic!(
+                    "expected one declaration for {native:?}, found {}",
+                    matches.len()
+                );
+            };
+            assert!(
+                !written[..index].iter().any(|other| {
+                    other.name == native.name
+                        && other.parameters == native.parameters
+                        && other.result == native.result
+                        && other.policy == native.policy
+                }),
+                "duplicate Rust body: {native:?}",
+            );
+            implemented.insert(key.clone());
+        }
+        println!(
+            "{name}: {} written, {} deferred",
+            implemented.len(),
+            deferred.len()
+        );
+        for key in implemented {
+            assert!(
+                accounted.insert(key.clone()),
+                "duplicate row: {}",
+                key.join(" ")
+            );
+        }
+        for (declaration, reason) in deferred {
+            assert!(!reason.trim().is_empty(), "missing reason: {declaration}");
+            let key = declaration_tokens(declaration);
+            assert!(accounted.insert(key), "duplicate row: {declaration}");
+        }
+    }
+    let missing: Vec<_> = declared
+        .difference(&accounted)
+        .map(|key| key.join(" "))
+        .collect();
+    let stale: Vec<_> = accounted
+        .difference(&declared)
+        .map(|key| key.join(" "))
+        .collect();
+    assert!(
+        missing.is_empty() && stale.is_empty(),
+        "missing rows: {missing:#?}\nstale rows: {stale:#?}"
+    );
 }
 
 /// FN-6, FN-11: the node of `x * y + 1`, whole. Each has every connection as an
