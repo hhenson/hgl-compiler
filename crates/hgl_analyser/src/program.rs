@@ -186,6 +186,9 @@ pub struct Program {
     /// do not judge it again (ERR-9). A `RefCell` lets the typer, which
     /// holds the program by shared reference, record one.
     pub(crate) rejected_instances: std::cell::RefCell<Vec<RejectedInstance>>,
+    /// EXPR-5, ERR-10: for callees with rejected calls, whether any
+    /// call making the same instance supplied fitting arguments.
+    pub(crate) instance_call_fits: std::cell::RefCell<HashMap<crate::InstanceKey, bool>>,
     /// What `==` selects for each part a structural `==` compares (OPS-2),
     /// recorded by the typer as the structural candidate is answered
     /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
@@ -538,8 +541,8 @@ pub(crate) enum WarningRead {
     Dropped { declaration: usize, at: Location },
     /// A dropped statement in the declaration's own condition (FN-20).
     ConditionDrop { declaration: usize, at: Location },
-    /// A concrete call that needs no instance table entry (GEN-7).
-    DeclaredCall { declaration: usize, at: Location },
+    /// A fitting call that needs no instance table entry (GEN-7, EXPR-5).
+    DeclaredCall { declaration: usize },
     /// Whether a binding of known type has a function type.
     Binding { at: Location, function: bool },
     /// Whether a checked anonymous function has no result.

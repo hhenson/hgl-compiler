@@ -78,11 +78,18 @@ impl Rejections {
                 }
             }
         }
+        // EXPR-5: a mismatch at the call's span may belong to its
+        // consumer. Only the typer knows whether its own arguments fit.
+        let fits = program.instance_call_fits.borrow();
+        let fitting = |instance: &crate::Instance| fits.get(instance.key()) != Some(&false);
         // ERR-9, ERR-10: an error elsewhere in a reading can leave this
         // expression valid. Check each drop against that reading's errors.
         for &declaration in &rejected {
             for &id in instances.of_declaration(declaration) {
                 let instance = instances.get(id);
+                if !fitting(instance) {
+                    continue;
+                }
                 for &at in &instance.checked.dropped {
                     if checked_in(instance, at) {
                         errors.checked.insert(at);
@@ -103,9 +110,8 @@ impl Rejections {
                 let reads = module.warning_reads.borrow();
                 let mut declared = HashSet::new();
                 for &read in reads.iter() {
-                    if let WarningRead::DeclaredCall { declaration, at } = read
+                    if let WarningRead::DeclaredCall { declaration } = read
                         && rejected.contains(&(index, declaration))
-                        && !errors.rejects_call(at)
                     {
                         declared.insert(declaration);
                     }
@@ -115,7 +121,9 @@ impl Rejections {
                     rejected.contains(&key)
                         && instances.of_declaration(key).iter().any(|&id| {
                             let instance = instances.get(id);
-                            !instance.checked.reread_body && checked_in(instance, at)
+                            fitting(instance)
+                                && !instance.checked.reread_body
+                                && checked_in(instance, at)
                         })
                 };
                 for &read in reads.iter() {
@@ -137,16 +145,6 @@ impl Rejections {
             }
         }
         errors
-    }
-
-    /// GEN-7: a call can fail at its own span or at an argument. A
-    /// diagnostic on an enclosing call does not reject this inner call.
-    fn rejects_call(&self, call: Location) -> bool {
-        self.sites.iter().any(|error| {
-            error.file == call.file
-                && call.span.start <= error.span.start
-                && error.span.end <= call.span.end
-        })
     }
 
     /// ERR-9: a checked drop rules out only the rejections of other

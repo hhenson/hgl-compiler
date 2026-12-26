@@ -65,7 +65,9 @@ pub(in crate::values) use instances::{
     rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
-pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
+pub(in crate::values) use rejections::{
+    past_part_nesting, record_call_fit, rejected_call, rejected_reading,
+};
 use solving::TrialFacts;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -1174,6 +1176,7 @@ impl<'a> Typer<'a> {
             // admission checks": a generic argument worked out from the
             // body's parameters that fails for what the body admits.
             let made = Made {
+                rejected: false,
                 callee,
                 generics: generics.to_vec(),
                 type_packs: type_packs.to_vec(),

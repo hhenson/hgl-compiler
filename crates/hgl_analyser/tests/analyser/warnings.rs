@@ -152,7 +152,7 @@ const fn q() {
 /// GEN-7, CTRL-6: the label requires both instances to be checked.
 /// Only the signal needs a body reread. TYPE-12 rejects at its call.
 #[track_caller]
-fn check_shared_drop(expect: &str, body: &str, expression: &str) {
+fn check_labelled_drop(expect: &str, body: &str, expression: &str) {
     let source = format!(
         r#"fn drop_one<const k: i64, T>(x: T, n: i64) -> i64{expect}
 {{
@@ -169,8 +169,17 @@ fn bad(t: signal, n: i64) -> i64 => drop_one<0>(t, n) #! type/type.not_ordinary 
     );
     let rejected = lines(&source.replace(" #! warning/statement.no_effect ERR-10", ""));
     assert_eq!(rejected.findings[0].primary, "drop_one<0>(t, n)");
-    let mut mixed = source;
-    mixed.push_str("fn good(v: i64, n: i64) -> i64 => drop_one<0, i64>(v, n)\n");
+    // EXPR-5, ERR-9: the switch still forces an instance for an
+    // ill-typed call. Only a fitting call can validate its drops.
+    let wrong =
+        "fn wrong(v: i64) -> i64 => drop_one<0, i64>(v, true) #! type/type.mismatch EXPR-5\n";
+    let invalid = format!("{source}{wrong}");
+    lines(&invalid.replace(" #! warning/statement.no_effect ERR-10", ""));
+    let good = "fn good(v: i64, n: i64) -> i64 => drop_one<0, i64>(v, n)\n";
+    let mixed = format!("{source}{good}");
+    for both in [format!("{mixed}{wrong}"), format!("{invalid}{good}")] {
+        assert_eq!(lines(&both).findings[0].primary, expression);
+    }
     let checked = lines(&mixed);
     assert_eq!(checked.findings[0].primary, expression);
     // TYPE-12: naming signal explicitly adds its own position error.
@@ -179,9 +188,12 @@ fn bad(t: signal, n: i64) -> i64 => drop_one<0>(t, n) #! type/type.not_ordinary 
         "type/type.not_ordinary TYPE-12; type/signal.position TYPE-12",
     );
     lines(&explicit);
+}
 
-    // GEN-7, ERR-10: without a generic label the scalar call needs no
-    // instance. Only the signal enters the table and rejects (TYPE-12).
+/// GEN-7, ERR-10: without a generic label the scalar call needs no
+/// instance. Only the signal enters the table and rejects (TYPE-12).
+#[track_caller]
+fn check_shared_drop(expect: &str, body: &str, expression: &str) {
     let plain = format!(
         r#"fn drop_one<T>(x: T, n: i64) -> i64{expect}
 {{
@@ -199,6 +211,14 @@ fn bad(t: signal, n: i64) -> i64 => drop_one(t, n) #! type/type.not_ordinary TYP
     lines(&format!(
         "{rejected}fn wrong(v: i64) -> i64 => drop_one(v, true) #! type/type.mismatch EXPR-5\n"
     ));
+    // EXPR-5: the mismatch labels the valid scalar call itself.
+    // Only the consumer rejects its result.
+    let consumer = lines(&format!(
+        "{plain}fn need(flag: bool) -> bool => flag\n\
+         fn use_it(v: i64, n: i64) -> bool => need(drop_one(v, n)) #! type/type.mismatch EXPR-5\n"
+    ));
+    assert_eq!(consumer.findings[0].primary, expression);
+    assert_eq!(consumer.findings[2].primary, "drop_one(v, n)");
     // GEN-7, ERR-9: the error labels the outer call, which contains
     // the entire successful call. Only the outer call rejects.
     let nested = plain.replace(
@@ -227,12 +247,29 @@ fn bad(t: signal, n: i64) -> i64 => drop_one(t, n) #! type/type.not_ordinary TYP
     assert_eq!(calls.count(), 1);
 }
 
+/// GEN-7, CTRL-6, EXPR-5: the same scalar instance can be made by
+/// callers whose arguments fit and by callers whose arguments fail.
+#[test]
+fn a_reused_body_needs_a_fitting_call() {
+    check_hook(check_labelled_drop);
+}
+
+/// FN-20, GEN-7, EXPR-5: the same applies to a reread condition.
+#[test]
+fn a_reread_condition_needs_a_fitting_call() {
+    check_condition(check_labelled_drop);
+}
+
 /// ERR-9, ERR-10, EXPR-1: when an instance keeps the declaration body,
 /// it also keeps the written expression a hook drops, grouping included.
 #[test]
 fn a_reused_body_keeps_its_dropped_expressions() {
+    check_hook(check_shared_drop);
+}
+
+fn check_hook(check: fn(&str, &str, &str)) {
     for value in ["(x)", "x"] {
-        check_shared_drop(
+        check(
             "",
             &format!("{value} #! warning/statement.no_effect ERR-10"),
             value,
@@ -244,6 +281,10 @@ fn a_reused_body_keeps_its_dropped_expressions() {
 /// the instance reuses the declaration body.
 #[test]
 fn an_instance_keeps_the_dropped_expressions_of_its_expectations() {
+    check_condition(check_shared_drop);
+}
+
+fn check_condition(check: fn(&str, &str, &str)) {
     for value in ["(x)", "x"] {
         let expect = format!(
             r#"
@@ -252,7 +293,7 @@ fn an_instance_keeps_the_dropped_expressions_of_its_expectations() {
         true
     }} raises "numeric.out_of_range""#
         );
-        check_shared_drop(&expect, "", value);
+        check(&expect, "", value);
     }
 }
 
@@ -312,6 +353,19 @@ const fn use_text() { drop_if("ok") }
         checked.findings[0].primary,
         "if T is i64 { missing } else { 0 }"
     );
+}
+
+/// CTRL-16, GEN-7, EXPR-5: a call with the wrong second argument
+/// can still select a value arm. Only a fitting caller can use that
+/// instance to establish the drop (ERR-9, ERR-10).
+#[test]
+fn a_folded_drop_needs_a_fitting_call() {
+    let source = r#"const fn f<T>(x: T, n: i64) => if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+const fn bad() { f(1, 0) } #! name/name.unknown UNIT-10
+const fn wrong() { f("ok", true) } #! type/type.mismatch EXPR-5
+"#;
+    lines(&source.replace(" #! warning/statement.no_effect ERR-10", ""));
+    lines(&format!("{source}const fn good() {{ f(\"ok\", 1) }}\n"));
 }
 
 /// ERR-9, ERR-10, GEN-7: an error elsewhere in an instance leaves the

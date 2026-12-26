@@ -88,6 +88,28 @@ pub(in crate::values) fn rejected_reading(
         )
 }
 
+/// EXPR-5, GEN-7, ERR-10: a valid and an invalid call can share an
+/// instance. Both walks record the fit before combining their paths,
+/// each with the inputs it uses to make the instance (FN-19).
+pub(in crate::values) fn record_call_fit(
+    program: &Program,
+    callee: (usize, usize),
+    rejected: bool,
+    key: impl FnOnce() -> crate::InstanceKey,
+) {
+    // Only a callee with rejected calls needs the extra keys.
+    if program
+        .rejected_instances
+        .borrow()
+        .iter()
+        .any(|call| call.callee == callee)
+    {
+        let key = key();
+        let mut fits = program.instance_call_fits.borrow_mut();
+        *fits.entry(key).or_default() |= !rejected;
+    }
+}
+
 /// True where `value` is a call the typer rejected, by what it gave its
 /// callee (GEN-3, ERR-9, CTRL-12). The error that rejects it lies at
 /// `value`'s own span, which is the span of the argument that holds it:
@@ -103,6 +125,14 @@ pub(in crate::values) fn rejected_call(program: &Program, value: &hir::Expr) -> 
     let Some(declaration) = callee.declaration() else {
         return false;
     };
+    // Avoid copying arguments when this site has no rejected reading.
+    if !program.rejected_instances.borrow().iter().any(|call| {
+        call.callee == declaration
+            && call.at.file == value.at.file
+            && call.at.span.start == value.at.span.start
+    }) {
+        return false;
+    }
     let given: Vec<Type> = arguments
         .iter()
         .map(|argument| argument.value.ty.clone())
