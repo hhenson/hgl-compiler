@@ -83,6 +83,9 @@ impl Endpoint for Protocol {
     }
 
     fn produce(&mut self, block: &mut [u8]) -> io::Result<usize> {
+        if self.traffic.waiting_for_finish() {
+            return Ok(0);
+        }
         let now = Instant::now();
         let t = Time(now - self.epoch);
         if self.session.live().is_some() {
@@ -166,6 +169,9 @@ impl Endpoint for Plain {
     }
 
     fn produce(&mut self, block: &mut [u8]) -> io::Result<usize> {
+        if self.traffic.waiting_for_finish() {
+            return Ok(0);
+        }
         if self.traffic.release != 0 {
             self.traffic.release -= PIECE;
             block[0] = 0;

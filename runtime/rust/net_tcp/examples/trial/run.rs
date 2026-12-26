@@ -14,6 +14,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "recovery.rs"]
+mod recovery;
+
 const SETUP: Duration = Duration::from_secs(3);
 
 fn cpu() -> Duration {
@@ -52,13 +55,19 @@ fn report(
             }
         };
         println!(
-            "scheduled={n} us p50={} p99={} p99.9={} worst={} missing={} misses={}",
+            "scheduled={n} us p50={} p99={} p99.9={} worst={} skipped={} unanswered={} misses={} slowest_answer_us={}",
             rank(500),
             rank(990),
             rank(999),
             rank(1000),
-            n - t.samples.partition_point(|&d| d < Duration::MAX),
-            n - t.samples.partition_point(|&d| d <= deadline)
+            n - t.submitted,
+            t.submitted - t.samples.partition_point(|&d| d < Duration::MAX),
+            n - t.samples.partition_point(|&d| d <= deadline),
+            t.samples
+                .iter()
+                .rev()
+                .find(|&&d| d != Duration::MAX)
+                .map_or(0, Duration::as_micros)
         );
     }
 }
@@ -116,8 +125,17 @@ fn measure(
         hgl_alloc_count::measure(|| drive(&mut driver, endpoint, stop, false));
     let used = cpu() - start;
     let t = endpoint.traffic();
-    report(t, t.elapsed(), used, allocations, peak, result?, deadline);
-    Ok(())
+    report(
+        t,
+        t.elapsed(),
+        used,
+        allocations,
+        peak,
+        result.as_ref().copied().unwrap_or_default(),
+        deadline,
+    );
+    result?;
+    t.check()
 }
 
 fn wait(fd: &impl std::os::fd::AsFd, writing: bool, until: Instant) -> io::Result<()> {
@@ -224,6 +242,10 @@ fn suite(
     deadline: Duration,
 ) -> io::Result<()> {
     let caller = listener.is_none();
+    println!(
+        "seconds={seconds} deadline_us={} threads=1",
+        deadline.as_micros()
+    );
     for plain in [false, true] {
         for load in [Load::Orders, Load::Deltas, Load::Images, Load::Held] {
             let mut stream = if let Some(l) = listener {
@@ -236,18 +258,23 @@ fn suite(
                 if caller { "caller" } else { "server" },
                 if plain { "plain" } else { "session" }
             );
-            let traffic = Traffic::new(caller, load, seconds as usize * 1000);
-            if plain {
-                measure(stream, &mut Plain::new(traffic), seconds, deadline)?;
-            } else {
-                let mut ep = protocol(
-                    &mut stream,
-                    traffic,
-                    session(caller, ProcessId(2))?,
-                    Instant::now(),
-                )?;
-                measure(stream, &mut ep, seconds, deadline)?;
-            }
+            let (result, _, peak) = hgl_alloc_count::measure(|| -> io::Result<()> {
+                let traffic = Traffic::new(caller, load, seconds as usize * 1000);
+                if plain {
+                    measure(stream, &mut Plain::new(traffic), seconds, deadline)?;
+                } else {
+                    let mut ep = protocol(
+                        &mut stream,
+                        traffic,
+                        session(caller, ProcessId(2))?,
+                        Instant::now(),
+                    )?;
+                    measure(stream, &mut ep, seconds, deadline)?;
+                }
+                Ok(())
+            });
+            result?;
+            println!("peak_heap={peak}");
         }
     }
     Ok(())
@@ -256,6 +283,15 @@ fn suite(
 pub(super) fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let usage = || io::Error::other("trial loop SECONDS | serve ADDR SECONDS | call ADDR SECONDS");
+    if args.len() == 4 && args[1] == "recovery-peer" {
+        return recovery::serve(
+            args[2].parse().map_err(|_| usage())?,
+            ProcessId(args[3].parse().map_err(|_| usage())?),
+        );
+    }
+    if args.len() == 2 && args[1] == "recovery" {
+        return recovery::run();
+    }
     let seconds = args
         .last()
         .and_then(|s| s.parse::<u32>().ok())
@@ -303,7 +339,7 @@ pub(super) fn main() -> io::Result<()> {
             if !status.success() {
                 return Err(io::Error::other("server failed"));
             }
-            Ok(())
+            recovery::run()
         }
         _ => Err(usage()),
     }

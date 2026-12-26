@@ -54,6 +54,7 @@ pub(super) struct Traffic {
     slots: Box<[u8]>,
     pub release: usize,
     pub held_replies: usize,
+    pub submitted: usize,
     released: bool,
     stopping: bool,
     pub done: bool,
@@ -74,6 +75,7 @@ impl Traffic {
             slots: vec![0; 2 * PIECE].into_boxed_slice(),
             release: 0,
             held_replies: 0,
+            submitted: 0,
             released: load != Load::Held,
             stopping: false,
             done: false,
@@ -115,6 +117,7 @@ impl Traffic {
             self.next = (due + 1).min(self.samples.len());
             if due < self.samples.len() && self.outstanding.is_none() {
                 self.submit(due as u64 + 1);
+                self.submitted += 1;
             }
         }
         let end = start + MS * self.samples.len() as u32;
@@ -127,6 +130,19 @@ impl Traffic {
         } else {
             start + MS * self.next as u32
         }
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        if self.caller && self.load == Load::Held && (self.held_replies == 0 || self.images <= 2) {
+            return Err(io::Error::other("no progress during or after the hold"));
+        }
+        Ok(())
+    }
+
+    // Do not send credit after the final request. The responder can close
+    // immediately after its answer without unread input causing a reset.
+    pub fn waiting_for_finish(&self) -> bool {
+        self.caller && self.stopping && self.pending.is_none()
     }
 
     fn submit(&mut self, sequence: u64) {
@@ -219,7 +235,7 @@ impl Traffic {
                         .next
                         .max(elapsed.as_nanos().div_ceil(MS.as_nanos()) as usize)
                         .min(self.samples.len());
-                    if !self.released {
+                    if !self.released && elapsed < Duration::from_secs(1) {
                         self.held_replies += 1;
                     }
                 }
