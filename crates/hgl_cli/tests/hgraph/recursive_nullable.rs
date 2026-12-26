@@ -232,6 +232,11 @@ const ONE_FIELD_ANY_SOURCE: &str = concat!(
     "struct BoxAny { item: any }\n",
     "struct OptAny { item: any? = null }\n",
     "struct Box<T> { item: T }\n",
+    "struct Payload { n: i64 }\n",
+    "struct DefaultAny<T> requires list<T> == list<T> { item: any = DefaultAny<Payload>(item: 1) }\n",
+    "fn given() -> bool => DefaultAny<atomic<Payload>>(item: DefaultAny<Payload>(item: 2)).item == DefaultAny<Payload>(item: 2)\n",
+    "fn defaulted() -> bool => DefaultAny<atomic<Payload>>().item == DefaultAny<Payload>(item: 1)\n",
+    "fn distinct() -> bool => DefaultAny<atomic<Payload>>(item: DefaultAny<str>(item: 3)).item == DefaultAny<str>(item: 3)\n",
     "const fn via_let_box() -> bool {\n",
     "    let inner = BoxAny(item: 1)\n",
     "    return BoxAny(item: inner).item == BoxAny(item: 1)\n",
@@ -245,6 +250,10 @@ const ONE_FIELD_ANY_SOURCE: &str = concat!(
     "    assert OptAny(item: OptAny()).item != null\n",
     "    assert Box<any>(item: Box<any>(item: 2)).item == Box<any>(item: 2)\n",
     "    assert via_let_box() && via_let_opt()\n",
+    "    # TYPE-3, TYPE-4, TYPE-5, TYPE-8, TYPE-9 (#3293): nesting survives atomic erasure.\n",
+    "    assert eval given() == [true]\n",
+    "    assert eval defaulted() == [true]\n",
+    "    assert eval distinct() == [true]\n",
     "}\n",
 );
 

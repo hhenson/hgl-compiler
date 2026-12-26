@@ -3,17 +3,15 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Mutex;
 
 use hgl_driver::EXIT_FAILED;
-#[cfg(target_os = "linux")]
 use hgl_driver::EXIT_REJECTED;
 use hgl_driver::case_outcome::CaseOutcome;
 use hgl_driver::cases::{Action, NativeTest, TestCase};
-#[cfg(target_os = "linux")]
 use hgl_driver::launch::write_record;
 use hgl_driver::launch::{Host, print_cases, run_cases};
 use hgl_driver::record::RecordFile;
@@ -187,8 +185,19 @@ fn a_results_file_with_the_records_identity_is_kept() {
     assert_eq!(fs::read_to_string(&results).unwrap(), expected);
 }
 
+/// A record at `path`. A pipe there has lost its last reader, so that a write fails.
+fn record_at(path: &Path) -> RecordFile {
+    // A pipe opens for writing alone only while it has a reader.
+    let _reader = (path.metadata())
+        .is_ok_and(|found| found.file_type().is_fifo())
+        .then(|| {
+            let mut both = fs::OpenOptions::new();
+            both.read(true).write(true).open(path).unwrap()
+        });
+    RecordFile::create(path, "fixture").unwrap()
+}
+
 /// TST-14: the final record error still reports the failed and unrun cases.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_final_record_write_error_keeps_exit_one() {
     // Run this test in a child so its real stdout and stderr can be captured
@@ -201,7 +210,7 @@ fn a_final_record_write_error_keeps_exit_one() {
             rejected.kind = CaseKind::Rejection;
             rejected.action = Action::Checked(CaseOutcome::Failed("expected rejection".into()));
             let unrun = runnable("unrun");
-            let record = RecordFile::create(Path::new(&record_path), "fixture").unwrap();
+            let record = record_at(Path::new(&record_path));
             assert_eq!(
                 print_cases(&[&rejected, &unrun], Ok(host), Some(record)),
                 ExitCode::from(EXIT_REJECTED)
@@ -211,7 +220,9 @@ fn a_final_record_write_error_keeps_exit_one() {
     }
 
     let directory = tempfile::tempdir().unwrap();
-    let full = Path::new("/dev/full");
+    let pipe = directory.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
     let run = |path: &Path| {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -230,7 +241,7 @@ fn a_final_record_write_error_keeps_exit_one() {
         (stdout, stderr)
     };
     let (regular_output, regular_errors) = run(&directory.path().join("record.txt"));
-    let (full_output, full_errors) = run(full);
+    let (broken_output, broken_errors) = run(&pipe);
     // Libtest's elapsed-time line can differ between runs. Compare the
     // printed report up through its executable totals.
     let report = |stdout: String| {
@@ -254,17 +265,19 @@ fn a_final_record_write_error_keeps_exit_one() {
             .any(|line| line == "not run  executable  demo::unrun"),
         "{regular_report}"
     );
-    assert_eq!(report(full_output), regular_report);
+    assert_eq!(report(broken_output), regular_report);
     assert!(regular_errors.is_empty(), "{regular_errors}");
     assert!(
-        full_errors.starts_with("hgl: the record /dev/full cannot be written:"),
-        "{full_errors}"
+        broken_errors.starts_with(&format!(
+            "hgl: the record {} cannot be written:",
+            pipe.display()
+        )),
+        "{broken_errors}"
     );
-    assert_eq!(full_errors.lines().count(), 1, "{full_errors}");
+    assert_eq!(broken_errors.lines().count(), 1, "{broken_errors}");
 
-    let record = RecordFile::create(full, "fixture").unwrap();
     assert_eq!(
-        write_record(Some(record), &[], ExitCode::SUCCESS),
+        write_record(Some(record_at(&pipe)), &[], ExitCode::SUCCESS),
         ExitCode::from(EXIT_REJECTED)
     );
 }

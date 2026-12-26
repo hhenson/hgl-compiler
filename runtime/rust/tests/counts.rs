@@ -879,3 +879,32 @@ impl Piece for Sink {
         Ok(())
     }
 }
+
+/// TYPE-1. Text allocation and borrowed views of the boundary layout.
+#[test]
+fn text_shares_one_long_block_and_lends_the_layout() {
+    use hgl_engine::types::{Str, put, view};
+    use std::hint::black_box;
+
+    let s = "12345678901234567890123";
+    for end in 0..=22 {
+        let (short, made) = counted(|| Str::from(black_box(&s[..end])));
+        assert_eq!(made, NOTHING);
+        assert_eq!(short.as_str(), &s[..end]);
+    }
+    let (long, made) = counted(|| Str::from(black_box(s)));
+    assert_eq!(made.allocations, 1);
+    let (copy, made) = counted(|| black_box(&long).clone());
+    assert_eq!(made, NOTHING);
+    assert_eq!(copy.as_str().as_ptr(), long.as_str().as_ptr());
+    drop(long);
+    assert_eq!(copy.as_str(), s);
+
+    let values = vec![copy];
+    let mut buffer = Vec::new();
+    put(&values, &mut buffer).unwrap();
+    assert_eq!(counted(|| put(&values, &mut buffer)), (Some(()), NOTHING));
+    let (first, made) = counted(|| view::<Vec<Str>>(&buffer).unwrap().iter().next());
+    assert_eq!(made, NOTHING);
+    assert_eq!(first, Some(s));
+}
