@@ -136,6 +136,7 @@ needs = ["tool:git"]
 name = "test-programs"
 run = '''
 set -eu
+python3 -B scripts/tests/test_run_test_programs.py
 cat > "$HGL_AI_BUILD_DIR/packed-rustc" <<'SH'
 #!/bin/sh
 # Cargo's rustc for the crates of the workspace, with $HGL_PACK_PLACE for the checkout.
@@ -180,6 +181,8 @@ env = dict(
     os.environ,
     # The builder keeps no artifact over 256 MiB. No test reads a program's symbols.
     CARGO_PROFILE_DEV_STRIP="symbols",
+    # As in scripts/run-test-programs, including hgl itself (#3220).
+    CARGO_PROFILE_DEV_OPT_LEVEL=os.environ.get("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
     RUSTC_WORKSPACE_WRAPPER=f"{build}/packed-rustc",
     HGL_PACK_PLACE=place,
     HGL_PACK_SOURCE=source,
@@ -206,7 +209,8 @@ for line in cargo.stdout:
             packed = f"target/debug/tests/{os.path.basename(crate)}-{kind}-{target['name']}"
             shown = os.path.relpath(target["src_path"], os.path.join(source, crate))
             label = shown if kind == "test" else f"unittests {shown}"
-            programs.append({"crate": crate, "kind": kind, "label": label, "program": packed})
+            programs.append({"crate": crate, "kind": kind, "name": target["name"],
+                             "label": label, "program": packed})
         else:
             packed = f"target/debug/{target['name']}"
         files[packed] = message["executable"]
@@ -220,15 +224,19 @@ shutil.rmtree(doc_tests, ignore_errors=True)
 os.mkdir(doc_tests)
 keep = "target.'cfg(all())'.runner=" + json.dumps(f"{build}/keep-doc-test")
 subprocess.run(
-    ["cargo", "test", "--workspace", "--doc", "--locked", "--config", keep, *options],
+    ["cargo", "test", "--workspace", "--doc", "--no-fail-fast", "--locked", "--config", keep, *options],
     env=env,
     check=True,
 )
+# A process ID in a kept file's name changes from one build to the next.
+doc_counts = {}
 for kept in sorted(os.listdir(doc_tests)):
     crate, packed = kept.rsplit("-doc-", 1)[0].replace("@", "/"), f"target/debug/tests/{kept}"
     files[packed] = f"{doc_tests}/{kept}"
     label = f"Doc-tests {os.path.basename(crate)}"
-    programs.append({"crate": crate, "kind": "doc", "label": label, "program": packed})
+    doc_counts[crate] = doc_counts.get(crate, 0) + 1
+    programs.append({"crate": crate, "kind": "doc", "name": str(doc_counts[crate]),
+                     "label": label, "program": packed})
 
 # In Cargo's order: by crate, the crate's own unit tests before tests/, the examples last.
 programs.sort(key=lambda p: (p["kind"] == "doc", p["crate"], p["kind"] == "test", p["label"]))
@@ -334,7 +342,10 @@ def sdk(selection):
 # No `match`: Apple's Python is 3.9.
 command, *arguments = sys.argv[1:] or [None]
 if command == "all" and not arguments:
-    chosen = pack["programs"]
+    # The tracked sources include the same scheduler as the builder and CI use.
+    os.chdir(tree)
+    os.execv(sys.executable, [sys.executable, "scripts/run-test-programs",
+                              "--packed", "target/debug/programs.json"])
 elif command == "crate" and len(arguments) == 1:
     chosen = [p for p in pack["programs"] if p["crate"] == f"crates/{arguments[0]}"]
 elif command == "sdk" and arguments in (["gate"], ["full"]):

@@ -332,7 +332,7 @@ jobs:
           echo "$HGL_HGRAPH_DEPS/bin" >> "$GITHUB_PATH"
 
       - name: Run the Rust workspace tests
-        run: cargo test --workspace --locked --config "profile.dev.package.'*'.opt-level=3"
+        run: python3 scripts/run-test-programs --locked --config "profile.dev.package.'*'.opt-level=3"
 
       - name: Run the C++ runtime tests
         run: |
@@ -376,11 +376,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: recursive
       - &linux-tools
         name: Install the Ubuntu C++ tools
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc g++-15 cmake ninja-build
+      - name: Run the Rust workspace tests
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: python3 scripts/run-test-programs --locked
       - name: Locate the Linux native release cache
         id: caches
         run: |

@@ -24,7 +24,7 @@ env:
   # Incremental compilation pays off when a build is repeated after small
   # edits; a CI job builds once.
   CARGO_INCREMENTAL: 0
-  # No debug information in unoptimised builds (the test profile inherits
+  # No debug information in dev builds (the test profile inherits
   # this): less to write, link and cache. A failing test still names its
   # file and line.
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -72,6 +72,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: /bin/bash scripts/check-staged-copy.sh
       - run: /bin/bash scripts/check-compare-emit.sh
+      - run: python3 scripts/tests/test_run_test_programs.py
 
   test:
     # Run the tests on both supported platforms.
@@ -111,12 +112,27 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
+            target.test-times.json
           key: cargo-${{ runner.os }}-${{ runner.arch }}-rust-${{ steps.rust.outputs.version }}-${{ steps.rust.outputs.dependencies }}
-      # The dependencies are built with optimisation, which makes the
-      # tests about 2.5 times quicker. The workspace's own crates stay
-      # unoptimised, as the stack-size tests assume, and debug assertions
-      # and overflow checks stay on in all of them. Cargo.toml says so.
-      - run: cargo test --workspace --locked
+      # Cargo.toml builds dependencies at level 3. The runner builds the
+      # workspace at level 1, with debug assertions and overflow checks.
+      # Set HGL_TEST_SHARDS to 2 or 3 for small hosted runners. In that case
+      # run docs once here and share this build across the shards below.
+      - name: Run workspace tests or prepare shards
+        env:
+          SHARDS: ${{ vars.HGL_TEST_SHARDS }}
+        shell: bash
+        run: |
+          set --
+          case "$SHARDS" in 2|3) set -- --archive programs.tar ;; esac
+          python3 scripts/run-test-programs --locked "$@"
+      - if: ${{ !cancelled() && (vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-${{ matrix.os }}
+          overwrite: true
+          path: programs.tar
+          if-no-files-found: error
       - name: Test the documentation site in Chrome
         if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
         shell: bash
@@ -143,6 +159,29 @@ jobs:
         with:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  test-shards:
+    if: ${{ !cancelled() && (vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3') }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        shard: ${{ fromJSON(vars.HGL_TEST_SHARDS == '3' && '[1,2,3]' || '[1,2]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs-${{ matrix.os }}
+      - shell: bash
+        run: |
+          tar -xf programs.tar
+          mkdir -p target/tmp
+          python3 scripts/run-test-programs --packed target/programs.json \
+            --shard ${{ matrix.shard }} --shards ${{ vars.HGL_TEST_SHARDS }}
 
   hgraph:
     # libhglrt, the hgraph target's runtime library (runtime/hgraph), built
