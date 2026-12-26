@@ -23,7 +23,7 @@ use crate::dict::Dict;
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, find_split};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
-use crate::outer::{MOST_SPLITS, Tell, tell};
+use crate::outer::{MOST_SPLITS, Source, Tell, tell};
 use crate::piece::{NodeDesc, Place};
 use crate::plan;
 use crate::refs::Ref;
@@ -75,7 +75,11 @@ type Lead = fn(nth: usize, around: &mut Sources<'_>, inner: &mut Kinds, node: &W
 struct Led {
     to: To,
     /// What is new there, as a member sees it.
-    seen: Tell,
+    seen: (Source, Tell),
+}
+
+fn seen<T: Stored>(link: Link<T>) -> (Source, Tell) {
+    (Source::of(link), tell(link))
 }
 
 /// What a port leads to, as the host sees it.
@@ -98,7 +102,7 @@ fn lead_split<V: Stored>(
     inner.lead(node, entry);
     Led {
         to: To::Split(find_split(dict)),
-        seen: tell(entry),
+        seen: seen(entry),
     }
 }
 
@@ -113,7 +117,7 @@ fn lead_dict<V: Stored>(
     inner.lead(node, dict.inner());
     Led {
         to: To::Dict(tell(dict), find_split(dict)),
-        seen: tell(dict.inner()),
+        seen: seen(dict.inner()),
     }
 }
 
@@ -127,7 +131,7 @@ fn lead_whole<T: Stored>(
     inner.lead(node, whole.inner());
     Led {
         to: To::Whole(tell(whole)),
-        seen: tell(whole.inner()),
+        seen: seen(whole.inner()),
     }
 }
 
@@ -260,6 +264,9 @@ impl<V: Stored> Kind for HostsOf<V> {
         let at = host.place.at();
         let (template, result) = map.plan(from);
         let host = Host::new(at, result, readers.splitters, template);
+        if let Some(hosts) = &from.kinds.nested {
+            hosts.borrow_mut().push(host.nested());
+        }
         to.push(host, readers.all);
     }
 }
@@ -281,7 +288,7 @@ impl Map {
             // Before the lead takes the connection.
             let up = around.next_by_key();
             let Led { to, seen } = (port.lead)(nth, around, &mut inner.kinds, node);
-            ports.push(seen);
+            ports.push(seen.1);
             match to {
                 To::Split(find) => splits.push(find),
                 To::Whole(tell) => wholes.push(tell),
@@ -441,7 +448,7 @@ impl Wiring {
     }
 
     /// Leads the whole inputs of a branch in the same order as its edges.
-    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[Tell]> {
+    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
         let ports = self.outer.as_ref().expect(NO_OUTER);
         ports
             .ports

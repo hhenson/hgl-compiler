@@ -29,8 +29,10 @@ use crate::flow::{Flow, Job};
 use crate::given::Given;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
-use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
-use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Split, Splits, Tell, Up, is_slot};
+use crate::memory::{
+    Called, FrameMut, Layout, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
+};
+use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Split, Splits, Tell, Up, is_slot};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
 use crate::publications::{Publications, Report};
@@ -65,6 +67,20 @@ struct Member {
     live: bool,
     /// Whether it is in [`State::look`].
     looked_at: bool,
+}
+
+impl Member {
+    /// A restarted map gives the slots in its look list one gather to
+    /// find their keys again. Step 2 releases any unused ones.
+    fn fate(&self) -> Fate {
+        if self.live || self.sources > 0 || self.looked_at {
+            Fate::Keep
+        } else if self.generation == last_generation() {
+            Fate::Retire
+        } else {
+            Fate::Free
+        }
+    }
 }
 
 /// What a host keeps from one entry to the next, also inside one turn. Its
@@ -341,16 +357,7 @@ impl Template {
             own.forget_gone();
         }
         let members = &own.members;
-        turn.keys.begin(*now, |slot| {
-            let member = &members[slot as usize];
-            if member.live || member.sources > 0 {
-                Fate::Keep
-            } else if member.generation == last_generation() {
-                Fate::Retire
-            } else {
-                Fate::Free
-            }
-        });
+        turn.keys.begin(*now, |slot| members[slot as usize].fate());
 
         own.by_key.resize(self.by_key.len(), Seen::default());
     }
@@ -753,7 +760,10 @@ impl Template {
         let (frame, others) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
-            parent,
+            parent: parent.map(|report| Parent {
+                report: Some(report),
+                unseen: &[],
+            }),
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
@@ -911,12 +921,86 @@ impl<V: Stored> Host<V> {
     }
 
     /// The host's struct as an instance of the graph around starts with it.
-    fn node(&self) -> Node<Dict<V>, State> {
-        let slab = Slab::new(Arc::clone(&self.template.plan.layout));
+    fn node(layout: &Arc<Layout>, result: Link<V>) -> Node<Dict<V>, State> {
+        let slab = Slab::new(Arc::clone(layout));
         Node {
-            out: Stamped::never(Dict::of_members(slab, self.result)),
+            out: Stamped::never(Dict::of_members(slab, result)),
             own: State::new(),
         }
+    }
+
+    /// A map inside a fixed branch keeps its space between visits (CTRL-2).
+    /// The node made by Init supplies fresh stamps, split history and wakes.
+    pub(crate) fn nested(&self) -> crate::branch::Nested {
+        let layout = Arc::clone(&self.template.plan.layout);
+        let result = self.result;
+        crate::branch::nested(self.at, move || Self::node(&layout, result), Self::exchange)
+    }
+
+    /// On exit drop all member values, including those kept for readers
+    /// after a removal. On entry the same exchanges restore empty buffers.
+    fn exchange(node: &mut Node<Dict<V>, State>, spare: &mut Node<Dict<V>, State>) {
+        use std::mem::swap;
+
+        let (own, saved) = (&mut node.own, &mut spare.own);
+        let (out, empty) = (node.out.inside_mut(), spare.out.inside_mut());
+        let Entries::Members(slab, _) = &mut out.entries else {
+            unreachable!("a map holds its members");
+        };
+        for slot in 0..own.members.len() as u32 {
+            if slab.holds(slot) {
+                own.wants.leave(slot);
+                slab.clear(slot);
+            }
+        }
+        swap(&mut out.entries, &mut empty.entries);
+        if own.turn != NEVER {
+            own.look.clear();
+            own.slots.fill(ABSENT);
+            // End the old entries outside any observable cycle. On the
+            // next begin their generations advance before the keys can
+            // start fresh members (END-10, MAP-7).
+            out.keys
+                .begin(NEVER, |slot| own.members[slot as usize].fate());
+            for (slot, member) in own.members.iter_mut().enumerate() {
+                let slot = slot as u32;
+                let generation = member.generation + u32::from(out.keys.held(slot));
+                *member = Member {
+                    generation,
+                    ..Member::default()
+                };
+                if out.keys.find(out.keys.key(slot)) == Some(slot) {
+                    out.keys.leave(slot);
+                    look_at(&mut own.look, member, slot);
+                }
+            }
+        }
+        // An empty table with only a historical key stamp cannot supply
+        // fresh key news. Keep the new table in that case.
+        if out.keys.at() == NEVER {
+            swap(&mut out.keys, &mut empty.keys);
+        } else {
+            own.members.clear();
+            own.slots.clear();
+            own.look.clear();
+        }
+        own.by_key.clear();
+        own.gone.clear();
+        own.ended.clear();
+        while own.due.take().is_some() {}
+        while own.hints.len() != 0 {
+            own.hints.drop_first();
+        }
+        swap(&mut own.members, &mut saved.members);
+        swap(&mut own.slots, &mut saved.slots);
+        swap(&mut own.by_key, &mut saved.by_key);
+        swap(&mut own.gone, &mut saved.gone);
+        swap(&mut own.look, &mut saved.look);
+        swap(&mut own.ended, &mut saved.ended);
+        swap(&mut own.due, &mut saved.due);
+        swap(&mut own.hints, &mut saved.hints);
+        swap(&mut own.wants, &mut saved.wants);
+        swap(&mut own.publications, &mut saved.publications);
     }
 
     /// What the steps of a turn work on.
@@ -987,7 +1071,9 @@ impl<V: Stored> Host<V> {
 impl<V: Stored> Called for Host<V> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
-            Job::Init(start) => start.make(self.at, self.node()),
+            Job::Init(start) => {
+                start.make(self.at, Self::node(&self.template.plan.layout, self.result))
+            }
             // Its members start in its turns.
             Job::Start(..) => {}
             Job::Run(frame, cx) => return self.run(frame, readers, cx),

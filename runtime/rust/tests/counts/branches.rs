@@ -2,8 +2,9 @@
 //! Count the retained bytes separately from the allocation-free cycles.
 
 use super::counted;
-use crate::common::branches::{IF, SWITCH, desc};
+use crate::common::branches::{IF, SWITCH, desc, in_branch};
 use crate::common::keyed::Counted;
+use crate::common::members::drive;
 use crate::common::{Alone, START, Ticks};
 use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Wire, Wiring, stored};
 use std::cell::Cell;
@@ -162,4 +163,36 @@ fn nested_flips_reuse_storage() {
         assert_eq!(cycle(side.node(), tick).allocations, 0);
     }
     run.stop().unwrap();
+}
+
+/// CTRL-2, MAP-7. At 4us the same two keys start fresh counters. The
+/// branch already has room for them from the tick at 2us.
+#[test]
+fn map_reuses_storage_for_held_keys() {
+    let mut w = Wiring::new();
+    let result = in_branch(&mut w);
+    w.result(result);
+    let before = Cell::new(super::counts());
+    let mut returned = false;
+    drive(
+        w,
+        |_| before.set(super::counts()),
+        |time, result: In<'_, i64>| {
+            let made = super::counts() - before.get();
+            if time == 2 {
+                assert_eq!(result.value(), Some(&3));
+            }
+            if time == 3 {
+                assert!(!result.valid());
+                assert_eq!(made.allocations, 0, "{made:?}");
+            }
+            if time == 4 {
+                assert_eq!(result.value(), Some(&2));
+                assert_eq!(made.allocations, 0, "{made:?}");
+                returned = true;
+            }
+        },
+    )
+    .unwrap();
+    assert!(returned);
 }

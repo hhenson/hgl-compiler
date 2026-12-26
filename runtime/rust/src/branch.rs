@@ -8,7 +8,7 @@ use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
-use crate::outer::{MOST_SPLITS, Split, Tell, Up};
+use crate::outer::{MOST_SPLITS, Parent, Source, Split, Tell, Up};
 use crate::piece::{Cx, Fault, NodeDesc};
 use crate::plan::Plan;
 use crate::publications::Publications;
@@ -21,17 +21,33 @@ use crate::wakes::Found;
 pub(crate) struct Branch<K, V> {
     pub(crate) key: Option<K>,
     pub(crate) plan: Plan,
-    pub(crate) ports: Box<[Tell]>,
+    pub(crate) ports: Box<[(Source, Tell)]>,
     pub(crate) result: Link<V>,
     pub(crate) nested: Box<[Nested]>,
 }
 
-/// A placed switch in this branch. The closure knows its output type.
-pub(crate) type Nested = Box<dyn Fn(FrameMut<'_>, &mut Storage) + Send + Sync>;
+/// Each placed host supplies a way to keep its storage between visits.
+/// The plan shares the factory. Each instance gets its own saved buffers.
+pub(crate) type Nested = Box<dyn Fn() -> Exchange + Send + Sync>;
+type Exchange = Box<dyn FnMut(FrameMut<'_>) + Send + Sync>;
 
-/// Exchange just the storage, leaving the selector and wakes in the frame.
-pub(crate) fn nested<V: Stored>(at: Off<Node<V, State>>) -> Nested {
-    Box::new(move |frame, saved| std::mem::swap(&mut frame.split(at).1.own.storage, saved))
+/// Bind the typed offset once, whether the nested host is a map or a switch.
+pub(crate) fn nested<T: Stored, S: Send + Sync + 'static>(
+    at: Off<T>,
+    make: impl Fn() -> S + Send + Sync + 'static,
+    exchange: fn(&mut T, &mut S),
+) -> Nested {
+    Box::new(move || {
+        let mut saved = make();
+        Box::new(move |frame| exchange(frame.split(at).1, &mut saved))
+    })
+}
+
+/// Leave the selector and wakes in the frame (CTRL-2).
+pub(crate) fn nested_switch<V: Stored>(at: Off<Node<V, State>>) -> Nested {
+    nested(at, Storage::new, |node, saved| {
+        std::mem::swap(&mut node.own.storage, saved)
+    })
 }
 
 /// The record of a switch. All instances share the plans and their links.
@@ -44,26 +60,27 @@ pub(crate) struct Host<K, V> {
 }
 
 /// Each visited alternative has one slot. While the frame is absent,
-/// keep the storage of its own switches here, recursively (CTRL-2).
+/// keep the storage of its own hosts here, recursively (CTRL-2).
 struct Slot {
     slab: Slab,
-    saved: Box<[Storage]>,
+    saved: Box<[Exchange]>,
+    unseen: Box<[Option<Source>]>,
 }
 
 impl Slot {
-    fn exchange(&mut self, nested: &[Nested]) {
-        if nested.is_empty() {
+    fn exchange(&mut self) {
+        if self.saved.is_empty() {
             return;
         }
         let mut frame = self.slab.one(0).0;
-        for (swap, saved) in nested.iter().zip(&mut self.saved) {
-            swap(frame.again(), saved);
+        for swap in &mut self.saved {
+            swap(frame.again());
         }
     }
 }
 
 /// Capacity that survives an enclosing switch away and back.
-pub(crate) struct Storage {
+struct Storage {
     slots: Box<[Option<Slot>]>,
     hints: Hints,
     publications: Option<Box<Publications>>,
@@ -121,11 +138,21 @@ fn child_walk(up: &Up<'_>, cx: &Cx<'_>) -> u64 {
 
 /// Branch ports are whole inputs. A split further up still follows its
 /// link through this frame to the map that owns it.
-fn up<'a>(host: Lower<'a>, cx: &'a Cx<'_>, started: Time, walk: u64, stops: bool) -> Up<'a> {
+fn up<'a>(
+    host: Lower<'a>,
+    cx: &'a Cx<'_>,
+    started: Time,
+    walk: u64,
+    stops: bool,
+    unseen: &'a [Option<Source>],
+) -> Up<'a> {
     let later = started == cx.now() && walk != cx.walk;
     Up {
         host,
-        parent: cx.report(),
+        parent: Some(Parent {
+            report: cx.report(),
+            unseen,
+        }),
         splits: &[Split::NONE; MOST_SPLITS],
         slots: &[],
         valid: 0,
@@ -170,6 +197,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             slot.slab.read(0).started(),
             own.started_walk,
             true,
+            &slot.unseen,
         );
         let mut frame = slot.slab.one(0).0.inside(&up);
         let stopped = graph::end(
@@ -181,7 +209,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             cx.given(),
         );
         // Scalar results were copied. No reader needs the old frame (CTRL-13).
-        slot.exchange(&branch.nested);
+        slot.exchange();
         slot.slab.clear(0);
         while own.storage.hints.len() != 0 {
             own.storage.hints.drop_first();
@@ -220,14 +248,15 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         }
         let slot = own.storage.slots[index].get_or_insert_with(|| Slot {
             slab: Slab::new(Arc::clone(&plan.layout)),
-            saved: branch.nested.iter().map(|_| Storage::new()).collect(),
+            saved: branch.nested.iter().map(|make| make()).collect(),
+            unseen: vec![None; branch.ports.len()].into_boxed_slice(),
         });
         graph::make(plan, |inits| {
             slot.slab.start(0, cx.now(), |start| inits.run(start))
         })
         .map_err(|failure| self.inside(failure, key))?;
-        slot.exchange(&branch.nested);
-        let up = up(host, cx, cx.now(), cx.walk, false);
+        slot.exchange();
+        let up = up(host, cx, cx.now(), cx.walk, false, &[]);
         let mut frame = slot.slab.one(0).0.inside(&up);
         let mut child =
             Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
@@ -271,8 +300,15 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             hints,
             publications,
         } = &mut own.storage;
-        let slab = &mut slots[index].as_mut().expect("the branch is live").slab;
-        let up = up(host, cx, slab.read(0).started(), own.started_walk, false);
+        let Slot { slab, unseen, .. } = slots[index].as_mut().expect("the branch is live");
+        let mut up = up(
+            host,
+            cx,
+            slab.read(0).started(),
+            own.started_walk,
+            false,
+            &[],
+        );
         let first = up.started == now;
         if !own.walking {
             while let Some(hint) = hints.take_due(now, |at, hint| find(plan, slab, at, hint)) {
@@ -288,15 +324,25 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             }
             child.publications = Some(all);
         }
-        let mut frame = slab.one(0).0.inside(&up);
         if !own.walking {
-            for (port, tell) in ports.iter().enumerate() {
-                let (news, _) = tell(&frame.read(), now, child.report());
+            let mut frame = slab.one(0).0.inside(&up);
+            for (port, (source, tell)) in ports.iter().enumerate() {
+                let (news, valid) = tell(&frame.read(), now, child.report());
+                if first {
+                    unseen[port] = (!valid).then_some(*source);
+                } else if valid {
+                    unseen[port] = None;
+                }
                 for &reader in plan.ports[port].hearing(news) {
                     plan.levels.add(frame.due(), reader);
                 }
             }
         }
+        up.parent = Some(Parent {
+            report: cx.report(),
+            unseen,
+        });
+        let mut frame = slab.one(0).0.inside(&up);
         let walked = graph::walk(plan, &mut frame, &mut child);
         own.walking = matches!(walked, Ok(Walked::Waits));
         if !own.walking {

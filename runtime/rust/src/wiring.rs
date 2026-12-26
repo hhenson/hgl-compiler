@@ -217,7 +217,7 @@ impl Edges<'_> {
 pub(crate) struct Kinds {
     all: Vec<Box<dyn Kind>>,
     by_type: HashMap<TypeId, u32, BuildHasherDefault<TypeHasher>>,
-    /// Only in a branch containing a switch. Filled as its records are made.
+    /// Only in a branch containing hosts. Filled as its records are made.
     nested: Option<branch::NestedHosts>,
 }
 
@@ -607,9 +607,17 @@ impl Wiring {
         wire
     }
 
+    /// A directly enclosing fixed branch saves host storage across visits.
+    fn in_branch(&self) -> bool {
+        self.outer.as_ref().is_some_and(|outer| !outer.member)
+    }
+
     /// Install the inputs in record order. A sink in any child keeps the
     /// whole host, even if nothing reads its output (FN-3).
     fn host<T>(&mut self, kind: u32, index: u32, edges: Vec<Edge>, uses: Uses) -> Wire<T> {
+        if self.in_branch() {
+            self.kinds.nested.get_or_insert_with(Default::default);
+        }
         let wire = self.add(kind, index, [0; 2], |to| {
             edges.into_iter().for_each(|edge| to.add_edge(edge));
         });

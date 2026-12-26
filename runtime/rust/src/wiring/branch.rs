@@ -6,11 +6,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::{Edge, Heard, Hooks, HostPlace, Kind, Sources, Uses, Wire, Wiring};
-use crate::branch::{Branch, Host, Nested, State, nested};
+use crate::branch::{Branch, Host, Nested, State, nested_switch};
 use crate::memory::{Layout, Records, Room, Stored};
 use crate::piece::NodeDesc;
 
-/// The enclosing branch collects just the switches placed in its plan
+/// The enclosing branch collects just the hosts placed in its plan
 /// (FN-3). Only the finished list of typed places goes into the plan.
 pub(super) type NestedHosts = Rc<RefCell<Vec<Nested>>>;
 
@@ -137,11 +137,10 @@ impl Wiring {
             mut uses,
             ..
         } = cases;
-        if self.outer.as_ref().is_some_and(|outer| !outer.member) {
+        if self.in_branch() {
             // Even without user hooks, end the live child and drain its
             // wakes before its enclosing branch saves the storage.
             uses.stops = true;
-            self.kinds.nested.get_or_insert_with(Default::default);
         }
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<K, V>>();
         let index = hosts.len() as u32;
@@ -186,7 +185,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
         let host = &self.0[node as usize];
         let at = host.place.at();
         if let Some(hosts) = &from.kinds.nested {
-            hosts.borrow_mut().push(nested(at));
+            hosts.borrow_mut().push(nested_switch(at));
         }
         let selector = from.next();
         let branches = host

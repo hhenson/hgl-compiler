@@ -1,40 +1,24 @@
 //! Fixed scalar alternatives wired through the public engine API.
 
-use crate::common::branches::{self, IF, SWITCH};
+use crate::common::branches::{self, IF, SWITCH, desc};
 use crate::common::members::drive;
 use crate::common::refs::{row, shows};
 use crate::common::waits::ran;
 use crate::nodes::{
     Act::{Lose, Write},
-    Pass, Play, Run, fail, log, say,
+    Join, Pass, Play, Run, fail, log, say,
 };
 use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Wiring, stored};
 
-stored! { struct LossAtStop {} }
-
-impl Piece for LossAtStop {
-    const DESC: &'static NodeDesc = &branches::desc("loss_at_stop", 1);
-    const STOPS: bool = true;
-    type Consts = ();
-    type In = (i64,);
-    type Out = i64;
-
-    fn init(_: &()) -> Result<Self, Fault> {
-        Ok(Self {})
-    }
-
-    fn run(
-        &mut self,
-        _: &(),
-        (x,): (In<'_, i64>,),
-        out: &mut Out<'_, i64>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
+node! {
+    /// Reports the loss visible to the innermost stop hook.
+    LossAtStop, 1, {}, (x: i64) -> i64,
+    |_own, out, _cx| {
         if let Some(&value) = x.value() {
             out.write(value);
         }
-        Ok(())
     }
+    const STOPS: bool = true;
 
     fn stop(
         &mut self,
@@ -50,9 +34,10 @@ impl Piece for LossAtStop {
 
 /// CTRL-2, END-4. A loss at entry was never seen by the inner branch.
 /// A loss on the next walk at the same time is visible when it stops.
+/// Repeating the selector changes neither answer.
 #[test]
 fn nested_loss_at_stop() {
-    for later in [false, true] {
+    for (later, repeat) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut w = Wiring::new();
         let outer = w.node::<Play>(1, ());
         let inner = w.node::<Play>(2, ());
@@ -81,13 +66,93 @@ fn nested_loss_at_stop() {
             run.walk(10, &[outer, x], &[(1, Write(1)), (3, Lose)]);
             assert_eq!(run.result(), None);
         }
+        if repeat {
+            run.walk(10, &[outer], &[(1, Write(1))]);
+        }
         run.0.stop().unwrap();
         let losses: Vec<_> = log()
             .into_iter()
             .filter(|s| s.starts_with("lost "))
             .collect();
-        assert_eq!(losses, [if later { "lost 1" } else { "lost 0" }]);
+        assert_eq!(
+            losses,
+            [if later { "lost 1" } else { "lost 0" }],
+            "later={later} repeat={repeat}"
+        );
     }
+}
+
+/// CTRL-2, END-4. Two inputs can have identical loss stamps but differ in
+/// whether the branch ever held them. A publication after entry counts too.
+#[test]
+fn stop_remembers_each_input() {
+    for regain in [false, true] {
+        let mut w = Wiring::new();
+        let key = w.node::<Play>(1, ());
+        let x = w.node::<Play>(2, ());
+        let y = w.node::<Play>(3, ());
+        let result = w.switch(SWITCH, key, |cases| {
+            cases.case(1, |a| {
+                let [x, y] = [x, y].map(|wire| {
+                    let wire = a.outer(wire);
+                    a.node::<LossAtStop>((), (wire,))
+                });
+                a.node::<Join>(4, (x, y))
+            });
+        });
+        w.result(result);
+        let mut run = Run::start(w.plan());
+        let (key, x, y) = (key.node(), x.node(), y.node());
+        run.walk(10, &[x, y], &[(2, Write(7)), (3, Write(8))]);
+        run.walk(10, &[key, x], &[(1, Write(1)), (2, Lose)]);
+        if regain {
+            run.walk(10, &[x], &[(2, Write(9))]);
+            run.walk(10, &[x], &[(2, Lose)]);
+        }
+        run.walk(10, &[y], &[(3, Lose)]);
+        run.0.stop().unwrap();
+        let mut losses: Vec<_> = log()
+            .into_iter()
+            .filter(|s| s.starts_with("lost "))
+            .collect();
+        losses.sort();
+        assert_eq!(losses, [if regain { "lost 1" } else { "lost 0" }, "lost 1"]);
+    }
+}
+
+/// CTRL-2, MAP-7. A restarted map sees only current keys, including
+/// after all the keys disappeared during an earlier visit.
+#[test]
+fn map_restarts_with_changed_keys() {
+    use crate::common::members::{
+        Act::{Clear, Set},
+        MAP, dict,
+    };
+    shows("3 - _ 7 0 - 0 9", |w| {
+        let side = w.replay(vec![
+            (0, true),
+            (1, false),
+            (3, true),
+            (5, false),
+            (6, true),
+        ]);
+        let d = dict(
+            w,
+            vec![
+                (0, vec![Set(1, 1), Set(2, 2)]),
+                (2, vec![Clear, Set(3, 7)]),
+                (4, vec![Clear]),
+                (7, vec![Set(1, 9)]),
+            ],
+        );
+        w.if_then(IF, side, |a| {
+            let d = a.outer(d);
+            let values = a.map(MAP, hgl_engine::Join::Inner, (d,), |m, (x,)| {
+                m.node::<Pass>(5, (x,))
+            });
+            a.node::<branches::Total>((), (values,))
+        })
+    });
 }
 
 /// CTRL-2, CTRL-3, CTRL-6, CTRL-13. A dash is a loss, an underscore silence.

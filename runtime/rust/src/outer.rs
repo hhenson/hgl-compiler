@@ -25,12 +25,39 @@ pub(crate) fn is_slot(slot: u32) -> bool {
     slot < LEFT
 }
 
+/// The identity of a port's source, relative to the reader. Two enclosing
+/// frames can have the same offset, and a split has no offset of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Source {
+    levels: u8,
+    split: Option<u8>,
+    offset: u32,
+}
+
+impl Source {
+    pub(crate) fn of<T: Stored>(link: Link<T>) -> Self {
+        Self {
+            levels: link.levels(),
+            split: link.split(),
+            offset: link.offset(),
+        }
+    }
+}
+
+/// What the reader needs from earlier walks at the same time.
+#[derive(Clone, Copy)]
+pub(crate) struct Parent<'c> {
+    pub(crate) report: Option<Report<'c>>,
+    /// Branch ports that have never held a value since entry (CTRL-2).
+    pub(crate) unseen: &'c [Option<Source>],
+}
+
 /// What a member sees of its host.
 pub(crate) struct Up<'c> {
     /// What the host sees in its own graph, and above.
     pub(crate) host: Lower<'c>,
     /// Publications in the enclosing frame on a further walk.
-    pub(crate) parent: Option<Report<'c>>,
+    pub(crate) parent: Option<Parent<'c>>,
     pub(crate) splits: &'c Splits<'c>,
     /// The slot of this member's key in each of these, or [`ABSENT`], [`GONE`] or
     /// [`LEFT`].
@@ -126,7 +153,10 @@ impl<'c> Lower<'c> {
                 return report.split(split);
             }
             let up = frame.up.expect("a port has an enclosing frame");
-            report = up.parent.expect("the walk has a report");
+            report = up
+                .parent
+                .and_then(|p| p.report)
+                .expect("the walk has a report");
             frame = up.host;
         }
         report.output(link)
@@ -139,7 +169,17 @@ impl<'c> Lower<'c> {
         const NO_HOST: &str = "there is no host so many levels up";
         let mut up = self.up.expect(NO_HOST);
         // It is the reader's own graph that counts, however far out this leads.
-        let started = up.started;
+        // CTRL-2, END-4. A loss stamped at entry stays invisible on later
+        // walks, including stop, until this reader sees a valid value.
+        let started = if up.started == -now
+            && up
+                .parent
+                .is_some_and(|p| p.unseen.contains(&Some(Source::of(link))))
+        {
+            now
+        } else {
+            up.started
+        };
         for _ in 1..link.levels() {
             up = up.host.up.expect(NO_HOST);
         }
