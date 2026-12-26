@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,23 @@ level = "CMAKE_BUILD_PARALLEL_LEVEL"
 # hgl-ai cap --kill-after defaults to ten seconds. Leave the second half
 # for reaping and cleanup before the supervisor itself can be killed.
 grace = 10 / 2
+
+
+def wait_case(child):
+    """Reap just this harness, including CPU of descendants it waited for."""
+    # RUSAGE_CHILDREN would also count other cases finishing concurrently.
+    if getattr(os, "wait4", None) is not None:
+        try:
+            _, status, usage = os.wait4(child.pid, 0)
+        except OSError as error:
+            if error.errno not in (errno.ENOSYS, errno.ENOTSUP, errno.EPERM):
+                raise
+        else:
+            # Popen's context manager must not reap the same PID again.
+            child.returncode = os.waitstatus_to_exitcode(status)
+            cpu = usage.ru_utime + usage.ru_stime if usage is not None else None
+            return child.returncode, cpu
+    return child.wait(), None
 
 
 class Children:
@@ -64,19 +82,33 @@ class Children:
                 self.send(pid, signal.SIGKILL)
             sleep(tick)
 
-    def run(self, command, **options):
+    def run(self, command, *, case=None, **options):
         if self.stopped:
             sys.exit(self.stopped)
+        if case is not None:
+            start = monotonic()
         with subprocess.Popen(command, start_new_session=True, **options) as child:
             self.active.add(child.pid)
             try:
                 if self.stopped:  # signal during launch or registration
                     self.send(child.pid, self.stop_signal)
-                code = child.wait()
+                if case is None:
+                    code = child.wait()
+                else:
+                    code, cpu = wait_case(child)
+                    wall = monotonic() - start
                 if code or self.stopped:
                     self.drain(child.pid)
             finally:
                 self.active.remove(child.pid)
+        if case is not None:
+            # A cancelled pool may never collect this future. Write one
+            # bounded line here, separate from libtest's result lines.
+            name = ascii(case)[1:-1][:256]
+            used = "unavailable" if cpu is None else f"{cpu:.6f}s"
+            line = f"SDK timing {name} wall={wall:.6f}s cpu={used}\n"
+            sys.stdout.buffer.write(line.encode())
+            sys.stdout.buffer.flush()
         if self.stopped:
             sys.exit(self.stopped)
         return runner["status"](code)
@@ -200,7 +232,7 @@ def schedule(children, path, names, slots, env, fd):
         with TemporaryFile() as log:
             code = children.run([path, "--ignored", "--exact", name, "--test-threads=1",
                                  "--format=pretty", "--color=never"],
-                                cwd=crate, env=env, stdout=log, stderr=subprocess.STDOUT)
+                                case=name, cwd=crate, env=env, stdout=log, stderr=subprocess.STDOUT)
             log.seek(0)
             output = log.read()
         # libtest succeeds even when an exact filter matched nothing.
@@ -222,7 +254,8 @@ def schedule(children, path, names, slots, env, fd):
             for future in done:
                 name, code, output, elapsed = future.result()
                 results[name] = (code, elapsed)
-                sys.stdout.buffer.write(output)
+                # A killed harness can leave an unterminated line.
+                sys.stdout.buffer.write(output if output.endswith(b"\n") else output + b"\n")
                 sys.stdout.buffer.flush()
                 following = next(pending, None)
                 if following is not None:

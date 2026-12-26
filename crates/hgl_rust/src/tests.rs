@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use hgl_analyser::{ParsedFile, analyse};
+use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
@@ -23,9 +23,9 @@ fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
     seen
 }
 
-/// As [`lowered`], and gives what lowering reports, such as a run that fails
-/// admission (RUN-2). `hgl test` drops that and runs what is not blocked.
-fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
+/// Lexes, validates, parses and analyses `files` with bundled core. Returns
+/// the rendered diagnostics when the front end reports an error.
+pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -39,8 +39,16 @@ fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, 
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
     let program = analyse(&parsed, &mut diagnostics);
-    let said = render::to_string(&sources, &diagnostics);
-    assert!(!diagnostics.has_errors(), "{said}");
+    if diagnostics.has_errors() {
+        return Err(render::to_string(&sources, &diagnostics));
+    }
+    Ok((program, sources))
+}
+
+/// As [`lowered`], and gives what lowering reports, such as a run that fails
+/// admission (RUN-2). `hgl test` drops that and runs what is not blocked.
+fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
+    let (program, sources) = analysed(files).unwrap_or_else(|said| panic!("{said}"));
     let mut diagnostics = Diagnostics::new();
     let lowered = hgl_lower::lower(
         &program,
@@ -50,6 +58,19 @@ fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, 
     );
     let said = render::to_string(&sources, &diagnostics);
     (look(&lowered), said)
+}
+
+/// LEX-11: a date with valid token shape still needs its fields validated.
+#[test]
+fn analysis_rejects_an_invalid_date_literal() {
+    let files = [("m.hgl", "module m\nconst day: date = @2026-02-30\n")];
+    let Err(said) = analysed(&files) else {
+        panic!("accepted February 30");
+    };
+    assert!(
+        said.contains("error[parse/date_time.invalid_field]"),
+        "{said}"
+    );
 }
 
 /// What is written for `files`, and each report: its line and what it is of.
@@ -318,7 +339,7 @@ fn what_reaches_a_form_left_out_is_left_out() {
         [
             Some("2: the node `ticks`"),
             None,
-            Some("12: a statement of a test that is no bare `eval`"),
+            Some("12: an `assert` statement in a test"),
             None,
             Some("15: the bounds of a run"),
         ]
@@ -379,17 +400,70 @@ test unbound { eval client(1) }
     });
     // The two runs that fail admission, which `hgl test` does not hear of.
     assert_eq!(said.matches("error[").count(), 2, "{said}");
-    let other = |line| {
-        Some(format!(
-            "{line}: a statement of a test that is no bare `eval`"
-        ))
-    };
+    let other = |line| Some(format!("{line}: a `bind` statement in a test"));
     assert_eq!(blocked[..4], [None, other(9), other(13), other(16)]);
     assert!(blocked[4].is_some());
     assert_eq!(broken.as_deref(), Some("20: a run that reaches a service"));
     let main = &output.files.last().unwrap().text;
     assert_eq!(main.matches("Test {").count(), 1, "{main}");
     assert!(main.contains("::m::tests::runs"), "{main}");
+}
+
+/// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
+/// parameter, argument or graph construct at the location it was written.
+#[test]
+fn graph_refusals_name_the_construct() {
+    let (_, said) = module(
+        "module m
+fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
+fn collect(x: i64, items: ...i64) -> i64 => x
+fn call(x: i64) -> i64 => absent(x)
+fn absent(x: i64, const opt: i64? = null) -> i64 => x
+fn comprehend(x: i64) -> i64 {
+    let xs = [for k in 0..<3: x + k]
+    return x
+}
+fn wait(x: i64, const again: bool) -> i64 {
+    while again { }
+    return x
+}
+fn call_implicit(x: i64) -> i64 => implicit(x)
+fn implicit(x: i64, const opt: i64?) -> i64 => x
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "2: the callable parameter `callback` of `apply`",
+            "3: the pack parameter `items` of `collect`",
+            "5: a `null` value",
+            "5: the type `i64?`",
+            "7: a list comprehension in a graph",
+            "11: a `while` loop in a graph",
+            "14: an omitted nullable argument supplied as `null`",
+            "15: the type `i64?`",
+        ]
+    );
+}
+
+/// TST-3, TST-4 and TST-10: tests name the first unsupported statement.
+#[test]
+fn test_refusals_name_the_statement() {
+    let (_, said) = module(
+        "module m
+test binding { let x = 1 }
+test checking { assert true }
+test raising { assert raises(\"numeric.out_of_range\") { assert true } }
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "2: a `let` statement in a test",
+            "3: an `assert` statement in a test",
+            "4: an `assert raises` statement in a test",
+        ]
+    );
 }
 
 /// EXPR-2: what the arguments wire is wired in the order written, and each

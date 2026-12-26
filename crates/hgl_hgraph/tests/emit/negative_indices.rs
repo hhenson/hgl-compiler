@@ -2,12 +2,9 @@
 //! for negative indices on tuples, positional packs, guards, `state`, `out`,
 //! and `atomic<tuple<...>>`.
 
-use super::emit;
-
 #[test]
 fn negative_tuple_and_pack_indices_emit_non_negative_positions() {
-    let emitted = emit(&[(
-        "m.hgl",
+    let module = super::module(
         "module m
 const fn swapped(pair: tuple<i64, str>) -> tuple<i64, str> {
     var next = pair
@@ -42,15 +39,7 @@ fn atomic_last(pair: atomic<tuple<i64, str>>) -> str => pair[-1]
 const fn latest(values: ...i64) -> i64 => values[-1]
 const fn run_latest() -> i64 => latest(4, 5)
 ",
-    )]);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let module = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
+    );
 
     // Value code tuple places and reads fold to non-negative positions.
     assert!(module.contains("::std::get<0>("), "{module}");
@@ -87,14 +76,29 @@ const fn run_latest() -> i64 => latest(4, 5)
     assert!(module.contains("return pack_0_1_hgl;"), "{module}");
 }
 
+/// EXPR-7, UNIT-8: check each program independently so positions emitted
+/// for one default fixture cannot satisfy the other fixture's assertions.
+#[track_caller]
+fn assert_default_positions(source: &str) {
+    let module = super::module(source);
+    assert!(
+        !module.contains("tuple_position<-") && !module.contains("std::get<-"),
+        "negative tuple position leaked to C++:\n{module}"
+    );
+    assert!(
+        module.contains("::hglrt::tuple_position<1>(")
+            && module.contains("::hglrt::tuple_position<2>("),
+        "expected specialized 2-element and 3-element tuple positions:\n{module}"
+    );
+}
+
 /// EXPR-7, UNIT-8, TYPE-5, GEN-10, GEN-16 (#3191 item 4): omitted parameter,
 /// configuration, `requires`-constrained, operator, and struct-field defaults
 /// referencing pack-dependent negative tuple indices fold to concrete
 /// non-negative `tuple_position<N>` calls instead of leaking `tuple_position<-1>`.
 #[test]
 fn pack_dependent_negative_tuple_indices_in_omitted_defaults_emit_cleanly() {
-    let emitted = emit(&[(
-        "m.hgl",
+    assert_default_positions(
         "module m
 operator id<T>(x: T) -> T
 impl const fn id(x: i64) -> i64 => x
@@ -147,24 +151,6 @@ export const fn run_all() -> i64 =>
     + tail_op((\"a\", 5))
     + WithFallback<str, bool>(items: (\"a\", true, 5)).fallback
 ",
-    )]);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let module = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-
-    assert!(
-        !module.contains("tuple_position<-") && !module.contains("std::get<-"),
-        "negative tuple position leaked to C++:\n{module}"
-    );
-    assert!(
-        module.contains("::hglrt::tuple_position<1>(")
-            && module.contains("::hglrt::tuple_position<2>("),
-        "expected specialized 2-element and 3-element tuple positions:\n{module}"
     );
 }
 
@@ -173,8 +159,8 @@ export const fn run_all() -> i64 =>
 /// in a field default gets the enclosing struct's pack.
 #[test]
 fn defaults_resolve_generic_positions_and_explicit_tuple_arguments() {
-    let emitted = emit(&[(
-        "m.hgl",
+    // Only the defaults index tuples, and each has a different length.
+    assert_default_positions(
         "module m
 operator id<T>(x: T) -> T
 impl const fn id(x: i64) -> i64 => x
@@ -200,18 +186,5 @@ export const fn run_defaults() -> i64 =>
     from_end<-1, str>((\"a\", 5))
     + WithCall<str, bool>(items: (\"a\", true, 5)).fallback
 ",
-    )]);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let module = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-
-    // Only the defaults index tuples, and each has a different length.
-    assert!(module.contains("::hglrt::tuple_position<1>("), "{module}");
-    assert!(module.contains("::hglrt::tuple_position<2>("), "{module}");
-    assert!(!module.contains("tuple_position<-"), "{module}");
+    );
 }
