@@ -12,6 +12,7 @@ use crate::alarm::Alarm;
 use crate::log::Drops;
 use crate::piece::{Fault, Place};
 use crate::scheduler::Scheduler;
+use crate::stored::registered;
 use crate::views::{NEVER, Time};
 
 /// In place of the time of a hint: a wake is due in the evaluation that runs.
@@ -78,6 +79,10 @@ pub struct Wakes {
     /// The first time that the body may ask for: that of a start, and in an
     /// evaluation the one after it (CAP-4).
     earliest: Time,
+}
+
+registered! {
+    [] Wakes { Self { pending, hint, earliest } }
 }
 
 /// What a hint finds at its node.

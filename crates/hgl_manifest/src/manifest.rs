@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
+use crate::lock::toml_key;
 use crate::release::Release;
 
 /// The manifest's file name (LIB-2).
@@ -148,7 +149,7 @@ impl Manifest {
                 "test-dependencies" => {
                     manifest.test_dependencies = entries(&mut reader, key, value)?;
                 }
-                _ => reader.unknown(key.clone()),
+                _ => reader.unknown(toml_key(key).into_owned()),
             }
         }
         Ok(Parsed {
@@ -285,7 +286,8 @@ fn read_text(file: &Path) -> Result<String, Error> {
 /// `start` is resolved first, as the file system does: a relative one, `.`
 /// among them, from the current directory, and a link or a `..` to the
 /// directory it really is, so the parents searched are that directory's own.
-/// It fails where `start` cannot be resolved.
+/// It fails where `start` cannot be resolved or a candidate cannot be
+/// inspected, including a symbolic link whose target cannot be resolved.
 pub fn find_manifest(start: &Path) -> Result<Option<PathBuf>, io::Error> {
     find_manifest_from(start, &std::env::current_dir()?)
 }
@@ -296,10 +298,24 @@ pub(crate) fn find_manifest_from(
     current: &Path,
 ) -> Result<Option<PathBuf>, io::Error> {
     let dir = fs::canonicalize(current.join(start))?;
-    Ok(dir
-        .ancestors()
-        .map(|dir| dir.join(MANIFEST_FILE))
-        .find(|candidate| candidate.is_file()))
+    for parent in dir.ancestors() {
+        let candidate = parent.join(MANIFEST_FILE);
+        let failed = |error: io::Error| {
+            io::Error::new(error.kind(), format!("{}: {error}", candidate.display()))
+        };
+        // LIB-12: a missing link target is a lookup failure. Only a missing
+        // directory entry lets us skip a NotFound error and search higher.
+        let metadata = match fs::symlink_metadata(&candidate) {
+            Ok(entry) if entry.is_symlink() => fs::metadata(&candidate).map_err(failed)?,
+            Ok(entry) => entry,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(error)),
+        };
+        if metadata.is_file() {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 /// `source` or `tests`: a list of directories inside the manifest's own
@@ -356,7 +372,7 @@ fn library_table(reader: &mut Reader, value: &Value) -> Result<LibraryTable, Err
     let mut name = None;
     let mut compiler = None;
     for (key, value) in table {
-        let full = format!("library.{key}");
+        let full = format!("library.{}", toml_key(key));
         match (key.as_str(), value) {
             ("name", Value::String(text)) if !text.is_empty() => name = Some(text.clone()),
             ("name", _) => return Err(reader.refuse(&full, "must be a non-empty string")),
@@ -379,7 +395,7 @@ pub(crate) fn entries(reader: &mut Reader, table: &str, value: &Value) -> Result
     };
     let mut found = Entries::new();
     for (name, value) in items {
-        let key = format!("{table}.{name}");
+        let key = format!("{table}.{}", toml_key(name));
         found.insert(name.clone(), entry(reader, &key, name, value)?);
     }
     Ok(found)
@@ -413,7 +429,7 @@ pub(crate) fn entry(
     let mut rev = None;
     let mut path = None;
     for (field, value) in fields {
-        let full = format!("{key}.{field}");
+        let full = format!("{key}.{}", toml_key(field));
         let slot = match field.as_str() {
             "git" => &mut git,
             "release" => &mut release,

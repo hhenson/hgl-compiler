@@ -2,6 +2,7 @@
 
 use crate::log::Drops;
 use crate::piece::{Cx, Fault, Place};
+use crate::stored::registered;
 use crate::views::{NEVER, Time};
 use crate::wakes::Wakes;
 
@@ -24,6 +25,10 @@ use crate::wakes::Wakes;
 pub struct Alarm {
     wakes: Wakes,
     drops: Drops,
+}
+
+registered! {
+    [] Alarm { Self { wakes, drops } }
 }
 
 impl Alarm {

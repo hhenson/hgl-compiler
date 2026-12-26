@@ -24,10 +24,14 @@
 //! inline a function into another crate, and an engine calls these in every
 //! cycle. Those that make a text are not: each does far more than a call.
 
+pub mod bytes;
+pub mod compare;
+pub mod convert;
 pub mod format;
 pub mod output;
 pub mod pattern;
 pub mod temporal;
+pub mod tenors;
 pub mod text;
 
 /// Why an operation has no result. The caller reports it: this crate has no
@@ -41,6 +45,22 @@ pub enum Fault {
     /// number that is zero (NUM-3, NUM-12):
     /// `numeric.division_by_zero`.
     ZeroDivisor,
+    /// A conversion has no value of the requested type (OPS-7, OPS-8).
+    InvalidConversion,
+    /// A tenor sum or difference mixes business days with months and days (TEN-2).
+    MixedTenorUnits,
+}
+
+impl Fault {
+    /// The operation's runtime error code (ERR-15).
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::OutOfRange => "numeric.out_of_range",
+            Self::ZeroDivisor => "numeric.division_by_zero",
+            Self::InvalidConversion => "convert.invalid",
+            Self::MixedTenorUnits => "tenor.mixed_units",
+        }
+    }
 }
 
 /// `left + right`. NUM-2: a result that does not fit is a fault; it never
