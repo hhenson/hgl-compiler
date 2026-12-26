@@ -801,16 +801,9 @@ impl<'a> Typer<'a> {
             ty
         };
         let at = Location::new(self.env.file, name.span);
-        let rejects_null = annotation.is_none()
-            && self.modes.hook().is_some()
-            && matches!(ty, Type::Nullable(_))
-            && value
-                .as_ref()
-                .and_then(Expr::local_read)
-                .is_some_and(|source| self.held_read_rejects_null(source));
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
-        if rejects_null {
-            self.flow.record_held_null_rejection(local);
+        if annotation.is_none() {
+            self.record_inferred_held_local(local, value.as_ref());
         }
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()
@@ -860,8 +853,21 @@ impl<'a> Typer<'a> {
         Stmt::Declare { local, value }
     }
 
-    /// GEN-7d, TYPE-14: an inferred hook local can read a nullable value
-    /// in one instance and a non-nullable held payload in another.
+    /// GEN-7d, TYPE-14: remember when a nullable inferred hook local
+    /// reads a non-nullable held payload in at least one instance.
+    fn record_inferred_held_local(&mut self, local: LocalId, value: Option<&Expr>) {
+        if self.modes.hook().is_some()
+            && matches!(self.flow.locals()[local].ty, Type::Nullable(_))
+            && value
+                .and_then(Expr::local_read)
+                .is_some_and(|source| self.held_read_rejects_null(source))
+        {
+            self.flow.record_held_null_rejection(local);
+        }
+    }
+
+    /// GEN-7d, TYPE-14: check each admitted held type of the input, or
+    /// reuse the result for a local that already reads it.
     fn held_read_rejects_null(&self, source: LocalId) -> bool {
         self.flow.rejects_held_null(source)
             || self.is_temporal_input(source)

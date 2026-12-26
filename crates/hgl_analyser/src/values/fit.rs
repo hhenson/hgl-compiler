@@ -412,41 +412,6 @@ impl<'a> Typer<'a> {
         self.fit(value, expected, what)
     }
 
-    /// The type `value` says the generic parameters of the place it is
-    /// given to stand for; `listed` is true for a parameter of a value
-    /// function. GEN-11: "No type holds a reference
-    /// (TYPE-12), so argument inference removes none: a generic binds
-    /// from the type of the connection it is given, at a `ref` parameter
-    /// as at any other (FN-16)." A connection given to a function's
-    /// parameter in composition says it with the `?` that marks omission
-    /// removed, which is no part of what it is given (TYPE-14), and a
-    /// window's given to a value function's parameter as the list it
-    /// holds (`lifted_window`).
-    ///
-    /// FN-1: a value function's "parameter and result types are ordinary
-    /// value types", and GEN-1: "ordinary positions require value
-    /// types", which a window is not (TYPE-12). TYPE-11: a window's
-    /// value "given to a lifted helper (FN-12), is a `list<V>` of the
-    /// values held". So what a window says of the parameter it is given
-    /// is that list, whatever the parameter's pattern: the `T` of
-    /// `list<T>` is V, and a bare `T` is `list<V>`. An `atomic<S>` says S in
-    /// the same way, at any depth but in a `delta` (GEN-5d, FN-6, TYPE-9):
-    /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
-    /// `Order`.
-    pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
-        if takes != Takes::Parameters || !self.composes(value) {
-            return value.ty.clone();
-        }
-        let given = self.omission_removed(&value.ty);
-        if listed && matches!(given, Type::RollingWindow { .. }) {
-            return window_value(given);
-        }
-        if listed {
-            return ordinary_place(self.env.program, given).into_owned();
-        }
-        given.clone()
-    }
-
     /// True where `value`, given to a parameter of type `ty`, is a
     /// window's connection given in composition to a value function's
     /// `list<V>` (`listed`), which the function is lifted over. FN-12: "A
@@ -470,29 +435,6 @@ impl<'a> Typer<'a> {
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
-    }
-
-    /// True where `value`, given to a parameter of type `ty`, is an
-    /// atomic, or holds one at some depth, whose complete ordinary payload the parameter takes
-    /// (TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V",
-    /// and "an atomic payload is an ordinary value type"). The argument
-    /// stays the atomic: in composition a lifted value helper (FN-12)
-    /// reads the payload whole once per publication, and in value code
-    /// an atomic value is its payload.
-    pub(super) fn lifted_atomic(
-        &self,
-        ty: &Type,
-        listed: bool,
-        value: &Expr,
-        takes: Takes,
-    ) -> bool {
-        takes == Takes::Parameters
-            && listed
-            && match ordinary_place(self.env.program, self.omission_removed(&value.ty)) {
-                // GEN-5d: the atomics stand at any depth but in a `delta`.
-                Cow::Owned(payload) => self.admits(ty, &payload),
-                Cow::Borrowed(_) => false,
-            }
     }
 
     /// Reports a value of type `ty` in a place that expects `expected`
