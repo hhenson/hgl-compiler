@@ -212,6 +212,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         expect_selecting: Vec::new(),
         default_selecting: Vec::new(),
         direct_anonymous: Vec::new(),
+        warning_reads: Default::default(),
         graph_return_checks: Vec::new(),
     });
 }

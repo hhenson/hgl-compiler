@@ -238,38 +238,23 @@ impl Typer<'_> {
         found: &mut [Option<Argument>],
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
-        loop {
-            let mut took_default = false;
-            loop {
-                let mut changed = false;
-                for (index, generic) in generics.iter().enumerate() {
-                    if found[index].is_some() || !matches!(generic.kind, GenericKind::Value(_)) {
-                        continue;
-                    }
-                    let Some((default, fails)) = defaults(generic, found) else {
-                        continue;
-                    };
-                    let argument = if fails {
-                        Some(Argument::Constant(unsaid()))
-                    } else {
-                        defaulted_argument(self.env.program, default, index, own, found)
-                    };
-                    if let Some(argument) = argument {
-                        found[index] = Some(argument);
-                        defaulted.push(index);
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    break;
-                }
-                took_default = true;
-            }
-            if !took_default {
-                break;
-            }
+        while super::requirements::resolve_option_defaults(
+            generics,
+            found,
+            |index, generic, found| {
+                let (default, fails) = defaults(generic, found)?;
+                let argument = if fails {
+                    Argument::Constant(unsaid())
+                } else {
+                    defaulted_argument(self.env.program, default, index, own, found)?
+                };
+                defaulted.push(index);
+                Some(argument)
+            },
+        ) {
             self.bind_unheld(declaration, generics, evidence, found);
         }
+        defaulted.sort_unstable();
         defaulted
     }
 

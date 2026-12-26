@@ -48,12 +48,10 @@ impl<'a> Typer<'a> {
             if self.no_service_reference(node, &name) {
                 return None;
             }
-            if let Some((module, declarations)) = self.named_declarations(node) {
-                let program = self.env.program;
-                if let Some(declaration) = declarations.iter().copied().find(|&index| {
-                    program.modules[module].declarations[index].kind
-                        == crate::program::DeclarationKind::Operator
-                }) {
+            if let Some((module, declaration)) = self.named_callback(node, template.value) {
+                if self.env.program.modules[module].declarations[declaration].kind
+                    == DeclarationKind::Operator
+                {
                     return self.generic_operator_target(
                         node,
                         &name,
@@ -64,30 +62,12 @@ impl<'a> Typer<'a> {
                         (template, inputs),
                     );
                 }
-                let preferred = if template.value {
-                    Role::Value
-                } else {
-                    Role::Temporal
-                };
-                let target = |role| {
-                    declarations.iter().copied().find(|&index| {
-                        program.modules[module].declarations[index].kind.role() == Some(role)
-                    })
-                };
-                if let Some(declaration) = target(preferred).or_else(|| {
-                    target(if template.value {
-                        Role::Temporal
-                    } else {
-                        Role::Value
-                    })
-                }) {
-                    return self.declared_target(
-                        node,
-                        &name,
-                        (module, declaration),
-                        (template, inputs),
-                    );
-                }
+                return self.declared_target(
+                    node,
+                    &name,
+                    (module, declaration),
+                    (template, inputs),
+                );
             }
         }
         self.results.diagnostics.emit(error(

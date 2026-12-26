@@ -151,6 +151,14 @@ analyser: partial
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
 
+lowering: partial
+
+- Follows the struct declarations named by field types, including generic
+  arguments, to detect a path back to the starting declaration
+  (`hgl_lower::types::holds_itself`).
+- The walk stops at windows and omits descendants of abstract field types.
+  The analyser checks those descendants. See hgraph below for layout limits.
+
 hgraph: partial
 
 - Emits abstract parent values and accesses inherited fields through the concrete
@@ -378,6 +386,7 @@ hgraph: partial
 
 analyser: partial
 
+- An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).
 - A list's extent is a value operand in its slot, `unbounded` included; an omitted extent has no edge, and a missing one is an empty gap in its slot (`values::sizes` skips both). A window's missing maximum leaves its minimum in its own slot.
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
@@ -494,6 +503,11 @@ hgraph: partial
   The target also declines an omission-optional window field of a temporal
   struct. Endpoint restrictions are under END-9.
 
+hgl-rust: partial
+
+- The hand-wired ring holds ordinary engine values by count or inclusive age
+  and checks the minimum. Emission and endpoint reads remain open.
+
 ## TYPE-12
 
 parser: done
@@ -512,7 +526,8 @@ analyser: partial
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
 - An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
-- A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
+- A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
+- For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
 - Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
 
 lowering: partial
@@ -551,6 +566,7 @@ analyser: partial
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
+- An atomic element that can normalize to an ordinary scalar leaves the enclosing nullable type intact until substitution. A hook reading such a list keeps its nullable value type, and a scalar-list connection widens where the concrete parameter asks for it. A finite membership, struct category or struct bound can prove that the suffix marks omission when reading a hook input, keying a dictionary or lifting a value call. A written null rejects where any admitted held shape of its inferred hook local is non-nullable (TYPE-9, GEN-3, GEN-7d, GEN-21a, FN-12, #3294).
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`
 - A conditional combines a null branch with an ordinary result to give `T?`,
@@ -679,6 +695,7 @@ analyser: partial
 
 lowering: partial
 
+- Gives construction and reads the same ordered properties, substituted types and omitted values for collection, tuple, struct, nullable and atomic-nullable deltas (`hgl_lower::types::delta_properties`). A field named `removed` keeps its slot and hides the removal property (TYPE-16i).
 - Says which inputs a consumer reads directly, whole value and delta, and which need an endpoint of their own to track projected children and their deltas (`hgl_lower::wire::readers`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -694,6 +711,11 @@ hgraph: partial
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
+
+hgl-rust: partial
+
+- Window storage distinguishes an arriving null from no arrival. Emitting
+  window deltas and propagating them to parents remain open.
 
 ## TYPE-17
 

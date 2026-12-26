@@ -27,7 +27,7 @@ fn children_with_no_result_run_on_the_sdk() {
     runs(
         "demo.map_no_result",
         include_str!("../fixtures/demo.map_no_result.hgl"),
-        13,
+        16,
     );
 }
 

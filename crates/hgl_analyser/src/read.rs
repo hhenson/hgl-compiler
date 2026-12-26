@@ -159,6 +159,132 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         module.field_name_arguments = field_name_arguments;
         module.paired_default_names = paired_default_names;
     }
+    normalize_read_pack_members(program, None);
+}
+
+/// Canonicalizes written `Type::PackMember` keys once every declaration's
+/// generic pack bounds and `keyed_by_name` flags have been read (GEN-10, GEN-17a).
+/// On the second pass, revisit only packs whose bounds become exact
+/// because a requirement rules out the empty pack. Report any change
+/// to a struct's parents or fields so its members can be recomputed.
+pub(crate) fn normalize_read_pack_members(
+    program: &mut Program,
+    requires_member: Option<fn(&Program, Location) -> bool>,
+) -> bool {
+    use crate::pack_types::{normalize_argument_pack_members, normalize_type_pack_members};
+    use crate::types::GenericKind;
+
+    let mut packs: HashMap<Location, (bool, Option<usize>)> = HashMap::new();
+    for detail in program.modules.iter().flat_map(|module| &module.details) {
+        let (generics, parameters) = match detail {
+            Detail::Callable(signature) => (&signature.generics, &signature.parameters[..]),
+            Detail::Struct(structure) => (&structure.generics, &[][..]),
+            _ => continue,
+        };
+        for generic in generics {
+            let GenericKind::Pack {
+                mut minimum,
+                mut maximum,
+            } = generic.kind
+            else {
+                continue;
+            };
+            for parameter in parameters {
+                if parameter.pack.is_some()
+                    && matches!(parameter.ty, Type::Parameter { at, .. } if at == generic.at)
+                {
+                    minimum = minimum.max(parameter.pack_bounds.0);
+                    maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
+                }
+            }
+            // GEN-10a: either the generic or an input can supply the upper bound.
+            if let Some(nonempty) = requires_member {
+                if minimum != 0 || maximum != Some(1) || !nonempty(program, generic.at) {
+                    continue;
+                }
+                minimum = 1;
+            }
+            let fixed = (maximum == Some(minimum))
+                .then(|| usize::try_from(minimum).ok())
+                .flatten();
+            packs.insert(generic.at, (generic.keyed_by_name, fixed));
+        }
+    }
+    if packs.is_empty() {
+        return false;
+    }
+    let mut struct_changed = false;
+    let lookup = |at: Location| packs.get(&at).copied();
+    for module in &mut program.modules {
+        for detail in &mut module.details {
+            match detail {
+                Detail::Constant(ty) => normalize_type_pack_members(ty, &lookup),
+                Detail::Struct(read) => {
+                    for generic in &mut read.generics {
+                        if let GenericKind::Value(ty) = &mut generic.kind {
+                            normalize_type_pack_members(ty, &lookup);
+                        }
+                    }
+                    let fields = read.fields.iter_mut().filter_map(|field| field.ty.as_mut());
+                    for ty in read.parents.iter_mut().chain(fields) {
+                        let before = requires_member.is_some().then(|| ty.clone());
+                        normalize_type_pack_members(ty, &lookup);
+                        struct_changed |= before.is_some_and(|old| old != *ty);
+                    }
+                    for member in &mut read.members {
+                        normalize_type_pack_members(&mut member.ty, &lookup);
+                    }
+                }
+                Detail::Callable(signature) => {
+                    for generic in &mut signature.generics {
+                        if let GenericKind::Value(ty) = &mut generic.kind {
+                            normalize_type_pack_members(ty, &lookup);
+                        }
+                    }
+                    for parameter in &mut signature.parameters {
+                        normalize_type_pack_members(&mut parameter.ty, &lookup);
+                    }
+                    if let Some(result) = &mut signature.result {
+                        normalize_type_pack_members(result, &lookup);
+                    }
+                }
+                Detail::Native(native) => {
+                    for property in &mut native.properties {
+                        normalize_type_pack_members(&mut property.ty, &lookup);
+                    }
+                }
+                Detail::Enum(_) | Detail::Plain => {}
+            }
+        }
+        for ty in module.annotation_types_mut() {
+            normalize_type_pack_members(ty, &lookup);
+        }
+        for input in &mut module.delta_inputs {
+            normalize_type_pack_members(&mut input.payload, &lookup);
+        }
+        for input in &mut module.key_type_inputs {
+            normalize_type_pack_members(&mut input.ty, &lookup);
+        }
+        for (_, written) in &mut module.struct_applications {
+            normalize_type_pack_members(&mut written.ty, &lookup);
+        }
+        for check in &mut module.instantiation_checks {
+            for argument in &mut check.arguments {
+                normalize_argument_pack_members(argument, &lookup);
+            }
+        }
+        for served_list in &mut module.served {
+            for served in served_list {
+                for (_, argument) in &mut served.arguments {
+                    normalize_argument_pack_members(argument, &lookup);
+                }
+            }
+        }
+        for argument in module.application_arguments_mut() {
+            normalize_argument_pack_members(argument, &lookup);
+        }
+    }
+    struct_changed
 }
 
 /// A declaration, by the position of its module in `Program::modules`
@@ -734,7 +860,13 @@ impl<'a> Reader<'a> {
             },
             Around::Input { parent, input } => {
                 use crate::body::terms::{Operand, Role};
-                if !direct_input(input) {
+                // GEN-16h: a label does not change the operand position of
+                // an option in a named operator requirement (GEN-10d, GEN-17).
+                if matches!(input.role, Role::Configuration(_))
+                    && by_term(parent.term) == Holds::PredicateCall
+                {
+                    Holds::PredicateCall
+                } else if !direct_input(input) {
                     // An input with a node of its own: a function type's
                     // `-> T` holds its result; the others (an argument, a
                     // parameter) hold no rule's operand.

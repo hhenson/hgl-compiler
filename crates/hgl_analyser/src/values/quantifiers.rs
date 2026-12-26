@@ -5,6 +5,8 @@
 //! both sides are known equal, so a failed earlier pack entry cannot leak
 //! its tentative inference into the entry that follows.
 
+use std::borrow::Cow;
+
 use super::SourceUse;
 use crate::body::terms::{CollectionMode, Predicate};
 use hgl_diagnostics::Location;
@@ -551,7 +553,7 @@ pub(super) fn explore_any_witnesses(
 /// What an `any` over `view` gives its `name`, in order (GEN-10b): the types
 /// or the keys of a pack, or the types of a struct's fields, a parent's
 /// first (CTRL-15), paired with whether every element of the domain is whole.
-fn view_elements_with_completeness(
+pub(super) fn view_elements_with_completeness(
     program: &Program,
     view: SourceUse,
     name: &str,
@@ -568,18 +570,7 @@ fn view_elements_with_completeness(
         if !unbound(&callee) {
             return None;
         }
-        let written;
-        let ty = match parameter(&subject) {
-            Some(index) => match found[index].as_ref()? {
-                Argument::Type(ty) => ty,
-                _ => return None,
-            },
-            // `field_types(Row)` names a struct where it is written.
-            None => {
-                written = super::requirements::named_subject(program, &subject)?;
-                &written
-            }
-        };
+        let ty = &field_subject(program, &subject, parameter(&subject), found)?;
         let fields = super::requirements::field_types(program, ty)??;
         let complete = fields.iter().all(whole);
         return Some((fields.into_iter().map(Argument::Type).collect(), complete));
@@ -638,6 +629,23 @@ pub(super) fn positive(node: &SourceUse, conjuncts: &mut Vec<SourceUse>) {
         &|part| part.relation() || part.quantifier() == Some(CollectionMode::Any),
         conjuncts,
     )
+}
+
+/// GEN-10b: the subject of a fixed field view, borrowed from a bound
+/// argument or resolved from the name of a struct such as `Row`.
+pub(super) fn field_subject<'a>(
+    program: &Program,
+    subject: &SourceUse,
+    slot: Option<usize>,
+    found: &'a [Option<Argument>],
+) -> Option<Cow<'a, Type>> {
+    match slot {
+        Some(index) => match found[index].as_ref()? {
+            Argument::Type(ty) => Some(Cow::Borrowed(ty)),
+            _ => None,
+        },
+        None => super::requirements::named_subject(program, subject).map(Cow::Owned),
+    }
 }
 
 fn equality(
@@ -809,6 +817,16 @@ fn type_relation_refuted(
     }
 }
 
+/// GEN-10b.2: a set of types can offer a binding only for a
+/// parameter named by every alternative, in the written condition.
+pub(super) fn every_alternative_names(program: &Program, set: &SourceUse, at: Location) -> bool {
+    set.parts().all(|part| {
+        program
+            .written_of(part.owner, part.used)
+            .is_some_and(|written| super::inference::mentions(&written.ty, &[at]))
+    })
+}
+
 /// GEN-10: a membership in a set of types, as the body of an `any`,
 /// offers a binding for each alternative that can hold, in the order
 /// written (GEN-10b, condition 2). An alternative binds only where every
@@ -889,6 +907,9 @@ fn membership_offers(
                 }
             }
             1 => {
+                if !every_alternative_names(program, right, unresolved[0]) {
+                    continue;
+                }
                 let mut trial = found.to_vec();
                 infer(&alternative, &left, generics, &mut trial);
                 let map: Vec<_> = generics

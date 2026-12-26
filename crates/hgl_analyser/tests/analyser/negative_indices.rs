@@ -774,3 +774,205 @@ fn dependent_positions_need_whole_number_lengths() {
         rejected.report
     );
 }
+
+/// EXPR-7, GEN-10, GEN-17, GEN-17a (#3191 item 1): on positional type packs,
+/// `t[k]` on `tuple<...Ts>` agrees with `Ts[k]` (both variable-length and
+/// fixed-count, including `requires` subtype/equality constraints), while a
+/// pack keyed by name (`args: ...{Us}`) keeps positional tuple selection
+/// distinct from keyed pack lookup `Us[k]`.
+#[test]
+fn tuple_positions_agree_with_positional_pack_members_and_reject_named_pack_confusion() {
+    let accepted = module(concat!(
+        "const ZERO: i64 = 0\n",
+        "const ONE: i64 = 1\n",
+        "const LAST: i64 = -1\n",
+        "abstract struct Base { id: i64 }\n",
+        "struct Child : Base {}\n",
+        "const fn first<...Ts{1:*}>(t: tuple<...Ts>) -> Ts[ZERO] => t[0]\n",
+        "const fn tail<...Ts{1:*}>(t: tuple<...Ts>) -> Ts[LAST] => t[-1]\n",
+        "const fn tail_two<...Ts{2}>(t: tuple<...Ts>) -> Ts[LAST] => t[-1]\n",
+        "const fn same_slot<...Ts{2}>(a: Ts[LAST]) -> Ts[ONE] => a\n",
+        "const fn local_bind<...Ts{1:*}>(t: tuple<...Ts>) -> tuple<Ts[ZERO], Ts[LAST]> {\n",
+        "    let head: Ts[ZERO] = t[0]\n",
+        "    let end: Ts[LAST] = t[-1]\n",
+        "    return (head, end)\n",
+        "}\n",
+        "const fn upcast_head<...Ts{1:*}>(t: tuple<...Ts>) -> Base\n",
+        "    requires Ts[ZERO] is Base => t[0]\n",
+        "const fn upcast_fixed_tail<...Ts{2}>(t: tuple<...Ts>) -> Base\n",
+        "    requires Ts[LAST] is Base => t[1]\n",
+        "const fn pick_equated<const K: i64, ...Ts{2}>(t: tuple<...Ts>) -> Ts[K]\n",
+        "    requires K == -1 => t[-1]\n",
+        "const fn tightened_one<...Ts{0:1}>(t: tuple<...Ts>) -> Ts[LAST]\n",
+        "    requires any T in types(Ts) { T == str } => t[-1]\n",
+        // GEN-10a, GEN-17a: the upper bound can come from an input.
+        "const fn bounded_input<...Ts>(t: tuple<...Ts>, items: ...Ts{0:1}) -> Ts[LAST]\n",
+        "    requires any T in types(Ts) { T == str } => t[-1]\n",
+        // GEN-8: the same length applies inside explicit call arguments.
+        "const fn keep<T>(x: T) -> T => x\n",
+        "const fn bounded_call<...Ts{0:1}>(t: tuple<...Ts>) -> Ts[LAST]\n",
+        "    requires any T in types(Ts) { T == str } => keep<Ts[LAST]>(t[-1])\n",
+        "test ok {\n",
+        "    assert first((7, \"a\")) == 7\n",
+        "    assert tail((7, \"a\")) == \"a\"\n",
+        "    assert tail_two((7, \"a\")) == \"a\"\n",
+        "    assert same_slot<i64, str>(\"a\") == \"a\"\n",
+        "    assert local_bind((7, \"a\")) == (7, \"a\")\n",
+        "    assert upcast_head((Child(id: 3), \"a\")).id == 3\n",
+        "    assert upcast_fixed_tail((\"a\", Child(id: 9))).id == 9\n",
+        "    assert pick_equated<-1, i64, str>((7, \"a\")) == \"a\"\n",
+        "    assert tightened_one((\"only\",)) == \"only\"\n",
+        "    assert bounded_input((\"only\",), \"item\") == \"only\"\n",
+        "    assert bounded_call((\"only\",)) == \"only\"\n",
+        "}\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "const ZERO: i64 = 0\n",
+        "const LAST: i64 = -1\n",
+        "const fn bad_named_zero<...Us{2}>(x: tuple<...Us>, args: ...{Us}) -> Us[ZERO] => x[0]\n",
+        "const fn bad_named_last<...Us{2}>(x: tuple<...Us>, args: ...{Us}) -> Us[LAST] => x[-1]\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:4:82 type/type.mismatch EXPR-5",
+            "m.hgl:5:82 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// TIME-1, TIME-4, FN-19 (#3191 item 2): direct `valid(items[-1])`,
+/// `all_valid(items[-1])`, and `modified(items[-1])` keep their relative
+/// `FromEnd` selector instead of degrading to a wildcard `DeferredPackGuard`.
+#[test]
+fn direct_negative_pack_entry_guards_do_not_admit_unrelated_entries() {
+    let accepted = module(concat!(
+        "const fn one<T>(x: T) -> i64 => 1\n",
+        "fn homo_match(items: ...i64{2}) -> i64 {\n",
+        "    when valid(items[-1]) && valid([]) {\n",
+        "        return items[1] + items[-1]\n",
+        "    }\n",
+        "}\n",
+        "fn homo_child_match(items: ...list<i64, 2>{2}) -> i64 {\n",
+        "    when all_valid(items[-1]) && valid([]) {\n",
+        "        return items[1][0]\n",
+        "    }\n",
+        "}\n",
+        "fn header_order_ok(items: ...i64{2}) -> i64 {\n",
+        "    when items[-1] > 0 && valid(items[-1]) && valid([]) {\n",
+        "        return items[1]\n",
+        "    }\n",
+        "}\n",
+        "fn hetero_one<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[-1]) && valid([]) {\n",
+        "        return one(items[0])\n",
+        "    }\n",
+        "}\n",
+        "fn call_one(a: i64) -> i64 => hetero_one(a)\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "const fn one<T>(x: T) -> i64 => 1\n",
+        "fn homo_reversed_two(items: ...i64{2}) -> i64 {\n",
+        "    when valid(items[-1]) && valid([]) {\n",
+        "        return items[0]\n",
+        "    }\n",
+        "}\n",
+        "fn homo_child_reversed(items: ...list<i64>{2}) -> i64 {\n",
+        "    when all_valid(items[-1]) && valid([]) {\n",
+        "        return items[0][0]\n",
+        "    }\n",
+        "}\n",
+        "fn homo_modified_reversed(items: ...i64{2}) -> i64 {\n",
+        "    when modified(items[-1]) && valid([]) {\n",
+        "        return items[0]\n",
+        "    }\n",
+        "}\n",
+        "fn header_order_bad(items: ...i64{2}) -> i64 {\n",
+        "    when items[0] > 0 && valid(items[-1]) && valid([]) {\n",
+        "        return items[-1]\n",
+        "    }\n",
+        "}\n",
+        "fn braced_neg_guard<...As>(args: ...{As}) -> i64 {\n",
+        "    when valid(args[-1]) && valid([]) {\n",
+        "        return one(args[\"a\"])\n",
+        "    }\n",
+        "}\n",
+        "fn hetero_two<...Ts>(items: ...Ts) -> i64 {\n",
+        "    when valid(items[-1]) && valid([]) {\n",
+        "        return one(items[0])\n",
+        "    }\n",
+        "}\n",
+        "fn call_two(a: i64, b: i64) -> i64 => hetero_two(a, b)\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:5:16 phase/payload.unguarded TIME-4",
+            "m.hgl:10:16 phase/payload.unguarded TIME-1",
+            "m.hgl:15:16 phase/payload.unguarded TIME-4",
+            "m.hgl:19:10 phase/payload.unguarded TIME-4",
+            "m.hgl:25:20 phase/payload.unguarded TIME-4",
+            "m.hgl:33:39 phase/payload.unguarded TIME-4",
+        ],
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-10, GEN-17a, TYPE-1, TYPE-12, TYPE-16, TYPE-18, SVC-41 (#3191 item 3):
+/// generic struct positional type-pack projections `Ts[key]` resolve negative
+/// keys from the end across field access, construction, key stability, delta
+/// storage, ordinary-type checks, and channel checks.
+#[test]
+fn generic_struct_positional_type_packs_resolve_negative_keys() {
+    let accepted = module(concat!(
+        "struct Pick<const key: i64, ...Ts{1:*}> {\n",
+        "    value: Ts[key]\n",
+        "}\n",
+        "const fn read_last(p: Pick<-1, i64, str>) -> str => p.value\n",
+        "const fn read_penult(p: Pick<-2, i64, str>) -> i64 => p.value\n",
+        "const fn stable_set() -> i64 {\n",
+        "    let s: set<Pick<-1, f64, i64>> = [Pick<-1, f64, i64>(value: 7)]\n",
+        "    return s.size\n",
+        "}\n",
+        "fn ok_delta(d: delta<Pick<-1, Type, i64>>) -> i64 => 0\n",
+        "test ok {\n",
+        "    assert read_last(Pick<-1, i64, str>(value: \"hi\")) == \"hi\"\n",
+        "    assert read_penult(Pick<-2, i64, str>(value: 42)) == 42\n",
+        "    assert stable_set() == 1\n",
+        "}\n",
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "struct Pick<const key: i64, ...Ts{1:*}> {\n",
+        "    value: Ts[key]\n",
+        "}\n",
+        "const fn float_in_set() -> i64 {\n",
+        "    let s: set<Pick<-1, i64, f64>> = []\n",
+        "    return s.size\n",
+        "}\n",
+        "fn type_in_delta(d: delta<Pick<-1, i64, Type>>) -> i64 => 0\n",
+        "const fn window_in_const(const p: Pick<-1, i64, rolling_window<f64, 3>>) -> i64 => 0\n",
+        "export channel window_in_channel(p: Pick<-1, i64, rolling_window<f64, 3>>)\n",
+        "const fn wrong_type(p: Pick<-1, i64, str>) -> i64 => p.value\n",
+    ));
+    assert_eq!(
+        rejected.summary(),
+        [
+            "m.hgl:6:16 type/key.unstable TYPE-1",
+            "m.hgl:9:21 shape/delta.unsupported_shape TYPE-16",
+            "m.hgl:10:49 type/type.not_ordinary FN-1",
+            "m.hgl:11:37 local:type/channel.type SVC-41",
+            "m.hgl:12:54 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        rejected.report
+    );
+}

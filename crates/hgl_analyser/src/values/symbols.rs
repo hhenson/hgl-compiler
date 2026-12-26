@@ -1284,6 +1284,11 @@ impl<'a> Typer<'a> {
                 let mut given = vec![left.clone()];
                 given.extend(entries.iter().cloned());
                 given.push(right.clone());
+                // OPS-2, GEN-5: a configured comparison is an operator
+                // call. A failed selection must keep its diagnostic.
+                if configured {
+                    return self.call_symbol(symbol, identity, given);
+                }
                 if let Some(selected) = self.declared_selection(&symbol, identity, given) {
                     return selected;
                 }
@@ -1524,6 +1529,7 @@ impl<'a> Typer<'a> {
         }
         let mark = self.mark();
         let reported = mark.results.diagnostics;
+        let before = self.results.selections().len();
         // The two written operands, the first given and the last, by
         // where each is written; the options between them are not judged.
         let nullable = |operand: &Given| matches!(operand.value.ty, Type::Nullable(_));
@@ -1557,7 +1563,12 @@ impl<'a> Typer<'a> {
             .any(|diagnostic| diagnostic.code == Code::Catalogued(codes::OPERATOR_AMBIGUOUS));
         // A selected candidate stands with what its call reports: a
         // requirement whose structural `==` selects nothing (GEN-16).
-        if tied || selected {
+        // GEN-7b, GEN-16b: a deferred selection of the whole pair
+        // must reach its instance. An unread call alone is not evidence.
+        let deferred = self.results.selections()[before..]
+            .iter()
+            .any(|call| call.operator == identity && call.name == symbol.at);
+        if tied || selected || deferred {
             return Some((kind, ty));
         }
         self.take_back(mark, false);
@@ -2188,6 +2199,7 @@ impl<'a> Typer<'a> {
         // Where it is rejected the symbol's own report is made, with
         // what says why beside it.
         let mut unsettled: Vec<String> = Vec::new();
+        let mut declaration_rejection = false;
         let mut untold = untold;
         {
             let written = given
@@ -2234,10 +2246,11 @@ impl<'a> Typer<'a> {
                                 report.primary,
                             )
                         {
-                            self.results.diagnostics.emit(report);
+                            self.report_branch_admission(report);
                         }
                         return (self.unselected(given, symbol.form), symbol.unjudged);
                     }
+                    declaration_rejection = true;
                     unsettled = report.notes;
                     selected.clear();
                 }
@@ -2368,7 +2381,12 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
-        self.results.diagnostics.emit(diagnostic);
+        if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
+            // GEN-7b: a generic argument or field type decides selection.
+            self.report_branch_admission(diagnostic);
+        } else {
+            self.results.diagnostics.emit(diagnostic);
+        }
         // What the place expects was asked of the candidates and none
         // gives it: the place is not then told the symbol is of another
         // type (ERR-9).

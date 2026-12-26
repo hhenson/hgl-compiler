@@ -47,11 +47,13 @@ impl Typer<'_> {
         let recorded = recorded
             .entry(self.env.declaration.typing_owner())
             .or_default();
-        recorded.stated.extend(indexes);
+        for index in indexes {
+            recorded.state(index);
+        }
         // The passes of a loop over fields read one use for several types.
         if self.flow.bound().is_empty() {
             let operator = (operator.module, operator.declaration);
-            recorded.judged.insert((operator, at));
+            recorded.judge((operator, at));
         }
     }
 
@@ -113,8 +115,7 @@ impl Typer<'_> {
                 .borrow_mut()
                 .entry(self.env.declaration.typing_owner())
                 .or_default()
-                .judged
-                .insert(((operator.module, operator.declaration), at));
+                .judge(((operator.module, operator.declaration), at));
         }
     }
 
@@ -163,7 +164,7 @@ impl Typer<'_> {
             .entry(self.env.declaration.typing_owner())
             .or_default();
         for index in indexes {
-            recorded.asked.entry(index).or_insert_with(|| text.clone());
+            recorded.ask(index, &text);
         }
     }
 

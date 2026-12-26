@@ -251,6 +251,36 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2d, GEN-8d: a public guard and an output request read the
+    /// same defaults in the inferred places, including forward references.
+    pub(super) fn resolve_public_defaults(
+        &self,
+        declaration: &crate::program::Declaration,
+        public: &Signature,
+        own: &[Location],
+        found: &mut [Option<Argument>],
+    ) -> Vec<usize> {
+        let mut defaulted = Vec::new();
+        self.bind_by_requirement(declaration, &public.generics, &[], found);
+        while super::requirements::resolve_option_defaults(
+            &public.generics,
+            found,
+            |index, generic, found| {
+                let GenericKind::Value(ty) = &generic.kind else {
+                    return None;
+                };
+                let default = generic_default(self.env.program, declaration, generic)?;
+                let read = self.read_default(&default, ty, (own, found));
+                let value = defaulted_argument(self.env.program, read.constant, index, own, found)?;
+                defaulted.push(index);
+                Some(value)
+            },
+        ) {
+            self.bind_by_requirement(declaration, &public.generics, &[], found);
+        }
+        defaulted
+    }
+
     /// Builds the request from the generic arguments known so far and the types
     /// of the inputs. A default that cannot stand is the request's `unfit`
     /// (GEN-5, GEN-8, GEN-13).
@@ -281,84 +311,46 @@ impl<'a> Typer<'a> {
         // True when the call says something of the output itself: it
         // writes generic arguments, or one of the operator's takes its
         // default or is bound by its `requires`.
-        let mut asked = said;
-        let bind_public = |found: &mut [Option<Argument>], asked: &mut bool| {
-            let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            self.bind_by_requirement(operator_declaration, &public.generics, &[], found);
-            if public
-                .generics
-                .iter()
-                .zip(&*found)
-                .zip(before)
-                .any(|((generic, now), was)| {
-                    !was && now.is_some() && matches!(generic.kind, GenericKind::Value(_))
-                })
-            {
-                *asked = true;
-            }
-        };
-        bind_public(&mut found, &mut asked);
-        // The operator's generic value parameters that take their
-        // defaults, each with the default (GEN-2d).
+        let before: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own_generics: Vec<Location> =
             public.generics.iter().map(|generic| generic.at).collect();
-        let mut defaulted: Vec<(usize, super::SourceUse)> = Vec::new();
-        let mut recorded = vec![false; public.generics.len()];
-        loop {
-            let mut took_default = false;
-            loop {
-                let mut changed = false;
-                for (index, generic) in public.generics.iter().enumerate() {
-                    if found[index].is_some() {
-                        continue;
-                    }
-                    let Some(default) = generic_default(program, operator_declaration, generic)
-                    else {
-                        continue;
-                    };
-                    if let Some(constant) = self.default_constant(operator_declaration, generic) {
-                        // GEN-2d: the output requested is of its value.
-                        if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at]))
-                            && default_fails(&constant, &own_generics, &found)
-                        {
-                            return Requested::rejected(Unfit::Fails {
-                                generic: index,
-                                text: constant.text,
-                            });
-                        }
-                        if let Some(argument) =
-                            defaulted_argument(program, constant, index, &own_generics, &found)
-                        {
-                            found[index] = Some(argument);
-                            asked = true;
-                            defaulted.push((index, default));
-                            recorded[index] = true;
-                            changed = true;
-                        }
-                    } else if !recorded[index] {
-                        asked = true;
-                        defaulted.push((index, default));
-                        recorded[index] = true;
-                    }
-                }
-                if !changed {
-                    break;
-                }
-                took_default = true;
-            }
-            if !took_default {
-                break;
-            }
-            bind_public(&mut found, &mut asked);
-        }
+        let taken =
+            self.resolve_public_defaults(operator_declaration, public, &own_generics, &mut found);
+        let mut asked = said;
+        let mut defaulted = Vec::new();
         for (index, generic) in public.generics.iter().enumerate() {
-            if found[index].is_none()
-                && generic_default(program, operator_declaration, generic).is_some()
-                && self
-                    .default_constant(operator_declaration, generic)
-                    .is_some()
+            if before[index] || !matches!(generic.kind, GenericKind::Value(_)) {
+                continue;
+            }
+            asked |= found[index].is_some();
+            // GEN-2d: check only defaults taken or still unresolved. An
+            // equality can bind another slot after taking those defaults.
+            if (taken.contains(&index) || found[index].is_none())
+                && let Some(default) = generic_default(program, operator_declaration, generic)
             {
-                return Requested::rejected(Unfit::Unresolved { generic: index });
+                defaulted.push((index, default));
+            }
+        }
+        for (index, default) in &defaulted {
+            let generic = &public.generics[*index];
+            let GenericKind::Value(ty) = &generic.kind else {
+                continue;
+            };
+            if found[*index].is_none() {
+                return Requested::rejected(Unfit::Unresolved { generic: *index });
+            }
+            if public
+                .result
+                .as_ref()
+                .is_some_and(|ty| mentions(ty, &[generic.at]))
+            {
+                let read = self.read_default(default, ty, (&own_generics, &found));
+                if default_fails(&read.constant, &own_generics, &found) {
+                    return Requested::rejected(Unfit::Fails {
+                        generic: *index,
+                        text: read.constant.text,
+                    });
+                }
             }
         }
 
@@ -535,20 +527,16 @@ impl<'a> Typer<'a> {
             }
         }
         self.infer_operator_inputs(public, &mut requested, &fixed);
-        let mut request = self.request_output(
+        // GEN-6g, UNIT-8: a default in a generic body also waits for
+        // the candidate to fit these inputs before inferring its types.
+        self.request_output(
             operator,
             public,
             found,
             &supplied,
             said,
             OutputInputs::Value(requested),
-        );
-        if !self.env.signature.generics.is_empty() {
-            // UNIT-8: retain generic configuration-default metadata. GEN-7
-            // changes the requested result here, not those defaults.
-            request.call_generics = request.generics.clone();
-        }
-        request
+        )
     }
 
     /// GEN-4: keep the original members so a selection report can

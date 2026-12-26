@@ -515,15 +515,12 @@ impl<'a> Typer<'a> {
 
     /// The signature of `operator`, where the arguments of the call still
     /// say what its generic parameters are.
-    ///
-    /// The GEN-7 portion is held: generic-body calls keep their original
-    /// metadata even when this pass is reading a concrete instance.
     fn inferred_public(
         &self,
         operator: OperatorRef,
         operator_generics: &[Argument],
     ) -> Option<&'a Signature> {
-        if !self.env.signature.generics.is_empty() || operator_generics.is_empty() {
+        if operator_generics.is_empty() {
             return None;
         }
         match self.env.program.modules[operator.module]
@@ -862,6 +859,18 @@ impl<'a> Typer<'a> {
             .any(|given| mentions(given.ty(), own) || reflects_own(given.ty()))
     }
 
+    /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
+    /// also makes candidate selection depend on the instance's layout.
+    pub(super) fn uses_generic_field(&self, given: &[Given], place: Option<&Type>) -> bool {
+        self.flow.field_items().iter().any(|(at, _, _)| {
+            given
+                .iter()
+                .map(Given::ty)
+                .chain(place)
+                .any(|ty| mentions(ty, &[*at]))
+        })
+    }
+
     /// What a call of `operator` with the arguments `given`, which asks
     /// `wanted` of its result, comes to in the body of the generic
     /// declaration being read, where which candidates admit it is not
@@ -1151,7 +1160,7 @@ impl<'a> Typer<'a> {
         let mut tried = 0;
         // The type the selected candidate gives in each combination.
         let mut results: Vec<Type> = Vec::new();
-        self.with_position(Modes::TRYING_MEMBER, true, |typer| {
+        let waiting_for_member = self.with_position(Modes::TRYING_MEMBER, true, |typer| {
             for combination in &ordinary_trials {
                 let bindings: Vec<_> = bound
                     .iter()
@@ -1172,6 +1181,12 @@ impl<'a> Typer<'a> {
                 let mut member_trials = domains.member_trials(&member_choices);
                 if member_choices.is_empty() {
                     if memberships.is_empty() {
+                        // GEN-17, ERR-9: a deferred arm with no type for its
+                        // pack member leaves the lookup and the operation
+                        // that uses it to the selected instance.
+                        if uses_member && typer.modes.admitting_branch() {
+                            return true;
+                        }
                         failed = Some((Vec::new(), Vec::new(), unsettled(typer)));
                         break;
                     }
@@ -1240,7 +1255,11 @@ impl<'a> Typer<'a> {
                     break;
                 }
             }
+            false
         });
+        if waiting_for_member {
+            return Settled::Deferred(Type::Unknown);
+        }
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()

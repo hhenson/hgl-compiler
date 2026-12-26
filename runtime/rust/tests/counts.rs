@@ -230,6 +230,27 @@ const NOTHING: Counts = Counts {
     bytes: 0,
 };
 
+/// SOURCE-2 to SOURCE-4. Include the first suspension, each wake and completion.
+#[test]
+fn yielding_a_value_allocates_nothing() {
+    let mut wiring = Wiring::new();
+    let n = if cfg!(miri) { 5 } else { 1000 };
+    let ticks = wiring.node::<common::sources::Counter>(every(1, n), ());
+    wiring.result(ticks);
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+    let ((), made) = counted(|| {
+        for tick in 0..=n {
+            assert_eq!(run.next(Driver::Simulation), Next::Cycle(START + tick));
+            run.cycle(START + tick).unwrap();
+            let value = run.root().result::<i64>().unwrap().value().copied();
+            assert_eq!(value, (tick > 0).then_some(tick));
+        }
+        assert_eq!(run.next(Driver::Simulation), Next::End);
+    });
+    assert_eq!(made, NOTHING);
+    run.end().unwrap();
+}
+
 /// So many timers, the first with a gap of 1 us, the next 2, and so on. A sink
 /// keeps each.
 fn timers(count: i64) -> Arc<Plan> {

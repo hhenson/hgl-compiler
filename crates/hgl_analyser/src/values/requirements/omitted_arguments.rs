@@ -6,7 +6,7 @@
 use crate::body::terms::Predicate;
 use crate::declared::substitute_within;
 use crate::hir;
-use crate::program::{Binding, Declaration};
+use crate::program::Declaration;
 use crate::types::{Argument, Constant, GenericKind, GenericParameter, Type};
 use crate::values::inference::defaulted_argument;
 use crate::values::{SourceUse, Typer, quantifiers};
@@ -23,6 +23,33 @@ pub(in crate::values) struct Omitted {
     pub(in crate::values) fallback: Vec<bool>,
     /// It is the parameter's own default.
     pub(in crate::values) defaulted: Vec<bool>,
+}
+
+/// GEN-2d.3,5: a default can name a later parameter. Resolve each
+/// available default once. A cycle leaves its slots unresolved.
+/// Returns whether any slot was filled.
+pub(in crate::values) fn resolve_option_defaults(
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    mut resolve: impl FnMut(usize, &GenericParameter, &[Option<Argument>]) -> Option<Argument>,
+) -> bool {
+    let mut taken = false;
+    loop {
+        let mut changed = false;
+        for (index, generic) in generics.iter().enumerate() {
+            if found[index].is_none()
+                && matches!(generic.kind, GenericKind::Value(_))
+                && let Some(value) = resolve(index, generic, found)
+            {
+                found[index] = Some(value);
+                changed = true;
+            }
+        }
+        if !changed {
+            return taken;
+        }
+        taken = true;
+    }
 }
 
 impl Omitted {
@@ -94,35 +121,17 @@ impl Typer<'_> {
         let mut defaulted = vec![false; generics.len()];
         // A default may name one declared later, so all that can be worked
         // out are taken before the `requires` reads any.
-        let mut take_defaults = |found: &mut [Option<Argument>]| {
-            let mut taken = false;
-            loop {
-                let mut changed = false;
-                for (index, default) in defaults.iter().enumerate() {
-                    if found[index].is_none()
-                        && !held.contains(&generics[index].at)
-                        && let Some(default) = default
-                        && let Some(argument) = defaulted_argument(
-                            self.env.program,
-                            default.clone(),
-                            index,
-                            &own,
-                            found,
-                        )
-                    {
-                        found[index] = Some(argument);
-                        defaulted[index] = true;
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    return taken;
-                }
-                taken = true;
+        while resolve_option_defaults(generics, found, |index, generic, found| {
+            if held.contains(&generic.at) {
+                return None;
             }
-        };
-        // What the `requires` then binds may be what another default names.
-        while take_defaults(found) {
+            let default = defaults.get(index)?.as_ref()?;
+            let argument =
+                defaulted_argument(self.env.program, default.clone(), index, &own, found)?;
+            defaulted[index] = true;
+            Some(argument)
+        }) {
+            // GEN-3c: an equality may in turn unlock another default.
             bind(found);
         }
         let resolved = (known.iter().zip(&*found))
@@ -171,7 +180,7 @@ impl Typer<'_> {
                 held,
                 state,
             );
-            self.generic_value_equalities(declaration, generics, held, state);
+            self.generic_value_equalities(declaration, generics, packs, held, state);
             if state.iter().filter(|argument| argument.is_some()).count() == before {
                 break;
             }
@@ -313,6 +322,7 @@ impl Typer<'_> {
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
         held: &[Location],
         found: &mut [Option<Argument>],
     ) {
@@ -322,18 +332,7 @@ impl Typer<'_> {
         let mut conjuncts = Vec::new();
         quantifiers::positive(&condition, &mut conjuncts);
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        let parameter = |operand: &SourceUse| {
-            let Binding::Local { at, .. } = operand
-                .named_type()
-                .then(|| self.binding(operand))
-                .flatten()?
-            else {
-                return None;
-            };
-            generics.iter().position(|generic| {
-                generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
-            })
-        };
+        let parameter = |operand: &SourceUse| self.value_parameter_slot(generics, operand);
         let is_candidate = declaration.kind.candidate().is_some()
             || matches!(
                 declaration.kind,
@@ -341,7 +340,9 @@ impl Typer<'_> {
             );
         loop {
             let mut changed = false;
-            for relation in &conjuncts {
+            for conjunct in &conjuncts {
+                let body = conjunct.iteration_body();
+                let relation = body.as_ref().unwrap_or(conjunct).condition_term();
                 if relation.predicate() != Some(Predicate::Equal) {
                     continue;
                 }
@@ -380,14 +381,42 @@ impl Typer<'_> {
                     .collect();
                 let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
                 let expected = substitute_within(ty, &map);
-                let Ok(value) =
-                    self.instance_default_value(constant.view(), &expected, (generics, &resolved))
-                else {
+                // GEN-10b.1, GEN-15a: use the first witness that can
+                // supply a value. An empty view cannot offer a binding.
+                let evaluate = |keys: &[(Location, &Argument)]| {
+                    self.instance_value_with_keys(
+                        constant.view(),
+                        &expected,
+                        (generics, &resolved),
+                        keys,
+                    )
+                    .ok()
+                    .filter(|value| crate::constant::worked_out(value) && !value.names_one_of(&own))
+                };
+                let value = if let Some(domain) = conjunct.iteration_domain() {
+                    let Some(name) = conjunct.quantifier_name() else {
+                        continue;
+                    };
+                    let at = Location::new(declaration.at.file, name.span);
+                    quantifiers::view_elements_with_completeness(
+                        self.env.program,
+                        domain,
+                        &name.text,
+                        generics,
+                        packs,
+                        found,
+                    )
+                    .and_then(|(elements, _)| {
+                        elements
+                            .iter()
+                            .find_map(|element| evaluate(&[(at, element)]))
+                    })
+                } else {
+                    evaluate(&[])
+                };
+                let Some(value) = value else {
                     continue;
                 };
-                if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
-                    continue;
-                }
                 found[index] = Some(Argument::Constant(Constant {
                     text: constant.text().trim().to_string(),
                     value,

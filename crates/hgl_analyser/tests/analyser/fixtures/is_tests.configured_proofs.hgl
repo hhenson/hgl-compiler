@@ -1,0 +1,60 @@
+module is_tests.configured_proofs
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs
+# EXPR-6: the left operand must hold to reach the right of &&.
+const fn both<T>(x: str?, args: ...Point) -> i64 {
+    let check = x != null &&{strict: true} {
+        let y = x
+        for name in POINT {
+            if type(y) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+        true
+    }
+    return 0
+}
+
+instantiate both<i64>
+# expect-error(type, "key.unstable")
+instantiate both<Round>
+
+const fn absent<T>(x: str?, args: ...Point) -> i64 {
+    let check = x == null &&{strict: true} {
+        for name in POINT {
+            if type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+        true
+    }
+    return 0
+}
+
+instantiate absent<Round>
+
+# EXPR-6, EXPR-20: a temporal input makes this configured link eager.
+fn eager<T, ...Ts>(x: str?, args: ...Ts) -> bool {
+    return x != null &&{strict: true} {
+        for k in arg_keys(Ts) {
+            if k == 0 && type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+        true
+    }
+}
+
+instantiate eager<Round, i64>
+
+# ERR-12: a graph's two ordinary operands retain scalar flow.
+fn scalar<T, ...Ts>(const x: str?, args: ...Ts) -> bool {
+    return x != null &&{strict: true} {
+        for k in arg_keys(Ts) {
+            if k == 0 && type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+        true
+    }
+}
+
+# expect-error(type, "key.unstable")
+instantiate scalar<Round, i64>

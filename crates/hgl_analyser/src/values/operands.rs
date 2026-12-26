@@ -523,6 +523,19 @@ impl SourceUse {
         self.view().implied()
     }
 
+    /// EXPR-3: a member or index written directly as a place.
+    pub(super) fn projection(&self) -> bool {
+        self.direct()
+            && matches!(
+                self.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
+                    ..
+                }
+            )
+            && !self.implied()
+    }
+
     /// CTRL-10: blocks can affect local flow even in a tentative read.
     pub(super) fn block(&self) -> bool {
         // CTRL-10: a braced block and an arrow both lower to a region.

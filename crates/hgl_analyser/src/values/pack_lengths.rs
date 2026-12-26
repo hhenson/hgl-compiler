@@ -41,7 +41,7 @@ fn declaration_of(program: &Program, pack: Location) -> Option<(&Detail, &Declar
 
 /// Whether the `requires` of the declaration of `pack` cannot hold where the
 /// pack is empty.
-fn states_a_member(program: &Program, pack: Location) -> bool {
+pub(super) fn states_a_member(program: &Program, pack: Location) -> bool {
     declaration_of(program, pack)
         .and_then(|(_, declaration)| declaration.written_condition(program))
         .is_some_and(|condition| implies_a_member(program, &condition, pack, true))
@@ -170,7 +170,7 @@ pub(super) fn exact_tuple_length(program: &Program, elements: &[Type]) -> Option
 /// EXPR-7: the non-negative position `position` resolves to in a tuple whose
 /// total length is fixed, or `None` if `position` is below zero on a tuple
 /// with variable length or lies outside the tuple.
-pub(super) fn resolved_tuple_position(
+pub(crate) fn resolved_tuple_position(
     program: &Program,
     elements: &[Type],
     position: i64,
@@ -217,7 +217,7 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
                             text: key.to_string(),
                             value: ConstantValue::Int(key),
                         },
-                        by_position: true,
+                        by_position: keyed_by_name(program, at),
                     };
                     return Some(match pattern {
                         Some(pattern) => expand_pattern(pattern, at, &member),
@@ -252,7 +252,7 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
                         text: position.to_string(),
                         value: ConstantValue::Int(position),
                     },
-                    by_position: true,
+                    by_position: keyed_by_name(program, at),
                 };
                 return Some(match pattern {
                     Some(pattern) => expand_pattern(pattern, at, &member),
@@ -270,4 +270,16 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
         }
     }
     None
+}
+
+/// Canonicalizes `Type::PackMember` nodes inside `ty` against effective pack
+/// lengths (including non-emptiness implied by `requires`) and `keyed_by_name`.
+pub(crate) fn normalize_pack_members(program: &Program, ty: &mut Type) {
+    crate::pack_types::normalize_type_pack_members(ty, &|at| {
+        let (minimum, maximum) = pack_lengths(program, at)?;
+        let fixed = (maximum == Some(minimum))
+            .then(|| usize::try_from(minimum).ok())
+            .flatten();
+        Some((keyed_by_name(program, at), fixed))
+    });
 }

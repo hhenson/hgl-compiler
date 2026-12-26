@@ -13,11 +13,11 @@ use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use super::fit::{nullable, whole, window_value};
+use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
-use crate::type_facts::mentions_any;
+use crate::type_facts::stays_atomic;
 
 /// The type of the value a connection of type `ty` holds, read whole.
 /// TYPE-9, TYPE-11: an `atomic<V>` inside it is its V, and a window the
@@ -32,7 +32,7 @@ use crate::type_facts::mentions_any;
 pub(super) fn held_type(program: &Program, ty: &Type) -> Type {
     Reading {
         program,
-        windows: true,
+        purpose: Purpose::Value,
     }
     .value(ty)
 }
@@ -46,7 +46,7 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
     if ty.any_part(&|part| matches!(part, Type::Atomic(_)), &|_| false) {
         let places = Reading {
             program,
-            windows: false,
+            purpose: Purpose::Place,
         };
         let place = places.value(ty);
         if place != *ty {
@@ -101,21 +101,6 @@ fn outside_a_delta(
     })
 }
 
-/// True where `atomic<payload>` is an `atomic` whatever the generic
-/// parameters in it stand for ([`Type::atomic`]).
-fn stays_atomic(payload: &Type) -> bool {
-    match payload {
-        Type::Nullable(inner) => stays_atomic(inner),
-        Type::Tuple(_)
-        | Type::List { .. }
-        | Type::Set(_)
-        | Type::Dict { .. }
-        | Type::Named { .. } => true,
-        Type::Delta(of) => !mentions_any(of) && whole(of),
-        _ => false,
-    }
-}
-
 /// The first struct inside `ty` with a window in a field, at any depth but
 /// inside the argument of a `delta`. TYPE-12: a struct is an ordinary value
 /// type by its fields, "those it has from its parents and those of the
@@ -125,7 +110,13 @@ fn stays_atomic(payload: &Type) -> bool {
 /// argument is its list: `Box<rolling_window<i64, 2>>` is a
 /// `Box<list<i64>>`, and is one.
 pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
-    let held = held_type(program, ty);
+    // TYPE-12: this walk skips delta fields. Even if delta<T> needs the
+    // original argument, a sibling field of type T holds the list.
+    let held = Reading {
+        program,
+        purpose: Purpose::OrdinaryFields,
+    }
+    .value(ty);
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
     let structs = RefCell::new(Vec::new());
@@ -176,11 +167,20 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
     }
 }
 
+/// Which parts of a type the reader needs (TYPE-9, TYPE-11, TYPE-12).
+enum Purpose {
+    /// The value held, including the exact types of its deltas.
+    Value,
+    /// An assignment target, where a window takes arrivals.
+    Place,
+    /// Only the fields outside deltas, for the ordinary value check.
+    OrdinaryFields,
+}
+
 /// What the atomics and windows inside a type are taken as.
 struct Reading<'a> {
     program: &'a Program,
-    /// True where a window is the list of its values.
-    windows: bool,
+    purpose: Purpose,
 }
 
 impl Reading<'_> {
@@ -189,7 +189,9 @@ impl Reading<'_> {
     fn value(&self, ty: &Type) -> Type {
         match ty {
             Type::Atomic(payload) => payload.as_ref().clone(),
-            Type::RollingWindow { .. } if self.windows => window_value(ty),
+            Type::RollingWindow { .. } if !matches!(self.purpose, Purpose::Place) => {
+                window_value(ty)
+            }
             Type::Nullable(inner) => nullable(self.value(inner)),
             Type::Tuple(elements) => {
                 Type::Tuple(elements.iter().map(|part| self.value(part)).collect())
@@ -223,7 +225,8 @@ impl Reading<'_> {
                 let held = self.value(given);
                 if held != *given
                     && let Some(parameter) = parameter_of(&read.generics, count, index)
-                    && !in_a_delta(self.program, (id, parameter))
+                    && (matches!(self.purpose, Purpose::OrdinaryFields)
+                        || !in_a_delta(self.program, (id, parameter)))
                 {
                     *argument = Argument::Type(held);
                 }

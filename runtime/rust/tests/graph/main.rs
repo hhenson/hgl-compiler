@@ -22,6 +22,7 @@ mod panics;
 mod programs;
 mod refs;
 mod rewalk;
+mod sources;
 mod timed;
 mod timers;
 mod traces;

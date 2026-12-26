@@ -123,14 +123,16 @@ impl Given<'_> {
                 by_position: false,
             })
         };
-        substitute_with_members(ty, &map, &member, 1)
+        let mut placed = substitute_with_members(ty, &map, &member, 1);
+        crate::values::pack_lengths::normalize_pack_members(self.program, &mut placed);
+        placed
     }
 }
 
 impl Typer<'_> {
     /// The combinations of `memberships` to judge a call for. More than the
     /// limit are left whole for the caller to report.
-    pub(super) fn admitted_trials(
+    pub(in crate::values) fn admitted_trials(
         &self,
         domains: &FiniteDomains,
         memberships: &[(Location, Vec<Argument>)],
