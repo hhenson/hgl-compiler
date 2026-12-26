@@ -86,3 +86,84 @@ const fn run_latest() -> i64 => latest(4, 5)
     // `latest(4, 5)` resolves `values[-1]` to the second positional pack slot.
     assert!(module.contains("return pack_0_1_hgl;"), "{module}");
 }
+
+/// EXPR-7, UNIT-8, TYPE-5, GEN-10, GEN-16 (#3191 item 4): omitted parameter,
+/// configuration, `requires`-constrained, operator, and struct-field defaults
+/// referencing pack-dependent negative tuple indices fold to concrete
+/// non-negative `tuple_position<N>` calls instead of leaking `tuple_position<-1>`.
+#[test]
+fn pack_dependent_negative_tuple_indices_in_omitted_defaults_emit_cleanly() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+operator id<T>(x: T) -> T
+impl const fn id(x: i64) -> i64 => x
+
+operator tail_op<...Ts>(
+    t: tuple<...Ts, i64>,
+    fallback: i64 = {
+        let empty: tuple<...Ts, i64>? = null
+        if empty != null { empty[-1] } else { 9 }
+    },
+) -> i64
+impl const fn tail_op<...Ts>(t: tuple<...Ts, i64>, fallback: i64) -> i64 => t[-1] + fallback
+
+const fn tail_default<...Ts>(
+    t: tuple<...Ts, i64>,
+    fallback: i64 = {
+        let empty: tuple<...Ts, i64>? = null
+        if empty != null { empty[-1] } else { 7 }
+    },
+) -> i64 => t[-1] + fallback
+
+const fn tail_cfg<...Ts>{
+    fallback: i64 = {
+        let empty: tuple<...Ts, i64>? = null
+        if empty != null { empty[-1] } else { 3 }
+    },
+}(t: tuple<...Ts, i64>) -> i64 => t[-1] + fallback
+
+const fn tail_req<...Ts>(
+    t: tuple<...Ts, i64>,
+    fallback: i64 = {
+        let empty: tuple<...Ts, i64>? = null
+        if empty != null { id(empty[-1]) } else { id(11) }
+    },
+) -> i64 requires id(i64) -> i64 => id(t[-1]) + fallback
+
+struct WithFallback<...Ts> {
+    items: tuple<...Ts, i64>
+    fallback: i64 = {
+        let empty: tuple<...Ts, i64>? = null
+        if empty != null { empty[-1] } else { 13 }
+    }
+}
+
+export const fn run_all() -> i64 =>
+    tail_default((\"a\", 5))
+    + tail_default((\"a\", true, 5))
+    + tail_cfg((\"a\", 5))
+    + tail_req((\"a\", true, 5))
+    + tail_op((\"a\", 5))
+    + WithFallback<str, bool>(items: (\"a\", true, 5)).fallback
+",
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let module = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+
+    assert!(
+        !module.contains("tuple_position<-") && !module.contains("std::get<-"),
+        "negative tuple position leaked to C++:\n{module}"
+    );
+    assert!(
+        module.contains("::hglrt::tuple_position<1>(")
+            && module.contains("::hglrt::tuple_position<2>("),
+        "expected specialized 2-element and 3-element tuple positions:\n{module}"
+    );
+}

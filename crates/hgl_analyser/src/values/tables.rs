@@ -326,17 +326,12 @@ pub(super) fn project_instance(
 pub(super) fn field_default<R>(
     owner: &Module,
     initialized: super::Written<'_>,
+    active: bool,
     map: &[(Location, &Argument)],
+    project: impl Fn(&Type) -> Type,
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
-    project_operand(
-        owner,
-        &[initialized],
-        !map.is_empty(),
-        map,
-        |ty| crate::declared::substitute_within(ty, map),
-        read,
-    )
+    project_operand(owner, &[initialized], active, map, project, read)
 }
 
 /// Whether a term lies under one of `roots`. Each root's written subtree

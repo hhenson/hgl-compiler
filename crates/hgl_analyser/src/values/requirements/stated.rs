@@ -123,7 +123,9 @@ impl Given<'_> {
                 by_position: false,
             })
         };
-        substitute_with_members(ty, &map, &member, 1)
+        let mut placed = substitute_with_members(ty, &map, &member, 1);
+        crate::values::pack_lengths::normalize_pack_members(self.program, &mut placed);
+        placed
     }
 }
 

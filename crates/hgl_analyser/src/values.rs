@@ -163,6 +163,7 @@ mod operands;
 mod pack_entries;
 // How many types a type pack has in the body of its declaration (GEN-10).
 mod pack_lengths;
+pub(crate) use pack_lengths::resolved_tuple_position;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
 // The call an operator gives once its candidate is known (GEN-5, GEN-7).

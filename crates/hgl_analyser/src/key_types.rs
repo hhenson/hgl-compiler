@@ -234,7 +234,8 @@ impl FloatStorage {
                         let ConstantValue::Int(index) = key.value else {
                             return None;
                         };
-                        match held(at)?.get(usize::try_from(index).ok()?)? {
+                        let slice = held(at)?;
+                        match slice.get(crate::hir::resolve_index(index, slice.len())?)? {
                             Argument::Type(ty) => Some(ty.clone()),
                             _ => None,
                         }

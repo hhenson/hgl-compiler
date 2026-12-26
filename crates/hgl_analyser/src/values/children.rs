@@ -1734,24 +1734,6 @@ pub(super) fn child_facts(operation: EndpointOperation, path: ChildPath) -> Vec<
     facts
 }
 
-/// What a direct-entry guard proves. An unread key defers admission to
-/// the instance, without proving validity for the entire pack (GEN-7).
-pub(super) fn pack_guard_facts(
-    operation: EndpointOperation,
-    entry: PackEndpointSelection,
-) -> Vec<Fact> {
-    match entry.key {
-        Some(key) => child_facts(
-            operation,
-            ChildPath::pack_entry(entry.pack, EntryKey::Key(key)),
-        ),
-        None => vec![Fact::DeferredPackGuard {
-            pack: entry.pack,
-            all_valid: operation == EndpointOperation::AllValid,
-        }],
-    }
-}
-
 /// What `all_valid` of a temporal input proves where it holds: each of
 /// its children is valid, "`all_valid(parts)` admits every child"
 /// (TIME-1).
@@ -1827,6 +1809,92 @@ impl<'a> Typer<'a> {
             .retain()
             .condition_term();
         (written.span() == at.span).then_some(written)
+    }
+
+    /// What a direct pack-entry guard (`valid(items[k])`, `all_valid(items[k])`,
+    /// or single-input `modified(items[k])`) proves at declaration or in an
+    /// instance (FN-19, GEN-7, TIME-1, TIME-4).
+    ///
+    /// A negative integer on a positional pack stays relative to the end
+    /// (`EntryKey::FromEnd`) rather than degrading to a wildcard
+    /// `Fact::DeferredPackGuard`; an impossible concrete key (such as a
+    /// negative integer on a named pack or a string key on a positional pack)
+    /// proves nothing; only an unresolved generic/dependent constant key
+    /// emits `Fact::DeferredPackGuard`.
+    pub(super) fn direct_pack_guard_facts(
+        &self,
+        operation: EndpointOperation,
+        value: &Expr,
+    ) -> Vec<Fact> {
+        match &value.kind {
+            ExprKind::PackEntry { pack, key } => child_facts(
+                operation,
+                ChildPath::pack_entry(*pack, EntryKey::Key(key.clone())),
+            ),
+            ExprKind::DeferredPackRead => {
+                let Some(written) = self.selected_entry(value.at) else {
+                    return Vec::new();
+                };
+                let Some((pack, _)) = self.pack_endpoint_base(&written) else {
+                    return Vec::new();
+                };
+                let Some(key_operand) = written.view().operand(crate::body::terms::Operand::Key)
+                else {
+                    return Vec::new();
+                };
+                match self.read_value(key_operand, None) {
+                    Ok(ConstantValue::Int(position)) if position >= 0 => {
+                        match usize::try_from(position).ok() {
+                            Some(pos) => child_facts(
+                                operation,
+                                ChildPath::pack_entry(pack, EntryKey::Key(PackKey::Position(pos))),
+                            ),
+                            None => Vec::new(),
+                        }
+                    }
+                    Ok(ConstantValue::Int(position)) => {
+                        if self.is_positional_pack(pack) {
+                            child_facts(
+                                operation,
+                                ChildPath::pack_entry(
+                                    pack,
+                                    EntryKey::FromEnd(position.unsigned_abs()),
+                                ),
+                            )
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Ok(ConstantValue::Str(name)) => {
+                        if !self.is_positional_pack(pack) {
+                            child_facts(
+                                operation,
+                                ChildPath::pack_entry(pack, EntryKey::Key(PackKey::Name(name))),
+                            )
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Ok(
+                        ConstantValue::Unknown
+                        | ConstantValue::Unevaluated
+                        | ConstantValue::Parameter { .. }
+                        | ConstantValue::Named { .. }
+                        | ConstantValue::Constructed { .. }
+                        | ConstantValue::Field(..)
+                        | ConstantValue::Entry(..)
+                        | ConstantValue::Unary(..)
+                        | ConstantValue::Binary(..),
+                    )
+                    | Err(_) => vec![Fact::DeferredPackGuard {
+                        pack,
+                        all_valid: operation == EndpointOperation::AllValid,
+                    }],
+                    Ok(_) => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The identity of a selected input. A declaration can know a written
