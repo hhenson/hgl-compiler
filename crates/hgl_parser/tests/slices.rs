@@ -13,7 +13,7 @@ use hgl_diagnostics::Diagnostics;
 use hgl_lexer::lex;
 use hgl_parser::ast::{AstNode, SliceExpr};
 use hgl_parser::documentation::parse_examples;
-use hgl_parser::{Entry, Limits, SyntaxKind, outline, parse};
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, outline, parse};
 use hgl_source::SourceMap;
 
 /// Parses `text`, which the grammar accepts.
@@ -255,20 +255,40 @@ fn a_run_of_angles_is_a_slice_where_its_double_colon_is() {
 
     // GEN-14, EXPR-35 condition 9: an attached `head<b::c>(d)` keeps
     // `UndecidedConstructor` so GEN-14 can inspect `head` (`Box<nothing::T>(1)`),
-    // while retaining the slice reading in the comparison fork.
-    for (text, expected) in [
+    // while retaining the slice reading in the comparison fork. Compare the
+    // full fork outline against the spaced parse to verify grouping and
+    // suffix attachment (as in `tests/rules.rs`).
+    for (text, spaced, expected) in [
         (
             "xs[Box<nothing::T>(1)]",
+            "xs[Box < nothing::T > (1)]",
             ["xs", "Box<nothing", "-", "T>(1)"],
         ),
-        ("xs[a<b::c>(d)]", ["xs", "a<b", "-", "c>(d)"]),
-        ("xs[a<b::c>(d) + 1]", ["xs", "a<b", "-", "c>(d) + 1"]),
-        ("xs[1 + a<b::c>(d)]", ["xs", "1 + a<b", "-", "c>(d)"]),
+        (
+            "xs[a<b::c>(d)]",
+            "xs[a < b::c > (d)]",
+            ["xs", "a<b", "-", "c>(d)"],
+        ),
+        (
+            "xs[a<b::c>(d) + 1]",
+            "xs[a < b::c > (d) + 1]",
+            ["xs", "a<b", "-", "c>(d) + 1"],
+        ),
+        (
+            "xs[1 + a<b::c>(d)]",
+            "xs[1 + a < b::c > (d)]",
+            ["xs", "1 + a<b", "-", "c>(d)"],
+        ),
         (
             "xs[fn() => a<b::c>(d)]",
+            "xs[fn() => a < b::c > (d)]",
             ["xs", "fn() => a<b", "-", "c>(d)"],
         ),
-        ("xs[a<b::c>(d)[0]]", ["xs", "a<b", "-", "c>(d)[0]"]),
+        (
+            "xs[a<b::c>(d)[0]]",
+            "xs[a < b::c > (d)[0]]",
+            ["xs", "a<b", "-", "c>(d)[0]"],
+        ),
     ] {
         let result = parsed(Entry::Statements, text);
         let root = result.syntax();
@@ -288,7 +308,15 @@ fn a_run_of_angles_is_a_slice_where_its_double_colon_is() {
             .unwrap_or_else(|| panic!("`{text}` missing comparison fork"));
         assert_eq!(fork.constructor.kind(), SyntaxKind::IndexExpr, "`{text}`");
         assert_eq!(fork.comparison.kind(), SyntaxKind::SliceExpr, "`{text}`");
+        assert_eq!(fork.constructor.text().to_string(), text, "`{text}`");
+        assert_eq!(fork.comparison.text().to_string(), text, "`{text}`");
+        assert_eq!(fork.comparison.span(), fork.constructor.span(), "`{text}`");
         assert_eq!(slice_parts(&fork.comparison), expected, "`{text}`");
+        assert_eq!(
+            format!("Fragment[ExprStmt[{}]]", outline(&fork.comparison)),
+            accepted(Entry::Statements, spaced).outline(),
+            "`{text}` vs `{spaced}`"
+        );
     }
 
     // Nested undecided runs inside brackets: outer `p<...>(e)` forks to a
@@ -313,6 +341,122 @@ fn a_run_of_angles_is_a_slice_where_its_double_colon_is() {
         slice_parts(&inner_fork.comparison),
         ["xs", "p<a<b", "-", "c>(d)>(e)"]
     );
+    assert_eq!(
+        format!("Fragment[ExprStmt[{}]]", outline(&inner_fork.comparison)),
+        accepted(Entry::Statements, "xs[p < a < b::c > (d) > (e)]").outline(),
+    );
+
+    // GEN-14, EXPR-35 condition 9: once one run forks to a `SliceExpr`, a
+    // second run in the slice's step or begin can still fork to its legal
+    // comparison while any nested second `::` split is restricted to
+    // `TypedConstructor`.
+    for (text, spaced_after_first, spaced_after_second) in [
+        (
+            "xs[a<b::c>(d) + p<q<r::s>(t)>(u)]",
+            "xs[a < b::c > (d) + p<q<r::s>(t)>(u)]",
+            "xs[a < b::c > (d) + p < q<r::s>(t) > (u)]",
+        ),
+        (
+            "xs[p<q<r::s>(t)>(u) + a<b::c>(d)]",
+            "xs[p<q<r::s>(t)>(u) + a < b::c > (d)]",
+            "xs[p < q<r::s>(t) > (u) + a < b::c > (d)]",
+        ),
+    ] {
+        let result = parsed(Entry::Statements, text);
+        let a_run = result
+            .syntax()
+            .descendants()
+            .find(|node| {
+                node.kind() == SyntaxKind::UndecidedConstructor
+                    && node.text().to_string().starts_with("a<")
+            })
+            .expect("a run");
+        let slice_fork = result.comparisons.fork(&a_run).expect("a fork to slice");
+        assert_eq!(slice_fork.comparison.kind(), SyntaxKind::SliceExpr);
+        assert_eq!(
+            format!("Fragment[ExprStmt[{}]]", outline(&slice_fork.comparison)),
+            accepted(Entry::Statements, spaced_after_first).outline(),
+            "`{text}` after first fork"
+        );
+        let p_run = slice_fork
+            .comparison
+            .descendants()
+            .find(|node| {
+                node.kind() == SyntaxKind::UndecidedConstructor
+                    && node.text().to_string().starts_with("p<")
+            })
+            .expect("p run in slice");
+        let p_fork = result
+            .comparisons
+            .fork(&p_run)
+            .expect("p fork in generated slice");
+        assert_eq!(p_fork.comparison.span(), p_fork.constructor.span());
+        assert!(
+            p_fork
+                .comparison
+                .descendants()
+                .any(|node| node.kind() == SyntaxKind::TypedConstructor
+                    && node.text() == "q<r::s>(t)"),
+            "`{text}` should restrict q to TypedConstructor: {}",
+            outline(&p_fork.comparison)
+        );
+        assert!(
+            p_fork
+                .comparison
+                .descendants()
+                .all(|node| node.kind() != SyntaxKind::UndecidedConstructor),
+            "`{text}` should leave no undecided split in p's comparison"
+        );
+        let full_slice = p_fork
+            .comparison
+            .ancestors()
+            .find(|node| node.kind() == SyntaxKind::SliceExpr)
+            .expect("enclosing slice");
+        assert_eq!(
+            format!("Fragment[ExprStmt[{}]]", outline(&full_slice)),
+            accepted(Entry::Statements, spaced_after_second).outline(),
+            "`{text}` after second fork"
+        );
+    }
+
+    // A direct second splitting run at the same bracket level is restricted
+    // to `TypedConstructor` on the generated slice arm, while a splitting run
+    // inside nested brackets (`ys[...]`) stays undecided.
+    let two_splits = parsed(
+        Entry::Statements,
+        "xs[a<b::c>(d) + e<f::g>(h) + ys[i<j::k>(l)]]",
+    );
+    let a_run = two_splits
+        .syntax()
+        .descendants()
+        .find(|node| {
+            node.kind() == SyntaxKind::UndecidedConstructor
+                && node.text().to_string().starts_with("a<")
+        })
+        .expect("a run");
+    let slice_fork = two_splits.comparisons.fork(&a_run).expect("slice fork");
+    assert!(
+        slice_fork
+            .comparison
+            .descendants()
+            .any(|node| node.kind() == SyntaxKind::TypedConstructor && node.text() == "e<f::g>(h)"),
+        "{}",
+        outline(&slice_fork.comparison)
+    );
+    let inner_i = slice_fork
+        .comparison
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::UndecidedConstructor && node.text() == "i<j::k>(l)")
+        .expect("nested bracket run stays undecided");
+    let inner_slice = two_splits
+        .comparisons
+        .fork(&inner_i)
+        .expect("nested bracket run still forks to its own slice");
+    assert_eq!(inner_slice.comparison.kind(), SyntaxKind::SliceExpr);
+    assert_eq!(
+        slice_parts(&inner_slice.comparison),
+        ["ys", "i<j", "-", "k>(l)"]
+    );
 
     // Declared-alias qualified head with unknown-alias type argument keeps
     // `UndecidedConstructor` and forks to the slice.
@@ -328,6 +472,10 @@ fn a_run_of_angles_is_a_slice_where_its_double_colon_is() {
     assert_eq!(
         slice_parts(&fork.comparison),
         ["xs", "pc::Box<nothing", "-", "T>(1)"]
+    );
+    assert_eq!(
+        outline(&fork.comparison),
+        body("xs[pc::Box < nothing::T > (1)]"),
     );
 
     // When another slice colon already stands at the same bracket level,
@@ -369,6 +517,29 @@ fn a_run_of_angles_is_a_slice_where_its_double_colon_is() {
         .expect("non-splitting fork in slice");
     assert_eq!(fork.constructor.kind(), SyntaxKind::UndecidedConstructor);
     assert_eq!(fork.comparison.kind(), SyntaxKind::BinaryExpr);
+    let slice_with_nested_split = parsed(Entry::Statements, "xs[0:p<q<r::s>(t)>(u)]");
+    let run = slice_with_nested_split
+        .syntax()
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::UndecidedConstructor)
+        .expect("p run in explicit slice");
+    let fork = slice_with_nested_split
+        .comparisons
+        .fork(&run)
+        .expect("p fork in explicit slice");
+    assert_eq!(
+        format!(
+            "Fragment[ExprStmt[{}]]",
+            outline(
+                &fork
+                    .comparison
+                    .ancestors()
+                    .find(|n| n.kind() == SyntaxKind::SliceExpr)
+                    .unwrap()
+            )
+        ),
+        accepted(Entry::Statements, "xs[0:p < q<r::s>(t) > (u)]").outline(),
+    );
 
     // An alias qualifies the name there too, and both readings stand.
     let tree = body("xs[a<pc::c>(d)]");
@@ -489,6 +660,11 @@ fn a_slice_is_never_assigned() {
         ("xs[1:3] += ys", 5, ":"),
         ("xs[a::b] = ys", 5, "::"),
         ("xs[a::b] *= ys", 5, "::"),
+        ("xs[a<b::c>(d)] = ys", 7, "::"),
+        ("xs[a<b::c>(d)] += ys", 7, "::"),
+        ("xs[a<b::c>(d) + 1] = ys", 7, "::"),
+        ("xs[p<a<b::c>(d)>(e)] = ys", 9, "::"),
+        ("xs[a<b::c>(d)][0] = y", 7, "::"),
         ("xs[1:3][0] = y", 5, ":"),
         ("p.xs[1:3].name = y", 7, ":"),
         ("xs[0][1:3] = ys", 8, ":"),
@@ -533,15 +709,36 @@ fn a_slice_is_never_assigned() {
     let outcome = run(Entry::Statements, "xs[1:3] = ys\nxs[0] = y\n");
     assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
     assert!(outcome.outline().contains("AssignStmt[IndexExpr["));
-    // An element is assigned, also one that an alias's constant selects,
-    // and a slice stands in the index of a place and on the right.
+    // An element is assigned, also one that an alias's constant or a
+    // generic constructor selects, and a slice or undecided angle-slice
+    // stands in a nested index of a place and on the right.
     accepted(Entry::Statements, "xs[len(ys[1:])] = ys[1:][0]");
+    accepted(Entry::Statements, "xs[Box<i64>(1)] = y");
+    accepted(Entry::Statements, "xs[Box<T>(1)] = y");
+    accepted(Entry::Statements, "xs[Box<list<nothing::T>>(1)] = y");
+    accepted(Entry::Statements, "xs[Box<nothing::T?>(1)] = y");
+    let nested_place = parsed(Entry::Statements, "xs[ys[Box<nothing::T>(1)]] = y");
+    assert!(
+        nested_place
+            .syntax()
+            .descendants()
+            .any(|node| node.kind() == SyntaxKind::UndecidedConstructor),
+        "nested index in place should preserve UndecidedConstructor"
+    );
     let assigned = "module m\n\nuse pricing.curves as pc\n\n\
-                    fn f() {\n    xs[pc::b] = 1\n}\n";
+                    fn f() {\n    xs[pc::b] = 1\n    xs[Box<pc::T>(1)] = 1\n}\n";
     let outcome = accepted(Entry::SourceFile, assigned);
     assert!(outcome.outline().contains("AssignStmt[IndexExpr["));
-    // A comparison is no assignment.
+    // A comparison is no assignment, and keeps `UndecidedConstructor`.
     accepted(Entry::Statements, "assert xs[1:3] == ys");
+    let cmp = parsed(Entry::Statements, "xs[Box<nothing::T>(1)] == ys");
+    let cmp_run = cmp
+        .syntax()
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::UndecidedConstructor)
+        .expect("comparison statement keeps UndecidedConstructor");
+    let cmp_fork = cmp.comparisons.fork(&cmp_run).expect("comparison fork");
+    assert_eq!(cmp_fork.comparison.kind(), SyntaxKind::SliceExpr);
 }
 
 #[test]

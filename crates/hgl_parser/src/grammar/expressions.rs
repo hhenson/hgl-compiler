@@ -437,8 +437,19 @@ impl Parser<'_> {
     /// The cursor is on the `[`. Of a slice (EXPR-35) this gives the
     /// position of its first colon, for a report where one has no place.
     pub(crate) fn index_suffix(&mut self) -> Option<usize> {
+        self.index_suffix_in(Context::INDEX)
+    }
+
+    /// As [`Parser::index_suffix`], for brackets directly on an assignment
+    /// target (`place`), where a slice is never assigned (EXPR-35,
+    /// condition 7).
+    pub(crate) fn place_index_suffix(&mut self) -> Option<usize> {
+        self.index_suffix_in(Context::PLACE_INDEX)
+    }
+
+    fn index_suffix_in(&mut self, context: Context) -> Option<usize> {
         self.bump();
-        self.nested(Context::INDEX, |parser| {
+        self.nested(context, |parser| {
             let mark = parser.mark();
             if !matches!(parser.current(), Colon | ColonColon) {
                 parser.expression();
@@ -966,6 +977,11 @@ impl Parser<'_> {
         // Errors past `end` are in what follows, under either reading.
         let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
+            // EXPR-35, condition 7: directly in an assignment target's
+            // brackets, expose a slice `::` to `place()` so `xs[a<b::c>(d)] = y`
+            // keeps `syntax.expected_token` at `::` while non-splitting
+            // generic index targets still parse as `Place::Local`.
+            (true, true) if slice_split && self.context.place_slice => Verdict::No,
             (true, true) => {
                 self.retain_comparison(&snapshot, !shape.commas.is_empty() || slice_split);
                 Verdict::Both

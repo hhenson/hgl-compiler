@@ -422,7 +422,7 @@ impl Parser<'_> {
                 // LEX-27: as in an expression.
                 LBracket if self.suffix_at(0) => {
                     self.attached(Bracket::Index);
-                    let colon = self.index_suffix();
+                    let colon = self.place_index_suffix();
                     self.wrap(
                         mark,
                         if colon.is_some() {

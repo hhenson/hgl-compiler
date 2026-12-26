@@ -83,7 +83,7 @@ impl Comparisons {
     /// parsed again. Rowan shares the unchanged children of each fork.
     pub fn fork(&self, run: &SyntaxNode) -> Option<Fork> {
         let span = run.span();
-        let (mut fragment, may_split) =
+        let (mut fragment, mut may_split) =
             match (self.0.get(&(span, false)), self.0.get(&(span, true))) {
                 (Some(single), Some(list)) => {
                     if in_comma_list(run) {
@@ -96,11 +96,16 @@ impl Comparisons {
                 (None, None) => return None,
             }
             .clone();
-        let split = fragment
-            .children()
-            .filter(|child| child.as_node().is_some())
-            .count()
-            > 1;
+        let split = is_split(&fragment);
+        let in_slice = in_slice_part(run);
+        if in_slice {
+            if split {
+                return None;
+            }
+            // EXPR-35, GEN-14: a slice already stands at this bracket
+            // level, so no nested run here may split a second `::`.
+            may_split = false;
+        }
         let mut slot = run.clone();
         while let Some(parent) = slot.parent() {
             let left = parent.kind() != K::UnaryExpr && parent.first_child()? == slot;
@@ -178,8 +183,21 @@ impl Comparisons {
             }
         }
         let mut comparison = SyntaxNode::new_root(replace(&slot, alternate)?);
-        for index in path.into_iter().rev() {
+        for &index in path.iter().rev() {
             comparison = comparison.children_with_tokens().nth(index)?.into_node()?;
+        }
+        // GEN-14, EXPR-35: once a `SliceExpr` stands at this bracket level,
+        // upgrade any directly splitting run at the same delimiter level to
+        // `TypedConstructor` so a second `::` cannot split while legal
+        // non-splitting comparisons remain available.
+        if in_slice || comparison.kind() == K::SliceExpr {
+            let at_slice_root = comparison.kind() == K::SliceExpr;
+            if let Some(restricted) = self.restrict_slice_splits(&comparison, at_slice_root) {
+                comparison = SyntaxNode::new_root(replace(&comparison, restricted)?);
+                for &index in path.iter().rev() {
+                    comparison = comparison.children_with_tokens().nth(index)?.into_node()?;
+                }
+            }
         }
         // GEN-14, EXPR-35: a nested trial can still expose a comma or a
         // slice `::` after this choice. Carry both roots to its enclosing
@@ -203,6 +221,90 @@ impl Comparisons {
             comparison,
         })
     }
+
+    /// True when `run`'s non-list comparison trial splits into multiple
+    /// expressions (for example `a<b::c>(d)` into `a<b` and `c>(d)`).
+    fn trial_splits(&self, run: &SyntaxNode) -> bool {
+        self.0
+            .get(&(run.span(), false))
+            .is_some_and(|(fragment, _)| is_split(fragment))
+    }
+
+    /// EXPR-35, GEN-14: upgrade directly splitting `UndecidedConstructor`s
+    /// at the current slice bracket level to `TypedConstructor`, leaving
+    /// inner delimiters and non-splitting runs untouched.
+    fn restrict_slice_splits(&self, node: &SyntaxNode, at_slice_root: bool) -> Option<GreenNode> {
+        let first_child = node.first_child();
+        let mut changed = false;
+        let mut children = Vec::new();
+        for element in node.children_with_tokens() {
+            match element {
+                NodeOrToken::Token(token) => children.push(token.green().to_owned().into()),
+                NodeOrToken::Node(child) => {
+                    let is_first = first_child.as_ref() == Some(&child);
+                    let stay_in_level = match node.kind() {
+                        K::SliceExpr if at_slice_root => !is_first,
+                        K::BinaryExpr | K::UnaryExpr | K::ArrowBody => true,
+                        K::FnExpr => child.kind() == K::ArrowBody,
+                        K::IsExpr | K::CallExpr | K::IndexExpr | K::SliceExpr | K::MemberExpr => {
+                            is_first
+                        }
+                        _ => false,
+                    };
+                    let next = if !stay_in_level {
+                        None
+                    } else if child.kind() == K::UndecidedConstructor {
+                        self.trial_splits(&child).then(|| {
+                            GreenNode::new(
+                                rowan::SyntaxKind(K::TypedConstructor.to_raw()),
+                                child.green().children().map(|item| item.to_owned()),
+                            )
+                        })
+                    } else {
+                        self.restrict_slice_splits(&child, false)
+                    };
+                    if let Some(replacement) = next {
+                        changed = true;
+                        children.push(replacement.into());
+                    } else {
+                        children.push(child.green().to_owned().into());
+                    }
+                }
+            }
+        }
+        changed.then(|| GreenNode::new(node.green().kind(), children))
+    }
+}
+
+/// True when a comparison fragment holds more than one top-level expression.
+fn is_split(fragment: &GreenNode) -> bool {
+    fragment
+        .children()
+        .filter(|child| child.as_node().is_some())
+        .count()
+        > 1
+}
+
+/// EXPR-35: true when `run` stands directly in the begin, end, or step of
+/// an enclosing `SliceExpr` at its own delimiter level.
+fn in_slice_part(run: &SyntaxNode) -> bool {
+    let mut slot = run.clone();
+    while let Some(parent) = slot.parent() {
+        match parent.kind() {
+            K::BinaryExpr | K::UnaryExpr | K::ArrowBody => {}
+            K::FnExpr if slot.kind() == K::ArrowBody => {}
+            K::IsExpr | K::CallExpr | K::IndexExpr | K::MemberExpr
+                if parent.first_child().as_ref() == Some(&slot) => {}
+            K::SliceExpr => {
+                if parent.first_child().as_ref() != Some(&slot) {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+        slot = parent;
+    }
+    false
 }
 
 /// Only needed when two probes retained different contexts for the
