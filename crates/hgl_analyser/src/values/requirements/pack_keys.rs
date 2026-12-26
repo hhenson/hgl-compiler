@@ -5,13 +5,14 @@
 
 use super::{conjoined_terms, guaranteed_member, pack_view, type_pack_bounds};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
-use crate::body::terms::{CollectionMode, CoreName, Head, Literal, Operand, Predicate, Term};
+use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::declared::same_type;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
 use crate::types::{ConstantValue, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
-use crate::values::{SourceUse, Typer};
+use crate::values::pack_lengths::keyed_by_name;
+use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
 
 /// What a declaration says of the entries of a type pack of its own.
@@ -149,7 +150,9 @@ impl Typer<'_> {
             .map(|parameter| &parameter.ty)
             .chain(&signature.result)
             .any(|ty| ty.any_part(&|part| same_type(part, member) == Some(true), &|_| false))
+            // A minimum length proves positions in a tuple or a positional pack.
             || guaranteed_member(self.env.program, pack, key, *by_position)
+                && (*by_position || !keyed_by_name(self.env.program, pack))
             || pack_key(&key.value)
                 .is_some_and(|key| self.stated_pack(pack).keys.contains(&(key, true)))
             || self.flow.admission_guards()[..guards]
@@ -196,26 +199,42 @@ impl Typer<'_> {
                     (Operand::Right, Operand::Left),
                 ]
                 .into_iter()
-                .any(|(literal, inner)| {
-                    let Some(literal) = guard.operand(literal) else {
+                .any(|(constant, inner)| {
+                    let Some(constant) = guard.operand(constant) else {
                         return false;
                     };
-                    let literal = literal.ungrouped();
-                    let Term::Atom(Literal::Bool(value)) = literal.term() else {
+                    let Ok(ConstantValue::Bool(value)) =
+                        self.source_constant(&constant.ungrouped(), Some(&BOOL))
+                    else {
                         return false;
                     };
                     guard.operand(inner).is_some_and(|inner| {
-                        self.guard_establishes_key(&inner, equal == *value, pack, key)
+                        self.guard_establishes_key(&inner, equal == value, pack, key)
                     })
                 })
             }
             _ => {
                 selected
                     && self
-                        .tested_key(&guard, pack)
+                        .tested_guard_key(&guard, pack)
                         .is_some_and(|tested| tested.same(key) == Some(true))
             }
         }
+    }
+
+    /// GEN-17c: a value membership guard stores the pack in the synthesized
+    /// domain's input. That domain has no written argument list.
+    fn tested_guard_key(&self, guard: &SourceUse, pack: Location) -> Option<ConstantValue> {
+        if guard.predicate() != Some(Predicate::Membership) {
+            return None;
+        }
+        let (key, domain) = guard.predicate_pair()?;
+        let subject = domain.view().entries().next()?.ungrouped();
+        let binding = self.env.program.binding_of(subject.owner, subject.used)?;
+        if !matches!(binding, Binding::Local { at, .. } if *at == pack) {
+            return None;
+        }
+        self.source_constant(&key.ungrouped(), None).ok()
     }
 
     /// What the declaration of the body says of `pack`, a type pack of its
