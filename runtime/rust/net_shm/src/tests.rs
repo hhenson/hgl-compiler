@@ -175,3 +175,49 @@ fn a_partial_write_and_a_wake_cannot_postpone_link_death() {
     assert_eq!(l.poll(), Some(Action::Close(path)));
     assert!(l.received(dead, path).is_err());
 }
+
+// #3548.3. The receiver checks file kind, permissions and extent before use.
+#[test]
+fn refuse_a_non_mapping_and_bad_permissions() {
+    use std::fs::{File, Permissions};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (read, _write) = io::pipe().unwrap();
+    let file = File::from(OwnedFd::from(read));
+    assert!(Mapping::open(&file).is_err());
+    let (map, file) = Mapping::create().unwrap();
+    drop(map);
+    file.set_permissions(Permissions::from_mode(0o644)).unwrap();
+    assert!(Mapping::open(&file).is_err());
+    file.set_permissions(Permissions::from_mode(0o600)).unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(file.set_len(1).is_err());
+    #[cfg(target_os = "macos")]
+    {
+        file.set_len(1).unwrap();
+        assert!(Mapping::open(&file).is_err());
+    }
+}
+
+// #3548.4. Observe the actual descriptor between the two sides of
+// the model. poll with a zero timeout never sleeps.
+#[test]
+fn a_commit_wakes_once_and_a_stale_hint_does_not_count_as_input() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    let (mut a, mut b) = pair();
+    let mut out = [0; BLOCK];
+    for _ in 0..2 * SLOTS {
+        let fd = b.arm().unwrap().unwrap();
+        let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+        assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 0);
+        assert!(a.send(&[9], false).unwrap());
+        assert_eq!(poll(&mut fds, PollTimeout::ZERO).unwrap(), 1);
+        assert!(b.arm().unwrap().is_none());
+        assert_eq!(b.receive(&mut out).unwrap().unwrap(), [9]);
+        assert!(b.arm().unwrap().is_some());
+        assert!(a.send(&[8], false).unwrap());
+        assert_eq!(b.receive(&mut out).unwrap().unwrap(), [8]);
+        assert!(b.receive(&mut out).unwrap().is_none());
+    }
+}
