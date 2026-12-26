@@ -558,6 +558,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/lifting.rs", [1, 0, 0, 0]),
     ("values/operators.rs", [2, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
+    ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
     ("values/results.rs", [1, 0, 0, 0]),
     ("values/symbols.rs", [2, 0, 0, 0]),
     ("values/type_queries.rs", [2, 0, 0, 0]),

@@ -483,7 +483,7 @@ impl<'a> Typer<'a> {
                 return self.instance_branches(kind, branches, (expected, value_use, fit), node);
             };
             Some(selected)
-        } else if self.instance_field_condition(&guard) {
+        } else if self.instance_field_condition(&guard) || self.open_pass_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             let branches = (&then, otherwise.as_ref());

@@ -1,0 +1,107 @@
+module is_tests.pack_aliases
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+const FIRST: i64 = 0
+const SECOND: i64 = 1
+
+# FN-19: the alias binds the entire pack in a deferred arm.
+const fn alias<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        let rows = args
+        for name, value in rows[0] {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate alias<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate alias<Round, "x">
+
+# GEN-17: the unselected bracket must not hide a supplied type pack.
+const fn choose<T, const key: str, ...Ts>(args: ...Point) -> i64 {
+    if T is Shape {
+        let row = if FIRST in arg_keys(Ts) { POINT } else { args[0] }
+        for name, value in row {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate choose<Round, "z", i64>
+# expect-error(type, "key.unstable")
+instantiate choose<Round, "x", i64>
+
+# TYPE-18: only the first lookup inside the query is open.
+const fn fixed<T, const N: i64, ...Ts{2}>(args: ...Ts) -> i64 {
+    for name, value in POINT {
+        if type({
+            let unused = args[N]
+            args[0]
+        }) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate fixed<Round, _, i64, str>
+# expect-error(type, "key.unstable")
+instantiate fixed<Round, _, str, i64>
+
+# GEN-8, GEN-17: neither omission nor a lone hole fixes the length.
+const fn retained<T, const key: str, ...Ts{2}>(args: ...Point) -> i64 {
+    if T is Shape {
+        for name, value in args[0] {
+            if name == key {
+                if SECOND in arg_keys(Ts) {
+                    let n = 1
+                } else {
+                    if T is Round { let s: set<T>? = null }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate retained<Round, "x">
+instantiate retained<Round, "x", _>
+instantiate retained<Round, "x", i64, str>
+
+# An actual empty call has no such key.
+const fn empty<T, ...Ts>(args: ...Ts) -> i64 {
+    if FIRST in arg_keys(Ts) {
+        return 1
+    } else {
+        if T is Shape { let s: set<T>? = null }
+    }
+    return 0
+}
+
+instantiate empty<Round>
+instantiate empty<Round, _>
+const PRESENT: i64 = empty<Round>(1)
+# expect-error(type, "key.unstable")
+const EMPTY: i64 = empty<Round>()
+
+# EXPR-6, CTRL-16: a decisive left operand skips the other operand.
+const fn short<T, const N: i64, ...Ts{2}>(args: ...Ts) -> i64 {
+    for name, value in POINT {
+        if false && type(args[N]) == type("") {
+            if T is Shape { let s: set<T>? = null }
+        }
+        if true || type(args[N]) == type("") {
+            let selected = 1
+        } else {
+            if T is Shape { let s: set<T>? = null }
+        }
+    }
+    return 0
+}
+
+instantiate short<Round, _, i64, str>
+instantiate short<Round, 1, i64, str>
