@@ -3,7 +3,6 @@
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use super::SourceUse;
 use crate::body::{
@@ -31,7 +30,7 @@ use crate::constant::Fault;
 use crate::hir::{
     self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
 };
-use crate::program::{DeclarationKind, LocalKind, Program, Role};
+use crate::program::{LocalKind, Program};
 use crate::program_tables::Entry;
 use crate::type_facts::{mentions_any, type_has_instance_query};
 use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
@@ -2346,94 +2345,18 @@ pub(crate) fn covers_every_value(
     covered.len() == size || (declared && covers_remaining(cases, size - covered.len()))
 }
 
-/// EXPR-13, GEN-5: for a configured symbol with a single known return,
-/// read that implementation with all its arguments in parameter order.
-/// Never substitute the unconfigured builtin for a candidate.
-fn configured_label(program: &Program, label: &Expr) -> Option<Label> {
-    let ExprKind::Call {
-        callee:
-            hir::Callee::Candidate {
-                module,
-                declaration,
-                ..
-            },
-        form,
-        arguments,
-        ..
-    } = &label.kind
-    else {
-        return None;
-    };
-    let operands = match form {
-        hir::Form::Binary(_) => 2,
-        hir::Form::Unary(_) => 1,
-        hir::Form::Named => return None,
-    };
-    let unit = &program.modules[*module];
-    if arguments.len() <= operands
-        || !matches!(
-            unit.declarations[*declaration].kind,
-            DeclarationKind::Implementation(Role::Value, _)
-        )
-    {
-        return None;
-    }
-    let Detail::Callable(signature) = unit.details.get(*declaration)? else {
-        return None;
-    };
-    if !signature.generics.is_empty()
-        || signature.parameters.len() != arguments.len()
-        || signature
-            .parameters
-            .iter()
-            .any(|p| p.var || p.reference || p.pack.is_some())
-    {
-        return None;
-    }
-    let body = unit.bodies.get(*declaration)?.as_ref()?;
-    let [
-        Stmt::Return {
-            value: Some(result),
-            ..
-        },
-    ] = body.statements.as_slice()
-    else {
-        return None;
-    };
-    let mut caller = crate::known_constants::Reader::new(program);
-    caller.read_string_helpers = false;
-    let mut inputs = Vec::new();
-    for argument in arguments {
-        let local = argument.parameter?;
-        inputs.push((
-            local,
-            Rc::new(
-                caller
-                    .read(&argument.value, crate::known_constants::INPUT_DEPTH, &[])
-                    .ok()?,
-            ),
-        ));
-    }
-    ImmediateValues::new(program, &[], &inputs).selector(result)
-}
-
 impl hir::Case {
-    /// CTRL-6: a known selector may also be compared to a configured
-    /// symbol whose selected implementation has a readable body.
-    pub(crate) fn matching_label(&self, program: &Program, declared: bool) -> Option<Label> {
-        self.resolved_label(program, declared)
-            .or_else(|| configured_label(program, &self.label))
-    }
-
-    /// CTRL-6, GEN-13: the declaration's value or one resolved after placement.
-    fn resolved_label(&self, program: &Program, declared: bool) -> Option<hir::LabelValue> {
-        if declared {
-            self.value.clone()
-        } else {
-            self.value
-                .clone()
-                .or_else(|| placed_label_value(program, &self.label))
+    /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
+    /// value. Only a placed label needs its module constants followed again.
+    pub(crate) fn resolved_label(&self, program: &Program, declared: bool) -> Option<Label> {
+        if let Some(value) = &self.value {
+            return Some(value.clone());
         }
+        if !declared && let Some(value) = placed_label_value(program, &self.label) {
+            return Some(value);
+        }
+        crate::known_constants::configured_symbol(program, &self.label)
+            .and_then(ImmediateValues::as_selector)
     }
 }
 
@@ -2484,7 +2407,7 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
         };
         for case in cases {
             if case.value.is_none() {
-                case.value = placed_label_value(program, &case.label);
+                case.value = case.resolved_label(program, false);
             }
         }
     });

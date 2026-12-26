@@ -95,6 +95,11 @@ struct Count<'a> {
 }
 
 impl Count<'_> {
+    /// UNIT-12: a case's statements bind in the surrounding block.
+    fn statements(&mut self, statements: &[Stmt], sites: &mut Sites) {
+        walk_block_nodes_if(statements, None, &mut |node| self.node(node, sites));
+    }
+
     /// Adds the sites of `statements` and `tail` to `sites`, those that
     /// come before them.
     fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>, sites: &mut Sites) {
@@ -114,8 +119,26 @@ impl Count<'_> {
             return self.logical(stop, left, right, sites);
         }
         let before = self.bindings.len();
-        walk_block_nodes_if(&[], Some(value), &mut |node| self.node(node, sites));
-        let result = ImmediateValues::new(self.program, &[], &self.bindings).read(value);
+        let result = match &value.kind {
+            ExprKind::Block { statements, value } => {
+                self.statements(statements, sites);
+                value
+                    .as_deref()
+                    .and_then(|tail| self.evaluated(tail, sites))
+            }
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } if condition.category != ValueCategory::Connection => {
+                self.branch(condition, then, otherwise.as_deref(), sites)
+            }
+            _ => {
+                walk_block_nodes_if(&[], Some(value), &mut |node| self.node(node, sites));
+                ImmediateValues::new(self.program, &[], &self.bindings).read(value)
+            }
+        };
         self.bindings.truncate(before);
         result
     }
@@ -212,13 +235,15 @@ impl Count<'_> {
         then: &Expr,
         otherwise: Option<&Expr>,
         sites: &mut Sites,
-    ) {
+    ) -> Option<Expr> {
         if let Some(taken) = self.evaluated(condition, sites).as_ref().and_then(boolean) {
-            self.block(&[], if taken { Some(then) } else { otherwise }, sites);
+            let selected = if taken { then } else { otherwise? };
+            self.evaluated(selected, sites)
         } else {
             let then = self.apart(&[], Some(then));
             let otherwise = self.apart(&[], otherwise);
             self.selected([then, otherwise], sites);
+            None
         }
     }
 
@@ -239,25 +264,31 @@ impl Count<'_> {
             // CTRL-6: use the cached label. Only an instance can settle
             // generic labels. An opaque candidate remains a possible match.
             if let Some(value) = &known
-                && let Some(label) = case.matching_label(self.program, self.declared)
+                && let Some(label) = case.resolved_label(self.program, self.declared)
             {
                 if *value == label {
-                    self.block(&case.body, None, sites);
+                    self.statements(&case.body, sites);
                     return;
                 }
                 continue;
             }
-            possible.push(&case.body);
+            possible.push(case.body.as_slice());
         }
 
         // CTRL-6: only uncovered values can reach the default or go unmatched.
-        let mut branches = Vec::new();
         if !covers_every_value(self.program, selector, cases, self.declared) {
-            branches.push(self.apart(default.unwrap_or_default(), None));
+            possible.push(default.unwrap_or_default());
         }
-        for body in possible {
-            branches.push(self.apart(body, None));
+        // UNIT-12, CTRL-11: each let has just one declaration. Its binding
+        // is definite only if that case is the sole possible path.
+        if let [body] = possible.as_slice() {
+            self.statements(body, sites);
+            return;
         }
+        let branches: Vec<_> = possible
+            .into_iter()
+            .map(|body| self.apart(body, None))
+            .collect();
         self.selected(branches, sites);
     }
 

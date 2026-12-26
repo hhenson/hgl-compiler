@@ -1196,6 +1196,114 @@ adaptor opaque serves heard {
     );
 }
 
+/// CTRL-6, GEN-7 I8: placement compares a configured label by the
+/// implementation's result, including when it repeats another label.
+#[test]
+fn configured_labels_are_checked_for_duplicates_after_placement() {
+    channels(
+        r#"impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset
+const fn placed<const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case Key +{offset: 0} 0: return 1
+        case 0: return 2
+        default: return 0
+    }
+}
+test repeated { assert placed<0>(0) == 2 } #! type/switch.duplicate_label CTRL-6
+test distinct { assert placed<1>(0) == 2 }
+"#,
+    );
+}
+
+/// CTRL-6, SVC-13 item 2: the same configured label counts towards
+/// coverage with or without a default.
+#[test]
+fn configured_labels_count_towards_switch_coverage() {
+    channels(
+        r#"impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+adaptor both{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case 0 =={forced: true} 0: sink(1)
+        case false: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor covered{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case 0 =={forced: true} 0: sink(1)
+        case false: sink(2)
+        default: wire(wire(1))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor partial{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case 0 =={forced: true} 0: sink(1)
+        default: wire(wire(1)) #! local:type/channel.call SVC-13
+    }
+    sink(3)
+}
+"#,
+    );
+}
+
+/// CTRL-10, EXPR-6/20, SVC-13 item 2: selected arms and block tails
+/// give their results to the enclosing expression.
+#[test]
+fn ordinary_choices_use_nested_results() {
+    channels(
+        r#"adaptor skipped{fast: bool} serves heard {
+    let flag = if true { let off = false
+        off } else { true }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+    if !({ let on = true
+        on }) { sink(1)
+        sink(2) }
+    if ({ fast || true } || { sink(1)
+        sink(2)
+        false }) { }
+}
+adaptor reached{fast: bool} serves heard {
+    let flag = if true { let on = true
+        on } else { false }
+    heard = if flag { wire(wire(1)) } else { wire(2) } #! local:type/channel.call SVC-13
+    if ({ fast || false } || { sink(1)
+        sink(2) #! local:type/channel.call SVC-13
+        false }) { }
+}
+"#,
+    );
+}
+
+/// UNIT-12, CTRL-11, SVC-13 item 2: a case binds in the surrounding
+/// block. A definite binding can select a subsequent ordinary branch.
+#[test]
+fn ordinary_switch_keeps_definite_bindings() {
+    channels(
+        r#"adaptor skipped serves heard {
+    switch 0 { default: let flag = false }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+adaptor reached serves heard {
+    switch 0 { default: let flag = true }
+    heard = if flag { wire(wire(1)) } else { wire(2) } #! local:type/channel.call SVC-13
+}
+enum Only { one }
+adaptor selected serves heard {
+    switch Only.one { case .one: let flag = false }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+adaptor definite{fast: bool} serves heard {
+    switch fast { default: let flag = false }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+"#,
+    );
+}
+
 // ---- The receiving forms (SVC-16) ----
 
 /// The table of SVC-16: `atomic<list<delta<R>>>` for `burst`, and R for

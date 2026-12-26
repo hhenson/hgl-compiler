@@ -1,7 +1,8 @@
 //! Read the value of an expression that is known at compile time (UNIT-13,
 //! FN-1), within a bounded budget (layer 5): literals, module constants,
-//! the parts of a composite value, builtin operations and simple string
-//! helpers. `const_inputs`, the pattern reader and the typer ask it.
+//! the parts of a composite value, builtin operations, simple string
+//! helpers and configured labels. `const_inputs`, the pattern reader and
+//! the typer ask it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -10,8 +11,8 @@ use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, Stmt, UnaryOperator,
-    Value, ValueCategory,
+    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt,
+    UnaryOperator, Value, ValueCategory,
 };
 use crate::program_tables::ConstInputFault;
 use crate::{
@@ -132,6 +133,51 @@ pub(crate) fn immediate_value(
     reader.locals = Some(locals);
     reader.read_string_helpers = false;
     reader.read(expression, INPUT_DEPTH, &generics)
+}
+
+/// EXPR-13, GEN-5, CTRL-6: read a configured label through its selected
+/// implementation. Only a single return is supported, with no calls to
+/// string helpers. The arguments and return share one reader budget.
+pub(crate) fn configured_symbol(program: &Program, expression: &Expr) -> Option<Expr> {
+    let ExprKind::Call {
+        callee,
+        form,
+        arguments,
+        ..
+    } = &expression.kind
+    else {
+        return None;
+    };
+    let operands = match form {
+        Form::Binary(_) => 2,
+        Form::Unary(_) => 1,
+        Form::Named => return None,
+    };
+    let (module, declaration) = callee.declaration()?;
+    if arguments.len() <= operands
+        || !matches!(
+            program.modules[module].declarations[declaration].kind,
+            crate::DeclarationKind::Implementation(Role::Value, _)
+        )
+    {
+        return None;
+    }
+    let mut reader = Reader::new(program);
+    reader.read_string_helpers = false;
+    let body = reader
+        .callable_body((module, declaration), arguments.len())
+        .ok()?;
+    let [
+        Stmt::Return {
+            value: Some(result),
+            ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        return None;
+    };
+    let locals = reader.bind_arguments(arguments, INPUT_DEPTH, &[]).ok()?;
+    reader.in_local_scope(result, INPUT_DEPTH, &locals).ok()
 }
 
 impl<'a> Reader<'a> {
@@ -483,6 +529,60 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Only a fixed signature with one ordinary argument per parameter
+    /// can be read without instantiation or mutable places (FN-8, FN-15).
+    fn callable_body(
+        &self,
+        (module, declaration): Declaration,
+        arity: usize,
+    ) -> Result<&'a Body, ConstInputFault> {
+        use ConstInputFault::Unread;
+        let owner = &self.program.modules[module];
+        let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+            return Err(Unread);
+        };
+        if !signature.generics.is_empty()
+            || signature.parameters.len() != arity
+            || signature
+                .parameters
+                .iter()
+                .any(|p| p.var || p.reference || p.pack.is_some())
+        {
+            return Err(Unread);
+        }
+        owner
+            .bodies
+            .get(declaration)
+            .and_then(Option::as_ref)
+            .ok_or(Unread)
+    }
+
+    /// UNIT-7: read arguments in the caller before binding them to the
+    /// callee's local IDs. The checked arity is also the slot bound.
+    fn bind_arguments(
+        &mut self,
+        arguments: &[Argument],
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Vec<(LocalId, Rc<Expr>)>, ConstInputFault> {
+        use ConstInputFault::{ReaderLimit, Unread};
+        if arguments.len() > self.steps_left {
+            return Err(ReaderLimit);
+        }
+        let mut locals = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let slot = argument.parameter.ok_or(Unread)?;
+            if argument.pack.is_some()
+                || slot >= arguments.len()
+                || locals.iter().any(|(id, _)| *id == slot)
+            {
+                return Err(Unread);
+            }
+            locals.push((slot, Rc::new(self.read(&argument.value, depth, generics)?)));
+        }
+        Ok(locals)
+    }
+
     /// Read the straight-line string helper of a module constant (UNIT-13).
     /// Calls with effects, mutation, packs or generic bodies stay unread.
     fn string_helper(
@@ -501,23 +601,7 @@ impl<'a> Reader<'a> {
         {
             return Err(Unread);
         }
-        let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-            return Err(Unread);
-        };
-        if !signature.generics.is_empty()
-            || signature.parameters.len() != arguments.len()
-            || signature
-                .parameters
-                .iter()
-                .any(|p| p.var || p.reference || p.pack.is_some())
-        {
-            return Err(Unread);
-        }
-        let body = owner
-            .bodies
-            .get(declaration)
-            .and_then(Option::as_ref)
-            .ok_or(Unread)?;
+        let body = self.callable_body((module, declaration), arguments.len())?;
         let Some((
             Stmt::Return {
                 value: Some(returned),
@@ -549,19 +633,7 @@ impl<'a> Reader<'a> {
         if bindings > self.steps_left {
             return Err(ReaderLimit);
         }
-        let mut locals = Vec::with_capacity(bindings);
-        // Actual arguments belong to the caller. Normalize them before
-        // installing the callee's independent LocalId namespace (UNIT-7).
-        for argument in arguments {
-            let slot = argument.parameter.ok_or(Unread)?;
-            if argument.pack.is_some()
-                || slot >= signature.parameters.len()
-                || locals.iter().any(|(id, _)| *id == slot)
-            {
-                return Err(Unread);
-            }
-            locals.push((slot, Rc::new(self.read(&argument.value, depth, generics)?)));
-        }
+        let mut locals = self.bind_arguments(arguments, depth, generics)?;
         self.reading.push(((module, declaration), None));
         let read = (|| {
             for statement in statements {
@@ -1626,6 +1698,41 @@ mod tests {
     use hgl_source::SourceMap;
 
     use super::*;
+
+    /// FN-8, UNIT-7: a fixed call must supply each parameter slot once.
+    #[test]
+    fn fixed_arguments_require_distinct_unpacked_slots() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add("m.hgl", "module m\nconst V: i64 = 1\n")
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        let constant = unit.constants[unit.scope["V"][0]].as_ref().unwrap();
+        let argument = |parameter, pack| Argument {
+            parameter,
+            pack,
+            value: constant.value.clone(),
+        };
+        let bind = |first| {
+            Reader::new(&program).bind_arguments(
+                &[first, argument(Some(0), None)],
+                INPUT_DEPTH,
+                &[],
+            )
+        };
+        assert!(bind(argument(Some(1), None)).is_ok());
+        for invalid in [
+            argument(None, None),
+            argument(Some(0), None),
+            argument(Some(2), None),
+            argument(Some(1), Some(crate::hir::PackKey::Position(0))),
+        ] {
+            assert_eq!(bind(invalid), Err(ConstInputFault::Unread));
+        }
+    }
 
     /// UNIT-13's bounded helper reads have the same support boundary on
     /// every check; another check must not have prepaid their proof work.
