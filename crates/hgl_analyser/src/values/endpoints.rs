@@ -333,7 +333,7 @@ if only.sequence() && only.view().entries().next().is_none());
         {
             for (input, given) in inputs.iter().zip(&arguments) {
                 let ty = &self.flow.locals()[*input].ty;
-                if !all_valid_shape(ty) {
+                if !ty.all_valid_shape() {
                     self.results
                         .diagnostics
                         .emit(invalid_all_valid_shape(ty, given.at()));
@@ -500,7 +500,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     .diagnostics
                     .emit(activity_in_stop(operation, at, &written));
             }
-            if operation == EndpointOperation::AllValid && !all_valid_shape(&input.ty) {
+            if operation == EndpointOperation::AllValid && !input.ty.all_valid_shape() {
                 self.results
                     .diagnostics
                     .emit(invalid_all_valid_shape(&input.ty, input.at));
@@ -888,22 +888,24 @@ pub(crate) fn node_endpoint_reads(
     pending
 }
 
-/// TIME-9: `all_valid` takes a window or a type with children. An unknown
-/// or parameterised type can be checked where the instance supplies it.
-fn all_valid_shape(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::List { .. }
-            | Type::Tuple(_)
-            | Type::Dict { .. }
-            | Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-            | Type::RollingWindow { .. }
-            | Type::Parameter { .. }
-            | Type::Unknown
-    )
+impl Type {
+    /// TIME-9: `all_valid` takes a window or a type with children. An unknown
+    /// or parameterised type can be checked where the instance supplies it.
+    pub fn all_valid_shape(&self) -> bool {
+        matches!(
+            self,
+            Type::List { .. }
+                | Type::Tuple(_)
+                | Type::Dict { .. }
+                | Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+                | Type::RollingWindow { .. }
+                | Type::Parameter { .. }
+                | Type::Unknown
+        )
+    }
 }
 
 fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {

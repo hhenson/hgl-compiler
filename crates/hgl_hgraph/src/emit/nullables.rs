@@ -26,7 +26,7 @@
 //! a type that is no ordinary value marks a parameter that may be left
 //! out (TYPE-14), and is the type under it (`Type::omission_removed`).
 
-use hgl_analyser::hir::{Expr, ExprKind, LocalId, Publication};
+use hgl_analyser::hir::{Expr, LocalId, Publication};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::types::{fields_of, inherited};
@@ -43,7 +43,6 @@ use super::reasons;
 use super::statements::Scope;
 use super::structs::{bundled, enumeration as structs_enumeration};
 use crate::runtime;
-use hgl_lower::wire::null_test;
 
 /// The nullables' family.
 pub(super) struct Nullables;
@@ -511,28 +510,7 @@ impl Family for Nullables {
                 runtime::NAMESPACE
             ));
         }
-        match &value.kind {
-            // ERR-12: a test of a nullable input against `null` reads its
-            // payload, and asks whether it holds a value.
-            ExprKind::Binary { .. } => {
-                let (tested, equal) = null_test(value)?;
-                let local = nullable_input(emitter, scope, tested)?;
-                scope.read = true;
-                scope.acted = true;
-                let read = emitter
-                    .reader_value(scope, local, false, tested.at)
-                    .unwrap_or_else(|| {
-                        let view = scope.local(local);
-                        format!("::{}::nullable_value({view})", runtime::NAMESPACE)
-                    });
-                Some(if equal {
-                    format!("(!{read}.has_value())")
-                } else {
-                    format!("{read}.has_value()")
-                })
-            }
-            _ => None,
-        }
+        None
     }
 }
 

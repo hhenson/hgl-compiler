@@ -9,14 +9,17 @@ use crate::body::{Site, TokenSite};
 use crate::hir::{self, Expr, ExprKind, Value, ValueCategory};
 use crate::program::Program;
 use crate::values::SourceUse;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location, Severity};
 use hgl_source::Span;
 
 use super::Typer;
-use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
-use super::held::{holds_trace, publications, takes_ticks};
+use super::fit::{
+    field_value_type, fixed_list_for_parameter, is_atomic_field, whole, window_value,
+};
+use super::held::{holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs};
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
@@ -1026,6 +1029,64 @@ impl<'a> Typer<'a> {
             ty: Type::Unknown,
             ..value
         }
+    }
+
+    /// The type `value` says the generic parameters of the place it is
+    /// given to stand for; `listed` is true for a parameter of a value
+    /// function. GEN-11: "No type holds a reference
+    /// (TYPE-12), so argument inference removes none: a generic binds
+    /// from the type of the connection it is given, at a `ref` parameter
+    /// as at any other (FN-16)." A connection given to a function's
+    /// parameter in composition says it with the `?` that marks omission
+    /// removed, which is no part of what it is given (TYPE-14), and a
+    /// window's given to a value function's parameter as the list it
+    /// holds (`lifted_window`).
+    ///
+    /// FN-1: a value function's "parameter and result types are ordinary
+    /// value types", and GEN-1: "ordinary positions require value
+    /// types", which a window is not (TYPE-12). TYPE-11: a window's
+    /// value "given to a lifted helper (FN-12), is a `list<V>` of the
+    /// values held". So what a window says of the parameter it is given
+    /// is that list, whatever the parameter's pattern: the `T` of
+    /// `list<T>` is V, and a bare `T` is `list<V>`. An `atomic<S>` says S in
+    /// the same way, at any depth but in a `delta` (GEN-5d, FN-6, TYPE-9):
+    /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
+    /// `Order`.
+    pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
+        if takes != Takes::Parameters || !self.composes(value) {
+            return value.ty.clone();
+        }
+        let given = self.omission_removed(&value.ty);
+        if listed && matches!(given, Type::RollingWindow { .. }) {
+            return window_value(given);
+        }
+        if listed {
+            return ordinary_place(self.env.program, given).into_owned();
+        }
+        given.clone()
+    }
+
+    /// True where `value`, given to a parameter of type `ty`, is an
+    /// atomic, or holds one at some depth, whose complete ordinary payload the parameter takes
+    /// (TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V",
+    /// and "an atomic payload is an ordinary value type"). The argument
+    /// stays the atomic: in composition a lifted value helper (FN-12)
+    /// reads the payload whole once per publication, and in value code
+    /// an atomic value is its payload.
+    pub(super) fn lifted_atomic(
+        &self,
+        ty: &Type,
+        listed: bool,
+        value: &Expr,
+        takes: Takes,
+    ) -> bool {
+        takes == Takes::Parameters
+            && listed
+            && match ordinary_place(self.env.program, self.omission_removed(&value.ty)) {
+                // GEN-5d: the atomics stand at any depth but in a `delta`.
+                Cow::Owned(payload) => self.admits(ty, &payload),
+                Cow::Borrowed(_) => false,
+            }
     }
 
     /// Fits an already-read argument, including a forwarded pack entry.

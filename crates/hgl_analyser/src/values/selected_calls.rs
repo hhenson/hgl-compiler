@@ -515,15 +515,12 @@ impl<'a> Typer<'a> {
 
     /// The signature of `operator`, where the arguments of the call still
     /// say what its generic parameters are.
-    ///
-    /// The GEN-7 portion is held: generic-body calls keep their original
-    /// metadata even when this pass is reading a concrete instance.
     fn inferred_public(
         &self,
         operator: OperatorRef,
         operator_generics: &[Argument],
     ) -> Option<&'a Signature> {
-        if !self.env.signature.generics.is_empty() || operator_generics.is_empty() {
+        if operator_generics.is_empty() {
             return None;
         }
         match self.env.program.modules[operator.module]

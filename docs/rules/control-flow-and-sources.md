@@ -192,6 +192,7 @@ analyser: partial
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, a field or an entry of one (FN-1), and a constant expression of those. One whose evaluation fails is `constant.failure` (ERR-9)
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
+- A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
@@ -282,6 +283,7 @@ analyser: done
 
 lowering: partial
 
+- A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A hook’s statement `if` lowers each arm to its own block, dropping the tail value (#3296).
 - In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. The target refuses that one, and a block with neither is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
@@ -417,6 +419,7 @@ lowering: partial
   carried across passes. A fitted pack supplies the ports in argument order.
   Lowering expands fixed positions and constant ranges for a temporal return,
   preserving outer bindings and giving each pass fresh local bindings (CTRL-5).
+- A comprehension entry tail that reads a case binding across a temporal `switch` boundary is reported at that switch, including through nested case lists (`CASE_BINDING`, UNIT-12, EXPR-17).
 - Left: a `for` over a connection of a list whose size lowering cannot give is reported (`LOOP_SIZE`).
 
 hgraph: partial
@@ -510,6 +513,10 @@ hgraph: done
   clock, logger and store capabilities.
 - Disallowed injections, `when` and a missing result arrow reject before emission.
 
+hgl-rust: partial
+
+- A hand-written source uses the piece's hooks. Stop sees the state before the first yield, during suspension and after completion. Source emission is left.
+
 ## SOURCE-2
 
 analyser: done
@@ -523,12 +530,20 @@ hgraph: done
   absolute time and validates it. Each generic instance uses the relative or
   absolute form selected by its actual time type.
 
+hgl-rust: partial
+
+- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Emitting the expressions in order is left.
+
 ## SOURCE-3
 
 hgraph: done
 
 - Skips past targets, publishes current ones, and holds a future payload until its wake.
   The generator resumes after that yield and checks strictly increasing targets.
+
+hgl-rust: partial
+
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Capture and source emission are left.
 
 ## SOURCE-4
 
@@ -544,3 +559,7 @@ hgraph: done
   A valued return has a defensive target report.
 - A source instance with an empty field layout or with every yield removed by a
   constant field guard completes without publishing.
+
+hgl-rust: partial
+
+- The hand-written machine keeps locals in the frame, ends on return or completion and starts fresh in a new instance. Restore and source emission are left.

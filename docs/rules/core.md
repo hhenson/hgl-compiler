@@ -484,6 +484,11 @@ hgraph: partial
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
 - Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
 
+hgl-rust: partial
+
+- The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
+- Generated calls, abstract structs, sets and dictionaries remain to be implemented.
+
 ## OPS-15
 
 hgraph: planned
@@ -530,19 +535,31 @@ hgraph: done
 
 ## IDX-1
 
-analyser: unscheduled
+analyser: partial
+
+- The written `getitem_` and constant-name `getattr_` calls use the same reads as brackets and dots on built-in collections and structs. The owner gives a literal its schema (GEN-19, #3120). Tested in `element_reads` and `value_code`.
+- Binding bracket and dot syntax to program candidates remains open (#1283).
 
 hgraph: unscheduled
 
 ## IDX-2
 
-analyser: unscheduled
+analyser: partial
 
-hgraph: unscheduled
+- Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
+- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+
+hgraph: partial
+
+- A hook evaluates nested selectors in written order, both at a read and when binding a child (EXPR-2, TIME-9, #3120). Tested in `emit/elements.rs`.
+- Collection entries of `out` and the remaining capability and property forms still need support.
 
 ## IDX-3
 
-analyser: unscheduled
+analyser: partial
+
+- Checks list indices, fixed bounds and constant tuple positions. The written container type supplies tuple element types, and a fixed list keeps its bounds when passed as an unsized list (EXPR-7, EXPR-8, #3120). Tested in `element_reads` and `negative_indices`.
+- List and tuple indexing still uses the language read directly. Binding the corresponding core candidates remains open (#1283).
 
 hgraph: unscheduled
 
@@ -569,7 +586,10 @@ hgraph: unscheduled
 
 ## IDX-6
 
-analyser: unscheduled
+analyser: partial
+
+- A written `getitem_` can select a program candidate for a struct. Built-in collections keep their own reads. Graph instances check the settled owner, key and result types (GEN-7, GEN-19, #3120). Tested in `element_reads` and `generic_instances`.
+- Candidate binding for bracket and dot syntax remains open (#1283), including selection between temporal and lifted value candidates.
 
 hgraph: partial
 
@@ -781,6 +801,11 @@ hgraph: partial
   cleared in one evaluation can be named (#2026). Reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
+hgl-rust: partial
+
+- A window lends its arrival even below the minimum. An exit alone has no delta.
+  Reader sampling and checked reads remain open.
+
 ## END-4
 
 analyser: partial
@@ -818,6 +843,11 @@ hgraph: partial
   the parent delta's `removed` set (#2161).
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
+hgl-rust: partial
+
+- Repeated writes to a window at one time retain the last arrival and displace
+  at most one value by count. Subscriber notification remains open.
+
 ## END-6
 
 analyser: done
@@ -831,6 +861,11 @@ hgraph: done
 - `last_modified(out)` in a handler is read once, before any handler runs, so
   that the node's own writes do not move it (TIME-9).
 
+hgl-rust: partial
+
+- Window storage retains the time of the latest arrival or exit across silence.
+  Samples and reads of the pre-evaluation time of a window output remain open.
+
 ## END-7
 
 analyser: done
@@ -841,6 +876,8 @@ hgraph: partial
 
 - Uses published-empty collection validity and one-level `all_valid`, excluding optional
   children in supported bundle forms.
+- The HGL list publisher preserves the evidence of a held empty value when
+  it grows a list, including a field, so a loss can wake the reader (TIME-3, #2982).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
 
 ## END-8
@@ -889,6 +926,12 @@ hgraph: partial
 - Left: Reports a handler selecting on its own window result, a native
   call borrowing that result in its `when`, and unsupported window reads
   and operations.
+
+hgl-rust: partial
+
+- The ring retains arrivals in order, lends departures and tracks validity,
+  minimum span or count, last change and next exit. The caller requests exits.
+  Reader samples, wakes and checked reads remain open.
 
 ## END-10
 
@@ -1265,6 +1308,11 @@ runner: planned
 
 - Evaluation time constant in a cycle and later in each by a microsecond or more; the earliest start
 
+hgl-rust: partial
+
+- Window exits use the microsecond step and exclude deadlines at or beyond
+  `forever`. Scheduling those exits remains open.
+
 ## CRUN-4
 
 runner: planned
@@ -1385,8 +1433,8 @@ lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
-- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`: the child reads the `T`, and its call widens it (TYPE-14, #1562).
-- Left: the forms the `hgraph` entry lists.
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape establishes that it is non-ordinary, including lists, dictionaries and tuples whose children establish that (TYPE-12, TYPE-14, #3294).
+- Left: shapes whose ordinariness depends on a named declaration, such as `dict<str, Box<atomic<Quote>>>?` (#2064), and the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -1675,6 +1723,11 @@ hgraph: partial
 - The runtime's value text for a duration (`hglrt::text_of`) uses the shared default formatter, so a compound value writes every unit it needs, largest first (`1m30s`, `1s500ms`), zero is `0s`, and a negative value has one leading minus (`-1h30m5s`) (#1725).
 - Collection and tuple delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
+
+hgl-rust: partial
+
+- The Rust engine writes scalar, nullable, list and tuple text, quoting nested strings and preserving the singleton comma. Its civil datetime literal and concrete struct text are engine output only.
+- Generated composite conversions, sets, dictionaries and deltas remain to be implemented.
 
 ## FMT-6
 

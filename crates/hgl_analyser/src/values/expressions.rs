@@ -520,8 +520,12 @@ impl<'a> Typer<'a> {
             widened: false,
         };
         // TIME-1: a read in a hook of a temporal input's child, by the dot,
-        // by brackets or by the written call (GEN-19b).
-        if node.projection() || self.reads_children() && self.member_call(node.view()).is_some() {
+        // by brackets or by a written call (GEN-19b, GEN-19d).
+        if node.projection()
+            || self.reads_children()
+                && (matches!(value.kind, ExprKind::Index { .. })
+                    || self.member_call(node.view()).is_some())
+        {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
@@ -1197,7 +1201,7 @@ impl<'a> Typer<'a> {
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
                 hook_payload_type(&ty)
             } else {
-                held_type(self.env.program, ty.omission_removed())
+                held_type(self.env.program, self.omission_removed(&ty))
             }
         } else {
             ty

@@ -145,6 +145,37 @@ fn a_test_that_is_not_written_leaves_the_others_to_run() {
     );
 }
 
+/// LEX-1, UNIT-2: a graph imported through an alias may come from a module
+/// named `Result`. Both the test and the lifted addition (FN-6) return
+/// Rust's `Result` in different scopes.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_graph_from_result_does_not_shadow_the_test_return_type() {
+    for module in ["Provider", "Result"] {
+        let directory = scratch();
+        let consumer = format!(
+            "module consumer\n\
+             use {module} as provider\n\
+             test smoke {{ eval provider::quiet(1) }}\n\
+             fn increment(x: i64) -> i64 => x + 1\n\
+             test lifted {{ eval increment([2]) }}\n"
+        );
+        let made = record(
+            directory.path(),
+            &[
+                ("provider.hgl", &quiet(module)),
+                ("consumer.hgl", &consumer),
+            ],
+        );
+        assert_eq!(
+            made,
+            "target hgl-rust\n\
+             test consumer::smoke\neval 3\nended\npassed\n\
+             test consumer::lifted\neval 5\ncell 0 3\nended\npassed\n"
+        );
+    }
+}
+
 /// LEX-1, UNIT-1: every HGL name becomes a Rust one that compiles, with no warning, and
 /// a call reaches its own function where a local has its name (UNIT-12).
 #[test]
@@ -212,22 +243,13 @@ fn a_failure_names_the_right_eval_on_one_line() {
         test one { eval div0([0]); eval div0([1]) }\n\
         test two { eval div0([1]); eval div0([0]) }\n";
     let directory = scratch();
-    let file = directory.path().join("m.hgl");
     // LEX-4, LEX-6 require separate lines. Compile with line breaks,
     // then give the driver a source map with the same byte offsets
     // but both statements on one line.
-    fs::write(&file, source.replace(';', "\n")).unwrap();
-    let arguments = arguments(&file, &directory.path().join("w"));
-    let (_, prepared) = Checked::prepare(&arguments);
-    let mut sources = SourceMap::new();
-    let id = sources.add("m.hgl", source).unwrap();
-    assert_eq!(id, prepared.report.cases[0].file);
-    let checked = Checked {
-        output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
-        report: prepared.report,
-        sources,
-        arguments,
-    };
+    let mut checked = Checked::from_source(directory.path(), &source.replace(';', "\n"));
+    checked.sources = SourceMap::new();
+    let id = checked.sources.add("m.hgl", source).unwrap();
+    assert_eq!(id, checked.report.cases[0].file);
     let (_, ran) = checked.run(&checked.output).unwrap();
     assert_eq!(ran.len(), 2);
     for ((outcome, ending), (line, column)) in ran.iter().zip([(3, 12), (4, 28)]) {

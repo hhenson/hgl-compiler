@@ -1,4 +1,4 @@
-/** Arithmetic between connections: each call is a node of its own (FN-6). */
+/** Arithmetic between connections: equal calls share a node (FN-3, FN-6). */
 module bench.arithmetic
 # eval-run: compiler, 18 tests: hgraph's record of them is compared with that of the Rust target
 
@@ -8,7 +8,7 @@ fn less(x: i64, const by: i64) -> i64 {
     let a = x * by
     return a - x
 }
-fn twice(x: i64, y: i64) -> i64 => (x + y) + (x + y)
+export fn twice(x: i64, y: i64) -> i64 => (x + y) + (x + y)
 export fn chained(x: i64, const n: i64) -> i64 {
     var last = x
     for k in 0..<n { last = last + k }
@@ -18,7 +18,7 @@ fn unread(x: i64) -> i64 {
     let unused = 12 // x
     return x
 }
-fn floored(x: i64, const by: i64) -> i64 => x // by
+export fn floored(x: i64, const by: i64) -> i64 => x // by
 fn rest(x: i64, const by: i64) -> i64 => x % by
 fn from(const top: i64, x: i64) -> i64 => top - x
 fn turned(x: i64) -> i64 => -x
@@ -55,3 +55,7 @@ test from_all { eval from(top: 10, x: [1, _, -3]) }
 test turned_over { eval turned(x: [5, -9223372036854775808]) }
 test paired_3 { eval paired(x: [1, _, -1], n: 3) }
 test halves_all { eval halves(x: [1, 0]) }
+
+export fn left(x: i64, const k: i64) -> i64 => k // x
+export fn named(x: i64) -> i64 => floordiv_(rhs: x, lhs: 12)
+export fn remainder(x: i64) -> i64 => 12 % x

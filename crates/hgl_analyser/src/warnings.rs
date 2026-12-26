@@ -13,16 +13,18 @@ use hgl_diagnostics::{Category, Diagnostics, Location, Severity, catalogue};
 use hgl_source::FileId;
 
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
-use crate::body::walk::{Edge, own};
-use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use, WrittenForm};
-use crate::hir::{self, Callee, ExprKind};
-use crate::program::{Module, Program};
-use crate::resolve::{suppresses_warning, warning_strings};
+use crate::body::walk::Edge;
+use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
+use crate::hir;
+use crate::program::{Module, Program, WarningRead};
+use crate::resolve::{suppresses_warning, visit_anonymous, warn_hidden_callables, warning_strings};
 use crate::{codes, error, warning};
 
 /// Checks each function, adaptor and test of the program, and each statement
 /// of an application (UNIT-14).
 pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+    let errors = Rejections::collect(program, diagnostics);
+    warn_hidden_callables(program, store, &errors.sites, diagnostics);
     for module in &program.modules {
         let functions = module
             .declarations
@@ -47,10 +49,126 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let body = store.owner(owner);
             unknown_strings(body, file, diagnostics);
             if !suppresses_warning(body, codes::STATEMENT_NO_EFFECT) {
-                no_effect(body, file, &void, diagnostics);
+                no_effect(body, file, &void, &errors, diagnostics);
             }
         }
     }
+}
+
+/// ERR-9, GEN-7: a rejection reported at the call also has an error
+/// site in the instance body. Another instance may check the same expression.
+#[derive(Default)]
+struct Rejections {
+    sites: Vec<Location>,
+    /// The first sites are original instance reports, the rest public errors.
+    instance_sites: usize,
+    checked: HashSet<Location>,
+}
+
+impl Rejections {
+    fn collect(program: &Program, diagnostics: &Diagnostics) -> Self {
+        let mut errors = Self::default();
+        let mut rejected = HashSet::new();
+        let instances = program.instances();
+        for instance in instances.instances() {
+            for report in instance.reports() {
+                if report.severity == Severity::Error {
+                    errors.sites.push(report.primary);
+                    rejected.insert(instance.key().declaration);
+                }
+            }
+        }
+        // EXPR-5: a mismatch at the call's span may belong to its
+        // consumer. Only the typer knows whether its own arguments fit.
+        let fits = program.take_call_fits();
+        let fitting = |instance: &crate::Instance| fits.get(instance.key()) != Some(&false);
+        // ERR-9, ERR-10: an error elsewhere in a reading can leave this
+        // expression valid. Check each drop against that reading's errors.
+        for &declaration in &rejected {
+            for &id in instances.of_declaration(declaration) {
+                let instance = instances.get(id);
+                if !fitting(instance) {
+                    continue;
+                }
+                for &at in &instance.checked.dropped {
+                    if checked_in(instance, at) {
+                        errors.checked.insert(at);
+                    }
+                }
+            }
+        }
+        errors.instance_sites = errors.sites.len();
+        for report in diagnostics.as_slice() {
+            if report.severity == Severity::Error {
+                errors.sites.push(report.primary);
+            }
+        }
+        // GEN-7: a placed instance may reuse the body alone. A call
+        // needing no entry also uses the original conditions (FN-20).
+        if !rejected.is_empty() {
+            for (index, module) in program.modules.iter().enumerate() {
+                let reads = module.warning_reads.borrow();
+                let mut declared = HashSet::new();
+                for &read in reads.iter() {
+                    if let WarningRead::DeclaredCall { declaration } = read
+                        && rejected.contains(&(index, declaration))
+                    {
+                        declared.insert(declaration);
+                    }
+                }
+                let reused = |declaration, at| {
+                    let key = (index, declaration);
+                    rejected.contains(&key)
+                        && instances.of_declaration(key).iter().any(|&id| {
+                            let instance = instances.get(id);
+                            fitting(instance)
+                                && !instance.checked.reread_body
+                                && checked_in(instance, at)
+                        })
+                };
+                for &read in reads.iter() {
+                    let at = match read {
+                        WarningRead::Dropped { declaration, at }
+                            if declared.contains(&declaration) || reused(declaration, at) =>
+                        {
+                            at
+                        }
+                        WarningRead::ConditionDrop { declaration, at }
+                            if declared.contains(&declaration) =>
+                        {
+                            at
+                        }
+                        _ => continue,
+                    };
+                    errors.checked.insert(at);
+                }
+            }
+        }
+        errors
+    }
+
+    /// ERR-9: a checked drop rules out only the rejections of other
+    /// instances, never an error reported directly at the expression.
+    fn rejects(&self, at: Location) -> bool {
+        let sites = if self.checked.contains(&at) {
+            &self.sites[self.instance_sites..]
+        } else {
+            &self.sites
+        };
+        sites.iter().any(|&error| overlaps(error, at))
+    }
+}
+
+/// GEN-7: use the original location in this instance, before a diagnostic
+/// is moved to the call. Errors elsewhere leave the drop intact (ERR-9).
+fn checked_in(instance: &crate::Instance, at: Location) -> bool {
+    !instance
+        .reports()
+        .any(|report| report.severity == Severity::Error && overlaps(report.primary, at))
+}
+
+fn overlaps(error: Location, at: Location) -> bool {
+    error.file == at.file && error.span.start < at.span.end && at.span.start < error.span.end
 }
 
 /// ERR-10: "a string that is no code of the table below rejects, at the
@@ -82,7 +200,17 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
 /// once gives none only where no reading has a result.
 fn void_functions(module: &Module) -> HashMap<Location, bool> {
     let mut void = HashMap::new();
-    let mut read = |expr: &hir::Expr| note_anonymous(expr, &mut void);
+    // TYPE-18: only the query's type remains in the surrounding expression.
+    for read in module.warning_reads.take() {
+        if let WarningRead::Callback { at, void: dropped } = read {
+            *void.entry(at).or_insert(true) &= dropped;
+        }
+    }
+    let mut read = |expr: &hir::Expr| {
+        visit_anonymous(expr, &mut |function| {
+            *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
+        });
+    };
     for body in module
         .bodies
         .iter()
@@ -100,30 +228,10 @@ fn void_functions(module: &Module) -> HashMap<Location, bool> {
     for written in defaults.chain(module.constants.iter().flatten()) {
         written.value.walk(&mut read);
     }
-    for direct in &module.direct_anonymous {
-        hir::walk_statements(&direct.statements, &mut read);
-    }
     if let Some(run) = &module.run_body {
         run.call.walk(&mut read);
     }
     void
-}
-
-/// Adds the anonymous function `expr` calls or gives, and those its body
-/// holds, to [`void_functions`]: a walk of an expression leaves a callee's
-/// body out.
-fn note_anonymous(expr: &hir::Expr, void: &mut HashMap<Location, bool>) {
-    let callee = match &expr.kind {
-        ExprKind::Call { callee, .. } => callee,
-        ExprKind::StaticCallable(callee) => callee.as_ref(),
-        _ => return,
-    };
-    if let Callee::Anonymous(function) = callee {
-        *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
-        hir::walk_statements(&function.body.statements, &mut |inner| {
-            note_anonymous(inner, void);
-        });
-    }
 }
 
 /// ERR-10: "An expression statement that holds no call, assignment, or
@@ -136,6 +244,7 @@ fn no_effect(
     body: &OwnerBody,
     file: FileId,
     void: &HashMap<Location, bool>,
+    errors: &Rejections,
     diagnostics: &mut Diagnostics,
 ) {
     // ERR-9: in a body the parser could not read whole, `let half = sum //`
@@ -147,9 +256,9 @@ fn no_effect(
     {
         return;
     }
-    // FN-7: the expression a body ends in is a statement where the
-    // declaration gives no result, and what it returns where it does. An
-    // adaptor returns nothing (SVC-10, item 2).
+    // FN-7: both a block and an arrow lower to a region. Its tail is a
+    // statement where the declaration gives no result. An adaptor returns
+    // nothing (SVC-10, item 2).
     let unread_tail = match body.declaration.role {
         OwnerRole::Function => body.root(Slot::Result).is_none(),
         role => matches!(
@@ -164,12 +273,7 @@ fn no_effect(
     let mut stack: Vec<(Use, bool)> = body
         .roots
         .iter()
-        .map(|&(slot, root)| {
-            (
-                root,
-                slot == Slot::Body && unread_tail && written_block(body, root),
-            )
-        })
+        .map(|&(slot, root)| (root, slot == Slot::Body && unread_tail))
         .collect();
     while let Some((used, dropped)) = stack.pop() {
         if !seen.insert(used.term) {
@@ -179,8 +283,13 @@ fn no_effect(
         // dropped.
         let block = matches!(body.term(used.term), Term::Region { .. });
         if dropped && !block && gives_value(body, used) && !has_effect(body, used) {
-            found.push(Location::new(file, body.origin(used.at).span));
-            continue;
+            let at = Location::new(file, body.origin(used.at).span);
+            // ERR-9: only a warning on the outer expression subsumes
+            // independent statements inside it, including in a type query.
+            if !errors.rejects(at) {
+                found.push(at);
+                continue;
+            }
         }
         let term = body.term(used.term);
         for (edge, inner) in term.edges() {
@@ -202,7 +311,7 @@ fn no_effect(
                 // result ends in a statement, as a declared one's does.
                 (Term::Lambda { result: None, .. }, Edge::Body) => {
                     let at = Location::new(file, body.origin(body.term_site(used.term)).span);
-                    void.get(&at) == Some(&true) && written_block(body, inner)
+                    void.get(&at) == Some(&true)
                 }
                 // `assert raises("...") { 7 // 0 }` (TST-10) evaluates the last
                 // expression of its block for the error it raises, and that is
@@ -218,16 +327,6 @@ fn no_effect(
     }
     found.sort_by_key(|at| at.span.start);
     for at in found {
-        // What is reported of the expression says more than this (ERR-9).
-        let rejected = diagnostics.as_slice().iter().any(|report| {
-            report.severity == Severity::Error
-                && report.primary.file == file
-                && report.primary.span.start < at.span.end
-                && at.span.start < report.primary.span.end
-        });
-        if rejected {
-            continue;
-        }
         diagnostics.emit(
             warning(
                 Category::Type,
@@ -242,14 +341,6 @@ fn no_effect(
             ),
         );
     }
-}
-
-/// True where `used` is a body written as a block, `{ ... }`, and not the
-/// expression after `=>`.
-fn written_block(body: &OwnerBody, used: Use) -> bool {
-    let used = own(body, used);
-    matches!(body.term(used.term), Term::Region { .. })
-        && body.origin(used.at).form == WrittenForm::Block
 }
 
 /// True where the term is an expression that has a value: no declaration,
@@ -290,7 +381,12 @@ fn has_effect(body: &OwnerBody, used: Use) -> bool {
         }
         let term = body.term(id);
         let effect = match term {
-            Term::Lambda { .. } => continue,
+            // TYPE-18: the operand is checked but never evaluated.
+            Term::Lambda { .. }
+            | Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            } => continue,
             Term::Leave { .. } | Term::Gap { .. } => true,
             Term::Apply {
                 head: Head::Callable(_),

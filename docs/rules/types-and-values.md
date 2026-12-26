@@ -33,8 +33,9 @@ hgraph: partial
 hgl-rust: partial
 
 - Value rules use distinct Unicode text and unsigned octet sequences. Shared
-  cases check their length and order. Engine storage, key operations and
-  in-place append for these types still wait.
+  cases check their length and order.
+- The Rust engine distinguishes `bool`, `i64`, `f64` and UTF-8 `str`. Its key metadata excludes `f64` even through nested parts.
+- Engine storage and key operations for `bytes`, dynamic key checks and in-place append for both text and bytes remain open.
 
 ## TYPE-2
 
@@ -59,6 +60,10 @@ hgraph: partial
   whole-minute offsets as `±HH:MM` (#2563).
 - Left: Unsupported
   literal forms and types are reported.
+
+hgl-rust: partial
+
+- The Rust engine checks date, time, datetime, civil datetime and duration layouts against their scalar domains. Zoned values remain open.
 
 ## TYPE-3
 
@@ -95,6 +100,10 @@ hgraph: partial
   Value parameters outside the supported constant kinds are not emitted, nor is a
   second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
 
+hgl-rust: partial
+
+- The Rust engine identifies concrete struct layouts by qualified declaration, version and ordered fields. Emission of generic instances and inheritance remain open.
+
 ## TYPE-4
 
 analyser: partial
@@ -122,6 +131,9 @@ hgraph: partial
   and implicit nulls.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
+- A one-field aggregate receives its written argument or default as a field
+  even when TYPE-9 erases a nested atomic argument to the aggregate's own C++
+  type (TYPE-3, TYPE-4, TYPE-8, #3293).
 - Recursive omission is diagnosed in source as `default.cycle` (UNIT-8).
 - A constructor given a connection in a graph is a structural port of its fields,
   at any depth, and makes no node (`hglrt::made`, #1225). A field is the
@@ -138,6 +150,14 @@ hgraph: partial
 analyser: partial
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
+
+lowering: partial
+
+- Follows the struct declarations named by field types, including generic
+  arguments, to detect a path back to the starting declaration
+  (`hgl_lower::types::holds_itself`).
+- The walk stops at windows and omits descendants of abstract field types.
+  The analyser checks those descendants. See hgraph below for layout limits.
 
 hgraph: partial
 
@@ -434,11 +454,14 @@ analyser: partial
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
+- An omission-optional window parameter or field selects the list candidate
+  of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
 - Left: A size computed by a call can stay unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
 lowering: partial
 
 - A lifted call reads a window input through its ordinary view, the `list<V>` it holds (`hgl_lower::wire::lifting`).
+  An omission-optional window uses the same view.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -446,6 +469,8 @@ hgraph: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A lifted `len` on an optional window input waits for the minimum and
+  gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
   that cycle also removes an old value, and no removed value either (#2040).
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
@@ -475,7 +500,13 @@ hgraph: partial
   Sampling a valid window gives no delta even on a coincident arrival.
   A continuing selection keeps its first ordinary arrival. A join of a
   `publish` and its feedback follow SVC-52 and SVC-53.
-  Endpoint restrictions are under END-9.
+  The target also declines an omission-optional window field of a temporal
+  struct. Endpoint restrictions are under END-9.
+
+hgl-rust: partial
+
+- The hand-wired ring holds ordinary engine values by count or inclusive age
+  and checks the minimum. Emission and endpoint reads remain open.
 
 ## TYPE-12
 
@@ -534,6 +565,7 @@ analyser: partial
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
+- An atomic element that can normalize to an ordinary scalar leaves the enclosing nullable type intact until substitution. A hook reading such a list keeps its nullable value type, and a scalar-list connection widens where the concrete parameter asks for it. A finite membership, struct category or struct bound can prove that the suffix marks omission when reading a hook input, keying a dictionary or lifting a value call. A written null rejects where any admitted held shape of its inferred hook local is non-nullable (TYPE-9, GEN-3, GEN-7d, GEN-21a, FN-12, #3294).
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`
 - A conditional combines a null branch with an ordinary result to give `T?`,
@@ -600,6 +632,11 @@ hgraph: partial
   positions, optional or not, are declined. Lifting T to `T?` is for a scalar
   and an enum. See TYPE-3 for generic applications that would nest nullability.
 
+hgl-rust: partial
+
+- The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
+- Generated nullable values, temporal widening and collection key checks remain open.
+
 ## TYPE-15
 
 parser: done
@@ -657,6 +694,7 @@ analyser: partial
 
 lowering: partial
 
+- Gives construction and reads the same ordered properties, substituted types and omitted values for collection, tuple, struct, nullable and atomic-nullable deltas (`hgl_lower::types::delta_properties`). A field named `removed` keeps its slot and hides the removal property (TYPE-16i).
 - Says which inputs a consumer reads directly, whole value and delta, and which need an endpoint of their own to track projected children and their deltas (`hgl_lower::wire::readers`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -672,6 +710,11 @@ hgraph: partial
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
+
+hgl-rust: partial
+
+- Window storage distinguishes an arriving null from no arrival. Emitting
+  window deltas and propagating them to parents remain open.
 
 ## TYPE-17
 

@@ -5,7 +5,7 @@ use hgl_engine::{
     Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Place, Wakes, Wire, Wiring, stored,
 };
 
-use super::{Ticking, every, step};
+use super::{Every, Ticking, every, step};
 
 /// A place in `keyed.hgl`.
 const fn at(line: u32) -> Place {
@@ -16,7 +16,12 @@ const fn at(line: u32) -> Place {
 stored! {
     /// What a [`Changes`] gives: `n` ticks, the first one with all of `keys`
     /// keys.
-    pub struct Load { n: i64, keys: i64, moves: bool, every: bool }
+    pub struct Load {
+        pub(super) n: i64,
+        pub(super) keys: i64,
+        pub(super) moves: bool,
+        pub(super) every: bool,
+    }
 }
 
 /// Then one key changes at a time.
@@ -226,10 +231,19 @@ pub fn mapped(wiring: &mut Wiring, dict: Wire<Dict<i64>>) -> Wire<Dict<i64>> {
 
 /// A source, with a `map` over it or without, and the checksum as the result.
 pub fn checked(load: Load, map: bool) -> Wiring {
+    checked_with::<Ticking, Changes>(load, map)
+}
+
+/// Wire the same graph over either the timer fixtures or the SOURCE-3 bodies.
+pub(super) fn checked_with<T, D>(load: Load, map: bool) -> Wiring
+where
+    T: Piece<Consts = Every, In = (), Out = i64>,
+    D: Piece<Consts = Load, In = (), Out = Dict<i64>>,
+{
     let mut wiring = Wiring::new();
     let n = load.n;
-    let tick = wiring.node::<Ticking>(every(1, n), ());
-    let mut dict = wiring.node::<Changes>(load, ());
+    let tick = wiring.node::<T>(every(1, n), ());
+    let mut dict = wiring.node::<D>(load, ());
     if map {
         dict = mapped(&mut wiring, dict);
     }
