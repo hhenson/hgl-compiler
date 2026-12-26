@@ -91,6 +91,14 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
             toolchain_key(Path::new(&file))?,
         );
     }
+    // hgraph already has HGRAPH_SOURCE_TREE. The other staged sources
+    // are checked only by version, which can outlive a notice or header.
+    for library in super::NATIVE_LIBRARIES.into_iter().chain(["date"]) {
+        let key = format!("HGL_RELEASE_SOURCE_{}", library.to_ascii_uppercase());
+        if let Some(root) = env::var_os(&key).filter(|root| !root.is_empty()) {
+            inputs.insert(key, staged_key(Path::new(&root))?);
+        }
+    }
     for path in recipe {
         inputs.insert(path.to_string(), sha256(fs::read(path)?));
     }
@@ -127,6 +135,33 @@ fn toolchain_key(path: &Path) -> Result<String> {
         sha256(path.as_os_str().as_encoded_bytes()),
         sha256(bytes)
     ))
+}
+
+// Hash relative names in sorted order, independent of staging location.
+// A copied link keeps its target name, and the build reads through it.
+fn staged_key(root: &Path) -> Result<String> {
+    if !root.is_dir() {
+        return Err(format!("expected a staged source directory: {}", root.display()).into());
+    }
+    let mut tree = BTreeMap::new();
+    for entry in WalkDir::new(root).follow_links(true).min_depth(1) {
+        let entry = entry?;
+        let path = entry.path();
+        let name = path.strip_prefix(root)?.to_owned();
+        let link = entry
+            .path_is_symlink()
+            .then(|| fs::read_link(path))
+            .transpose()?;
+        let contents = if entry.file_type().is_file() {
+            Some(sha256(fs::read(path)?))
+        } else if entry.file_type().is_dir() {
+            None
+        } else {
+            return Err(format!("cannot fingerprint special file {}", path.display()).into());
+        };
+        tree.insert(name, (link, contents));
+    }
+    Ok(sha256(serde_json::to_vec(&tree)?))
 }
 
 fn compiler(variable: &str, default: &str) -> Command {
@@ -276,7 +311,7 @@ fn set_times(path: &Path, metadata: &fs::Metadata, link: bool) -> io::Result<()>
     }
 }
 
-// The only test needs Unix symlinks, so the module is Unix-only.
+// Release packaging and the symlink fixtures run on Unix.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -294,6 +329,40 @@ mod tests {
         assert_ne!(unoptimized, toolchain_key(&other)?);
         fs::write(&file, "set(CMAKE_CXX_FLAGS_RELEASE -O2 CACHE STRING \"\")")?;
         assert_ne!(unoptimized, toolchain_key(&file)?);
+        Ok(())
+    }
+
+    // Same staged path and FMT_VERSION, different notice (#3414). Restore
+    // both sets of notices from the cache selected after the edit.
+    #[test]
+    fn revised_fmt_notice_reaches_release_and_debug() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let fmt = root.path().join("fmt");
+        fs::create_dir_all(fmt.join("include/fmt"))?;
+        let header = fmt.join("include/fmt/base.h");
+        fs::write(&header, "#define FMT_VERSION 120100")?;
+        let bundle = root.path().join("bundle");
+        let debug = root.path().join("debug");
+        for path in NATIVE_DIRECTORIES {
+            fs::create_dir_all(bundle.join(path))?;
+        }
+        let release_notice = Path::new("licenses/fmt/LICENSE");
+        let debug_notice = Path::new("libexec/hgraph-debug").join(release_notice);
+        fs::create_dir_all(debug.join(debug_notice.parent().unwrap()))?;
+        let cache = || staged_key(&fmt).map(|key| root.path().join(key));
+        for notice in ["original", "revised"] {
+            fs::write(fmt.join("LICENSE"), notice)?;
+            fs::copy(fmt.join("LICENSE"), bundle.join(release_notice))?;
+            fs::copy(fmt.join("LICENSE"), debug.join(&debug_notice))?;
+            save_native(&bundle, &cache()?, Some(&debug))?;
+        }
+        let restored = root.path().join("restored");
+        let symbols = root.path().join("symbols");
+        copy_native(&cache()?, &restored, Some(&symbols))?;
+        assert_eq!(fs::read(restored.join(release_notice))?, b"revised");
+        assert_eq!(fs::read(symbols.join(debug_notice))?, b"revised");
+        fs::write(header, "#define FMT_VERSION 120100\n// revised")?;
+        assert!(!cache()?.exists());
         Ok(())
     }
 

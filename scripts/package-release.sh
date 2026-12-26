@@ -110,6 +110,7 @@ debug=$debug_tree/libexec/hgraph-debug
 jobs=${HGL_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 mkdir -p -- "$bundle/bin" "$bundle/licenses" "$debug/licenses"
 native_cache=${HGL_RELEASE_NATIVE_CACHE:-}
+native_override=${CMAKE_TOOLCHAIN_FILE:-}
 if [[ -n $native_cache && $native_cache != /* ]]; then
     native_cache=$root/$native_cache
 fi
@@ -181,6 +182,7 @@ stage_source() {
         fail "HGL_RELEASE_SOURCE_$upper holds $name ${found:-without its version files}: the release pins $name $pinned"
     mkdir -- "$work/$name"
     copy_staged_tree "$staged" "$work/$name"
+    native_override=1
     echo "Using the staged $name $pinned"
 }
 
@@ -311,9 +313,11 @@ build_native() (
 
 # A local cache directory can stay fixed across builds. Isolate overrides
 # by the same key that selects a native tree in the release workflow.
-if [[ -n $native_cache && -n ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
+# Once this directory holds keyed trees, keep using subdirectories even
+# after the override is removed. Publication renames a whole tree at once.
+if [[ -n $native_cache && ( -n $native_override || -d $native_cache/by-key ) ]]; then
     native_key=$("${build_tool[@]}" native-key --target "$target")
-    native_cache=$native_cache/$native_key
+    native_cache=$native_cache/by-key/$native_key
 fi
 
 # The debugger's source tree comes from this checkout, even with cached libraries.
