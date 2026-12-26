@@ -514,6 +514,22 @@ impl Typer<'_> {
 }
 
 impl Typer<'_> {
+    /// GEN-3b.5, GEN-7d: every admitted trial must give this parameter a
+    /// type satisfying the conversion. Empty or incomplete trials prove nothing.
+    pub(in crate::values) fn every_trial_type(
+        trials: &[Vec<(Location, Argument)>],
+        parameter: Location,
+        admits: impl Fn(&Type) -> bool,
+    ) -> bool {
+        !trials.is_empty()
+            && trials.len() <= crate::INSTANCES
+            && trials.iter().all(|trial| {
+                trial.iter().any(|(at, given)| {
+                    *at == parameter && matches!(given, Argument::Type(ty) if admits(ty))
+                })
+            })
+    }
+
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration
     /// being read says a type of its body is, or inherits from: under
     /// `T is S` S itself, and under a membership each that "every listed
@@ -530,23 +546,12 @@ impl Typer<'_> {
         if named.is_empty() {
             return found;
         }
-        let trials: Vec<_> = {
-            let domains = self.finite_domains();
-            let memberships = domains.memberships();
-            let trials = self.admitted_trials(&domains, &memberships);
-            // More than the limit are incomplete, and prove nothing.
-            (trials.len() <= crate::INSTANCES).then_some(trials)
-        }
-        .unwrap_or_default();
+        let domains = self.finite_domains();
+        let trials = self.admitted_trials(&domains, &domains.memberships());
         let listed = |at: Location, parent: &Type| {
-            !trials.is_empty()
-                && trials.iter().all(|trial| {
-                    trial.iter().any(|(of, given)| {
-                        *of == at
-                            && matches!(given, Argument::Type(given)
-                                if is_or_inherits(program, given, parent) == Some(true))
-                    })
-                })
+            Self::every_trial_type(&trials, at, |ty| {
+                is_or_inherits(program, ty, parent) == Some(true)
+            })
         };
         // The type of a field has a name that no condition writes.
         let field = Type::Parameter {

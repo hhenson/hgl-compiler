@@ -635,28 +635,34 @@ impl<'a> Typer<'a> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return false;
         };
-        // A conjunct such as P != T can exclude a choice for P. Independent
-        // parameters need not multiply the number of trials.
-        let related = self.related_parameters(&condition, &self.env.signature.generics, [*at]);
         let domains = self.finite_domains();
-        let choices: Vec<_> = domains
+        let related =
+            |seed| self.related_parameters(&condition, &self.env.signature.generics, [seed]);
+        let inputs = related(*at);
+        let (choices, mut independent): (Vec<_>, Vec<_>) = domains
             .memberships()
             .into_iter()
-            .filter(|(of, _)| related.contains(of))
-            .collect();
+            .partition(|(of, _)| inputs.contains(of));
         if !choices.iter().any(|(of, _)| of == at) {
             return false;
         }
+        // GEN-3b.5: each independent group must admit a combination.
+        // Check them separately so their trial counts do not multiply.
+        while let Some(&(seed, _)) = independent.last() {
+            let group = related(seed);
+            // extract_if moves this group out, leaving the others for later.
+            let members: Vec<_> = independent
+                .extract_if(.., |(of, _)| group.contains(of))
+                .collect();
+            let trials = self.admitted_trials(&domains, &members);
+            if trials.is_empty() || trials.len() > crate::INSTANCES {
+                return false;
+            }
+        }
         let trials = self.admitted_trials(&domains, &choices);
-        !trials.is_empty()
-            && trials.len() <= crate::INSTANCES
-            && trials.iter().all(|trial| {
-                trial.iter().any(|(of, given)| {
-                    of == at
-                        && matches!(given, Argument::Type(ty)
-                        if matches!(ty.omission_removed(), Type::Nullable(_)))
-                })
-            })
+        Self::every_trial_type(&trials, *at, |ty| {
+            matches!(ty.omission_removed(), Type::Nullable(_))
+        })
     }
 
     /// A literal, with the type its form gives it. `null` has the type
