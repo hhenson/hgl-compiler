@@ -3425,6 +3425,33 @@ impl ConstantValue {
         self.substituted_with_types(given, &Clone::clone)
     }
 
+    /// Gives the value after substituting known generic arguments (GEN-8),
+    /// including Boolean short-circuiting (EXPR-6). An expression or
+    /// aggregate that still needs a value at graph construction yields none.
+    pub fn known_after_substitution(
+        &self,
+        given: &dyn Fn(Location) -> Option<ConstantValue>,
+    ) -> Option<ConstantValue> {
+        fn known(value: &ConstantValue) -> bool {
+            match value {
+                ConstantValue::Int(_)
+                | ConstantValue::Float(_)
+                | ConstantValue::Bool(_)
+                | ConstantValue::Str(_)
+                | ConstantValue::Null
+                | ConstantValue::Duration(_)
+                | ConstantValue::Tenor(_)
+                | ConstantValue::Temporal(_)
+                | ConstantValue::Member(_) => true,
+                ConstantValue::List(items) | ConstantValue::Tuple(items) => items.iter().all(known),
+                _ => false,
+            }
+        }
+
+        let value = self.substituted(given);
+        known(&value).then_some(value)
+    }
+
     /// Evaluate the constant after placing both ordinary generic values
     /// and Type-valued descriptors, including those inside aggregates.
     pub(crate) fn substituted_with_types(
