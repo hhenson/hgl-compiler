@@ -324,16 +324,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "EXPR-35: slices, `x[a:b:c]` (#2936)",
     ),
     (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.elements",
-        "EXPR-7: `x[i]` of a `str` and a `bytes` (#2935)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.composition_elements",
-        "GEN-21a: `x[i]` in a graph of a `str` and a window (#2935)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.composition_slices",
         "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",

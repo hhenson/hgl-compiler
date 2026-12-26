@@ -19,7 +19,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)` | The parameter that takes the key | `"key"` | [MAP-9][map] |
-| `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary | the function's, as `add_` has | [RED-3][map], [RED-4][map] |
+| `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary. Of a `list<T, 0>`, the start value where given, else no value | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map] |
 | `reduce(digits, items, 0)` | In order, from a start value | | [RED-5][map] |
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
@@ -295,7 +295,9 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `make_set_(1, 2)`, `make_dict_(("a", 1))` | The set or the dictionary of its arguments, `{1, 2}` and `{"a": 1}` | none | [COLL-7][coll] |
 | `len(sizes)` | How many a list, set, dictionary, `str` or `bytes` holds | `len_` | [COLL-1][coll] |
 | `has(book, "a")`, `remove(next, "a")` | Of a dictionary or a set: whether it is there; taken out of a `var` or a `state` | `contains_`; none | [COLL-2][coll], [COLL-4][coll] |
-| `sizes + more`, `book + late`, `book - late` | Lists joined; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
+| `sizes + more`, `sizes + 3`, `book + late`, `book - late` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
+| `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
+| `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | In value code, the list or the value itself | none | [MAP-11][map], [RED-8][map] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
@@ -325,6 +327,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
+| `map(counted, prices)` | Of a function that gives no result, over a dictionary or a growing list; its run is **not yet** ([3149][i3149]). Over a `list<T, N>` it runs | [MAP-10][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
 | `sizes - gone` | Of sets, and `+` of two; hgraph's `sub_`, `add_`. **Not yet** ([core 751][c751]) | [COLL-8][coll], [COLL-9][coll] |
 | `sqrt(value)` | **Not yet** ([core 745][c745]) | [NUM-14][num] |
@@ -372,5 +375,6 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
+[i3149]: https://github.com/hhenson/hgl-compiler/issues/3149
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

@@ -276,6 +276,7 @@ test collections_in_value_code {
     let more = [3]
     assert len(sizes) == 2
     assert sizes + more == [1, 2, 3]
+    assert sizes + 3 == [1, 2, 3]
     assert map(mul_, sizes, 2) == [2, 4]
     assert reduce(add_, sizes, 0) == 3
 
@@ -287,6 +288,21 @@ test collections_in_value_code {
     var next = book
     remove(next, "a")
     assert next == {"b": 2}
+}
+
+test tuples_part_by_part {
+    let pair = (1, 2.5)
+    assert pair + pair == (2, 5.0)
+    assert pair * 2 == (2, 5.0)
+    assert -pair == (-1, -2.5)
+}
+
+test a_bytes_of_many_pieces {
+    let piece = convert<bytes>("ab")
+    var data = convert<bytes>("")
+    data += piece
+    data += piece
+    assert data == convert<bytes>("abab")
 }
 
 test numbers_as_bytes {

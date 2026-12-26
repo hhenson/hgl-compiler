@@ -977,8 +977,10 @@ pub fn owner_spans(text: &str) -> Vec<(std::ops::RangeInclusive<usize>, Span)> {
 }
 
 /// The line, from 1, that a parse error at `line` and `column` of `text`
-/// is matched at (TST-13): inside a text block or a block comment, the end
-/// of the file included where it is left unclosed, the line it begins on.
+/// is matched at (TST-13): inside a text block or a comment, the end of the
+/// file included where it is left unclosed, the line it begins on. Inside
+/// the documentation comment of a declaration that TST-12 sends an
+/// annotation past, it is the line the declaration begins on.
 pub fn matched_line(text: &str, line: usize, column: usize) -> usize {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
@@ -990,18 +992,39 @@ pub fn matched_line(text: &str, line: usize, column: usize) -> usize {
     };
     for token in lex(&sources, file, &mut Diagnostics::new()) {
         let written = source.slice(token.span);
-        let closing = match token.kind {
-            TokenKind::Str if written.starts_with("\"\"\"") => "\"\"\"",
-            TokenKind::BlockComment => "*/",
+        let closed = match token.kind {
+            TokenKind::Str if written.starts_with("\"\"\"") => is_closed_text_block(written),
+            TokenKind::BlockComment | TokenKind::DocComment => {
+                written.len() >= 4 && written.ends_with("*/")
+            }
             _ => continue,
         };
         let (start, end) = (place(token.span.start), place(token.span.end));
-        let unclosed = written.len() < 2 * closing.len() || !written.ends_with(closing);
-        if start <= at && (at < end || (at == end && unclosed)) {
-            return start.0;
+        if start <= at && (at < end || (at == end && !closed)) {
+            if token.kind != TokenKind::DocComment {
+                return start.0;
+            }
+            // The lines of the pairs are counted from 0.
+            return parse_documented_lines(text)
+                .iter()
+                .find(|(comment, _)| comment + 1 == start.0)
+                .map_or(start.0, |(_, declaration)| declaration + 1);
         }
     }
     line
+}
+
+/// Whether `text`, which begins with `"""`, is a text block that is closed
+/// (LEX-25): a last `"""` whose first quote a backslash escapes is no end.
+fn is_closed_text_block(text: &str) -> bool {
+    let Some(body) = text
+        .strip_prefix("\"\"\"")
+        .and_then(|rest| rest.strip_suffix("\"\"\""))
+    else {
+        return false;
+    };
+    let backslashes = body.bytes().rev().take_while(|&byte| byte == b'\\');
+    backslashes.count().is_multiple_of(2)
 }
 
 /// The rejections a sample says it has (TST-12): for each

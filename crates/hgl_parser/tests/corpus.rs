@@ -152,9 +152,11 @@ fn expected_parse_errors(text: &str, root: &SyntaxNode) -> Vec<(usize, String)> 
 }
 
 /// The line, from 1, that a parse error at `line` and `column` of `text`
-/// is matched at (TST-13): inside a text block or a block comment, the end
-/// of the file included where it is left unclosed, the line it begins on.
-fn matched_line(text: &str, line: usize, column: usize) -> usize {
+/// is matched at (TST-13): inside a text block or a comment, the end of the
+/// file included where it is left unclosed, the line it begins on. Inside
+/// the documentation comment of a declaration that TST-12 sends an
+/// annotation past, it is the line the declaration begins on.
+fn matched_line(text: &str, root: &SyntaxNode, line: usize, column: usize) -> usize {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
     let source = sources.file(file);
@@ -165,18 +167,66 @@ fn matched_line(text: &str, line: usize, column: usize) -> usize {
     };
     for token in lex(&sources, file, &mut Diagnostics::new()) {
         let written = source.slice(token.span);
-        let closing = match token.kind {
-            TokenKind::Str if written.starts_with("\"\"\"") => "\"\"\"",
-            TokenKind::BlockComment => "*/",
+        let closed = match token.kind {
+            TokenKind::Str if written.starts_with("\"\"\"") => is_closed_text_block(written),
+            TokenKind::BlockComment | TokenKind::DocComment => {
+                written.len() >= 4 && written.ends_with("*/")
+            }
             _ => continue,
         };
         let (start, end) = (place(token.span.start), place(token.span.end));
-        let unclosed = written.len() < 2 * closing.len() || !written.ends_with(closing);
-        if start <= at && (at < end || (at == end && unclosed)) {
-            return start.0;
+        if start <= at && (at < end || (at == end && !closed)) {
+            if token.kind != TokenKind::DocComment {
+                return start.0;
+            }
+            // The lines of the pairs are counted from 0.
+            return documented_lines(source, root)
+                .iter()
+                .find(|(comment, _)| comment + 1 == start.0)
+                .map_or(start.0, |(_, declaration)| declaration + 1);
         }
     }
     line
+}
+
+/// Whether `text`, which begins with `"""`, is a text block that is closed
+/// (LEX-25): a last `"""` whose first quote a backslash escapes is no end.
+fn is_closed_text_block(text: &str) -> bool {
+    let Some(body) = text
+        .strip_prefix("\"\"\"")
+        .and_then(|rest| rest.strip_suffix("\"\"\""))
+    else {
+        return false;
+    };
+    let backslashes = body.bytes().rev().take_while(|&byte| byte == b'\\');
+    backslashes.count().is_multiple_of(2)
+}
+
+/// TST-13, TST-12, LEX-25: an error at the end of the file is matched where
+/// the token it leaves unclosed begins, and one in a declaration's
+/// documentation comment at the declaration.
+#[test]
+fn an_error_in_an_unclosed_token_is_matched_where_the_token_begins() {
+    let matched = |text: &str, line, column| {
+        let tree = run(Entry::SourceFile, text).tree;
+        matched_line(text, &tree, line, column)
+    };
+    let end = |text: &str| {
+        let last = text.rsplit('\n').next().expect("a last line");
+        matched(text, text.matches('\n').count() + 1, last.len() + 1)
+    };
+    assert_eq!(end("module m\n/** left open\nto the end"), 2);
+    assert_eq!(end("module m\n/* left open\nto the end"), 2);
+    let block = "module m\nconst A: str = \"\"\"\n    text\n    ";
+    assert_eq!(end(&format!("{block}\\\"\"\"")), 2, "an escaped quote");
+    assert_eq!(
+        end(&format!("{block}\\\\\"\"\"")),
+        4,
+        "an escaped backslash"
+    );
+    let documented = "module m\n/** Says\nwhat it is. */\nconst A: i64 = 1\n";
+    assert_eq!(matched(documented, 3, 1), 4, "the declaration's line");
+    assert_eq!(matched(documented, 4, 1), 4);
 }
 
 #[test]
@@ -213,7 +263,12 @@ fn the_specification_corpus_parses_cleanly() {
             .iter()
             .map(|finding| {
                 let (line, column) = finding.at.split_once(':')?;
-                let line = matched_line(&sample.text, line.parse().ok()?, column.parse().ok()?);
+                let line = matched_line(
+                    &sample.text,
+                    &outcome.tree,
+                    line.parse().ok()?,
+                    column.parse().ok()?,
+                );
                 Some((line, finding.code.clone()))
             })
             .collect();

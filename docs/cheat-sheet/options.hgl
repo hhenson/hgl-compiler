@@ -43,11 +43,15 @@ const fn digits(total: i64, item: i64) -> i64 => total * 10 + item
 fn added(items: list<i64, 3>) -> i64 => reduce(add_, items)
 fn stated(items: list<i64, 3>) -> i64 => reduce{associative: true}(plus, items)
 fn in_order(items: list<i64>) -> i64 => reduce(digits, items, 0)
+fn of_none(items: list<i64, 0>) -> i64 => reduce(add_, items)
+fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, base)
 
 test reductions {
     assert eval added(items: [[1, 2, 3]]) == [6]
     assert eval stated(items: [[1, 2, 3]]) == [6]
     assert eval in_order(items: [[1, 2, 3]]) == [123]
+    assert eval of_none(items: [[]]) == [_]
+    assert eval of_none_from(items: [[]], base: [5, 7]) == [5, 7]
 }
 
 fn both(a: i64, b: i64) -> i64 => a + b

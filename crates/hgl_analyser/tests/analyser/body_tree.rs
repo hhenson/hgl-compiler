@@ -139,6 +139,33 @@ fn all_parse_errors_annotated(name: &str, text: &str, mut expected: Vec<(usize, 
     actual == expected
 }
 
+/// TST-13, TST-12, LEX-25: an error at the end of the file is matched where
+/// the token it leaves unclosed begins, and one in a declaration's
+/// documentation comment at the declaration.
+#[test]
+fn an_error_in_an_unclosed_token_is_matched_where_the_token_begins() {
+    let end = |text: &str| {
+        let last = text.rsplit('\n').next().expect("a last line");
+        common::matched_line(text, text.matches('\n').count() + 1, last.len() + 1)
+    };
+    assert_eq!(end("module m\n/** left open\nto the end"), 2);
+    assert_eq!(end("module m\n/* left open\nto the end"), 2);
+    let block = "module m\nconst A: str = \"\"\"\n    text\n    ";
+    assert_eq!(end(&format!("{block}\\\"\"\"")), 2, "an escaped quote");
+    assert_eq!(
+        end(&format!("{block}\\\\\"\"\"")),
+        4,
+        "an escaped backslash"
+    );
+    let documented = "module m\n/** Says\nwhat it is. */\nconst A: i64 = 1\n";
+    assert_eq!(
+        common::matched_line(documented, 3, 1),
+        4,
+        "the declaration's line"
+    );
+    assert_eq!(common::matched_line(documented, 4, 1), 4);
+}
+
 /// Lowers each whole file, read as a source file only: the faults of
 /// those that parse cleanly, and the names of those that do not.
 fn lower_files(files: &[common::Sample]) -> (Vec<String>, Vec<String>) {

@@ -166,8 +166,12 @@ hgraph: partial
 
 hgraph: partial
 
-- The capture emits the original failure event and keeps the child live for later work.
+- The capture emits the original failure event. The child stays live for later work, with its state.
   Start and stop failures escape; re-raising preserves the first provenance.
+- Left: The captured part does not end. Its nodes are to stop in the cycle of
+  the failure, and the next tick of an input is to start a new part with fresh
+  state (conditions 1 and 3); `capture{restart: false}` starts none
+  (condition 4).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 
