@@ -139,17 +139,19 @@ hgraph: partial
   payload is `hglrt::recursive<T>`, an indirect value that names the struct
   without needing it complete and copies, compares, hashes and writes as the
   optional it stands for. Its name in a generic application is `T?`.
-  A struct that holds itself has no delta or temporal
-  bundle of its own, which its uses report; it is still named
-  (`hglrt::type_named`), and its nullable form is (`hglrt::nullable_of`,
-  which a result read as its nullable form, ERR-15, goes through).
+  A struct that holds itself, or whose delta would depend on a self-holding
+  struct (outside whole-published positions such as `atomic<...>`, `result`,
+  `set`, dictionary keys, or plain `list`/`dict` values), emits its ordinary
+  value and `hglrt::type_named` without a delta or temporal bundle of its own,
+  which its `delta<...>` and temporal uses report; a self-holding struct also
+  writes its indirect nullable form (`hglrt::nullable_of`, which a result read
+  as its nullable form, ERR-15, goes through).
 - Left: Reports the other recursive struct layouts: an `atomic<Node?>`,
-  `atomic<Node>?` or collection field of one, and a temporal value of one.
-  A struct that holds a recursive struct is reported at the field as the
-  type `delta<Link>`: the field's delta property would need the recursive
-  struct's delta, which does not exist. A generic struct whose field is
-  written `T?`, applied to a recursive struct, is reported as that
-  application: its template writes the field as an optional of it, where
+  `atomic<Node>?`, non-indirect nullable payload requiring the struct complete,
+  or collection field of one, and a `delta<...>` or temporal value of a
+  recursive struct or of a struct whose delta depends on one. A generic struct
+  whose field is written `T?`, applied to a recursive struct, is reported as
+  that application: its template writes the field as an optional of it, where
   the application's is the indirect value.
 
 ## TYPE-7

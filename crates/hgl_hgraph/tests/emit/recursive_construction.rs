@@ -476,3 +476,108 @@ fn recursive_abstract_parent_conversions_emit_cleanly() {
     );
     assert!(cpp.contains(&format!("::std::optional<{leaf}>")), "{cpp}");
 }
+
+/// TYPE-6, TYPE-16 (#3172): structs holding a recursive struct only in
+/// whole-published delta positions (`result`, `set`, dictionary keys,
+/// plain `list`/`dict` values, `atomic`) retain their deltas, while a struct
+/// whose delta would depend on a self-holding struct (`Leaf: Chain`) emits its
+/// value and refuses only `delta<Leaf>`.
+#[test]
+fn whole_published_holders_of_recursive_structs_keep_their_deltas() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Link { tail: Link? = null }\n",
+            "struct Reply { outcome: result<Link, error> }\n",
+            "struct SetBox { items: set<Link> }\n",
+            "struct DictKeyBox { entries: dict<Link, i64> }\n",
+            "struct DictValBox { entries: dict<str, Link> }\n",
+            "struct ListBox { items: list<Link> }\n",
+            "struct AtomicBox { link: atomic<Link> }\n",
+            "const fn d_reply() -> delta<Reply> => delta<Reply>()\n",
+            "const fn d_set() -> delta<SetBox> => delta<SetBox>()\n",
+            "const fn d_key() -> delta<DictKeyBox> => delta<DictKeyBox>()\n",
+            "const fn d_val() -> delta<DictValBox> => delta<DictValBox>()\n",
+            "const fn d_list() -> delta<ListBox> => delta<ListBox>()\n",
+            "const fn d_atomic() -> delta<AtomicBox> => delta<AtomicBox>()\n",
+            "test t {\n",
+            "    assert d_reply().outcome == null\n",
+            "    assert d_set().items == null\n",
+            "    assert d_key().entries == null\n",
+            "    assert d_val().entries == null\n",
+            "    assert d_list().items == null\n",
+            "    assert d_atomic().link == null\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("t"), None);
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("types header");
+    for name in [
+        "Reply_hgl",
+        "SetBox_hgl",
+        "DictKeyBox_hgl",
+        "DictValBox_hgl",
+        "ListBox_hgl",
+        "AtomicBox_hgl",
+    ] {
+        assert!(
+            types
+                .text
+                .contains(&format!("struct hglrt::delta_of<::hgl::m_hgl::m_::{name}>")),
+            "expected delta_of<{name}> in:\n{}",
+            types.text
+        );
+    }
+
+    let leaf_delta = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Chain { next: Chain? = null }\n",
+            "struct Leaf: Chain {}\n",
+            "const fn d(change: delta<Leaf>) -> bool => true\n",
+            "test t { assert Leaf().next == null && d(delta<Leaf>()) }\n",
+        ),
+    )]);
+    assert_eq!(
+        leaf_delta.reported,
+        [
+            "m.hgl:4:12 the hgraph target does not write the type `delta<Leaf>` yet",
+            "m.hgl:5:42 the hgraph target does not write the type `delta<Leaf>` yet",
+            "m.hgl:5:40 the hgraph target does not write the type `delta<Leaf>` yet",
+        ]
+    );
+}
+
+/// TYPE-6 (#3172, #2800): `CompleteCheck::requires_complete` memoizes
+/// completed struct applications so a 40-level diamond DAG under a nullable
+/// field finishes in linear time instead of visiting `D0` 2^40 times.
+#[test]
+fn nullable_field_completeness_check_handles_shared_acyclic_dag_linearly() {
+    let depth = 40;
+    let mut source = String::from("module m\nstruct D0 { n: i64 }\n");
+    for level in 1..=depth {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct D{level} {{\n\
+             \x20   left: dict<str, D{prev}>\n\
+             \x20   right: dict<str, D{prev}>\n\
+             }}\n"
+        ));
+    }
+    source.push_str(&format!(
+        "struct Root {{ d: D{depth}? = null }}\n\
+         const fn empty() -> bool => Root().d == null\n\
+         test t {{ assert empty() }}\n"
+    ));
+    let emitted = emit(&[("m.hgl", &source)]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("t"), None);
+}
