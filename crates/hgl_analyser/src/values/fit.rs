@@ -1700,8 +1700,8 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
             agree(left, right)
         }
     };
-    // FN-17b, FN-8: an open suffix can supply more inputs, but
-    // even an empty pack leaves every fixed input before it.
+    // FN-17b, GEN-10c: the two signatures must admit a common
+    // input count, including mandatory entries in either suffix.
     let fixed = || {
         actual
             .ordinary_parameters()
@@ -1709,7 +1709,22 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
     };
     let count = fixed().count();
     let arity = if possible && count < actual.ordinary_parameters().count() {
-        expected.named_pack.is_some() || count <= expected.parameters.len()
+        let (mut min, mut max) = (count as u64, count as u64);
+        for input in actual.ordinary_parameters().skip(count) {
+            let (lower, upper) = input
+                .declared()
+                .filter(|p| p.pack.is_some())
+                .map_or((1, Some(1)), |p| p.pack_bounds);
+            min = min.saturating_add(lower);
+            max = max.saturating_add(upper.unwrap_or(u64::MAX));
+        }
+        let prefix = expected.parameters.len() as u64;
+        let (lower, upper) = expected
+            .named_pack
+            .as_ref()
+            .map_or((0, Some(0)), |p| p.bounds);
+        min <= prefix.saturating_add(upper.unwrap_or(u64::MAX))
+            && prefix.saturating_add(lower) <= max
     } else {
         takes_input_count(expected, count)
     };

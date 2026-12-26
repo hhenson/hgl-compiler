@@ -724,6 +724,11 @@ fn late_graph_uncalled_callback() {
     let mismatch = ["m.hgl:9:12 type/type.mismatch FN-17"];
     let written = "native const fn gid<V, U>(x: U) -> V\n";
     let returned = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    let void = "const fn ap<P>(f: const fn(P), x: P) -> i64 => 1";
+    let repeat = "const fn gid<V, U>(x: V, y: U) -> U => y\n";
+    let tag = "const fn gid<const N: i64, U>(x: U) -> U => x\n";
+    let identity = "return ap(gid, chosen)";
+    let tuple = "const fn gid<...Ts>(x: tuple<...Ts>) -> tuple<...Ts> => x\n";
     for (extra, declaration, chosen, call, expected) in [
         (
             "",
@@ -824,6 +829,57 @@ fn late_graph_uncalled_callback() {
             positional,
             "(1,)",
             "return ap(gid, chosen)",
+            &NONE,
+        ),
+        // GEN-10c: a mandatory entry counts even before the pack settles.
+        (
+            "const fn gid<U>(x: U, rest: ...i64{1}) -> U => x\n",
+            positional,
+            "1",
+            identity,
+            &returned,
+        ),
+        // GEN-1b, GEN-8: the written result no longer admits absence.
+        (written, void, "1", "return ap(gid<i64>, chosen)", &returned),
+        ("native const fn gid<U>(x: U)\n", void, "1", identity, &NONE),
+        // GEN-10: an open expansion is still part of a tuple.
+        (tuple, positional, "(1,)", identity, &returned),
+        (
+            tuple,
+            "const fn ap<P>(f: const fn(P) -> tuple<i64>, x: P) -> i64 => 1",
+            "(1,)",
+            identity,
+            &NONE,
+        ),
+        // FN-17d: one generic cannot stand for two fixed types.
+        (
+            repeat,
+            "const fn ap<P>(f: const fn(P, str) -> i64, x: P) -> i64 => f(x, \"\")",
+            "1",
+            identity,
+            &returned,
+        ),
+        (
+            repeat,
+            "const fn ap<P>(f: const fn(P, i64) -> i64, x: P) -> i64 => f(x, 1)",
+            "1",
+            identity,
+            &NONE,
+        ),
+        // FN-17d.3-4: a generic with no source must be supplied.
+        (
+            tag,
+            positional,
+            "1",
+            identity,
+            &["m.hgl:9:11 type/generic.unresolved FN-17"],
+        ),
+        (tag, positional, "1", "return ap(gid<1>, chosen)", &NONE),
+        (
+            "const fn gid<const N: i64 = 1, U>(x: U) -> U => x\n",
+            positional,
+            "1",
+            identity,
             &NONE,
         ),
     ] {
@@ -987,18 +1043,25 @@ fn late_graph_callback_decides_size() {
     settled_graph(&check("same<list<f64>>(make, xs)"));
 }
 
-/// EXPR-9, TYPE-14: an earlier dictionary value gives the tuple its
-/// nullable position even while another position waits for the instance.
+/// EXPR-9, TYPE-14: a whole sibling in either position supplies the
+/// nullable place while another position waits for the instance.
 #[test]
 fn late_graph_dictionary_tuple_context() {
-    let checked = late_graph(
-        "",
-        "i64",
-        "let exemplar: tuple<i64, i64?> = (1, null)\n\
-         let d = {1: exemplar, 2: (chosen, null)}\n\
-         return chosen",
-    );
-    settled_graph(&checked);
+    for entries in [
+        "1: exemplar, 2: (chosen, null)",
+        "1: (chosen, null), 2: exemplar",
+    ] {
+        let checked = late_graph(
+            "",
+            "i64",
+            &format!(
+                "let exemplar: tuple<i64, i64?> = (1, null)\n\
+                      let d = {{{entries}}}\n\
+                      return chosen"
+            ),
+        );
+        settled_graph(&checked);
+    }
 }
 
 /// GEN-8, GEN-12, FN-17: a capture between written arguments does

@@ -19,7 +19,9 @@ use super::call_terms::{
 };
 use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
-use super::inference::{ReferenceBindings, mentions, settle_tuple_inputs, tuple_pack_bindings};
+use super::inference::{
+    ReferenceBindings, infer_equations, mentions, reference_equations, tuple_pack_bindings,
+};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::Asking;
@@ -1031,23 +1033,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// Neither the reference nor its receiving template supplies every generic.
-    fn unresolved_reference(&mut self, node: &SourceUse, name: &TokenSite) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                node.at(),
-                format!(
-                    "the function type does not determine every generic argument of `{}`",
-                    name.text.as_ref()
-                ),
-                "FN-17",
-            )
-            .with_note("supply the template's missing generic arguments explicitly"),
-        );
-    }
-
     /// FN-17 and FN-21: a parameter written by a function type is plain and
     /// does not admit `var`, `const`, or `ref` arguments.
     fn marked_function(&mut self, node: &SourceUse, signature: &Signature) {
@@ -1410,38 +1395,6 @@ struct ReferenceArguments {
 /// result, is a type parameter nothing has resolved and that admits none.
 fn open_result(template: &FunctionType, place: Option<&Type>) -> bool {
     template.result_admits_none && matches!(place, Some(Type::Unknown))
-}
-
-/// Each written type of `signature` beside the type the receiving template
-/// gives it: its result, then its inputs in declared order (GEN-2, FN-17).
-fn reference_equations<'t>(
-    signature: &'t Signature,
-    template: &'t FunctionType,
-) -> Vec<(&'t Type, &'t Type)> {
-    let ordinary = signature
-        .parameters
-        .iter()
-        .filter(|input| !input.configuration)
-        .map(|input| &input.ty);
-    signature
-        .result
-        .iter()
-        .zip(&template.result)
-        .chain(ordinary.zip(template.ordinary_parameters().map(FunctionParameter::ty)))
-        .collect()
-}
-
-/// Learn from every equation in order, then again from those that still
-/// name an unknown until none adds a binding (GEN-2, GEN-3).
-fn infer_equations(
-    equations: &[(&Type, &Type)],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) {
-    for (pattern, actual) in equations {
-        infer(pattern, actual, generics, found);
-    }
-    settle_tuple_inputs(equations, generics, found);
 }
 
 /// Bindings supplied by the receiving function template before pack evidence.

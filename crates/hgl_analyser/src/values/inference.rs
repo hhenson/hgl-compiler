@@ -36,8 +36,8 @@ use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
 use crate::signals::is_signal;
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Pack,
-    Parameter, Scalar, Signature, Type,
+    Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
+    GenericKind, GenericParameter, Pack, Parameter, Scalar, Signature, Type,
 };
 use crate::{Program, codes, error};
 
@@ -3316,6 +3316,23 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Neither the reference nor its receiving template supplies every generic.
+    pub(super) fn unresolved_reference(&mut self, node: &SourceUse, name: &TokenSite) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                node.at(),
+                format!(
+                    "the function type does not determine every generic argument of `{}`",
+                    name.text.as_ref()
+                ),
+                "FN-17",
+            )
+            .with_note("supply the template's missing generic arguments explicitly"),
+        );
+    }
+
     /// FN-17a: both the declaration check and the final reading
     /// select the same operator or function before binding a prefix.
     pub(super) fn named_callback(&self, node: &SourceUse, value: bool) -> Option<(usize, usize)> {
@@ -3377,14 +3394,18 @@ impl<'a> Typer<'a> {
         let Some(bindings) = self.reference_bindings(&node, &name, signature) else {
             return true;
         };
-        // GEN-8, GEN-17b: substitute the written prefix. Project each
-        // input and result separately so a pack of unknown width in
-        // one does not erase the fixed structure of another.
-        let fixed = &bindings.explicit.fixed;
-        let packs = bindings.explicit.pack.as_slice();
-        let types = PackTypes::new(&signature.generics, packs);
-        let open: Vec<_> = signature
-            .generics
+        // FN-17d: one set of bindings must satisfy every fixed input
+        // and result. Only the open parts wait for the graph instance.
+        let equations = reference_equations(signature, template);
+        let mut found = bindings.explicit.fixed;
+        let generics = &signature.generics;
+        infer_equations(&equations, generics, &mut found);
+        let mut packs = tuple_pack_bindings(generics, &mut found, &self.env.signature.generics);
+        if let Some(written) = bindings.explicit.pack {
+            packs.retain(|pack| pack.parameter != written.parameter);
+            packs.push(written);
+        }
+        let open: Vec<_> = generics
             .iter()
             .enumerate()
             .filter(|(i, g)| {
@@ -3393,19 +3414,44 @@ impl<'a> Typer<'a> {
             })
             .map(|(_, g)| g.at)
             .collect();
-        let map = known_arguments(&signature.generics, fixed, None);
-        let project = |ty: &Type| types.project_known(ty, &map, &open).0;
-        // An operator takes its phase from the selected candidate.
+        let map = known_arguments(generics, &found, None);
+        // GEN-1b, GEN-8: substitute the function as a whole so a
+        // written result also settles whether it may be absent.
         let value = kind
             .role()
             .map_or(template.value, |role| role == Role::Value);
         let mut actual = super::fit::function_type(signature, value);
-        for parameter in &mut actual.parameters {
-            *parameter.ty_mut() = project(parameter.ty());
+        // FN-17d.3-4: no later argument can supply a parameter
+        // absent from the signature and without a default.
+        let unsupplied = generics.iter().enumerate().any(|(index, generic)| {
+            found[index].is_none()
+                && !packs.iter().any(|p| p.parameter == index)
+                && !actual.types().any(|ty| mentions(ty, &[generic.at]))
+                && generic_default(self.env.program, &unit.declarations[declaration], generic)
+                    .is_none()
+        });
+        for input in &mut actual.parameters {
+            if let FunctionParameter::Declared(parameter) = input
+                && parameter.pack.is_some()
+            {
+                let written = parameter.type_pack(generics).and_then(|i| {
+                    packs
+                        .iter()
+                        .find(|pack| pack.parameter == i && pack.forwarded_from.is_none())
+                });
+                parameter.pack_bounds = pack_bounds(parameter, generics, written);
+            }
         }
-        actual.result = crate::declared::bind_result(signature.result.as_ref(), &map).map(project);
+        let types = PackTypes::new(generics, &packs);
+        let Type::Function(actual) =
+            types.project_template(&Type::Function(Box::new(actual)), &map, &open)
+        else {
+            return true;
+        };
         if !super::fit::possible_template(template, &actual) {
             self.template_mismatch(node.at(), template, &actual);
+        } else if unsupplied {
+            self.unresolved_reference(&node, &name);
         }
         true
     }
@@ -4040,6 +4086,38 @@ fn field_needs_argument_place(node: &SourceUse) -> bool {
         tail = ungrouped(value);
     }
     written_null(&tail) || tail.implied() || tail.empty_collection()
+}
+
+/// Each written type of `signature` beside the type the receiving template
+/// gives it: its result, then its inputs in declared order (GEN-2, FN-17).
+pub(super) fn reference_equations<'t>(
+    signature: &'t Signature,
+    template: &'t FunctionType,
+) -> Vec<(&'t Type, &'t Type)> {
+    let ordinary = signature
+        .parameters
+        .iter()
+        .filter(|input| !input.configuration)
+        .map(|input| &input.ty);
+    signature
+        .result
+        .iter()
+        .zip(&template.result)
+        .chain(ordinary.zip(template.ordinary_parameters().map(FunctionParameter::ty)))
+        .collect()
+}
+
+/// Learn from every equation in order, then again from those that still
+/// name an unknown until none adds a binding (GEN-2, GEN-3).
+pub(super) fn infer_equations(
+    equations: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    for (pattern, actual) in equations {
+        infer(pattern, actual, generics, found);
+    }
+    settle_tuple_inputs(equations, generics, found);
 }
 
 /// The source and raw arguments shared across trials of a reference.

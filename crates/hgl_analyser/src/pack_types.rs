@@ -168,7 +168,19 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved)
+        self.project_in(ty, map, unresolved, unresolved)
+    }
+
+    /// GEN-10, GEN-17b, FN-17b: an open pack leaves its members
+    /// unknown but its expansion written in place. A tuple containing
+    /// the expansion is still a tuple when checking a callback.
+    pub(crate) fn project_template(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+        open: &[Location],
+    ) -> Type {
+        self.project_in(ty, map, open, &[]).0
     }
 
     /// [`PackTypes::project_known`]. A pack expands in a struct
@@ -177,11 +189,12 @@ impl<'p> PackTypes<'p> {
         &self,
         ty: &Type,
         map: &[(Location, &GenericArgument)],
-        unresolved: &[Location],
+        open_members: &[Location],
+        open_sequences: &[Location],
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant, by_position: bool| {
-            if unresolved.contains(&at) {
+            if open_members.contains(&at) {
                 return Some(Type::Unknown);
             }
             let (index, (_, pack)) = self
@@ -229,7 +242,7 @@ impl<'p> PackTypes<'p> {
         };
         let untold_sequence = Cell::new(false);
         let sequence = |at| {
-            if unresolved.contains(&at) {
+            if open_sequences.contains(&at) {
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }

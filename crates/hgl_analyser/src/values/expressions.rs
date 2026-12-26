@@ -1372,9 +1372,15 @@ impl<'a> Typer<'a> {
         let [keys, values] = [0, 1].map(|side: usize| read[side].iter().collect::<Vec<_>>());
         let waits = self.columns_wait([&keys, &values], has_null);
         let [key, value] = std::array::from_fn(|side| {
-            let of = sequence_element(&known[side], has_null[side]);
-            // EXPR-9, TYPE-14: a whole aggregate fixes the places
-            // of nested entries, even through another collection.
+            // EXPR-9, TYPE-14: the first complete aggregate supplies
+            // nested places even when an earlier entry is still open.
+            let entries = &known[side];
+            let first = if waits[side] {
+                entries.iter().position(|ty| whole(ty)).unwrap_or(0)
+            } else {
+                0
+            };
+            let of = sequence_element(&entries[first..], has_null[side]);
             let nested = matches!(
                 not_null(of.as_ref()),
                 Some(Type::Tuple(_) | Type::Dict { .. } | Type::List { .. } | Type::Set(_))
