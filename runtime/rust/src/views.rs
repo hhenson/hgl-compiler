@@ -53,7 +53,8 @@ pub struct In<'c, T> {
     /// `None` for the entry of a key that its dictionary has not.
     place: Option<&'c Stamped<T>>,
     /// The time of the cycle. Without a place it is that only where the entry
-    /// left in this cycle, and `NEVER` where there was none before either.
+    /// left in this cycle, negated if it had no value, and `NEVER` where there was
+    /// none before either.
     now: Time,
     /// Where the place lies outside the reader's graph, the time when that graph
     /// started: the first that it saw of a value from before (CTRL-2). `NEVER`
@@ -97,6 +98,12 @@ impl<'c, T> In<'c, T> {
             now,
             started: NEVER,
         }
+    }
+
+    /// The view of an entry that left in the cycle at `now` and had no value. That is
+    /// no loss (END-5), but [news](Self::news) of keys.
+    pub(crate) fn left(now: Time) -> Self {
+        In::gone(-now)
     }
 
     /// The view of an entry that is not there and was not before.
@@ -178,7 +185,15 @@ impl<T: Stored> In<'_, T> {
         if self.modified() || self.lost() {
             return News::Value;
         }
-        let keys = self.place.map_or(NEVER, |place| place.value.keys_at());
+        let Some(place) = self.place else {
+            // It left with its keys: see `left`.
+            return if self.now < NEVER {
+                News::Keys
+            } else {
+                News::None
+            };
+        };
+        let keys = place.value.keys_at();
         if keys != NEVER && (keys == self.now || self.first_seen()) {
             News::Keys
         } else {

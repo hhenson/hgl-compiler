@@ -154,9 +154,10 @@ slot to write and all others to read, and refuses to read that one; a `map` uses
 `Dict<V>`, with keys of `i64`, stands in for it until slice 3, and a host asks it only for the keys touched now, or all, and
 by slot for the key, whether it is held, and what is new.
 
-**As built (R1b.2, hgl-compiler#3040).** `Step` and `RefSlot` are not built. A designation is a `Copy` value of 16 bytes: nothing, candidate
-`at`, or an entry `(at, slot, generation)` of candidate `at`, where `at` counts in the list of candidates that the plan holds for that
-reference. It holds no offset, and none is made from it. It is the second output of the resolver, beside the value, so it has the
+**As built (R1b.2, hgl-compiler#3040).** `Step` and `RefSlot` are not built. A designation is a `Copy` value of 24 bytes: nothing, candidate
+`at`, or an entry `(at, since, slot, generation)` of candidate `at`, where `at` counts in the list of candidates that the plan holds for that
+reference. `since` is when the dictionary was first written: one that is an entry itself may leave, and the next one in its place begins its
+generations again (hgl-compiler#3177). It holds no offset, and none is made from it. It is the second output of the resolver, beside the value, so it has the
 stamp and the link of any output. `Dict` has a generation a slot, 4 B: raised after an entry left, not where its key was removed and
 set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stays within its 950 lines.
 The maps by number (keys, times, wants) hash with the last step of SplitMix64: the standard hash took 10 to 20% of a cycle's instructions, and
@@ -280,7 +281,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   modified, and nothing is lost (CTRL-2). Its entry left one of two dictionaries now: `lost`, not valid, no `last_modified`; an
   entry that had no value is not `lost` (END-5).
 - Keys and entries tick apart (MAP-10), so the list of an output's readers has two parts: a host that splits the dictionary
-  hears also of a key that comes or goes without a value.
+  hears also of a key that comes or goes without a value. A dictionary that is itself an entry and leaves with such keys alone
+  is told in the same way, in the member and in every graph inside it (hgl-compiler#3177).
 
 **As built (R1b.2, hgl-compiler#3040): a member wakes by one key.**
 - A dictionary that members read by key (`inner.outer_dict(d)`) makes the host due when it changes, and no member by itself. A

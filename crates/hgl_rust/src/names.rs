@@ -35,6 +35,13 @@ const WRITTEN: &[&str] = &[
 /// builds tests with.
 const RUST_CRATES: &[&str] = &["alloc", "core", "proc_macro", "std", "test"];
 
+/// LEX-1, UNIT-1: valid module names that Windows reserves as devices
+/// and Cargo warns about as packages, even on other platforms.
+const WINDOWS_DEVICES: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
 /// The names given in one Rust scope.
 #[derive(Debug, Default)]
 pub(crate) struct Names {
@@ -140,6 +147,7 @@ pub(crate) fn crates<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut taken: HashSet<String> = KEYWORDS
         .iter()
         .chain(RUST_CRATES)
+        .chain(WINDOWS_DEVICES)
         .copied()
         .chain(runtime::CRATES.iter().map(|carried| carried.name))
         .chain([PROGRAM])

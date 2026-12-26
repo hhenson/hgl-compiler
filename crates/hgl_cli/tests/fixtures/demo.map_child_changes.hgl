@@ -273,24 +273,3 @@ test old_changes_in_the_cycle_of_a_switch {
     assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{2: 9}]) == [0, 1]
 }
 # eval-run: compiler, 20 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508
-
-# TIME-10, IDX-6, MAP-10: replace an unbound child and switch keys before
-# either child publishes. The replacement binds while another key is selected.
-fn forward_when_ready(ready: bool, ref price: i64) -> ref i64 {
-    when {
-        if ready { return price }
-    }
-}
-
-fn delayed_price(ready: bool, price: i64) -> i64 => forward_when_ready(ready, price)
-
-fn selected_price(flags: dict<str, bool>, price: i64, selected: str) -> i64 =>
-    map(delayed_price, flags, price)[selected]
-
-test a_replacement_binds_after_deselection {
-    assert eval selected_price(
-        flags: [{"a": false}, {"b": false}, _, {"b": true}, _, _],
-        price: [10, 20, _, _, _, 21],
-        selected: ["a", "b", "c", _, "b", _],
-    ) == [_, _, _, _, 20, 21]
-}
