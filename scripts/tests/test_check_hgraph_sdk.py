@@ -74,23 +74,34 @@ class Sdk(unittest.TestCase):
                     sdk.discover(self.children, [], True)
 
     def test_packed_selection_overrides_flags_without_calling_cargo(self):
+        # Either step can run alone (#3374). Sanitizer flags alone say
+        # nothing about whether the plain step ran on this platform.
+        checks = {
+            "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
+            "hglrt_package::the_exported_package_takes_only_its_recorded_sdk",
+        }
+        gate = (sdk.crate / "tests/hgraph/gate.txt").read_text().splitlines()
+        full = [*gate, "outside_the_gate"]
+        listing = "".join(f"{name}: test\n" for name in full)
         path = Path("target/debug/tests/hgl_cli-test-hgraph")
-        for flags, mode in [("", "plain"), ("-fsanitize=address", "sanitize")]:
-            for selection, expected in [("--gate", ["b"]), ("--full", ["a", "b"])]:
+        for flags, mode in [("", "plain"), ("-fsanitize=address,undefined", "sanitize")]:
+            for selection, expected in [("--gate", gate), ("--full", full)]:
                 with self.subTest(mode=mode, selection=selection), \
                         patch.dict(os.environ, CARGO_TARGET_DIR="", HGL_CPP_FLAGS=flags), \
-                        patch.object(Path, "read_text", return_value="b\n"), \
                         patch.object(Path, "write_text", autospec=True) as write, \
                         patch.dict(sdk.runner, {"read_times": Mock(return_value={})}), \
                         patch.object(sdk, "schedule") as schedule, patch("sys.stdout"):
-                    self.children.output.side_effect = ["a: test\nb: test\n", "1.13.2\n"]
+                    self.children.output.side_effect = [listing, "1.13.2\n"]
                     schedule.return_value = {name: (0, 1) for name in expected}
                     options = [selection, "--packed", str(path)]
-                    self.assertEqual(sdk.main(self.children, 4, 3, options), 0)
+                    self.assertEqual(sdk.main(self.children, len(full), len(full), options), 0)
                     self.children.run.assert_not_called()
                     self.children.output.assert_any_call(
                         [path.resolve(), "--ignored", "--list", "--format=terse"], cwd=sdk.crate)
-                    self.assertEqual(schedule.call_args.args[1:4], (path.resolve(), expected, len(expected)))
+                    program, scheduled, slots = schedule.call_args.args[1:4]
+                    self.assertEqual((program, slots), (path.resolve(), len(expected)))
+                    self.assertCountEqual(scheduled, expected)
+                    self.assertEqual(set(scheduled) & checks, checks)
                     self.assertIn("MAKEFLAGS", schedule.call_args.args[4])
                     times = Path(f"target/sdk-{mode}-times.json").resolve()
                     sdk.runner["read_times"].assert_called_once_with(times)
