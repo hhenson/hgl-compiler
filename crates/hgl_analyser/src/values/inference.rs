@@ -3158,7 +3158,10 @@ impl<'a> Typer<'a> {
                                     && placing.instance_supplies(position, pattern)
                         }
                     };
-                needs_place && missing.peek().is_some() && missing.all(|at| late.contains(at))
+                // FN-17d, EXPR-9: the place of an ordinary argument can
+                // come from a callback result as well as a direct input.
+                needs_place && missing.peek().is_some()
+                    && missing.all(|at| late.contains(at) || placing.callback_types.contains(at))
             }
             // TYPE-7, TYPE-14, GEN-10b: a leaf can take its place
             // from a pack or a witness in it. An empty collection
@@ -3295,7 +3298,7 @@ impl<'a> Typer<'a> {
 
     /// FN-17b, FN-17d.5: the template can supply missing generic
     /// arguments, including those after a written operator prefix.
-    /// Its fixed input count and names are already known (GEN-7a D1).
+    /// Check the fixed parts of its signature now (GEN-7a D1).
     fn awaits_callback_template(&mut self, node: &SourceUse, place: &Type) -> bool {
         let Type::Function(template) = place else {
             return false;
@@ -3322,24 +3325,23 @@ impl<'a> Typer<'a> {
         });
         let mut mismatch = None;
         for (kind, signature) in targets {
-            let ordinary = signature.parameters.iter().filter(|p| !p.configuration);
-            // FN-17b.2: a pack can change the remaining positions,
-            // but no substitution changes a fixed parameter's name.
-            let fixed = ordinary.clone().take_while(|p| p.pack.is_none());
-            if template
-                .ordinary_parameters()
-                .zip(fixed)
-                .all(|(input, p)| super::fit::takes_input_name(input, Some(&p.name)))
-                && (ordinary.clone().any(|p| p.pack.is_some())
-                    || super::fit::takes_input_count(template, ordinary.count()))
-            {
+            // An operator takes its phase from the selected candidate.
+            let value = kind
+                .role()
+                .map_or(template.value, |role| role == Role::Value);
+            let actual = super::fit::function_type(signature, value);
+            let missing = super::fit::missing_callback_configuration(signature, None);
+            if missing.is_none() && super::fit::possible_template(template, &actual) {
                 return true;
             }
-            mismatch = Some((kind, signature));
+            mismatch = Some((actual, missing));
         }
-        if let Some((kind, signature)) = mismatch {
-            let actual = super::fit::function_type(signature, kind.role() == Some(Role::Value));
-            self.template_mismatch(node.at(), template, &actual);
+        if let Some((actual, missing)) = mismatch {
+            if let Some(parameter) = missing {
+                self.callback_configuration(node.at(), parameter);
+            } else {
+                self.template_mismatch(node.at(), template, &actual);
+            }
             return true;
         }
         false
@@ -4454,7 +4456,7 @@ fn unfound(generics: &[GenericParameter], found: &[Option<Argument>]) -> Vec<Loc
 
 /// What each generic parameter that is no pack stands for: `unresolved`
 /// for one nothing is `found` for.
-fn known_arguments<'r>(
+pub(super) fn known_arguments<'r>(
     generics: &[GenericParameter],
     found: &'r [Option<Argument>],
     unresolved: &'r Argument,

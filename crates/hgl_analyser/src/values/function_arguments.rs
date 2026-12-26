@@ -6,8 +6,8 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, matches_template, open, operator_callback_type, plain_parameter,
-    takes_input_count, whole,
+    function_type, matches_template, missing_callback_configuration, open, operator_callback_type,
+    plain_parameter, takes_input_count, whole,
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
@@ -52,7 +52,7 @@ impl<'a> Typer<'a> {
         // SVC-3a item 3: the options of a service are fixed here.
         let options = self.reference_options(node, name, signature)?;
         if let Some(parameter) = missing_callback_configuration(signature, None) {
-            self.callback_configuration(node, parameter);
+            self.callback_configuration(node.at(), parameter);
             return None;
         }
         if !plain_inputs(signature, template) {
@@ -368,7 +368,7 @@ impl<'a> Typer<'a> {
             return None;
         };
         if let Some(parameter) = missing_callback_configuration(public, None) {
-            self.callback_configuration(node, parameter);
+            self.callback_configuration(node.at(), parameter);
             return None;
         }
         let at = node.at();
@@ -1066,20 +1066,6 @@ impl<'a> Typer<'a> {
             )
             .with_note("supply the template's missing generic arguments explicitly"),
         );
-    }
-
-    /// FN-18: a function type supplies no configuration.
-    fn callback_configuration(&mut self, node: &SourceUse, parameter: &Parameter) {
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            node.at(),
-            format!(
-                "the configuration parameter `{}` has no default",
-                parameter.name
-            ),
-            "FN-18",
-        ));
     }
 
     /// FN-17 and FN-21: a parameter written by a function type is plain and
@@ -1995,29 +1981,6 @@ fn plain_inputs(signature: &Signature, template: &FunctionType) -> bool {
         .filter(|parameter| !parameter.configuration)
         .take(fixed)
         .all(plain_parameter)
-}
-
-/// A candidate can take its operator's configuration default (GEN-6).
-fn missing_callback_configuration<'a>(
-    signature: &'a Signature,
-    public: Option<&Signature>,
-) -> Option<&'a Parameter> {
-    signature
-        .parameters
-        .iter()
-        .enumerate()
-        .find(|(index, parameter)| {
-            parameter.configuration
-                && !parameter.has_default
-                && !public.is_some_and(|public| {
-                    public
-                        .parameters
-                        .iter()
-                        .zip(public.candidate_parameters(signature))
-                        .any(|(input, slot)| slot == Some(*index) && input.has_default)
-                })
-        })
-        .map(|(_, parameter)| parameter)
 }
 
 /// An explicit operator reference can learn a result-only generic from

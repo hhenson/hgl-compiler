@@ -714,8 +714,8 @@ fn late_graph_callback_body() {
     assert_eq!(checked.findings[0].code, "type/format.specifier");
 }
 
-/// GEN-7a D1, FN-17b.2: calling the wrapper cannot change whether
-/// the callback is callable, its arity or its fixed input name.
+/// GEN-7a D1, FN-17a/b, FN-18: calling the wrapper cannot change
+/// a callback's phase, configuration, fixed inputs or fixed result.
 #[test]
 fn late_graph_uncalled_callback() {
     let positional = "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)";
@@ -744,6 +744,36 @@ fn late_graph_uncalled_callback() {
         (
             "const fn gid<U>(item: U) -> U => item\n",
             named,
+            use_gid,
+            &NONE,
+        ),
+        (
+            "fn gid<U>(x: U) -> U => x\n",
+            positional,
+            use_gid,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>{const n: i64}(x: U) -> U => x\n",
+            positional,
+            use_gid,
+            &["m.hgl:9:12 type/type.mismatch FN-18"],
+        ),
+        (
+            "const fn gid<U>(x: U) -> str => \"\"\n",
+            positional,
+            "return ap(gid, chosen)",
+            &["m.hgl:9:11 type/type.mismatch FN-17"],
+        ),
+        (
+            "const fn gid<U>(x: U) -> U => x\n",
+            positional,
+            use_gid,
+            &NONE,
+        ),
+        (
+            "const fn gid<U>{const n: i64 = 1}(x: U) -> U => x\n",
+            positional,
             use_gid,
             &NONE,
         ),
@@ -828,6 +858,13 @@ fn late_graph_unresolved_beside_callback() {
     let declaration = "const fn unused<P, Q>(f: const fn(Q) -> Q, x: Q) -> i64 => 1";
     let checked = late_graph(declaration, "i64", "return unused(neg_, chosen)");
     assert_unresolved(&checked, "P");
+    // GEN-10: a settled pack does not change the callback's reading.
+    let packed = late_graph(
+        "const fn unused<P, Q, ...Ts>(f: const fn(Q) -> Q, x: Q, rest: ...Ts) -> i64 => 1",
+        "i64",
+        "return unused(neg_, chosen, 1)",
+    );
+    assert_unresolved(&packed, "P");
     // ERR-9: a fault in the callback itself takes precedence.
     let bad = late_graph(declaration, "i64", "return unused(fn(x) => !x, chosen)");
     assert_eq!(bad.findings.len(), 1, "{}", bad.report);
@@ -937,17 +974,56 @@ fn late_graph_partial_operator() {
 /// a consequence of the failed selection.
 #[test]
 fn late_graph_failed_selection() {
+    for (generics, parameters, arguments) in [("", "", ""), (", ...Ts", ", rest: ...Ts", ", 1")] {
+        let checked = late_graph(
+            &format!(
+                "const fn ap<P, R{generics}>(f: const fn(P) -> R, x: P{parameters}) -> R => f(x)"
+            ),
+            "i64",
+            &format!(
+                "let flag = if predicate(input) {{ true }}\nlet y = ap(neg_, flag{arguments})\nreturn 0"
+            ),
+        );
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:23 type/type.mismatch FN-17"],
+            "{generics} {}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-9, GEN-2, FN-17d: the result of a late callback gives an
+/// empty list its element type.
+#[test]
+fn late_graph_callback_result_context() {
     let checked = late_graph(
-        "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)",
+        "const fn collect<P, R>(f: const fn(P) -> R, x: P, ys: list<R>) -> i64 => 1",
         "i64",
-        "let flag = if predicate(input) { true }\nlet y = ap(neg_, flag)\nreturn 0",
+        "return collect(neg_, chosen, [])",
     );
+    settled_graph(&checked);
+}
+
+/// GEN-17b.5: the member in a result type must exist even when the
+/// graph instance needs to finish only the ordinary argument.
+#[test]
+fn late_graph_written_pack_member() {
+    let pick = |index| {
+        late_graph(
+            "native const fn pick<const K: i64, ...Ts>(x: i64, values: ...Ts) -> Ts[K]",
+            "i64",
+            &format!("let y = pick<{index}, i64>(chosen, 1)\nreturn chosen"),
+        )
+    };
+    let bad = pick(1);
     assert_eq!(
-        checked.summary(),
-        ["m.hgl:12:23 type/type.mismatch FN-17"],
+        bad.summary(),
+        ["m.hgl:11:23 type/pack.name GEN-17"],
         "{}",
-        checked.report
+        bad.report
     );
+    settled_graph(&pick(0));
 }
 
 /// EXPR-9, GEN-8: an empty list has its element type even when the

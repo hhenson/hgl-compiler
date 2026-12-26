@@ -1810,19 +1810,13 @@ impl<'a> Typer<'a> {
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
         if self.results.diagnostics.len() == before {
-            if let Some(missing) =
-                pack_types.written_member_fault(self.env.program, owner, *declaration, &map)
-            {
-                self.pack_member_fault(call.at, &missing);
-            } else {
-                self.settled_requirements(
-                    call.at,
-                    callee,
-                    (&resolved, &packs),
-                    arguments,
-                    (requirements, defer_pack_members),
-                );
-            }
+            self.settled_requirements(
+                call.at,
+                callee,
+                (&resolved, &packs),
+                arguments,
+                (requirements, defer_pack_members),
+            );
         }
         call.ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -1903,6 +1897,28 @@ impl<'a> Typer<'a> {
         arguments: &[hir::Argument],
         (requirements, deferred): (&mut Vec<hir::Answer>, &mut bool),
     ) {
+        // GEN-17b.5: a member written in the signature must exist
+        // before checking requirements, even if only an ordinary input
+        // waited for the instance and the call wrote the entire pack.
+        if !packs.is_empty() {
+            let owner = &self.env.program.modules[callee.0];
+            let Detail::Callable(signature) = &owner.details[callee.1] else {
+                return;
+            };
+            let map: Vec<_> = signature
+                .generics
+                .iter()
+                .map(|g| g.at)
+                .zip(resolved)
+                .collect();
+            let types = PackTypes::new(&signature.generics, packs);
+            if let Some(missing) =
+                types.written_member_fault(self.env.program, owner, callee.1, &map)
+            {
+                self.pack_member_fault(at, &missing);
+                return;
+            }
+        }
         let before = self.results.diagnostics.len();
         let laws = self.function_laws(callee, arguments);
         *deferred = if packs.is_empty() {
@@ -2290,7 +2306,8 @@ impl<'a> Typer<'a> {
     /// retained argument that names one is read where the known parameters
     /// place it, so that its `null`, empty sequence or `.member` reports the
     /// context it lacks (TYPE-14, EXPR-9, TYPE-7), as it does where no graph
-    /// has to settle first. Where none does, the call reports what is unresolved.
+    /// has to settle first. A callback can fail selection even when no
+    /// pack is open (FN-17d). Otherwise report what is unresolved.
     fn report_open_packs(
         &mut self,
         at: Location,
@@ -2323,7 +2340,8 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if !mentions(&parameter.ty, &open) || matches!(parameter.ty, Type::Function(_)) {
+            let callback = matches!(parameter.ty, Type::Function(_));
+            if !callback && !mentions(&parameter.ty, &open) {
                 continue;
             }
             let Some(node) = self.contextual_source(source.at) else {
@@ -2335,7 +2353,13 @@ impl<'a> Typer<'a> {
                 (found[index].is_some() && pack.forwarded_from.is_none())
                     .then(|| pack.types.clone())
             };
-            let place = if type_pack(parameter, generics).is_some() {
+            let place = if callback {
+                // FN-17d: settled inputs can select the callback while
+                // the result it would supply is still unknown.
+                let unknown = Argument::Type(Type::Unknown);
+                let map = super::inference::known_arguments(generics, found, &unknown);
+                pack_types.project_known(&parameter.ty, &map, &open).0
+            } else if type_pack(parameter, generics).is_some() {
                 Type::Unknown
             } else {
                 let pattern = bind_packs(&parameter.ty, generics, &bound);
@@ -2343,7 +2367,11 @@ impl<'a> Typer<'a> {
             };
             let from = self.results.diagnostics.len();
             let previous = self.replay_facts(source);
-            self.report_missing_context(&node, &place, (generics, &open), (from, false));
+            if callback {
+                self.report_unsettled_argument(&node, &place, from);
+            } else {
+                self.report_missing_context(&node, &place, (generics, &open), (from, false));
+            }
             self.flow.replace_facts(previous);
         }
         if self.results.diagnostics.len() == before {

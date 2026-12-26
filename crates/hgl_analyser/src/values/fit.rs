@@ -1682,38 +1682,88 @@ fn lifted_input(ty: &Type) -> Option<Type> {
 /// value function given where `fn(...)` is expected is lifted there
 /// (FN-17a), and takes each input as lifting passes it.
 pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
+    template_agrees(expected, actual, false)
+}
+
+/// FN-17a/b, GEN-7a D1: reject a fixed disagreement even before the
+/// template supplies the callback's generic arguments. A projected
+/// member or expansion still needs its pack.
+pub(super) fn possible_template(expected: &FunctionType, actual: &FunctionType) -> bool {
+    template_agrees(expected, actual, true)
+}
+
+fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: bool) -> bool {
+    let depends_on_pack = |ty: &Type| {
+        ty.any_part(
+            &|part| matches!(part, Type::PackMember { .. } | Type::Expansion { .. }),
+            &|_| false,
+        )
+    };
+    let fits = |left: &Type, right: &Type| {
+        if possible {
+            depends_on_pack(left) || depends_on_pack(right) || same_type(left, right) != Some(false)
+        } else {
+            agree(left, right)
+        }
+    };
+    // Before specialization only the fixed prefix has known positions.
+    let pack = possible
+        && actual
+            .ordinary_parameters()
+            .any(|p| p.declared().is_some_and(|p| p.pack.is_some()));
     (!expected.value || actual.value)
-        && takes_input_count(expected, actual.ordinary_parameters().count())
+        && (pack || takes_input_count(expected, actual.ordinary_parameters().count()))
         && (actual.named_pack.is_none() || expected.named_pack.is_some())
         && expected
             .ordinary_parameters()
             .zip(actual.ordinary_parameters())
+            .take_while(|(_, p)| !pack || p.declared().is_none_or(|p| p.pack.is_none()))
             .all(|(input, parameter)| {
                 parameter.declared().is_none_or(plain_parameter)
-                    && takes_input_name(input, parameter.name())
-                    && (agree(input.ty(), parameter.ty())
+                    && input
+                        .name()
+                        .is_none_or(|name| Some(name) == parameter.name())
+                    && (fits(input.ty(), parameter.ty())
                         || !expected.value
                             && actual.value
                             && lifted_input(input.ty())
-                                .is_some_and(|read| agree(&read, parameter.ty())))
+                                .is_some_and(|read| fits(&read, parameter.ty())))
             })
         && match (&expected.result, &actual.result) {
-            (Some(expected), Some(actual)) => agree(expected, actual),
+            (Some(expected), Some(actual)) => fits(expected, actual),
             (None, None) => true,
             (Some(_), None) => expected.result_admits_none,
-            _ => false,
+            (None, Some(_)) => possible && actual.result_admits_none,
         }
+}
+
+/// A candidate can take its operator's configuration default (GEN-6).
+pub(super) fn missing_callback_configuration<'a>(
+    signature: &'a Signature,
+    public: Option<&Signature>,
+) -> Option<&'a Parameter> {
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .find(|(index, parameter)| {
+            parameter.configuration
+                && !parameter.has_default
+                && !public.is_some_and(|public| {
+                    public
+                        .parameters
+                        .iter()
+                        .zip(public.candidate_parameters(signature))
+                        .any(|(input, slot)| slot == Some(*index) && input.has_default)
+                })
+        })
+        .map(|(_, parameter)| parameter)
 }
 
 /// True for a parameter a template's input can stand for: no `var`, `const`
 /// or `ref`, and no pack (FN-17).
 pub(super) fn plain_parameter(parameter: &Parameter) -> bool {
     !parameter.var && !parameter.constant && !parameter.reference && parameter.pack.is_none()
-}
-
-/// FN-17b.2: only a name written in the template constrains the input.
-pub(super) fn takes_input_name(input: &FunctionParameter, actual: Option<&str>) -> bool {
-    input.name().is_none_or(|name| Some(name) == actual)
 }
 
 /// A reflected pack takes the remaining slots after the fixed prefix.
@@ -1764,6 +1814,20 @@ pub(super) fn operator_callback_type(
 }
 
 impl<'a> Typer<'a> {
+    /// FN-18: a function type supplies no configuration.
+    pub(super) fn callback_configuration(&mut self, at: Location, parameter: &Parameter) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!(
+                "the configuration parameter `{}` has no default",
+                parameter.name
+            ),
+            "FN-18",
+        ));
+    }
+
     /// Reports a function that does not fit the template it is given to
     /// (FN-17).
     pub(super) fn template_mismatch(
