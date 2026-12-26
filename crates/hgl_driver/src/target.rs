@@ -70,6 +70,8 @@ pub struct BuildArgs {
     pub limits: LimitArgs,
     /// The most jobs the native build runs at once, where the command gives it.
     pub jobs: Option<NonZeroUsize>,
+    /// Build C++ module units without a precompiled header.
+    pub no_pch: bool,
 }
 
 /// How a target describes build results.
@@ -98,6 +100,8 @@ pub struct RunArgs {
     pub limits: LimitArgs,
     /// The most jobs the native build runs at once, where the command gives it.
     pub jobs: Option<NonZeroUsize>,
+    /// Build C++ module units without a precompiled header.
+    pub no_pch: bool,
 }
 
 /// The build inputs for a run of the selected test cases.
@@ -114,6 +118,8 @@ pub struct TestArgs {
     pub limits: LimitArgs,
     /// The most jobs the native build runs at once, where the command gives it.
     pub jobs: Option<NonZeroUsize>,
+    /// Build C++ module units without a precompiled header.
+    pub no_pch: bool,
 }
 
 /// The target operations used by the CLI. Each driver reports its command's
