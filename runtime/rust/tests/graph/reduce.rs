@@ -1,7 +1,8 @@
 //! RED-1 to RED-7 on the engine: compare a changing map with a fresh fold,
 //! and check the lifetimes and publications that a value alone cannot show.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use hgl_engine::{
@@ -192,6 +193,208 @@ impl ReduceStep for Count {
 
 fn counts() -> (usize, usize, usize) {
     (STARTS.take(), STOPS.take(), CALLS.take())
+}
+
+const WIDTH: usize = if cfg!(miri) { 32 } else { 10_000 };
+
+/// Both inputs and this step's previous sum. Keeping the count outside
+/// the result lets a fresh sum check the value independently of the work.
+type Call = (i64, i64, Option<i64>);
+
+thread_local! {
+    static SUM_CALLS: RefCell<Vec<Call>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Default)]
+struct CountedSum(Option<i64>);
+
+impl ReduceStep for CountedSum {
+    type Member = i64;
+    type Acc = i64;
+
+    fn start(&mut self) {
+        assert_eq!(self.0, None);
+        STARTS.set(STARTS.get() + 1);
+    }
+
+    fn stop(&mut self) {
+        assert!(self.0.is_some());
+        STOPS.set(STOPS.get() + 1);
+    }
+
+    fn combine(&mut self, a: i64, b: &i64) -> Result<Reduction<i64>, Fault> {
+        SUM_CALLS.with_borrow_mut(|calls| calls.push((a, *b, self.0)));
+        self.0 = Some(a + b);
+        Ok(Reduction::Value(a + b))
+    }
+}
+
+/// RED-2, RED-3. Take the union of the paths as aligned ranges of leaves.
+/// Sum each half afresh. All members are positive, so zero means a gap.
+fn tree_calls(before: &[i64], after: &[i64], changed: &[usize]) -> Vec<Call> {
+    let mut ranges = BTreeSet::new();
+    for &i in changed {
+        for level in 1..=WIDTH.next_power_of_two().ilog2() {
+            let size = 1 << level;
+            ranges.insert((i / size * size, size));
+        }
+    }
+    let mut calls = Vec::new();
+    for (start, size) in ranges {
+        let mid = (start + size / 2).min(WIDTH);
+        let end = (start + size).min(WIDTH);
+        let left = after[start..mid].iter().sum();
+        let right = after[mid..end].iter().sum();
+        if left != 0 && right != 0 {
+            let live = before[start..mid].iter().any(|&v| v != 0)
+                && before[mid..end].iter().any(|&v| v != 0);
+            calls.push((left, right, live.then(|| before[start..end].iter().sum())));
+        }
+    }
+    calls.sort_unstable();
+    calls
+}
+
+/// RED-5. Fold both lists from scratch, recording only the live suffix.
+fn ordered_calls(before: &[i64], after: &[i64], changed: &[usize]) -> Vec<Call> {
+    let first = changed.iter().min().copied().unwrap_or(WIDTH);
+    let mut calls = Vec::new();
+    let (mut old, mut sum) = (0, 0);
+    for i in 0..WIDTH {
+        old += before[i];
+        if i >= first && after[i] != 0 {
+            calls.push((sum, after[i], (before[i] != 0).then_some(old)));
+        }
+        sum += after[i];
+    }
+    calls
+}
+
+/// RED-2, RED-3, RED-5. Start with keys in slot order. Each subsequent
+/// walk gives its edits, expected starts and expected stops. Return the
+/// call counts after checking the inputs and state of every affected step.
+fn check_work(ordered: bool, walks: &[(Vec<Act>, usize, usize)]) -> Vec<usize> {
+    let mut w = Wiring::new();
+    let mut held: Vec<_> = (1..=WIDTH as i64).collect();
+    let initial = (0..WIDTH as i64).map(|i| Set(i, i + 1)).collect();
+    let edits = std::iter::once(initial).chain(walks.iter().map(|(acts, _, _)| acts.clone()));
+    let entries = dict(&mut w, (1..).zip(edits).collect());
+    let result = if ordered {
+        let seed = value(&mut w, vec![(1, 0)]);
+        w.reduce_ordered::<CountedSum>(entries, seed)
+    } else {
+        w.reduce::<CountedSum, _>(entries, None)
+    };
+    w.result(result);
+    let mut work = Vec::new();
+    let full = if ordered { WIDTH } else { WIDTH - 1 };
+    drive(
+        w,
+        |_| {},
+        |time, result: In<'_, i64>| {
+            let mut calls = SUM_CALLS.take();
+            if time == 1 {
+                assert_eq!((STARTS.take(), STOPS.take(), calls.len()), (full, 0, full));
+                assert!(result.modified());
+            } else {
+                let (acts, starts, stops) = &walks[work.len()];
+                assert_eq!(
+                    (STARTS.take(), STOPS.take()),
+                    (*starts, *stops),
+                    "cycle {time}"
+                );
+                assert_eq!(result.modified(), !acts.is_empty(), "cycle {time}");
+                let before = held.clone();
+                let mut changed = Vec::new();
+                for &act in acts {
+                    let (key, v) = match act {
+                        Set(k, v) => (k, v),
+                        Remove(k) => (k, 0),
+                        Clear => unreachable!(),
+                    };
+                    held[key as usize] = v;
+                    changed.push(key as usize);
+                }
+                let expected = if ordered {
+                    ordered_calls(&before, &held, &changed)
+                } else {
+                    calls.sort_unstable();
+                    tree_calls(&before, &held, &changed)
+                };
+                assert_eq!(calls.len(), expected.len(), "cycle {time}");
+                for (actual, wanted) in calls.iter().zip(expected) {
+                    assert_eq!(*actual, wanted, "cycle {time}, ordered {ordered}");
+                }
+                work.push(calls.len());
+            }
+            assert_eq!(
+                result.value().copied(),
+                Some(held.iter().sum()),
+                "cycle {time}"
+            );
+        },
+    )
+    .unwrap();
+    assert_eq!(work.len(), walks.len());
+    assert_eq!(
+        (STARTS.take(), STOPS.take(), SUM_CALLS.take().len()),
+        (0, full, 0)
+    );
+    work
+}
+
+/// RED-3. A full-depth control, then paths meeting only at the root.
+#[test]
+fn two_distant_leaves_share_one_root_call() {
+    let depth = WIDTH.next_power_of_two().ilog2() as usize;
+    let right = 1 << (depth - 1);
+    let walks = [
+        (vec![Set(0, 7)], 0, 0),
+        (vec![Set(0, 8), Set(right, 9)], 0, 0),
+    ];
+    let work = check_work(false, &walks);
+    // The right subtree can be shorter, with empty siblings passed through.
+    let right_depth = (WIDTH - right as usize).next_power_of_two().ilog2() as usize;
+    assert_eq!(work, [depth, depth + right_depth]);
+}
+
+/// RED-3, RED-5. Adjacent changes share their entire path. Deliver the
+/// earliest pair last so a chain starting at the first edit misses work.
+#[test]
+fn one_percent_burst_runs_each_affected_step_once() {
+    let pairs = if cfg!(miri) { 2 } else { WIDTH / 200 };
+    let first = WIDTH / 4;
+    let stride = (WIDTH - first) / pairs;
+    let mut burst = Vec::new();
+    for i in (0..pairs).rev() {
+        let key = (first + i * stride) as i64;
+        burst.extend([Set(key, key + 2), Set(key + 1, key + 4)]);
+    }
+    let walks = [(burst, 0, 0), (vec![], 0, 0)];
+    assert_eq!(check_work(false, &walks)[1], 0);
+    assert_eq!(check_work(true, &walks), [WIDTH - first, 0]);
+}
+
+/// END-5, RED-2, RED-3, RED-5. A remove and set together keep the step.
+/// Across cycles each missing member stops one step and gets a fresh one.
+#[test]
+fn remove_and_restore_preserve_unaffected_steps() {
+    let keys = [3, 5, WIDTH as i64 / 2 + 1, WIDTH as i64 - 1];
+    // Equal replacements make the sum independent of free slot reuse order.
+    let together = keys.iter().flat_map(|&k| [Remove(k), Set(k, 1)]).collect();
+    let remove = keys.iter().copied().map(Remove).collect();
+    let restore = keys.iter().map(|&k| Set(k, 1)).collect();
+    // Visit even the untouched branches and prefix to observe their saved state.
+    let all = (0..WIDTH as i64).map(|k| Set(k, 1)).collect();
+    let walks = [
+        (together, 0, 0),
+        (remove, 0, keys.len()),
+        (restore, keys.len(), 0),
+        (all, 0, 0),
+    ];
+    for ordered in [false, true] {
+        check_work(ordered, &walks);
+    }
 }
 
 /// RED-2, RED-3. Growth, a hole and its reuse. Starts and stops count
