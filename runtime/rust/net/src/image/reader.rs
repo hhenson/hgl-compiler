@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::message::{Change, Header, Piece};
-use super::{Book, Publisher, Settings};
+use super::{Book, Offer, Publisher, Settings};
 use crate::{Error, Time};
 
 /// One affected key. Equal replacements are visible as puts.
@@ -231,7 +231,8 @@ impl Reader {
         Ok(())
     }
 
-    /// Apply one complete message. Repeats and retired traffic give `None`.
+    /// Apply one complete message. Repeats, retired traffic and empty
+    /// live deltas give `None`.
     ///
     /// # Errors
     /// Malformed data, a gap, timeout or excessive resets retire this binding.
@@ -272,6 +273,13 @@ impl Reader {
             return Err(Error::Unexpected("missing image status"));
         }
         let event = match change {
+            Change::Empty => {
+                if self.start != Start::Started || self.load.is_some() {
+                    return Err(Error::Unexpected("empty image delta"));
+                }
+                self.number = header.number;
+                return Ok(None);
+            }
             Change::Unavailable(stale) => {
                 // A late withdrawal cannot cancel an outstanding promise.
                 if self.number != 0 && self.start != Start::Unavailable {
@@ -434,7 +442,15 @@ impl Reader {
         self.cache.unsubscribe(now, binding);
     }
 
-    /// Take one downstream message from the complete cache.
+    /// Reserve a live downstream delta until the next write.
+    ///
+    /// # Errors
+    /// See [`Publisher::offer`].
+    pub fn offer(&mut self, binding: u64) -> Result<Option<Offer>, Error> {
+        self.cache.offer(binding)
+    }
+
+    /// Take one downstream message, consuming any live grant.
     ///
     /// # Errors
     /// See [`Publisher::poll`].

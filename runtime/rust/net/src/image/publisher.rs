@@ -8,6 +8,46 @@ use super::message::{self, Change, Header, Piece};
 use super::{Book, Settings};
 use crate::{Error, Time};
 
+/// Space for one post-End edit, held until the next write on this binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// Maximum image record length, before carrier framing.
+    pub encoded: u32,
+    /// Maximum raw key and value bytes. The image decoder borrows both.
+    pub decoded: u32,
+}
+
+impl Offer {
+    fn new(bytes: usize, put: bool) -> Result<Self, Error> {
+        let header = if put {
+            message::PUT_HEADER
+        } else {
+            message::REMOVE_HEADER
+        };
+        let encoded = bytes as u64 + header as u64;
+        Ok(Self {
+            encoded: encoded.try_into().map_err(|_| Error::TooLong {
+                asked: encoded,
+                limit: u32::MAX.into(),
+            })?,
+            decoded: bytes as u32,
+        })
+    }
+
+    fn fits(self, key: &[u8], value: Option<&[u8]>) -> bool {
+        let bytes = key.len() + value.map_or(0, <[u8]>::len);
+        Self::new(bytes, value.is_some())
+            .is_ok_and(|size| size.encoded <= self.encoded && size.decoded <= self.decoded)
+    }
+}
+
+struct Offered {
+    limits: Offer,
+    // An existing key keeps its last fitting edit. For a new key we
+    // reserve a whole entry and can choose the oldest survivor at grant.
+    piece: Option<Piece<Rc<[u8]>>>,
+}
+
 /// One dictionary and its bounded set of downstream readers.
 pub struct Publisher {
     /// A relay publishes the raw book only after End.
@@ -117,7 +157,9 @@ impl Publisher {
             for cursor in self.readers.values_mut() {
                 // hgl_std#134 §7. Never combine edits across freshness.
                 // With unsent edits, follow the marker with a full reset.
-                if !cursor.pending.turns.is_empty() || matches!(cursor.phase, Phase::Finish { .. })
+                if cursor.offered.is_some()
+                    || !cursor.pending.turns.is_empty()
+                    || matches!(cursor.phase, Phase::Finish { .. })
                 {
                     cursor.restart();
                 }
@@ -163,7 +205,56 @@ impl Publisher {
         self.stale = stale;
     }
 
+    /// Reserve one live delta without encoding. Repeat to get the same
+    /// limits until the carrier grants space, then call [Self::poll] at
+    /// first write. On refusal retry the same offer or close the binding.
+    /// Returns `None` for markers, initial pieces or an idle binding.
+    ///
+    /// # Errors
+    /// Unknown binding, exhausted sequence or an offer larger than a u32.
+    pub fn offer(&mut self, binding: u64) -> Result<Option<Offer>, Error> {
+        let cursor = self
+            .readers
+            .get_mut(&binding)
+            .ok_or(Error::Unexpected("image binding"))?;
+        if let Some(offered) = &cursor.offered {
+            return Ok(Some(offered.limits));
+        }
+        if cursor.status_due || !matches!(cursor.phase, Phase::Live) {
+            return Ok(None);
+        }
+        let Some(at) = cursor.pending.next_live(&cursor.sent, self.settings.keys) else {
+            return Ok(None);
+        };
+        if cursor.number == u64::MAX {
+            return Err(Error::Unexpected("image sequence exhausted"));
+        }
+        let (key, value) = cursor
+            .pending
+            .turns
+            .get(at)
+            .and_then(|key| cursor.pending.entries.get_key_value(key))
+            .ok_or(Error::Unexpected("missing image turn"))?;
+        let offered = if cursor.sent.contains(key) {
+            let bytes = key.len() + value.as_ref().map_or(0, |v| v.len());
+            let limits = Offer::new(bytes, value.is_some())?;
+            Offered {
+                limits,
+                piece: cursor.pending.send(at, &mut cursor.sent),
+            }
+        } else {
+            Offered {
+                limits: Offer::new(self.settings.entry_bytes as usize, true)?,
+                piece: None,
+            }
+        };
+        let limits = offered.limits;
+        cursor.offered = Some(offered);
+        Ok(Some(limits))
+    }
+
     /// Take one marker or one immutable entry when this binding has room.
+    /// With a live offer, this consumes its grant and always writes a record.
     ///
     /// # Errors
     /// Unknown binding, exhausted sequence or load above its byte cap.
@@ -186,7 +277,13 @@ impl Publisher {
             .number
             .checked_add(1)
             .ok_or(Error::Unexpected("image sequence exhausted"))?;
-        let change = if !self.ready && cursor.availability != Availability::Promised {
+        let change = if let Some(offered) = cursor.offered.take() {
+            // A reset has already saved the old turn, even on a cold relay.
+            let piece = offered
+                .piece
+                .or_else(|| cursor.pending.send(0, &mut cursor.sent));
+            piece.map_or(Change::Empty, Change::Piece)
+        } else if !self.ready && cursor.availability != Availability::Promised {
             let stale = self.known.then_some(self.stale);
             if cursor.availability == Availability::Unavailable(stale) {
                 return Ok(None);
@@ -270,11 +367,15 @@ struct Pending {
 }
 
 impl Pending {
+    fn discard(&mut self, key: &Rc<[u8]>) {
+        if self.entries.remove(key).is_some() {
+            self.turns.retain(|k| k != key);
+        }
+    }
+
     fn record(&mut self, key: &Rc<[u8]>, value: Option<&Rc<[u8]>>, known: bool) {
         if !known && value.is_none() {
-            if self.entries.remove(key).is_some() {
-                self.turns.retain(|k| k != key);
-            }
+            self.discard(key);
         } else if self.entries.insert(key.clone(), value.cloned()).is_none() {
             self.turns.push_back(key.clone());
         }
@@ -286,16 +387,20 @@ impl Pending {
         Some(Piece { key, value })
     }
 
-    fn live(&mut self, sent: &mut BTreeSet<Rc<[u8]>>, limit: usize) -> Option<Piece<Rc<[u8]>>> {
+    fn next_live(&self, sent: &BTreeSet<Rc<[u8]>>, limit: usize) -> Option<usize> {
         // An addition can need a slot held by a retiring key. Let one
         // removal go first, keeping the addition at the head of the queue.
-        let at = if sent.len() == limit && !sent.contains(self.turns.front()?) {
+        let first = self.turns.front()?;
+        if sent.len() == limit && !sent.contains(first) {
             self.turns
                 .iter()
-                .position(|k| matches!(self.entries.get(k), Some(None)))?
+                .position(|k| matches!(self.entries.get(k), Some(None)))
         } else {
-            0
-        };
+            Some(0)
+        }
+    }
+
+    fn send(&mut self, at: usize, sent: &mut BTreeSet<Rc<[u8]>>) -> Option<Piece<Rc<[u8]>>> {
         let piece = self.take(at)?;
         if piece.value.is_some() {
             sent.insert(piece.key.clone());
@@ -326,6 +431,7 @@ struct Cursor {
     room: u64,
     availability: Availability,
     phase: Phase,
+    offered: Option<Offered>,
     // Membership after all fixed records, including any sealed corrections.
     sent: BTreeSet<Rc<[u8]>>,
     pending: Pending,
@@ -333,6 +439,13 @@ struct Cursor {
 
 impl Cursor {
     fn restart(&mut self) {
+        // The accepted turn precedes the boundary. Do not merge a later
+        // generation or freshness change into its grant.
+        if let Some(offered) = &mut self.offered
+            && offered.piece.is_none()
+        {
+            offered.piece = self.pending.take(0);
+        }
         self.phase = Phase::Begin;
         self.sent.clear();
         self.pending = Pending::default();
@@ -393,6 +506,22 @@ impl Cursor {
             } if key > last => return,
             _ => {}
         }
+        // #3533, hgl_std#134 review 14313. A larger replacement waits
+        // behind the offer. If it shrinks again, fold it back into this turn.
+        if let Some(offered) = &mut self.offered
+            && let Some(piece) = &mut offered.piece
+            && piece.key == *key
+            && offered.limits.fits(key, value.map(AsRef::as_ref))
+        {
+            piece.value = value.cloned();
+            if value.is_some() {
+                self.sent.insert(key.clone());
+            } else {
+                self.sent.remove(key);
+            }
+            self.pending.discard(key);
+            return;
+        }
         self.pending.record(key, value, self.sent.contains(key));
     }
 
@@ -429,7 +558,10 @@ impl Cursor {
                 };
                 return Some(Change::Begin(stale));
             }
-            Phase::Live => return self.pending.live(&mut self.sent, limit).map(Change::Piece),
+            Phase::Live => {
+                let at = self.pending.next_live(&self.sent, limit)?;
+                return self.pending.send(at, &mut self.sent).map(Change::Piece);
+            }
             _ => {}
         }
         let mut piece = None;

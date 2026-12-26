@@ -15,6 +15,22 @@
 //! addition cancels its turn. At capacity a removal may go first to make
 //! space for the next addition.
 //!
+//! After End, call [`Publisher::offer`] for a carrier that grants space
+//! before the first write (hgl_std#134 review 14313). One delta carries
+//! one key. The offer holds the last fitting edit to an existing key.
+//! Growth beyond either limit waits in the next delta. A new key reserves
+//! a full entry so another waiting edit can use the grant if it vanishes.
+//! If all additions vanish, a numbered empty delta advances the stream
+//! without ticking a value. A marker closes compaction on the prior offer.
+//!
+//! On a continuously served live binding, a key that stays pending waits
+//! at most `4 * keys + 1` grants. Allow one outstanding grant, then at
+//! most `2 * keys` turns in the union of sent and current keys. Each turn
+//! needs at most one extra removal to make space. A removal offer is too
+//! short for a Put, so even an immediate re-add cannot take that slot.
+//! Later turns join at the back. At 10 ms per grant and 10,000 keys this
+//! conservative bound is 400.01 s. It assumes no refusal, reset or loss.
+//!
 //! #3533.2. Walk at most the number of keys present at Begin. Sample live
 //! values ahead and collapse changes behind the last key. Seal the remaining
 //! suffix and corrections at exhaustion or the walk limit. After sending a
@@ -62,7 +78,8 @@
 //!
 //! Each book holds at most `keys` entries of at most `entry_bytes` bytes.
 //! A cursor holds one membership set and a pending change per touched key
-//! in the union of that set and the current book. While finishing it also
+//! in the union of that set and the current book. A live offer holds at
+//! most one additional fitting edit. While finishing a load the cursor also
 //! holds at most `keys` sealed removals and `keys` sealed values. Each poll
 //! emits at most one record of at most 42 + `entry_bytes` bytes. End
 //! includes the last piece in the same record (#3533.3). Only an empty
@@ -77,7 +94,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::Error;
-pub use publisher::Publisher;
+pub use publisher::{Offer, Publisher};
 pub use reader::{Edit, Event, LastComplete, Reader};
 
 /// An ordered dictionary of immutable bytes. Cloning a book shares payloads.

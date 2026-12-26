@@ -1535,3 +1535,269 @@ fn two_resets_can_share_one_vacated_slot() {
         }
     }
 }
+
+// #3533.1, hgl_std#134 review 14313 P1-2. A healthy link grants
+// one record every 10 ms. A change arrives halfway through every trip.
+const BOOK_KEYS: u16 = 10_000;
+const RTT: Duration = Duration::from_millis(10);
+
+fn live_book(limit: u16) -> (Publisher, Reader) {
+    let (mut source, mut reader) = pair(Settings {
+        keys: limit.into(),
+        entry_bytes: u32::from(BOOK_KEYS) + 3,
+        ..Settings::default()
+    });
+    for i in 0..BOOK_KEYS {
+        source.change(NOW, &i.to_be_bytes(), Some(b"0")).unwrap();
+    }
+    while let Some(record) = source.poll(1).unwrap() {
+        reader.receive(NOW, &record).unwrap();
+    }
+    assert_eq!(reader.complete().unwrap().len(), BOOK_KEYS.into());
+    (source, reader)
+}
+
+fn grant_put(
+    now: Time,
+    source: &mut Publisher,
+    reader: &mut Reader,
+    offered: hgl_net::image::Offer,
+    key: u16,
+    value: &[u8],
+) {
+    assert_eq!(source.offer(1), Ok(Some(offered)));
+    let record = source.poll(1).unwrap().unwrap();
+    let key = key.to_be_bytes();
+    assert!(record.len() <= offered.encoded as usize);
+    assert!(key.len() + value.len() <= offered.decoded as usize);
+    assert_eq!(
+        reader.receive(now, &record),
+        Ok(Some(Event::Change(Edit::Put(key.to_vec().into()))))
+    );
+    assert_eq!(&*reader.complete().unwrap()[&key[..]], value);
+    assert!(reader.connected() && !reader.stale());
+}
+
+#[test]
+fn a_new_key_every_ten_ms_never_cancels_a_live_offer() {
+    let (mut source, mut reader) = live_book(2 * BOOK_KEYS);
+    let mut now = NOW;
+    let mut waiting = NOW;
+    let mut key = BOOK_KEYS - 1;
+    source.change(now, &key.to_be_bytes(), Some(b"1")).unwrap();
+    for new in BOOK_KEYS..2 * BOOK_KEYS {
+        let offer = source.offer(1).unwrap().unwrap();
+        let arrival = now.after(RTT / 2);
+        source
+            .change(arrival, &new.to_be_bytes(), Some(b"1"))
+            .unwrap();
+        now = now.after(RTT);
+        grant_put(now, &mut source, &mut reader, offer, key, b"1");
+        assert!(now.since(waiting) <= RTT + RTT / 2);
+        waiting = arrival;
+        key = new;
+    }
+    let offer = source.offer(1).unwrap().unwrap();
+    grant_put(now.after(RTT), &mut source, &mut reader, offer, key, b"1");
+    assert_eq!(source.offer(1), Ok(None));
+    assert_eq!(reader.value().len(), usize::from(2 * BOOK_KEYS));
+}
+
+#[test]
+fn a_growing_string_every_ten_ms_always_writes_the_last_fitting_value() {
+    let (mut source, mut reader) = live_book(BOOK_KEYS);
+    let key = 0_u16.to_be_bytes();
+    let mut now = NOW;
+    let mut string = String::from("a");
+    source.change(now, &key, Some(string.as_bytes())).unwrap();
+    for _ in 0..BOOK_KEYS {
+        let offer = source.offer(1).unwrap().unwrap();
+        assert_eq!(offer.decoded as usize, key.len() + string.len());
+        assert_eq!(offer.encoded, 25 + offer.decoded);
+        string.push('b');
+        source
+            .change(now.after(RTT / 2), &key, Some(string.as_bytes()))
+            .unwrap();
+        now = now.after(RTT);
+        grant_put(
+            now,
+            &mut source,
+            &mut reader,
+            offer,
+            0,
+            &string.as_bytes()[..string.len() - 1],
+        );
+    }
+    let offer = source.offer(1).unwrap().unwrap();
+    grant_put(
+        now.after(RTT),
+        &mut source,
+        &mut reader,
+        offer,
+        0,
+        string.as_bytes(),
+    );
+    assert_eq!(source.offer(1), Ok(None));
+}
+
+#[test]
+fn all_ten_thousand_waiting_keys_get_a_turn_despite_continuous_growth() {
+    let (mut source, mut reader) = live_book(BOOK_KEYS);
+    for i in 0..BOOK_KEYS {
+        source.change(NOW, &i.to_be_bytes(), Some(b"1")).unwrap();
+    }
+    let mut now = NOW;
+    for i in 0..BOOK_KEYS {
+        let offer = source.offer(1).unwrap().unwrap();
+        source
+            .change(now.after(RTT / 2), &i.to_be_bytes(), Some(b"22"))
+            .unwrap();
+        now = now.after(RTT);
+        grant_put(now, &mut source, &mut reader, offer, i, b"1");
+    }
+    assert_eq!(now.since(NOW), Duration::from_secs(100));
+    assert!(now.since(NOW) <= RTT * (4 * u32::from(BOOK_KEYS) + 1));
+    for i in 0..BOOK_KEYS {
+        let offer = source.offer(1).unwrap().unwrap();
+        now = now.after(RTT);
+        grant_put(now, &mut source, &mut reader, offer, i, b"22");
+    }
+    assert_eq!(source.offer(1), Ok(None));
+}
+
+// #3533.1. Fold in the last fitting replacement, even after overflow.
+// A different client can still collapse everything into one turn.
+#[test]
+fn fitting_changes_merge_until_grant_and_overflow_stays_private() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    let mut fast = Reader::new(Settings::default());
+    fast.connect(NOW, 2).unwrap();
+    source.subscribe(NOW, 2).unwrap();
+    drain(|| source.poll(2).unwrap(), &mut fast);
+    set(&mut source, 1, 11);
+    let offer = source.offer(1).unwrap().unwrap();
+    source.change(NOW, &[1], Some(b"large")).unwrap();
+    set(&mut source, 1, 12);
+    source.change(NOW, &[1], Some(b"larger")).unwrap();
+    assert_eq!(source.offer(1), Ok(Some(offer)));
+    let record = source.poll(1).unwrap().unwrap();
+    assert_eq!(record.len(), offer.encoded as usize);
+    assert_eq!(reader.receive(NOW, &record), Ok(Some(put(1))));
+    check(&reader, &[(1, 12)]);
+    let next = source.offer(1).unwrap().unwrap();
+    assert_eq!(next.decoded, 7);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    assert_eq!(&*reader.value()[&[1][..]], b"larger");
+    assert_eq!(drain(|| source.poll(2).unwrap(), &mut fast), [put(1)]);
+    assert_eq!(reader.complete(), fast.complete());
+    assert_eq!(source.offer(1), Ok(None));
+}
+
+// #3533.1. A removal frees the next slot even when an empty value
+// reappears during the offer. The decoded bytes fit but the Put header cannot.
+#[test]
+fn a_readd_cannot_steal_the_grant_that_makes_room() {
+    let (mut source, mut reader) = pair(Settings {
+        keys: 2,
+        ..Settings::default()
+    });
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    remove(&mut source, 2);
+    set(&mut source, 3, 30);
+    remove(&mut source, 1);
+    set(&mut source, 2, 21);
+    assert_eq!(step(&mut source, &mut reader), put(2));
+    let offer = source.offer(1).unwrap().unwrap();
+    assert_eq!((offer.encoded, offer.decoded), (22, 1));
+    remove(&mut source, 2);
+    source.change(NOW, &[1], Some(b"")).unwrap();
+    for expected in [removed(1), put(3), removed(2), put(1)] {
+        let limits = source.offer(1).unwrap().unwrap();
+        let record = source.poll(1).unwrap().unwrap();
+        assert!(record.len() <= limits.encoded as usize);
+        assert_eq!(reader.receive(NOW, &record), Ok(Some(expected)));
+    }
+    assert_eq!(reader.value().len(), 2);
+    assert_eq!(&*reader.value()[&[1][..]], b"");
+    assert_eq!(&*reader.value()[&[3][..]], &[30]);
+}
+
+// #3533.1. An unsent addition can disappear. Spend its grant on a
+// survivor if possible, otherwise advance only the record sequence.
+#[test]
+fn a_vanished_addition_keeps_the_grant_without_a_phantom_tick() {
+    let (mut source, mut reader) = pair(Settings::default());
+    assert_eq!(source.offer(1), Ok(None));
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    set(&mut source, 1, 1);
+    let offer = source.offer(1).unwrap().unwrap();
+    remove(&mut source, 1);
+    source.change(NOW, &[2], Some(b"more")).unwrap();
+    assert_eq!(source.offer(1), Ok(Some(offer)));
+    assert_eq!(step(&mut source, &mut reader), put(2));
+    assert_eq!(&*reader.value()[&[2][..]], b"more");
+    set(&mut source, 3, 3);
+    let limits = source.offer(1).unwrap().unwrap();
+    remove(&mut source, 3);
+    let empty = source.poll(1).unwrap().unwrap();
+    assert_eq!(empty.len(), 17);
+    assert!(empty.len() <= limits.encoded as usize);
+    assert_eq!(reader.receive(NOW, &empty), Ok(None));
+    assert_eq!(reader.receive(NOW, &empty), Ok(None));
+    assert_eq!(reader.value().len(), 1);
+    assert_eq!(source.offer(1), Ok(None));
+    remove(&mut source, 2);
+    assert_eq!(step(&mut source, &mut reader), removed(2));
+    check(&reader, &[]);
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    let mut invalid = source.poll(1).unwrap().unwrap();
+    invalid.truncate(16);
+    invalid.push(empty[16]);
+    assert_eq!(
+        reader.receive(NOW, &invalid),
+        Err(Error::Unexpected("empty image delta"))
+    );
+}
+
+// #3533.3–4. The relay still owes its grant when upstream starts over.
+// Neither a later status nor another generation can change the offered value.
+#[test]
+fn relay_writes_the_offered_turn_before_the_freshness_boundary() {
+    let (mut source, mut relay) = pair(Settings::default());
+    drain(|| source.poll(1).unwrap(), &mut relay);
+    relay.subscribe(NOW, 2).unwrap();
+    let mut client = Reader::new(Settings::default());
+    client.connect(NOW, 2).unwrap();
+    drain(|| relay.poll(2).unwrap(), &mut client);
+    set(&mut source, 1, 10);
+    assert_eq!(step(&mut source, &mut relay), put(1));
+    let offered = relay.offer(2).unwrap().unwrap();
+    set(&mut source, 1, 11);
+    assert_eq!(step(&mut source, &mut relay), put(1));
+    source.set_stale(NOW, true);
+    assert_eq!(step(&mut source, &mut relay), Event::Status(true));
+    set(&mut source, 1, 12);
+    source.reload(NOW);
+    assert_eq!(step(&mut source, &mut relay), Event::Begin);
+    assert_eq!(relay.offer(2), Ok(Some(offered)));
+    let record = relay.poll(2).unwrap().unwrap();
+    assert_eq!(client.receive(NOW, &record), Ok(Some(put(1))));
+    check(&client, &[(1, 11)]);
+    assert!(!client.stale());
+    assert_eq!(
+        drain(|| relay.poll(2).unwrap(), &mut client),
+        [Event::Status(true)]
+    );
+    assert_eq!(step(&mut source, &mut relay), final_put(1));
+    assert_eq!(
+        drain(|| relay.poll(2).unwrap(), &mut client),
+        [Event::Begin, final_put(1)]
+    );
+    check(&client, &[(1, 12)]);
+    assert!(client.stale());
+}

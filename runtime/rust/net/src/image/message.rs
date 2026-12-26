@@ -7,7 +7,8 @@
 //! Put 7 carries a total byte count, key byte count, key and value.
 //! Remove 8 carries a key byte count and key. Counts are big-endian u32s.
 //! Unavailable 10/11/12 reports unknown, fresh or stale upstream status
-//! while a relay has no complete image to offer.
+//! while a relay has no complete image to offer. Tag 13 spends a live
+//! grant whose unsent additions have all disappeared, with no value tick.
 
 use std::rc::Rc;
 
@@ -16,6 +17,10 @@ use crate::Error;
 
 /// Two u64s and a tag, also the size of a Begin or Status.
 pub(super) const HEADER: usize = 17;
+/// A live Put has two lengths.
+pub(super) const PUT_HEADER: usize = HEADER + 8;
+/// A removal has just the key length.
+pub(super) const REMOVE_HEADER: usize = HEADER + 4;
 /// End adds the Begin number and the sealed revision. With a final piece
 /// its own tag follows those numbers, sharing the ordinary record header.
 pub(super) const EMPTY_END: usize = HEADER + 16;
@@ -24,7 +29,7 @@ pub(super) const FINAL_EXTRA: u64 = 17;
 
 /// Byte cost of a Put or Remove, including both lengths for a Put.
 pub(super) fn piece_bytes(settings: Settings, key: &[u8], value: Option<&[u8]>) -> u64 {
-    settings.record_bytes(HEADER + 4 + key.len() + value.map_or(0, |v| 4 + v.len()))
+    settings.record_bytes(key.len() + value.map_or(REMOVE_HEADER, |v| PUT_HEADER + v.len()))
 }
 
 /// The ordered stream and position also identify the preceding state.
@@ -45,6 +50,7 @@ pub(super) struct Piece<T> {
 
 /// A final piece and its End travel in one indivisible record.
 pub(super) enum Change<T> {
+    Empty,
     Unavailable(Option<bool>),
     Status(bool),
     Begin(bool),
@@ -75,6 +81,7 @@ impl Header {
         out.extend(self.binding.to_be_bytes());
         out.extend(self.number.to_be_bytes());
         match change {
+            Change::Empty => out.push(13),
             Change::Unavailable(stale) => out.push(stale.map_or(10, |s| 11 + u8::from(s))),
             Change::Status(stale) => out.push(u8::from(stale)),
             Change::Begin(stale) => out.push(2 + u8::from(stale)),
@@ -151,6 +158,7 @@ impl<'a> Change<&'a [u8]> {
     pub fn read(mut bytes: &'a [u8], settings: Settings) -> Result<Self, Error> {
         let [tag] = take(&mut bytes)?;
         match tag {
+            13 if bytes.is_empty() => Ok(Self::Empty),
             10..=12 if bytes.is_empty() => Ok(Self::Unavailable((tag != 10).then_some(tag == 12))),
             0..=1 if bytes.is_empty() => Ok(Self::Status(tag == 1)),
             2..=3 if bytes.is_empty() => Ok(Self::Begin(tag == 3)),
