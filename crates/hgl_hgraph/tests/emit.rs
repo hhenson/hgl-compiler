@@ -91,6 +91,8 @@ mod private_natives;
 mod providers;
 #[path = "emit/recursive_construction.rs"]
 mod recursive_construction;
+#[path = "emit/recursive_layouts.rs"]
+mod recursive_layouts;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
 #[path = "emit/returning_values.rs"]
