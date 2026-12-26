@@ -14,21 +14,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The workspace root, two levels above this crate.
-fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+#[path = "support/sdk_stamps.rs"]
+mod sdk_stamps;
+#[path = "support/shell.rs"]
+mod shell;
 
-/// The bash the scripts run under: on macOS the system's, `/bin/bash`
-/// (Bash 3.2), which a release is packaged with and the scripts must keep
-/// working under; elsewhere the `bash` on `PATH`.
-fn shell() -> Command {
-    Command::new(if cfg!(target_os = "macos") {
-        "/bin/bash"
-    } else {
-        "bash"
-    })
-}
+use sdk_stamps::{OTHER_COMMIT, stamp_cases};
+use shell::{shell, workspace};
 
 /// `require_hgraph_commit EXPECTED COMMIT WHAT`, run by bash with the
 /// dependencies script sourced.
@@ -65,11 +57,13 @@ fn the_locked_commit_is_accepted() {
 #[test]
 fn another_commit_of_the_same_tag_is_refused() {
     let locked = locked();
-    let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
-    let output = require(&locked, other);
+    let output = require(&locked, OTHER_COMMIT);
     assert!(!output.status.success(), "{output:?}");
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains(other) && said.contains(&locked), "{said}");
+    assert!(
+        said.contains(OTHER_COMMIT) && said.contains(&locked),
+        "{said}"
+    );
     let output = require(&locked, "");
     assert!(!output.status.success(), "{output:?}");
 }
@@ -79,9 +73,6 @@ fn a_lock_that_is_not_a_commit_is_refused() {
     let output = require("0.9.36", "0.9.36");
     assert!(!output.status.success(), "{output:?}");
 }
-
-/// The commit of hgraph's release before, which the tag never names.
-const OTHER: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
 
 /// The pinned tag.
 fn tag() -> String {
@@ -113,32 +104,10 @@ fn stamp(directory: &Path, text: &str) -> String {
     path.to_str().unwrap().to_string()
 }
 
-/// The cases of `scripts/tests/sdk-stamps.txt`, which every reader of a
-/// stamp shares: what each breaks, the build it is checked as, its name
-/// and the stamp's text.
-fn stamp_cases() -> Vec<(String, String, String, String)> {
-    let (tag, locked) = (tag(), locked());
+/// Reads the shared SDK stamp fixture for the packaging and cache checks.
+fn stamp_cases_text() -> String {
     std::fs::read_to_string(workspace().join("scripts/tests/sdk-stamps.txt"))
         .expect("the stamp cases are read")
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
-            let [broken, build, name, stamp] = parts[..] else {
-                panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
-            };
-            let stamp = stamp
-                .replace("{long}", &"x".repeat(100_000))
-                .replace("{tag-dashed}", &tag.replace('.', "-"))
-                .replace("{tag}", &tag)
-                .replace("{commit}", &locked)
-                .replace("{other}", OTHER)
-                .replace("\\n", "\n")
-                .replace("\\r", "\r")
-                .replace("\\0", "\0");
-            (broken.into(), build.into(), name.into(), stamp)
-        })
-        .collect()
 }
 
 /// The packaging guard, `require_hgraph_stamp`, checks every field and the
@@ -148,15 +117,16 @@ fn stamp_cases() -> Vec<(String, String, String, String)> {
 fn the_packaging_guard_takes_only_the_stamps_that_break_nothing() {
     let (tag, locked) = (tag(), locked());
     let directory = tempfile::tempdir().unwrap();
-    let cases = stamp_cases();
+    let cases_text = stamp_cases_text();
+    let cases = stamp_cases(&cases_text, &tag, &locked);
     assert!(cases.len() > 30, "{} cases", cases.len());
     for (broken, build, name, text) in cases {
         let path = stamp(directory.path(), &text);
-        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, &build]);
+        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, build]);
         assert_eq!(output.status.success(), broken == "-", "{name}: {output:?}");
         if broken != "-" {
             let said = String::from_utf8_lossy(&output.stderr);
-            let why = match broken.as_str() {
+            let why = match broken {
                 "bytes" => "has a NUL or CR byte",
                 "build-type" => "is not stamped as one",
                 _ => "has not the one line",
@@ -316,17 +286,20 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
         .unwrap()
     };
     let scripts = workspace().join("scripts");
-    written(OTHER);
+    written(OTHER_COMMIT);
     let output = provision(&scripts, &tag, root.path(), &sdk, &[]);
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{said}");
-    assert!(said.contains(OTHER) && said.contains(&locked), "{said}");
+    assert!(
+        said.contains(OTHER_COMMIT) && said.contains(&locked),
+        "{said}"
+    );
 
     // Of the shared cases, provisioning reuse keeps an SDK only of those
     // that break nothing, each checked as the build it names; the stamp's
     // line naming the dependency prefix, which reuse also wants, is put
     // first, leaving each case's end as it is.
-    for (broken, build, name, text) in stamp_cases() {
+    for (broken, build, name, text) in stamp_cases(&stamp_cases_text(), &tag, &locked) {
         std::fs::write(
             sdk.join("hgl-sdk.txt"),
             format!("dependencies={}\n{text}", deps.display()),
@@ -337,7 +310,7 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
             &tag,
             root.path(),
             &sdk,
-            &[("HGL_HGRAPH_BUILD_TYPE", &build)],
+            &[("HGL_HGRAPH_BUILD_TYPE", build)],
         );
         let kept = String::from_utf8_lossy(&output.stdout).contains("already holds");
         assert_eq!(kept, broken == "-", "{name}: {output:?}");

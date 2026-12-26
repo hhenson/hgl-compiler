@@ -385,6 +385,41 @@ mod tests {
         assert_eq!(fs::read_to_string(file).unwrap(), "keep");
     }
 
+    fn check_debug_copies(
+        workspace: &Workspace,
+        stamp_file: &str,
+        key: &str,
+        original: &str,
+        edited: &str,
+    ) {
+        let root = &workspace.directory;
+        let copies = root.join("debug-sources");
+        fs::create_dir(&copies).unwrap();
+        fs::write(copies.join("core.hgl.source"), original).unwrap();
+        fs::write(copies.join("calendar.hgl.source"), edited).unwrap();
+        fs::write(copies.join("notes.hgl.source"), original).unwrap();
+        let digest = blake3::hash(original.as_bytes()).to_hex().to_string();
+        let stamp = serde_json::json!({
+            "version": 2, "key": key, "program": {"units": [], "applications": [], "tests": null},
+            "artifacts": [
+                {"path":"debug-sources/core.hgl.source", "digest": digest},
+                {"path":"debug-sources/calendar.hgl.source", "digest": digest}
+            ]
+        });
+        fs::write(root.join(stamp_file), stamp.to_string()).unwrap();
+        let previous = PreviousBuild::read(workspace).unwrap();
+        clean(root, Some(&previous)).unwrap();
+        assert!(!copies.join("core.hgl.source").exists());
+        assert_eq!(
+            fs::read_to_string(copies.join("calendar.hgl.source")).unwrap(),
+            edited
+        );
+        assert_eq!(
+            fs::read_to_string(copies.join("notes.hgl.source")).unwrap(),
+            original
+        );
+    }
+
     /// 0.2.9's v2 stamp records the exact bytes of debug copies. Preserve
     /// handwritten neighbours and copies the user has edited since the build.
     #[test]
@@ -392,30 +427,12 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
         let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
-        let copies = root.join("debug-sources");
-        fs::create_dir(&copies).unwrap();
-        fs::write(copies.join("core.hgl.source"), "original").unwrap();
-        fs::write(copies.join("calendar.hgl.source"), "user edit").unwrap();
-        fs::write(copies.join("notes.hgl.source"), "original").unwrap();
-        let digest = blake3::hash(b"original").to_hex().to_string();
-        let stamp = serde_json::json!({
-            "version": 2, "key": "old", "program": {"units": [], "applications": [], "tests": null},
-            "artifacts": [
-                {"path":"debug-sources/core.hgl.source", "digest": digest},
-                {"path":"debug-sources/calendar.hgl.source", "digest": digest}
-            ]
-        });
-        fs::write(root.join(".hgl-built.json"), stamp.to_string()).unwrap();
-        let previous = PreviousBuild::read(&workspace).unwrap();
-        clean(root, Some(&previous)).unwrap();
-        assert!(!copies.join("core.hgl.source").exists());
-        assert_eq!(
-            fs::read_to_string(copies.join("calendar.hgl.source")).unwrap(),
-            "user edit"
-        );
-        assert_eq!(
-            fs::read_to_string(copies.join("notes.hgl.source")).unwrap(),
-            "original"
+        check_debug_copies(
+            &workspace,
+            ".hgl-built.json",
+            "old",
+            "original",
+            "user edit",
         );
     }
 
@@ -505,39 +522,17 @@ mod tests {
         let root = temporary.path();
         let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
         write_manifest(root);
-        let copies = root.join("debug-sources");
-        fs::create_dir(&copies).unwrap();
-        fs::write(copies.join("core.hgl.source"), "prior core").unwrap();
-        fs::write(copies.join("calendar.hgl.source"), "edited calendar").unwrap();
-        fs::write(copies.join("notes.hgl.source"), "prior core").unwrap();
-        let digest = blake3::hash(b"prior core").to_hex().to_string();
-        let debug_stamp = serde_json::json!({
-            "version": 2, "key": "debug", "program": {"units": [], "applications": [], "tests": null},
-            "artifacts": [
-                {"path": "debug-sources/core.hgl.source", "digest": digest},
-                {"path": "debug-sources/calendar.hgl.source", "digest": digest}
-            ]
-        });
         let release_stamp = serde_json::json!({
             "version": 2, "key": "release", "program": {"units": [], "applications": [], "tests": null},
             "artifacts": []
         });
-        fs::write(
-            root.join(".hgl-previous-build.json"),
-            debug_stamp.to_string(),
-        )
-        .unwrap();
         fs::write(root.join(".hgl-built.json"), release_stamp.to_string()).unwrap();
-        let previous = PreviousBuild::read(&workspace).unwrap();
-        clean(root, Some(&previous)).unwrap();
-        assert!(!copies.join("core.hgl.source").exists());
-        assert_eq!(
-            fs::read_to_string(copies.join("calendar.hgl.source")).unwrap(),
-            "edited calendar"
-        );
-        assert_eq!(
-            fs::read_to_string(copies.join("notes.hgl.source")).unwrap(),
-            "prior core"
+        check_debug_copies(
+            &workspace,
+            ".hgl-previous-build.json",
+            "debug",
+            "prior core",
+            "edited calendar",
         );
 
         // Unstamped legacy debug copy: even exact bundled Core bytes are
@@ -581,40 +576,27 @@ mod tests {
             ]
         });
 
-        // Control 1: untouched latest bytes are removed on clean.
-        let latest = tempfile::tempdir().unwrap();
-        let root = latest.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
-        write_manifest(root);
-        fs::create_dir(root.join("debug-sources")).unwrap();
-        fs::write(root.join("debug-sources/core.hgl.source"), new_bytes).unwrap();
-        fs::write(
-            root.join(".hgl-previous-build.json"),
-            previous_stamp.to_string(),
-        )
-        .unwrap();
-        let previous = PreviousBuild::read(&workspace).unwrap();
-        clean(root, Some(&previous)).unwrap();
-        assert!(!root.join("debug-sources/core.hgl.source").exists());
-
-        // Control 2: restored old bytes differ from the newest writer and are preserved.
-        let restored = tempfile::tempdir().unwrap();
-        let root = restored.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
-        write_manifest(root);
-        fs::create_dir(root.join("debug-sources")).unwrap();
-        fs::write(root.join("debug-sources/core.hgl.source"), old_bytes).unwrap();
-        fs::write(
-            root.join(".hgl-previous-build.json"),
-            previous_stamp.to_string(),
-        )
-        .unwrap();
-        let previous = PreviousBuild::read(&workspace).unwrap();
-        clean(root, Some(&previous)).unwrap();
-        assert_eq!(
-            fs::read(root.join("debug-sources/core.hgl.source")).unwrap(),
-            old_bytes
-        );
+        // Remove untouched latest bytes, but keep restored older bytes.
+        for (bytes, expected) in [(new_bytes, None), (old_bytes, Some(old_bytes))] {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path();
+            let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+            write_manifest(root);
+            fs::create_dir(root.join("debug-sources")).unwrap();
+            let copy = root.join("debug-sources/core.hgl.source");
+            fs::write(&copy, bytes).unwrap();
+            fs::write(
+                root.join(".hgl-previous-build.json"),
+                previous_stamp.to_string(),
+            )
+            .unwrap();
+            let previous = PreviousBuild::read(&workspace).unwrap();
+            clean(root, Some(&previous)).unwrap();
+            match expected {
+                None => assert!(!copy.exists()),
+                Some(original) => assert_eq!(fs::read(copy).unwrap(), original),
+            }
+        }
     }
 
     /// Invalidating an active stamp must persist still-verified entries from

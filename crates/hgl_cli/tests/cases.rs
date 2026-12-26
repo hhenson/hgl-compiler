@@ -375,6 +375,84 @@ fn a_test_path_matches_an_alternate_discovered_path() {
     );
 }
 
+/// TST-14, TST-15: a selector's spelling leaves case counts and status
+/// unchanged when the same file was reached through more than one root (#3394).
+#[cfg(unix)]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn a_test_path_alias_selects_a_linked_duplicate_once() {
+    use std::os::unix::fs::symlink;
+
+    let root = scratch("aliased_test_path");
+    let directory_case = write(
+        &root,
+        "outside/case.hgl",
+        "module m\ntest linked_dir { assert true }\n",
+    );
+    let file_case = write(
+        &root,
+        "file.hgl",
+        "module m part linked_file\ntest linked_file { assert true }\n",
+    );
+    let directory = root.join("src");
+    let alias = root.join("alias");
+    let file_link = directory.join("file.hgl");
+    std::fs::create_dir(&directory).unwrap();
+    symlink(root.join("outside"), directory.join("linked")).unwrap();
+    symlink(&file_case, &file_link).unwrap();
+    symlink(&directory, &alias).unwrap();
+
+    let run = |selectors: &[&std::path::Path]| {
+        let directory_argument = argument(&directory);
+        let selectors: Vec<_> = selectors.iter().map(|path| argument(path)).collect();
+        let mut args = vec!["test", &directory_case, &file_case, &directory_argument];
+        for selector in &selectors {
+            args.extend(["--test-path", selector]);
+        }
+        let output = hgl(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{}{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+        assert_eq!(text(&output.stderr), "");
+        text(&output.stdout)
+    };
+
+    let direct = run(&[&directory]);
+    assert_eq!(
+        direct,
+        concat!(
+            "not run  executable  m::linked_dir\n",
+            "not run  executable  m::linked_file\n",
+            "rejection cases: 0 passed, 0 failed\n",
+            "executable cases: 2 not run: no target was given to run a test on\n",
+        )
+    );
+    assert_eq!(run(&[&alias]), direct);
+    assert_eq!(run(&[&alias, &directory, &alias]), direct);
+
+    let linked = run(&[&directory.join("linked")]);
+    assert!(linked.starts_with("not run  executable  m::linked_dir\n"));
+    assert!(linked.contains("executable cases: 1 not run:"));
+    assert_eq!(run(&[&alias.join("linked")]), linked);
+
+    let file = run(&[&file_link]);
+    assert_eq!(
+        file,
+        concat!(
+            "not run  executable  m::linked_file\n",
+            "rejection cases: 0 passed, 0 failed\n",
+            "executable cases: 1 not run: no target was given to run a test on\n",
+        )
+    );
+    let file_alias = alias.join("file.hgl");
+    assert_eq!(run(&[&file_alias]), file);
+    assert_eq!(run(&[&file_alias, &file_link]), file);
+}
+
 /// Following a link out of a source tree and a second link back to a
 /// directory on the active path must report the loop.
 #[cfg(unix)]

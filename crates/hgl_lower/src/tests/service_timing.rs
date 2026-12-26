@@ -967,6 +967,10 @@ struct Nest {
 const fn clear(var n: i64) { n = 0 }
 const fn raise(var n: i64) { n = 1 }
 const fn first_of(n: i64, var changed: i64) { changed = n }
+const fn set_flag_valued(var v: bool) -> bool {
+    v = true
+    return v
+}
 const fn unknown() -> i64 {
     var n = 0
     while n < 1_000_000 { n += 1 }
@@ -1137,6 +1141,27 @@ fn a_place_of_a_connection_decides_the_feedback() {
     }
 }
 
+/// EXPR-6, FN-15, SVC-39: a skipped call leaves the value of its
+/// `var` argument known when deciding a cycle (hgl-compiler#3463).
+#[test]
+fn a_short_circuited_call_leaves_its_argument_known() {
+    for left in ["false &&", "true ||", "flag &&"] {
+        let client = |then: &str, otherwise: &str| {
+            format!(
+                "    var flag = false
+    let skipped = {left} set_flag_valued(flag)
+    var x = y
+    if flag {{ x = {then} }} else {{ x = {otherwise} }}
+    return ask(x).request"
+            )
+        };
+        judged(
+            &[&client("echo_sent()", "y")],
+            &[&client("y", "echo_sent()")],
+        );
+    }
+}
+
 /// FN-15, CTRL-1, SVC-39: a call assigns the place given to a `var`
 /// parameter, so a value known before it is not known after it. Nothing
 /// is refused for certain that hangs on one, nor admitted without a word
@@ -1148,6 +1173,17 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
         ("0", "raise(n)", "n > 0"),
         ("1", "first_of(0, n)", "n > 0"),
         ("Pair(a: 1, b: 1)", "clear(n.a)", "n.a > 0"),
+        // EXPR-6: the call runs, or may run if the left operand is unknown.
+        ("false", "let b = true && set_flag_valued(n)", "n"),
+        ("false", "let b = false || set_flag_valued(n)", "n"),
+        ("false", "let b = set_flag_valued(n) || false", "n"),
+        (
+            "false",
+            "var k = 1
+    clear(k)
+    let b = k == 0 && set_flag_valued(n)",
+            "n",
+        ),
     ] {
         let text = spied(&format!(
             "    var n = {value}
