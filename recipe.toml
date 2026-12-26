@@ -90,7 +90,9 @@ paths = [
     "crates/hgl_value_rules/**",
 ]
 env = { RUST_TEST_THREADS = "1" }
-run = "cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+# The first build in a new Cargo home has nothing to read offline. On macOS the builder has
+# fetched already, and Cargo needs no network to see that.
+run = "cargo fetch --locked && cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
 memory_per_job_mib = 512
@@ -107,11 +109,13 @@ name = "analyser-layers-base"
 on = ["pull-request"]
 paths = ["crates/hgl_analyser/**"]
 # Only the base's layers.toml is read, so a pass follows the base's tree (hgl-ai#2932).
-env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
+# v3's Ready has no base yet (hgl-ai#5687). It compares the head with itself then, which
+# checks the head's own table. The gate has the base and makes the comparison.
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
 ref=${HGL_AI_BASE_SHA:-none}
-[ "$ref" != none ] || { echo 'check-analyser-layers requires a build base' >&2; exit 1; }
+[ "$ref" != none ] || { echo 'no build base: the head is compared with itself'; ref=HEAD; }
 base=$(git merge-base HEAD "$ref")
 git show "$base:crates/hgl_analyser/layers.toml" > "$HGL_AI_BUILD_DIR/base-layers.toml"
 '''
