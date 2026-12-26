@@ -96,6 +96,9 @@ hgraph: partial
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
   value wakes nothing and leaves a due alarm its cycle (TIME-11, #2899).
+- Growth from a published empty list to vacant positions delivers the loss
+  after a skipped evaluation. Growth of an unpublished list in a struct
+  remains quiet (END-7, ERR-8, #2982).
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.

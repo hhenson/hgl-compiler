@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 119 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2899)
+# eval-run: compiler, 122 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2899, #2982)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -608,6 +608,11 @@ test struct_departed { assert eval watch_struct([2,0], [delta<Sides>(bid: delta<
 fn watch_step(lots: i64, step: i64) -> i64 => watch_list(lots, list_at(step))
 fn watch_sides(lots: i64, step: i64) -> i64 => watch_struct(lots, sides_at(step))
 test list_first_growth { assert eval watch_list([2,0], [_, _, delta<list<i64>>(size_modified: 2)]) == [-2, -1, _] }
+# TIME-3, END-7, ERR-8: growth loses a published empty list, even if its
+# reader missed the publication. The same growth of a vacant field is quiet.
+test empty_held_across_failure { assert eval watch_step([2, 0], [4, _, 2]) == [6, -1, -2] }
+test empty_arrived_during_failure { assert eval watch_step([2, 0], [_, 4, 2]) == [-2, -1, -2] }
+test struct_first_growth_after_failure { assert eval watch_sides([2, 0], [_, _, 2]) == [-2, -1, _] }
 test list_cleared_then_grown { assert eval watch_step([2,0], [0, 3, 2]) == [6, -1, _] }
 test struct_empty_held { assert eval watch_sides([2,0], [0, 4, 2]) == [6, -1, -2] }
 test struct_empty_arrived { assert eval watch_sides([2,0], [_, 4, 2]) == [-2, -1, -2] }

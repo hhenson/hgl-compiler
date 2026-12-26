@@ -799,6 +799,8 @@ hgraph: partial
 
 - Uses published-empty collection validity and one-level `all_valid`, excluding optional
   children in supported bundle forms.
+- The HGL list publisher preserves the evidence of a held empty value when
+  it grows a list, including a field, so a loss can wake the reader (TIME-3, #2982).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
 
 ## END-8
