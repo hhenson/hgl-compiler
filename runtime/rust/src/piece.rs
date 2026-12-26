@@ -87,6 +87,8 @@ pub struct Cx<'r> {
     /// The number of the graph's instance and the queue for its wakes, or
     /// `None` when it ends: then no wake can come any more.
     run: Option<(InstanceId, &'r mut Hints)>,
+    /// The walk at this time, also passed to stop hooks after failure.
+    pub(crate) walk: u64,
     /// Present only on a further walk at this time.
     pub(crate) publications: Option<&'r mut Publications>,
     /// The member that the graph is of its host, and the wants of all of these.
@@ -132,6 +134,7 @@ impl<'r> Cx<'r> {
             woken: false,
             in_cycle: false,
             run: None,
+            walk: 0,
             publications: None,
             host: None,
             of: None,

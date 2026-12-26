@@ -33,8 +33,15 @@ impl Publications {
     }
 
     pub(crate) fn split(&mut self, slot: u32, split: usize, news: News) {
+        // A replacement reports the old entry leaving and then the new
+        // one arriving. Keep the stronger notification (MAP-7, MAP-10).
+        if news == News::None {
+            return;
+        }
         let ports = self.splits.entry(slot).or_insert([News::None; MOST_SPLITS]);
-        ports[split] = news;
+        if ports[split] != News::Value {
+            ports[split] = news;
+        }
     }
 
     pub(crate) fn frame(&self, slot: u32) -> Report<'_> {
@@ -63,5 +70,26 @@ impl Report<'_> {
             .splits
             .get(&self.slot)
             .map_or(News::None, |ports| ports[split as usize])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Publications;
+    use crate::views::News::{Keys, None, Value};
+
+    /// MAP-10. Even a key-only replacement cannot hide a value loss.
+    #[test]
+    fn a_split_reports_the_strongest_change_in_either_order() {
+        let mut all = Publications::default();
+        for (weak, strong) in [(None, Keys), (None, Value), (Keys, Value)] {
+            all.clear();
+            all.split(0, 0, strong);
+            all.split(0, 0, weak);
+            all.split(0, 1, weak);
+            all.split(0, 1, strong);
+            assert_eq!(all.frame(0).split(0), strong);
+            assert_eq!(all.frame(0).split(1), strong);
+        }
     }
 }

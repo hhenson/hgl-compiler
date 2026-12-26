@@ -29,8 +29,10 @@ pub struct Instance {
     frame: Frame,
     /// The time of the last cycle, or of the start before the first.
     now: Time,
-    /// A resumed walk shares its notifications until it completes (TIME-2).
-    completed: Time,
+    /// Which walk at `now` ran last, starting at zero. A wait resumes
+    /// that same walk, and a failure ends the instance in it (TIME-2).
+    walk: u64,
+    completed: bool,
     publications: Publications,
     /// Whether it has nodes that run in its first cycle, at the time of its start,
     /// and has not had that cycle.
@@ -85,7 +87,8 @@ impl Instance {
             plan: Arc::clone(plan),
             frame,
             now,
-            completed: NEVER,
+            walk: 0,
+            completed: false,
             publications: Publications::default(),
             begins,
             ended: false,
@@ -155,11 +158,18 @@ impl Instance {
     pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
         assert!(now >= self.now, "a cycle lies before the last one");
         assert!(now < FOREVER, "a cycle lies before `forever`");
+        if now != self.now {
+            self.walk = 0;
+        } else if self.completed {
+            self.walk = self.walk.checked_add(1).expect("walk number overflow");
+        }
+        self.completed = false;
         self.now = now;
         self.begins = false;
         let (hints, given) = sched.shared();
         let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
-        if self.completed == now {
+        cx.walk = self.walk;
+        if self.walk != 0 {
             cx.publications = Some(&mut self.publications);
         }
         #[cfg(test)]
@@ -170,7 +180,7 @@ impl Instance {
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
         match walked {
             Ok(Walked::Done) => {
-                self.completed = now;
+                self.completed = true;
                 self.publications.clear();
                 Ok(())
             }
@@ -208,6 +218,6 @@ impl Instance {
             return Ok(());
         }
         let frame = &mut self.frame.write();
-        graph::end(&self.plan, frame, self.now, u32::MAX, given)
+        graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, given)
     }
 }

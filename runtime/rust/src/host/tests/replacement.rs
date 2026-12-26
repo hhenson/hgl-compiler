@@ -6,9 +6,9 @@ use std::sync::Arc;
 use crate::common::Alone;
 use crate::common::members::Act::Set;
 use crate::common::members::{
-    Both, Hooked, INNER, OUTER, Pair, Shown, cells, desc, dict, gives, said, value,
+    Both, Hooked, INNER, OUTER, Pair, Shown, cells, desc, dict, gives, maybe, said, say, value,
 };
-use crate::common::refs::Sample;
+use crate::common::refs::{Item, Sample};
 use crate::memory::Stamped;
 use crate::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wiring};
 
@@ -34,7 +34,12 @@ impl Piece for Books {
     ) -> Result<(), Fault> {
         let input = *key.value().unwrap();
         let key = input.abs();
-        if key != 0 {
+        if key == 5 {
+            // The replacement still holds key 1, but only key 5 was
+            // touched by the last evaluation of its writer.
+            Out::new(self, cx.now()).set(1, 500);
+            Out::new(self, cx.now()).set(5, 50);
+        } else if key != 0 {
             let mut book = Out::new(self, cx.now());
             book.set(key, key * 100);
             if key == 3 {
@@ -195,6 +200,136 @@ fn another_book_at_the_same_time_expires_an_entry() {
         run.wake(tick.node());
         run.cycle(10).unwrap();
         assert_eq!(Dict::<Dict<i64>>::whole(run.result().unwrap()), expected);
+    }
+    run.stop().unwrap();
+}
+
+/// Records what the split port reports at stop, including after a failure.
+type StopLoss = Stamped<bool>;
+
+impl Piece for StopLoss {
+    const DESC: &'static NodeDesc = &desc("stop loss", 2);
+    const STOPS: bool = true;
+    type Consts = ();
+    type In = (i64,);
+    type Out = i64;
+
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Stamped::never(false))
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (x,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.write(*x.value().unwrap());
+        Ok(())
+    }
+
+    fn stop(
+        &mut self,
+        _: &(),
+        (x,): (In<'_, i64>,),
+        _: In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        say(format!("lost {}", x.lost()));
+        Ok(())
+    }
+}
+
+/// END-4, CTRL-2, ERR-8. A member that saw a value on walk one loses it
+/// when walk two removes its key, even if only the stop hook gets to run.
+fn loss_at_stop(next: i64) {
+    let mut graph = Wiring::new();
+    let tick = value(&mut graph, vec![(1, 1), (2, next)]);
+    let books = graph.node::<Books>((), (tick,));
+    let result = graph.map(OUTER, Join::Inner, (books,), |outer, (book,)| {
+        outer.map(INNER, Join::Inner, (book,), |inner, (x,)| {
+            inner.node::<StopLoss>((), (x,))
+        })
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    run.wake(tick.node());
+    run.cycle(10).unwrap();
+    run.wake(tick.node());
+    let done = run.cycle(10);
+    if next < 0 {
+        assert_eq!(done.unwrap_err().code, "test.after_write");
+    } else {
+        done.unwrap();
+    }
+    run.stop().unwrap();
+    assert_eq!(said(), ["lost true"]);
+}
+
+#[test]
+fn a_member_removed_on_another_walk_sees_the_loss_at_stop() {
+    loss_at_stop(0);
+}
+
+#[test]
+fn a_failure_before_gather_on_another_walk_preserves_the_loss_at_stop() {
+    loss_at_stop(-2);
+}
+
+/// CTRL-2. A member first started on the second walk never had the
+/// value that the whole input lost on that walk.
+#[test]
+fn a_new_member_stopped_on_its_first_walk_has_lost_nothing() {
+    let mut graph = Wiring::new();
+    let who = dict(&mut graph, vec![(2, vec![Set(1, 1)])]);
+    let x = maybe(&mut graph, vec![(1, Some(10)), (2, None)]);
+    let result = graph.map(OUTER, Join::Inner, (who,), |inner, _| {
+        let x = inner.outer(x);
+        inner.node::<StopLoss>((), (x,))
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    run.wake(x.node());
+    run.cycle(10).unwrap();
+    run.wake(x.node());
+    run.wake(who.node());
+    run.cycle(10).unwrap();
+    run.stop().unwrap();
+    assert_eq!(said(), ["lost false"]);
+}
+
+/// MAP-7, MAP-10, TYPE-16. Losing the old slot signals a value change.
+/// The new slot has no news of its own. A reader one more host down
+/// must still see the replacement through its whole port.
+#[test]
+fn a_quiet_replacement_slot_keeps_the_old_slots_notification() {
+    let mut graph = Wiring::new();
+    let tick = value(&mut graph, vec![(1, 1), (2, 5)]);
+    let books = graph.node::<Books>((), (tick,));
+    let who = dict(&mut graph, vec![(1, vec![Set(1, 1)])]);
+    let result = graph.map(OUTER, Join::Inner, (books,), |outer, (book,)| {
+        let who = outer.outer(who);
+        outer.map(INNER, Join::Inner, (book,), |inner, (x,)| {
+            let who = inner.outer(who);
+            inner.map(INNER, Join::Inner, (who,), |leaf, _| {
+                let x = leaf.outer(x);
+                leaf.node::<Item>((), (x,))
+            })
+        })
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    run.wake(who.node());
+    for expected in ["{10: {1: {1: 100}}}", "{10: {1: {1: 500}, 5: {1: 50}}}"] {
+        run.wake(tick.node());
+        run.cycle(10).unwrap();
+        assert_eq!(
+            Dict::<Dict<Dict<i64>>>::whole(run.result().unwrap()),
+            expected
+        );
     }
     run.stop().unwrap();
 }
