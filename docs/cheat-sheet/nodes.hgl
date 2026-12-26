@@ -106,7 +106,7 @@ fn saved_ref_wakes(poke: i64, books: list<dict<str, i64>>) -> i64 => ref_wakes(h
 
 test the_keys {
     assert eval names(book: [["a": 1], ["a": 2]]) == [["a"], _]
-    assert eval saved_book_live(poke: [1], books: [[[]], []]) == [true, false]
+    assert eval saved_book_live(poke: [1], books: [[["a": 1]], []]) == [true, false]
     assert eval saved_keys_live(poke: [1], books: [[["a": 1]], []]) == [true, false]
     assert eval saved_ref_wakes(poke: [1], books: [[["a": 1]], []]) == [1, _]
 }

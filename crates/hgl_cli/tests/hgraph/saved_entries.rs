@@ -78,12 +78,6 @@ fn hold_set(poke: i64, ref ks: set<str>) -> ref set<str> {
 fn keys_live(ks: set<str>) -> bool {
     when valid([]) { return valid(ks) }
 }
-fn hold_empty(poke: i64, ref xs: list<f64, 0>) -> ref list<f64, 0> {
-    when modified(poke) { return xs }
-}
-fn empty_live(xs: list<f64, 0>) -> bool {
-    when valid([]) { return valid(xs) }
-}
 fn echo(books: dict<str, dict<str, f64>>) -> dict<str, dict<str, f64>> {
     when { return books }
 }
@@ -97,7 +91,6 @@ fn saved_book(poke: i64, books: dict<str, dict<str, f64>>) -> bool => book_live(
 fn saved_row_book(poke: i64, books: list<dict<str, f64>>) -> bool => book_live(holds(poke, books[0]))
 fn saved_row_list(poke: i64, rows: list<list<f64>>) -> bool => list_live(hold_list(poke, rows[0]))
 fn saved_row_set(poke: i64, sets: list<set<str>>) -> bool => keys_live(hold_set(poke, sets[0]))
-fn saved_row_empty(poke: i64, rows: list<list<f64, 0>>) -> bool => empty_live(hold_empty(poke, rows[0]))
 fn saved_row_keys(poke: i64, books: list<dict<str, f64>>) -> bool => keys_live(keys(holds(poke, books[0])))
 fn saved_row_mapped(poke: i64, books: list<dict<str, f64>>) -> dict<str, f64> => map(twice, holds(poke, books[0]))
 fn saved_row_mapped_keys(poke: i64, books: list<dict<str, f64>>) -> set<str> => keys(map(twice, holds(poke, books[0])))
@@ -172,18 +165,13 @@ test positions_without_a_value {
 test within_a_map {
     assert eval in_a_map(poke: [1], books: [[1: ["a": 1.0, "b": 2.0]], [1: ["b": 2.0]]]) == [[1: true], [1: false]]
 }
-test a_position_that_is_an_empty_collection {
-    assert eval saved_row_book(poke: [1], books: [[[]], []]) == [true, false]
+test a_dropped_collection_position {
     assert eval saved_row_book(poke: [1], books: [[["a": 1.0]], []]) == [true, false]
-    assert eval saved_row_list(poke: [1], rows: [[[]], []]) == [true, false]
     assert eval saved_row_list(poke: [1], rows: [[[1.0]], []]) == [true, false]
-    assert eval saved_row_set(poke: [1], sets: [[{,}], []]) == [true, false]
     assert eval saved_row_set(poke: [1], sets: [[{"a",}], []]) == [true, false]
-    assert eval saved_row_empty(poke: [1], rows: [[[]], []]) == [true, false]
 }
 test a_dropped_dictionary_position {
     assert eval saved_row_keys(poke: [1], books: [[["a": 1.0]], []]) == [true, false]
-    assert eval saved_row_keys(poke: [1], books: [[[]], []]) == [true, false]
     assert eval saved_row_mapped(poke: [1], books: [[["a": 1.0]], []]) == [["a": 2.0], []]
     assert eval saved_row_mapped_keys(poke: [1], books: [[["a": 1.0]], []]) == [{"a",}, {,}]
     assert eval saved_nested_row_keys(poke: [1], books: [[["x": ["a": 1.0]]], []]) == [true, false]

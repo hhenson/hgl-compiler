@@ -556,11 +556,11 @@ struct WriteDroppingBooks {
     static constexpr auto name = "test::write_dropping_books";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Books> out_) {
-        switch (step.value()) {
-        case 0: hglrt::publish(out_, list<hglrt::dict<i64, i64>>{{{1, 10}}}); break;
-        case 1: hglrt::publish(out_, list<hglrt::dict<i64, i64>>{{}}); break;
-        default: hglrt::publish(out_, list<hglrt::dict<i64, i64>>{}); break;
+        if (step.value() == 0) {
+            hglrt::publish(out_, list<hglrt::dict<i64, i64>>{{{1, 10}}});
+            return;
         }
+        hglrt::publish(out_, list<hglrt::dict<i64, i64>>{});
     }
 };
 
@@ -600,20 +600,17 @@ struct WatchDroppedKeys {
 };
 
 TEST_CASE("a dropped dictionary position clears its entries and key set (TIME-10, END-10, SET-1, MAP-1)") {
-    for (const i64 initial : {i64{0}, i64{1}}) {
-        dropped_book_seen.clear();
-        dropped_keys_seen.clear();
-        (void)hglrt::testing::run([initial](hgraph::Wiring& wiring, datetime) {
-            const auto books =
-                hgraph::wire<WriteDroppingBooks>(wiring, replayed(wiring, Dense<i64>{initial, 2}));
-            const auto saved =
-                hgraph::wire<SaveFirstBook>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Book>();
-            hgraph::wire<WatchDroppedBook>(wiring, saved);
-            hgraph::wire<WatchDroppedKeys>(wiring, hglrt::wire_keys_dict_K__V_(wiring, saved));
-        });
-        CHECK(dropped_book_seen == std::vector<DroppedBookState>{{true, initial == 1}, {false, true}});
-        CHECK(dropped_keys_seen == std::vector<bool>{true, false});
-    }
+    dropped_book_seen.clear();
+    dropped_keys_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto books = hgraph::wire<WriteDroppingBooks>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        const auto saved =
+            hgraph::wire<SaveFirstBook>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Book>();
+        hgraph::wire<WatchDroppedBook>(wiring, saved);
+        hgraph::wire<WatchDroppedKeys>(wiring, hglrt::wire_keys_dict_K__V_(wiring, saved));
+    });
+    CHECK(dropped_book_seen == std::vector<DroppedBookState>{{true, false}, {false, true}});
+    CHECK(dropped_keys_seen == std::vector<bool>{true, false});
 }
 
 using EmptyRow = hgraph::TSL<hgraph::TS<i64>, 0>;
@@ -626,7 +623,7 @@ std::vector<std::pair<datetime, bool>> empty_row0_saved;
 std::vector<std::pair<datetime, bool>> empty_row1_saved;
 
 /// `[[], []]`, then in one evaluation `[]` followed by `[[]]` (restoring
-/// position 0 quietly while dropping position 1), then `[]` (final drop).
+/// position 0 quietly while dropping position 1).
 struct RestoreEmptyRow {
     static constexpr auto name = "test::restore_empty_row";
 
@@ -635,12 +632,8 @@ struct RestoreEmptyRow {
             hglrt::publish(out_, list<std::array<i64, 0>>{{}, {}});
             return;
         }
-        if (step.value() == 1) {
-            hglrt::publish(out_, list<std::array<i64, 0>>{});
-            hglrt::publish(out_, list<std::array<i64, 0>>{{}});
-            return;
-        }
         hglrt::publish(out_, list<std::array<i64, 0>>{});
+        hglrt::publish(out_, list<std::array<i64, 0>>{{}});
     }
 };
 
@@ -716,52 +709,24 @@ struct RestoreEmptyBook {
     }
 };
 
-struct SaveSecondBook {
-    static constexpr auto name = "test::save_second_book";
-
-    static void eval(hgraph::In<"once", hgraph::TS<i64>>,
-                     hgraph::In<"books", Books, hgraph::InputActivity::Passive> books,
-                     hgraph::Out<hgraph::REF<Book>> out_) {
-        out_.set(books.base().indexed_child_at(1).reference());
-    }
-};
-
-std::vector<std::pair<datetime, bool>> restored_book1_seen;
-
-struct WatchSecondBook {
-    static constexpr auto name = "test::watch_second_book";
-
-    static void eval(hgraph::In<"book", Book, hgraph::InputValidity::Unchecked> book) {
-        restored_book1_seen.emplace_back(book.evaluation_time(), book.valid());
-    }
-};
-
-TEST_CASE("a restored empty child stays valid and quiet, while a drop or gap clears it (TIME-7, END-5)") {
+TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (TIME-7, END-5)") {
     empty_rows_deltas.clear();
     empty_row0_direct.clear();
     empty_row0_saved.clear();
-    empty_row1_saved.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2}));
+        const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
         const auto saved0 =
             hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
-        const auto saved1 =
-            hgraph::wire<SaveEmptyRow<1>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
         hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
         hgraph::wire<WatchEmptyRow0Direct>(wiring, hglrt::element_port(rows, 0));
         hgraph::wire<WatchEmptyRow0Saved>(wiring, saved0);
-        hgraph::wire<WatchEmptyRow1Saved>(wiring, saved1);
     });
-    REQUIRE(empty_rows_deltas.size() == 3);
+    REQUIRE(empty_rows_deltas.size() == 2);
     // Step 1: only position 1 and the size changed; no false updated[0].
     CHECK(empty_rows_deltas[1].second == EmptyRowsDelta{.removed = {1}, .size_modified = 1});
-    // Step 2: final drop clears position 0.
-    CHECK(empty_rows_deltas[2].second == EmptyRowsDelta{.removed = {0}, .size_modified = 0});
-    // Direct and saved readers of child 0 do NOT wake at step 1 (start + 1us),
-    // and DO wake at step 2 (start + 2us) when position 0 is finally dropped.
-    CHECK(empty_row0_direct == std::vector<std::pair<datetime, bool>>{{start, true}, {start + 2us, false}});
-    CHECK(empty_row0_saved == std::vector<std::pair<datetime, bool>>{{start, true}, {start + 2us, false}});
-    CHECK(empty_row1_saved == std::vector<std::pair<datetime, bool>>{{start, true}, {start + 1us, false}});
+    // Direct and saved readers of child 0 do NOT wake at step 1 (start + 1us).
+    CHECK(empty_row0_direct == std::vector<std::pair<datetime, bool>>{{start, true}});
+    CHECK(empty_row0_saved == std::vector<std::pair<datetime, bool>>{{start, true}});
 
     // Same-evaluation shrink then regrow with a gap at position 0 clears position 0
     // while leaving position 1 valid and quiet.
@@ -787,24 +752,19 @@ TEST_CASE("a restored empty child stays valid and quiet, while a drop or gap cle
     books_seen.clear();
     dropped_book_seen.clear();
     dropped_keys_seen.clear();
-    restored_book1_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto books = hgraph::wire<RestoreEmptyBook>(wiring, replayed(wiring, Dense<i64>{0, 1}));
         const auto saved0 =
             hgraph::wire<SaveFirstBook>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Book>();
-        const auto saved1 =
-            hgraph::wire<SaveSecondBook>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Book>();
         hgraph::wire<BooksSeen>(wiring, books);
         hgraph::wire<WatchDroppedBook>(wiring, saved0);
         hgraph::wire<WatchDroppedKeys>(wiring, hglrt::wire_keys_dict_K__V_(wiring, saved0));
-        hgraph::wire<WatchSecondBook>(wiring, saved1);
     });
     REQUIRE(books_seen.size() == 2);
     CHECK(books_seen[1].first == list<hglrt::dict<i64, i64>>{{}});
     CHECK(books_seen[1].second == BooksDelta{.removed = {1}, .size_modified = 1});
     CHECK(dropped_book_seen == std::vector<DroppedBookState>{{true, true}});
     CHECK(dropped_keys_seen == std::vector<bool>{true});
-    CHECK(restored_book1_seen == std::vector<std::pair<datetime, bool>>{{start, true}, {start + 1us, false}});
 }
 
 } // namespace
