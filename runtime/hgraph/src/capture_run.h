@@ -7,7 +7,9 @@
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <map>
 #include <utility>
+#include <vector>
 
 namespace hglrt::detail {
 
@@ -25,13 +27,39 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     Operation current;
     Operation failed;
 
+    // A stopped try child must be switched out before its host can run
+    // again. Queue the selector in its own graph, without making another
+    // cycle due. A containing branch can disappear before that evaluation.
+    std::map<hgraph::GraphValue*, std::vector<std::size_t>> retiring;
+
+    void retire(const hgraph::NodeView& selector) {
+        retiring[selector.graph_value()].push_back(selector.node_index());
+    }
+
+    void on_before_graph_evaluation(const hgraph::GraphView& graph) override {
+        if (retiring.empty() || graph.node_count() == 0) {
+            return;
+        }
+        auto pending = retiring.extract(graph.node_at(0).graph_value());
+        if (!pending.empty()) {
+            for (const auto slot : pending.mapped()) {
+                pending.key()->view().schedule_node(slot, graph.evaluation_time());
+            }
+        }
+    }
+
     explicit CaptureRun(bool empty) : lifecycle_only(empty) {}
     ~CaptureRun() override { active = previous; }
     CaptureRun(const CaptureRun&) = delete;
     CaptureRun& operator=(const CaptureRun&) = delete;
 
     void on_before_start_graph(const hgraph::GraphView&) override { current = {.hook = true}; }
-    void on_before_stop_graph(const hgraph::GraphView&) override { current = {.hook = true}; }
+    void on_before_stop_graph(const hgraph::GraphView& graph) override {
+        current = {.hook = true};
+        if (!retiring.empty() && graph.node_count() != 0) {
+            retiring.erase(graph.node_at(0).graph_value());
+        }
+    }
     void on_before_node_evaluation(const hgraph::NodeView& node) override {
         current = {node.graph_value(), static_cast<std::size_t>(node.node_index()), false};
     }

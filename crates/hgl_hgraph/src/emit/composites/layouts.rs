@@ -1,12 +1,16 @@
 //! Writes struct declarations, templates, layouts and their C++ traits.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind,
     Program, Type,
 };
 use hgl_diagnostics::Location;
+use hgl_lower::types::{
+    ancestors, holds_atomic, holds_itself, holds_window, property_type, structs_in, visit_structs,
+    walk_types,
+};
 
 use crate::emit::Emitter;
 use crate::emit::composites::changes_whole;
@@ -19,8 +23,11 @@ use crate::runtime;
 
 mod dependencies;
 
-pub(in crate::emit) use dependencies::abstract_structs;
 use dependencies::{incomplete, recursive_delta};
+
+// TYPE-6: write a self-holding nullable payload as `hglrt::recursive`
+// wherever it occurs, so its definition need not be complete here.
+pub(crate) use hgl_lower::types::recursive_struct as indirect_payload;
 
 /// What the types header of a module holds of one struct it declares:
 /// what goes where, as `assemble` puts the header together. A struct may
@@ -467,70 +474,25 @@ fn template_keeps_body(
                 &arguments[read.taken(slot, arguments.len())]
             })
     };
-    fn holds_window(ty: &Type) -> bool {
-        match ty {
-            Type::RollingWindow { .. } => true,
-            Type::Delta(of) => holds_window(of),
-            Type::Named { arguments, .. } => arguments.iter().any(
-                |argument| matches!(argument, GenericArgument::Type(inner) if holds_window(inner)),
-            ),
-            Type::Nullable(inner)
-            | Type::List { element: inner, .. }
-            | Type::Set(inner)
-            | Type::Atomic(inner) => holds_window(inner),
-            Type::Dict { key, value } => holds_window(key) || holds_window(value),
-            Type::Tuple(positions) => positions.iter().any(holds_window),
-            Type::Result { value, error } => holds_window(value) || holds_window(error),
-            _ => false,
-        }
-    }
     /// The generic parameters `ty` writes `T?` of, at any depth, and each
     /// under an `atomic<...>`: a nullable given `T?` keeps one nullable
     /// (TYPE-14), and one given `atomic<T>` has the atomic's optional
     /// delta (TYPE-16), where the template would hold an optional of an
     /// optional.
     fn made_nullable(ty: &Type, found: &mut Vec<Location>) {
-        match ty {
+        walk_types(ty, &mut |part| match part {
             Type::Nullable(inner) => {
                 if let Type::Parameter { at, .. } = &**inner {
                     found.push(*at);
                 }
-                made_nullable(inner, found);
             }
-            Type::Atomic(inner) => {
-                let mut every = |part: &Type| {
-                    if let Type::Parameter { at, .. } = part {
-                        found.push(*at);
-                    }
-                };
-                walk_types(inner, &mut every);
-                made_nullable(inner, found);
-            }
-            Type::Named { arguments, .. } => {
-                for argument in arguments {
-                    if let GenericArgument::Type(inner) = argument {
-                        made_nullable(inner, found);
-                    }
+            Type::Atomic(inner) => walk_types(inner, &mut |part| {
+                if let Type::Parameter { at, .. } = part {
+                    found.push(*at);
                 }
-            }
-            Type::List { element: inner, .. } | Type::Set(inner) | Type::Delta(inner) => {
-                made_nullable(inner, found)
-            }
-            Type::Dict { key, value }
-            | Type::Result {
-                value: key,
-                error: value,
-            } => {
-                made_nullable(key, found);
-                made_nullable(value, found);
-            }
-            Type::Tuple(positions) => {
-                for position in positions {
-                    made_nullable(position, found);
-                }
-            }
+            }),
             _ => {}
-        }
+        });
     }
     if arguments
         .iter()
@@ -610,7 +572,7 @@ fn template_keeps_body(
     // A nullable whose payload is a parameter is written
     // `std::optional<T>` by the template; where the argument is a struct
     // that holds itself, the application's field is `hglrt::recursive<S>`
-    // (`types::indirect_payload`), which the template is not (TYPE-6).
+    // (`indirect_payload`), which the template is not (TYPE-6).
     // Such an application is not written yet.
     for ty in members.iter().map(|member| &member.ty).chain(&read.parents) {
         let mut indirect = false;
@@ -633,17 +595,9 @@ fn template_keeps_body(
     // make of its own.
     let mut nested = Vec::new();
     for ty in members.iter().map(|member| &member.ty).chain(&read.parents) {
-        walk_types(ty, &mut |part| {
-            if let Type::Named {
-                module,
-                declaration,
-                arguments: given,
-                kind: NamedKind::Struct,
-                ..
-            } = part
-                && !given.is_empty()
-            {
-                nested.push(((*module, *declaration), given.clone()));
+        visit_structs(ty, &mut |decl, given| {
+            if !given.is_empty() {
+                nested.push((decl, given.to_vec()));
             }
         });
     }
@@ -667,46 +621,6 @@ fn template_keeps_body(
             .collect();
         given.is_some_and(|given| template_keeps(program, of, &given, keeps))
     })
-}
-
-/// True where `ty` is an atomic or holds one, at any depth.
-fn holds_atomic(ty: &Type) -> bool {
-    let mut found = false;
-    walk_types(ty, &mut |part| found |= matches!(part, Type::Atomic(_)));
-    found
-}
-
-/// Calls `visit` with `ty` and each type inside it, at any depth.
-fn walk_types(ty: &Type, visit: &mut dyn FnMut(&Type)) {
-    visit(ty);
-    match ty {
-        Type::Named { arguments, .. } => {
-            for argument in arguments {
-                if let GenericArgument::Type(inner) = argument {
-                    walk_types(inner, visit);
-                }
-            }
-        }
-        Type::Nullable(inner)
-        | Type::List { element: inner, .. }
-        | Type::Set(inner)
-        | Type::Delta(inner)
-        | Type::Atomic(inner) => walk_types(inner, visit),
-        Type::Dict { key, value }
-        | Type::Result {
-            value: key,
-            error: value,
-        } => {
-            walk_types(key, visit);
-            walk_types(value, visit);
-        }
-        Type::Tuple(positions) => {
-            for position in positions {
-                walk_types(position, visit);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// A constant generic argument of a struct (GEN-8) as a C++ template
@@ -924,17 +838,7 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
             .map(|member| &member.ty)
             .chain(&read.parents)
         {
-            walk_types(ty, &mut |part| {
-                let Type::Named {
-                    module,
-                    declaration,
-                    arguments,
-                    kind: NamedKind::Struct,
-                    ..
-                } = part
-                else {
-                    return;
-                };
+            visit_structs(ty, &mut |child, arguments| {
                 for argument in arguments {
                     if let GenericArgument::Constant(constant) = argument
                         && matches!(
@@ -945,10 +849,9 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
                         record(constant.value.clone());
                     }
                 }
-                let child = (*module, *declaration);
                 let nested = collect(program, child, memo);
                 if !nested.is_empty()
-                    && let Detail::Struct(target) = &program.modules[*module].details[*declaration]
+                    && let Detail::Struct(target) = &program.modules[child.0].details[child.1]
                 {
                     let map = target.single_arguments(arguments);
                     for query in nested {
@@ -961,173 +864,6 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
         queries
     }
     collect(program, root, &mut HashMap::new())
-}
-
-/// The type of the property of a struct's delta for a field of type
-/// `field` (TYPE-16): "of type `delta<F>?`: null where the field did not
-/// change", one `?` where the delta is a nullable already, as the
-/// analyser types the property.
-pub(super) fn property_type(field: &Type) -> Type {
-    match Type::delta(field.clone()) {
-        nullable @ Type::Nullable(_) => nullable,
-        delta => Type::Nullable(Box::new(delta)),
-    }
-}
-
-/// True where the struct `of` holds itself (TYPE-6): a field of it, or
-/// of a struct it holds, at any depth, names it.
-fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
-    let mut seen = HashSet::new();
-    let mut next: Vec<(usize, usize)> = vec![of];
-    while let Some(at) = next.pop() {
-        let Some(Detail::Struct(read)) = program.modules[at.0].details.get(at.1) else {
-            continue;
-        };
-        for member in &read.members {
-            for named in structs_in(&member.ty) {
-                if named == of {
-                    return true;
-                }
-                if seen.insert(named) {
-                    next.push(named);
-                }
-            }
-        }
-    }
-    false
-}
-
-/// True where the payload of a nullable is written indirectly
-/// (`hglrt::recursive`): a struct that holds itself, whose C++ type
-/// would otherwise need the struct complete where it is being defined
-/// (TYPE-6). A pure test of the payload's type, so that every place
-/// that names the nullable writes the same C++ type.
-pub(crate) fn indirect_payload(program: &Program, payload: &Type) -> bool {
-    let Type::Named {
-        module,
-        declaration,
-        kind: NamedKind::Struct,
-        ..
-    } = payload
-    else {
-        return false;
-    };
-    holds_itself(program, (*module, *declaration))
-}
-
-/// The structs `ty` names at any depth, each as its module and its
-/// declaration.
-fn structs_in(ty: &Type) -> Vec<(usize, usize)> {
-    let mut found = Vec::new();
-    collect_structs(ty, &mut found);
-    found
-}
-
-/// Adds to `found` each struct `ty` names at any depth.
-fn collect_structs(ty: &Type, found: &mut Vec<(usize, usize)>) {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind,
-            ..
-        } => {
-            if *kind == NamedKind::Struct {
-                found.push((*module, *declaration));
-            }
-            for argument in arguments {
-                if let GenericArgument::Type(argument) = argument {
-                    collect_structs(argument, found);
-                }
-            }
-        }
-        Type::Nullable(inner)
-        | Type::List { element: inner, .. }
-        | Type::Set(inner)
-        | Type::Delta(inner)
-        | Type::Atomic(inner) => collect_structs(inner, found),
-        Type::Dict { key, value } => {
-            collect_structs(key, found);
-            collect_structs(value, found);
-        }
-        Type::Tuple(positions) => {
-            for position in positions {
-                collect_structs(position, found);
-            }
-        }
-        Type::Result { value, error } => {
-            collect_structs(value, found);
-            collect_structs(error, found);
-        }
-        _ => {}
-    }
-}
-
-/// The abstract structs the struct `(module, declaration)` inherits
-/// from, at any depth, each with the arguments the struct gives it, in
-/// its own generic parameters (TYPE-3: "through any number of parents,
-/// each with the arguments the struct below gives it"), each once.
-fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Vec<Type> {
-    let mut found: Vec<Type> = Vec::new();
-    let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
-        return found;
-    };
-    let mut next: Vec<Type> = read.parents.clone();
-    while let Some(parent) = next.pop() {
-        let Type::Named {
-            module: parent_module,
-            declaration: parent_declaration,
-            arguments,
-            ..
-        } = &parent
-        else {
-            found.push(parent);
-            continue;
-        };
-        if found.contains(&parent) {
-            continue;
-        }
-        if let Some(Detail::Struct(above)) = program.modules[*parent_module]
-            .details
-            .get(*parent_declaration)
-        {
-            // One whose arguments are not known is no type the target
-            // writes, and is refused as the struct's parent.
-            next.extend(above.parents.iter().map(|grand| {
-                program
-                    .checked_struct_type(above, arguments, grand)
-                    .unwrap_or(Type::Unknown)
-            }));
-        }
-        found.push(parent);
-    }
-    found
-}
-
-/// True where the struct type `ty` inherits from `ancestor`, with the
-/// arguments `ty` gives it (TYPE-3).
-pub(in crate::emit) fn inherits(program: &Program, ty: &Type, ancestor: &Type) -> bool {
-    let Type::Named {
-        module,
-        declaration,
-        arguments,
-        kind: NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return false;
-    };
-    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-        return false;
-    };
-    ancestors(program, (*module, *declaration))
-        .iter()
-        .any(|parent| {
-            program
-                .checked_struct_type(read, arguments, parent)
-                .is_some_and(|parent| parent == *ancestor)
-        })
 }
 
 /// How a struct's generic parameters take a type pack (GEN-10).

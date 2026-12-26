@@ -621,6 +621,22 @@ pub(crate) fn names_parameter(ty: &Type) -> bool {
     )
 }
 
+/// TYPE-9: whether an atomic of this payload stays atomic after substitution.
+pub(crate) fn stays_atomic(payload: &Type) -> bool {
+    match payload {
+        Type::Nullable(inner) => stays_atomic(inner),
+        Type::Tuple(_)
+        | Type::List { .. }
+        | Type::Set(_)
+        | Type::Dict { .. }
+        | Type::Named { .. } => true,
+        Type::Delta(of) => {
+            !mentions_any(of) && !of.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+        }
+        _ => false,
+    }
+}
+
 /// True when a type, a size or a constant argument nested in it names a
 /// parameter of the enclosing generic declaration (GEN-2, TYPE-18).
 pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {

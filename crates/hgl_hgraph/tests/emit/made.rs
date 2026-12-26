@@ -4,7 +4,7 @@
 use super::emit;
 
 /// The C++ of module `m`, whose source is `text`.
-fn module(text: &str) -> String {
+pub(super) fn module(text: &str) -> String {
     let emitted = emit(&[("m.hgl", text)]);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     let file = emitted

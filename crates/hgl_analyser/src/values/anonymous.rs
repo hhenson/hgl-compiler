@@ -273,7 +273,12 @@ impl Typer<'_> {
             if let Some((at, _)) = direct_call
                 && let Some(statements) = &statements
             {
-                typer.results.record_direct_body(at, statements);
+                // UNIT-12: the prefix belongs to the enclosing body.
+                typer.results.record_direct_body(
+                    at,
+                    statements,
+                    &typer.flow.locals()[first_local..],
+                );
                 // OPS-2: each body read while part checks wait is kept
                 // for them, as each of a field loop's typed readings of
                 // one call (CTRL-12); one read with them on has made them.

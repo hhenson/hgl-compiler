@@ -1868,8 +1868,8 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
         "const fn or_null(a: i64) -> i64? {\n    if a > 0 { return a }\n}\n",
         "const fn early(c: bool) -> i64 {\n    if c { return 1 } else { 2 }\n}\n",
         "const fn both(c: bool) -> i64 {\n    if c { return 1 } else { return 2 }\n}\n",
-        // In a function that declares no result the expression is a
-        // statement.
+        // FN-7, ERR-10: with no result the expression is a statement
+        // in both the arrow and the block.
         "const fn dropped() => 1\n",
         "const fn unit() { 1 + 1 }\n",
         // CTRL-10 is of an `if` whose value is used: one whose value is
@@ -1888,6 +1888,7 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
             "m.hgl:17:17 type/type.mismatch CTRL-10",
             "m.hgl:25:19 type/null.context_type TYPE-14",
             "m.hgl:31:10 type/return.missing FN-7",
+            "m.hgl:43:23 warning/statement.no_effect ERR-10",
             "m.hgl:44:19 warning/statement.no_effect ERR-10",
             "m.hgl:45:28 warning/statement.no_effect ERR-10",
             "m.hgl:47:5 warning/statement.no_effect ERR-10",
@@ -1902,6 +1903,7 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
             "this has no value: a block's value is its last statement, when that is an expression",
             "this is null when its condition does not hold, and nothing here gives that a type: write the type",
             "`missing` declares a result of `i64`, and can reach its end with no value",
+            "this expression has no effect, and its value is dropped",
             "this expression has no effect, and its value is dropped",
             "this expression has no effect, and its value is dropped",
             "this expression has no effect, and its value is dropped",

@@ -30,7 +30,7 @@ constexpr const char* selector_name = "hgl.capture_key";
 
 struct Attempt {
     hgraph::GraphValue* part = nullptr;
-    i64 key = 0;
+    i64 key = 1;
     bool ended = false;
 
     // ERR-4, RUN-4: the SDK identifies a node in a particular activation.
@@ -60,24 +60,34 @@ struct Attempt {
         return *static_cast<Attempt*>(selector.runtime_cache());
     }
 
-    void select(const hgraph::NodeView& selector, hgraph::DateTime now) {
-        key = key == 1 ? 2 : 1;
-        ended = false;
+    void publish(const hgraph::NodeView& selector, hgraph::DateTime now) const {
         const hgraph::Value value{key};
         static_cast<void>(selector.output(now).begin_mutation(now).copy_value_from(value.view()));
     }
 
-    static void start(const hgraph::NodeView& selector, hgraph::DateTime now) {
-        auto& state = of(selector);
-        state = Attempt{};
-        state.select(selector, now);
+    static void start(const hgraph::NodeView& selector, hgraph::DateTime) {
+        // Prepare the live key now. Publishing before the switch subscribes
+        // can lose the notification, including for a scheduled-only child.
+        of(selector) = Attempt{};
     }
 
     static void evaluate(const hgraph::NodeView& selector, hgraph::DateTime now) {
         auto& state = of(selector);
-        if (state.ended && selector.input(now).indexed_child_at(0).modified()) {
-            state.select(selector, now);
+        if (!state.ended) {
+            if (!state.part) {
+                state.publish(selector, now);
+            }
+            return;
         }
+        // A real input tick can select a successor directly. Otherwise
+        // detach the stopped child before the switch processes any input.
+        if (selector.input(now).indexed_child_at(0).modified()) {
+            state.key = state.key == 1 ? 2 : 1;
+            state.ended = false;
+        } else {
+            state.key = 0;
+        }
+        state.publish(selector, now);
     }
 };
 
@@ -186,8 +196,9 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::
         // The SDK has finished evaluating this child. Stop outside the
         // catch so teardown failures escape and completed writes survive.
         part->view().stop();
-        // Leave the inactive shell selected until an actual input tick.
-        // A cleanup wake would extend simulation by a cycle (CRUN-4).
+        if (CaptureRun::active) {
+            CaptureRun::active->retire(selector);
+        }
     }
 }
 

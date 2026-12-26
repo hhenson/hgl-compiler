@@ -219,10 +219,14 @@ struct CapturedStart {
 };
 
 TEST_CASE("a failure of a start escapes a capture (ERR-8)") {
+    bool silent = false;
+    SUBCASE("with a first input") { silent = false; }
+    SUBCASE("without any input ticks") { silent = true; }
     std::optional<hglrt::error> escaped;
     try {
-        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-            const auto boundary = hglrt::capture<CapturedStart>(wiring, replayed(wiring, Dense<i64>{1}));
+        (void)hglrt::testing::run([silent](hgraph::Wiring& wiring, datetime) {
+            const auto value = silent ? hglrt::never<hgraph::TS<i64>>(wiring) : replayed(wiring, Dense<i64>{1});
+            const auto boundary = hglrt::capture<CapturedStart>(wiring, value);
             hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
         });
     } catch (const std::exception& failure) {

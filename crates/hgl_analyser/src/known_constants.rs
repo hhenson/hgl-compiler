@@ -1,17 +1,18 @@
 //! Read the value of an expression that is known at compile time (UNIT-13,
 //! FN-1), within a bounded budget (layer 5): literals, module constants,
-//! the parts of a composite value, builtin operations and simple string
-//! helpers. `const_inputs`, the pattern reader and the typer ask it.
+//! the parts of a composite value, builtin operations, simple string
+//! helpers and configured labels. `const_inputs`, the pattern reader and
+//! the typer ask it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, Stmt, UnaryOperator,
-    Value, ValueCategory,
+    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt,
+    UnaryOperator, Value, ValueCategory,
 };
 use crate::program_tables::ConstInputFault;
 use crate::{
@@ -114,6 +115,10 @@ pub(crate) struct Reader<'a> {
     pub(crate) helper_reads: usize,
     /// False where a call of a string helper stays unread.
     pub(crate) read_string_helpers: bool,
+    /// Only switch labels may follow configured value implementations.
+    read_configured: bool,
+    /// Selected ordinary results in the HIR currently being walked (SVC-13).
+    composed: Option<&'a HashMap<*const Expr, Expr>>,
 }
 
 /// Normalize a known value in an immediate anonymous call's lexical scope.
@@ -134,6 +139,59 @@ pub(crate) fn immediate_value(
     reader.read(expression, INPUT_DEPTH, &generics)
 }
 
+/// SVC-13, EXPR-7: read a projection or operation with the ordinary
+/// results the channel walk has already selected, under one reader budget.
+pub(crate) fn composed_value(
+    program: &Program,
+    expression: &Expr,
+    locals: &[(LocalId, Rc<Expr>)],
+    results: &HashMap<*const Expr, Expr>,
+) -> Option<Expr> {
+    let mut reader = Reader::new(program);
+    reader.locals = Some(locals);
+    reader.read_string_helpers = false;
+    reader.composed = Some(results);
+    reader.read(expression, INPUT_DEPTH, &[]).ok()
+}
+
+/// EXPR-13, GEN-5, CTRL-6: read a configured label, including builtin
+/// expressions around configured symbols. Leave other labels to the
+/// source reader and the memoized placement check.
+pub(crate) fn configured_label(
+    program: &Program,
+    expression: &Expr,
+    instance: &[(Location, GenericArgument)],
+) -> Option<Expr> {
+    let mut configured = false;
+    expression.walk(&mut |part| configured |= configured_call(part).is_some());
+    if !configured {
+        return None;
+    }
+    let mut reader = Reader::new(program);
+    reader.read_string_helpers = false;
+    reader.read_configured = true;
+    let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
+    reader.read(expression, INPUT_DEPTH, &generics).ok()
+}
+
+fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
+    let ExprKind::Call {
+        callee,
+        form,
+        arguments,
+        ..
+    } = &expression.kind
+    else {
+        return None;
+    };
+    let operands = match form {
+        Form::Binary(_) => 2,
+        Form::Unary(_) => 1,
+        Form::Named => return None,
+    };
+    (arguments.len() > operands).then_some((callee.declaration()?, arguments))
+}
+
 impl<'a> Reader<'a> {
     pub(crate) fn new(program: &'a Program) -> Self {
         Self {
@@ -145,6 +203,8 @@ impl<'a> Reader<'a> {
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
+            read_configured: false,
+            composed: None,
         }
     }
 
@@ -220,6 +280,17 @@ impl<'a> Reader<'a> {
 
         let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
         self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+        // Node identity distinguishes equal-span expressions in this walk.
+        // No pointer is dereferenced or retained after the read.
+        let expression = self
+            .composed
+            .and_then(|results| results.get(&std::ptr::from_ref(expression)))
+            .unwrap_or(expression);
+        if self.read_configured
+            && let Some((id, arguments)) = configured_call(expression)
+        {
+            return self.configured_result(id, arguments, next, generics);
+        }
         let kind = match &expression.kind {
             ExprKind::Literal(value) => {
                 if let Value::Str(text) = value {
@@ -483,6 +554,94 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// EXPR-13, GEN-7 I8: evaluate the arguments in the caller's instance.
+    /// A single return sees only the implementation's own parameters.
+    fn configured_result(
+        &mut self,
+        id: Declaration,
+        arguments: &[Argument],
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::Unread;
+        if !matches!(
+            self.program.modules[id.0].declarations[id.1].kind,
+            crate::DeclarationKind::Implementation(Role::Value, _)
+        ) || self.reading.contains(&(id, None))
+        {
+            return Err(Unread);
+        }
+        let body = self.callable_body(id, arguments.len())?;
+        let [
+            Stmt::Return {
+                value: Some(result),
+                ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            return Err(Unread);
+        };
+        let locals = self.bind_arguments(arguments, depth, generics)?;
+        self.reading.push((id, None));
+        let read = self.in_local_scope(result, depth, &locals);
+        self.reading.pop();
+        read
+    }
+
+    /// Only a fixed signature with one ordinary argument per parameter
+    /// can be read without instantiation or mutable places (FN-8, FN-15).
+    fn callable_body(
+        &self,
+        (module, declaration): Declaration,
+        arity: usize,
+    ) -> Result<&'a Body, ConstInputFault> {
+        use ConstInputFault::Unread;
+        let owner = &self.program.modules[module];
+        let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+            return Err(Unread);
+        };
+        if !signature.generics.is_empty()
+            || signature.parameters.len() != arity
+            || signature
+                .parameters
+                .iter()
+                .any(|p| p.var || p.reference || p.pack.is_some())
+        {
+            return Err(Unread);
+        }
+        owner
+            .bodies
+            .get(declaration)
+            .and_then(Option::as_ref)
+            .ok_or(Unread)
+    }
+
+    /// UNIT-7: read arguments in the caller before binding them to the
+    /// callee's local IDs. The checked arity is also the slot bound.
+    fn bind_arguments(
+        &mut self,
+        arguments: &[Argument],
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Vec<(LocalId, Rc<Expr>)>, ConstInputFault> {
+        use ConstInputFault::{ReaderLimit, Unread};
+        if arguments.len() > self.steps_left {
+            return Err(ReaderLimit);
+        }
+        let mut locals = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let slot = argument.parameter.ok_or(Unread)?;
+            if argument.pack.is_some()
+                || slot >= arguments.len()
+                || locals.iter().any(|(id, _)| *id == slot)
+            {
+                return Err(Unread);
+            }
+            locals.push((slot, Rc::new(self.read(&argument.value, depth, generics)?)));
+        }
+        Ok(locals)
+    }
+
     /// Read the straight-line string helper of a module constant (UNIT-13).
     /// Calls with effects, mutation, packs or generic bodies stay unread.
     fn string_helper(
@@ -501,23 +660,7 @@ impl<'a> Reader<'a> {
         {
             return Err(Unread);
         }
-        let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-            return Err(Unread);
-        };
-        if !signature.generics.is_empty()
-            || signature.parameters.len() != arguments.len()
-            || signature
-                .parameters
-                .iter()
-                .any(|p| p.var || p.reference || p.pack.is_some())
-        {
-            return Err(Unread);
-        }
-        let body = owner
-            .bodies
-            .get(declaration)
-            .and_then(Option::as_ref)
-            .ok_or(Unread)?;
+        let body = self.callable_body((module, declaration), arguments.len())?;
         let Some((
             Stmt::Return {
                 value: Some(returned),
@@ -549,19 +692,7 @@ impl<'a> Reader<'a> {
         if bindings > self.steps_left {
             return Err(ReaderLimit);
         }
-        let mut locals = Vec::with_capacity(bindings);
-        // Actual arguments belong to the caller. Normalize them before
-        // installing the callee's independent LocalId namespace (UNIT-7).
-        for argument in arguments {
-            let slot = argument.parameter.ok_or(Unread)?;
-            if argument.pack.is_some()
-                || slot >= signature.parameters.len()
-                || locals.iter().any(|(id, _)| *id == slot)
-            {
-                return Err(Unread);
-            }
-            locals.push((slot, Rc::new(self.read(&argument.value, depth, generics)?)));
-        }
+        let mut locals = self.bind_arguments(arguments, depth, generics)?;
         self.reading.push(((module, declaration), None));
         let read = (|| {
             for statement in statements {
@@ -759,6 +890,8 @@ impl<'a> Reader<'a> {
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
+            read_configured: self.read_configured,
+            composed: None,
         };
         let read = scope.read(expression, depth, &[]);
         self.steps_left = scope.steps_left;
@@ -1626,6 +1759,41 @@ mod tests {
     use hgl_source::SourceMap;
 
     use super::*;
+
+    /// FN-8, UNIT-7: a fixed call must supply each parameter slot once.
+    #[test]
+    fn fixed_arguments_require_distinct_unpacked_slots() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add("m.hgl", "module m\nconst V: i64 = 1\n")
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        let constant = unit.constants[unit.scope["V"][0]].as_ref().unwrap();
+        let argument = |parameter, pack| Argument {
+            parameter,
+            pack,
+            value: constant.value.clone(),
+        };
+        let bind = |first| {
+            Reader::new(&program).bind_arguments(
+                &[first, argument(Some(0), None)],
+                INPUT_DEPTH,
+                &[],
+            )
+        };
+        assert!(bind(argument(Some(1), None)).is_ok());
+        for invalid in [
+            argument(None, None),
+            argument(Some(0), None),
+            argument(Some(2), None),
+            argument(Some(1), Some(crate::hir::PackKey::Position(0))),
+        ] {
+            assert_eq!(bind(invalid), Err(ConstInputFault::Unread));
+        }
+    }
 
     /// UNIT-13's bounded helper reads have the same support boundary on
     /// every check; another check must not have prepaid their proof work.

@@ -555,8 +555,10 @@ impl<'a> Typer<'a> {
         // it is held to that. Not where something else was
         // reported of the call (ERR-9), nor where the function has
         // generic parameters this pass does not resolve.
+        // UNIT-10: retain the entire call, including any module alias,
+        // as the typed expression does when looking up this reading.
+        let at = list.at();
         if generics.is_empty() && self.results.diagnostics.len() == reported {
-            let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
             let laws = self.function_laws((module, declaration), &arguments);
             self.requires_met_with_laws(at, (module, declaration), &[], &laws);
         }
@@ -568,7 +570,6 @@ impl<'a> Typer<'a> {
         // OPS-2: a structural `==` that answers a requirement here
         // has an equality for each part (GEN-16), checked once the
         // enclosing candidates are ranked (GEN-5, FN-17).
-        let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let given = given_types(&arguments);
         self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]), &arguments);
         if !self.modes.defer_parts() {
@@ -1311,10 +1312,8 @@ impl<'a> Typer<'a> {
             map,
             pack_types,
         } = with;
-        let at = Location::new(
-            self.env.file,
-            Span::new(call.name.span.start, call.list.span().end),
-        );
+        // UNIT-10, GEN-7: use the same qualified span as the HIR call.
+        let at = call.list.at();
         let takes_pack = call.takes_type_pack();
         // GEN-3 and GEN-10: the callee's `requires` holds with what was
         // resolved, including the separate sequence in each type pack.
@@ -1994,15 +1993,20 @@ impl<'a> Typer<'a> {
             let fit = report.code == hgl_diagnostics::Code::Catalogued(crate::codes::TYPE_MISMATCH);
             arguments.iter().any(|argument| {
                 let given = argument.value.at;
-                // An error at the argument's own span, but a fit, is the
-                // argument call's where that call was rejected, and this
-                // call's where it was not.
-                (site != given
-                    || (!fit
-                        && super::requirements::rejected_call(self.env.program, &argument.value)))
-                    && site.file == given.file
-                    && given.span.start <= site.span.start
-                    && site.span.end <= given.span.end
+                if site.file != given.file
+                    || site.span.start < given.span.start
+                    || given.span.end < site.span.end
+                {
+                    return false;
+                }
+                if fit {
+                    // CTRL-10: the block can recover the expected type
+                    // even when the value supplying it failed to fit.
+                    !argument_result_at(&argument.value, site)
+                } else {
+                    site != given
+                        || super::requirements::rejected_call(self.env.program, &argument.value)
+                }
             })
         };
         if self.results.diagnostics.as_slice()[from..]
@@ -3280,6 +3284,29 @@ pub(super) fn call_pack_bounds(
 #[cfg(test)]
 pub(super) fn count_anonymous_read() {
     tests::ANONYMOUS_READS.with(|count| count.set(count.get() + 1));
+}
+
+/// CTRL-10, EXPR-5: a contextual mismatch can label a block tail
+/// or either arm of an `if`. Earlier statements and errors inside a
+/// nested call are independent of the argument's result (ERR-9).
+fn argument_result_at(mut value: &Expr, site: Location) -> bool {
+    while value.at != site {
+        let Some(branch) = value
+            .kind
+            .branch_values()
+            .into_iter()
+            .flatten()
+            .find(|branch| {
+                branch.at.file == site.file
+                    && branch.at.span.start <= site.span.start
+                    && site.span.end <= branch.at.span.end
+            })
+        else {
+            return false;
+        };
+        value = branch;
+    }
+    true
 }
 
 /// The types of the arguments a call gave, as they stand in the call: what

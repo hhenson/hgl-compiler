@@ -345,6 +345,10 @@ export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
     audit_names<...Ts>(row.cells)
 ```
 
+The last cell holds the amount in minor units. Writing the tuple,
+index and result types on `getitem_` checks that the cell at position
+two is an `i64` ([GEN-8][generics], [GEN-19][generics]).
+
 ```hgl
 test an_audit_row_is_held_in_a_struct {
     let before = Money(currency: "GBP", minor: 150)
@@ -353,7 +357,7 @@ test an_audit_row_is_held_in_a_struct {
         cells: (changed_fields(before, after), after.currency, after.minor),
     )
     assert audit_names(row.cells) == "minor;"
-    assert row.cells[2] == 250
+    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
 }
 ```

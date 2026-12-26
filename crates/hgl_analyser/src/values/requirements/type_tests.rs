@@ -294,7 +294,7 @@ enum Folded {
 
 /// Whether an instance has nothing more to say of `ty`: it names no generic
 /// parameter and no member of a pack, and it is known.
-fn closed(ty: &Type) -> bool {
+pub(super) fn closed(ty: &Type) -> bool {
     !ty.any_part(
         &|part| {
             matches!(

@@ -103,6 +103,14 @@ pub(in crate::values) fn rejected_call(program: &Program, value: &hir::Expr) -> 
     let Some(declaration) = callee.declaration() else {
         return false;
     };
+    // Avoid copying arguments when this site has no rejected reading.
+    if !program.rejected_instances.borrow().iter().any(|call| {
+        call.callee == declaration
+            && call.at.file == value.at.file
+            && call.at.span.start == value.at.span.start
+    }) {
+        return false;
+    }
     let given: Vec<Type> = arguments
         .iter()
         .map(|argument| argument.value.ty.clone())

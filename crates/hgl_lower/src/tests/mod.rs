@@ -119,7 +119,8 @@ pub(super) fn body<'p>(program: &'p Program, path: &str, name: &str) -> &'p Body
         .expect("fixture function has a body")
 }
 
-fn signature<'p>(program: &'p Program, path: &str, name: &str) -> &'p Signature {
+/// Return the signature of a named fixture function.
+pub(super) fn signature<'p>(program: &'p Program, path: &str, name: &str) -> &'p Signature {
     let module = program.module(path).expect("fixture module");
     let Detail::Callable(signature) = &module.details[declaration(module, name)] else {
         panic!("{name} is a function");

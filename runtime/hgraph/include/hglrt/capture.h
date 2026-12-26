@@ -84,6 +84,14 @@ const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result)
 /// CRUN-1: a run without evaluations still starts and stops its children.
 bool lifecycle_only() noexcept;
 
+/// The switch subscribes after its selector starts. Deliver the initial
+/// selection with all readers attached, even for a part with no inputs.
+struct BeginCapture {
+    static constexpr auto name = "hgl.begin_capture";
+    static constexpr bool schedule_on_start = true;
+    static void eval(hgraph::Out<CaptureKey> out) { out.set(i64{1}); }
+};
+
 /// END-10: only a publication ticks. A valid empty designation is a
 /// publication too, while a withdrawal is not.
 template <class S>
@@ -235,7 +243,7 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
 
     template <class... Args>
     static auto ticks(hgraph::Wiring& wiring, bool restart, const Args&... args) {
-        auto pulse = never<CaptureKey>(wiring);
+        auto pulse = hgraph::wire<BeginCapture>(wiring);
         if (restart) {
             ([&] {
                 using Parameter = std::remove_cvref_t<P>;
