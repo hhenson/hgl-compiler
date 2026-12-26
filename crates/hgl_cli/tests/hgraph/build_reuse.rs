@@ -1969,6 +1969,133 @@ fn ninja_stops_when_hgl_is_killed() {
     assert_eq!(ninja.calls(), 2);
 }
 
+/// The result path and command up to its workspace argument.
+const LAUNCHES: [(&str, &str, &[&str]); 2] = [
+    (
+        "run-input",
+        "results/app-demo-app.run.txt",
+        &["run", "--target", "hgraph", "--keep"],
+    ),
+    (
+        "debug-input",
+        "results.txt",
+        &[
+            "build",
+            "--target",
+            "hgraph",
+            "--debug",
+            "--application",
+            "demo.app",
+            "--format",
+            "json",
+            "--out",
+        ],
+    ),
+];
+
+fn check_collision(rejected: Output, source: &Path, app: &Path) {
+    assert_eq!(fs::read(source).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(app).unwrap(), APP.as_bytes());
+    let stderr = text(&rejected.stderr);
+    assert_eq!(rejected.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("would overwrite input"), "{stderr}");
+    assert!(rejected.stdout.is_empty());
+}
+
+/// #3456, RUN-1: neither launch may consume a source as its result file.
+/// Moving the application out of the way restores the ordinary publication.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn application_launches_preserve_both_explicit_inputs() {
+    if !sdk_named() {
+        return;
+    }
+    for (name, result, command) in LAUNCHES {
+        let root = scratch(name);
+        let source = write(&root, "stamped.hgl", SOURCE);
+        let result = format!("out/{result}");
+        let app = write(&root, &result, APP);
+        let invoke = |application: &str| {
+            Command::new(env!("CARGO_BIN_EXE_hgl"))
+                .current_dir(&root)
+                .env(super::common::PROGRESS, "off")
+                .args(command)
+                .args(["out", "stamped.hgl", application])
+                .output()
+                .unwrap()
+        };
+        check_collision(invoke(&result), Path::new(&source), Path::new(&app));
+
+        let moved = root.join("app.hgl");
+        fs::rename(&app, &moved).unwrap();
+        // An unrelated previous result need only be writable.
+        fs::write(&app, "previous result").unwrap();
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o200)).unwrap();
+        let stdout = success(invoke("app.hgl"));
+        if command[0] == "run" {
+            assert!(stdout.contains("Z  51\n"), "{stdout}");
+        } else {
+            let description: Value = serde_json::from_str(&stdout).unwrap();
+            let launch = &description["debugLaunch"];
+            let record = success(super::run_debug_launch(launch));
+            fs::set_permissions(&app, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(
+                record
+                    .lines()
+                    .any(|line| line.starts_with("published ") && line.ends_with("Z 51")),
+                "{record}"
+            );
+            assert_eq!(
+                fs::read(launch["arguments"][0].as_str().unwrap()).unwrap(),
+                record.as_bytes()
+            );
+        }
+        assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+        assert_eq!(fs::read(moved).unwrap(), APP.as_bytes());
+    }
+}
+
+/// #3456: discovery follows a link to the ordinary result. A debugger could
+/// also truncate a hard link to an input. Check before and after stamp reuse.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn application_launches_protect_discovered_inputs_on_reuse() {
+    use std::os::unix::fs::symlink;
+
+    if !sdk_named() {
+        return;
+    }
+    for (name, result, command) in LAUNCHES {
+        let root = scratch(&format!("{name}-discovered"));
+        let ninja = NinjaTrace::new(&root);
+        let source = write(&root, "src/stamped.hgl", SOURCE);
+        let app = root.join("src/app.hgl");
+        if command[0] == "run" {
+            write(&ninja.workspace, result, APP);
+            symlink(format!("../workspace/{result}"), &app).unwrap();
+        } else {
+            write(&root, "src/app.hgl", APP);
+            fs::create_dir_all(&ninja.workspace).unwrap();
+            fs::hard_link(&app, ninja.workspace.join(result)).unwrap();
+        }
+        for _ in 0..2 {
+            let output = ninja
+                .hgl(command)
+                .current_dir(&root)
+                .arg(&ninja.workspace)
+                .arg("src")
+                .output()
+                .unwrap();
+            check_collision(output, Path::new(&source), &app);
+            assert_eq!(
+                fs::read(ninja.workspace.join(result)).unwrap(),
+                APP.as_bytes()
+            );
+            assert_eq!(ninja.calls(), 1, "only the cold build calls Ninja");
+        }
+    }
+}
+
 /// The new debug command builds the requested workspace and reports an
 /// executable with HGL line mappings for its debugger (RUN-1).
 #[test]

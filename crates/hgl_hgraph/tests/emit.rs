@@ -109,6 +109,8 @@ mod sources;
 mod struct_names;
 #[path = "emit/struct_templates.rs"]
 mod struct_templates;
+#[path = "emit/trace_bindings.rs"]
+mod trace_bindings;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
@@ -158,6 +160,20 @@ fn emit(files: &[(&str, &str)]) -> Emitted {
 /// names.
 fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted {
     emit_named(files, provides, false)
+}
+
+/// The C++ unit for module `m` when the runtime supports the whole program.
+#[track_caller]
+fn module(text: &str) -> String {
+    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    emitted
+        .output
+        .files
+        .into_iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the module is written")
+        .text
 }
 
 /// [`emit_with`], where `named` gives the target the files' names, so that
