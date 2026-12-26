@@ -1,9 +1,8 @@
 # Parser
 
-Hand-written recursive descent: one function for each production, named
-after it. The result is a `rowan` tree that is lossless (its text is the
-source text, whitespace and comments included) and total (any tokens give a
-tree; what fits nowhere is kept in an `Error` node, with a diagnostic).
+The recursive descent parser has one hand-written function per production,
+named after it. Parsing is total (any token list gives a `rowan` tree) and
+lossless (its text is the source text, whitespace and comments included).
 `hgl tree` prints it.
 
 An error for something a line break cut short points just after the last
@@ -14,6 +13,12 @@ The grammar functions do not build the tree. They record events ("a node
 starts", "the next token", "the node ends") and one function replays them
 into the tree. That keeps whitespace and comments out of the grammar, and
 lets the parser try a reading and take it back by cutting the list short.
+
+When the parser recovers from a syntax error, it keeps the tokens it skips
+in an `Error` node. Lexer errors can appear outside those nodes. In
+`let a = b \ + c`, the lexer reports the stray backslash (LEX-26) and
+returns an `Unknown` token. The grammar skips it. Event replay adds it
+as trivia to the open node, here the `BinaryExpr`.
 
 A documentation comment directly before a declaration it can document is
 the first token of that declaration's node (SDOC-1). All other whitespace
@@ -55,19 +60,26 @@ After an operand a `.` reaches into it, on the same line or the next, so
 no statement begins with `.member`. Which enum it names is the analyser's
 to say.
 
-The name of a type is a reserved word, and a reserved word names no
-parameter, local, function or type. Any reserved word is read as a member
-name and as the label of an argument, where it cannot be taken for what
-it reserves (LEX-9): `quote.date`, a field called `list`, `outcome.error`,
-`order.if`.
+A reserved word cannot name a parameter, local, function or type. It can
+name a member or label an argument (LEX-9), as in `quote.date`, a field
+called `list`, `outcome.error` or `order.if`.
+
+`Type` is contextual (LEX-10). Both `fn value(Type: i64) -> i64 => Type`
+and `struct Type { count: i64 }` parse. The analyser allows the value
+parameter but rejects the struct name. TYPE-18 reserves `Type` for the
+descriptor type in type declarations and type parameters.
 
 ## Generic arguments or comparison
 
-In an expression, `name <` opens generic arguments or is a comparison.
-GEN-14 decides by what `name` resolves to, which only the analyser knows.
-The parser keeps both readings when both parse (#1446).
+In an expression, `<` after a name can open generic arguments or compare
+values. In `route(13, action: same<i64>)`, the parser reads `same<i64>`
+as a `FunctionReference` (FN-17d). No call follows the generic arguments
+and the closing `>` has no right operand for a comparison.
 
-- The generic reading requires attached angle and call delimiters
+When a constructor and comparisons both parse, the parser keeps both
+readings for the analyser to resolve by name (GEN-14, #1446).
+
+- The constructor reading requires attached angle and call delimiters
   (LEX-27). The comparison reading requires expressions over the same
   tokens. A single possible reading stands on its own, as in
   `Box<i64>(value: 7)` or `a < b > (c)`.
@@ -85,8 +97,10 @@ The parser keeps both readings when both parse (#1446).
 
 The language is exactly GEN-14; only the stage that applies it differs.
 
-A bare name as a generic argument, as in `list<T, N>`, is read as a type.
-Whether it names a type or a constant is also the analyser's to say.
+For a bare name like `T` in `Box<T>`, the parser tries a type first.
+The analyser decides whether `T` names a type or a constant. In
+`list<T, N>` the parser reads `T` as the element type and `N` as a size
+expression.
 
 ## A slice or a qualified name
 
@@ -122,9 +136,10 @@ TYPE-12 and TYPE-14.
 | Nesting of expressions, types, blocks and constraints | 100 | `--nesting-limit` | The parser's own call depth |
 | Depth of the tree | 500 | `--tree-depth-limit` | The call depth of anything that walks the tree, and of freeing it |
 
-Past either the parser reports `syntax.nesting_limit` and goes on; a tree
-is never deeper than the second. An `else if` ladder and a chain such as
-`a + b + ...` count towards the second only. The language sets no limit.
+Past either limit the parser reports `syntax.nesting_limit` and goes on.
+The tree depth limit has an effective minimum of one. Even at zero the
+parser builds the root. An `else if` ladder and a chain such as
+`a + b + ...` count only towards tree depth. The language sets no limit.
 These are the compiler's and the caller sets them (`hgl_parser::Limits`):
 configurable, starting from these defaults (owner decision, 2026-11-14).
 
