@@ -1,10 +1,11 @@
 //! #3530. Constant-rate, ordered carrier with virtual time.
-use hgl_net::mux::{Event, Fill, HEADER, Mux, Offer, Settings, Size};
+use hgl_net::mux::{ABORT_BYTES, Event, Fill, HEADER, Mux, Offer, Settings, Size, record_channel};
 use hgl_net::{ChannelId, ProcessId, SessionId, Time};
 use std::collections::VecDeque;
 use std::time::Duration;
 
 const NOW: Time = Time(Duration::ZERO);
+const REASON: [u8; ABORT_BYTES] = [0xff, 0, 42, 1, 2, 3, 4, 5, 6, 0x80];
 
 fn pair(s: Settings) -> (Mux, Mux) {
     let make = |a, b| Mux::new(s, SessionId(9), ProcessId(a), ProcessId(b)).unwrap();
@@ -876,15 +877,15 @@ fn abort_discards_only_the_incomplete_transfer_at_zero_credit() {
     let prefix = undrained(&mut a, x, 8, 3);
     a.drained(NOW, 1).unwrap();
     idle(&mut a);
-    a.abort(NOW, x).unwrap();
+    a.abort(NOW, x, REASON).unwrap();
     assert!(a.ready(NOW, x).is_err());
-    let mut end = [0; HEADER];
-    assert_eq!(a.poll(NOW, &mut end, |_, _| panic!()), Ok(Some(HEADER)));
-    assert_eq!(a.queued(), prefix.len() - 1 + HEADER);
+    let mut end = [0; HEADER + ABORT_BYTES];
+    assert_eq!(a.poll(NOW, &mut end, |_, _| panic!()), Ok(Some(end.len())));
+    assert_eq!(a.queued(), prefix.len() - 1 + end.len());
     assert!(b.receive(NOW, &end).is_err());
     checked(&mut b, &prefix, Event::Data(x, &[3; 8]));
     assert_eq!(b.reserved(), 16 + 36);
-    checked(&mut b, &end, Event::Aborted(x));
+    checked(&mut b, &end, Event::Aborted(x, REASON));
     assert_eq!(b.reserved(), 16);
     assert!(b.release(NOW, x).is_err());
     a.drained(NOW, a.queued()).unwrap();
@@ -1057,15 +1058,15 @@ fn crossed_offers_and_an_unsubmitted_abort_return_reply_space() {
     exchange(&mut a, &mut b, Event::Offered(x, req));
     exchange(&mut b, &mut a, Event::Granted(x));
     a.ready(NOW, x).unwrap();
-    a.abort(NOW, x).unwrap();
-    exchange(&mut a, &mut b, Event::Aborted(x));
+    a.abort(NOW, x, REASON).unwrap();
+    exchange(&mut a, &mut b, Event::Aborted(x, REASON));
     exchange(&mut b, &mut a, Event::Closed(x));
     let y = sized(&mut a, &mut b);
     a.offer(NOW, y, req).unwrap();
     assert_eq!(a.reserved(), 12);
-    a.abort(NOW, y).unwrap();
+    a.abort(NOW, y, REASON).unwrap();
     assert_eq!(a.reserved(), 0);
-    exchange(&mut a, &mut b, Event::Aborted(y));
+    exchange(&mut a, &mut b, Event::Aborted(y, REASON));
     exchange(&mut b, &mut a, Event::Closed(y));
     idle(&mut a);
 }
@@ -1113,4 +1114,110 @@ fn a_mebibyte_crosses_a_64_kib_window() {
     b.release(NOW, id).unwrap();
     exchange(&mut b, &mut a, Event::Released(id));
     assert_eq!(b.reserved(), 0);
+}
+
+// #3546. The outer writer needs the same channel for data and its controls.
+// Start at the higher peer so the first channel differs from the serial.
+#[test]
+fn record_channel_routes_data_controls_and_heartbeat() {
+    let (mut a, mut b) = pair(small());
+    let id = b.open(NOW).unwrap();
+    let open = control(&mut b, NOW).unwrap();
+    assert_eq!(record_channel(&open), Ok(id));
+    for cut in 0..HEADER {
+        assert_eq!(record_channel(&open[..cut]), Err(hgl_net::Error::Short));
+    }
+    assert_eq!(a.receive(NOW, &open), Ok(Event::Opened(id)));
+    let ack = control(&mut a, NOW).unwrap();
+    assert_eq!(record_channel(&ack), Ok(id));
+    assert_eq!(b.receive(NOW, &ack), Ok(Event::Accepted(id)));
+    a.ready(NOW, id).unwrap();
+    let msg = data(&mut a, id, b"route", false);
+    assert_eq!(record_channel(&msg), Ok(id));
+    assert_eq!(b.receive(NOW, &msg), Ok(Event::Data(id, b"route")));
+    b.taken(NOW, id, 5).unwrap();
+    b.heartbeat(NOW).unwrap();
+    b.close(NOW, id).unwrap();
+    for (channel, expected) in [
+        (id, Event::Credit(id)),
+        (ChannelId(0), Event::Heartbeat),
+        (id, Event::Closed(id)),
+    ] {
+        let record = control(&mut b, NOW).unwrap();
+        assert_eq!(record_channel(&record), Ok(channel));
+        assert_eq!(a.receive(NOW, &record), Ok(expected));
+    }
+}
+
+// #3530.5–6, #3532. A raw sender can replace an unsent close at zero
+// credit. Charge all ten opaque bytes, and require them before ending.
+#[test]
+fn raw_abort_keeps_the_first_payload_through_partial_writes() {
+    let h = HEADER + ABORT_BYTES;
+    let s = Settings {
+        block_bytes: h,
+        control_bytes: h,
+        queue_bytes: 2 * h,
+        window: 10,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    let id = connect(&mut a, &mut b);
+    a.ready(NOW, id).unwrap();
+    let prefix = undrained(&mut a, id, 10, 7);
+    let other = a.open(NOW).unwrap();
+    let mut open = [0; HEADER];
+    assert_eq!(a.poll(NOW, &mut open, |_, _| panic!()), Ok(Some(HEADER)));
+    a.close(NOW, id).unwrap();
+    a.abort(NOW, id, REASON).unwrap();
+    a.abort(NOW, id, [0; 10]).unwrap();
+    let mut out = [0; HEADER + ABORT_BYTES];
+    // One byte short in the writer, then one byte short in the output slice.
+    a.drained(NOW, HEADER - 1).unwrap();
+    assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(None));
+    a.drained(NOW, 1).unwrap();
+    assert_eq!(
+        a.poll(NOW, &mut out[..h - 1], |_, _| panic!()),
+        Err(hgl_net::Error::Short)
+    );
+    assert_eq!(a.queued(), h);
+    assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(h)));
+    assert_eq!(a.queued(), s.queue_bytes);
+    assert_eq!(record_channel(&out), Ok(id));
+    a.drained(NOW, 1).unwrap();
+    assert_eq!(a.queued(), 2 * h - 1);
+    assert!(b.receive(NOW, &out).is_err());
+    checked(&mut b, &prefix, Event::Data(id, &[7; 10]));
+    checked(&mut b, &open, Event::Opened(other));
+    let mut invalid = out;
+    invalid[HEADER - 1] = 9;
+    assert!(b.receive(NOW, &invalid[..h - 1]).is_err());
+    invalid[HEADER - 1] = 11;
+    assert!(b.receive(NOW, &invalid).is_err());
+    checked(&mut b, &out, Event::Aborted(id, REASON));
+    a.drained(NOW, 2 * h - 1).unwrap();
+    exchange(&mut b, &mut a, Event::Accepted(other));
+    exchange(&mut b, &mut a, Event::Closed(id));
+    idle(&mut a);
+}
+
+// #3530.5. Check the abort budget before withdrawing the channel.
+#[test]
+fn insufficient_abort_space_leaves_raw_work_ready() {
+    for s in [
+        small(),
+        Settings {
+            control_bytes: HEADER + ABORT_BYTES - 1,
+            ..assembly()
+        },
+    ] {
+        let (mut a, mut b) = pair(s);
+        let x = connect(&mut a, &mut b);
+        a.ready(NOW, x).unwrap();
+        assert!(a.abort(NOW, x, REASON).is_err());
+        assert_eq!(
+            b.receive(NOW, &data(&mut a, x, b"still", false)),
+            Ok(Event::Data(x, b"still"))
+        );
+    }
 }

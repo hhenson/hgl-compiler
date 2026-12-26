@@ -49,8 +49,28 @@ use crate::wire::Reader;
 use crate::{ChannelId, Error, ProcessId, SessionId, Time};
 use std::collections::{BTreeMap, VecDeque};
 
-/// Fixed record prefix. Offers append three u32 fields, data appends its bytes.
+/// Fixed record prefix. Offers append three u32 fields. Data and abort append bytes.
 pub const HEADER: usize = 1 + 8 + 8 + 8 + 4;
+
+/// Opaque bytes carried by an abort (#3532). Their meaning belongs to its owner.
+pub const ABORT_BYTES: usize = 10;
+
+fn prefix(r: &mut Reader<'_>) -> Result<(u8, SessionId, u64, ChannelId), Error> {
+    Ok((r.u8()?, SessionId(r.u64()?), r.u64()?, ChannelId(r.u64()?)))
+}
+
+/// Read the channel to put on the outer message for a [Mux::poll] record
+/// (#3546). A heartbeat uses channel zero. Only [Mux::receive] validates
+/// incoming traffic and changes session state.
+///
+/// # Errors
+/// [Error::Short] for any incomplete fixed prefix.
+pub fn record_channel(record: &[u8]) -> Result<ChannelId, Error> {
+    let mut r = Reader::new(record);
+    let (_, _, _, id) = prefix(&mut r)?;
+    r.u32()?;
+    Ok(id)
+}
 
 const OPEN: u8 = 1;
 const DATA: u8 = 2;
@@ -66,6 +86,14 @@ const GRANT: u8 = 11;
 const REFUSE: u8 = 12;
 const LAST: u8 = 13;
 const RELEASE: u8 = 14;
+
+fn control_extra(kind: u8) -> usize {
+    match kind {
+        OFFER => Offer::EXTRA,
+        ABORT => ABORT_BYTES,
+        _ => 0,
+    }
+}
 
 mod transfer;
 use transfer::Slot;
@@ -122,6 +150,10 @@ impl Settings {
     fn payload(self) -> usize {
         self.block_bytes.saturating_sub(self.header())
     }
+
+    fn fits_control(self, extra: usize) -> bool {
+        self.control_bytes >= self.header().saturating_add(extra) && self.payload() >= extra
+    }
 }
 
 /// Result of filling one channel's borrowed output slice.
@@ -142,8 +174,9 @@ pub enum Event<'a> {
     Accepted(ChannelId),
     /// This open was refused on this end or by the peer. The number is spent.
     Rejected(ChannelId),
-    /// The channel ended early. Discard partial assembly, keep complete deliveries.
-    Aborted(ChannelId),
+    /// Discard partial assembly, keep complete deliveries and pass the opaque
+    /// payload to the channel owner.
+    Aborted(ChannelId, [u8; ABORT_BYTES]),
     /// Space reserved locally. Limit the decoder to the offered decoded bytes.
     Offered(ChannelId, Offer),
     /// The peer's offer was declined. Do not allocate any assembly.
@@ -177,7 +210,7 @@ enum Opening {
 struct Channel {
     opening: Opening,
     slot: Option<Slot>,
-    aborting: bool,
+    abort: Option<[u8; ABORT_BYTES]>,
     wants: bool,
     send: u32,
     // Includes bytes taken but not yet credited back on the wire.
@@ -197,7 +230,7 @@ impl Channel {
                 Opening::Remote
             },
             slot: sized.then(Slot::default),
-            aborting: false,
+            abort: None,
             wants: false,
             send,
             received: 0,
@@ -294,8 +327,7 @@ impl Mux {
 
     fn admit(&mut self, id: ChannelId, local: bool, sized: bool) -> bool {
         let space = if sized {
-            self.s.control_bytes >= self.s.header().saturating_add(Offer::EXTRA)
-                && self.s.payload() >= Offer::EXTRA
+            self.s.fits_control(Offer::EXTRA)
         } else {
             self.s.receive_bytes - self.reserved() >= 2 * u64::from(self.s.window)
         };
@@ -409,16 +441,26 @@ impl Mux {
     /// # Errors
     /// Unknown channel.
     pub fn close(&mut self, _now: Time, id: ChannelId) -> Result<(), Error> {
-        self.stop(id, false)
+        self.stop(id, None)
     }
 
     /// Drop unsent fragments and end after the committed prefix, even at zero
     /// credit. The peer discards incomplete work and acknowledges with close.
+    /// The first queued payload wins. Allow HEADER + ABORT_BYTES plus the
+    /// envelope in both the block and the reserved control budget.
     ///
     /// # Errors
-    /// Unknown channel or a close has already been submitted.
-    pub fn abort(&mut self, _now: Time, id: ChannelId) -> Result<(), Error> {
-        self.stop(id, true)
+    /// Insufficient control capacity, unknown channel or already closed.
+    pub fn abort(
+        &mut self,
+        _now: Time,
+        id: ChannelId,
+        payload: [u8; ABORT_BYTES],
+    ) -> Result<(), Error> {
+        if !self.s.fits_control(ABORT_BYTES) {
+            return Err(Error::Unexpected("abort capacity"));
+        }
+        self.stop(id, Some(payload))
     }
 
     fn withdraw(&mut self, id: ChannelId) {
@@ -428,14 +470,14 @@ impl Mux {
         }
     }
 
-    fn stop(&mut self, id: ChannelId, abort: bool) -> Result<(), Error> {
+    fn stop(&mut self, id: ChannelId, abort: Option<[u8; ABORT_BYTES]>) -> Result<(), Error> {
         let c = self.channel(id)?;
-        if abort && c.sent_close {
+        if abort.is_some() && c.sent_close {
             return Err(Error::Unexpected("already closed"));
         }
-        if !c.closing || (abort && !c.aborting) {
+        if !c.closing || (abort.is_some() && c.abort.is_none()) {
             c.closing = true;
-            c.aborting |= abort;
+            c.abort = abort;
             c.wants = false;
             let open = c.opening == Opening::Open;
             if let Some(slot) = &mut c.slot {
@@ -444,11 +486,11 @@ impl Mux {
             }
             self.withdraw(id);
             if open {
-                if abort {
+                if abort.is_some() {
                     self.controls.retain(|&entry| entry != (CLOSE, id));
                 }
                 self.controls
-                    .push_back((if abort { ABORT } else { CLOSE }, id));
+                    .push_back((if abort.is_some() { ABORT } else { CLOSE }, id));
             }
         }
         Ok(())
@@ -496,7 +538,7 @@ impl Mux {
         let c = self.channel(id)?;
         c.opening = Opening::Open;
         if c.closing {
-            let kind = if c.aborting { ABORT } else { CLOSE };
+            let kind = if c.abort.is_some() { ABORT } else { CLOSE };
             self.controls.push_back((kind, id));
         } else if c.eligible() {
             self.ready.push_back(id);
@@ -519,10 +561,14 @@ impl Mux {
                 return Ok(n);
             }
             CLOSE | ABORT => {
+                if let Some(payload) = c.abort {
+                    out[HEADER..HEADER + ABORT_BYTES].copy_from_slice(&payload);
+                }
                 c.sent_close = true;
                 if c.peer_closed {
                     self.channels.remove(&id);
                 }
+                return Ok(control_extra(kind) as u32);
             }
             _ => return Err(Error::Unexpected("control")),
         }
@@ -558,13 +604,12 @@ impl Mux {
             if let Some(&(kind, id)) = self.controls.front()
                 && (self.ready.is_empty() || self.streak < self.s.control_burst)
             {
-                if kind == OFFER {
-                    if room < self.s.header().saturating_add(Offer::EXTRA) {
-                        return Ok(None);
-                    }
-                    if out.len() < HEADER + Offer::EXTRA {
-                        return Err(Error::Short);
-                    }
+                let extra = control_extra(kind);
+                if room < self.s.header().saturating_add(extra) {
+                    return Ok(None);
+                }
+                if out.len() < HEADER + extra {
+                    return Err(Error::Short);
                 }
                 self.controls.pop_front();
                 if !self.ready.is_empty() {
@@ -631,8 +676,7 @@ impl Mux {
         let size = HEADER
             + match kind {
                 DATA | LAST => value as usize,
-                OFFER => Offer::EXTRA,
-                _ => 0,
+                _ => control_extra(kind),
             };
         self.queued += size + self.s.envelope_bytes;
         size
@@ -646,10 +690,7 @@ impl Mux {
     pub fn receive<'a>(&mut self, now: Time, bytes: &'a [u8]) -> Result<Event<'a>, Error> {
         self.live()?;
         let mut r = Reader::new(bytes);
-        let kind = r.u8()?;
-        let session = SessionId(r.u64()?);
-        let serial = r.u64()?;
-        let id = ChannelId(r.u64()?);
+        let (kind, session, serial, id) = prefix(&mut r)?;
         if session != self.session || Some(serial) != self.rx.checked_add(1) {
             return Err(Error::Unexpected("session or serial"));
         }
@@ -672,6 +713,24 @@ impl Mux {
             } else {
                 Event::Data(id, data)
             }
+        } else if matches!(kind, CLOSE | ABORT) {
+            let extra = control_extra(kind);
+            let bytes = r.bytes(extra.min(self.s.block_bytes - HEADER) as u32)?;
+            r.end()?;
+            let end = if kind == ABORT {
+                let payload = bytes
+                    .try_into()
+                    .map_err(|_| Error::Malformed("abort payload"))?;
+                Event::Aborted(id, payload)
+            } else {
+                Event::Closed(id)
+            };
+            self.peer_channel(id)?.peer_closed = true;
+            self.close(now, id)?;
+            if self.channel(id)?.sent_close {
+                self.channels.remove(&id);
+            }
+            end
         } else if kind == OFFER {
             let offer = Offer::parse(r)?;
             self.receive_offer(id, offer)?
@@ -706,18 +765,6 @@ impl Mux {
                         self.ready.push_back(id);
                     }
                     Event::Credit(id)
-                }
-                CLOSE | ABORT if value == 0 => {
-                    self.peer_channel(id)?.peer_closed = true;
-                    self.close(now, id)?;
-                    if self.channel(id)?.sent_close {
-                        self.channels.remove(&id);
-                    }
-                    if kind == ABORT {
-                        Event::Aborted(id)
-                    } else {
-                        Event::Closed(id)
-                    }
                 }
                 BEAT if id.0 == 0 && value == 0 => Event::Heartbeat,
                 _ => return Err(Error::Malformed("mux control")),
@@ -789,6 +836,7 @@ mod tests {
             assert!(a.open(now).is_err());
             let mut out = [0; HEADER];
             assert_eq!(a.poll(now, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
+            assert_eq!(record_channel(&out), Ok(id));
             assert_eq!(b.receive(now, &out), Ok(Event::Opened(id)));
             assert_eq!(b.next_peer, None);
             a.heartbeat(now).unwrap();
