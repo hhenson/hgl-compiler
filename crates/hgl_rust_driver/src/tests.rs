@@ -287,6 +287,15 @@ fn the_manifests_name_every_package_and_its_place() {
         let member = member.as_str().unwrap();
         let manifest: toml::Table = read(&format!("{member}/Cargo.toml")).parse().unwrap();
         let name = manifest["package"]["name"].as_str().unwrap().to_string();
+        // #3580: Cargo must recognise the benchmark switch in the engine's
+        // carried sources. It has no dependencies and is off by default.
+        if member == "runtime/engine" {
+            let features = manifest["features"].as_table().unwrap();
+            assert_eq!(features.len(), 1);
+            assert!(features["table-reads"].as_array().unwrap().is_empty());
+        } else {
+            assert!(!manifest.contains_key("features"), "{name}");
+        }
         let generated = !member.starts_with("runtime/");
         // Only the carried crates say which Rust they need.
         let package = manifest["package"].as_table().unwrap();
