@@ -193,6 +193,7 @@ impl BuildSession {
         debug: bool,
         clean: bool,
         jobs: Option<NonZeroUsize>,
+        no_pch: bool,
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
         let cache = build::cache()?;
@@ -216,7 +217,7 @@ impl BuildSession {
             // summaries on standard output stay clean.
             eprintln!("hgl: {warning}");
         }
-        let found = Toolchain::from_hgraph(hgraph, debug, interrupt);
+        let found = Toolchain::from_hgraph(hgraph, debug, no_pch, interrupt);
         interrupt.check()?;
         let toolchain = match found {
             Ok(toolchain) => toolchain,

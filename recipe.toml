@@ -89,7 +89,9 @@ paths = [
     "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",
     "crates/hgl_value_rules/**",
 ]
-env = { RUST_TEST_THREADS = "1" }
+# Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
+# does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
+env = { RUST_TEST_THREADS = "1", CARGO_PROFILE_DEV_STRIP = "none" }
 # The first build in a new Cargo home has nothing to read offline. On macOS the builder has
 # fetched already, and Cargo needs no network to see that.
 run = "cargo fetch --locked && cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
@@ -144,6 +146,8 @@ name = "test-programs"
 run = '''
 set -eu
 python3 -B scripts/tests/test_run_test_programs.py
+python3 -B scripts/tests/test_check_hgraph_sdk.py
+python3 -B scripts/tests/test_packed_sdk.py
 cp scripts/pack/packed-rustc "$HGL_AI_BUILD_DIR/packed-rustc"
 
 cp scripts/pack/keep-doc-test "$HGL_AI_BUILD_DIR/keep-doc-test"

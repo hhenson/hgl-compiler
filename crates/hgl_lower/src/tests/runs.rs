@@ -309,9 +309,7 @@ fn a_refused_run_prints_its_reason() {
     let printed = Printer::new(&program).plan(&refused);
     let at = format!(
         "@{}:{}..{}",
-        plan.at.file.index(),
-        plan.at.span.start,
-        plan.at.span.end
+        plan.at.file, plan.at.span.start, plan.at.span.end
     );
     assert_eq!(printed, format!("run unwritten(EVAL_TARGET {at})\n"));
 }

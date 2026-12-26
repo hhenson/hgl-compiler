@@ -907,6 +907,49 @@ fn a_missing_comprehension_entry_keeps_the_domain_in_the_enclosing_scope() {
     drop(program);
 }
 
+/// UNIT-1, UNIT-11: core's file, header and owner identities are independent
+/// of both the number of user files and the path order of their modules.
+#[test]
+fn supplied_core_has_fixed_headers_and_owners() {
+    let identities = |inputs: &[(&str, &str)]| {
+        let mut sources = SourceMap::new();
+        let mut files: Vec<_> = inputs
+            .iter()
+            .map(|&(name, text)| sources.add(name, text).unwrap())
+            .collect();
+        for (name, text) in crate::CORE_FILES {
+            files.push(sources.add_supplied(name, text).unwrap());
+        }
+        let mut diagnostics = Diagnostics::new();
+        let program = analyse_files(&sources, &files, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let store = &program.body_tree;
+        let mut ids = Vec::new();
+        for (index, (name, _)) in crate::CORE_FILES.iter().enumerate() {
+            let file = files[inputs.len() + index];
+            assert_eq!(file.supplied_index(), Some(index));
+            let header = store.file_index(file).unwrap();
+            assert_eq!(header, index);
+            assert_eq!(sources.file(file).name(), *name);
+            let owners: Vec<_> = store
+                .owners
+                .iter()
+                .filter(|body| body.key.file as usize == header)
+                .map(|body| {
+                    let site = body.sites.at(Location::new(file, body.span())).unwrap();
+                    (body.span(), site.owner)
+                })
+                .collect();
+            ids.push((file, header, owners));
+        }
+        assert!(ids.iter().any(|(_, _, owners)| !owners.is_empty()));
+        ids
+    };
+    let z = ("z.hgl", "module z\nstruct Last {}\n");
+    let aaa = ("aaa.hgl", "module aaa\nstruct First {}\n");
+    assert_eq!(identities(&[z]), identities(&[z, aaa]));
+}
+
 #[test]
 fn core_builds_and_verifies() {
     let mut sources = SourceMap::new();

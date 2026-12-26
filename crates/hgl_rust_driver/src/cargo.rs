@@ -70,10 +70,15 @@ fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
         .args(["--message-format", "json", "--target-dir"])
         .arg(directory.join("target"))
         .args(OWN_BUILD_DIRECTORY)
-        // Flags for the user's own crates: with `panic=abort` among them the
-        // engine does not compile.
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+        // We run the executable here, and the engine needs unwinding.
+        .args([
+            "--target",
+            "host-tuple",
+            "--config",
+            "profile.dev.panic='unwind'",
+        ])
+        // Even empty, the highest-priority flags mask Cargo's build and target flags.
+        .env("CARGO_ENCODED_RUSTFLAGS", "");
     if let Some(jobs) = jobs {
         command.args(["--jobs", &jobs.to_string()]);
     }
@@ -112,8 +117,14 @@ impl Said {
                     } else {
                         said.compiled += 1;
                     }
-                    if message["target"]["name"] == PROGRAM {
-                        said.executable = message["executable"].as_str().map(PathBuf::from);
+                    let target = &message["target"];
+                    if target["name"] == PROGRAM
+                        && target["kind"]
+                            .as_array()
+                            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
+                        && let Some(executable) = message["executable"].as_str()
+                    {
+                        said.executable = Some(PathBuf::from(executable));
                     }
                 }
                 Some("compiler-message") if message["message"]["level"] == "error" => {
@@ -283,12 +294,90 @@ mod tests {
         assert_eq!(arguments[..2], ["build", "--offline"]);
         assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
         assert!(arguments.windows(2).any(|two| two == OWN_BUILD_DIRECTORY));
-        let removed: Vec<_> = command
-            .get_envs()
-            .filter(|(_, set)| set.is_none())
-            .collect();
-        assert_eq!(removed.len(), 2);
+        assert!(
+            arguments
+                .windows(2)
+                .any(|two| two == ["--target", "host-tuple"])
+        );
+        assert!(
+            arguments
+                .windows(2)
+                .any(|two| two == ["--config", "profile.dev.panic='unwind'"])
+        );
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "CARGO_ENCODED_RUSTFLAGS" && value.is_some_and(|flags| flags.is_empty())
+        }));
         assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+    }
+
+    #[test]
+    fn a_library_artifact_cannot_replace_the_program_executable() {
+        let messages = r#"{"reason":"compiler-artifact","target":{"name":"hgl_program","kind":["bin"]},"executable":"program"}
+{"reason":"compiler-artifact","target":{"name":"hgl_program","kind":["lib"]},"executable":null}
+"#;
+        let said = Said::read(messages, "");
+        assert_eq!(said.executable, Some(PathBuf::from("program")));
+        let library_only = messages
+            .lines()
+            .last()
+            .unwrap()
+            .replace("null", r#""library""#);
+        assert_eq!(Said::read(&library_only, "").executable, None);
+    }
+
+    /// Both the environment and ancestor configuration can set options
+    /// that would stop the locally launched program from building or running.
+    #[test]
+    #[ignore = "needs Cargo, which builds a crate"]
+    fn cargo_builds_for_the_host_with_unwinding_despite_ambient_settings() {
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path().join("workspace");
+        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::write(
+            directory.join("Cargo.toml"),
+            "[package]\nname = \"hgl_program\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            directory.join("src/main.rs"),
+            "#[cfg(not(panic = \"unwind\"))] compile_error!(\"unwinding required\");\nfn main() {}\n",
+        )
+        .unwrap();
+        fs::create_dir(scratch.path().join(".cargo")).unwrap();
+        fs::write(
+            scratch.path().join(".cargo/config.toml"),
+            r#"[build]
+target = "not-a-target"
+rustflags = ["--invalid-build-flag"]
+
+[target.'cfg(all())']
+rustflags = ["--invalid-target-flag"]
+
+[profile.dev]
+panic = "abort"
+"#,
+        )
+        .unwrap();
+        for by_variable in [false, true] {
+            let mut command = command(&directory, None);
+            if by_variable {
+                command
+                    .env("CARGO_BUILD_TARGET", "also-not-a-target")
+                    .env("CARGO_BUILD_RUSTFLAGS", "--invalid-env-build-flag")
+                    .env("CARGO_PROFILE_DEV_PANIC", "abort")
+                    .env("RUSTFLAGS", "--invalid-env-flag");
+            }
+            let output = command.output().unwrap();
+            let printed = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{printed}");
+            let said = Said::read(&String::from_utf8_lossy(&output.stdout), &printed);
+            assert!(
+                Command::new(said.executable.unwrap())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
     }
 
     /// A build directory that the user shares between workspaces, by the

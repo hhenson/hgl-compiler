@@ -60,8 +60,7 @@ impl SourcePath {
 /// The tree of each source file of a program, by its [`FileId`].
 #[derive(Clone, Debug, Default)]
 pub struct SourceTrees {
-    /// The inputs' trees in discovery order. The inputs are the first
-    /// files a program's source map gets, so an index is a file's.
+    /// Only user files have entries, in discovery order.
     trees: Vec<Option<Arc<Tree>>>,
 }
 
@@ -76,6 +75,9 @@ impl SourceTrees {
     /// The tree `file` was found in: none for a file under a root given
     /// on the command line, or for one the compiler supplied (UNIT-11).
     pub fn tree(&self, file: FileId) -> Option<&Tree> {
+        if file.supplied_index().is_some() {
+            return None;
+        }
         self.trees.get(file.index())?.as_deref()
     }
 

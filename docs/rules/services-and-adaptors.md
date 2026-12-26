@@ -310,7 +310,7 @@ lowering: partial
 
 - Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls.
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
-- An unmade adaptor or graph retains conditions known from its generic arguments (EXPR-6, EXPR-7, GEN-8) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
+- An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
 - Left: a dependence that only the building of the graph decides (local `services.wired_timing`, #2592).
 
 hgraph: done

@@ -408,6 +408,19 @@ impl Program {
             .position(|module| module.path == Program::CORE)
     }
 
+    /// UNIT-1, UNIT-14: the module or application path and optional
+    /// `#part` uniquely name a file independently of input order.
+    /// A file outside every module and application has no name.
+    pub fn file_name(&self, file: FileId) -> Option<String> {
+        self.modules.iter().find_map(|module| {
+            let source = module.files.iter().find(|source| source.file == file)?;
+            Some(match &source.part {
+                Some(part) => format!("{}#{part}", module.path),
+                None => module.path.clone(),
+            })
+        })
+    }
+
     /// The source file (text and line table) for `file`, when `file` was
     /// among the analysed inputs.
     pub fn source(&self, file: FileId) -> Option<&hgl_source::SourceFile> {

@@ -63,11 +63,13 @@ values names it: its transpiler writes graphs, and tests of bare `eval`s with th
   fetched. The driver writes the manifests.
 - **Place.** `--keep DIR`, or a directory for the program's roots under
   `hgl-rust` in the cache that hgraph's builds use (`HGL_NATIVE_CACHE`). Its
-  lock is held from the first write to the last test. A file with the same text
-  is not written again, and Cargo knows what is new: there is no stamp.
-- **Build.** `cargo build --offline --target-dir DIR/target`, with `--jobs`
-  passed on. `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` are taken out of its
-  environment. Generated crates have `opt-level` 0 and the carried ones 3.
+  lock is held from the first write to the last test. Emitting to the same
+  directory takes the same lock. Rewriting removes stale sources and manifests
+  from generated packages and preserves the timestamps of identical files.
+- **Build.** `cargo build --offline --target host-tuple --target-dir DIR/target`,
+  with `--jobs` passed on. The driver forces panic unwinding and sets
+  `CARGO_ENCODED_RUSTFLAGS` to an empty value to mask ambient Rust flags.
+  Generated crates have `opt-level` 0 and the carried ones 3.
 - **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
   built, the `rust-version` of the carried crates. A newer one is accepted.
 
@@ -234,6 +236,18 @@ nothing.
   for each core.
 - It is no part of a build's identity: another number builds nothing again.
 - It is not a limit across commands: two commands run at once each take N.
+
+## Precompiled C++ header
+
+By default, `hgl build`, `hgl test --target hgraph` and `hgl run` precompile
+the runtime header once per toolchain. Use `--no-pch` to skip building and
+using it when a compiler cache such as ccache bypasses those compilations.
+Set `HGL_NO_PCH=true` for the same effect across commands, including commands
+started by a test suite. Unset it or set it to `false` for the default.
+
+Each mode has its own [cached toolchain](hgraph.md). Keep the setting the
+same across commands to reuse a build. It has no effect on a command
+that compiles no C++.
 
 ## Running an application
 

@@ -3425,6 +3425,12 @@ impl ConstantValue {
         self.substituted_with_types(given, &Clone::clone)
     }
 
+    /// The type inferred for a generic value argument written without an
+    /// expected type (GEN-13b), where the value determines one.
+    pub fn inferred_type(&self, program: &Program) -> Option<Type> {
+        given_type(program, self)
+    }
+
     /// Gives the value after substituting known generic arguments (GEN-8),
     /// including Boolean short-circuiting (EXPR-6). An expression or
     /// aggregate that still needs a value at graph construction yields none.
