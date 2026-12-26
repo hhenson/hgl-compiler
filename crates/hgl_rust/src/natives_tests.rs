@@ -3,42 +3,14 @@
 
 use std::collections::BTreeSet;
 
-use hgl_analyser::{CORE_FILES, DeclarationKind, Detail, ParsedFile, Program, analyse};
-use hgl_diagnostics::{Diagnostics, render};
+use hgl_analyser::{DeclarationKind, Detail};
+use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{TokenKind, lex};
-use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
 use super::{Native, Policy, later, numbers, temporal, tenors, text};
 use crate::program::FAILED;
-use crate::tests::{module, written};
-
-/// Read pinned core with the same parser and analyser as a program. The
-/// analyser's bundled-core check keeps `CORE_FILES` in sync with the pin.
-fn core() -> Program {
-    let mut diagnostics = Diagnostics::new();
-    let mut sources = SourceMap::new();
-    let files = CORE_FILES.map(|(name, source)| {
-        let file = sources.add(name, source).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        ParsedFile::new(file, &tree).with_source(sources.file(file).clone())
-    });
-    let program = analyse(&files, &mut diagnostics);
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    program
-}
+use crate::tests::{analysed, golden, module, written};
 
 /// Normalize whitespace and comments without changing literals or token
 /// boundaries. Keep constraints because two declarations can share a signature.
@@ -75,7 +47,8 @@ fn has_policy(native: &Native, tokens: &[String]) -> bool {
 /// policy members (NUM-3, NUM-12, OPS-7, OPS-8).
 #[test]
 fn every_entry_is_a_native_candidate_of_core() {
-    let program = core();
+    // The analyser's bundled-core check keeps CORE_FILES in sync with the pin.
+    let (program, _) = analysed(&[]).unwrap_or_else(|said| panic!("{said}"));
     let core = &program.modules[program.core().unwrap()];
     let mut declarations = Vec::new();
     let mut declared = BTreeSet::new();
@@ -257,6 +230,13 @@ fn more(wiring: &mut Wiring, x: Wire<i64>, y: Wire<i64>) -> Wire<i64> {
 ";
     assert!(text.ends_with(expected), "{text}");
     assert!(text.contains(FAILED));
+    // Both golden crates turn the same value-rule fault into an engine fault.
+    for path in [
+        "crates/bench_common/src/lib.rs",
+        "crates/bench_scalar/src/lib.rs",
+    ] {
+        assert!(golden(path).contains(FAILED), "{path}");
+    }
 }
 
 /// ERR-17.3, ERR-17.5, RUN-5: a lifted arithmetic fault uses the symbol's
