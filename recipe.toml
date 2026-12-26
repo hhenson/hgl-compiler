@@ -31,9 +31,9 @@ name = "date"
 url = "https://codeload.github.com/HowardHinnant/date/tar.gz/refs/tags/v3.0.4"
 sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
 
-# The runtime library's unit tests use doctest; CMake downloads it at configure. A macOS
-# builder step has no network (hgl-ai#636), so it is a pinned source, passed as
-# -DFETCHCONTENT_SOURCE_DIR_DOCTEST.
+# The runtime library's unit tests use doctest, a pinned source, passed as
+# -DFETCHCONTENT_SOURCE_DIR_DOCTEST: a macOS builder step has no network (hgl-ai#636), and
+# what CMake downloads has a cache of its own in _deps, which `--fresh` does not clear.
 [[source]]
 name = "doctest"
 url = "https://codeload.github.com/doctest/doctest/tar.gz/refs/tags/v2.5.3"
@@ -225,10 +225,9 @@ run = '''
 set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
-ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
-[ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-plain"
-cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca"
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-plain
 '''
@@ -242,7 +241,7 @@ memcap_gb = 14 # #2975
 time = "30m"
 artifacts = ["$HGL_AI_BUILD_DIR/cpp-plain.tar.gz"]
 parser = "gcc"
-needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15"]
+needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15", "source:doctest"]
 
 [[step]]
 name = "runtime-sanitize"
@@ -259,10 +258,9 @@ run = '''
 set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
-ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
-[ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-sanitize"
-cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca" -DHGLRT_SANITIZE=ON
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
+  -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-sanitize
 '''
@@ -277,7 +275,7 @@ memcap_gb = 14 # #2975
 time = "30m"
 artifacts = ["$HGL_AI_BUILD_DIR/cpp-sanitize.tar.gz"]
 parser = "gcc"
-needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15"]
+needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15", "source:doctest"]
 
 [[step]]
 name = "macos-runtime-plain"
