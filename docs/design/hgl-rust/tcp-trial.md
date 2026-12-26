@@ -20,16 +20,16 @@ at a percentile means that rank has no answer. The target was 99,900 of
 Times in µs. No issued request went unanswered. The slowest finite
 answer is shown alongside the worst scheduled slot.
 
-| Carrier and load | Median | p99 | p99.9 | Worst | Slowest answer | Skipped | Misses |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Session, orders | 65.4 | 112.0 | 139.2 | 520.1 | 520.1 | 0 | 0 |
-| Session, deltas | 28.0 | 97.6 | 954.4 | Miss | 2,180 | 62 | 63 |
-| Session, images | 50.8 | 143.5 | 271.8 | Miss | 1,823 | 9 | 9 |
-| Session, held | 52.1 | 172.7 | Miss | Miss | 4,589 | 162 | 184 |
-| Plain, orders | 62.2 | 163.9 | Miss | Miss | 7,522 | 123 | 132 |
-| Plain, deltas | 50.7 | Miss | Miss | Miss | 15,090 | 1,039 | 1,105 |
-| Plain, images | 60.5 | 269.1 | Miss | Miss | 5,780 | 234 | 253 |
-| Plain, held | 78.1 | Miss | Miss | Miss | 24,645 | 3,339 | 3,601 |
+| Carrier and load | Median | p99 | p99.9 | Worst | Slowest answer | Skipped | Late | Misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Session, orders | 65.4 | 112.0 | 139.2 | 520.1 | 520.1 | 0 | 0 | 0 |
+| Session, deltas | 28.0 | 97.6 | 954.4 | Miss | 2,180 | 62 | 1 | 63 |
+| Session, images | 50.8 | 143.5 | 271.8 | Miss | 1,823 | 9 | 0 | 9 |
+| Session, held | 52.1 | 172.7 | Miss | Miss | 4,589 | 162 | 22 | 184 |
+| Plain, orders | 62.2 | 163.9 | Miss | Miss | 7,522 | 123 | 9 | 132 |
+| Plain, deltas | 50.7 | Miss | Miss | Miss | 15,090 | 1,039 | 66 | 1,105 |
+| Plain, images | 60.5 | 269.1 | Miss | Miss | 5,780 | 234 | 19 | 253 |
+| Plain, held | 78.1 | Miss | Miss | Miss | 24,645 | 3,339 | 262 | 3,601 |
 
 Deltas are numbered 64-byte messages due every 100 µs. Both image cases
 keep the deltas and offer full blocks continuously in the reply direction.
@@ -103,16 +103,16 @@ answers. No deltas were lost and neither end allocated after warm-up.
 The old program counted skipped, unanswered and late together as misses.
 With no unanswered orders, subtracting skipped gives the replies over 5 ms.
 
-| Carrier and load | Scheduled p50 (µs) | Skipped | Late | Slowest answer (ms) | Image MiB/s |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Session, orders | 470 | 1,923 | 7 | 24.5 | — |
-| Session, deltas | 380 | 1,610 | 10 | 21.7 | — |
-| Session, images | 495 | 1,309 | 7 | 10.4 | 52.7 |
-| Session, held | 513 | 1,123 | 2 | 9.1 | 50.5 |
-| Plain, orders | 372 | 189 | 0 | 4.8 | — |
-| Plain, deltas | 350 | 1,578 | 1 | 5.1 | — |
-| Plain, images | 416 | 3,444 | 6 | 9.3 | 59.3 |
-| Plain, held | 420 | 5,139 | 9 | 10.0 | 57.6 |
+| Carrier and load | Scheduled p50 (µs) | Skipped | Late | Misses | Slowest answer (ms) | Image MiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Session, orders | 470 | 1,923 | 7 | 1,930 | 24.5 | — |
+| Session, deltas | 380 | 1,610 | 10 | 1,620 | 21.7 | — |
+| Session, images | 495 | 1,309 | 7 | 1,316 | 10.4 | 52.7 |
+| Session, held | 513 | 1,123 | 2 | 1,125 | 9.1 | 50.5 |
+| Plain, orders | 372 | 189 | 0 | 189 | 4.8 | — |
+| Plain, deltas | 350 | 1,578 | 1 | 1,579 | 5.1 | — |
+| Plain, images | 416 | 3,444 | 6 | 3,450 | 9.3 | 59.3 |
+| Plain, held | 420 | 5,139 | 9 | 5,148 | 10.0 | 57.6 |
 
 ### Why about 50 MiB/s?
 
@@ -179,27 +179,53 @@ planned-to-fill separately to check for scheduling delay.
 
 ## Wired pair, up to 16 outstanding orders
 
-The operator ran `54259148` with the same roles, two image blocks of
-credit and no loss injection. The Linux caller was again busy. Each row
-has 100,000 planned slots. Times in µs cover answered orders only. Late
-means over 5 ms. Both ends reported zero steady-state allocations and
-no order was lost, duplicated or reordered.
+On 26 December the operator ran `54259148` with the same roles, two
+image blocks of credit and no loss injection. The Linux caller was again
+busy. Each row has 100,000 planned slots. Times in µs cover answered
+orders only. Late means over 5 ms. Both ends reported zero steady-state
+allocations and no order was lost, duplicated or reordered.
 
-| Carrier and load | p50 | p99 | p99.9 | Max | Skipped | Late | Image MiB/s |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Session, orders | 480 | 1,135 | 3,222 | 48,073 | 671 | 39 | — |
-| Session, deltas | 366 | 1,678 | 3,014 | 15,650 | 384 | 10 | — |
-| Session, images | 492 | 2,702 | 4,787 | 11,430 | 1,010 | 87 | 51.7 |
-| Session, held | 472 | 1,979 | 4,545 | 36,252 | 868 | 91 | 54.7 |
-| Plain, orders | 399 | 995 | 3,458 | 21,422 | 614 | 61 | — |
-| Plain, deltas | 337 | 1,098 | 3,529 | 16,698 | 1,200 | 33 | — |
-| Plain, images | 468 | 3,053 | 9,263 | 38,059 | 6,501 | 360 | 50.3 |
-| Plain, held | 485 | 3,383 | 9,657 | 31,624 | 8,570 | 321 | 47.9 |
+| Carrier and load | p50 | p99 | p99.9 | Max | Skipped | Late | Misses | Image MiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Session, orders | 480 | 1,135 | 3,222 | 48,073 | 671 | 39 | 710 | — |
+| Session, deltas | 366 | 1,678 | 3,014 | 15,650 | 384 | 10 | 394 | — |
+| Session, images | 492 | 2,702 | 4,787 | 11,430 | 1,010 | 87 | 1,097 | 51.7 |
+| Session, held | 472 | 1,979 | 4,545 | 36,252 | 868 | 91 | 959 | 54.7 |
+| Plain, orders | 399 | 995 | 3,458 | 21,422 | 614 | 61 | 675 | — |
+| Plain, deltas | 337 | 1,098 | 3,529 | 16,698 | 1,200 | 33 | 1,233 | — |
+| Plain, images | 468 | 3,053 | 9,263 | 38,059 | 6,501 | 360 | 6,861 | 50.3 |
+| Plain, held | 485 | 3,383 | 9,657 | 31,624 | 8,570 | 321 | 8,891 | 47.9 |
 
 During both image loads, the session's p99.9 was about half that of
-plain TCP. All eight conditions missed the target when
-skipped slots count. The counters combine late wakes and full order
-windows under skipped. These runs cannot separate the two causes.
+plain TCP. All eight conditions failed the 99.9% pass mark. With images,
+1,010 skipped slots plus 87 late replies gave the session 1,097 misses.
+Plain TCP had 6,501 skipped slots and 360 late replies for 6,861 misses.
+This run recorded only the combined skip count.
+
+### How each planned slot counts
+
+The caller plans one order per millisecond. The first answer by the
+deadline, including one exactly at the deadline, counts as `on_time`.
+A later first answer counts as `late`. A sent order without an answer
+counts as `lost`, including an intentionally suppressed echo. An order
+never issued counts as `skipped`. Each slot contributes once.
+
+The trial now splits `skipped` into two counts.
+
+- `skipped_limit` counts slots blocked by the outstanding order limit
+  or a full send queue. If a reply frees a full window, earlier planned
+  instants stay skipped. An instant exactly at that reply remains
+  eligible if the loop has not already checked it.
+- `skipped_loop` counts other slots the loop passed over. When the
+  caller wakes late it can issue only the current millisecond's order.
+  It never sends a burst to fill earlier gaps. If the window was full
+  across a gap, those slots count against the limit first.
+
+Both ends report `orders.misses = skipped + lost + late` and
+`orders.pass` for each condition (hgl_std#134, trial on one connection).
+At least 99.9% of **all planned slots** must be on time. For 100,000
+slots, 100 misses pass and 101 fail. The trial prints every condition
+even after a failed mark.
 
 ### Proposed image credit setting
 
@@ -275,10 +301,9 @@ application omissions and does not exercise TCP packet retransmission.
 Each end prints one JSON line per condition. After timing, the caller
 sends its order results to the listener. Only the caller times replies,
 from planned issue to receipt. In `orders`, `scheduled = count + skipped`
-and `count = answered + lost`. A slot skipped at a full window or after
-a delayed wake is never issued. Only answers past the deadline are
-`late`. The first reply counts once, with duplicates reported in
-`doubled`. A first reply below the highest sequence seen increments
+and `count = answered + lost`. The pass mark uses
+`scheduled = on_time + misses`. The first reply counts once. Duplicates
+increment `doubled`. A first reply below the highest sequence seen increments
 `out_of_order`. The `rtt_us` ranks cover replies and `scheduled_us` covers
 all slots, with `null` for a rank beyond the last answer. Each end counts
 its own socket bytes from warm-up through finish, excluding setup and
