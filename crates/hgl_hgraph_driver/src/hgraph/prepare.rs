@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
@@ -93,6 +93,12 @@ pub(super) fn run(
             directory.display()
         );
     }
+    // Resolve the cache once, before writing a provider could create it.
+    let project = &PrepareArgs {
+        directory: project.directory.clone(),
+        manifest: project.manifest,
+        cache: project.cache.as_deref().map(cache_path),
+    };
     if !mine.is_empty() {
         failed |= !write(project, &mine);
     } else if !failed {
@@ -215,6 +221,42 @@ fn place(project: &PrepareArgs, path: &str) -> Result<PathBuf, String> {
     Ok(at.join(name))
 }
 
+/// LIB-11: the cache can be absent. Resolve links and `..` in the longest
+/// existing prefix, then add the missing components without creating them.
+fn cache_path(cache: &Path) -> PathBuf {
+    // Drop trailing separators so symlink_metadata sees a final link.
+    let mut path: PathBuf = cache.components().collect();
+    // A link can itself point at the missing directory. Bound the number
+    // of links we follow even if one changes during the lookup.
+    for _ in 0..40 {
+        let Some(prefix) = path
+            .ancestors()
+            .find(|part| part.symlink_metadata().is_ok())
+        else {
+            break;
+        };
+        let tail = path.strip_prefix(prefix).expect("an ancestor is a prefix");
+        let Ok(mut resolved) = prefix.canonicalize() else {
+            if let Ok(target) = prefix.read_link() {
+                let mut next = prefix.with_file_name(target);
+                next.extend(tail.components());
+                path = next;
+                continue;
+            }
+            break;
+        };
+        for part in tail.components() {
+            if part == Component::ParentDir {
+                resolved.pop();
+            } else {
+                resolved.push(part);
+            }
+        }
+        return resolved;
+    }
+    cache.to_path_buf()
+}
+
 /// Why `directory`, which is below the project's, is no part of the
 /// project, where it is not: what it leads to is another's, or it is the
 /// tree of a library, which its own manifest heads, or it is the library
@@ -233,8 +275,9 @@ fn foreign(project: &PrepareArgs, directory: &Path) -> Option<String> {
         ));
     }
     let cache = project.cache.as_deref()?;
-    let same = directory == cache
-        || matches!((directory.canonicalize(), cache.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    // The manifest directory is canonical and we refuse links on the way
+    // down, so even a missing provider directory has a path to compare.
+    let same = directory == cache || directory.canonicalize().is_ok_and(|path| path == cache);
     same.then(|| format!("{shown} is the library cache, which is never written here (LIB-11)"))
 }
 
@@ -346,8 +389,13 @@ fn unneeded(project: &PrepareArgs, written: &[Provider]) -> (Vec<String>, Vec<St
     let mut root = project.directory.clone();
     for part in DIRECTORY {
         root.push(part);
-        if foreign(project, &root).is_some() || !root.exists() {
+        if foreign(project, &root).is_some() {
             return (Vec::new(), Vec::new());
+        }
+        match root.try_exists() {
+            Ok(true) => {}
+            Ok(false) => return (Vec::new(), Vec::new()),
+            Err(error) => return (Vec::new(), vec![format!("{}: {error}", root.display())]),
         }
     }
     // A header refused for its spelling has been named already.

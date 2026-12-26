@@ -13,6 +13,7 @@ native adaptor feeder serves book
 
 native type Symbol { text: str }
 native const fn symbol_of(text: str) -> Symbol
+native const fn trim(value: str) -> str
 
 export feed latest() -> f64
 
