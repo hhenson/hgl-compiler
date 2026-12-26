@@ -1894,6 +1894,11 @@ fn f<const K: i64, ...Ts>(items: ...Ts) -> i64 {
 }
 fn separate(a: atomic<Quote>, b: Quote) -> i64 => f<1>(a, b)
 fn same(a: Quote) -> i64 => f<0>(a) #! phase/payload.unguarded TIME-1
+fn reversed<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid(items[K]) && valid(items[0].ask) && valid([]) { return items[K].bid }
+}
+fn reversed_separate(a: Quote, b: atomic<Quote>) -> i64 => reversed<1>(a, b)
+fn reversed_same(a: Quote) -> i64 => reversed<0>(a) #! phase/payload.unguarded TIME-1
 fn known<...Ts>(items: ...Ts) -> i64 {
     when valid(items[0]) && valid(items[0].ask) && valid([]) {
         return items[0].bid #! phase/payload.unguarded TIME-1
@@ -1906,9 +1911,7 @@ fn known<...Ts>(items: ...Ts) -> i64 {
 /// type needed to follow an alias through its field (#3062).
 #[test]
 fn a_homogeneous_window_input_keeps_its_origin_before_fitting() {
-    common::marked(&[(
-        "m.hgl",
-        r#"module m
+    let source = r#"module m
 struct Recent { w: rolling_window<i64, 3> }
 struct Outer { r: Recent }
 fn relay(d: ...Outer) -> Recent {
@@ -1925,6 +1928,51 @@ fn missing(d: ...Outer) -> Recent {
         let b = v.r
         return b #! phase/payload.unguarded TIME-1
     }
-}"#,
+}"#;
+    for index in ["0", "-1"] {
+        common::marked(&[("m.hgl", &source.replace("[0]", &format!("[{index}]")))]);
+    }
+}
+
+/// TIME-4 and GEN-7a: each alternative can admit the same concrete
+/// child. Fitting checks both the selected entry and the child's index.
+#[test]
+fn a_deferred_join_waits_for_matching_entry_and_child_selectors() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn crossed<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[K][0]) || valid(items[0][K]) { return items[K][0] }
+    }
+}
+fn crossed_same(xs: list<i64, 2>) -> i64 => crossed<0>(xs)
+fn crossed_apart(xs: list<i64, 2>, ys: list<i64, 2>) -> i64 => crossed<1>(xs, ys) #! phase/payload.unguarded TIME-1
+
+fn opposite<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[0][0]) || valid(items[0][-1]) { return delta_value(items[0][0]) }
+    }
+}
+fn opposite_same(xs: list<i64, 1>) -> i64 => opposite(xs)
+fn opposite_apart(xs: list<i64, 2>) -> i64 => opposite(xs) #! phase/payload.unguarded TIME-1
+
+struct Quote { bid: i64 }
+fn all_or_child<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if all_valid(items[0]) || valid(items[K].bid) { return delta_value(items[0].bid) }
+    }
+}
+fn all_or_child_same(a: Quote) -> i64 => all_or_child<0>(a)
+fn all_or_child_apart(a: Quote, b: Quote) -> i64 => all_or_child<1>(a, b) #! phase/payload.unguarded TIME-1
+
+fn pick<const K: i64>(items: ...i64{2}) -> i64 {
+    when valid([]) {
+        if valid(items[-1]) || valid(items[K]) { return items[-1] }
+    }
+}
+fn pick_same(a: i64, b: i64) -> i64 => pick<1>(a, b)
+fn pick_apart(a: i64, b: i64) -> i64 => pick<0>(a, b) #! phase/payload.unguarded TIME-4
+"#,
     )]);
 }

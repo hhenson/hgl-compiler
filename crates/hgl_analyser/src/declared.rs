@@ -671,10 +671,9 @@ impl Program {
         // `Ts[key]` (GEN-17): the member at the key the struct's
         // arguments give, as a read of the field finds it.
         let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {
-            ConstantValue::Int(position) if parameter == pack.at => {
-                crate::hir::resolve_index(position, pack.types.len())
-                    .and_then(|position| pack.types.get(position).cloned())
-            }
+            ConstantValue::Int(position) if parameter == pack.at => self
+                .pack_position(position, &pack.types, |ty| Some(ty))
+                .and_then(|position| pack.types.get(position).cloned()),
             _ => None,
         };
         // Only a tuple expansion spends the sequence's combined weight;
@@ -697,6 +696,39 @@ impl Program {
             &|parameter| (parameter == pack.at).then(|| self.passed_on(&pack.types)),
             bound,
         )
+    }
+
+    /// GEN-17a: a negative key counts from the end of the expanded pack.
+    /// A written expansion in that suffix can displace the selected type.
+    fn pack_position<'t, T>(
+        &self,
+        index: i64,
+        entries: &'t [T],
+        ty: impl Fn(&'t T) -> Option<&'t Type>,
+    ) -> Option<usize> {
+        let position = crate::hir::resolve_index(index, entries.len())?;
+        let unresolved_tail = index < 0
+            && entries[position..]
+                .iter()
+                .filter_map(ty)
+                .any(|ty| match ty {
+                    Type::Expansion { .. } => true,
+                    Type::Parameter { at, .. } => self.is_type_pack(*at),
+                    _ => false,
+                });
+        (!unresolved_tail).then_some(position)
+    }
+
+    /// GEN-17a: the member of a struct's positional type pack, if placed.
+    pub(crate) fn stored_pack_member(&self, index: i64, entries: &[Argument]) -> Option<Type> {
+        fn ty(entry: &Argument) -> Option<&Type> {
+            match entry {
+                Argument::Type(ty) => Some(ty),
+                _ => None,
+            }
+        }
+        let position = self.pack_position(index, entries, ty)?;
+        ty(&entries[position]).cloned()
     }
 
     /// GEN-30 (proposed): the types a struct's pack takes, where a pack of
