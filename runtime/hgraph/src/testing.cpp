@@ -496,6 +496,8 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
         } else {
             view.run();
         }
+        // An enclosing graph can stop before its result node runs.
+        captures.rethrow_if_failed();
     } catch (...) {
         // RUN-4 and CRUN-6: populate the error context on an uncaught deferred
         // child construction failure when none was already attached, keeping

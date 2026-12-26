@@ -102,8 +102,8 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
     // ERR-8, ERR-17: context describes the original error, not the phase
     // raising it now. Keep the exception across every enclosing SDK catch.
     auto* run = CaptureRun::active;
-    if (run && run->escaping) {
-        std::rethrow_exception(run->escaping);
+    if (run) {
+        run->rethrow_if_failed();
     }
     const auto event = run ? run->pending : std::nullopt;
     const bool propagated = event ? event->propagated : !run && propagated_failure();
@@ -167,6 +167,13 @@ struct CaptureResult {
         const auto key = inputs.indexed_child_at(1);
         const auto selector = key.bound_output().owner_node();
         auto& attempt = Attempt::of(selector);
+        // ERR-8: a failed stop or construction must escape before either
+        // field is published, including through another try host.
+        if (attempt.local) {
+            attempt.local->rethrow_if_failed();
+        } else if (auto* run = CaptureRun::active) {
+            run->rethrow_if_failed();
+        }
         // Once the initial part has stopped, its host is never a source
         // again, even when a later input wakes the old SDK boundary.
         if (attempt.initial && attempt.ended && attempt.ended_at != now) {
@@ -249,7 +256,13 @@ void InitialHosts::on_after_node_evaluation(const hgraph::NodeView& node) {
                              ? inputs.indexed_child_at(0) : source.indexed_child_at(1);
     if (failure.valid() && failure.modified()) {
         // stop() unregisters this host, so do not retain its iterator.
-        finish(selector, failure.value().checked_as<error>(), now);
+        try {
+            finish(selector, failure.value().checked_as<error>(), now);
+        } catch (...) {
+            if (!escaping) {
+                escaping = std::current_exception();
+            }
+        }
     }
 }
 

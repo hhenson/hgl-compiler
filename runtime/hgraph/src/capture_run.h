@@ -23,6 +23,16 @@ namespace hglrt::detail {
 // can run. Only the public result copy waits for key observers.
 struct InitialHosts : hgraph::LifecycleObserver {
     std::map<const void*, std::size_t> results;
+    // ERR-17: SDK lifecycle notifications do not propagate exceptions.
+    // Keep the first escaping failure until an ordinary node can throw it.
+    std::exception_ptr escaping;
+
+    void rethrow_if_failed() const {
+        if (escaping) {
+            std::rethrow_exception(escaping);
+        }
+    }
+
     void on_after_node_evaluation(const hgraph::NodeView& node) override;
 };
 
@@ -46,10 +56,6 @@ struct CaptureRun final : InitialHosts {
     };
     std::optional<Raised> pending;
     const int in_flight = std::uncaught_exceptions();
-
-    // The SDK error stream cannot carry the HGL exception chain. A hook
-    // or deferred construction failure escapes every surrounding boundary.
-    std::exception_ptr escaping;
 
     // A stopped try child must be switched out before its host can run
     // again. Queue the selector in its own graph, without making another

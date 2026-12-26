@@ -15,6 +15,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -347,6 +348,27 @@ void check_hook_escape(const Dense<i64>& values, bool competing = false) {
 TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-8, ERR-17)") {
     Attempt::stops.clear();
     check_hook_escape<CapturedStop>({-1, 2});
+    CHECK(errors.empty());
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+}
+
+TEST_CASE("a failed stop also escapes a standalone SDK executor (ERR-8, ERR-17)") {
+    errors.clear();
+    Attempt::stops.clear();
+    hgraph::Wiring wiring;
+    const auto boundary = hglrt::capture<CapturedStop>(wiring, replayed(wiring, Dense<i64>{-1, 2}));
+    hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    hgraph::GraphExecutorBuilder builder;
+    builder.graph_builder(std::move(wiring).finish()).start_time(start).end_time(start + 2us);
+    auto executor = builder.make_executor();
+    try {
+        executor.view().run();
+        FAIL("the standalone executor returned after a failed stop");
+    } catch (const std::exception& failure) {
+        const auto escaped = hglrt::carried_error(failure);
+        REQUIRE(escaped.has_value());
+        CHECK(escaped->code == "numeric.division_by_zero");
+    }
     CHECK(errors.empty());
     CHECK(Attempt::stops == std::vector<datetime>{start});
 }
