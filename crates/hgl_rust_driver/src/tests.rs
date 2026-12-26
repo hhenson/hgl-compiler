@@ -182,6 +182,9 @@ fn built_by_hand(directory: &Path) -> String {
         .args(["build", "--offline", "--quiet"])
         .args(cargo::OWN_BUILD_DIRECTORY)
         .env_remove("CARGO_TARGET_DIR")
+        // The gate builds the test harness with debug = 0. Use the emitted
+        // profile here so Cargo doesn't ask rustc to strip its debug info.
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
         .env_remove("RUSTFLAGS")
         .current_dir(directory)
         .output()
