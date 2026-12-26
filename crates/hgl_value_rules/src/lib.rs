@@ -1,21 +1,30 @@
-//! The arithmetic of HGL's `i64` and `f64` (core's NUM-1 to NUM-3 and
-//! NUM-12).
+//! What HGL's values are by the rules of the language: the arithmetic of
+//! `i64` and `f64` (core's NUM-1 to NUM-3 and NUM-12) here, their text and
+//! that of `bool` and `str` in [`text`] (FMT-5, OPS-6) and [`mod@format`]
+//! (FMT-4), and `write` in [`output`] (OUT-1, OUT-2).
 //!
 //! It is no stage of the pipeline: it is what a stage calls to compute a
 //! value as the language says. The analyser's constant evaluator calls it,
 //! and the Rust engine will (#2929), so that a constant has the value its
 //! expression has when the program runs. It knows nothing of the compiler or
 //! of a target, and depends on nothing. The hgraph target's C++ library has
-//! the same rules in `runtime/hgraph/include/hglrt/scalar.h`; one table of
-//! cases, `runtime/hgraph/tests/scalar_cases.inc`, checks both.
+//! the same rules in `runtime/hgraph/include/hglrt/scalar.h` and
+//! `formatting.h`; two tables of cases, `scalar_cases.inc` and
+//! `text_cases.inc` in `runtime/hgraph/tests`, check both.
 //!
-//! Here is only what Rust's own operators do not give. For two `f64`, `+`,
-//! `-`, `*`, `/` and negation are Rust's: each is IEEE's, as NUM-2 and the
-//! default `.ieee` of NUM-3 want. An `i64` beside an `f64` is first made the
-//! nearest `f64`, a tie to the even one (NUM-1), which is `as f64`.
+//! Of the arithmetic, here is only what Rust's own operators do not give. For
+//! two `f64`, `+`, `-`, `*`, `/` and negation are Rust's: each is IEEE's, as
+//! NUM-2 and the default `.ieee` of NUM-3 want. An `i64` beside an `f64` is
+//! first made the nearest `f64`, a tie to the even one (NUM-1), which is
+//! `as f64`.
 //!
-//! Every function is `#[inline]`: without it, Rust does not normally inline
-//! a function into another crate, and an engine calls these in every cycle.
+//! Every function of it is `#[inline]`: without it, Rust does not normally
+//! inline a function into another crate, and an engine calls these in every
+//! cycle. Those that make a text are not: each does far more than a call.
+
+pub mod format;
+pub mod output;
+pub mod text;
 
 /// Why an operation has no result. The caller reports it: this crate has no
 /// diagnostics.

@@ -47,7 +47,7 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
 ```
 | Crate | Holds | State |
 | --- | --- | --- |
-| `hgl_value_rules` (#2941) | Functions for `i64` and `f64` arithmetic first: generated code and the constant evaluator call the same ones; the table of candidates called by name comes later; one libm, no `mul_add` | [D 9] |
+| `hgl_value_rules` (#2941) | Functions for `i64` and `f64` arithmetic first: generated code and the constant evaluator call the same ones; the table of candidates called by name comes later; one libm, no `mul_add`. The text of the scalars and `write` (V2) | [D 9] |
 | engine, `runtime/rust` | Unsafe core, plan, assembler, walk, Sched, tables, windows, hosts, resolvers, service books, record tap | [D 8]; shape [S] |
 | engine I/O | Loop, proactor, `Connector`, `Io`, link and queue. A simulation links none of it | [P] |
 | natives | Value natives in `hgl_value_rules`; a library's own in `native/rust/<module>.rs` beside a generated `<module>.decl.rs`; natives with `unsafe` of their own are a crate without the `forbid` | [S] |

@@ -49,7 +49,10 @@ Third-party C++ reached today: `fmt` (format), `spdlog` (logger), Abseil `Cord` 
    two shortest texts are equally near the value, `to_chars` takes the even digit and Rust `std`
    the upper one (`2025999580995297.25`: C++ `…297.2`, Rust `…297.3`). Run: 2 of 400 random values
    differ, 24 of 400 between 2^50 and 2^53; with the `ryu` crate's digits 0 of 800. So: digits
-   from `ryu` (or our own Ryu), never `{}`, `{:e}` or `{:?}`. The layout is not the risk: ours is
+   from `ryu` (or our own Ryu), never `{}`, `{:e}` or `{:?}` alone. *As built (V2)*: `{}` or `{:e}`, then the value
+   rounded to as many digits (`{:.N}`, a tie to the even one), which is taken where it differs and still reads back;
+   0 of 6,000,000 values differ, a sixth of them between 2^49 and 2^52, where ties are
+   common, and the crate keeps no dependency. The layout is not the risk: ours is
    equal to Rust's `{:?}` on 2,000,000 random bit patterns, NaN apart (`NaN` against `nan`).
 2. **Text to number.** Both `from_chars` and `str::parse::<f64>` round correctly; the grammar
    (`_` separators, `0x`, no leading `.`, `inf` but not `+inf` or `NaN`) is our own code on both

@@ -404,6 +404,7 @@ if(BUILD_TESTING)
         tests/conversion_tests.cpp
         tests/endpoint_tests.cpp
         tests/failure_tests.cpp
+        tests/formatting_tests.cpp
         tests/generator_tests.cpp
         tests/host_tests.cpp
         tests/keyed_dictionary_replay_tests.cpp
