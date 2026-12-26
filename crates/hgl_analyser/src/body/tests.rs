@@ -2985,17 +2985,11 @@ fn angle_guard_keeps_the_hidden_callable_site() {
     assert_eq!(&*module.hidden_callables[site][0].0, "x");
 }
 
-/// UNIT-11, GEN-14, TST-13: only an explicit, identical attachment
-/// qualifies. The owner and file offsets are allowed to change.
-#[test]
-fn bundled_verification_follows_the_input() {
-    let mut sources = SourceMap::new();
-    let text = "module core\nfn f(v:bool = g(fn(x) => x<b,c>(d))) {}\n";
-    let file = sources.add("core.hgl", text).unwrap();
+fn silent_parse(sources: &SourceMap, file: hgl_source::FileId) -> hgl_parser::Parse {
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
+    let tokens = lex(sources, file, &mut diagnostics);
     let tree = parse(
-        &sources,
+        sources,
         file,
         &tokens,
         Entry::SourceFile,
@@ -3003,6 +2997,17 @@ fn bundled_verification_follows_the_input() {
         &mut diagnostics,
     );
     assert!(diagnostics.is_empty());
+    tree
+}
+
+/// UNIT-11, GEN-14, TST-13: only an explicit, identical attachment
+/// qualifies. The owner and file offsets are allowed to change.
+#[test]
+fn bundled_verification_follows_the_input() {
+    let mut sources = SourceMap::new();
+    let text = "module core\nfn f(v:bool = g(fn(x) => x<b,c>(d))) {}\n";
+    let file = sources.add("core.hgl", text).unwrap();
+    let tree = silent_parse(&sources, file);
     assert_ne!(tree.comparisons, Default::default());
     let source = sources.file(file).clone();
     let base = Arc::new(crate::CoreInput::new(source.clone(), tree.clone(), vec![]));
@@ -3056,17 +3061,7 @@ fn bundled_file(
     omit: Vec<Span>,
 ) -> (hgl_source::FileId, Arc<crate::CoreInput>) {
     let file = sources.add_supplied("core.hgl", text).unwrap();
-    let mut diagnostics = Diagnostics::new();
-    let tokens = lex(sources, file, &mut diagnostics);
-    let tree = parse(
-        sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        Limits::DEFAULT,
-        &mut diagnostics,
-    );
-    assert!(diagnostics.is_empty());
+    let tree = silent_parse(sources, file);
     (
         file,
         Arc::new(crate::CoreInput::new(
