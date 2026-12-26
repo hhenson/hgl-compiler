@@ -37,8 +37,7 @@ use hgl_analyser::hir::{
     walk_statement_nodes,
 };
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
-use hgl_diagnostics::Location;
-use hgl_lower::nodes::Handler;
+use hgl_lower::nodes::When;
 use hgl_lower::types::fields_of;
 
 use super::Emitter;
@@ -497,10 +496,10 @@ fn staged_shape(ty: &Type) -> bool {
     }
 }
 
-fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
+fn stages_writes(selected: &[When<'_>], out: usize) -> bool {
     let mut eligible = true;
     let mut writes = Writes::NONE;
-    for (handler, _) in selected {
+    for handler in selected {
         let mut check = |node| match node {
             Node::Expression(Expr {
                 kind:
@@ -582,7 +581,7 @@ impl Family for Keyed {
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        selected: &[(&Handler<'_>, Location)],
+        selected: &[When<'_>],
         handlers: &str,
     ) -> Option<String> {
         schema(emitter, ty)?;

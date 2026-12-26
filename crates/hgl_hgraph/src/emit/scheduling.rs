@@ -37,7 +37,7 @@ use hgl_analyser::{
     Signature, Type,
 };
 use hgl_lower::instances::Instances;
-use hgl_lower::nodes::{Handler, Timer};
+use hgl_lower::nodes::{Timer, When};
 
 use super::Emitter;
 use super::forms::Family;
@@ -78,7 +78,7 @@ pub(super) fn dated_wakes(
     instances: &Instances,
     states: &[(usize, Option<&Expr>)],
     start: &[Stmt],
-    running: &[Handler<'_>],
+    running: &[When<'_>],
     stop: &[Stmt],
 ) -> DatedWakes {
     let mut starting = DatedCalls::new(program, instances);
@@ -366,9 +366,9 @@ pub(super) fn woken(
 /// TIME-3: a timer alone runs only scheduled or unsubscribed handlers.
 /// Even a satisfied `modified(data)` on passive data needs an input wake
 /// unless this handler also selects the timer.
-pub(super) fn wake_guard(timer: Option<Timer>, handler: &Handler) -> Option<String> {
+pub(super) fn wake_guard(timer: Option<Timer>, handler: &When, has_inputs: bool) -> Option<String> {
     timer?;
-    if handler.scheduled || handler.subscribed.is_empty() {
+    if handler.header.needs_timer(has_inputs) {
         Some(TIMER_WOKE.to_string())
     } else {
         Some(INPUT_WOKE.to_string())

@@ -618,3 +618,73 @@ fn the_debug_check_panics_on_a_broken_run() {
     let site = site(&program, &instances, body, &[], &|_| false, &readers);
     check::debug_run(&Ok(run), &site, 0);
 }
+
+/// Break each node invariant separately, starting from the same checked
+/// node (FN-3, TIME-3, TIME-4, FN-20, GEN-2, ERR-15).
+#[test]
+fn a_broken_node_fails_at_the_changed_fact() {
+    use crate::nodes::{Demand, Node, Selects, Work};
+
+    let program = program(&[("m.hgl", include_str!("fixtures/nodes/m.hgl"))]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(
+        &program,
+        CallableLimits {
+            size: 128,
+            depth: 16,
+            growth: 16,
+        },
+        super::PASSES,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty());
+    let node = lowered
+        .nodes
+        .iter()
+        .find(|node| {
+            let (module, index) = node.of.declaration;
+            program.modules[module].declarations[index].name == "total"
+        })
+        .unwrap();
+    assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
+    let breaks = |reason, change: fn(&mut Node)| {
+        let mut copy = node.clone();
+        change(&mut copy);
+        assert_eq!(check::nodes(&[copy]), Err((0, reason)));
+    };
+    breaks("missing local", |node| {
+        node.settings.push(node.locals.len())
+    });
+    breaks("conflicting roles", |node| node.settings.push(0));
+    breaks("unassigned role", |node| node.settings.clear());
+    breaks("wrong activity", |node| node.inputs[0].active = false);
+    breaks("wrong admission", |node| {
+        node.inputs[1].required = Demand::Valid
+    });
+    breaks("wrong admission", |node| {
+        let Work::Handlers(handlers) = &mut node.work;
+        handlers[0].required.clear();
+    });
+    breaks("selector names a non-input", |node| {
+        let Work::Handlers(handlers) = &mut node.work;
+        handlers[0].selects = Selects::Named(vec![node.settings[0]]);
+    });
+    breaks("invalid validity requirement", |node| {
+        let Work::Handlers(handlers) = &mut node.work;
+        handlers[0].required.push(node.settings[0]);
+    });
+    breaks("check names a non-input", |node| {
+        node.checks[0].reads.push(node.settings[0])
+    });
+    breaks("missing timer injection", |node| {
+        node.timer = Some((crate::nodes::Timer::Alarm, 0));
+    });
+    breaks("handler cannot run", |node| {
+        let Work::Handlers(handlers) = &mut node.work;
+        handlers[0].scheduled = true;
+    });
+    assert_eq!(
+        check::nodes(&[node.clone(), node.clone()]),
+        Err((1, "duplicate node id"))
+    );
+}

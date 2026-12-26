@@ -31,11 +31,7 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::nodes::{
-    Handler, Timer, guard_inputs, guarded_inputs, is_input, is_out, required_inputs,
-    subscribed_inputs,
-};
-use hgl_lower::statement::statement_at;
+use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
 use hgl_lower::types::read_with_children;
 
 use super::Emitter;
@@ -527,17 +523,10 @@ impl Emitter<'_> {
         body: &Body,
         shown: &str,
     ) {
-        self.node_with_inputs(index, instance, signature, body, shown, None);
-        let readers = self.readers;
-        for (number, reads) in readers.declared(self.module, index, instance).enumerate() {
-            self.node_with_inputs(
-                index,
-                instance,
-                signature,
-                body,
-                shown,
-                Some((number, reads)),
-            );
+        let nodes = self.nodes.declared((self.module, index), instance);
+        assert!(!nodes.is_empty(), "a written node was lowered");
+        for node in nodes {
+            self.node_with_inputs(node, signature, body, shown);
         }
     }
 
@@ -545,16 +534,16 @@ impl Emitter<'_> {
     /// call's recorded reader forms (ERR-12 and ERR-15).
     fn node_with_inputs(
         &mut self,
-        index: usize,
-        instance: Option<&str>,
+        node: &nodes::Node,
         signature: &Signature,
         body: &Body,
         shown: &str,
-        readers: Option<(usize, &[Reading])>,
     ) {
+        let index = node.of.declaration.1;
+        let instance = node.of.instance.as_deref();
         let program = self.program;
         let declaration = &program.modules[self.module].declarations[index];
-        let placed_at = declaration.at;
+        let placed_at = node.at;
         let end = declaration.span().end;
         let local_names = names::LocalNames::of(&body.locals);
         let mut context = Context::new(
@@ -564,28 +553,44 @@ impl Emitter<'_> {
         );
         let store_keys = super::store::Keys::of(self, index, signature, body);
         context.run_recorder = store_keys.recorder;
-        context.result = signature.result.clone();
-        // FN-16: a reference result publishes a designation. Its
-        // contextual result form is read from the designated endpoint.
-        let forms = if signature.reference {
+        let result = node.output.as_ref().map(|output| &output.ty);
+        let reference = node.output.as_ref().is_some_and(|output| output.reference);
+        context.result = result.cloned();
+        // FN-16: a reference result publishes a designation.
+        let forms = if reference {
             None
         } else {
-            signature
-                .result
-                .as_ref()
-                .and_then(|ty| ResultForms::of(self, ty))
+            result.and_then(|ty| ResultForms::of(self, ty))
         };
         context.result_forms = forms.clone();
         context.signature = Some(signature.clone());
         let mut physical = signature.clone();
         let mut watched = Vec::new();
-        if let Some((_, reads)) = readers {
-            context.input_reads = reads.to_vec();
-            for read in reads {
-                physical.parameters[read.parameter].ty = read.reads[0].input.clone();
-                if let Some(form) = watches_failure(&read.reads) {
+        // The existing failure watches (#2157) need the original argument
+        // order and physical types. Infallible ERR-15 reads come from the node.
+        let readers = self.readers;
+        if let Some(number) = node.of.reads {
+            let variant = readers
+                .declared(self.module, index, instance)
+                .nth(number)
+                .expect("a reader variant");
+            for read in variant {
+                let reads = if let Some(form) = watches_failure(&read.reads) {
                     watched.push((read.parameter, form));
-                }
+                    &read.reads
+                } else {
+                    &node
+                        .inputs
+                        .iter()
+                        .find(|input| input.local == read.parameter)
+                        .expect("a reader input")
+                        .reads
+                };
+                physical.parameters[read.parameter].ty = reads[0].input.clone();
+                context.input_reads.push(Reading {
+                    parameter: read.parameter,
+                    reads: reads.clone(),
+                });
             }
         }
         // TIME-10, TYPE-16e.1: a fixed list whose delta is read is observed
@@ -594,141 +599,73 @@ impl Emitter<'_> {
         let observed: Vec<usize> = hgl_lower::nodes::observed_inputs(signature, body)
             .into_iter()
             .filter(|local| {
-                !readers.is_some_and(|(_, reads)| reads.iter().any(|read| read.parameter == *local))
+                !context
+                    .input_reads
+                    .iter()
+                    .any(|read| read.parameter == *local)
             })
             .collect();
-        let mut inputs = Vec::new();
-        for (local, role) in context.roles.iter_mut().enumerate() {
-            if is_input(&body.locals, Some(signature), local) {
-                *role = Role::Input;
-                inputs.push(local);
-            } else if local < signature.parameters.len() {
-                *role = Role::Config;
-            } else if is_out(&body.locals, local) {
-                *role = Role::Out;
-            }
+        for (role, local) in context.roles.iter_mut().zip(&node.locals) {
+            *role = match local.role {
+                nodes::Role::Input => Role::Input,
+                nodes::Role::Setting => Role::Config,
+                nodes::Role::Out => Role::Out,
+                _ => Role::Plain,
+            };
         }
-        // What the body is made of: its declarations, then its hooks
-        // (FN-2).
-        let mut states: Vec<(usize, Option<&Expr>)> = Vec::new();
-        let mut injected: Vec<usize> = Vec::new();
-        let mut start: Option<(&[Stmt], Location)> = None;
-        let mut stop: Option<(&[Stmt], Location)> = None;
-        let mut running: Vec<Handler> = Vec::new();
-        let mut places: Vec<Location> = Vec::new();
-        for statement in &body.statements {
-            match statement {
-                Stmt::Declare { local, value }
-                    if matches!(
-                        body.locals[*local].kind,
-                        LocalKind::State | LocalKind::Cache
-                    ) =>
-                {
-                    states.push((*local, value.as_ref()));
-                }
-                Stmt::Inject { local, at, .. } => {
-                    let name = &body.locals[*local].name;
-                    let kind = body.locals[*local].kind.injected();
-                    if kind == Some(Injectable::Out) {
-                        continue;
-                    }
-                    if kind != Some(Injectable::BufferPool) && kind.and_then(capability).is_none() {
-                        self.unsupported(*at, &format!("an injected `{name}`"));
-                        return;
-                    }
-                    // TIME-9: the scheduler or the alarm, which wakes the
-                    // node beside its inputs (`scheduling`).
-                    if let Some(timer) = kind.and_then(Timer::of) {
-                        context.timer = Some((timer, *local));
-                    }
-                    injected.push(*local);
-                }
-                Stmt::Hook {
-                    hook: Hook::Start,
-                    body: statements,
-                    at,
-                    ..
-                } => start = Some((statements.as_slice(), *at)),
-                Stmt::Hook {
-                    hook: Hook::Stop,
-                    body: statements,
-                    at,
-                    ..
-                } => stop = Some((statements.as_slice(), *at)),
-                Stmt::Hook {
-                    hook: Hook::When,
-                    condition,
-                    header: Some(header),
-                    body: statements,
-                    at,
-                } => {
-                    let mut handler = Handler::of(header, condition.as_ref(), statements);
-                    // FN-16: what a handler requires of a `ref` parameter
-                    // (`references`).
-                    super::references::admission(&mut handler, &body.locals, signature);
-                    if let Some(at) = handler.beside {
-                        // The specification does not say what the two ask
-                        // together (TIME-3).
-                        self.unsupported(at, "`modified([])` beside another `modified` selector");
-                        return;
-                    }
-                    // TIME-3: "A wake by the scheduler or alarm wakes the
-                    // handlers that subscribe to no input and those whose
-                    // header has `scheduled()` ... Where the node injects
-                    // neither ... nothing wakes it": in a node that injects
-                    // neither such a handler is never run, and is not
-                    // written.
-                    if (handler.scheduled || handler.subscribed.is_empty())
-                        && context.timer.is_none()
-                    {
-                        continue;
-                    }
-                    running.push(handler);
-                    places.push(*at);
-                }
-                other => {
-                    self.unsupported(
-                        statement_at(other, &body.locals),
-                        "this statement of a node",
-                    );
-                    return;
-                }
+        // A target may decline an injection before a language refusal.
+        let mut injected = Vec::new();
+        let before = node
+            .refusal
+            .map_or(node.injected.len(), |refusal| refusal.after);
+        for injection in &node.injected[..before] {
+            if injection.kind != Injectable::BufferPool && capability(injection.kind).is_none() {
+                let name = &node.locals[injection.local].name;
+                self.unsupported(injection.at, &format!("an injected `{name}`"));
+                return;
             }
+            injected.push(injection.local);
         }
-        // FN-20: the node's `expect` lines. One that reads no input is
-        // checked as the node starts; one that reads an input in each
-        // evaluation, where each input it reads is valid. An instance's
-        // have its arguments in place.
-        let expectations = self.expectations_of(index, instance);
-        let mut starting = Vec::new();
-        let mut evaluated = Vec::new();
-        for line in expectations.map_or(&[][..], |expectations| &expectations.lines) {
-            match guard_inputs(&inputs, &line.condition) {
-                read if read.is_empty() => starting.push(line),
-                read => evaluated.push((line, read)),
-            }
+        if let Some(refusal) = node.refusal {
+            let reason = match refusal.reason {
+                Reason::Beside => "`modified([])` beside another `modified` selector",
+                Reason::Statement => "this statement of a node",
+            };
+            self.unsupported(refusal.at, reason);
+            return;
         }
-        // TIME-4: "Aggregate subscriptions cover every handler. Node-wide
-        // validity includes only requirements common to executable
-        // handlers; other guards stay per-handler." FN-20: a line "is no
-        // handler: it subscribes to no input", and "node-wide validity
-        // counts the line with the handlers, by the inputs it reads".
-        let active = subscribed_inputs(&inputs, &running);
-        // TIME-3, TIME-10: hgraph schedules every node with an active `REF`
-        // input on start (`static_node_core.h`). Track the first evaluation
-        // after each `start()` so an SDK-only callback returns before
-        // input-reading `expect` checks (FN-20) and handlers.
-        let filters_ref_start = inputs
+        context.timer = node.timer;
+        let states: Vec<_> = node
+            .cells
             .iter()
-            .any(|&local| signature.parameters[local].reference && active.contains(&local));
-        // ERR-12 and ERR-15: a null or Err can fail this node before any
-        // handler is admitted. In these variants validity stays per handler.
-        let valid = if running.is_empty() || !watched.is_empty() {
-            Vec::new()
-        } else {
-            let read: Vec<Vec<usize>> = evaluated.iter().map(|(_, read)| read.clone()).collect();
-            guarded_inputs(required_inputs(&inputs, &running), &read)
-        };
+            .map(|cell| (cell.local, cell.first.map(|first| first.value(body))))
+            .collect();
+        let start = node.start.map(|hook| hook.block(body));
+        let stop = node.stop.map(|hook| hook.block(body));
+        let Work::Handlers(handlers) = &node.work;
+        let running: Vec<_> = handlers.iter().map(|handler| handler.typed(body)).collect();
+        let expectations = self.expectations_of(index, instance);
+        let (starting, evaluated): (Vec<_>, Vec<_>) =
+            node.checks.iter().partition(|check| check.reads.is_empty());
+        let inputs: Vec<_> = node.inputs.iter().map(|input| input.local).collect();
+        let active: Vec<_> = node
+            .inputs
+            .iter()
+            .filter(|input| input.active)
+            .map(|input| input.local)
+            .collect();
+        // TIME-3, TIME-10: hgraph schedules an active REF input on start.
+        let filters_ref_start = node
+            .inputs
+            .iter()
+            .any(|input| input.reference && input.active);
+        // A failure watch must run before any handler is admitted.
+        let valid = node
+            .inputs
+            .iter()
+            .filter(|input| watched.is_empty() && input.required == Demand::Valid)
+            .map(|input| input.local)
+            .collect();
         // FN-16: the ordinary inputs a `ref` result designates, which the
         // node follows (`references`), and the validity that leaves the
         // node's own.
@@ -746,11 +683,11 @@ impl Emitter<'_> {
                 .iter()
                 .any(|handler| !asks_publication(&handler.conditions));
         // The inputs that can wake it, now or once a hook activates them.
-        let activated = activated_inputs(&inputs, body);
-        let waking: Vec<usize> = inputs
+        let waking: Vec<_> = node
+            .inputs
             .iter()
-            .copied()
-            .filter(|local| active.contains(local) || activated.contains(local))
+            .filter(|input| input.active || input.switched)
+            .map(|input| input.local)
             .collect();
         // TIME-3, END-4: a node that asks what woke it keeps the validity of
         // each input that can wake it and be evaluated while not valid.
@@ -832,13 +769,11 @@ impl Emitter<'_> {
         let output = if let Some(forms) = &forms {
             Some(forms.output_parameter())
         } else {
-            match &signature.result {
-                Some(result) => {
-                    match self.endpoint_schema(result, signature.reference, placed_at) {
-                        Some(schema) => Some(format!("::hgraph::Out<{schema}> {OUT}")),
-                        None => return,
-                    }
-                }
+            match result {
+                Some(result) => match self.endpoint_schema(result, reference, placed_at) {
+                    Some(schema) => Some(format!("::hgraph::Out<{schema}> {OUT}")),
+                    None => return,
+                },
                 None => None,
             }
         };
@@ -906,7 +841,7 @@ impl Emitter<'_> {
             || !context.loses.is_empty();
         let held = user_state || tracks_drops;
         let mut placed = Placed::of(program, self.module, index, instance);
-        if let Some((number, _)) = readers {
+        if let Some(number) = node.of.reads {
             placed.add_input_variant(number);
         }
         let qualified = placed.qualified(program, self.module);
@@ -924,11 +859,10 @@ impl Emitter<'_> {
             return;
         };
         text.push_str(&prepare);
-        let configs: Vec<String> = parameters
+        let configs: Vec<String> = node
+            .settings
             .iter()
-            .zip(&signature.parameters)
-            .filter(|(_, parameter)| parameter.constant)
-            .map(|(written, _)| written.clone())
+            .map(|&local| parameters[local].clone())
             .collect();
         let state_parameter = format!("::hgraph::State<state_type_> {STATE}");
         // `start`: the state's first values, then the hook's statements
@@ -999,7 +933,10 @@ impl Emitter<'_> {
             if let Some(expectations) = expectations
                 && !starting.is_empty()
             {
-                let guards: Vec<Guard> = starting.iter().copied().map(Guard::always).collect();
+                let guards: Vec<Guard> = starting
+                    .iter()
+                    .map(|check| Guard::always(&check.line))
+                    .collect();
                 self.node_guards(&context, expectations, &local_names, &guards, &mut written);
             }
             self.in_context(&mut context, |emitter| {
@@ -1164,10 +1101,11 @@ impl Emitter<'_> {
         {
             let library = runtime::NAMESPACE;
             let mut guards: Vec<Guard> = Vec::new();
-            for (line, read) in &evaluated {
+            for check in evaluated {
+                let line = &check.line;
                 let mut admitted = Vec::new();
                 let mut bound = Vec::new();
-                for &local in read {
+                for &local in &check.reads {
                     let view = local_names.local(&body.locals, local);
                     let parameter = &signature.parameters[local];
                     // ERR-12, ERR-15: an input given through a reader (a
@@ -1222,28 +1160,18 @@ impl Emitter<'_> {
             ));
         }
         let mut handlers = String::new();
-        for (handler, at) in running.iter().zip(&places) {
-            if !self.handler(
-                &mut context,
-                body,
-                &inputs,
-                &valid,
-                handler,
-                *at,
-                &mut handlers,
-            ) {
+        for handler in &running {
+            if !self.handler(&mut context, body, &inputs, &valid, handler, &mut handlers) {
                 return;
             }
         }
         // END-5: a result's form may hold what the evaluation publishes,
         // and publish it once the handlers have run.
-        match &signature.result {
+        match result {
             Some(result) => {
-                let selected: Vec<(&Handler, Location)> =
-                    running.iter().zip(places.iter().copied()).collect();
                 let mut evaluated = String::new();
                 self.in_context(&mut context, |emitter| {
-                    evaluated = emitter.evaluation(result, &selected, &handlers);
+                    evaluated = emitter.evaluation(result, &running, &handlers);
                 });
                 written.push_str(&evaluated);
             }
@@ -1348,7 +1276,7 @@ impl Emitter<'_> {
         text.push_str("};\n");
         let mut whole = nested(&placed.structs, &text);
         if held {
-            let reader = readers.map(|(number, _)| number);
+            let reader = node.of.reads;
             let registered = placed.state_name(program, self.module, index, reader);
             whole.push_str(&registration(
                 program,
@@ -1533,29 +1461,29 @@ impl Emitter<'_> {
         Some(written)
     }
 
-    /// Writes the `when` handler `handler`, written at `at`, of the node
+    /// Writes the `when` handler `handler`, of the node
     /// whose temporal inputs are `inputs` and which requires `valid`
     /// itself, into `text`: its body, under a guard of what it asks
     /// beyond that (TIME-3, TIME-4). False where something is not
     /// written yet, which is reported.
-    #[allow(clippy::too_many_arguments)]
     fn handler(
         &mut self,
         context: &mut Context,
         body: &Body,
         inputs: &[usize],
         valid: &[usize],
-        handler: &Handler,
-        at: Location,
+        handler: &When,
         text: &mut String,
     ) -> bool {
         let indent = INDENT.repeat(2);
+        let at = handler.header.body.at;
         let mut guards: Vec<String> = Vec::new();
         // TIME-3: in a node with a scheduler or an alarm, what woke the
         // node decides which handlers it runs (`scheduling`).
         guards.extend(super::scheduling::wake_guard(
             context.timer.map(|(timer, _)| timer),
             handler,
+            !inputs.is_empty(),
         ));
         let mut scope = Scope::with_names(self.program, body, context.local_names.clone());
         let mut written = String::new();
@@ -1563,7 +1491,7 @@ impl Emitter<'_> {
         self.in_context(context, |emitter| {
             // What the handler requires that the node does not: each is
             // tested as the handler is reached.
-            for &local in &handler.required {
+            for &local in &handler.header.required {
                 if valid.contains(&local) {
                     continue;
                 }
@@ -1613,7 +1541,7 @@ impl Emitter<'_> {
             // TIME-3: "In that handler's body `modified([])`, as a bool, is
             // true" where its header selects it (`scheduling`).
             if let Some(current) = emitter.temporal.as_mut() {
-                current.selected_empty = handler.empty;
+                current.selected_empty = matches!(handler.header.selects, Selects::None);
             }
             emitter.statements(&mut scope, handler.body, 3, &mut written);
             if let Some(current) = emitter.temporal.as_mut() {
@@ -2314,22 +2242,6 @@ fn asks_publication(conditions: &[&Expr]) -> bool {
     })
 }
 
-/// Those of a node's temporal inputs `inputs` that a hook of `body` makes
-/// active with `activate` (END-5).
-fn activated_inputs(inputs: &[usize], body: &Body) -> Vec<usize> {
-    let mut found = Vec::new();
-    hgl_analyser::hir::walk_statements(&body.statements, &mut |value| {
-        if let ExprKind::Endpoint {
-            operation: EndpointOperation::Activate,
-            inputs: named,
-        } = &value.kind
-        {
-            found.extend_from_slice(named.as_deref().unwrap_or(inputs));
-        }
-    });
-    found
-}
-
 /// The declarations, as `eval` is entered, that say which of the inputs
 /// `context.loses` lost its value in it (TIME-3, END-4).
 fn loss_watches(context: &Context, body: &Body) -> String {
@@ -2595,7 +2507,7 @@ fn lends_out(
 
 /// True where a condition or the body of one of the handlers `running`, whose
 /// locals have `roles`, reads `last_modified(out)` (TIME-9).
-fn reads_last_modified(roles: &[Role], running: &[Handler<'_>]) -> bool {
+fn reads_last_modified(roles: &[Role], running: &[When<'_>]) -> bool {
     let mut found = false;
     let mut look = |node: Node<'_>| {
         if let Node::Expression(value) = node
@@ -2623,7 +2535,7 @@ fn reads_last_modified(roles: &[Role], running: &[Handler<'_>]) -> bool {
 fn marks_invalidation(
     program: &hgl_analyser::Program,
     roles: &[Role],
-    running: &[Handler<'_>],
+    running: &[When<'_>],
 ) -> bool {
     let is_out = |local: usize| roles.get(local) == Some(&Role::Out);
     let (mut invalidates, mut writes) = (false, false);

@@ -780,3 +780,108 @@ fn outputs(step: &Step) -> &[Output] {
         Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => &[],
     }
 }
+
+/// Check the identities, local roles and admission of written nodes
+/// (FN-2, TIME-3, TIME-4, FN-20). The index identifies the offending node.
+pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> {
+    use crate::nodes::{Demand, Role, Selects, Work};
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, node) in nodes.iter().enumerate() {
+        if !seen.insert(&node.of) {
+            return Err((index, "duplicate node id"));
+        }
+        let mut assigned = vec![false; node.locals.len()];
+        let mut assign = |local: usize, role| {
+            let Some(binding) = node.locals.get(local) else {
+                return Err((index, "missing local"));
+            };
+            if binding.role != role || assigned[local] {
+                return Err((index, "conflicting roles"));
+            }
+            assigned[local] = true;
+            Ok(())
+        };
+        for &local in &node.settings {
+            assign(local, Role::Setting)?;
+        }
+        for input in &node.inputs {
+            assign(input.local, Role::Input)?;
+        }
+        for cell in &node.cells {
+            assign(cell.local, Role::Cell)?;
+        }
+        for injection in &node.injected {
+            assign(injection.local, Role::Injected)?;
+        }
+        for (local, binding) in node.locals.iter().enumerate() {
+            if !assigned[local] && !matches!(binding.role, Role::Plain | Role::Out | Role::Held) {
+                return Err((index, "unassigned role"));
+            }
+        }
+        if let Some((timer, local)) = node.timer
+            && !node.injected.iter().any(|injection| {
+                injection.local == local && crate::nodes::Timer::of(injection.kind) == Some(timer)
+            })
+        {
+            return Err((index, "missing timer injection"));
+        }
+        let input = |local: &usize| node.inputs.iter().any(|item| item.local == *local);
+        let Work::Handlers(handlers) = &node.work;
+        for handler in handlers {
+            if let Selects::Named(named) = &handler.selects
+                && !named.iter().all(input)
+            {
+                return Err((index, "selector names a non-input"));
+            }
+            // valid(out) is a condition on the result (TIME-7).
+            if handler.required.iter().any(|local| {
+                !input(local)
+                    && node
+                        .locals
+                        .get(*local)
+                        .is_none_or(|binding| binding.role != Role::Out)
+            }) {
+                return Err((index, "invalid validity requirement"));
+            }
+            if node.timer.is_none() && handler.needs_timer(!node.inputs.is_empty()) {
+                return Err((index, "handler cannot run"));
+            }
+        }
+        for check in &node.checks {
+            if !check.reads.iter().all(input) {
+                return Err((index, "check names a non-input"));
+            }
+        }
+        for input in &node.inputs {
+            if input.active
+                != handlers
+                    .iter()
+                    .any(|handler| handler.subscribes(input.local))
+            {
+                return Err((index, "wrong activity"));
+            }
+            let required = !handlers.is_empty()
+                && handlers
+                    .iter()
+                    .all(|handler| handler.required.contains(&input.local))
+                && node
+                    .checks
+                    .iter()
+                    .filter(|check| !check.reads.is_empty())
+                    .all(|check| check.reads.contains(&input.local));
+            if required != (input.required == Demand::Valid) {
+                return Err((index, "wrong admission"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// N1 verifies each program's node table only in debug builds.
+pub(crate) fn debug_nodes(values: &[crate::nodes::Node]) {
+    if cfg!(debug_assertions)
+        && let Err((index, rule)) = nodes(values)
+    {
+        panic!("node {:?}: {rule}", values[index].of);
+    }
+}
