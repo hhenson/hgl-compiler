@@ -7,27 +7,17 @@
 // (#1914), so the whole file is Unix-only, as hgraph_commit.rs is.
 #![cfg(unix)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-/// The workspace root, two levels above this crate.
-fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+#[path = "support/shell.rs"]
+mod shell;
+
+use shell::{shell, workspace};
 
 /// The check script's text.
 fn script() -> String {
     std::fs::read_to_string(workspace().join("scripts/check-debug-release.sh")).unwrap()
-}
-
-/// The bash the scripts run under: on macOS the system's, `/bin/bash`
-/// (Bash 3.2), elsewhere the `bash` on `PATH`.
-fn shell() -> Command {
-    Command::new(if cfg!(target_os = "macos") {
-        "/bin/bash"
-    } else {
-        "bash"
-    })
 }
 
 /// Whether `tool` runs: `shasum` and `sha256sum` are each on some systems
