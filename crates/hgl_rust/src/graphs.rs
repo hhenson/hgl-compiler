@@ -331,8 +331,9 @@ impl<'a> Writer<'a> {
 
     /// `statements`, at `depth`. `ends` where they are a value-returning
     /// function's whole body: a trailing `return` is written as Rust's tail
-    /// expression, and a trailing `for` ends in `;` so Rust does not take its
-    /// `()` as the function's result (FN-3, CTRL-5, CTRL-15).
+    /// expression, and a trailing `for` is followed by `unreachable!()` so
+    /// Rust does not take its `()` as the function's result (FN-3, CTRL-5,
+    /// CTRL-15).
     fn statements(&mut self, statements: &[Statement], depth: usize, ends: bool) -> String {
         let mut text = String::new();
         for (index, statement) in statements.iter().enumerate() {
@@ -631,7 +632,8 @@ impl<'a> Writer<'a> {
     /// `for k in a..<b` over an ordinary range (CTRL-15, EXPR-16): each pass
     /// wires in this graph, as the graph is built. `ends` is true where the
     /// loop ends a value-returning function's body (FN-3, CTRL-5), so a
-    /// trailing `;` keeps Rust from taking the loop's `()` as the result.
+    /// trailing `unreachable!()` keeps Rust from taking the loop's `()` as the
+    /// result without introducing a redundant semicolon.
     fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
         let (Over::Range { lower, upper }, [name], None) =
             (&each.over, each.names.as_slice(), &each.entry)
@@ -653,8 +655,12 @@ impl<'a> Writer<'a> {
         let name = self.locals[*name].clone();
         let pass = self.statements(&each.pass, depth + 1, false);
         let indent = indent(depth);
-        let end = if ends { ";" } else { "" };
-        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}{end}\n")
+        let tail = if ends {
+            format!("{indent}unreachable!()\n")
+        } else {
+            String::new()
+        };
+        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}\n{tail}")
     }
 }
 
