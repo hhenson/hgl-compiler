@@ -49,6 +49,8 @@ hgraph: partial
 - Writes temporal scalar domains as distinct SDK value types, including civil time and
   zoned values, with provider-backed zone lookup. A supplied `timezone` or
   `zoned_time` connection replays and records as the value it is (#957).
+- A `zoned_datetime`'s text keeps non-zero offset seconds (`-04:56:02`) and writes
+  whole-minute offsets as `±HH:MM` (#2563).
 - Left: Unsupported
   literal forms and types are reported.
 

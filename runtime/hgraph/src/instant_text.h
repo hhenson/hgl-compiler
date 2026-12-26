@@ -1,9 +1,10 @@
-// Text of a runtime instant or wall clock. Private to libhglrt.
+// Text of a runtime instant, wall clock or UTC offset. Private to libhglrt.
 #pragma once
 
 #include <hglrt/values.h>
 
 #include <chrono>
+#include <cstdint>
 #include <format>
 #include <string>
 
@@ -48,6 +49,21 @@ inline std::string instant_text(datetime at, InstantFormat form) {
                       static_cast<unsigned>(day.month()), static_cast<unsigned>(day.day()))
         : std::format("{:%F}", day);
     return calendar + "T" + clock_text(clock.count(), form == InstantFormat::compact);
+}
+
+/// An offset from UTC as HGL writes it, `+01:00` or `-05:00` (TYPE-2, LEX-19).
+/// Where the offset's seconds are not zero, such as a zone's early local mean
+/// time, the text keeps them too (`-04:56:02`), which is no literal.
+inline std::string offset_text(std::int32_t seconds) {
+    // Unsigned negation avoids signed overflow for any `std::int32_t` value.
+    const std::uint32_t size =
+        seconds < 0 ? std::uint32_t{0} - static_cast<std::uint32_t>(seconds)
+                    : static_cast<std::uint32_t>(seconds);
+    std::string text = std::format("{}{:02}:{:02}", seconds < 0 ? '-' : '+', size / 3600, size / 60 % 60);
+    if (size % 60 != 0) {
+        text += std::format(":{:02}", size % 60);
+    }
+    return text;
 }
 
 } // namespace hglrt::detail
