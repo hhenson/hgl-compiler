@@ -38,6 +38,7 @@ node! {
 #[test]
 fn nested_loss_at_stop() {
     check_loss_at_stop(
+        false,
         |_, inner| inner,
         |a, inner, x| {
             a.switch(SWITCH, inner, |cases| {
@@ -55,19 +56,23 @@ fn nested_loss_at_stop() {
 #[test]
 fn member_loss_at_stop() {
     use crate::common::members::{MAP, Row};
-    check_loss_at_stop(
-        |w, inner| w.node::<Row>((), (inner,)),
-        |a, d, x| {
-            let values = a.map(MAP, hgl_engine::Join::Inner, (d,), |m, (_,)| {
-                let x = m.outer(x);
-                m.node::<LossAtStop>((), (x,))
-            });
-            a.node::<branches::Total>((), (values,))
-        },
-    );
+    for late_member in [false, true] {
+        check_loss_at_stop(
+            late_member,
+            |w, inner| w.node::<Row>((), (inner,)),
+            |a, d, x| {
+                let values = a.map(MAP, hgl_engine::Join::Inner, (d,), |m, (_,)| {
+                    let x = m.outer(x);
+                    m.node::<LossAtStop>((), (x,))
+                });
+                a.node::<branches::Total>((), (values,))
+            },
+        );
+    }
 }
 
 fn check_loss_at_stop<T: hgl_engine::Stored>(
+    late_member: bool,
     prepare: impl Fn(&mut Wiring, Wire<i64>) -> Wire<T>,
     wire: impl Fn(&mut Wiring, Wire<T>, Wire<i64>) -> Wire<i64>,
 ) {
@@ -87,14 +92,23 @@ fn check_loss_at_stop<T: hgl_engine::Stored>(
         w.result(result);
         let mut run = Run::start(w.plan());
         let (outer, inner, x) = (outer.node(), inner.node(), x.node());
-        run.walk(10, &[inner, x], &[(2, Write(10)), (3, Write(7))]);
-        if later {
+        // MAP-7. Either the branch and member enter together, or the
+        // branch holds x before the first key arrives in the empty Row.
+        let (enter, write) = if late_member {
+            run.walk(10, &[inner, x], &[(2, Write(0)), (3, Write(7))]);
             run.walk(10, &[outer], &[(1, Write(1))]);
+            (inner, (2, Write(10)))
+        } else {
+            run.walk(10, &[inner, x], &[(2, Write(10)), (3, Write(7))]);
+            (outer, (1, Write(1)))
+        };
+        if later {
+            run.walk(10, &[enter], &[write]);
             assert_eq!(run.result(), Some((7, 10)));
             run.walk(10, &[x], &[(3, Lose)]);
         } else {
-            run.walk(10, &[outer, x], &[(1, Write(1)), (3, Lose)]);
-            assert_eq!(run.result(), None);
+            run.walk(10, &[enter, x], &[write, (3, Lose)]);
+            assert_eq!(run.result(), late_member.then_some((0, 10)));
         }
         if repeat {
             run.walk(10, &[outer], &[(1, Write(1))]);
@@ -107,15 +121,101 @@ fn check_loss_at_stop<T: hgl_engine::Stored>(
         assert_eq!(
             losses,
             [if later { "lost 1" } else { "lost 0" }],
-            "later={later} repeat={repeat}"
+            "late_member={late_member} later={later} repeat={repeat}"
         );
     }
 }
 
-/// CTRL-2, END-4/5, TIME-3. A passive value can return without waking
-/// the branch. Its loss on a later walk still counts when the key ticks.
+node! {
+    /// A passive sink reads x only on stop.
+    PassiveStop, 2, {}, (_x: i64) -> (),
+    |_own, _out, _cx| { say("unexpected", 0, "")?; }
+    const PASSIVE: u64 = 1;
+    const STOPS: bool = true;
+    const SINK: bool = true;
+
+    fn stop(
+        &mut self,
+        _: &(),
+        (x,): (In<'_, i64>,),
+        _: In<'_, ()>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        say("passive", i64::from(x.lost()), "")
+    }
+}
+
+/// MAP-7, CTRL-2, TIME-3, END-4. The same passive input was held by
+/// one member but absent when the other entered. Both see a later regain.
+#[test]
+fn members_remember_their_own_entry() {
+    use crate::common::members::{MAP, Row};
+    for regain in [false, true] {
+        let mut w = Wiring::new();
+        let route = w.node::<Play>(1, ());
+        let number = w.node::<Play>(2, ());
+        let x = w.node::<Play>(3, ());
+        let d = w.node::<Row>((), (number,));
+        let result = w.switch(SWITCH, route, |cases| {
+            cases.case(1, |a| {
+                let route = a.outer(route);
+                let d = a.outer(d);
+                let x = a.outer(x);
+                let values = a.map(MAP, hgl_engine::Join::Inner, (d,), |m, (_,)| {
+                    let route = m.outer(route);
+                    let x = m.outer(x);
+                    m.node::<PassiveStop>((), (x,));
+                    m.node::<crate::nodes::Aside>(4, (route, x))
+                });
+                a.node::<branches::Total>((), (values,))
+            });
+        });
+        w.result(result);
+        let mut run = Run::start(w.plan());
+        let (route, number, x) = (route.node(), number.node(), x.node());
+        run.walk(
+            10,
+            &[route, number, x],
+            &[(1, Write(1)), (2, Write(10)), (3, Write(7))],
+        );
+        run.walk(10, &[number, x], &[(2, Write(11)), (3, Lose)]);
+        if regain {
+            assert!(run.walk(10, &[x], &[(3, Write(8))]).is_empty());
+            assert!(run.walk(10, &[x], &[(3, Lose)]).is_empty());
+        }
+        let mut reads = run.walk(10, &[route], &[(1, Write(1))]);
+        reads.sort();
+        let lost = "run 4 1 new - lost";
+        assert_eq!(reads, [if regain { lost } else { "run 4 1 new -" }, lost]);
+        run.0.stop().unwrap();
+        let mut stops: Vec<_> = log()
+            .into_iter()
+            .filter(|s| s.starts_with("passive "))
+            .collect();
+        stops.sort();
+        assert_eq!(
+            stops,
+            [if regain { "passive 1" } else { "passive 0" }, "passive 1"]
+        );
+    }
+}
+
+/// CTRL-2, END-4/5, TIME-3. A passive value can return and leave
+/// without waking its reader before the next tick or stop.
 #[test]
 fn passive_loss_after_entry() {
+    check_passive_loss(false, false);
+    check_passive_loss(true, false);
+}
+
+/// TIME-3, END-4. A flip stops before the next walk of the old arm.
+#[test]
+fn passive_loss_on_flip() {
+    check_passive_loss(false, true);
+    check_passive_loss(true, true);
+}
+
+fn check_passive_loss(separate: bool, flip: bool) {
     let mut w = Wiring::new();
     let key = w.node::<Play>(1, ());
     let x = w.node::<Play>(2, ());
@@ -123,8 +223,10 @@ fn passive_loss_after_entry() {
         cases.case(1, |a| {
             let key = a.outer(key);
             let x = a.outer(x);
+            a.node::<PassiveStop>((), (x,));
             a.node::<crate::nodes::Aside>(3, (key, x))
         });
+        cases.default(|b| b.outer(key));
     });
     w.result(result);
     let mut run = Run::start(w.plan());
@@ -133,10 +235,18 @@ fn passive_loss_after_entry() {
     run.walk(10, &[key, x], &[(1, Write(1)), (2, Lose)]);
     assert_eq!(run.walk(10, &[key], &[(1, Write(1))]), ["run 3 1 new -"]);
     assert!(run.walk(10, &[x], &[(2, Write(8))]).is_empty());
-    assert_eq!(
-        run.walk(10, &[key, x], &[(1, Write(1)), (2, Lose)]),
-        ["run 3 1 new - lost"]
-    );
+    let key_tick = (1, Write(if flip { 2 } else { 1 }));
+    let events = if separate {
+        assert!(run.walk(10, &[x], &[(2, Lose)]).is_empty());
+        run.walk(10, &[key], &[key_tick])
+    } else {
+        run.walk(10, &[key, x], &[key_tick, (2, Lose)])
+    };
+    if flip {
+        assert!(events.iter().any(|s| s == "passive 1"), "{events:?}");
+    } else {
+        assert_eq!(events, ["run 3 1 new - lost"]);
+    }
     run.0.stop().unwrap();
     log();
 }
@@ -214,6 +324,42 @@ fn map_with_stop_hooks(w: &mut Wiring) -> Wire<i64> {
 #[test]
 fn map_restarts_with_changed_keys() {
     shows("3 - _ 7 0 - 0 9", map_with_stop_hooks);
+}
+
+/// CTRL-2, MAP-7. The old branch stops before gathering the new
+/// dictionary entry. Its one live member sees it only in the stop hook.
+#[test]
+fn split_arrives_on_flip() {
+    use crate::common::members::{
+        Act::{Clear, Set},
+        Finds, MAP, dict, said,
+    };
+
+    for (change, right_at_stop) in [(Clear, "-"), (Set(2, 7), "-"), (Set(1, 7), "7 0 ago new")] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true), (1, false)]);
+        let left = dict(&mut w, vec![(0, vec![Set(1, 1)])]);
+        let right = dict(&mut w, vec![(0, vec![Clear]), (1, vec![change])]);
+        let result = w.if_then(IF, side, |a| {
+            let left = a.outer(left);
+            let right = a.outer(right);
+            let values = a.map(MAP, hgl_engine::Join::Outer, (left, right), |m, (l, r)| {
+                let key = m.key();
+                m.node::<Finds>((), (key, l, r, key))
+            });
+            a.node::<branches::Total>((), (values,))
+        });
+        w.result(result);
+        said();
+        drive::<i64>(w, |_| {}, |_, _| {}).unwrap();
+        assert_eq!(
+            said(),
+            [
+                "run 1: 1 0 ago new, -, 1 0 ago new".to_owned(),
+                format!("stop 1: 1 1 ago, {right_at_stop}, 1 1 ago"),
+            ]
+        );
+    }
 }
 
 /// CTRL-2, ERR-8. Both members stop on a flip even if the first fails.

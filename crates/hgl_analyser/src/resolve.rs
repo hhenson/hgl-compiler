@@ -44,7 +44,7 @@ use crate::body::{
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
     Binding, Decision, DeclarationKind, HiddenDeclaration, ImportKind, Injectable, InterfaceKind,
-    LocalKind, Module, NameUse, PreludeName, Program,
+    LocalKind, Module, NameUse, PreludeName, Program, WarningRead,
 };
 use crate::struct_lines::{StructId, StructLines, Written};
 use crate::{
@@ -193,14 +193,26 @@ pub(crate) fn warning_strings(body: &OwnerBody) -> impl Iterator<Item = (&TokenS
         })
 }
 
+/// UNIT-12, ERR-9: an unknown type leaves the decision to the written
+/// binding and its errors, unless another reading typed it.
+pub(crate) fn function_binding(ty: &Type) -> Option<bool> {
+    match ty {
+        Type::Unknown => None,
+        Type::Function(_) => Some(true),
+        _ => Some(false),
+    }
+}
+
 /// Warn once at each function-typed binding that hides a callable, and at
 /// each other local that hides a name from outside its body (UNIT-12).
 pub(crate) fn warn_hidden_callables(
     program: &Program,
     store: &BodyStore,
+    errors: &[Location],
     diagnostics: &mut Diagnostics,
 ) {
     let code = codes::NAME_HIDES_FUNCTION;
+    let instances = program.instances();
     for (module_index, module) in program.modules.iter().enumerate() {
         let mut remaining = program.hidden_callables_for(module_index);
         if remaining.is_none() && module.hidden_declarations.is_empty() {
@@ -208,10 +220,17 @@ pub(crate) fn warn_hidden_callables(
         }
         // Whether each local read is of a function type, by where it is
         // bound. One body can read a local more than once.
-        let mut typed: HashMap<Location, bool> = HashMap::new();
+        let mut typed = HashMap::new();
+        for &read in module.warning_reads.borrow().iter() {
+            if let WarningRead::Binding { at, function } = read {
+                *typed.entry(at).or_default() |= function;
+            }
+        }
         let mut report =
             |owner: Option<OwnerId>, name: &str, at: Location, ty: &Type, suppressed: bool| {
-                let function = matches!(ty, Type::Function(_));
+                let Some(function) = function_binding(ty) else {
+                    return;
+                };
                 *typed.entry(at).or_default() |= function;
                 let Some(remaining) = remaining.as_mut().filter(|_| function && !suppressed) else {
                     return;
@@ -259,6 +278,13 @@ pub(crate) fn warn_hidden_callables(
             }
             if let Some(expected) = module.expectations.get(index) {
                 visit_body_bindings(&expected.as_body(), &mut local);
+            }
+            for &id in instances.of_declaration((module_index, index)) {
+                let instance = instances.get(id);
+                visit_body_bindings(instance.body(), &mut local);
+                if let Some(expected) = instance.expectations() {
+                    visit_body_bindings(&expected.as_body(), &mut local);
+                }
             }
             let defaults = module.defaults.get(index).into_iter().flatten().flatten();
             for written in defaults.chain(module.constants.get(index).and_then(Option::as_ref)) {
@@ -308,7 +334,7 @@ pub(crate) fn warn_hidden_callables(
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
         }
-        hidden_declarations(program, store, module, &typed, diagnostics);
+        hidden_declarations(program, store, module, &typed, errors, diagnostics);
     }
 }
 
@@ -326,23 +352,20 @@ fn hidden_declarations(
     store: &BodyStore,
     module: &Module,
     typed: &HashMap<Location, bool>,
+    errors: &[Location],
     diagnostics: &mut Diagnostics,
 ) {
     for found in &module.hidden_declarations {
         if suppresses_warning(store.owner(found.owner), codes::NAME_HIDES_DECLARATION) {
             continue;
         }
-        if found.callable {
-            let function = match typed.get(&found.at) {
-                Some(&function) => function,
-                None => {
-                    written_as_function(program, store, found.owner, found.at, typed)
-                        || rejected_binding(store.owner(found.owner), found.at, diagnostics)
-                }
-            };
-            if function {
-                continue;
-            }
+        if found.callable && written_as_function(program, store, found.owner, found.at, typed) {
+            continue;
+        }
+        if !typed.contains_key(&found.at)
+            && rejected_binding(store.owner(found.owner), found.at, errors)
+        {
+            continue;
         }
         diagnostics.emit(
             warning(
@@ -440,16 +463,15 @@ fn written_as_function(
 /// ERR-9: whether an error is reported in the statement that binds the local
 /// at `at`, or in the lines the parser could not read whole. What such a
 /// local is says nothing sure.
-fn rejected_binding(body: &OwnerBody, at: Location, diagnostics: &Diagnostics) -> bool {
+fn rejected_binding(body: &OwnerBody, at: Location, errors: &[Location]) -> bool {
     let Some(binder) = local_at(body, at) else {
         return true;
     };
     let statement = body.origin(binder.at).span;
-    diagnostics.as_slice().iter().any(|report| {
-        report.severity == hgl_diagnostics::Severity::Error
-            && report.primary.file == at.file
-            && report.primary.span.start < statement.end
-            && statement.start < report.primary.span.end
+    errors.iter().any(|error| {
+        error.file == at.file
+            && error.span.start < statement.end
+            && statement.start < error.span.end
     })
 }
 
@@ -461,13 +483,24 @@ fn visit_body_bindings(body: &hir::Body, visit: &mut dyn FnMut(&hir::Local)) {
 }
 
 fn visit_anonymous_bindings(expr: &hir::Expr, visit: &mut dyn FnMut(&hir::Local)) {
+    visit_anonymous(expr, &mut |function| {
+        function.body.locals.iter().for_each(&mut *visit);
+    });
+}
+
+/// FN-17: an expression walk leaves out callees' bodies. Visit the
+/// anonymous function called or given here and any nested in its body.
+pub(crate) fn visit_anonymous(expr: &hir::Expr, visit: &mut dyn FnMut(&hir::AnonymousFunction)) {
     let callee = match &expr.kind {
         ExprKind::Call { callee, .. } => callee,
         ExprKind::StaticCallable(callee) => callee.as_ref(),
         _ => return,
     };
     if let Callee::Anonymous(anonymous) = callee {
-        visit_body_bindings(&anonymous.body, visit);
+        visit(anonymous);
+        hir::walk_statements(&anonymous.body.statements, &mut |inner| {
+            visit_anonymous(inner, visit);
+        });
     }
 }
 

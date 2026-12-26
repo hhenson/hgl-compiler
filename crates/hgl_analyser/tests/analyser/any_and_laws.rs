@@ -427,7 +427,7 @@ fn a_law_default_is_last_of_what_a_call_leaves_open() {
         (generic, "i64", placed.to_string()),
         (pack, "bool", format!("boxed(f, a, {spread})")),
         (pack, "bool", format!("equal(f, a, {spread})")),
-        (pack, "bool", format!("follows(f, a, {spread})")),
+        (pack, "bool", format!("follows{{k: true}}(f, a, {spread})")),
         (graph, member, "late(f, wrap(x))".to_string()),
     ] {
         let source = format!("{declared}{head} -> {result} => {call}\n");
@@ -437,6 +437,8 @@ fn a_law_default_is_last_of_what_a_call_leaves_open() {
     // Nothing still open names the parameter in these.
     for (head, result, call) in [
         (value, "bool", "entries(f, a, [])".to_string()),
+        // GEN-2d.2: k's default cannot supply the law.
+        (pack, "bool", format!("follows(f, a, {spread})")),
         (pack, "bool", format!("plain(f, a, {spread})")),
         (graph, member, "other(f, wrap(x))".to_string()),
     ] {
@@ -505,7 +507,8 @@ fn a_law_default_waits_for_an_argument_an_instance_types_and_for_what_it_follows
          const fn {} => tell(late(f, [wrap(x)]), late(f, [wrap(x)])) == 1\n",
         member
     ));
-    accepted.push(format!(
+    // GEN-2d.2: both defaults are taken together, even with a known law1.
+    rejected.push(format!(
         "const fn both<K, const law1: bool = associative(g), const law2: bool = associative(f)>(g: const fn(i64, i64) -> i64, {plain}, b: list<K>) -> tuple<bool, list<K>> requires law2 == law1 => (law2, b)\n\
          const fn outer({plain}) -> i64 => tell(both(plus, f, []), (true, [1]))\n"
     ));
@@ -751,6 +754,32 @@ fn a_direct_law_requirement_uses_the_function_given_at_the_call() {
         "{}",
         rejected.report
     );
+}
+
+#[test]
+fn a_selected_zero_operand_operator_declares_neither_law() {
+    // GEN-18 conditions 2–4, GEN-9 condition 4: a selected operator with
+    // no property clauses gives a definite false for either predicate.
+    let source = |law, negation| {
+        format!(
+            "module m\n\
+             operator g<T>() -> i64 requires T == i64\n\
+             impl const fn g() -> i64 => 1\n\
+             const fn query(f: const fn() -> i64) -> i64 requires {negation}{law}(f) => f()\n\
+             const fn use_law() -> i64 => query(g<i64>)\n"
+        )
+    };
+    for law in ["associative", "commutative"] {
+        let accepted = check(&[("m.hgl", &source(law, "!"))]);
+        assert!(!accepted.rejected, "{law}: {}", accepted.report);
+        let rejected = check(&[("m.hgl", &source(law, ""))]);
+        assert_eq!(
+            rejected.summary(),
+            ["m.hgl:5:30 constraint/requires.unmet GEN-3"],
+            "{law}: {}",
+            rejected.report
+        );
+    }
 }
 
 #[test]

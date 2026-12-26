@@ -3,6 +3,65 @@
 
 use super::emit;
 
+/// TYPE-3, TYPE-4, TYPE-5, TYPE-8, TYPE-9: atomic arguments to a generic
+/// can spell the same C++ class as ordinary arguments.
+#[test]
+fn one_field_graph_construction_preserves_nesting_after_atomic_erasure() {
+    let cpp = super::module(
+        "module m
+abstract struct Base {}
+struct Pair {
+    a: i64
+    b: i64
+}
+struct Wrap<T>: Base requires list<T> == list<T> { item: Base? = null }
+struct OptAny<T> requires list<T> == list<T> { item: any? = null }
+struct BoxAny<T> requires list<T> == list<T> { item: any }
+struct DefaultAny<T> requires list<T> == list<T> { item: any = DefaultAny<Pair>(item: 1) }
+
+fn inherited() -> bool => Wrap<atomic<Pair>>(item: Wrap<Pair>()).item != null
+fn optional() -> bool => OptAny<atomic<Pair>>(item: OptAny<Pair>()).item != null
+fn boxed() -> bool => BoxAny<list<atomic<Pair>>>(item: BoxAny<list<Pair>>(item: 1)).item == BoxAny<list<Pair>>(item: 1)
+fn defaulted() -> bool => DefaultAny<atomic<Pair>>().item == DefaultAny<Pair>(item: 1)
+fn different() -> bool => OptAny<atomic<Pair>>(item: OptAny<str>()).item != null
+
+test nested {
+    assert eval inherited() == [true]
+    assert eval optional() == [true]
+    assert eval boxed() == [true]
+    assert eval defaulted() == [true]
+    assert eval different() == [true]
+}
+",
+    );
+    let prefix = "::hgl::m_hgl::m_";
+    let pair = format!("{prefix}::Pair_hgl");
+    let list = format!("::hglrt::list<{pair}>");
+    for (name, generic, argument, field) in [
+        (
+            "Wrap",
+            &pair,
+            "::std::nullopt",
+            format!("::std::optional<{prefix}::Base_hgl>"),
+        ),
+        (
+            "OptAny",
+            &pair,
+            "::std::nullopt",
+            "::std::optional<::hglrt::any>".into(),
+        ),
+        ("BoxAny", &list, "1", "::hglrt::any".into()),
+        ("DefaultAny", &pair, "1", "::hglrt::any".into()),
+    ] {
+        let ty = format!("{prefix}::{name}_hgl<{generic}>");
+        let wrapped = format!("{ty}{{{field}{{{ty}{{{argument}}}}}}}");
+        assert!(cpp.contains(&wrapped), "missing {wrapped}");
+    }
+    let optional = format!("{prefix}::OptAny_hgl");
+    let different = format!("{optional}<{pair}>{{{optional}<::hgraph::Str>{{::std::nullopt}}}}");
+    assert!(cpp.contains(&different), "missing {different}");
+}
+
 /// All non-header `.cpp` source text emitted for `source` in module `m`.
 fn sources(source: &str) -> String {
     let emitted = emit(&[("m.hgl", source)]);

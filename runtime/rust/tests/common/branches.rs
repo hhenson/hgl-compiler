@@ -175,9 +175,20 @@ pub fn map_in_branch(
     }
     let side = w.replay(sides);
     let d = dict(w, inputs);
+    map_counts(w, side, d, other, |m, _, x| member(m, x))
+}
+
+/// CTRL-2, MAP-7. Sum the live members of a map in the selected branch.
+pub fn map_counts(
+    w: &mut Wiring,
+    side: Wire<bool>,
+    d: Wire<Dict<i64>>,
+    other: Option<i64>,
+    member: impl FnOnce(&mut Wiring, Wire<Dict<i64>>, Wire<i64>) -> Wire<i64>,
+) -> Wire<i64> {
     let counts = |b: &mut Wiring| {
         let d = b.outer(d);
-        let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| member(m, x));
+        let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| member(m, d, x));
         b.node::<Total>((), (counts,))
     };
     if let Some(value) = other {

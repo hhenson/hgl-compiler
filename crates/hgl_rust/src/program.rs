@@ -19,7 +19,6 @@ use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::pieces::{Found, Used, blocked};
-use hgl_lower::runs::bare_refusal;
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, unsupported};
@@ -220,48 +219,26 @@ fn declared(lowered: &Lowered, names: &ProgramNames, module: usize, declaration:
     }
 }
 
-/// One test: the runs of its bare `eval`s, one after another (TST-3).
+/// TST-3: one key per top-level statement, as on hgraph. The runs in a
+/// raises block share its key, including in the record (ERR-1).
 fn written_test(
     lowered: &Lowered,
     names: &ProgramNames,
     (module, index): (usize, usize),
     function: String,
 ) -> TestPiece {
-    let mut test = Piece::default();
-    let mut statements = Vec::new();
-    match lowered.runs.bare(lowered.program, module, index) {
-        Err(at) => {
-            test = Piece::left_out(at, bare_refusal(lowered.program, module, index, at));
-        }
-        Ok(planned) => {
-            for (at, plan) in planned {
-                statements.push(*at);
-                let made = match plan {
-                    // ERR-1, TST-3: two statements on one line need distinct
-                    // keys. The driver maps each number back to its location.
-                    Ok(plan) => {
-                        Writer::new(lowered, names, module).eval(index, plan, statements.len())
-                    }
-                    Err(unwritten) => Piece::left_out(
-                        unwritten.at,
-                        refusal(unwritten.reason, unwritten.parameter.as_deref()),
-                    ),
-                };
-                test.text.push_str(&made.text);
-                test.reach.uses.extend(made.reach.uses);
-                test.reach.broken = test.reach.broken.or(made.reach.broken);
-            }
-        }
-    }
-    test.text = format!(
-        "    pub fn {function}(test: &mut Running<'_>) -> Result<(), Failures> {{\n{}        \
-         Ok(())\n    }}\n",
-        test.text
-    );
+    let Some(plan) = lowered.runs.test(module, index) else {
+        let at = lowered.program.modules[module].tests[index].at;
+        return TestPiece {
+            function,
+            piece: Piece::left_out(at, "a test without a lowered body"),
+            statements: Vec::new(),
+        };
+    };
     TestPiece {
+        piece: Writer::new(lowered, names, module).test(index, plan, &function),
         function,
-        piece: test,
-        statements,
+        statements: plan.statements.clone(),
     }
 }
 
@@ -301,6 +278,15 @@ pub(crate) fn krate(
         functions.iter().copied().chain(tests)
     };
     let engine: BTreeSet<&str> = pieces().flat_map(|piece| &piece.engine).copied().collect();
+    let mut uses: BTreeSet<String> = pieces()
+        .flat_map(|piece| &piece.reach.uses)
+        .filter(|(used, _, _)| *used != module)
+        .map(|(used, _, _)| names.crates[*used].clone())
+        .collect();
+    // LEX-1, UNIT-2: a dependency named `Result` hides the prelude type.
+    // Import the type where lifted nodes need it. Calls to the
+    // other module still start with the absolute path `::Result::`.
+    let shadows_result = uses.contains("Result");
     let mut text = format!(
         "{HEADER}{ALLOWED}//! Module `{}`. Written by the hgl compiler. Do not edit.\n",
         lowered.program.modules[module].path
@@ -314,6 +300,9 @@ pub(crate) fn krate(
         many => {
             let _ = write!(text, "\nuse hgl_engine::{{{}}};\n", many.join(", "));
         }
+    }
+    if shadows_result && engine.contains("Piece") {
+        text.push_str("use std::result::Result;\n");
     }
     if engine.contains("Place") {
         let _ = write!(
@@ -330,19 +319,12 @@ pub(crate) fn krate(
         let _ = write!(text, "\n{}", piece.text);
     }
     if !tests.is_empty() {
-        text.push_str(
-            "\npub mod tests {\n    use hgl_engine::Failures;\n    use hgl_test_host::Running;\n",
-        );
+        text.push_str("\npub mod tests {\n    use hgl_test_host::{Running, TestResult};\n");
         for test in tests {
             let _ = write!(text, "\n{}", test.piece.text);
         }
         text.push_str("}\n");
     }
-    let mut uses: BTreeSet<String> = pieces()
-        .flat_map(|piece| &piece.reach.uses)
-        .filter(|(used, _, _)| *used != module)
-        .map(|(used, _, _)| names.crates[*used].clone())
-        .collect();
     uses.insert(ENGINE.name.to_string());
     if pieces().any(|piece| piece.rules || piece.fails) {
         uses.insert(VALUE_RULES.name.to_string());

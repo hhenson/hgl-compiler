@@ -110,6 +110,30 @@ impl Wants {
         }
     }
 
+    /// CTRL-2. After settlement, leave room for a change to every head
+    /// across all dictionaries. One member can want several keys.
+    pub(crate) fn reserve_for_flip(&mut self) {
+        debug_assert!(self.changed.is_empty());
+        self.changed.reserve(self.heads.len());
+    }
+
+    /// CTRL-2. After successful branch teardown the members and their
+    /// enclosing subscriptions have left. Reuse the indexes without
+    /// building free lists for a map that will start from scratch.
+    pub(crate) fn reset(&mut self) {
+        debug_assert!(self.members.iter().all(|&first| first == NONE));
+        for dict in &mut self.dicts {
+            dict.heads.clear();
+            dict.there = false;
+        }
+        self.heads.clear();
+        self.free_heads.clear();
+        self.entries.clear();
+        self.free = NONE;
+        self.members.clear();
+        self.changed.clear();
+    }
+
     /// Makes `wanted` what a node of a member hears of, in place of what it
     /// asked for before.
     pub(crate) fn set(&mut self, member: u32, node: u32, want: &mut Want, wanted: Option<Wanted>) {

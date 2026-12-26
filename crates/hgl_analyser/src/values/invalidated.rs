@@ -15,7 +15,7 @@ use crate::hir::{
     UnaryOperator, Value, walk_statements,
 };
 use crate::program::LocalKind;
-use crate::types::{ConstantValue, NamedKind, Type};
+use crate::types::{Constant, ConstantValue, NamedKind, Type};
 use crate::values::list_extent::{Extent, ListConstant, Step};
 use crate::{codes, error};
 
@@ -656,36 +656,15 @@ impl Handler<'_> {
     /// place a value whatever the program decides as it runs (TIME-7).
     /// `held` is what the place's lists hold.
     fn gives(&self, value: &Expr, place: &Type, held: &Extent) -> bool {
-        self.comes_to_value(value, place, held, false)
-    }
-
-    /// [`Handler::gives`], of `value` or, where `arm`, of what an `if` or a
-    /// block comes to, which names no input and so passes none on.
-    fn comes_to_value(&self, value: &Expr, place: &Type, held: &Extent, arm: bool) -> bool {
-        if let Some(arms) = value.kind.branch_values() {
-            // CTRL-10: an arm that leaves the handler writes nothing.
-            let mut writing = arms.into_iter().filter(|arm| !leaves(arm)).peekable();
-            return writing.peek().is_some()
-                && writing.all(|value| self.comes_to_value(value, place, held, true));
-        }
-        // TYPE-16b: a place that holds a delta takes one whole.
-        if matches!(not_null(place), Type::Delta(_)) {
-            return true;
-        }
-        match (&value.kind, not_null(&value.ty)) {
-            (ExprKind::Delta { arguments }, Type::Delta(of)) => {
-                self.delta_gives(arguments, of, held)
-            }
-            // A held delta: only the run says what it names.
-            (_, Type::Delta(_)) => false,
-            _ => arm || !self.passes_on(value, place),
-        }
+        self.supplies(value, place, held, &[], false)
     }
 
     /// Whether `value`, written to a place declared as `place`, gives the
     /// place that `below` leads to from there a value whatever the program
-    /// decides as it runs. `held` is what the written place's lists hold, and
-    /// `arm` as in [`Handler::comes_to_value`].
+    /// decides as it runs. An empty path leads to the written place itself.
+    /// `held` is what the written place's lists hold. With `arm`, `value` is
+    /// what an `if` or a block comes to, which names no input and so passes
+    /// none on.
     fn supplies(
         &self,
         value: &Expr,
@@ -694,14 +673,26 @@ impl Handler<'_> {
         below: &[Step],
         arm: bool,
     ) -> bool {
-        let Some((step, rest)) = below.split_first() else {
-            return self.comes_to_value(value, place, held, arm);
-        };
         if let Some(arms) = value.kind.branch_values() {
+            // CTRL-10: an arm that leaves the handler writes nothing.
             let mut writing = arms.into_iter().filter(|arm| !leaves(arm)).peekable();
             return writing.peek().is_some()
                 && writing.all(|value| self.supplies(value, place, held, below, true));
         }
+        let Some((step, rest)) = below.split_first() else {
+            // TYPE-16b: a place that holds a delta takes one whole.
+            if matches!(not_null(place), Type::Delta(_)) {
+                return true;
+            }
+            return match (&value.kind, not_null(&value.ty)) {
+                (ExprKind::Delta { arguments }, Type::Delta(of)) => {
+                    self.delta_gives(arguments, of, held)
+                }
+                // A held delta: only the run says what it names.
+                (_, Type::Delta(_)) => false,
+                _ => arm || !self.passes_on(value, place),
+            };
+        };
         let Some(at) = step.part else {
             return false;
         };
@@ -752,13 +743,7 @@ impl Handler<'_> {
             }
             Type::List { element, size } => {
                 let entries = self.property(arguments, 0)?;
-                let left = match size {
-                    Some(size) => match size.value {
-                        ConstantValue::Int(size) => Some(size),
-                        _ => None,
-                    },
-                    None => self.resized(arguments, held.clone()).size(),
-                };
+                let left = self.list_size_after_delta(arguments, size.as_ref(), held);
                 if !self.entries_fit(arguments, entries, left) {
                     return None;
                 }
@@ -799,13 +784,7 @@ impl Handler<'_> {
             // One that names no change makes it valid and empty.
             Type::Set(_) | Type::Dict { .. } => true,
             Type::List { element, size } => {
-                let left = match size {
-                    Some(size) => match size.value {
-                        ConstantValue::Int(size) => Some(size),
-                        _ => None,
-                    },
-                    None => self.resized(arguments, held.clone()).size(),
-                };
+                let left = self.list_size_after_delta(arguments, size.as_ref(), held);
                 match self.property(arguments, 0) {
                     Some(entries) if !pairs(entries).is_some_and(<[_]>::is_empty) => {
                         self.entries_fit(arguments, entries, left)
@@ -838,6 +817,22 @@ impl Handler<'_> {
             }
             // An atomic and what else publishes whole.
             _ => true,
+        }
+    }
+
+    /// The known size after a list delta. Only a growing list can resize.
+    fn list_size_after_delta(
+        &self,
+        arguments: &[Argument],
+        size: Option<&Constant>,
+        held: &Extent,
+    ) -> Option<i64> {
+        match size {
+            Some(size) => match size.value {
+                ConstantValue::Int(size) => Some(size),
+                _ => None,
+            },
+            None => self.resized(arguments, held.clone()).size(),
         }
     }
 

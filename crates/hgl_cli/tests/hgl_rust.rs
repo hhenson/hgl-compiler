@@ -62,7 +62,7 @@ impl Demo {
     }
 }
 
-/// The test is not run, and says why and where; the rejection case is checked
+/// TST-4: the test is not run and says why and where; the rejection case is checked
 /// as on any target. Cargo is not looked for and nothing is written but the
 /// record.
 #[test]
@@ -84,7 +84,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:6:5: the hgl-rust target does not write an `assert` statement in a test yet\n\
+             {source}:6:5: the hgl-rust target does not write an `assert` of an ordinary value yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
@@ -271,7 +271,6 @@ fn the_other_commands_are_declined() {
     let demo = Demo::new("declined");
     let project = demo.directory.join("project");
     write(&project, "hgl.toml", "source = ['src']\n");
-    write(&project, "src/demo.hgl", "module demo.two\n");
     let out = argument(&demo.directory.join("out"));
     let source = &*demo.source;
     for (command, arguments) in [
@@ -298,10 +297,21 @@ fn the_other_commands_are_declined() {
     prepare
         .args(["prepare", "--target", "hgl-rust"])
         .current_dir(&project);
-    let output = prepare.output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
-    assert!(text(&output.stderr).contains("does not write what `hgl prepare` makes yet"));
-    assert!(!project.join("native").exists());
+    // The refusal in #3048 §4 takes precedence over source diagnostics.
+    for source in [
+        "module demo.two\n",
+        "module demo.two\nconst fn wrong() -> i64 => \"text\"\n",
+    ] {
+        write(&project, "src/demo.hgl", source);
+        let output = prepare.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "");
+        assert_eq!(
+            text(&output.stderr),
+            "hgl: the hgl-rust target does not write what `hgl prepare` makes yet\n"
+        );
+        assert!(!project.join("native").exists());
+    }
     assert!(!demo.cache.exists() && !demo.directory.join("out").exists());
 }
 

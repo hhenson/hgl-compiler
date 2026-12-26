@@ -24,8 +24,10 @@
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, LocalId, Stmt, Value};
-use hgl_analyser::{DeclarationKind, Detail, Injectable, NamedKind, Program, Type};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt};
+use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
+use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
+pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
 
 use super::Emitter;
 use super::forms::Family;
@@ -96,53 +98,6 @@ pub(super) fn pool(program: &Program, ty: &Type) -> bool {
 /// The endpoints' family.
 pub(super) struct Endpoints;
 
-/// One step of a place in a node's `out`.
-enum PlaceStep<'e> {
-    /// The field at this place in its struct.
-    Field(usize),
-    /// The part at `index` of a value of the type `of`.
-    Index { of: &'e Type, index: &'e Expr },
-}
-
-/// The local that `place` is in, and each step from there to it, the outermost
-/// first; none where it is no place of fields and indices alone.
-fn place_steps(place: &Expr) -> Option<(LocalId, Vec<PlaceStep<'_>>)> {
-    let (base, step) = match &place.kind {
-        ExprKind::Field { base, member } => (base, PlaceStep::Field(*member)),
-        ExprKind::Index { base, index } => (
-            base,
-            PlaceStep::Index {
-                of: &base.ty,
-                index,
-            },
-        ),
-        _ => return Some((place.local_read()?, Vec::new())),
-    };
-    let (root, mut steps) = place_steps(base)?;
-    steps.push(step);
-    Some((root, steps))
-}
-
-/// The position of each field or tuple position on the way from a local to
-/// `place`, a part of it; none where a step is any other.
-pub(super) fn constant_path(place: &Expr) -> Option<Vec<usize>> {
-    let (_, steps) = place_steps(place)?;
-    steps
-        .into_iter()
-        .map(|step| match step {
-            PlaceStep::Field(member) => Some(member),
-            PlaceStep::Index {
-                of: Type::Tuple(_),
-                index,
-            } => match index.kind {
-                ExprKind::Literal(Value::Int(position)) => usize::try_from(position).ok(),
-                _ => None,
-            },
-            PlaceStep::Index { .. } => None,
-        })
-        .collect()
-}
-
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a
     /// bound child (ERR-14, FN-14). A copy still refers to the same endpoint.
@@ -180,19 +135,18 @@ impl Emitter<'_> {
     /// The field, or the position as C++ gives it, at each step from the node's
     /// `out` to `place`; none through a dictionary's entry.
     fn part_path(&mut self, scope: &mut Scope, place: &Expr) -> Option<Vec<String>> {
-        let (root, steps) = place_steps(place)?;
+        let path = endpoints::path(place)?;
+        let Root::Local(root) = path.root else {
+            return None;
+        };
         if self.role(root) != Role::Out {
             return None;
         }
-        steps
+        path.steps
             .into_iter()
-            .map(|step| match step {
-                PlaceStep::Field(member) => Some(member.to_string()),
-                PlaceStep::Index {
-                    of: Type::List { .. } | Type::Tuple(_),
-                    index,
-                } => Some(self.expression(scope, index)),
-                PlaceStep::Index { .. } => None,
+            .map(|step| match step.part()? {
+                Selector::Field(member) => Some(member.to_string()),
+                Selector::Index(index) => Some(self.expression(scope, index)),
             })
             .collect()
     }
@@ -207,71 +161,85 @@ impl Emitter<'_> {
         captures: &mut Option<Vec<String>>,
         where_: &str,
     ) -> Option<String> {
+        let path = endpoints::read_path(endpoint)?;
+        self.endpoint_steps(scope, path, captures, where_)
+    }
+
+    /// EXPR-2, IDX-2: write the last selection around its parent. A named
+    /// key can precede the entire parent, including its own selectors.
+    fn endpoint_steps(
+        &mut self,
+        scope: &mut Scope,
+        mut path: endpoints::Path<'_>,
+        captures: &mut Option<Vec<String>>,
+        where_: &str,
+    ) -> Option<String> {
+        let Some(step) = path.steps.pop() else {
+            return match path.root {
+                Root::Local(local) => self.view(&scope.body.locals, local),
+                Root::Bound(local) => Some(format!("{}({where_})", scope.local(local))),
+            };
+        };
         let lib = runtime::NAMESPACE;
-        match &endpoint.kind {
-            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                self.view(&scope.body.locals, *local)
-            }
-            ExprKind::BoundChild(local) => {
-                let name = scope.local(*local);
-                Some(format!("{name}({where_})"))
-            }
-            ExprKind::Field { base, member }
-                if matches!(
-                    base.ty,
-                    Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    }
-                ) =>
-            {
-                let parent = self.endpoint_view(scope, base, captures, where_)?;
+        let read = step.read()?;
+        match read {
+            Read::Field(member) => {
+                let parent = self.endpoint_steps(scope, path, captures, where_)?;
                 Some(format!("::{lib}::child<{member}>({parent})"))
             }
-            ExprKind::Index { base, index } => {
-                let parent = self.endpoint_view(scope, base, captures, where_)?;
-                if matches!(base.ty, Type::Tuple(_)) {
-                    let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                        return None;
-                    };
-                    return Some(format!("::{lib}::child<{position}>({parent})"));
+            Read::Tuple(position) => {
+                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                Some(format!("::{lib}::child<{position}>({parent})"))
+            }
+            Read::Position(index) | Read::Key(index) => {
+                let select = |parent: &str, position: &str| {
+                    if matches!(read, Read::Position(_)) {
+                        format!("::{lib}::child({parent}, {position}, {where_})")
+                    } else {
+                        format!("::{lib}::keyed_child({parent}, {position})")
+                    }
+                };
+                // TIME-9, EXPR-2: a binding captures selectors now, while
+                // a direct read evaluates them in its own expression.
+                if key_before_parent(step.base, index) {
+                    let selected = temporary("selector", self.temporary());
+                    let key = self.expression(scope, index);
+                    let declaration = format!("const auto {selected} = {key};");
+                    if let Some(names) = captures {
+                        scope.before.push(declaration);
+                        names.push(selected.clone());
+                        let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                        return Some(select(&parent, &selected));
+                    }
+                    let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                    let view = select(&parent, &selected);
+                    return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
                 }
-                let index_code = match base.ty {
-                    Type::List { .. } | Type::Dict { .. } => self.expression(scope, index),
-                    _ => return None,
-                };
-                let path = |parent: &str, position: &str| match base.ty {
-                    Type::List { .. } => format!("::{lib}::child({parent}, {position}, {where_})"),
-                    Type::Dict { .. } => format!("::{lib}::keyed_child({parent}, {position})"),
-                    _ => unreachable!("an index into a list or dictionary"),
-                };
+                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let index_code = self.expression(scope, index);
                 if let Some(captures) = captures {
                     let held = temporary("selector", self.temporary());
                     scope
                         .before
                         .push(format!("const auto {held} = {index_code};"));
                     captures.push(held.clone());
-                    return Some(path(&parent, &held));
+                    return Some(select(&parent, &held));
                 }
-                // EXPR-2: choose the parent before the next index when
-                // evaluation order is observable.
-                if self.held_read(base, index) {
+                // EXPR-2: the parent is written first here.
+                if self.held_read(step.base, index) {
                     let held = temporary("parent", self.temporary());
                     let selected = temporary("selector", self.temporary());
-                    let view = path(&held, &selected);
+                    let view = select(&held, &selected);
                     return Some(format!(
                         "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
                     ));
                 }
-                Some(path(&parent, &index_code))
+                Some(select(&parent, &index_code))
             }
-            _ => None,
         }
     }
 }
 
-/// True where a child is a previously bound endpoint, or derives from
-/// one through another projection. Existing direct reads use their families.
 /// The local that the row `local`, bound in the body `scope` is writing, was
 /// taken from, or `None` where `local` is not such a row (END-8).
 fn bound_root(scope: &Scope, local: usize) -> Option<usize> {
@@ -281,25 +249,12 @@ fn bound_root(scope: &Scope, local: usize) -> Option<usize> {
         .map(|(_, root)| root)
 }
 
-fn bound_child(value: &Expr) -> bool {
-    matches!(value.place_root().kind, ExprKind::BoundChild(_))
-}
-
-/// True where `value` is a part of what an atomic or a window holds, `o.q`
-/// after `let o = book["a"]`: a member of that value and no endpoint (TYPE-9,
-/// TYPE-11).
-fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
-    let mut part = value;
-    while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &part.kind {
-        if matches!(
-            declared_child(emitter, scope, base),
-            Some(Type::Atomic(_) | Type::RollingWindow { .. })
-        ) {
-            return true;
-        }
-        part = base;
-    }
-    false
+/// Resolve an input or `out` by role before following the declared path (TIME-9).
+fn declared(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Declared> {
+    let locals = &scope.body.locals;
+    endpoints::declared(emitter.program, locals, value, |local| {
+        endpoint_type(emitter, locals, local)
+    })
 }
 
 impl Family for Endpoints {
@@ -318,8 +273,8 @@ impl Family for Endpoints {
         let locals = &scope.body.locals;
         let lib = runtime::NAMESPACE;
         match &value.kind {
-            ExprKind::BoundChild(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
-                if bound_child(value) && !part_of_payload(emitter, scope, value) =>
+            _ if bound_local(value).is_some()
+                && !matches!(declared(emitter, scope, value), Some(Declared::Payload)) =>
             {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);
@@ -336,7 +291,7 @@ impl Family for Endpoints {
                     "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
             }
-            ExprKind::ChildEndpointOf(child) if bound_child(child) => {
+            ExprKind::ChildEndpointOf(child) if bound_local(child).is_some() => {
                 let view = emitter.read_endpoint_view(scope, child)?;
                 scope.acted = true;
                 Some(view)
@@ -353,7 +308,7 @@ impl Family for Endpoints {
                 let native = operation.name();
                 if *operation == EndpointOperation::DeltaValue {
                     let at = emitter.source_location(value.at);
-                    if bound_child(child) {
+                    if bound_local(child).is_some() {
                         // A bound child reads with the designation of the
                         // list it was taken from (TIME-10, END-8).
                         let checked = emitter.checked_delta(scope, child, &view);
@@ -391,7 +346,7 @@ impl Family for Endpoints {
                 let view = emitter.read_endpoint_view(scope, read)?;
                 scope.read = true;
                 scope.acted = true;
-                let bound = bound_child(read);
+                let bound = bound_local(read).is_some();
                 let native = checked_reader(emitter, scope, read, *admitted, *result || bound);
                 if *result {
                     Some(format!("::{lib}::{native}({view})"))
@@ -591,8 +546,8 @@ impl Family for Endpoints {
 /// a dictionary or a list result, as `out["a"]` or `out[0]`.
 fn collection_out_child(emitter: &Emitter<'_>, locals: &[Local], value: &Expr) -> bool {
     matches!(
-        value.place_root().kind,
-        ExprKind::Local(local) | ExprKind::Narrowed(local)
+        value.place_root().local_read(),
+        Some(local)
             if emitter.role(local) == Role::Out
                 && matches!(locals[local].ty, Type::Dict { .. } | Type::List { .. })
     )
@@ -717,9 +672,7 @@ impl Emitter<'_> {
         if self.temporal.is_some() {
             return None;
         }
-        let ExprKind::BoundChild(local) = child.place_root().kind else {
-            return None;
-        };
+        let local = bound_local(child)?;
         let parameter = bound_root(scope, local).unwrap_or(local);
         Some(format!("{}.taking()", scope.local(parameter)))
     }
@@ -833,11 +786,9 @@ impl Emitter<'_> {
 /// The library knows, and fails the read of an entry that is not valid
 /// (`Child::entry`, TIME-1).
 pub(super) fn optional_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
-    match declared_child(emitter, scope, value) {
-        Some(Type::Nullable(held)) => !matches!(*held, Type::Signal | Type::RollingWindow { .. }),
-        Some(Type::Atomic(held)) => matches!(*held, Type::Nullable(_)),
-        _ => false,
-    }
+    declared_child(emitter, scope, value)
+        .as_ref()
+        .is_some_and(endpoints::optional_child)
 }
 
 /// The library's reader of a child whose read is checked when it runs
@@ -864,32 +815,8 @@ pub(super) fn checked_reader(
 /// for a part of what an atomic, a window or a nullable holds, which is no
 /// endpoint (TYPE-9, TYPE-11, TYPE-14).
 pub(super) fn declared_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
-    let locals = &scope.body.locals;
-    if let Some(local) = value.local_read() {
-        return endpoint_type(emitter, locals, local);
-    }
-    match &value.kind {
-        ExprKind::BoundChild(local) => match &locals[*local].ty {
-            // TYPE-14: a `?` that says the input may be left out is no part of
-            // the endpoint's type.
-            Type::Endpoint(declared) => Some(declared.omission_removed().clone()),
-            _ => None,
-        },
-        ExprKind::Field { base, member } => emitter
-            .program
-            .field_types(&declared_child(emitter, scope, base)?)?
-            .get(*member)
-            .cloned(),
-        ExprKind::Index { base, index } => match declared_child(emitter, scope, base)? {
-            Type::List { element: child, .. } | Type::Dict { value: child, .. } => Some(*child),
-            Type::Tuple(positions) => {
-                let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                    return None;
-                };
-                positions.get(usize::try_from(position).ok()?).cloned()
-            }
-            _ => None,
-        },
-        _ => None,
+    match declared(emitter, scope, value)? {
+        Declared::Endpoint(ty) => Some(ty),
+        Declared::Payload => None,
     }
 }

@@ -28,14 +28,14 @@ pub struct Carried {
 pub const ENGINE: Carried = Carried {
     name: "hgl_engine",
     directory: "runtime/engine",
-    uses: &[],
+    uses: &[VALUE_RULES.name],
 };
 
 /// The host of a program's tests.
 pub const TEST_HOST: Carried = Carried {
     name: "hgl_test_host",
     directory: "runtime/test_host",
-    uses: &["hgl_engine"],
+    uses: &[ENGINE.name, VALUE_RULES.name],
 };
 
 /// The arithmetic of `i64` and `f64`.

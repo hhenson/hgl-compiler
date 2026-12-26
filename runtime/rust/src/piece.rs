@@ -17,6 +17,7 @@ use crate::publications::{Publications, Report};
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
 use crate::store::Store;
+use crate::stored::registered;
 use crate::views::News;
 use crate::wakes::Timer;
 use crate::wants::{Want, Wanted, Wants};
@@ -29,6 +30,10 @@ pub struct Place {
     pub file: &'static str,
     /// The line, from 1.
     pub line: u32,
+}
+
+registered! {
+    [] Place { Self { file, line } }
 }
 
 /// The failure of one operation in a node. The engine adds the node and what

@@ -33,7 +33,7 @@ use hgl_lower::each::{Each, Over};
 use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
-use super::endpoints::{checked_reader, optional_child};
+use super::endpoints::{checked_reader, key_before_parent, optional_child};
 use super::forms::Family;
 use super::graphs::{HeldInputs, Printer, WIRING};
 use super::names;
@@ -502,14 +502,12 @@ impl Emitter<'_> {
         let namespace = runtime::NAMESPACE;
         let shape = shape(&base.ty)?;
         match shape {
-            // EXPR-2: the parent is chosen before the next index is
-            // evaluated, as C++ evaluates a call's arguments in no order it
-            // promises: where either runs statements, or both may fail, as
-            // a list's element read has it (`expressions::held_read`), the
-            // parent is held first.
+            // IDX-2, EXPR-2: C++ leaves argument order open. Hold the
+            // selector written first whenever evaluation can be observed.
             Shape::Growing(_) | Shape::Fixed(..) if self.held_read(base, index) => {
                 let held = names::temporary("parent", self.temporary());
                 let at = names::temporary("index", self.temporary());
+                let key_first = key_before_parent(base, index);
                 let index = self.expression(scope, index);
                 // An input's view, which hgraph does not copy, is named by
                 // reference; a child of one is the value the library made.
@@ -518,8 +516,15 @@ impl Emitter<'_> {
                 } else {
                     "const auto"
                 };
+                let parent = format!("{kept} {held} = {parent};");
+                let key = format!("const ::hgraph::Int {at} = {index};");
+                let (first, second) = if key_first {
+                    (key, parent)
+                } else {
+                    (parent, key)
+                };
                 Some(format!(
-                    "[&]() {{ {kept} {held} = {parent}; const ::hgraph::Int {at} = {index}; return ::{namespace}::child({held}, {at}); }}()"
+                    "[&]() {{ {first} {second} return ::{namespace}::child({held}, {at}); }}()"
                 ))
             }
             Shape::Growing(_) | Shape::Fixed(..) => {

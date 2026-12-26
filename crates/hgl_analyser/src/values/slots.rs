@@ -3,6 +3,7 @@
 use crate::body::TokenSite;
 use crate::hir;
 use crate::hir::Expr;
+use crate::type_facts::names_parameter;
 use crate::types::{Pack, Parameter, Type};
 use crate::values::SourceUse;
 
@@ -114,9 +115,10 @@ pub(super) fn null_is_omission(parameter: &Parameter) -> bool {
 }
 
 /// True for a `V?` whose `?` marks only that the input may be left out
-/// (TYPE-14).
+/// (TYPE-14). TYPE-9: a generic atomic can normalize to an ordinary
+/// type after substitution, so its null has to wait.
 pub(super) fn marks_omission(ty: &Type) -> bool {
-    ty.omission_removed() != ty
+    ty.omission_removed() != ty && !names_parameter(ty)
 }
 
 /// True for an unsized `list<V>` or a `list<V>?` of one (TYPE-10).
@@ -128,7 +130,7 @@ pub(super) fn takes_any_size(ty: &Type) -> bool {
 pub(super) fn present(ty: &Type) -> &Type {
     match ty.omission_removed() {
         Type::Nullable(payload) => payload,
-        _ => ty,
+        present => present,
     }
 }
 

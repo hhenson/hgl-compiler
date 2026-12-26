@@ -2,11 +2,16 @@
 //! Count the retained bytes separately from the allocation-free cycles.
 
 use super::counted;
-use crate::common::branches::{IF, SWITCH, StoppingCounter, Toggle, desc, map_in_branch};
+use crate::common::branches::{
+    IF, SWITCH, StoppingCounter, Toggle, Total, desc, map_counts, map_in_branch,
+};
 use crate::common::keyed::Counted;
-use crate::common::members::drive;
+use crate::common::members::{
+    Act::{self, Remove, Set},
+    Both, MAP, Script, dict, drive,
+};
 use crate::common::{Alone, START, Ticks};
-use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Wire, Wiring, stored};
+use hgl_engine::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wire, Wiring, stored};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -165,6 +170,125 @@ fn map_reuses_member_switches() {
     });
 }
 
+/// CTRL-2, MAP-7. Removing key 1 leaves key 2 in slot 1. On return
+/// it takes slot 0, whose switch previously selected a different case.
+#[test]
+fn member_switch_follows_held_key() {
+    check_reentry(
+        3,
+        1,
+        vec![
+            (0, vec![Set(1, 7), Set(2, 8)]),
+            (2, vec![Remove(1), Set(2, 9)]),
+        ],
+        |m, _, x| {
+            let key = m.key();
+            m.switch(SWITCH, key, |cases| {
+                for label in [1, 2] {
+                    cases.case(label, |b| {
+                        let x = b.outer(x);
+                        b.node::<Counted>((), (x,))
+                    });
+                }
+            })
+        },
+    );
+}
+
+/// CTRL-2, END-10. Retiring a live subscription and starting a fresh
+/// one for the same key must both reuse the map's capacity.
+#[test]
+fn map_reuses_subscriptions() {
+    for keys in [1, 5] {
+        // Grow one key at a time, then retire and restore all of them at once.
+        let mut inputs = vec![(0, vec![Set(1, 7)])];
+        inputs.extend((2..=keys).map(|key| (key, vec![Set(key, 7)])));
+        check_reentry((keys + 1).max(3), keys, inputs, |m, d, _| {
+            let key = m.key();
+            let all = m.outer_dict(d);
+            let x = m.select(all, key);
+            m.node::<Counted>((), (x,))
+        });
+    }
+}
+
+/// CTRL-2, MAP-5/7. The right side reserves slot zero for key 1.
+/// On return the left side presents four unmatched keys before it.
+#[test]
+fn inner_join_reuses_member_and_subscription() {
+    check_inner_join(true);
+}
+
+/// CTRL-2, MAP-5. A sparse join needs its warmed frame even without a
+/// subscription or a nested host to keep track of the returning key.
+#[test]
+fn inner_join_reuses_member_alone() {
+    check_inner_join(false);
+}
+
+fn check_inner_join(select: bool) {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (3, false), (4, true)]);
+    let other = w.replay(vec![(0, 99)]);
+    let keys = [2, 3, 4, 5, 1].map(|key| Set(key, 7));
+    let left = dict(&mut w, vec![(0, vec![Act::Clear]), (2, keys.into())]);
+    let right = dict(&mut w, vec![(0, vec![Set(1, 7)])]);
+    let result = w.if_else(
+        IF,
+        side,
+        |a| {
+            let left = a.outer(left);
+            let right = a.outer(right);
+            let counts = a.map(MAP, Join::Inner, (left, right), |m, (_, value)| {
+                let value = if select {
+                    let key = m.key();
+                    let all = m.outer_dict(right);
+                    m.select(all, key)
+                } else {
+                    value
+                };
+                m.node::<Counted>((), (value,))
+            });
+            a.node::<Total>((), (counts,))
+        },
+        |b| b.outer(other),
+    );
+    count_flips(w, result, 1, &[(3, Some(99)), (4, Some(1))]);
+}
+
+/// CTRL-2. Each member wants two distinct keys, one absent (END-10).
+/// The list of changes has to hold six heads even with just three members.
+#[test]
+fn subscriptions_can_outnumber_members() {
+    let inputs = (1..=3).map(|key| (key, vec![Set(key, key + 10)])).collect();
+    check_reentry(4, 3, inputs, |m, d, other| {
+        let key = m.key();
+        let all = m.outer_dict(d);
+        let a = m.select(all, key);
+        let b = m.select(all, other);
+        let both = m.node::<Both>((), (a, b));
+        m.node::<Counted>((), (both,))
+    });
+}
+
+fn check_reentry(
+    exit: hgl_engine::Time,
+    fresh_total: i64,
+    inputs: Script<Vec<Act>>,
+    member: impl FnOnce(&mut Wiring, Wire<Dict<i64>>, Wire<i64>) -> Wire<i64>,
+) {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (exit, false), (exit + 1, true)]);
+    let d = dict(&mut w, inputs);
+    let result = map_counts(&mut w, side, d, Some(99), member);
+    count_flips(
+        w,
+        result,
+        2,
+        &[(exit, Some(99)), (exit + 1, Some(fresh_total))],
+    );
+}
+
 /// END-4. Ending a map needs no list of deferred removals.
 #[test]
 fn map_stops_without_allocating() {
@@ -174,30 +298,53 @@ fn map_stops_without_allocating() {
 fn check_map_flip(other: Option<i64>, member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>) {
     let mut w = Wiring::new();
     let result = map_in_branch(&mut w, other, member);
+    // CTRL-2, END-10. Held keys, different keys, then a return
+    // after all members had left before the previous exit.
+    let flips = [
+        (3, other),
+        (4, Some(2)),
+        (5, other),
+        (7, Some(2)),
+        (9, other),
+        (11, Some(2)),
+    ];
+    count_flips(
+        w,
+        result,
+        3,
+        if other.is_some() { &flips } else { &flips[..2] },
+    );
+}
+
+fn count_flips(
+    mut w: Wiring,
+    result: Wire<i64>,
+    at_two: i64,
+    flips: &[(hgl_engine::Time, Option<i64>)],
+) {
     w.result(result);
     let before = Cell::new(super::counts());
-    let mut returns = 0;
+    let mut measured = Vec::with_capacity(flips.len());
     drive(
         w,
         |_| before.set(super::counts()),
         |time, result: In<'_, i64>| {
             let made = super::counts() - before.get();
             if time == 2 {
-                assert_eq!(result.value(), Some(&3));
+                assert_eq!(result.value(), Some(&at_two));
             }
-            if matches!(time, 3 | 5 | 9) {
-                assert_eq!(result.value().copied(), other);
-                assert_eq!(made.allocations, 0, "time={time} {made:?}");
-            }
-            // CTRL-2, END-10. Held keys, different keys, then a return
-            // after all members had left before the previous exit.
-            if matches!(time, 4 | 7 | 11) {
-                assert_eq!(result.value(), Some(&2));
-                assert_eq!(made.allocations, 0, "time={time} {made:?}");
-                returns += 1;
+            if let Some(&(at, expected)) = flips.get(measured.len())
+                && time == at
+            {
+                assert_eq!(result.value().copied(), expected);
+                measured.push((time, made));
             }
         },
     )
     .unwrap();
-    assert_eq!(returns, if other.is_some() { 3 } else { 1 });
+    assert_eq!(measured.len(), flips.len());
+    assert!(
+        measured.iter().all(|(_, made)| made.allocations == 0),
+        "{measured:?}"
+    );
 }

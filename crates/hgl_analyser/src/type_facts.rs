@@ -350,6 +350,15 @@ pub(crate) fn same_temporal(left: &Temporal, right: &Temporal) -> Option<bool> {
     })
 }
 
+impl Temporal {
+    /// A datetime literal's instant in microseconds from 1970-01-01T00:00Z
+    /// (TYPE-2, LEX-11). The offset is part of the literal.
+    pub fn epoch_micros(&self) -> Option<i64> {
+        const EPOCH: i128 = 62_135_596_800_000_000;
+        i64::try_from(instant(self)? - EPOCH).ok()
+    }
+}
+
 /// The microseconds from 0001-01-01T00:00Z to the instant a
 /// `datetime` or a `zoned_datetime` is. `i128` holds every one without overflow.
 pub(crate) fn instant(parts: &Temporal) -> Option<i128> {
@@ -619,6 +628,22 @@ pub(crate) fn names_parameter(ty: &Type) -> bool {
         &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
         &|_| false,
     )
+}
+
+/// TYPE-9: whether an atomic of this payload stays atomic after substitution.
+pub(crate) fn stays_atomic(payload: &Type) -> bool {
+    match payload {
+        Type::Nullable(inner) => stays_atomic(inner),
+        Type::Tuple(_)
+        | Type::List { .. }
+        | Type::Set(_)
+        | Type::Dict { .. }
+        | Type::Named { .. } => true,
+        Type::Delta(of) => {
+            !mentions_any(of) && !of.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+        }
+        _ => false,
+    }
 }
 
 /// True when a type, a size or a constant argument nested in it names a

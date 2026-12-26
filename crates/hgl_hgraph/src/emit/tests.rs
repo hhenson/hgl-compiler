@@ -30,11 +30,11 @@
 //! the call leaves out as configuration, and written ahead of the test.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Cell, Expr, ExprKind, Stmt};
+use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
-use hgl_lower::runs::{CoreCall, Given, Mode, Trace};
+use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, Trace, TraceKind};
 use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
@@ -80,19 +80,14 @@ impl Emitter<'_> {
         self.piece.text = text;
     }
 
-    /// `value`, an `eval target(...)` (TST-5, TST-8; core's CEVAL-1): a
-    /// run of the entry made for it, and the trace it recorded, as
-    /// lowering's plan of it says (`hgl_lower::runs`).
-    fn eval(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        let ExprKind::Eval { call, .. } = &value.kind else {
-            return self.missing(value.at, "an eval");
-        };
+    /// The run at `at` and the trace it recorded (TST-5, TST-8, CEVAL-1).
+    fn eval(&mut self, scope: &mut Scope, at: Location, source: Node) -> String {
         let runs = self.runs;
         let Some(plan) = self
             .test
-            .and_then(|test| runs.eval(self.module, test, value.at))
+            .and_then(|test| runs.test(self.module, test)?.eval_in(at, source))
         else {
-            return self.missing(call.at, "an eval of this");
+            return self.missing(at, "an eval of this");
         };
         let plan = match plan {
             Ok(plan) => plan,
@@ -103,8 +98,8 @@ impl Emitter<'_> {
         let services = self.services;
         let bound = self
             .test
-            .and_then(|test| services.eval(self.module, test, value.at));
-        let Some(served) = self.run_services(value.at, bound) else {
+            .and_then(|test| services.eval(self.module, test, at));
+        let Some(served) = self.run_services(at, bound) else {
             return "0".to_string();
         };
         let library = names::testing("");
@@ -286,7 +281,7 @@ impl Emitter<'_> {
                         return "0".to_string();
                     }
                 };
-                let Some((written, types)) = self.trace_types(result, call.at) else {
+                let Some((written, types)) = self.trace_types(result, plan.call_at) else {
                     return "0".to_string();
                 };
                 // TST-5: "one written as a T [is compared] with the value
@@ -299,7 +294,7 @@ impl Emitter<'_> {
                 if record.whole
                     && let Some(schema) = self.temporal_schema_of(result)
                 {
-                    let read = self.temporal_read(result, "result_", call.at);
+                    let read = self.temporal_read(result, "result_", plan.call_at);
                     let holder = names::temporary("held", self.temporary());
                     let port = names::temporary("result", self.temporary());
                     let inner = INDENT.repeat(3);
@@ -392,15 +387,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// `value`, a trace written out (TST-5 to TST-7), of `ty`: dense, or
-    /// timed, each cell as `ty`'s family writes it.
-    fn trace(&mut self, scope: &mut Scope, value: &Expr, ty: &Type) -> String {
-        let ExprKind::Trace(cells) = &value.kind else {
-            return self.missing(value.at, "this trace");
-        };
-        self.trace_cells(scope, cells, value.at, ty)
-    }
-
     /// The trace of `cells`, written at `at`, of `ty`.
     fn trace_cells(
         &mut self,
@@ -415,7 +401,7 @@ impl Emitter<'_> {
             return "0".to_string();
         };
         // TST-6: a dense trace; TST-7: a timed one, each cell with its key.
-        if cells.iter().all(|cell| cell.time.is_none()) {
+        if TraceKind::of_cells(cells) == TraceKind::Dense {
             let mut written_cells = Vec::new();
             for Cell {
                 value: cell,
@@ -445,18 +431,15 @@ impl Emitter<'_> {
         format!("{library}::Timed<{written}>{{{{{}}}}}", entries.join(", "))
     }
 
-    /// One side of a comparison of traces (TST-4): an eval, or a trace
-    /// written out, of its own type.
-    fn compared(&mut self, scope: &mut Scope, side: &Expr) -> String {
-        match &side.kind {
-            ExprKind::Eval { .. } => self.eval(scope, side),
-            ExprKind::Trace(_) => match trace_payload(&side.ty) {
-                Some(ty) => self.trace(scope, side, &ty),
-                None => self.missing(side.at, "this trace"),
-            },
-            // A `let` that holds a trace, read as it is.
-            _ if side.local_read().is_some() => self.expression(scope, side),
-            _ => self.missing(side.at, "a comparison of this trace"),
+    /// A trace in a comparison or binding (TST-4, TST-16).
+    fn compared(&mut self, scope: &mut Scope, side: &Side, statement: &Stmt) -> String {
+        match side {
+            Side::Eval(at) => self.eval(scope, *at, Node::Statement(statement)),
+            Side::Cells { at, ty, cells } => self.trace_cells(scope, cells, *at, ty),
+            Side::Local(local) => {
+                scope.read = true;
+                scope.local(*local)
+            }
         }
     }
 }
@@ -508,7 +491,7 @@ impl Family for Tests {
         match &value.kind {
             ExprKind::Eval { .. } => {
                 scope.acted = true;
-                Some(emitter.eval(scope, value))
+                Some(emitter.eval(scope, value.at, Node::Expression(value)))
             }
             // TST-4: "Harness comparison is intrinsic", the left trace
             // first (EXPR-2).
@@ -518,8 +501,8 @@ impl Family for Tests {
                 negated,
             } => {
                 scope.acted = true;
-                let left = emitter.compared(scope, left);
-                let right = emitter.compared(scope, right);
+                let left = emitter.expression(scope, left);
+                let right = emitter.expression(scope, right);
                 let held_left = names::temporary("left", emitter.temporary());
                 let held_right = names::temporary("right", emitter.temporary());
                 let not = if *negated { "!" } else { "" };
@@ -528,8 +511,8 @@ impl Family for Tests {
                     names::testing("same")
                 ))
             }
-            ExprKind::Trace(_) => match trace_payload(&value.ty) {
-                Some(ty) => Some(emitter.trace(scope, value, &ty)),
+            ExprKind::Trace(cells) => match trace_payload(&value.ty) {
+                Some(ty) => Some(emitter.trace_cells(scope, cells, value.at, &ty)),
                 None => Some(emitter.missing(value.at, "this trace")),
             },
             // TST-16: "A trace given to a `const fn` is an ordinary value
@@ -537,15 +520,15 @@ impl Family for Tests {
             // each publication, in time order".
             ExprKind::Publications(trace) => {
                 scope.acted = true;
-                let trace = emitter.compared(scope, trace);
+                let trace = emitter.expression(scope, trace);
                 Some(format!("{}({trace})", names::testing("publications")))
             }
             _ => None,
         }
     }
 
-    // TST-4: an assertion that two traces are the same says where they
-    // first differ.
+    // TST-3: the statement writer reaches even a nested test statement
+    // by its place. TST-4: a failed comparison reports the first mismatch.
     fn statement(
         &self,
         emitter: &mut Emitter<'_>,
@@ -554,46 +537,89 @@ impl Family for Tests {
         depth: usize,
         text: &mut String,
     ) -> bool {
-        // TST-16: a `let` of a trace, an eval's or one written out, holds
-        // it as the test host has it: a recording, or a trace of cells.
-        if let Stmt::Declare {
-            local,
-            value: Some(value),
-        } = statement
-            && let Some(declared) = scope.body.locals.get(*local)
-            && matches!(declared.ty, Type::Trace { .. })
-        {
-            let name = scope.local(*local);
-            let written = emitter.expression(scope, value);
-            text.push_str(&format!(
-                "{}[[maybe_unused]] const auto {name} = {written};\n",
-                INDENT.repeat(depth)
-            ));
-            return true;
-        }
-        let Stmt::Assert {
-            condition:
-                Expr {
-                    kind:
-                        ExprKind::TraceCompare {
-                            left,
-                            right,
-                            negated,
-                        },
-                    ..
-                },
-            ..
-        } = statement
-        else {
-            return false;
-        };
         if !scope.testing {
             return false;
         }
+        let runs = emitter.runs;
+        let Some(plan) = emitter
+            .test
+            .and_then(|test| runs.test(emitter.module, test))
+        else {
+            return false;
+        };
+        let locals = &scope.body.locals;
+        let Some(action) = plan.statement_for(statement, locals) else {
+            return false;
+        };
         let indent = INDENT.repeat(depth);
+        // UNIT-12: the synthetic declaration only provides storage. If
+        // lowering has no trace to store, let the initializer in the case
+        // report its own refusal (TST-14), even through an alias.
+        if let TestStatement::Let { local, .. } = action
+            && matches!(statement, Stmt::Declare { value: None, .. })
+        {
+            if let Some(origin) = plan.trace_origin(*local, locals)
+                && let Some((_, types)) = emitter.trace_types(origin.ty, origin.at)
+            {
+                let storage = names::testing(match origin.kind {
+                    TraceKind::Recording => "Recording",
+                    TraceKind::Dense => "Dense",
+                    TraceKind::Timed => "Timed",
+                });
+                let name = scope.local(*local);
+                text.push_str(&format!(
+                    "{indent}[[maybe_unused]] {storage}<{types}> {name}{{}};\n"
+                ));
+            }
+            return true;
+        }
+        let (left, right, negated) = match action {
+            TestStatement::Bare => {
+                scope.acted = true;
+                let run = emitter.eval(
+                    scope,
+                    statement_at(statement, locals),
+                    Node::Statement(statement),
+                );
+                text.push_str(&format!("{indent}static_cast<void>({run});\n"));
+                return true;
+            }
+            // TST-16: keep the recording or cells as the test host has them.
+            TestStatement::Let { local, value } => {
+                // statements.rs writes the assignment inside a switch case.
+                let Stmt::Declare {
+                    value: Some(initializer),
+                    ..
+                } = statement
+                else {
+                    return false;
+                };
+                let name = scope.local(*local);
+                // TST-14: infer the binding even for ordinary value code.
+                // Only the initializer can refuse the trace type.
+                let written = match value {
+                    Some(side) => {
+                        scope.acted = matches!(side, Side::Eval(_));
+                        emitter.compared(scope, side, statement)
+                    }
+                    None => emitter.expression(scope, initializer),
+                };
+                text.push_str(&format!(
+                    "{indent}[[maybe_unused]] const auto {name} = {written};\n"
+                ));
+                return true;
+            }
+            TestStatement::Compare {
+                left,
+                right,
+                negated,
+            } => (left, right, negated),
+            // TST-10: statements.rs writes the block and its ordinary value code.
+            TestStatement::Raises { .. } | TestStatement::Other(_) => return false,
+        };
         let inner = INDENT.repeat(depth + 1);
-        let left = emitter.compared(scope, left);
-        let right = emitter.compared(scope, right);
+        let left = emitter.compared(scope, left, statement);
+        let right = emitter.compared(scope, right, statement);
         let held_left = names::temporary("left", emitter.temporary());
         let held_right = names::temporary("right", emitter.temporary());
         let expect = if *negated {

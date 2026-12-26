@@ -1,0 +1,37 @@
+module is_tests.open_results
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+operator marker<A, R>(a: A) -> R
+impl const fn marker<A>(a: A) -> i64 => 42
+impl const fn marker(a: str) -> bool => false
+
+# GEN-7e, GEN-8a: both forms retain U and leave the fallback provisional.
+const fn overload<T, U>(v: U, args: ...Point) -> i64 {
+    let m = marker(v)
+    for name in POINT {
+        if type(m) == type(1) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate overload<Round>
+instantiate overload<Round, _>
+instantiate overload<Round, str>
+# expect-error(type, "key.unstable")
+instantiate overload<Round, i64>
+
+# TYPE-18: a retained type does not defer an independent call.
+const fn known<T, U>(v: U, args: ...Point) -> i64 {
+    let m = marker(1)
+    for name in POINT {
+        if type(m) == type(1) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate known<Round>

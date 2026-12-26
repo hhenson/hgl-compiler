@@ -78,6 +78,12 @@ hgraph: done
 - Names the selected zero policy as a native template argument. The provider supplies
   signed infinities, NaNs, error data or escaping failures as selected.
 
+hgl-rust: partial
+
+- The duration ratio implements `.ieee`, `.nan`, `.error` and `.fail`. The
+  shared cases check signed infinities, NaNs, returned errors and escaping
+  failures. Temporal and result emission still wait.
+
 ## NUM-4
 
 hgraph: done
@@ -160,8 +166,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- The native table names all numeric `.error` bodies. The transpiler still
-  declines the result type.
+- The native table names the numeric and duration `.error` bodies, with
+  `result<f64, error>`, `result<i64, error>` or `result<duration, error>`
+  as the operation requires. The transpiler still declines result types.
 
 ## NUM-10
 
@@ -172,8 +179,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Checked division value rules distinguish a returned zero-divisor error from
-  escaping integer overflow. Whole-result publication and reading still wait.
+- Checked division and modulo return zero-divisor errors as values. Out-of-range
+  errors still escape in integer floor division and in duration quotients and
+  floor quotients. Whole-result publication and reading still wait.
 
 ## NUM-11
 
@@ -197,6 +205,12 @@ hgraph: done
 
 - Writes native division with the analysed zero policy for the applicable numeric or
   duration signature.
+
+hgl-rust: partial
+
+- The duration ratio has bodies for all four policies. Division by a number,
+  floor division and modulo of two durations have `.fail` and `.error` bodies.
+  The emitter still needs temporal and result types.
 
 ## NUM-13
 
@@ -225,6 +239,14 @@ hgraph: done
 
 - Writes the selected arithmetic, text, instant, duration and tenor operations through
   core candidates for supported value and temporal forms.
+
+hgl-rust: partial
+
+- The shared text and byte cases check concatenation and text repetition, including
+  the negative-count failure. Text and byte storage and emission still wait.
+- The native table covers unzoned temporal arithmetic, including `date + time`,
+  shifts and differences, and duration arithmetic. Temporal emission and
+  zoned operations (V3b) still wait.
 
 ## OPS-2
 
@@ -260,6 +282,16 @@ hgraph: partial
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
+hgl-rust: partial
+
+- The shared cases check Unicode code-point order for text, unsigned octet order
+  for bytes, and the equivalent outcome for equal values.
+- Temporal cases test order and equality for `date`, `time`, `datetime`,
+  `civil_datetime` and `duration`. Civil chronology follows the proposed
+  sentence of OPS-2.
+- Left: emission of text, byte, enum and temporal types, dispatch of the shared
+  generic `compare_` candidate, and zoned equality (V3b).
+
 ## OPS-3
 
 analyser: done
@@ -269,7 +301,9 @@ analyser: done
 hgl-rust: partial
 
 - The shared numeric and Boolean cases verify the four outcome values and their
-  numbers. The emitter still needs the HGL enum representation.
+  numbers. The text, byte and temporal cases check the three ordered outcomes
+  through the same Rust type. The emitter still needs the HGL enum representation
+  and generic dispatch.
 
 ## OPS-4
 
@@ -284,6 +318,11 @@ hgraph: partial
 - Emits the selected core conversion with its result type and native template arguments.
   An admitted integer literal can be written directly as an f64.
 - Left: struct text candidates (#751).
+
+hgl-rust: partial
+
+- The native table binds `date` to `datetime` and `datetime` to `date` through
+  UTC. Both directions have shared cases. Temporal emission still waits.
 
 ## OPS-5
 
@@ -315,9 +354,15 @@ hgraph: done
 
 hgl-rust: partial
 
+- The tenor conversion uses TEN-9 text. Emitting `tenor` and `str` values
+  remains open.
+- The temporal natives convert a date to UTC midnight and an instant to its
+  UTC date. The cases cover instants on both sides of the epoch. Temporal
+  emission still waits.
 - Writes the five infallible lifted conversions between `i64`, `f64` and
-  `bool`. The numeric conversion table also tests the string and rounded
-  conversions, whose operand or result types the transpiler still declines.
+  `bool`. Shared cases also test scalar text, UTF-8 conversions, round-tripping
+  integers and octets, and rounded conversions. The emitter still needs text,
+  byte, enum, nullable and result types for these other conversions.
 
 ## OPS-7
 
@@ -336,9 +381,10 @@ hgl-rust: partial
 
 - The value rules round `f64` to `i64`, apply the NaN sentinel, and report
   `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
-  text. The shared conversion cases exercise these failures. Emission still
-  needs rounding, nullable, string and result types. Byte and enum
-  conversions remain outside this implementation.
+  text. Shared cases also check `convert.invalid` for malformed UTF-8 and
+  invalid integer and byte conversions. Tests check the unsigned overflow
+  message against pinned core. Emission still needs rounding, nullable, text,
+  byte, enum and result types.
 
 ## OPS-8
 
@@ -353,9 +399,10 @@ hgraph: done
 
 hgl-rust: partial
 
-- The numeric table distinguishes `.error` bodies that carry a conversion
-  failure as result data from `.fail` bodies that raise it. Rounding, nullable
-  NaN sentinels, strings and tagged result types still need emission support.
+- The numeric and UTF-8 bodies distinguish `.error` result data from escaping
+  `.fail` failures. The byte helpers honor size, byte order and signedness.
+  Emission still needs rounding, nullable NaN sentinels, text, byte and result
+  types, and the enum and configuration inputs for integer and byte conversions.
 
 ## OPS-9
 
@@ -374,6 +421,12 @@ hgraph: done
 
 - Uses the duration and instant natives with microsecond rounding and checked ranges for
   the selected arithmetic.
+
+hgl-rust: partial
+
+- The shared cases check unzoned arithmetic with range checking, ties rounded
+  to the even microsecond, and a date shifted from midnight. Temporal
+  emission and zoned arithmetic (V3b) still wait.
 
 ## OPS-11
 
@@ -397,6 +450,13 @@ hgraph: partial
 - Emits core's compiled default candidates for the six Boolean comparisons, which read the outcome through the runtime's native `fn_cmp_outcome_number` (the member's declared number, 0–3), and nothing assumes core's removed native `lt_`, `le_`, `gt_`, `ge_` or `ne_`. The C++ goldens call `::hgl::core::…::lt_…::of_i64` instead of the removed natives, and a module that compares includes core's header.
 - Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
+hgl-rust: partial
+
+- The shared text, byte and temporal cases check that equality agrees with the
+  `equivalent` comparison outcome.
+  The shared generic `compare_` declaration and HGL comparison defaults
+  still need dispatch and emission.
+
 ## OPS-13
 
 analyser: done
@@ -411,12 +471,23 @@ hgraph: done
   `numeric.division_by_zero`; `.error` returns `result<duration, error>`. `.ieee` and `.nan`
   stay `operator.no_candidate`.
 
+hgl-rust: partial
+
+- Both duration modulo bodies use the exact floor remainder. The least
+  duration modulo `-1us` is `0us`. Shared cases distinguish a returned
+  zero-divisor error from a raised one. Temporal and result emission still wait.
+
 ## OPS-14
 
 hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
 - Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
+
+hgl-rust: partial
+
+- The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
+- Generated calls, abstract structs, sets and dictionaries remain to be implemented.
 
 ## OPS-15
 
@@ -429,6 +500,11 @@ hgraph: planned
 hgraph: done
 
 - `contiguous` is the runtime library's `fn_contiguous` (`text.h`): one block is given back as it is, and more are copied once (#2824).
+
+hgl-rust: partial
+
+- The value helper returns an already contiguous `Vec<u8>` with its existing
+  allocation, as checked by the shared cases. Byte storage and emission still wait.
 
 ## LIST-1
 
@@ -459,19 +535,31 @@ hgraph: done
 
 ## IDX-1
 
-analyser: unscheduled
+analyser: partial
+
+- The written `getitem_` and constant-name `getattr_` calls use the same reads as brackets and dots on built-in collections and structs. The owner gives a literal its schema (GEN-19, #3120). Tested in `element_reads` and `value_code`.
+- Binding bracket and dot syntax to program candidates remains open (#1283).
 
 hgraph: unscheduled
 
 ## IDX-2
 
-analyser: unscheduled
+analyser: partial
 
-hgraph: unscheduled
+- Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
+- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+
+hgraph: partial
+
+- A hook evaluates nested selectors in written order, both at a read and when binding a child (EXPR-2, TIME-9, #3120). Tested in `emit/elements.rs`.
+- Collection entries of `out` and the remaining capability and property forms still need support.
 
 ## IDX-3
 
-analyser: unscheduled
+analyser: partial
+
+- Checks list indices, fixed bounds and constant tuple positions. The written container type supplies tuple element types, and a fixed list keeps its bounds when passed as an unsized list (EXPR-7, EXPR-8, #3120). Tested in `element_reads` and `negative_indices`.
+- List and tuple indexing still uses the language read directly. Binding the corresponding core candidates remains open (#1283).
 
 hgraph: unscheduled
 
@@ -498,7 +586,10 @@ hgraph: unscheduled
 
 ## IDX-6
 
-analyser: unscheduled
+analyser: partial
+
+- A written `getitem_` can select a program candidate for a struct. Built-in collections keep their own reads. Graph instances check the settled owner, key and result types (GEN-7, GEN-19, #3120). Tested in `element_reads` and `generic_instances`.
+- Candidate binding for bracket and dot syntax remains open (#1283), including selection between temporal and lifted value candidates.
 
 hgraph: partial
 
@@ -550,11 +641,23 @@ hgraph: done
 - Writes tenor arithmetic, comparison and date movement through the selected native or
   HGL candidate.
 
+hgl-rust: partial
+
+- The native table covers tenor arithmetic, comparison and the optional
+  `business_days` count. Operand emission and the HGL candidates for reversed
+  scaling and date movement (2b) remain open.
+
 ## TEN-2
 
 hgraph: done
 
 - Uses the native count arithmetic, including mixed-unit and range errors.
+
+hgl-rust: partial
+
+- Value rules check each count and report `tenor.mixed_units` or
+  `numeric.out_of_range`. The analyser folds the same operations. The Rust
+  target still needs to emit tenor arithmetic.
 
 ## TEN-3
 
@@ -563,12 +666,24 @@ hgraph: done
 - Uses count-wise tenor comparison, preserving the unordered result for incompatible
   counts or forms.
 
+hgl-rust: partial
+
+- Count-wise comparison gives all four `CmpResult` outcomes, including
+  unordered for crossed counts and different forms. Emitting these values
+  and calling the HGL comparison defaults (2b) remain open.
+
 ## TEN-4
 
 hgraph: done
 
 - Calls core's calendar movement candidate and its month-then-day native with checked
   final dates.
+
+hgl-rust: partial
+
+- `moved` clamps the day after shifting months, adds days and checks only
+  the final date. Emitting the date and tenor operands and calling the HGL
+  calendar functions (2b) remain open.
 
 ## TEN-5
 
@@ -581,6 +696,11 @@ hgraph: done
 
 - Binds the calendar argument or core's default and specializes the generic calls of the
   calendar predicate.
+
+hgl-rust: partial
+
+- `weekend` identifies Saturday and Sunday. Calendar arguments and
+  `business_day` calls await HGL value functions (2b).
 
 ## TEN-6
 
@@ -606,12 +726,23 @@ hgraph: done
 - Emits core's rolling candidates and the calendar primitives on which they depend.
 - Core's private `rolling_number(value: Rolling) -> i64` reads the declared member number directly from enum metadata (TYPE-7).
 
+hgl-rust: partial
+
+- `same_month` compares both year and month. Rolling candidates await HGL
+  value functions (2b) and `rolling_number` needs enum representation (3c).
+
 ## TEN-9
 
 hgraph: done
 
 - Writes the native tenor-to-text conversion including mixed month/day units, signed
   counts and zero.
+
+hgl-rust: partial
+
+- The value conversion writes the largest units with each count's sign
+  and preserves `0B` and `0D`. The transpiler still needs to emit the
+  `tenor` to `str` conversion.
 
 ## TEN-10
 
@@ -670,6 +801,12 @@ hgraph: partial
   cleared in one evaluation can be named (#2026). Reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
+hgl-rust: partial
+
+- The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
+- A window lends its arrival even below the minimum. An exit alone has no delta.
+  Reader sampling and checked reads remain open.
+
 ## END-4
 
 analyser: partial
@@ -694,6 +831,10 @@ hgraph: partial
   `value.write_after_invalidate`, read with what the result then holds (TIME-7).
 - Left: a write and then an invalidation wake a reader of some results that were not valid (#2026). Unsupported output shapes follow TYPE-9.
 
+hgl-rust: partial
+
+- The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
+
 ## END-5
 
 analyser: partial
@@ -706,6 +847,12 @@ hgraph: partial
 - A keyed map reports a cleared window and a departing key together in
   the parent delta's `removed` set (#2161).
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
+
+hgl-rust: partial
+
+- The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
+- Repeated writes to a window at one time retain the last arrival and displace
+  at most one value by count. Subscriber notification remains open.
 
 ## END-6
 
@@ -720,6 +867,12 @@ hgraph: done
 - `last_modified(out)` in a handler is read once, before any handler runs, so
   that the node's own writes do not move it (TIME-9).
 
+hgl-rust: partial
+
+- The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated reads remain open.
+- Window storage retains the time of the latest arrival or exit across silence.
+  Samples and reads of the pre-evaluation time of a window output remain open.
+
 ## END-7
 
 analyser: done
@@ -730,7 +883,13 @@ hgraph: partial
 
 - Uses published-empty collection validity and one-level `all_valid`, excluding optional
   children in supported bundle forms.
+- The HGL list publisher preserves the evidence of a held empty value when
+  it grows a list, including a field, so a loss can wake the reader (TIME-3, #2982).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
+
+hgl-rust: partial
+
+- The engine dictionary is valid when published empty or when any entry is valid. Child checks for `all_valid` remain open.
 
 ## END-8
 
@@ -751,6 +910,10 @@ hgraph: partial
   dictionary entry fails the whole read, and a wholly unset entry is omitted.
 - Left: The unsupported child forms under EXPR-7 and TYPE-9 are reported, including
   unsupported operations on a field or child.
+
+hgl-rust: partial
+
+- A dictionary entry has a value and stamp view even when unset. Checked payload failures remain open.
 
 ## END-9
 
@@ -779,6 +942,12 @@ hgraph: partial
   call borrowing that result in its `when`, and unsupported window reads
   and operations.
 
+hgl-rust: partial
+
+- The ring retains arrivals in order, lends departures and tracks validity,
+  minimum span or count, last change and next exit. The caller requests exits.
+  Reader samples, wakes and checked reads remain open.
+
 ## END-10
 
 analyser: done
@@ -801,6 +970,10 @@ hgraph: partial
   the result without running the node's handlers.
 - Left: Unsupported reference destinations follow FN-16.
 
+hgl-rust: partial
+
+- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. Binding the new table to graph references remains open.
+
 ## END-11
 
 analyser: partial
@@ -815,6 +988,10 @@ hgraph: partial
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
 - Left: a dictionary's entry.
+
+hgl-rust: partial
+
+- A writer can invalidate a dictionary entry alone. Invalidation of a part inside that entry remains open.
 
 ## ASG-1
 
@@ -1141,6 +1318,10 @@ runner: planned
 
 - `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode.
 
+hgl-rust: partial
+
+- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end. Inheritance, computed bounds and real time remain unsupported.
+
 ## CRUN-3
 
 hgraph: done
@@ -1153,6 +1334,12 @@ hgraph: done
 runner: planned
 
 - Evaluation time constant in a cycle and later in each by a microsecond or more; the earliest start
+
+hgl-rust: partial
+
+- Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
+- Window exits use the microsecond step and exclude deadlines at or beyond
+  `forever`. Scheduling those exits remains open.
 
 ## CRUN-4
 
@@ -1175,6 +1362,10 @@ hgraph: done
 
 - The application and integration hosts use the real-time clock to wait for scheduled
   work and run due cycles.
+
+hgl-rust: partial
+
+- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578). No emitted real-time host yet.
 
 ## CRUN-6
 
@@ -1274,8 +1465,8 @@ lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
-- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`: the child reads the `T`, and its call widens it (TYPE-14, #1562).
-- Left: the forms the `hgraph` entry lists.
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape establishes that it is non-ordinary, including lists, dictionaries and tuples whose children establish that (TYPE-12, TYPE-14, #3294).
+- Left: shapes whose ordinariness depends on a named declaration, such as `dict<str, Box<atomic<Quote>>>?` (#2064), and the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -1387,6 +1578,10 @@ hgraph: partial
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 
+hgl-rust: partial
+
+- The hand-wired dictionary tracks membership separately from value publication and loss. Connecting the map host to this table remains open.
+
 ## MAP-11
 
 hgraph: planned
@@ -1399,6 +1594,12 @@ hgraph: partial
 
 - Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Growing-list tree, set and dictionary reduction await #370.
 
+hgl-rust: partial
+
+- The hand-wired engine reduces dictionary values. Its ordered fold can
+  take different member and accumulator types. Native lists, sets and
+  reduction emission remain open.
+
 ## RED-2
 
 hgraph: partial
@@ -1407,11 +1608,24 @@ hgraph: partial
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
 - Left: native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections (#370).
 
+hgl-rust: partial
+
+- Invalid positions drop out. A step starts fresh when both inputs
+  return. The tree distinguishes no members, a value, waiting for a whole
+  input and a callback without a result. Nullable callbacks and generated
+  whole-input checks remain open.
+
 ## RED-3
 
 hgraph: partial
 
 - A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2); the tree of a function that takes `V?` still rejects it. Native grouping awaits #370.
+
+hgl-rust: partial
+
+- The hand-wired tree groups by dictionary slot and combines values of
+  one type. Emitting the selected associative candidate and the fixed-list
+  fold remains open.
 
 ## RED-4
 
@@ -1422,6 +1636,12 @@ analyser: done
 hgraph: planned
 
 - #370.
+
+hgl-rust: partial
+
+- Dictionary wiring takes a tree callback whose associativity and
+  commutativity the caller supplies. Set support and emitting the
+  analyser's choice remain open.
 
 ## RED-5
 
@@ -1441,17 +1661,34 @@ hgraph: done
   designation in the step (EXPR-9, EXPR-15, #2614). A change of list length
   publishes the result again even if its value stays the same.
 
+hgl-rust: partial
+
+- The ordered fold uses dictionary keys as list positions. It waits for
+  the required seed and recomputes from the first changed position. Native
+  list storage and emission of the ordered candidate remain open.
+
 ## RED-6
 
 hgraph: partial
 
 - The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity. Native implementations await #370.
 
+hgl-rust: partial
+
+- The tree uses its supplied identity only when no valid member
+  remains. Emitting the identity from the selected call remains open.
+
 ## RED-7
 
 hgraph: planned
 
 - #367.
+
+hgl-rust: partial
+
+- The integer addition tests supply the laws and identity by hand.
+  Reading the operator declarations for emitted reductions, multiplication
+  and floating-point cases remain open.
 
 ## RED-8
 
@@ -1564,6 +1801,11 @@ hgraph: partial
 - The runtime's value text for a duration (`hglrt::text_of`) uses the shared default formatter, so a compound value writes every unit it needs, largest first (`1m30s`, `1s500ms`), zero is `0s`, and a negative value has one leading minus (`-1h30m5s`) (#1725).
 - Collection and tuple delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
+
+hgl-rust: partial
+
+- The Rust engine writes scalar, nullable, list and tuple text, quoting nested strings and preserving the singleton comma. Its civil datetime literal and concrete struct text are engine output only.
+- Generated composite conversions, sets, dictionaries and deltas remain to be implemented.
 
 ## FMT-6
 
@@ -1687,6 +1929,11 @@ hgraph: partial
 hgraph: done
 
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
+
+hgl-rust: partial
+
+- The shared cases check `len` of text in Unicode code points and bytes in
+  octets. Emission for these types and collection length still waits.
 
 ## COLL-2
 
@@ -1920,6 +2167,10 @@ hgraph: partial
 - The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
+
+hgl-rust: partial
+
+- By hand, `hgl_io::Loop` admits a bounded batch of completions to a root source in the next cycle, at the scheduled time when a wake is due (#3578). No channels or connector yet.
 
 ## CSVC-2
 

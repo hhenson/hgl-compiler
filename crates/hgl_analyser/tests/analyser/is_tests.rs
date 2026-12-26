@@ -147,3 +147,209 @@ fn a_test_looks_its_names_up() {
     let unknown = unknown.filter(|finding| finding.code == "name/name.unknown");
     assert_eq!(unknown.count(), 2, "{}", checked.report);
 }
+
+/// CTRL-16, GEN-7j: a nested type test judges its selected branch only in
+/// passes that reach the test through the enclosing conditionals (#3356).
+#[test]
+fn outer_guards_limit_the_passes_that_reach_a_type_test() {
+    as_annotated(
+        "is_tests.outer_guards.hgl",
+        include_str!("fixtures/is_tests.outer_guards.hgl"),
+    );
+}
+
+/// CTRL-16, GEN-7j, TYPE-18: open requests leave a guard undecided. A
+/// concrete field pass supplies the field value's type for a cold query.
+#[test]
+fn outer_guards_distinguish_open_arguments_from_runtime_values() {
+    as_annotated(
+        "is_tests.open_guards.hgl",
+        include_str!("fixtures/is_tests.open_guards.hgl"),
+    );
+}
+
+/// CTRL-15, CTRL-16, GEN-7j: open layouts defer selection. A loop under
+/// another selection or inside a hook uses the domain's payload layout.
+#[test]
+fn field_passes_follow_the_instance_domain() {
+    as_annotated(
+        "is_tests.field_domains.hgl",
+        include_str!("fixtures/is_tests.field_domains.hgl"),
+    );
+}
+
+/// CTRL-15, CTRL-16, TYPE-18: a nested loop and a local alias see the
+/// value of this field, even where the declaration unrolled every pass.
+#[test]
+fn nested_fields_and_aliases_use_the_current_pass() {
+    as_annotated(
+        "is_tests.field_aliases.hgl",
+        include_str!("fixtures/is_tests.field_aliases.hgl"),
+    );
+}
+
+/// GEN-7j, GEN-17, TYPE-18: concrete pack entries and generic arguments
+/// supply the types of operands and annotations in the selected pass.
+#[test]
+fn branch_guards_and_domains_use_the_instance_inputs() {
+    as_annotated(
+        "is_tests.branch_inputs.hgl",
+        include_str!("fixtures/is_tests.branch_inputs.hgl"),
+    );
+}
+
+/// GEN-8, GEN-17, FN-19, TYPE-18: an open entry defers selection. The
+/// element type of a homogeneous pack is known even without call inputs.
+#[test]
+fn pack_entries_defer_open_keys_and_keep_homogeneous_types() {
+    as_annotated(
+        "is_tests.partial_packs.hgl",
+        include_str!("fixtures/is_tests.partial_packs.hgl"),
+    );
+}
+
+/// FN-19, CTRL-16: replay aliases and retain known inputs around an
+/// individual deferred entry, including inside a cold query.
+#[test]
+fn pack_aliases_and_membership_keep_their_own_inputs() {
+    as_annotated(
+        "is_tests.pack_aliases.hgl",
+        include_str!("fixtures/is_tests.pack_aliases.hgl"),
+    );
+}
+
+/// GEN-8, GEN-17, TYPE-18: a field name supplies its key in this pass.
+/// A retained pack or element type still leaves the selection open.
+#[test]
+fn field_keys_and_projected_pack_entries_select_only_known_arms() {
+    as_annotated(
+        "is_tests.pack_fields.hgl",
+        include_str!("fixtures/is_tests.pack_fields.hgl"),
+    );
+}
+
+/// CTRL-12/15/16, GEN-17, TYPE-9: a query sees the active pack key,
+/// ordinary iteration bindings and the held type of an atomic field.
+#[test]
+fn loop_passes_restore_keys_and_iteration_types() {
+    as_annotated(
+        "is_tests.loop_passes.hgl",
+        include_str!("fixtures/is_tests.loop_passes.hgl"),
+    );
+}
+
+/// ERR-12, GEN-7e/8, TYPE-18: restore non-null proofs and select each
+/// initializer with this instance's arguments, including retained keys.
+#[test]
+fn query_replay_preserves_proofs_and_open_results() {
+    as_annotated(
+        "is_tests.query_replay.hgl",
+        include_str!("fixtures/is_tests.query_replay.hgl"),
+    );
+}
+
+/// ERR-3/12, EXPR-34, TYPE-18: a query sees the facts on the path
+/// that reaches it through an earlier statement or an enclosing arm.
+#[test]
+fn branch_queries_follow_surviving_proofs() {
+    as_annotated(
+        "is_tests.path_proofs.hgl",
+        include_str!("fixtures/is_tests.path_proofs.hgl"),
+    );
+}
+
+/// TIME-1/4/5/6, CTRL-12, TYPE-9: a node's bindings and the values a
+/// hook reads supply the domains and items of deferred loops.
+#[test]
+fn hook_loops_use_node_bindings_and_held_items() {
+    as_annotated(
+        "is_tests.hook_loops.hgl",
+        include_str!("fixtures/is_tests.hook_loops.hgl"),
+    );
+}
+
+/// GEN-7e/8a, TYPE-18: a retained type can still change an operator's
+/// result, whether the request omitted it or supplied a hole.
+#[test]
+fn omitted_types_leave_operator_results_open() {
+    as_annotated(
+        "is_tests.open_results.hgl",
+        include_str!("fixtures/is_tests.open_results.hgl"),
+    );
+}
+
+/// FN-14/17, UNIT-10, GEN-17: restore the lambda's own inputs and
+/// distinguish an ordinary function called types from a pack view.
+#[test]
+fn deferred_callbacks_and_named_domains_keep_their_types() {
+    as_annotated(
+        "is_tests.callback_domains.hgl",
+        include_str!("fixtures/is_tests.callback_domains.hgl"),
+    );
+}
+
+/// EXPR-6, ERR-12, CTRL-6: use the path to the right operand and type
+/// each switch label in the scope that supplies its locals (TYPE-18).
+#[test]
+fn right_operands_and_switch_labels_restore_local_proofs() {
+    as_annotated(
+        "is_tests.operand_proofs.hgl",
+        include_str!("fixtures/is_tests.operand_proofs.hgl"),
+    );
+}
+
+/// TIME-1, TYPE-9/18, GEN-8: a hook reads the input payload and an
+/// explicit request supplies the result of its own deferred query.
+#[test]
+fn hook_domains_and_boolean_requests_select_their_arms() {
+    as_annotated(
+        "is_tests.operand_modes.hgl",
+        include_str!("fixtures/is_tests.operand_modes.hgl"),
+    );
+}
+
+/// CTRL-15/16, GEN-7j: unused loop names cannot multiply trials. A
+/// referenced name still has its own value throughout a nested selection.
+#[test]
+fn nested_passes_skip_unused_keys_but_correlate_named_keys() {
+    as_annotated(
+        "is_tests.deep_passes.hgl",
+        include_str!("fixtures/is_tests.deep_passes.hgl"),
+    );
+}
+
+/// FN-7/17, GEN-2b: direct arguments, result places and sibling callbacks.
+#[test]
+fn anonymous_inputs_follow_call_inference() {
+    as_annotated(
+        "is_tests.callback_places.hgl",
+        include_str!("fixtures/is_tests.callback_places.hgl"),
+    );
+}
+
+/// EXPR-6/20, ERR-12: a scalar configured link still guards its right operand.
+#[test]
+fn configured_logic_restores_scalar_proofs() {
+    as_annotated(
+        "is_tests.configured_proofs.hgl",
+        include_str!("fixtures/is_tests.configured_proofs.hgl"),
+    );
+}
+
+/// TYPE-18, GEN-8: a request's type can itself contain a cold Boolean query.
+#[test]
+fn deferred_queries_resolve_inside_request_types() {
+    as_annotated(
+        "is_tests.request_queries.hgl",
+        include_str!("fixtures/is_tests.request_queries.hgl"),
+    );
+}
+
+/// CTRL-15/16, GEN-7j: a dead alias cannot distinguish two loop passes.
+#[test]
+fn unrelated_locals_do_not_multiply_field_passes() {
+    as_annotated(
+        "is_tests.irrelevant_keys.hgl",
+        include_str!("fixtures/is_tests.irrelevant_keys.hgl"),
+    );
+}
