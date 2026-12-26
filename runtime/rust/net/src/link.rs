@@ -36,9 +36,9 @@
 //! the last failure. A new incoming dial can succeed during this interval.
 //! Keep only a high-water mark per direction. A dial that arrives behind
 //! another from the same start is stale, even if the newer one was refused.
-//! A dial predating the last confirmed session is also stale. A failed
-//! negotiation alone cannot establish that bound, since the peer might
-//! never have heard its session number.
+//! Choose, Accept and an authenticated retry each prove the peer knows
+//! a session number. Earlier dials are stale even if Confirmed is lost.
+//! Sending Choose alone proves nothing about what reached the peer.
 //!
 //! Report even partial reads and writes on a live connection, including
 //! controls. Check [Link::heartbeat_due] before starting a queued heartbeat.
@@ -161,7 +161,8 @@ pub struct Link {
     outgoing: u64,
     incoming: u64,
     session: SessionId,
-    last_confirmed: Option<SessionId>,
+    // Highest session the peer has named, retained across connection loss.
+    peer_session: Option<SessionId>,
     waiting: Vec<Candidate>,
     choice: Option<Choice>,
     retry: Retry,
@@ -193,7 +194,7 @@ impl Link {
             outgoing: 0,
             incoming: 0,
             session: SessionId(0),
-            last_confirmed: None,
+            peer_session: None,
             waiting: Vec::new(),
             choice: None,
             retry: Retry::At(Time::default()),
@@ -258,7 +259,7 @@ impl Link {
         self.outgoing = 0;
         self.incoming = 0;
         self.session = SessionId(0);
-        self.last_confirmed = None;
+        self.peer_session = None;
         self.retry = Retry::Sample(now);
         Ok(())
     }
@@ -284,16 +285,20 @@ impl Link {
             if accepted_at > now || now > expires {
                 return Err(Error::Unexpected("accept time"));
             }
-            // Option orders None before Some. Even a previously unseen dial
-            // must name at least the last session both starts knew about.
+            // Option orders None before Some. Only the lower identity can
+            // have issued a number this side hasn't seen yet.
             if a.from != self.peer
                 || a.to != self.local
                 || a.number <= self.incoming
-                || a.replaces < self.last_confirmed
+                || a.replaces < self.peer_session
+                || (self.local < self.peer && a.replaces > Some(self.session))
             {
                 return Err(Error::Unexpected("dial"));
             }
             self.incoming = a.number;
+            // An authenticated retry can retire an unseen choice, even
+            // when we have no room to keep the new connection.
+            self.peer_session = a.replaces;
             if a.replaces == Some(self.session) {
                 self.retire(now);
             }
@@ -353,6 +358,7 @@ impl Link {
         if let Message::Choose(s) = m
             && !lower
             && s > self.session
+            && Some(s) > self.peer_session
         {
             let index = self
                 .waiting
@@ -361,6 +367,7 @@ impl Link {
                 .ok_or(Error::Unexpected("choice connection"))?;
             let path = self.waiting.remove(index);
             self.retire(now);
+            self.peer_session = Some(s);
             self.select(now, path, s);
             return Ok(());
         }
@@ -378,6 +385,7 @@ impl Link {
                 self.actions.push_back(Action::Send(a, Message::Accept(s)));
             }
             Message::Accept(id) if lower && id == s => {
+                self.peer_session = Some(s);
                 self.actions.push_back(Action::Send(a, Message::Confirm(s)));
                 if !was_live {
                     c.phase = Phase::AwaitConfirmed;
@@ -435,7 +443,6 @@ impl Link {
             c.phase = Phase::Live;
             c.sent = now;
             c.heard = now;
-            self.last_confirmed = Some(self.session);
             self.ceiling_ms = self.settings.retry_initial_ms;
             self.actions
                 .push_back(Action::Live(c.path.attempt, self.session));
@@ -490,12 +497,16 @@ impl Link {
             .ok_or(Error::Unexpected("traffic"))
     }
 
-    /// A dial failed or a connection broke. Late completions do nothing.
+    /// A dial failed or a connection broke. Report even an authenticated
+    /// close that overtakes the open notification for the same attempt.
     ///
     /// # Errors
     /// Rejects undrained actions.
     pub fn broken(&mut self, now: Time, a: Attempt) -> Result<(), Error> {
         self.ready()?;
+        if a.from == self.peer && a.to == self.local {
+            self.incoming = self.incoming.max(a.number);
+        }
         if self.choice.is_some_and(|c| c.path.attempt == a) {
             self.retire(now);
         } else if let Some(i) = self.waiting.iter().position(|p| p.attempt == a) {
@@ -582,7 +593,9 @@ impl Link {
                 from: self.local,
                 to: self.peer,
                 number,
-                replaces: (self.session.0 != 0).then_some(self.session),
+                replaces: (self.session.0 != 0)
+                    .then_some(self.session)
+                    .max(self.peer_session),
             };
             self.waiting.push(Candidate {
                 attempt: a,

@@ -53,6 +53,11 @@ struct World {
     // An independent record of what the driver has been told it may use.
     using: [Option<Session>; 2],
     opened: [Vec<Attempt>; 2],
+    // Transport facts known at each end, independent of Link's admission
+    // result. Remember even a close that beat its open notification.
+    dialing: [Option<Attempt>; 2],
+    closed: [Vec<Attempt>; 2],
+    abandoned: [Vec<SessionId>; 2],
     heard: [Time; 2],
     sent: [Time; 2],
 }
@@ -81,6 +86,9 @@ impl World {
             history: vec![],
             using: [None; 2],
             opened: [vec![], vec![]],
+            dialing: [None; 2],
+            closed: [vec![], vec![]],
+            abandoned: [vec![], vec![]],
             heard: [Time::default(); 2],
             sent: [Time::default(); 2],
         }
@@ -102,6 +110,7 @@ impl World {
                 Action::Dial(a) => {
                     assert_eq!((a.from, a.to), (self.ids[i], self.ids[1 - i]));
                     assert!(!self.saw(action));
+                    assert_eq!(self.dialing[i].replace(a), None);
                     for at in [i, 1 - i] {
                         self.opens.push((at, a, self.now));
                     }
@@ -124,7 +133,9 @@ impl World {
                             assert!(self.now.since(self.sent[i]) >= settings().send_after);
                         }
                     }
-                    if matches!(m, Message::Confirmed(_) | Message::Heartbeat(_)) {
+                    // A live reply goes through the carrier too. Enqueueing
+                    // it cannot reset the send timer or cancel a heartbeat.
+                    if self.using[i].is_some() || matches!(m, Message::Confirmed(_)) {
                         self.writes.push(flight);
                     } else {
                         self.pending.push(flight);
@@ -147,6 +158,7 @@ impl World {
                     assert_eq!(self.using[i].take(), Some((a, s)));
                     assert_eq!(self.part(i).poll(), Some(Action::Dead(a, s)));
                     assert_eq!(self.part(i).poll(), Some(Action::Close(a)));
+                    self.closed[i].push(a);
                     self.opened[i].retain(|x| *x != a);
                     self.pending.push(Flight {
                         from: i,
@@ -155,6 +167,10 @@ impl World {
                 }
                 Action::Close(a) => {
                     assert_ne!(self.using[i].map(|x| x.0), Some(a));
+                    if self.dialing[i] == Some(a) {
+                        self.dialing[i] = None;
+                    }
+                    self.closed[i].push(a);
                     self.opened[i].retain(|x| *x != a);
                     self.pending.push(flight);
                 }
@@ -208,18 +224,52 @@ impl World {
         }
     }
 
+    // A reply in the trace proves what the other end already knew.
+    // A dial issued before that knowledge cannot displace a pending retry.
+    fn stale_open(&self, i: usize, a: Attempt) -> bool {
+        if self.closed[i].contains(&a) || self.opened[i].contains(&a) {
+            return true;
+        }
+        if a.from == self.ids[i] {
+            return self.dialing[i] != Some(a);
+        }
+        a.from != self.ids[1 - i]
+            || a.to != self.ids[i]
+            || self.abandoned[i].iter().any(|&s| a.replaces < Some(s))
+            || self.history.iter().any(|f| {
+                f.from == i
+                    && matches!(
+                        f.action,
+                        Action::Send(path, Message::Accept(s) | Message::Confirm(s))
+                        if self.ids.contains(&path.from) && self.ids.contains(&path.to)
+                            && a.replaces < Some(s)
+                    )
+            })
+    }
+
     fn open(&mut self, (i, a, start): (usize, Attempt, Time)) {
         let now = self.now;
+        let stale = self.stale_open(i, a) || now > start.after(settings().handshake);
         let Some(link) = &mut self.sides[i] else {
             return;
         };
         let before = (link.live(), link.deadline());
-        if link.opened(now, a, start).is_err() {
+        let result = link.opened(now, a, start);
+        if stale {
+            assert!(result.is_err(), "stale dial admitted at {i}: {a:?}");
+        } else if a.from == self.ids[i] {
+            assert!(result.is_ok(), "outstanding dial lost: {a:?}");
+        }
+        if result.is_err() {
             assert_eq!((link.live(), link.deadline()), before);
             assert_eq!(link.poll(), None);
             return;
         }
-        assert!(!self.opened[i].contains(&a));
+        if a.from == self.ids[i] {
+            self.dialing[i] = None;
+        } else if let Some(s) = a.replaces {
+            self.abandoned[i].push(s);
+        }
         self.opened[i].push(a);
         self.drain(i);
         if self.ids[i] > self.ids[1 - i] {
@@ -267,6 +317,11 @@ impl World {
                 return;
             }
             self.sent[i] = now;
+            assert!(!link.heartbeat_due(now, a));
+            self.writes.retain(|queued| {
+                queued.from != i
+                    || !matches!(queued.action, Action::Send(path, Message::Heartbeat(_)) if path == a)
+            });
         }
         self.pending.push(f);
     }
@@ -318,13 +373,18 @@ impl World {
         match f.action {
             Action::Send(a, m) => {
                 self.prefix(f);
-                let old = self.using[i];
-                let known = self.opened[i].contains(&a);
-                let _ = self.part(i).receive(now, a, m);
-                self.drain(i);
-                if !known {
-                    assert_eq!(old, self.using[i], "retired attempt changed the winner");
+                let stale = !self.opened[i].contains(&a)
+                    || self.closed[i].contains(&a)
+                    || matches!(m, Message::Choose(s) if self.abandoned[i].iter().any(|&old| s <= old));
+                let link = self.part(i);
+                let before = (link.live(), link.deadline());
+                let result = link.receive(now, a, m);
+                if stale {
+                    assert!(result.is_err(), "accepted stale control {m:?} on {a:?}");
+                    assert_eq!((link.live(), link.deadline()), before);
+                    assert_eq!(link.poll(), None, "replied on an abandoned attempt");
                 }
+                self.drain(i);
             }
             Action::Close(a) => self.cut(i, a),
             _ => unreachable!(),
@@ -333,6 +393,9 @@ impl World {
 
     fn cut(&mut self, i: usize, a: Attempt) {
         let now = self.now;
+        if !self.opened[i].contains(&a) && self.dialing[i] != Some(a) {
+            self.closed[i].push(a);
+        }
         self.part(i).broken(now, a).unwrap();
         self.drain(i);
     }
@@ -341,6 +404,8 @@ impl World {
         self.sides[i] = None;
         self.using[i] = None;
         self.opened[i].clear();
+        self.dialing[i] = None;
+        self.abandoned[i].clear();
         self.check();
     }
 
@@ -349,6 +414,7 @@ impl World {
         let id = ProcessId(self.next_id);
         self.next_id += 1;
         self.ids[i] = id;
+        self.abandoned[1 - i].clear();
         self.sides[i] = Some(Link::new(id, self.ids[1 - i], settings()).unwrap());
         let now = self.now;
         if let Some(peer) = &mut self.sides[1 - i] {
@@ -468,7 +534,9 @@ impl World {
                     w.timer(i);
                     branch(w);
                 }
-                for &a in &self.opened[i] {
+                // A connection can fail while the dial is still pending,
+                // including before either end receives its notification.
+                for a in self.opened[i].iter().copied().chain(self.dialing[i]) {
                     let mut w = self.clone();
                     w.cut(i, a);
                     branch(w);
@@ -840,34 +908,48 @@ fn only_the_last_confirmed_byte_opens_the_gate() {
 // carrier withholds both the y notification and its close until retry z.
 #[test]
 fn unseen_losing_dial_cannot_steal_the_retry() {
-    let mut w = World::new();
-    w.timer(0);
-    w.timer(1);
-    let x = w.open_pair(0);
-    let y = w.opens[0].1;
-    w.handshake();
-    assert_eq!(w.using, [Some((x, SessionId(1))); 2]);
-    assert!(w.saw(Action::Close(y)));
-    w.cut(0, x);
-    w.timer(0);
-    w.now = ms(1);
-    w.timer(0);
-    let z = w.opens[2].1;
-    let deadline = w.part(0).deadline();
-    assert!(w.part(0).opened(ms(1), y, ms(0)).is_err());
-    assert_eq!(w.part(0).poll(), None);
-    assert_eq!(w.part(0).deadline(), deadline);
-    assert_eq!(w.open_pair(2), z);
-    w.handshake();
-    assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
-    // Both completion notifications and the old closes now race live data.
-    while let Some(event) = w.opens.pop() {
-        w.open(event);
+    for lose_confirmed in [false, true] {
+        let mut w = World::new();
+        w.timer(0);
+        w.timer(1);
+        let x = w.open_pair(0);
+        let y = w.opens[0].1;
+        for _ in 0..3 {
+            w.control();
+        }
+        w.write(0);
+        if lose_confirmed {
+            w.pending
+                .retain(|f| !matches!(f.action, Action::Send(_, Message::Confirmed(_))));
+            assert_eq!(w.using[0], None);
+        } else {
+            w.control();
+            assert_eq!(w.using[0], Some((x, SessionId(1))));
+        }
+        assert_eq!(w.using[1], Some((x, SessionId(1))));
+        assert!(w.saw(Action::Close(y)));
+        w.cut(0, x);
+        w.timer(0);
+        w.now = ms(1);
+        w.timer(0);
+        let z = w.opens[2].1;
+        let deadline = w.part(0).deadline();
+        assert_eq!(deadline, Some(ms(6)));
+        w.open((0, y, ms(0)));
+        assert_eq!(w.part(0).poll(), None);
+        assert_eq!(w.part(0).deadline(), deadline);
+        assert_eq!(w.open_pair(2), z);
+        w.handshake();
+        assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
+        // Both completion notifications and the old closes now race live data.
+        while let Some(event) = w.opens.pop() {
+            w.open(event);
+        }
+        while let Some(f) = w.pending.pop() {
+            w.deliver(f);
+        }
+        assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
     }
-    while let Some(f) = w.pending.pop() {
-        w.deliver(f);
-    }
-    assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
 }
 
 // hgl_std#134 §3. T includes authentication at the receiving end.
@@ -968,6 +1050,151 @@ fn separate_open_notifications_survive_equal_retry_deadlines() {
             }
             w.clone().heal(false);
             w.heal(true);
+        }
+    }
+}
+
+// #3528 promise 4. L chose H's y, so H already knows that L's earlier x
+// cannot be a successor. Delay x until the final write is pending.
+#[test]
+fn choice_fences_rivals_before_the_final_write() {
+    let mut w = World::new();
+    w.timer(0);
+    w.timer(1);
+    let y = w.open_pair(2);
+    for _ in 0..3 {
+        w.control();
+    }
+    let late = w.opens.remove(1);
+    w.open(late);
+    assert_eq!(w.opened[1], [y]);
+    w.write(0);
+    w.cut(1, y);
+    w.timer(1);
+    assert_eq!(w.part(1).deadline(), Some(ms(1)));
+    w.now = ms(1);
+    w.timer(1);
+    let retry = w.dialing[1].unwrap();
+    assert_eq!(retry.replaces, Some(SessionId(1)));
+    assert_eq!(w.part(1).deadline(), Some(ms(6)));
+    w.heal(true);
+}
+
+// #3528 promise 4. H sees the retry for session 1 before ever seeing
+// Choose(1). The delayed choice must produce no Accept and no timer change.
+#[test]
+fn retry_retires_a_choice_before_it_arrives() {
+    let mut w = World::new();
+    w.timer(0);
+    let x = w.open_pair(0);
+    let old = w.pending.remove(0);
+    w.cut(0, x);
+    w.timer(0);
+    w.now = ms(1);
+    w.timer(0);
+    let z = w.open_pair(0);
+    assert_eq!(z.replaces, Some(SessionId(1)));
+    let before = w.part(1).deadline();
+    w.deliver(old);
+    assert_eq!(w.part(1).deadline(), before);
+    // If both connections fail before Choose(2), the next dial must
+    // still tell L that H knows session 1 is gone.
+    let mut failed = w.clone();
+    failed.cut(1, x);
+    failed.cut(1, z);
+    failed.timer(1);
+    failed.now = ms(2);
+    failed.timer(1);
+    assert_eq!(failed.dialing[1].unwrap().replaces, Some(SessionId(1)));
+    w.handshake();
+    assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
+    w.deliver(old);
+    w.heal(false);
+}
+
+// #3528 promise 4. Without Accept, L cannot assume that H heard Choose.
+// H's first retry can legitimately name no previous session.
+#[test]
+fn lost_choice_still_allows_a_fresh_peer_dial() {
+    let mut w = World::new();
+    w.timer(0);
+    let x = w.open_pair(0);
+    w.pending.clear();
+    for i in 0..2 {
+        w.cut(i, x);
+        w.timer(i);
+    }
+    w.now = ms(1);
+    w.timer(1);
+    let y = w.open_pair(0);
+    assert_eq!(y.replaces, None);
+    w.handshake();
+    assert_eq!(w.using, [Some((y, SessionId(2))); 2]);
+}
+
+// #3528 promise 4. Break the dial before either completion, then deliver
+// Close before the remote admission. Neither late callback can revive it.
+#[test]
+fn close_before_either_open_leaves_both_retries_alone() {
+    for i in 0..2 {
+        let mut w = World::new();
+        w.timer(i);
+        let x = w.dialing[i].unwrap();
+        w.cut(i, x);
+        let close = w.pending.remove(0);
+        assert_eq!(close.action, Action::Close(x));
+        w.deliver(close);
+        w.timer(i);
+        w.timer(1 - i);
+        w.now = ms(1);
+        w.timer(i);
+        let retries = w.dialing;
+        assert!(retries.iter().all(Option::is_some));
+        for _ in 0..2 {
+            let late = w.opens.remove(0);
+            w.open(late);
+            assert_eq!(w.dialing, retries);
+        }
+        w.heal(false);
+    }
+}
+
+// #3528 promise 3. Duplicate handshake traffic on a live session counts
+// only when written, whether the idle heartbeat was queued already or not.
+#[test]
+fn written_live_replies_postpone_or_cancel_the_heartbeat() {
+    for i in 0..2 {
+        for queued in [false, true] {
+            let mut w = World::established(0);
+            let (a, s) = w.using[i].unwrap();
+            let (request, reply) = if i == 0 {
+                (Message::Accept(s), Message::Confirm(s))
+            } else {
+                (Message::Choose(s), Message::Accept(s))
+            };
+            w.now = ms(1);
+            w.deliver(Flight {
+                from: 1 - i,
+                action: Action::Send(a, request),
+            });
+            assert_eq!(w.writes[0].action, Action::Send(a, reply));
+            assert_eq!(w.part(i).deadline(), Some(ms(2)));
+            if queued {
+                w.now = ms(2);
+                w.timer(i);
+                assert!(w.part(i).heartbeat_due(ms(2), a));
+            }
+            w.write(0);
+            assert_eq!(w.sent[i], w.now);
+            assert!(w.writes.is_empty());
+            let due = w.now.after(settings().send_after);
+            assert_eq!(w.part(i).deadline(), Some(due));
+            w.now = ms(2);
+            w.timer(i);
+            assert!(w.writes.is_empty());
+            w.now = due;
+            w.timer(i);
+            assert_eq!(w.writes[0].action, Action::Send(a, Message::Heartbeat(s)));
         }
     }
 }
