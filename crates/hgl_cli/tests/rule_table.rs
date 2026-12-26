@@ -34,7 +34,7 @@ use common::{scratch, workspace};
 ///
 /// A stage with no crate yet has an empty list. Marking one of its rows
 /// `done` or `partial` fails until its crates are added here.
-const STAGES: [(&str, &[&str]); 11] = [
+const STAGES: [(&str, &[&str]); 12] = [
     ("lexer", &["hgl_source", "hgl_lexer"]),
     ("parser", &["hgl_parser"]),
     ("formatter", &[]),
@@ -42,6 +42,7 @@ const STAGES: [(&str, &[&str]); 11] = [
     ("optimiser", &["hgl_lower"]),
     ("lowering", &["hgl_lower"]),
     ("hgraph", &["hgl_hgraph"]),
+    ("hgl-rust", &["hgl_rust", "hgl_value_rules"]),
     ("runner", &["hgl_runner"]),
     (
         "driver",
