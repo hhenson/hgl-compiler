@@ -3,7 +3,7 @@
 //!
 //! Two readers ask. The instance walk ([`super::instances`]) reaches every
 //! instance, and reads the conditions alone, with the instance's arguments and
-//! the keys of its packs, for the branches they select ([`InstanceBranches`]).
+//! the pack keys and field names of each pass ([`InstanceBranches`]).
 //! The reading of an instance's body judges the branch where it reads it
 //! ([`Typer::branch_types`]). Neither judges a branch whose condition names
 //! what a loop binds ([`tables::loop_named_branches`], hgl-compiler#3166).
@@ -12,9 +12,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_source::FileId;
 
+use crate::body::terms::Predicate;
+use crate::body::walk::Edge;
 use crate::body::{OwnerId, Site, TermKey};
+use crate::hir::{FIELD_LOOP_LOCAL_PREFIX, Local, PackKey};
 use crate::program::{Binding, Program};
 use crate::types::{Argument, Detail, Type};
 use crate::values::dependent_packs::PackTypes;
@@ -131,8 +133,8 @@ pub(in crate::values) fn branches_left_out(
     InstanceBranches::of(program, callee, map, packs).left_out
 }
 
-/// The keys that the loops around a branch have in one pass, outermost first,
-/// each with where the loop declares its name (GEN-17).
+/// The pack keys and field names around a branch in one pass, outermost
+/// first, each with where the loop declares it (CTRL-16, GEN-17).
 type Pass = Vec<(Location, Argument)>;
 
 /// The branches that tests of a type select in one instance, as its arguments
@@ -157,7 +159,7 @@ enum Selects {
     Open,
 }
 
-/// GEN-17: a loop over `arg_keys(Ps)`.
+/// CTRL-16: a loop over pack keys or struct fields.
 struct KeyLoop {
     /// What it repeats.
     body: Site,
@@ -204,7 +206,9 @@ impl InstanceBranches {
             values: &[],
             types: packs,
         });
-        let loops = key_loops(program, owner, env.file, packs);
+        let body = unit.bodies.get(declaration).and_then(Option::as_ref);
+        let locals = body.map_or(&[][..], |body| body.locals.as_slice());
+        let loops = key_loops(&env, owner, locals, map, packs);
         let loop_named = tables::loop_named_branches(program, owner);
         let in_loop_named = |site: Site| {
             (loop_named.iter()).any(|&branch| program.body_tree.contains_site(branch, site))
@@ -219,8 +223,24 @@ impl InstanceBranches {
             let Some(guard) = conditional.guard().map(ungrouped) else {
                 continue;
             };
+            let outer = outer_guards(program, &conditional, &loops);
             for pass in passes(program, &loops, site) {
                 if !branches.reaches(program, site, &pass) {
+                    continue;
+                }
+                let given = with_pass(map, &pass);
+                let arguments = given.iter().map(|(at, given)| (*at, (*given).clone()));
+                let env = env.clone().with_arguments(arguments.collect());
+                let mut silent = Diagnostics::new();
+                let mut typer = Typer::from_env(env, found.selecting, &mut silent);
+                if !outer.iter().all(|(guard, holds)| {
+                    match typer.read_pack_condition(guard, None) {
+                        Ok(selected) => selected == *holds,
+                        // Membership awaiting a pack selects neither branch.
+                        // An ordinary nonconstant condition checks both.
+                        Err(_) => guard.predicate() != Some(Predicate::Membership),
+                    }
+                }) {
                     continue;
                 }
                 let arms = [true, false].map(|holds| {
@@ -232,11 +252,6 @@ impl InstanceBranches {
                     branches.loop_named.extend(arms.map(|(_, branch)| branch));
                     break;
                 }
-                let given = with_pass(map, &pass);
-                let arguments = given.iter().map(|(at, given)| (*at, (*given).clone()));
-                let env = env.clone().with_arguments(arguments.collect());
-                let mut silent = Diagnostics::new();
-                let mut typer = Typer::from_env(env, found.selecting, &mut silent);
                 let selects = typer.selects(&guard, &given, packs);
                 for (holds, branch) in arms {
                     if match selects {
@@ -351,33 +366,133 @@ fn with_pass<'a>(
     map.iter().copied().chain(keys).collect()
 }
 
-/// GEN-17: the loops over the keys of a pack written in `owner`, a declaration
-/// in `file`, in source order. `packs` are the instance's.
+/// CTRL-16: membership selects in any body. Other ordinary conditions
+/// select only inside a pass, even if the nested test is itself in a loop.
+/// The walk already tracks enclosing type tests in [`InstanceBranches::reaches`].
+fn outer_guards(program: &Program, test: &SourceUse, loops: &[KeyLoop]) -> Vec<(SourceUse, bool)> {
+    let mut guards = Vec::new();
+    let parents = std::iter::successors(test.parent_edge(), |(node, _)| node.parent_edge());
+    for (parent, edge) in parents {
+        let Edge::ArmBody(index) = edge else { continue };
+        let Some(guard) = parent.guard().map(ungrouped) else {
+            continue;
+        };
+        let in_pass = || {
+            let site = tables::branch_site(program, parent.owner, parent.used);
+            loops
+                .iter()
+                .any(|around| program.body_tree.contains_site(around.body, site))
+        };
+        if guard.predicate() == Some(Predicate::Membership)
+            || (in_pass() && !tables::selects_branch(program, guard.owner, guard.used))
+        {
+            // A Boolean selection writes its true arm first, then its default.
+            guards.push((guard, index == 0));
+        }
+    }
+    guards.reverse();
+    guards
+}
+
+/// CTRL-15, CTRL-16: the names of the fields of a struct iterated by
+/// this instance. Use the resolved domain type without reading the body.
+fn field_keys(
+    env: &Env<'_>,
+    domain: &SourceUse,
+    locals: &[Local],
+    map: &[(Location, &Argument)],
+    packs: &PackTypes<'_>,
+) -> Option<Vec<Argument>> {
+    // A field loop already unrolled by the declaration holds the entire
+    // sequence in a local, even when a call supplied it (CTRL-17).
+    let held = locals
+        .iter()
+        .find(|local| local.at == domain.at() && local.name.starts_with(FIELD_LOOP_LOCAL_PREFIX));
+    // Inside a deferred branch the declaration may never have read the
+    // loop. A parameter or a module constant still gives its layout.
+    let ty = if let Some(held) = held {
+        &held.ty
+    } else {
+        match env.program.binding_of(domain.owner, domain.used) {
+            Some(Binding::Local { at, .. }) => env
+                .signature
+                .parameters
+                .iter()
+                .find(|parameter| parameter.at == *at)
+                .map(|parameter| &parameter.ty)
+                .or_else(|| {
+                    locals
+                        .iter()
+                        .find(|local| local.at == *at)
+                        .map(|local| &local.ty)
+                })?,
+            Some(Binding::Declarations {
+                module,
+                declarations,
+            }) => {
+                let Detail::Constant(ty) = env.program.modules[*module]
+                    .details
+                    .get(*declarations.first()?)?
+                else {
+                    return None;
+                };
+                ty
+            }
+            None => env.written_of(domain.owner, domain.used)?,
+        }
+    };
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = packs.project(ty, map).ok()?
+    else {
+        return None;
+    };
+    let Detail::Struct(layout) = env.program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    layout
+        .members
+        .iter()
+        .map(|field| pack_key_argument(&PackKey::Name(field.name.clone())))
+        .collect()
+}
+
+/// CTRL-16, GEN-17: loops whose name is constant in each pass, in source order.
 fn key_loops(
-    program: &Program,
+    env: &Env<'_>,
     owner: OwnerId,
-    file: FileId,
+    locals: &[Local],
+    map: &[(Location, &Argument)],
     packs: &PackTypes<'_>,
 ) -> Vec<KeyLoop> {
+    let program = env.program;
     let mut loops = Vec::new();
     for node in tables::iterations(program, owner) {
-        let (Some(domain), Some(repeated)) = (node.iteration_domain(), node.iteration_body())
+        let (Some(domain), Some(repeated), Some(name)) =
+            (node.iteration_domain(), node.iteration_body(), node.name())
         else {
             continue;
         };
-        let (Some(pack), Some(name)) = (pack_operand(&ungrouped(domain)), node.name()) else {
+        let domain = ungrouped(domain);
+        let keys = if let Some(pack) = pack_operand(&domain) {
+            let Some(Binding::Local { at, .. }) = program.binding_of(pack.owner, pack.used) else {
+                continue;
+            };
+            let given = packs.bindings().iter().find(|(own, pack)| {
+                own == at && !pack.infer_from_arguments && pack.forwarded_from.is_none()
+            });
+            given.and_then(|(_, pack)| pack.keys.iter().map(pack_key_argument).collect())
+        } else if let Some(fields) = field_keys(env, &domain, locals, map, packs) {
+            Some(fields)
+        } else {
             continue;
         };
-        let Some(Binding::Local { at, .. }) = program.binding_of(pack.owner, pack.used) else {
-            continue;
-        };
-        let given = packs.bindings().iter().find(|(own, pack)| {
-            own == at && !pack.infer_from_arguments && pack.forwarded_from.is_none()
-        });
         loops.push(KeyLoop {
             body: tables::branch_site(program, owner, repeated.used),
-            name: Location::new(file, name.span),
-            keys: given.and_then(|(_, pack)| pack.keys.iter().map(pack_key_argument).collect()),
+            name: Location::new(env.file, name.span),
+            keys,
         });
     }
     loops

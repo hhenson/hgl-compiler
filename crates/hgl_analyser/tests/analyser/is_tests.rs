@@ -147,3 +147,13 @@ fn a_test_looks_its_names_up() {
     let unknown = unknown.filter(|finding| finding.code == "name/name.unknown");
     assert_eq!(unknown.count(), 2, "{}", checked.report);
 }
+
+/// CTRL-16, GEN-7j: a nested type test judges its selected branch only in
+/// passes that reach the test through the enclosing conditionals (#3356).
+#[test]
+fn outer_guards_limit_the_passes_that_reach_a_type_test() {
+    as_annotated(
+        "is_tests.outer_guards.hgl",
+        include_str!("fixtures/is_tests.outer_guards.hgl"),
+    );
+}
