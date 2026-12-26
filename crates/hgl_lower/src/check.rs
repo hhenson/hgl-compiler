@@ -866,7 +866,11 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
                     Guard::Holds(value) if !is_condition(value) => {
                         return Err((index, "non-boolean guard"));
                     }
-                    Guard::Modified(_) | Guard::Holds(_) => conditions += 1,
+                    Guard::Holds(value) => {
+                        expression(node, value, true).map_err(|reason| (index, reason))?;
+                        conditions += 1;
+                    }
+                    Guard::Modified(_) => conditions += 1,
                 }
             }
             if wake.is_some() {
@@ -912,7 +916,7 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
 fn is_condition(value: &crate::code::Value) -> bool {
     use hgl_analyser::{Scalar, Type};
     matches!(
-        value.typed().ty,
+        value.ty,
         Type::Unknown | Type::Scalar(Scalar::Bool | Scalar::Any)
     )
 }
@@ -928,7 +932,8 @@ fn block(
     use crate::nodes::Role;
     for (index, statement) in block_code.statements.iter().enumerate() {
         match &statement.kind {
-            StatementKind::Let { local, .. } => {
+            StatementKind::Let { local, value, .. } => {
+                expression(node, value, evaluating)?;
                 if node
                     .locals
                     .get(*local)
@@ -941,6 +946,7 @@ fn block(
                 if !is_condition(&choice.cond) {
                     return Err("non-boolean if");
                 }
+                expression(node, &choice.cond, evaluating)?;
                 if choice.chained
                     && !choice.otherwise.as_ref().is_some_and(|arm| {
                         arm.statements.len() == 1
@@ -954,7 +960,11 @@ fn block(
                     block(node, arm, evaluating)?;
                 }
             }
-            StatementKind::Publish { to, .. } => {
+            StatementKind::Publish {
+                to,
+                change: crate::code::Change::Whole(value),
+            } => {
+                expression(node, value, evaluating)?;
                 if !evaluating
                     || node.output.as_ref().is_none_or(|out| out.reference)
                     || to.root.is_some_and(|id| {
@@ -974,6 +984,124 @@ fn block(
                 }
             }
             StatementKind::Typed(_) | StatementKind::Leave => {}
+        }
+    }
+    Ok(())
+}
+
+// EXPR-5, EXPR-6, TIME-9, ERR-12, CTRL-10. Check the closed forms
+// recursively without assuming a typed leaf has a fully resolved type.
+fn expression(
+    node: &crate::nodes::Node,
+    value: &crate::code::Value,
+    evaluating: bool,
+) -> Result<(), &'static str> {
+    use crate::code::{self, Constant, Flow, Taken, ValueKind as K};
+    use hgl_analyser::{
+        Scalar, Type,
+        hir::{EndpointOperation, Value as Literal},
+    };
+    let child = |part: &code::Value| expression(node, part, evaluating);
+    let boolean = Type::Scalar(Scalar::Bool);
+    match &value.kind {
+        K::Read(id) | K::Proved(id) => {
+            if *id >= node.locals.len() {
+                return Err("missing read local");
+            }
+        }
+        K::Literal(Constant::Written(literal)) => {
+            let expected = match literal {
+                Literal::Bool(_) => Some(Scalar::Bool),
+                Literal::Int(_) => Some(Scalar::I64),
+                Literal::Float(_) => Some(Scalar::F64),
+                _ => None,
+            };
+            if expected
+                .is_some_and(|scalar| value.ty != Type::Scalar(scalar) && value.ty != Type::Unknown)
+            {
+                return Err("wrong literal type");
+            }
+        }
+        K::Literal(_) => {}
+        K::Ask(op, named) => {
+            if !code::question(*op) || named.iter().flatten().any(|id| *id >= node.locals.len()) {
+                return Err("invalid endpoint question");
+            }
+            if *op != EndpointOperation::LastModified && !is_condition(value) {
+                return Err("non-boolean question");
+            }
+        }
+        K::Convert(of) => {
+            if value.ty != Type::Scalar(Scalar::F64) || of.ty != Type::Scalar(Scalar::I64) {
+                return Err("invalid widening");
+            }
+            child(of)?;
+        }
+        K::OrNull(of) => {
+            if !matches!(of.ty, Type::Result { .. } | Type::Unknown) {
+                return Err("invalid result conversion");
+            }
+            child(of)?;
+        }
+        K::Take(how, of) => {
+            if matches!(how, Taken::Result(_) | Taken::Nullable(_)) && !value.fails {
+                return Err("unchecked take");
+            }
+            if !matches!(how, Taken::Nullable(_))
+                && !matches!(of.ty, Type::Result { .. } | Type::Unknown)
+            {
+                return Err("invalid result take");
+            }
+            child(of)?;
+        }
+        K::TestNull(of, _, test) => {
+            child(of)?;
+            let null = matches!(of.kind, K::Literal(Constant::Written(Literal::Null)));
+            if value.ty != boolean
+                || *test
+                    != code::tested_as(of.local(), &of.ty, null, |id| {
+                        matches!(node.locals[id].ty, Type::Nullable(_))
+                    })
+            {
+                return Err("invalid null test");
+            }
+        }
+        K::Not(of) => {
+            if value.ty != boolean || !is_condition(of) {
+                return Err("invalid negation");
+            }
+            child(of)?;
+        }
+        K::And(a, b) | K::Or(a, b) => {
+            if value.ty != boolean || !is_condition(a) || !is_condition(b) {
+                return Err("invalid logical operands");
+            }
+            child(a)?;
+            child(b)?;
+        }
+        K::If(arms, _) => {
+            if !is_condition(&arms.cond) {
+                return Err("non-boolean value if");
+            }
+            child(&arms.cond)?;
+            child(&arms.then)?;
+            if let Some(arm) = &arms.otherwise {
+                child(arm)?;
+            }
+        }
+        K::Do(body, tail, flow) => {
+            if !body.statements.is_empty() && (!value.changes || matches!(flow, Flow::Plain)) {
+                return Err("unrecorded statements");
+            }
+            block(node, body, evaluating)?;
+            if let Some(tail) = tail {
+                child(tail)?;
+            }
+        }
+        K::Typed(expr) => {
+            if expr.at != value.at || expr.ty != value.ty {
+                return Err("inconsistent typed value");
+            }
         }
     }
     Ok(())

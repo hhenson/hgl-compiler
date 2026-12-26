@@ -239,6 +239,7 @@ analyser: done
 
 lowering: done
 
+- Hook values distinguish testing the declared optional, reading a proved binding and taking a checked payload (#3556).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
 
 hgraph: partial
@@ -305,6 +306,7 @@ analyser: partial
 
 lowering: done
 
+- In hooks, `OrNull` and `Take` keep the result read at its use, including where a failure goes (#3556).
 - Gives the reads a producer makes before publication and those its consumer makes (`hgl_lower::wire::readers`).
 
 hgraph: done

@@ -21,6 +21,7 @@ analyser: partial
 
 lowering: partial
 
+- Hook values read whole locals by index, including their contextual failure checks (#3556).
 - Says which values are read whole only where all valid: a struct with a field, a tuple, a fixed list (`hgl_lower::types::read_whole_all_valid`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -303,6 +304,7 @@ analyser: partial
 
 lowering: partial
 
+- `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
 - Left: the forms the `hgraph` entry lists.
 

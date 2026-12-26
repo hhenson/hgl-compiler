@@ -722,8 +722,8 @@ fn choose(x: i64, const enabled: any, const take: any) -> i64 {
     let StatementKind::If(choice) = &handler.body.code.statements[0].kind else {
         panic!("missing hook if")
     };
-    assert_eq!(guard.typed().ty, Type::Scalar(Scalar::Any));
-    assert_eq!(choice.cond.typed().ty, Type::Scalar(Scalar::Any));
+    assert_eq!(guard.ty, Type::Scalar(Scalar::Any));
+    assert_eq!(choice.cond.ty, Type::Scalar(Scalar::Any));
 }
 
 /// TYPE-8, EXPR-3, CTRL-10. Joining two `any` arms currently gives
@@ -754,15 +754,15 @@ fn choose(x: bool, const p: any, const q: any) -> i64 {
     let StatementKind::If(choice) = &statements[1].kind else {
         panic!("missing hook if")
     };
-    assert_eq!(value.typed().ty, Type::Unknown);
-    assert_eq!(choice.cond.typed().ty, Type::Unknown);
+    assert_eq!(value.ty, Type::Unknown);
+    assert_eq!(choice.cond.ty, Type::Unknown);
 }
 
 /// TIME-3, TIME-4, EXPR-3, CTRL-10, FN-7. Corrupt one lowered fact
 /// at a time, including actions in a nested branch.
 #[test]
 fn a_broken_handler_fails_at_the_changed_action() {
-    use crate::code::{StatementKind, Value};
+    use crate::code::StatementKind;
     use crate::nodes::{Guard, Handler, Wake, Work};
     use hgl_analyser::{Scalar, Type};
 
@@ -784,7 +784,7 @@ fn a_broken_handler_fails_at_the_changed_action() {
         h.guards[4] = Guard::Modified(vec![3])
     });
     breaks("non-boolean guard", |h| {
-        let Guard::Holds(Value::Typed(value)) = &mut h.guards[5] else {
+        let Guard::Holds(value) = &mut h.guards[5] else {
             panic!()
         };
         value.ty = Type::Scalar(Scalar::I64);
@@ -805,7 +805,7 @@ fn a_broken_handler_fails_at_the_changed_action() {
         choice
     }
     breaks("non-boolean if", |h| {
-        let Value::Typed(cond) = &mut choice(h).cond;
+        let cond = &mut choice(h).cond;
         cond.ty = Type::Scalar(Scalar::I64);
     });
     breaks("invalid else if", |h| {
@@ -819,5 +819,125 @@ fn a_broken_handler_fails_at_the_changed_action() {
     });
     breaks("return missing leave", |h| {
         choice(h).then.statements.pop();
+    });
+}
+
+/// EXPR-5, EXPR-6, TIME-9, ERR-12, ERR-15, CTRL-10. Break individual
+/// operations, including the right of a short circuit and an arm's tail.
+#[test]
+fn a_broken_hook_value_fails_at_the_changed_operand() {
+    use crate::code::{Change, StatementKind, Tested, Value, ValueKind as K};
+    use crate::nodes::{Node, Work};
+    use hgl_analyser::{Scalar, Type, hir::EndpointOperation};
+
+    fn breaks(node: &Node, index: usize, reason: &str, change: impl FnOnce(&mut Value)) {
+        let mut copy = node.clone();
+        let Work::Handlers(handlers) = &mut copy.work;
+        let value = match &mut handlers[0].body.code.statements[index].kind {
+            StatementKind::Let { value, .. }
+            | StatementKind::Publish {
+                change: Change::Whole(value),
+                ..
+            } => value,
+            _ => panic!("expected a value site"),
+        };
+        change(value);
+        assert_eq!(check::nodes(&[copy]), Err((0, reason)));
+    }
+
+    const SOURCE: &str = include_str!("fixtures/nodes/values/m.hgl");
+    let choose = checked_node(SOURCE, "choose");
+    breaks(&choose, 0, "invalid endpoint question", |value| {
+        let K::And(left, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Ask(op, _) = &mut left.kind else {
+            panic!()
+        };
+        *op = EndpointOperation::Invalidate;
+    });
+    breaks(&choose, 0, "invalid logical operands", |value| {
+        let K::And(_, right) = &mut value.kind else {
+            panic!()
+        };
+        right.ty = Type::Scalar(Scalar::I64);
+    });
+    breaks(&choose, 0, "invalid negation", |value| {
+        let K::And(_, right) = &mut value.kind else {
+            panic!()
+        };
+        let K::Or(_, last) = &mut right.kind else {
+            panic!()
+        };
+        let K::Not(operand) = &mut last.kind else {
+            panic!()
+        };
+        operand.ty = Type::Scalar(Scalar::Str);
+    });
+    breaks(&choose, 1, "invalid null test", |value| {
+        let K::TestNull(_, _, test) = &mut value.kind else {
+            panic!()
+        };
+        *test = Tested::Present;
+    });
+    breaks(&choose, 4, "invalid widening", |value| {
+        value.ty = Type::Scalar(Scalar::Bool);
+    });
+    breaks(&choose, 4, "wrong literal type", |value| {
+        let K::Convert(operand) = &mut value.kind else {
+            panic!()
+        };
+        operand.kind = K::Literal(crate::code::Constant::Written(
+            hgl_analyser::hir::Value::Bool(true),
+        ));
+    });
+    breaks(&choose, 5, "non-boolean value if", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        arms.cond.ty = Type::Scalar(Scalar::I64);
+    });
+    breaks(&choose, 5, "missing read local", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Do(_, Some(tail), _) = &mut arms.then.kind else {
+            panic!()
+        };
+        let K::Proved(id) = &mut tail.kind else {
+            panic!()
+        };
+        *id = usize::MAX;
+    });
+
+    let checked = checked_node(SOURCE, "checked");
+    breaks(&checked, 0, "unchecked take", |value| value.fails = false);
+    breaks(&checked, 1, "invalid result conversion", |value| {
+        let K::OrNull(result) = &mut value.kind else {
+            panic!()
+        };
+        result.ty = Type::Scalar(Scalar::Bool);
+    });
+    breaks(&checked, 2, "invalid result take", |value| {
+        let K::Take(_, result) = &mut value.kind else {
+            panic!()
+        };
+        result.ty = Type::Scalar(Scalar::Bool);
+    });
+    let branches = checked_node(SOURCE, "branches");
+    breaks(&branches, 0, "unrecorded statements", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        arms.then.changes = false;
+    });
+    breaks(&branches, 1, "return missing leave", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Do(block, _, _) = &mut arms.then.kind else {
+            panic!()
+        };
+        block.statements.pop();
     });
 }

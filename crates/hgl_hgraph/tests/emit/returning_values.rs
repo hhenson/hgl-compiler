@@ -186,3 +186,31 @@ const fn wrong_failure(flag: bool) -> i64 =>
         assert!(report.contains(declined), "{name}: {report}");
     }
 }
+
+/// CTRL-10, TIME-7 (#3556). A branch that gives a value in a lambda
+/// still cannot write the whole output from inside it.
+#[test]
+fn a_whole_write_inside_a_value_lambda_stays_unwritten() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+fn body(x: i64, flag: bool) -> i64 {
+    inject out
+    when {
+        let y = if flag {
+            out = x
+            x
+        } else { 0 }
+        return y
+    }
+}
+",
+    )]);
+    let [report] = emitted.reported.as_slice() else {
+        panic!("{:?}", emitted.reported)
+    };
+    assert!(
+        report.contains("does not write this assignment to `out` yet"),
+        "{report}"
+    );
+}
