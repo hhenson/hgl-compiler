@@ -3049,3 +3049,89 @@ fn bundled_verification_follows_the_input() {
     changed.supplied_configuration = Some(0);
     assert!(!changed.shares_core());
 }
+
+fn bundled_file(
+    sources: &mut SourceMap,
+    text: &str,
+    omit: Vec<Span>,
+) -> (hgl_source::FileId, Arc<crate::CoreInput>) {
+    let file = sources.add_supplied("core.hgl", text).unwrap();
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(sources, file, &mut diagnostics);
+    let tree = parse(
+        sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::DEFAULT,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty());
+    (
+        file,
+        Arc::new(crate::CoreInput::new(
+            sources.file(file).clone(),
+            tree,
+            omit,
+        )),
+    )
+}
+
+/// UNIT-11, TST-13: two checks can share unbound core owners. Restoring
+/// an omitted declaration changes only the store for its rejection case.
+#[test]
+fn bundled_bodies_are_shared_across_checks_and_isolated_on_restore() {
+    let mut sources = SourceMap::new();
+    let text = "module core\nstruct A {}\nfn f() {}\n";
+    let span = store(text).owners[1].span();
+    let (file, base) = bundled_file(&mut sources, text, vec![span]);
+    let check = || build(&[base.attach(file)]);
+    let cold = std::thread::scope(|scope| {
+        let other = scope.spawn(check);
+        let first = check();
+        assert!(Arc::ptr_eq(
+            &first.owners[0],
+            &other.join().unwrap().owners[0]
+        ));
+        first
+    });
+    let restored = cold.restored(0, span);
+    assert!(Arc::ptr_eq(&cold.owners[0], &restored.owners[0]));
+    assert!(!restored.owners[1].declaration.omitted);
+
+    let user = parsed(&mut sources, "a.hgl", "module aaa\nstruct U {}\n");
+    let mut files = [base.attach(file), user];
+    let warm = build(&files);
+    verify(&warm, &files);
+    assert!(Arc::ptr_eq(&cold.owners[1], &warm.owners[1]));
+    assert!(warm.owners[1].declaration.omitted);
+    files[0].bundled = None;
+    let fresh = build(&files);
+    assert_eq!(
+        dump_store(&warm, View::Full),
+        dump_store(&fresh, View::Full)
+    );
+    assert!(!Arc::ptr_eq(&warm.owners[0], &fresh.owners[0]));
+    assert!(!Arc::ptr_eq(&warm.owners[2], &fresh.owners[2]));
+
+    let mut changed = base.attach(file);
+    changed.omit.clear();
+    assert!(!build(&[changed]).owners[1].declaration.omitted);
+}
+
+/// UNIT-11: matching the supplied file and header position is insufficient
+/// if an earlier file adds owners and shifts every embedded OwnerId.
+#[test]
+fn bundled_bodies_require_the_same_owner_offset() {
+    let mut sources = SourceMap::new();
+    sources.add_supplied("first.hgl", "module core\n").unwrap();
+    let (file, base) = bundled_file(&mut sources, "module core part more\nfn f() {}\n", vec![]);
+    let empty = parsed(&mut sources, "empty.hgl", "module m\n");
+    let cold = build(&[empty, base.attach(file)]);
+    let prefix = parsed(&mut sources, "m.hgl", "module m\nstruct U {}\n");
+    let shifted = [prefix, base.attach(file)];
+    let rebuilt = build(&shifted);
+    verify(&rebuilt, &shifted);
+    assert!(!Arc::ptr_eq(&cold.owners[0], &rebuilt.owners[1]));
+    assert_eq!(rebuilt.files[1].items[0].index(), 1);
+}
