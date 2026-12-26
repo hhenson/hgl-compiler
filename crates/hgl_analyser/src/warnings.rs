@@ -78,16 +78,14 @@ impl Rejections {
                 }
             }
         }
-        // ERR-10: a successful instance can drop a value where another
-        // rejects, e.g. indexing a pack of values or one of signals.
-        let mut reused = HashSet::new();
+        // ERR-9, ERR-10: an error elsewhere in a reading can leave this
+        // expression valid. Check each drop against that reading's errors.
         for &declaration in &rejected {
             for &id in instances.of_declaration(declaration) {
                 let instance = instances.get(id);
-                if instance.state() == crate::InstanceState::Checked {
-                    errors.checked.extend(&instance.checked.dropped);
-                    if !instance.checked.reread_body {
-                        reused.insert(declaration);
+                for &at in &instance.checked.dropped {
+                    if checked_in(instance, at) {
+                        errors.checked.insert(at);
                     }
                 }
             }
@@ -103,25 +101,32 @@ impl Rejections {
         if !rejected.is_empty() {
             for (index, module) in program.modules.iter().enumerate() {
                 let reads = module.warning_reads.borrow();
-                let mut conditions = HashSet::new();
+                let mut declared = HashSet::new();
                 for &read in reads.iter() {
                     if let WarningRead::DeclaredCall { declaration, at } = read
                         && rejected.contains(&(index, declaration))
-                        && !errors.rejects(at)
+                        && !errors.rejects_call(at)
                     {
-                        reused.insert((index, declaration));
-                        conditions.insert(declaration);
+                        declared.insert(declaration);
                     }
                 }
+                let reused = |declaration, at| {
+                    let key = (index, declaration);
+                    rejected.contains(&key)
+                        && instances.of_declaration(key).iter().any(|&id| {
+                            let instance = instances.get(id);
+                            !instance.checked.reread_body && checked_in(instance, at)
+                        })
+                };
                 for &read in reads.iter() {
                     let at = match read {
                         WarningRead::Dropped { declaration, at }
-                            if reused.contains(&(index, declaration)) =>
+                            if declared.contains(&declaration) || reused(declaration, at) =>
                         {
                             at
                         }
                         WarningRead::ConditionDrop { declaration, at }
-                            if conditions.contains(&declaration) =>
+                            if declared.contains(&declaration) =>
                         {
                             at
                         }
@@ -134,20 +139,38 @@ impl Rejections {
         errors
     }
 
-    /// ERR-9: a successful instance rules out only the rejections of
-    /// other instances, never an error reported directly at the expression.
+    /// GEN-7: a call can fail at its own span or at an argument. A
+    /// diagnostic on an enclosing call does not reject this inner call.
+    fn rejects_call(&self, call: Location) -> bool {
+        self.sites.iter().any(|error| {
+            error.file == call.file
+                && call.span.start <= error.span.start
+                && error.span.end <= call.span.end
+        })
+    }
+
+    /// ERR-9: a checked drop rules out only the rejections of other
+    /// instances, never an error reported directly at the expression.
     fn rejects(&self, at: Location) -> bool {
         let sites = if self.checked.contains(&at) {
             &self.sites[self.instance_sites..]
         } else {
             &self.sites
         };
-        sites.iter().any(|error| {
-            error.file == at.file
-                && error.span.start < at.span.end
-                && at.span.start < error.span.end
-        })
+        sites.iter().any(|&error| overlaps(error, at))
     }
+}
+
+/// GEN-7: use the original location in this instance, before a diagnostic
+/// is moved to the call. Errors elsewhere leave the drop intact (ERR-9).
+fn checked_in(instance: &crate::Instance, at: Location) -> bool {
+    !instance
+        .reports()
+        .any(|report| report.severity == Severity::Error && overlaps(report.primary, at))
+}
+
+fn overlaps(error: Location, at: Location) -> bool {
+    error.file == at.file && error.span.start < at.span.end && at.span.start < error.span.end
 }
 
 /// ERR-10: "a string that is no code of the table below rejects, at the

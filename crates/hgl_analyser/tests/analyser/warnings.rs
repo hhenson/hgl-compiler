@@ -199,6 +199,15 @@ fn bad(t: signal, n: i64) -> i64 => drop_one(t, n) #! type/type.not_ordinary TYP
     lines(&format!(
         "{rejected}fn wrong(v: i64) -> i64 => drop_one(v, true) #! type/type.mismatch EXPR-5\n"
     ));
+    // GEN-7, ERR-9: the error labels the outer call, which contains
+    // the entire successful call. Only the outer call rejects.
+    let nested = plain.replace(
+        "fn bad(t: signal, n: i64) -> i64 => drop_one(t, n)",
+        "fn both(t: signal, v: i64, n: i64) -> i64 => drop_one(t, drop_one(v, n))",
+    );
+    let checked = lines(&nested);
+    assert_eq!(checked.findings[0].primary, expression);
+    assert_eq!(checked.findings[1].primary, "drop_one(t, drop_one(v, n))");
     // GEN-7: a call reached through a relay can reuse the body too.
     lines(&format!(
         "{plain}fn relay<T>(v: T, n: i64) -> i64 => drop_one(v, n)\n\
@@ -302,6 +311,55 @@ const fn use_text() { drop_if("ok") }
     assert_eq!(
         checked.findings[0].primary,
         "if T is i64 { missing } else { 0 }"
+    );
+}
+
+/// ERR-9, ERR-10, GEN-7: an error elsewhere in an instance leaves the
+/// conditional it checked and dropped intact (CTRL-16).
+#[test]
+fn a_later_error_does_not_discard_an_earlier_drop() {
+    let checked = lines(
+        r#"const fn f<T>(x: T) {
+    if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+    if T is str { let bad = absent }
+}
+const fn a() { f(1) } #! name/name.unknown UNIT-10
+const fn b() { f("ok") } #! name/name.unknown UNIT-10
+"#,
+    );
+    assert_eq!(
+        checked.findings[0].primary,
+        "if T is i64 { missing } else { 0 }"
+    );
+}
+
+/// FN-20, ERR-9, ERR-10: failure of a later statement discards the
+/// condition's typed body, but not the earlier value it dropped.
+#[test]
+fn a_rejected_condition_keeps_an_independent_drop() {
+    lines(
+        r#"const fn f<T>(x: T) -> i64
+    expect {
+        if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+        if T is str { let bad = absent }
+        true
+    } raises "numeric.out_of_range"
+=> if T is i64 { 1 } else { 0 }
+const A: i64 = f(1) #! name/name.unknown UNIT-10
+const B: i64 = f("ok") #! name/name.unknown UNIT-10
+"#,
+    );
+}
+
+/// CTRL-10, CTRL-16, ERR-9, ERR-10: the only successful reading
+/// ends in a declaration. It has no value to drop.
+#[test]
+fn a_folded_branch_without_a_value_does_not_restore_a_warning() {
+    lines(
+        r#"const fn drop_if<T>(x: T) => if T is i64 { missing } else { let n = 0 }
+const fn use_it() { drop_if(1) } #! name/name.unknown UNIT-10
+const fn use_text() { drop_if("ok") }
+"#,
     );
 }
 

@@ -846,8 +846,8 @@ fn condition_drops(facts: RefCell<Vec<InstanceFact>>) -> impl Iterator<Item = Lo
 /// decides is read and judged there, the type a selected candidate gives
 /// and each use of it (I3), the failure type of its result, a dependent
 /// pattern, the labels of a `switch` and a pack's entries. What reading
-/// them so reports is put in `diagnostics`, and gives `None`. A successful
-/// reading also supplies the statements its conditions drop (ERR-10).
+/// them so reports is put in `diagnostics`, and gives `None`. Independent
+/// drops still count when another statement rejects (ERR-9, ERR-10).
 pub(crate) fn reread_instance_expectations(
     program: &Program,
     (module, declaration): (usize, usize),
@@ -855,7 +855,8 @@ pub(crate) fn reread_instance_expectations(
     inputs: crate::InstanceInputs<'_>,
     project: &dyn Fn(&Type) -> Type,
     diagnostics: &mut Diagnostics,
-) -> Option<(hir::Expectations, Vec<Location>)> {
+    dropped: &mut Vec<Location>,
+) -> Option<hir::Expectations> {
     let phase = program.modules[module]
         .phases
         .get(declaration)
@@ -888,7 +889,8 @@ pub(crate) fn reread_instance_expectations(
                     diagnostics.emit(report.clone());
                 }
             }
-            (!failed).then(|| (lines, condition_drops(facts).collect()))
+            dropped.extend(condition_drops(facts));
+            (!failed).then_some(lines)
         },
     )
 }
