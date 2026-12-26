@@ -114,8 +114,11 @@ tests and their rejection cases. It excludes standalone rejection cases
 and cannot be combined with `--integration`.
 
 Repeat `--test-path PATH` to select cases in several files or directories.
-A directory includes its subdirectories. Each path must exist within the
-source roots. The path and name filters combine when both are supplied.
+A directory includes its subdirectories and sources reached through links
+within it, including when the selector uses an alias for a source root.
+A source reached through several paths contributes its cases once.
+Each path must exist within the source roots. The path and name filters
+combine when both are supplied.
 Declaration- and import-owned cases are independent of the name filter
 and are subject to the path filter. `--rejections-only` checks the
 rejection cases selected by the other filters.

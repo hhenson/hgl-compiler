@@ -5,8 +5,8 @@
 //! The build script puts their sources in; the build driver writes them out,
 //! with manifests of its own.
 
-/// Every source file of the carried crates: its path in a generated workspace,
-/// with `/` between its parts, and its text, in the order of the paths.
+/// Each carried source and its test fixtures: the path in a generated
+/// workspace, with `/` between its parts, and its text, in path order.
 pub static FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/runtime_files.rs"));
 
 /// The oldest Rust that a generated program is built with: the one this `hgl`

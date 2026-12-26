@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::numbers::ByNumber;
 use crate::outer::is_slot;
+use crate::stored::registered;
 use crate::views::{In, NEVER, News, Out, Time};
 
 /// The slot holds a key of the dictionary.
@@ -69,6 +70,10 @@ pub(crate) fn last_generation() -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DictId(u64);
 
+registered! {
+    [] DictId { Self(id) }
+}
+
 impl DictId {
     fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -88,6 +93,10 @@ pub(crate) struct EntryId {
     dict: DictId,
     pub(crate) slot: u32,
     generation: u32,
+}
+
+registered! {
+    [] EntryId { Self { dict, slot, generation } }
 }
 
 /// The number of the slot after so many others. The last numbers are none: a host
@@ -130,6 +139,15 @@ pub(crate) struct Keys {
     later: Later,
 }
 
+registered! {
+    [] Keys {
+        Self {
+            index, keys, marks, generations, touched, free, dict, revision,
+            open, at, held, valid, ticks, keyed, again, later,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Later {
     marks: ByNumber<u32, u8>,
@@ -138,11 +156,19 @@ struct Later {
     keyed: u32,
 }
 
+registered! {
+    [] Later { Self { marks, touched, ticks, keyed } }
+}
+
 /// Which dictionary and which evaluation a host has already read (TYPE-16).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Seen {
     dict: Option<DictId>,
     revision: u64,
+}
+
+registered! {
+    [] Seen { Self { dict, revision } }
 }
 
 impl Seen {
@@ -469,6 +495,10 @@ pub(crate) enum Entries<V> {
     Members(Slab, Link<V>),
 }
 
+registered! {
+    [V: Stored] Entries<V> { Self::Own(entries), Self::Members(slab, result) }
+}
+
 /// A dictionary with keys of `i64`, as the output of a node.
 ///
 /// A node writes one with [`Out::set`] and [`Out::remove`]. Where an entry
@@ -477,6 +507,13 @@ pub(crate) enum Entries<V> {
 pub struct Dict<V> {
     pub(crate) keys: Keys,
     pub(crate) entries: Entries<V>,
+}
+
+registered! {
+    [V: Stored] Dict<V> { Self { keys, entries } }
+    fn keys_at(&self) -> Time {
+        self.keys.at()
+    }
 }
 
 impl<V> Dict<V> {

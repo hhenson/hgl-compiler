@@ -6,7 +6,7 @@ use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::Output;
 use hgl_hgraph::provider::{Committed, ProviderFiles, marked, providers};
 
-use crate::read_program;
+use crate::read_bundled_program;
 
 /// The channel and the native adaptor of each module here.
 const LINK: &str = "module m
@@ -21,8 +21,7 @@ const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536, high_water_mark:
 /// The program of module `m`, whose text is `source`.
 #[track_caller]
 fn program(source: &str) -> hgl_analyser::Program {
-    let files = std::iter::once(("m.hgl", source)).chain(hgl_analyser::CORE_FILES);
-    let (sources, program, diagnostics) = read_program(files);
+    let (sources, program, diagnostics) = read_bundled_program(&[("m.hgl", source)]);
     assert!(
         !diagnostics.has_errors(),
         "{}",

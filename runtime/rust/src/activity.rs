@@ -6,6 +6,8 @@
 //! So a tick makes the node due, and its record asks here before the body whether
 //! anything woke it. If not, the body does not run.
 
+use crate::stored::registered;
+
 /// The inputs of a node that are active, for one that switches them as it runs. The
 /// node keeps it in its own struct, and gives it to the engine in
 /// [`Piece::activity`](crate::Piece::activity). It allocates nothing.
@@ -24,6 +26,10 @@ pub struct Activity {
     switched: u16,
     /// Whether an active input woke the evaluation.
     input_woke: bool,
+}
+
+registered! {
+    [] Activity { Self { active, switched, input_woke } }
 }
 
 impl Activity {

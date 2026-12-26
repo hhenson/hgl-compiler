@@ -63,10 +63,7 @@ fn mapped_out_gives_what_hgraph_gave() {
 
 #[test]
 fn the_small_programs_give_their_cells() {
-    for (name, runs) in SMALL {
-        println!("{name}");
-        runs();
-    }
+    crate::run_cases(&SMALL);
 }
 
 /// How many seeds, and how many cycles of each.

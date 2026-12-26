@@ -10,24 +10,16 @@ use crate::timed::simulate;
 
 #[test]
 fn the_cases_give_their_rows_in_their_cycles() {
-    for (name, runs) in CASES {
-        println!("{name}");
-        runs();
-    }
+    crate::run_cases(&CASES);
 }
 
-/// How many seeds each of four tests has, and how many times each has.
-const RUNS: (u64, i64) = if cfg!(miri) { (1, 25) } else { (15, 2000) };
-
-/// The seeds are shared by four tests, which run at the same time.
 fn random(part: u64) {
-    let (seeds, steps) = RUNS;
-    for seed in part * seeds..(part + 1) * seeds {
+    crate::run_model(part, |seed, steps| {
         let had = random_waits(seed, steps);
         println!("seed {seed}: {had:?}");
         let enough = had.evaluations > 1000 && had.woken > 100 && had.left > 10 && had.dropped > 10;
         assert!(enough || cfg!(miri), "seed {seed}: {had:?}");
-    }
+    });
 }
 
 #[test]
