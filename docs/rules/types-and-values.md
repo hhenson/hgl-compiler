@@ -30,6 +30,12 @@ hgraph: partial
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
+hgl-rust: partial
+
+- Value rules use distinct Unicode text and unsigned octet sequences. Shared
+  cases check their length and order. Engine storage, key operations and
+  in-place append for these types still wait.
+
 ## TYPE-2
 
 lexer: done
@@ -759,3 +765,9 @@ hgraph: done
 
 - One type of the runtime library in one block or several, compared and hashed by its octets (#2823).
 - A constant, and each `bytes` made while its expression is evaluated, is one block. Tests: `bytes_in_blocks`, `demo.octets`.
+
+hgl-rust: partial
+
+- The flat byte value helper preserves both the octets and their allocation
+  through `contiguous`. The shared cases test both. Segmented byte storage,
+  constants and `is_contiguous` emission still wait.
