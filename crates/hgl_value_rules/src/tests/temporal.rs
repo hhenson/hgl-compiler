@@ -67,27 +67,12 @@ fn result_of(operation: &str, left: &str, right: &str) -> String {
 /// OPS-1, OPS-4, OPS-10, OPS-13: every row of the shared table.
 #[test]
 fn the_shared_cases_hold() {
-    let mut rows = 0;
-    let mut wrong = Vec::new();
-    for line in CASES.lines() {
-        // The lines that make the file a C++ string, comments and blank lines.
-        if ["R\"cases(", ")cases\"", ""].contains(&line) || line.starts_with('#') {
-            continue;
-        }
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let (operation, left, right, expected) = match words[..] {
-            [operation, left, expected] => (operation, left, "", expected),
-            [operation, left, right, expected] => (operation, left, right, expected),
-            _ => panic!("no case in `{line}`"),
-        };
-        rows += 1;
-        let found = result_of(operation, left, right);
-        if found != expected {
-            wrong.push(format!("{line}: found {found}"));
-        }
-    }
-    assert!(rows > 500, "only {rows} rows were read");
-    assert!(wrong.is_empty(), "wrong rows:\n{}", wrong.join("\n"));
+    let rows = super::check_operand_cases(
+        CASES,
+        &["negate", "date_in_utc", "datetime_date"],
+        result_of,
+    );
+    println!("{rows} shared temporal rows");
 }
 
 /// TYPE-2: the days of the years 1 to 9999 one after the other, by the lengths

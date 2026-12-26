@@ -2,6 +2,8 @@
 // (temporal.h), against the observations core's scalar contract lists
 // (`spec/scalar-operators.md`, OPS-10) and the ends of each type's range, and by
 // a table shared with Rust.
+#include "operand_cases.h"
+
 #include <hglrt/conversions.h>
 #include <hglrt/temporal.h>
 #include <hglrt/value_text.h>
@@ -23,7 +25,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -161,24 +162,7 @@ std::string result_of(const std::string& operation, const std::string& left, con
 } // namespace
 
 TEST_CASE("the shared cases hold (OPS-1, OPS-4, OPS-10, OPS-13)") {
-    std::istringstream lines{shared_cases};
-    int rows = 0;
-    for (std::string line; std::getline(lines, line);) {
-        if (line.empty() || line.starts_with('#')) {
-            continue;
-        }
-        // The operation, one operand or two, and the result.
-        std::istringstream row{line};
-        std::vector<std::string> words;
-        for (std::string word; row >> word;) {
-            words.push_back(word);
-        }
-        CAPTURE(line);
-        REQUIRE((words.size() == 3 || words.size() == 4));
-        CHECK(result_of(words[0], words[1], words.size() == 4 ? words[2] : "") == words.back());
-        ++rows;
-    }
-    CHECK(rows > 500);
+    hglrt::testing::check_operand_cases(shared_cases, {"negate", "date_in_utc", "datetime_date"}, result_of);
 }
 
 TEST_CASE("a duration's arithmetic is exact and checked (OPS-1, OPS-10)") {

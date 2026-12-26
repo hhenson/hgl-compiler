@@ -34,47 +34,41 @@ fn counts(value: Tenor) -> String {
     }
 }
 
-fn result_of(operands: &[&str]) -> Result<String, Fault> {
-    Ok(match *operands {
-        ["add", a, b] => counts(tenor(a).plus(tenor(b))?),
-        ["sub", a, b] => counts(tenor(a).minus(tenor(b))?),
-        ["neg", a] => counts(tenor(a).negated()?),
-        ["mul", a, b] => counts(tenor(a).times(whole(b))?),
+fn result_of(op: &str, a: &str, b: &str) -> Result<String, Fault> {
+    Ok(match op {
+        "add" => counts(tenor(a).plus(tenor(b))?),
+        "sub" => counts(tenor(a).minus(tenor(b))?),
+        "neg" => counts(tenor(a).negated()?),
+        "mul" => counts(tenor(a).times(whole(b))?),
         // TEN-3, OPS-3: check the same conversion used by the compare_ native.
-        ["compare", a, b] => match CmpResult::from_order(tenor(a).partial_cmp(&tenor(b))) {
+        "compare" => match CmpResult::from_order(tenor(a).partial_cmp(&tenor(b))) {
             CmpResult::Less => "less",
             CmpResult::Equivalent => "equivalent",
             CmpResult::Greater => "greater",
             CmpResult::Unordered => "unordered",
         }
         .into(),
-        ["convert", a] => tenor(a).to_string(),
-        ["business_days", a] => match tenor(a).business_days() {
+        "convert" => tenor(a).to_string(),
+        "business_days" => match tenor(a).business_days() {
             Some(n) => n.to_string(),
             None => "null".into(),
         },
-        ["moved", day, by] => moved(date(day), tenor(by))?.days().to_string(),
-        ["weekend", day] => weekend(date(day)).to_string(),
-        ["same_month", a, b] => same_month(date(a), date(b)).to_string(),
-        _ => panic!("invalid case {operands:?}"),
+        "moved" => moved(date(a), tenor(b))?.days().to_string(),
+        "weekend" => weekend(date(a)).to_string(),
+        "same_month" => same_month(date(a), date(b)).to_string(),
+        _ => panic!("no operation `{op}`"),
     })
 }
 
 /// TEN-1 to TEN-5, TEN-8, TEN-9: check every operation in both parts of the table.
 #[test]
 fn the_shared_cases_hold() {
-    let mut rows = 0;
-    for line in CASES.lines() {
-        if line.starts_with('#') || matches!(line, "" | "R\"cases(" | ")cases\"") {
-            continue;
-        }
-        let words: Vec<_> = line.split_whitespace().collect();
-        let (expected, operands) = words.split_last().unwrap();
-        let actual = result_of(operands).unwrap_or_else(|fault| fault.code().into());
-        assert_eq!(actual, *expected, "{line}");
-        rows += 1;
-    }
-    assert!(rows > 500, "only {rows} rows were read");
+    let rows = super::check_operand_cases(
+        CASES,
+        &["neg", "convert", "business_days", "weekend"],
+        |op, a, b| result_of(op, a, b).unwrap_or_else(|fault| fault.code().into()),
+    );
+    println!("{rows} shared tenor rows");
 }
 
 /// TYPE-17, TEN-3: even the two zeroes differ. The partial order drives all four relations.
