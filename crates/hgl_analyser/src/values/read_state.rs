@@ -529,14 +529,22 @@ impl WrittenStep {
     }
 }
 
-/// TIME-1, GEN-7: true where a guard on the child at `guard` can admit the
-/// read of the one at `read`, both written from one entry. Either path
-/// may extend the other: a child proves its ancestors valid (TIME-9), and
-/// the fitted shape decides what a longer read requires. A child known
-/// only when the program runs is checked then.
-pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
-    read.contains(&WrittenStep::Runtime)
-        || read
+/// What a test tells us about a path before fitting (TIME-1, TIME-9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DeferredProof {
+    /// The endpoint is valid. Its payload might be atomic (TYPE-9).
+    Valid,
+    /// A guard below this path proves it has temporal children.
+    Collection,
+    /// Its immediate children are all valid.
+    AllValid,
+}
+
+/// GEN-7: a prefix can match even if only the instance says which
+/// member or element a step selects.
+pub(super) fn may_prefix(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
+    guard.len() <= read.len()
+        && read
             .iter()
             .zip(guard)
             .all(|(read, guard)| read.may_be(guard))

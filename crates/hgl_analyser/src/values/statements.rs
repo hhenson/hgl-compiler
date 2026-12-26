@@ -730,7 +730,8 @@ impl<'a> Typer<'a> {
         let selections_before = self.results.selections().len();
         // ERR-7: "What it gives is bound with `let`".
         let binds_capture = annotation.is_none() && kind == LocalKind::Let;
-        let value = binder.default.and_then(|v| node.child(v)).map(|value| {
+        let written = binder.default.and_then(|v| node.child(v));
+        let value = written.as_ref().map(|value| {
             let initializer = Some(value.ungrouped().at());
             let binding = if binds_child {
                 initializer
@@ -750,7 +751,7 @@ impl<'a> Typer<'a> {
             let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
                 typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
                     typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
-                        typer.expression(&value, annotation.as_ref())
+                        typer.expression(value, annotation.as_ref())
                     })
                 })
             });
@@ -767,6 +768,7 @@ impl<'a> Typer<'a> {
                 let value = value.as_ref()?;
                 self.child_origin(value)
                     .or_else(|| self.deferred_child_origin(value))
+                    .or_else(|| self.deferred_binding_origin(value, written.as_ref()?.view()))
             })
             .flatten();
         let value = value.map(|value| {
@@ -794,15 +796,12 @@ impl<'a> Typer<'a> {
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
         // ERR-14, TIME-7: only the input or child itself is an endpoint.
         // An expression computed from it (an if, a list) holds a value.
-        let endpoint = child.is_some()
-            || binds_child
-                && value.as_ref().is_some_and(|value| {
-                    value
-                        .named_local()
-                        .or_else(|| self.pack_endpoint_selection(value).map(|entry| entry.pack))
-                        .is_some_and(|input| self.is_temporal_input(input))
-                });
-        let ty = if endpoint {
+        let whole = value
+            .as_ref()
+            .filter(|_| binds_child && child.is_none())
+            .and_then(|value| self.whole_input_origin(value))
+            .filter(|_| struct_with_a_window(self.env.program, &ty).is_some());
+        let ty = if child.is_some() || whole.is_some() {
             ty
         } else {
             let written = binder
@@ -829,7 +828,7 @@ impl<'a> Typer<'a> {
         {
             self.flow.record_untyped(local, parameter);
         }
-        if let Some(origin) = child {
+        if let Some(origin) = child.or(whole) {
             self.flow.record_child(local, origin);
         }
         // TIME-8: a local a capability is bound to is that capability.

@@ -1443,3 +1443,194 @@ fn manual<...Ts>(items: ...Ts) -> i64 {
 }"#,
     )]);
 }
+
+/// TIME-1, TIME-4, GEN-7a: naming the child for its delta still reads it.
+/// An unrelated entry gives it no admission (#3066).
+#[test]
+fn deferred_delta_needs_admission_at_the_use() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn missing<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = items[0].ask
+        return delta_value(c) #! phase/payload.unguarded TIME-4
+    }
+}
+fn other<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[1].ask) && valid([]) {
+        let c = items[0].ask
+        return delta_value(c) #! phase/payload.unguarded TIME-4
+    }
+}
+fn seen<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = items[0].ask
+        if valid(c) { return delta_value(c) }
+    }
+}"#,
+    )]);
+}
+
+/// GEN-7a, TIME-4: a constant pack position may match a guard until
+/// fitting. Its child path still distinguishes bid from ask (#3066).
+#[test]
+fn deferred_selector_keeps_the_child_path() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64
+    ask: i64 }
+fn same<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = items[K].bid
+        if valid(c) { return items[0].bid }
+        if valid(items[0].bid) { return c }
+        return 0
+    }
+}
+fn missing<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = items[K].bid
+        return c #! phase/payload.unguarded TIME-4
+    }
+}
+fn direct<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) { return items[K].bid } #! phase/payload.unguarded TIME-4
+}
+fn other<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = items[K].bid
+        if valid(c) { return items[0].ask } #! phase/payload.unguarded TIME-1
+    }
+}
+fn fitted(q: Quote) -> i64 => same<0>(q)
+fn different(q: Quote, p: Quote) -> i64 => same<1>(q, p) #! phase/payload.unguarded TIME-1; phase/payload.unguarded TIME-1
+"#,
+    )]);
+}
+
+/// TIME-4, TIME-9: a join of sibling guards proves only their shared
+/// ancestors valid (#3066). The instance checks the ancestor's shape.
+#[test]
+fn deferred_join_keeps_only_common_ancestors() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn field<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[0].bid) || valid(items[0].ask) {
+            return items[0].bid #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn nested<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[0].q.bid) || valid(items[0].q.ask) {
+            return items[0].q.ask #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn parent<...Ts>(items: ...Ts) -> atomic<dict<str, i64>> {
+    when valid([]) {
+        if valid(items[0]["bid"]) || valid(items[0]["ask"]) { return items[0] }
+    }
+}
+fn wired(d: dict<str, i64>) -> atomic<dict<str, i64>> => parent(d)
+"#,
+    )]);
+}
+
+/// GEN-7a, TYPE-9: a longer path may project an atomic payload (#806).
+/// Evidence of a temporal child rules that shape out (#3066).
+#[test]
+fn deferred_payload_projection_depends_on_the_fitted_shape() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { q: atomic<Quote> }
+fn read<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0].q) && valid([]) { return items[0].q.bid }
+}
+fn wired(book: Book) -> i64 => read(book)
+fn sibling<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0].q) && valid(items[0].q.ask) && valid([]) {
+        return items[0].q.bid #! phase/payload.unguarded TIME-1
+    }
+}"#,
+    )]);
+}
+
+/// TIME-1, TIME-9: only the immediate parent admits a sibling (#3066).
+#[test]
+fn deferred_all_valid_is_one_level_deep() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn outer<...Ts>(items: ...Ts) -> i64 {
+    when all_valid(items[0]) && valid(items[0][0].bid) && valid([]) {
+        let c = items[0][0].ask
+        return c #! phase/payload.unguarded TIME-1
+    }
+}
+fn inner<...Ts>(items: ...Ts) -> i64 {
+    when all_valid(items[0][0]) && valid(items[0][0].bid) && valid([]) {
+        let c = items[0][0].ask
+        return c
+    }
+}
+fn shallow<...Ts>(items: ...Ts) -> i64 {
+    when all_valid(items[0]) && valid(items[0].bid) && valid([]) { return items[0].ask }
+}"#,
+    )]);
+}
+
+/// GEN-19b, ERR-14: a deferred call bound as a child has the dot's
+/// written path and reads at its use (#3066).
+#[test]
+fn deferred_getattr_alias_keeps_its_written_path() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn missing<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = getattr_(items[0], "bid")
+        return c #! phase/payload.unguarded TIME-4
+    }
+}
+fn other<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0].ask) && valid([]) {
+        let c = getattr_(items[0], "bid")
+        return c #! phase/payload.unguarded TIME-1
+    }
+}
+fn guarded<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = getattr_(items[0], "bid")
+        if valid(c) { return items[0].bid }
+    }
+}
+struct Quote { bid: i64 }
+fn wired(d: Quote) -> i64 => guarded(d)"#,
+    )]);
+}
+
+/// ERR-14, TYPE-12: a second name of a whole input still holds the
+/// endpoint. A computed let made from that alias holds a value (#3062).
+#[test]
+fn a_window_input_keeps_its_identity_through_aliases() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+fn relay(d: Recent) -> Recent {
+    when all_valid(d) {
+        let v = d
+        let b = v
+        let copy = [b] #! type/type.not_ordinary TYPE-12
+        return b
+    }
+}"#,
+    )]);
+}

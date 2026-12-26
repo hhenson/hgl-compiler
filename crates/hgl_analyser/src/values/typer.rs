@@ -23,8 +23,8 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, EntryKey, ImmediateBindings, NullableTies, PairPhases, Readings,
-    WrittenStep,
+    AnonymousFlow, ChildPath, DeferredProof, EntryKey, ImmediateBindings, NullableTies, PairPhases,
+    Readings, WrittenStep,
 };
 #[cfg(debug_assertions)]
 use super::requirement_solver::SolverSnapshot;
@@ -720,7 +720,9 @@ pub(super) enum Fact {
     /// admission (TIME-4, GEN-7).
     DeferredChildGuard {
         pack: LocalId,
-        key: EntryKey,
+        /// Only the instance can identify the entry when this is None.
+        key: Option<EntryKey>,
         path: Vec<WrittenStep>,
+        proof: DeferredProof,
     },
 }
