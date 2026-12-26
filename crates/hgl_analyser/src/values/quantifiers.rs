@@ -772,6 +772,9 @@ impl Witnesses<'_, '_> {
             let mut other = Vec::new();
             let mut ranks = Vec::new();
             let mut unchanged = true;
+            // GEN-3.3, GEN-3c.3: a delayed conjunct leaves this trial
+            // open only if another conjunct does not rule it out.
+            let mut trial_complete = true;
             for (position, any) in anys.iter().enumerate() {
                 let Some(Offers {
                     matches: mut offers,
@@ -781,7 +784,7 @@ impl Witnesses<'_, '_> {
                     refuted,
                 }) = self.offers(any, &state)
                 else {
-                    exhaustive = false;
+                    trial_complete = false;
                     if !progress {
                         // A delayed view can still introduce a new binding.
                         all_views_known = false;
@@ -827,13 +830,13 @@ impl Witnesses<'_, '_> {
                     // an exact match. It cannot undo a sibling's proof.
                     let supplies = open.iter().copied().any(can_bind);
                     if exact.is_none() && (open.is_empty() || supplies) {
-                        exhaustive &= complete;
+                        trial_complete &= complete;
                     } else if supplies {
-                        exhaustive = false;
+                        trial_complete = false;
                     }
                     continue;
                 }
-                exhaustive &= complete;
+                trial_complete &= complete;
                 unchanged &= exact.is_some();
                 if exact.is_none()
                     && let [slot] = open.as_slice()
@@ -873,6 +876,10 @@ impl Witnesses<'_, '_> {
                         }
                         offers = kept;
                         if offers.is_empty() {
+                            // GEN-10b.1: every solution needs an offer
+                            // from this list. Only gaps in this list can
+                            // matter now. Earlier trials keep their gaps.
+                            exhaustive &= complete;
                             progress = true;
                             continue 'trial;
                         }
@@ -901,6 +908,7 @@ impl Witnesses<'_, '_> {
                     }
                 }
             }
+            exhaustive &= trial_complete;
             // GEN-10b.1,5: a partial sibling list can omit the first
             // fitting element until a plain equality unlocks it. Search
             // these offers on the same charged paths as the siblings.

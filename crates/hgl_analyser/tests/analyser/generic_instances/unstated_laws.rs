@@ -1362,23 +1362,26 @@ fn a_partial_membership_keeps_the_first_tuple() {
 /// the complete refutation of the only flag offered by q.
 #[test]
 fn a_quantified_value_read_preserves_a_complete_refutation() {
-    let read = "any p in arg_keys(Ts) { accepted == (p == 0 || flag) }";
     let bind = "any q in arg_keys(Ts) { flag == (q == 2) }";
-    for accepted in [true, false] {
-        for (a, b) in [(read, bind), (bind, read)] {
-            let checked = module(&format!(
-                "const fn pick<const accepted: bool, const flag: bool, ...Ts>(xs: ...Ts) -> i64 \
-                 requires accepted == {accepted} && {a} && {b} && !(flag == false) => 1\n\
-                 const fn key() -> i64 => pick(7, 8)\n"
-            ));
-            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-            assert_eq!(
-                checked.findings[0].code, "constraint/requires.unmet",
-                "{}",
-                checked.report
-            );
+    let mut failures = Vec::new();
+    for key in [0, 2] {
+        let read = format!("any p in arg_keys(Ts) {{ accepted == (p == {key} || flag) }}");
+        for fixed in ["accepted == true && ", "accepted == false && ", ""] {
+            for (a, b) in [(read.as_str(), bind), (bind, read.as_str())] {
+                let checked = module(&format!(
+                    "const fn pick<const accepted: bool, const flag: bool, ...Ts>(xs: ...Ts) -> i64 \
+                     requires {fixed}{a} && {b} && !(flag == false) => 1\n\
+                     const fn key() -> i64 => pick(7, 8)\n"
+                ));
+                if checked.findings.len() != 1
+                    || checked.findings[0].code != "constraint/requires.unmet"
+                {
+                    failures.push(format!("{fixed}{a} && {b}: {}", checked.report));
+                }
+            }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// GEN-3c.4, UNIT-13: the value predicate accepts both zeros. The
