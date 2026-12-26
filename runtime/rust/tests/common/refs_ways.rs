@@ -172,41 +172,54 @@ fn run(scripts: &Scripts) -> Vec<Vec<String>> {
 /// The case of hgl-compiler#3177. The entry of key 1 has only a key without a value,
 /// and leaves. It comes back with a value, in the same slot of a new dictionary: what
 /// was kept of the old one does not name it (END-10), and `d[key]` does (TIME-10).
-pub fn leaves_without_a_value() {
+///
+/// `take` says when it is kept, and `kept` what is told of that after the start.
+fn comes_back(take: Script<Option<i64>>, kept: &[&str]) {
     let scripts = Scripts {
         numbers: vec![
             (0, vec![Set(1, 3)]),
             (1, vec![Remove(1)]),
             (2, vec![Set(1, 9)]),
             (3, vec![Set(1, 8)]),
+            (6, vec![Set(1, 7)]),
         ],
         others: vec![(0, vec![Set(1, 1)])],
         key: vec![(0, Some(0))],
-        take: vec![(0, Some(1))],
+        take,
     };
-    let expected = [
-        "00000 01 k ref true true",
-        "00000 01 l ref true true",
-        "00000 01 m ref true true",
-        "00000 01 n ref true true",
-        "00000 01 s ref true true",
-        // What was kept has expired, and nobody is told.
-        "00001 01 m ref true true",
-        "00001 01 n ref true true",
-        "00001 01 s ref true true",
-        "00002 01 m 9",
-        "00002 01 m ref true true",
-        "00002 01 n 9",
-        "00002 01 n ref true true",
-        "00002 01 s 9",
-        "00002 01 s ref true true",
-        "00003 01 m 8",
-        "00003 01 n 8",
-        "00003 01 s 8",
+    let selected = [
+        "00000 ref true true",
+        "00001 ref true true",
+        "00002 9",
+        "00002 ref true true",
+        "00003 8",
+        "00006 7",
     ];
+    let kept = [&["00000 ref true true"], kept].concat();
     for (way, lines) in WAYS.iter().zip(run(&scripts)) {
-        assert_eq!(lines, expected, "{way:?}");
+        for (letters, expected) in [("snm", &selected[..]), ("kl", &kept)] {
+            for letter in letters.chars() {
+                assert_eq!(of(&lines, letter), expected, "{letter} of {way:?}");
+            }
+        }
     }
+}
+
+/// What is told of one reader, without its letter and where it is.
+fn of(lines: &[String], letter: char) -> Vec<String> {
+    let lines = lines.iter().filter(|line| line[9..].starts_with(letter));
+    lines
+        .map(|line| line[..5].to_owned() + &line[10..])
+        .collect()
+}
+
+/// What was kept has expired, and nobody is told, then or later. The next write is a
+/// change, also where the new entry lies as the old one did (END-10). The one after
+/// that names the same entry, and is none.
+pub fn leaves_without_a_value() {
+    comes_back(vec![(0, Some(1))], &[]);
+    let kept = ["00004 8", "00004 ref true true", "00006 7"];
+    comes_back(vec![(0, Some(1)), (4, Some(1)), (5, Some(1))], &kept);
 }
 
 /// The same where another key comes back: the members of the old one are gone.
@@ -222,12 +235,6 @@ pub fn comes_back_with_another_key() {
         take: vec![(0, Some(1))],
     };
     for (way, lines) in WAYS.iter().zip(run(&scripts)) {
-        let of = |letter: &str| -> Vec<_> {
-            let lines = lines.iter().filter(|line| line[9..].starts_with(letter));
-            lines
-                .map(|line| line[..5].to_owned() + &line[10..])
-                .collect()
-        };
         let moves = [
             "00000 ref true true",
             "00001 ref true true",
@@ -236,11 +243,43 @@ pub fn comes_back_with_another_key() {
             "00004 lost",
             "00004 ref true true",
         ];
-        for letter in ["s", "n", "m"] {
-            assert_eq!(of(letter), moves, "{letter} of {way:?}");
+        for letter in ['s', 'n', 'm'] {
+            assert_eq!(of(&lines, letter), moves, "{letter} of {way:?}");
         }
-        for letter in ["k", "l"] {
-            assert_eq!(of(letter), ["00000 ref true true"], "{letter} of {way:?}");
+        for letter in ['k', 'l'] {
+            assert_eq!(
+                of(&lines, letter),
+                ["00000 ref true true"],
+                "{letter} of {way:?}"
+            );
+        }
+    }
+}
+
+/// What is kept in a cycle reads as what is selected in it (END-10): `k` as `s`, and `l`
+/// as `m`. `lives` has the members of each cycle, and `takes` those in which it is kept.
+/// No comparison of the ways shows that, as all of them share the node that keeps.
+fn keeps_what_is_selected(lines: &[String], lives: &[BTreeSet<i64>], takes: &BTreeSet<Time>) {
+    // What each reader of each member has.
+    let mut shown: BTreeMap<(i64, char), Option<i64>> = BTreeMap::new();
+    let mut lines = lines.iter().peekable();
+    for (now, live) in (0..).zip(lives) {
+        shown.retain(|(member, _), _| live.contains(member));
+        let mut told: BTreeMap<_, Option<i64>> = BTreeMap::new();
+        let of_now = |line: &&String| line[..5].parse() == Ok(now);
+        while let Some(line) = lines.next_if(of_now) {
+            let member = line[6..8].parse().expect("a line has a member");
+            let letter = line[9..].chars().next().expect("a line has a letter");
+            // It is a value, or that it was lost, or that another endpoint is named. That
+            // comes with the value there, if it has one.
+            let value = told.entry((member, letter)).or_default();
+            *value = value.or(line[11..].parse().ok());
+        }
+        shown.extend(told);
+        for member in live.iter().filter(|_| takes.contains(&now)) {
+            let of = |letter| shown.get(&(*member, letter)).copied().flatten();
+            assert_eq!(of('k'), of('s'), "at {now} in {member}");
+            assert_eq!(of('l'), of('m'), "at {now} in {member}");
         }
     }
 }
@@ -254,6 +293,8 @@ pub fn random_ways(seed: u64, steps: Time) {
     // How often an entry left that had keys and no value.
     let mut silent = 0;
     let mut written: BTreeMap<(i64, i64), bool> = BTreeMap::new();
+    let (mut others, mut takes) = (BTreeSet::new(), BTreeSet::new());
+    let mut lives = Vec::new();
     for now in 0..steps {
         if random.below(2) == 0 {
             let before = numbers.clone();
@@ -278,8 +319,14 @@ pub fn random_ways(seed: u64, steps: Time) {
         if random.below(8) == 0 {
             let key = random.below(5);
             let act = match random.below(4) {
-                0 => Remove(key),
-                _ => Set(key, 1),
+                0 => {
+                    others.remove(&key);
+                    Remove(key)
+                }
+                _ => {
+                    others.insert(key);
+                    Set(key, 1)
+                }
             };
             scripts.others.push((now, vec![act]));
         }
@@ -289,11 +336,14 @@ pub fn random_ways(seed: u64, steps: Time) {
         }
         if random.below(4) == 0 {
             scripts.take.push((now, Some(1)));
+            takes.insert(now);
         }
+        lives.push(numbers.keys().chain(&others).copied().collect());
     }
     assert!(silent > 0 || steps < 100, "seed {seed} shows nothing");
     let lines = run(&scripts);
     assert!(!lines[0].is_empty());
+    keeps_what_is_selected(&lines[0], &lives, &takes);
     for (way, lines_of_way) in WAYS.iter().zip(&lines).skip(1) {
         let pairs = lines[0].iter().zip(lines_of_way);
         let same = pairs.take_while(|(a, b)| a == b).count();

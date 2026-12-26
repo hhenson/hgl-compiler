@@ -451,6 +451,26 @@ fn a_reference_away_and_back_runs_no_resolver() {
     assert_eq!(made.collect::<Vec<_>>(), [1, 0, 1, 0, 1]);
 }
 
+/// The same where both are entries. The node itself sees that it changed nothing.
+#[test]
+fn an_entry_away_and_back_runs_no_resolver() {
+    let mut wiring = Wiring::new();
+    let sel = row(&mut wiring, "1 1 2 2 1");
+    let d = dict(&mut wiring, vec![(0, vec![Set(1, 10), Set(2, 20)])]);
+    let [a, b] = [1, 2].map(|key| {
+        let key = value(&mut wiring, vec![(0, key)]);
+        wiring.select(d, key)
+    });
+    let named = wiring.node::<AwayAndBack>((), (sel, a, b));
+    let followed = wiring.follow(named);
+    let item = wiring.node::<Item>((), (followed,));
+    wiring.result(item);
+    let cycles = counted::<i64>(wiring, |_| {});
+    let made = cycles.iter().map(|(_, counts)| counts.resolved);
+    // With those of the two entries at the start.
+    assert_eq!(made.collect::<Vec<_>>(), [1 + 2, 0, 1, 0, 1]);
+}
+
 /// "Wake whoever wants this key" stands alone: it can be called between two
 /// members, as a `mesh` will do (#3022). Who hears runs in the same turn, also one
 /// that had its walk.
