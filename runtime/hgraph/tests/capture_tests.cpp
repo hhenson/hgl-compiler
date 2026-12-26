@@ -255,10 +255,27 @@ TEST_CASE("a capture runs hooks without an evaluation cycle (CRUN-1, ERR-8)") {
     CHECK(escaped->code == "numeric.division_by_zero");
 }
 
+// An upstream evaluation must not preempt the captured start hook.
+TEST_CASE("a captured start fails before its argument evaluates (CRUN-1, TIME-5)") {
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            auto argument = hgraph::wire<Attempt>(wiring, replayed(wiring, Dense<i64>{-1}));
+            hglrt::keep(wiring, hglrt::capture<CapturedStart>(wiring, argument));
+        });
+        FAIL("the start hook did not fail");
+    } catch (const std::exception& failure) {
+        const auto escaped = hglrt::carried_error(failure);
+        REQUIRE(escaped.has_value());
+        CHECK(escaped->code == "numeric.division_by_zero");
+    }
+}
+
+void fail_hook();
+
 struct BadStop {
     static constexpr auto name = "test::bad_stop";
     static void eval(hgraph::DateTime) {}
-    static void stop() { hglrt::fail(hglrt::codes::division_by_zero, "teardown"); }
+    static void stop() { fail_hook(); }
 };
 
 struct CapturedStop {
@@ -269,22 +286,28 @@ struct CapturedStop {
     }
 };
 
-TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-8, ERR-17)") {
-    Attempt::stops.clear();
+template <class Graph>
+void check_hook_escape(const Dense<i64>& values) {
     errors.clear();
-    std::optional<hglrt::error> escaped;
     try {
-        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-            const auto boundary = hglrt::capture<CapturedStop>(wiring, replayed(wiring, Dense<i64>{-1, 2}));
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto boundary = hglrt::capture<Graph>(wiring, replayed(wiring, values));
             hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
         });
+        FAIL("the hook failure did not escape");
     } catch (const std::exception& failure) {
-        escaped = hglrt::carried_error(failure);
+        const auto escaped = hglrt::carried_error(failure);
+        REQUIRE(escaped.has_value());
+        CHECK(escaped->code == "numeric.division_by_zero");
+        CHECK(hglrt::describe(failure).find("raised at audit/hooks.hgl:17") != std::string::npos);
     }
-    REQUIRE(escaped.has_value());
-    CHECK(escaped->code == "numeric.division_by_zero");
-    CHECK(Attempt::stops == std::vector<datetime>{start});
     CHECK(errors.empty());
+}
+
+TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-8, ERR-17)") {
+    Attempt::stops.clear();
+    check_hook_escape<CapturedStop>({-1, 2});
+    CHECK(Attempt::stops == std::vector<datetime>{start});
 }
 
 template <class Inner>
@@ -297,27 +320,15 @@ struct NestedCapture {
 
 TEST_CASE("the stop of a failed part escapes every enclosing capture (ERR-8)") {
     Attempt::stops.clear();
-    errors.clear();
-    std::optional<hglrt::error> escaped;
-    try {
-        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-            const auto outer = hglrt::capture<NestedCapture<CapturedStop>>(wiring, replayed(wiring, Dense<i64>{-1}));
-            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(outer));
-        });
-    } catch (const std::exception& failure) {
-        escaped = hglrt::carried_error(failure);
-    }
-    REQUIRE(escaped.has_value());
-    CHECK(escaped->code == "numeric.division_by_zero");
+    check_hook_escape<NestedCapture<CapturedStop>>({-1});
     CHECK(Attempt::stops == std::vector<datetime>{start});
-    CHECK(errors.empty());
 }
 
 struct RestartHook {
     static constexpr auto name = "test::restart_hook";
     static void start(hgraph::DateTime now) {
         if (now != hglrt_test::start) {
-            hglrt::fail(hglrt::codes::division_by_zero, "restarting");
+            fail_hook();
         }
     }
     static void eval(hgraph::DateTime) {}
@@ -331,20 +342,7 @@ struct CapturedRestart {
 };
 
 TEST_CASE("a restart failure escapes the enclosing capture (ERR-8)") {
-    errors.clear();
-    std::optional<hglrt::error> escaped;
-    try {
-        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-            const auto outer = hglrt::capture<NestedCapture<CapturedRestart>>(
-                wiring, replayed(wiring, Dense<i64>{-1, 2}));
-            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(outer));
-        });
-    } catch (const std::exception& failure) {
-        escaped = hglrt::carried_error(failure);
-    }
-    REQUIRE(escaped.has_value());
-    CHECK(escaped->code == "numeric.division_by_zero");
-    CHECK(errors.empty());
+    check_hook_escape<NestedCapture<CapturedRestart>>({-1, 2});
 }
 
 using Book = hglrt::dict<hglrt::str, i64>;
@@ -602,6 +600,11 @@ TEST_CASE("an error and a result are named, written and hashed as their equality
           hglrt::hash_of(hglrt::result<i64>{std::unexpect, coded}));
     CHECK(hglrt::hash_of(hglrt::list<hglrt::result<i64>>{hglrt::result<i64>{2}}) ==
           hglrt::hash_of(hglrt::list<hglrt::result<i64>>{hglrt::result<i64>{2}}));
+}
+
+void fail_hook() {
+#line 17 "audit/hooks.hgl"
+    hglrt::fail(hglrt::codes::division_by_zero, "hook failed");
 }
 
 } // namespace

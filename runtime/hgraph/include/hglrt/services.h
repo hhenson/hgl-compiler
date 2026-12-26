@@ -444,6 +444,7 @@ struct Instance {
     /// The C++ types it was opened with.
     std::type_index types;
     Feedbacks feedbacks{};
+    hglrt::detail::CaptureWiring::Watch watch_feed{};
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
     std::shared_ptr<void> keys{};
@@ -1108,6 +1109,16 @@ namespace detail {
 /// Notes that a child composed while the run is under way may hold each of
 /// `held`: which of them it composes is not known before.
 void composed_later(std::initializer_list<Held> held);
+
+/// ERR-8, SVC-4: a feed in a deferred child is an input even before
+/// the child composer runs. Keep its reader outside every enclosing part.
+inline void watch_feed(const Instance& instance) {
+    if (instance.watch_feed) {
+        for (auto* scope = hglrt::detail::CaptureWiring::current; scope; scope = scope->outer) {
+            scope->watches.push_back(instance.watch_feed);
+        }
+    }
+}
 } // namespace detail
 
 /// [`hglrt::deferred_composer`] of a child that holds a client: the child,
@@ -1129,7 +1140,12 @@ deferred_composer(Compose&& compose, std::initializer_list<Held> held) {
 /// Opens the instance `name` of a `feed` of `S` (SVC-4).
 template <class S>
 void open_feed(std::string_view name) {
-    detail::opened(name, detail::Kind::feed, typeid(S));
+    auto& instance = detail::opened(name, detail::Kind::feed, typeid(S));
+    instance.watch_feed = [&instance, id = std::string{name}](
+                              hgraph::Wiring& parent, hglrt::detail::CaptureWiring::Pulse ticks) {
+        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance));
+        return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
+    };
 }
 
 /// Opens the instance `name` of a `subscribe` from `K` to `S` (SVC-5), and gives
@@ -1224,14 +1240,7 @@ void serve_request(hgraph::Wiring& wiring, std::string_view name,
 template <class S>
 hgraph::Port<S> feed(hgraph::Wiring& wiring, std::string_view name) {
     detail::Instance& instance = detail::found(name, detail::Kind::feed, typeid(S));
-    // ERR-8, SVC-4: follow the same feed from outside the failed part.
-    for (auto* scope = hglrt::detail::CaptureFeeds::current; scope; scope = scope->outer) {
-        scope->watches.emplace_back([&instance, id = std::string{name}](
-                                        hgraph::Wiring& parent, hglrt::detail::CaptureFeeds::Pulse ticks) {
-            auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance));
-            return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
-        });
-    }
+    detail::watch_feed(instance);
     return detail::follow<S>(wiring, instance, detail::in_child(wiring, name, instance));
 }
 

@@ -445,7 +445,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
     // either": a run with no end ends at the latest end, which hgraph's own
     // last time is later than.
     const datetime end = given_end.value_or(latest_end());
-    hglrt::detail::CaptureRun captures(end <= start);
+    hglrt::detail::CaptureRun captures;
     RunClock clock(start);
     const ClockGuard tracking(clock);
     hglrt::detail::ListGrowth list_growth;
@@ -500,7 +500,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
         // RUN-4 and CRUN-6: populate the error context on an uncaught deferred
         // child construction failure when none was already attached, keeping
         // any original context and the separate construction report intact.
-        const std::exception_ptr failure = std::current_exception();
+        const auto failure = captures.escaping ? captures.escaping : std::current_exception();
         if (record.on() && partial) {
             // What cannot be read of a failed run is left out of its record,
             // and hides no failure.
@@ -544,7 +544,14 @@ void mark_deferred_composition() noexcept {
 [[noreturn]] void rethrow_construction_failure(std::exception_ptr failure, std::string_view graph) {
     const datetime when =
         testing::current_clock != nullptr ? testing::current_clock->active_time : datetime{};
-    testing::rethrow_as_construction(failure, graph, when, false);
+    try {
+        testing::rethrow_as_construction(failure, graph, when, false);
+    } catch (...) {
+        if (CaptureRun::active) {
+            CaptureRun::active->escaping = std::current_exception();
+        }
+        throw;
+    }
 }
 
 } // namespace hglrt::detail

@@ -176,7 +176,23 @@ fn whole(xs: dict<str, i64>) -> dict<str, i64> => capture(map, attempt_number, x
 fn positive(x: i64) -> i64 { when { if x > 0 { return x } } }
 fn observed_keys(xs: dict<i64, i64>) -> set<i64> => keys(capture(map, positive, xs).value)
 
+# ERR-8.5: the new part starts silently and later replaces both the
+# history of key 2 and the old membership of key 1.
+fn book_window(x: i64) -> dict<i64, rolling_window<i64, 2, 1>> {
+    when {
+        if x < 0 { return }
+        let sample = 56 // x
+        if x == 8 {
+            return delta<dict<i64, rolling_window<i64, 2, 1>>>(updated: {1: sample, 2: sample})
+        }
+        return delta<dict<i64, rolling_window<i64, 2, 1>>>(updated: {2: sample})
+    }
+}
+fn book_keys(x: i64) -> set<i64> => keys(capture(book_window, x).value)
+
 test fresh_parts {
+    assert eval book_keys([8, 0, -1, 7]) == [{1, 2}, _, _, delta<set<i64>>(removed: {1,})]
+    assert eval observed_keys([{1: 0}]) == [{1,}]
     assert eval observed_keys([{2: 7}, delta<dict<i64, i64>>(updated: {1: 0}),
         delta<dict<i64, i64>>(removed: {1,})]) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,})]
     assert eval fresh_window([8, 0, 7, 8]) == [[7], _, [8], [8, 7]]

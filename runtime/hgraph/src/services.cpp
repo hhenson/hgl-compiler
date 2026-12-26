@@ -560,6 +560,10 @@ void composed_later(std::initializer_list<Held> held) {
     for (const Held& call : held) {
         if (current) {
             note_in_child(call.name);
+            const auto at = current->instances.find(call.name);
+            if (at != current->instances.end()) {
+                watch_feed(at->second);
+            }
         }
         if (CallSite* site = site_of(call.name, call.site); site != nullptr) {
             site->later = true;
@@ -672,7 +676,10 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
 }
 
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
-    // ERR-8: rank the clients themselves, before the node retaining their result.
+    // ERR-8: both hosts can contain clients. The initial part stops in
+    // the result node, so service books must also close after that node.
+    const auto* result = child;
+    const auto* successor = hglrt::detail::capture_host(child, true);
     child = hglrt::detail::capture_host(child);
     const auto set = detail::composing();
     const auto held = set ? std::exchange(set->in_children, {}) : decltype(set->in_children){};
@@ -704,7 +711,7 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
             // The child does not read what is sent beside it, and says
             // whether the call is live.
             for (const auto* beside : site.beside) {
-                wiring.add_rank_dependency(beside, child);
+                wiring.add_rank_dependency(beside, result);
             }
             continue;
         }
@@ -716,6 +723,10 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
             at->second.link->called();
         }
         at->second.children.push_back(child);
+        if (successor && successor != child) {
+            at->second.children.push_back(successor);
+            at->second.senders.push_back(result);
+        }
         at->second.child_named = true;
     }
 }

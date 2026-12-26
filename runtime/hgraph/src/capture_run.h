@@ -7,7 +7,9 @@
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <exception>
 #include <map>
+#include <source_location>
 #include <utility>
 #include <vector>
 
@@ -22,10 +24,13 @@ struct CaptureRun final : hgraph::LifecycleObserver {
 
     inline static thread_local CaptureRun* active = nullptr;
     CaptureRun* previous = std::exchange(active, this);
-    bool lifecycle_only;
     bool needed = false;
     Operation current;
     Operation failed;
+    std::source_location where;
+    // The SDK error stream cannot carry the HGL exception chain. A hook
+    // or deferred construction failure escapes every surrounding boundary.
+    std::exception_ptr escaping;
 
     // A stopped try child must be switched out before its host can run
     // again. Queue the selector in its own graph, without making another
@@ -48,7 +53,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         }
     }
 
-    explicit CaptureRun(bool empty) : lifecycle_only(empty) {}
+    CaptureRun() = default;
     ~CaptureRun() override { active = previous; }
     CaptureRun(const CaptureRun&) = delete;
     CaptureRun& operator=(const CaptureRun&) = delete;

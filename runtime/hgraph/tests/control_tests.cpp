@@ -305,6 +305,36 @@ TEST_CASE(
     CHECK(recording.entries == Recorded<i64>{{start, 1}, {start + 1us, 1}, {start + 2us, 1}});
 }
 
+struct CapturedBuild {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> key, Port<TS<i64>> value) {
+        auto fallback = deferred_build_branch("captured branch", [](std::string_view id, hgraph::Wiring& live) {
+            return hglrt::compile_deferred_subgraph<FailingBuildChild>(id, live);
+        });
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Counting>(wiring)});
+        const std::array inputs{value.erased()};
+        return Port<TS<i64>>{wiring, hgraph::compiled::switch_(
+            wiring, key.erased(), inputs, std::move(branches), std::move(fallback))};
+    }
+};
+
+TEST_CASE("a deferred construction failure escapes capture with its site (ERR-8, ERR-17)") {
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+            auto boundary = hglrt::capture<CapturedBuild>(
+                wiring, hglrt_test::replayed(wiring, {1, 3}), hglrt_test::replayed(wiring, {7, 8}));
+            hglrt::keep(wiring, boundary);
+        });
+        FAIL("construction failure was captured");
+    } catch (const std::exception& failure) {
+        const auto context = hglrt::construction_context(failure);
+        REQUIRE(context.has_value());
+        CHECK(context->node == "captured branch");
+        CHECK(context->evaluation_time == start + 1us);
+        CHECK(hglrt::describe(failure).find("raised at audit/child_construction.hgl:4") != std::string::npos);
+    }
+}
+
 TEST_CASE("a deferred child construction failure preserves identity, phase, time and teardown (RUN-4, CRUN-6)") {
     constexpr std::string_view identity = "audit.construction:if on line 6:branch 0";
     StopTracker tracker;

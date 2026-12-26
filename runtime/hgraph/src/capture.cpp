@@ -20,17 +20,14 @@
 
 namespace hglrt::detail {
 
-bool lifecycle_only() noexcept {
-    return CaptureRun::active && CaptureRun::active->lifecycle_only;
-}
-
 namespace {
 
 constexpr const char* selector_name = "hgl.capture_key";
 
 struct Attempt {
     hgraph::GraphValue* part = nullptr;
-    i64 key = 1;
+    i64 key = 0;
+    bool initial = true;
     bool ended = false;
 
     // ERR-4, RUN-4: the SDK identifies a node in a particular activation.
@@ -66,22 +63,18 @@ struct Attempt {
     }
 
     static void start(const hgraph::NodeView& selector, hgraph::DateTime) {
-        // Prepare the live key now. Publishing before the switch subscribes
-        // can lose the notification, including for a scheduled-only child.
         of(selector) = Attempt{};
     }
 
     static void evaluate(const hgraph::NodeView& selector, hgraph::DateTime now) {
         auto& state = of(selector);
         if (!state.ended) {
-            if (!state.part) {
-                state.publish(selector, now);
-            }
             return;
         }
         // A real input tick can select a successor directly. Otherwise
         // detach the stopped child before the switch processes any input.
         if (selector.input(now).indexed_child_at(0).modified()) {
+            state.initial = false;
             state.key = state.key == 1 ? 2 : 1;
             state.ended = false;
         } else {
@@ -90,6 +83,39 @@ struct Attempt {
         state.publish(selector, now);
     }
 };
+
+void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateTime now) {
+    // ERR-8, ERR-17: context describes the original error, not the phase
+    // raising it now. Keep the exception across every enclosing SDK catch.
+    auto* run = CaptureRun::active;
+    if (run && run->escaping) {
+        std::rethrow_exception(run->escaping);
+    }
+    if ((run && run->failed.hook) ||
+        (!propagated_failure() && raised.context && raised.context->phase != "evaluate")) {
+        if (run) {
+            run->escaping = std::make_exception_ptr(Failure{raised, run->where});
+            std::rethrow_exception(run->escaping);
+        }
+        throw hgraph::ExecutionFailure{raised};
+    }
+    auto& attempt = Attempt::of(selector);
+    if (auto* part = std::exchange(attempt.part, nullptr)) {
+        attempt.ended = true;
+        attempt.remember_origin(part, raised, now);
+        try {
+            part->view().stop();
+        } catch (...) {
+            if (run) {
+                run->escaping = std::current_exception();
+            }
+            throw;
+        }
+        if (!attempt.initial && run) {
+            run->retire(selector);
+        }
+    }
+}
 
 constexpr const char* result_name = "hgl.capture_result";
 
@@ -115,20 +141,34 @@ struct CaptureResult {
     static void evaluate(const hgraph::NodeView& node, hgraph::DateTime now) {
         auto& state = *static_cast<CaptureResult*>(node.runtime_cache());
         const auto inputs = node.input(now);
-        const auto source = inputs.indexed_child_at(0);
+        const auto key = inputs.indexed_child_at(1);
+        const auto selector = key.bound_output().owner_node();
+        auto& attempt = Attempt::of(selector);
+        // Once the initial part has stopped, its host is never a source
+        // again, even when a later input wakes the old SDK boundary.
+        if (attempt.initial && attempt.ended) {
+            return;
+        }
+        const auto source = inputs.indexed_child_at(attempt.initial ? 0 : 2);
         const auto output = node.output(now);
         if (output.schema()->kind == hgraph::TSTypeKind::TS) {
             if (source.valid() && source.modified()) {
-                publish_error(output, source, inputs.indexed_child_at(1), now);
+                if (attempt.initial) {
+                    finish(selector, source.value().checked_as<error>(), now);
+                }
+                publish_error(output, source, key, now);
             }
             return;
         }
         const auto failure = source.indexed_child_at(1);
         const bool failed = failure.valid() && failure.modified();
         if (failed) {
-            publish_error(output.indexed_child_at(1), failure, inputs.indexed_child_at(1), now);
+            if (attempt.initial) {
+                finish(selector, failure.value().checked_as<error>(), now);
+            }
+            publish_error(output.indexed_child_at(1), failure, key, now);
         }
-        if (inputs.indexed_child_at(1).modified()) {
+        if (key.modified()) {
             state.following = false;
         }
         const auto value = source.indexed_child_at(0);
@@ -146,10 +186,13 @@ struct CaptureResult {
                 keyed_detail::publish_map_entry(held, value);
             }
             state.following = true;
-        } else if (value.valid() && state.following && keyed_detail::holds_dictionary(*value.schema())) {
-            keyed_detail::forward_silent_keys(held, value);
         } else if (!failed && state.following && !value.valid()) {
             keyed_detail::forward_map_entry(held, value);
+        } else if ((state.following || (!held.valid() && !attempt.ended)) &&
+                   keyed_detail::holds_dictionary(*value.schema())) {
+            // SET-1: the initial membership exists even when every member
+            // is silent. Only a valid successor may replace a held result.
+            keyed_detail::forward_silent_keys(held, value);
         }
         if (failed) {
             state.following = false;
@@ -173,7 +216,21 @@ hgraph::NodeView selector_of(const hgraph::GraphView& branch, hgraph::DateTime n
 
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
-    Attempt::of(selector_of(boundary.graph(), now)).part = node.graph_value();
+    // The initial host feeds the result directly. A successor instead
+    // runs inside the switch branch and gets its selector from that host.
+    const auto graph = boundary.graph();
+    for (std::size_t i = boundary.node_index() + 1; i < graph.node_count(); ++i) {
+        const auto result = graph.node_at(i);
+        const auto* schema = result.schema();
+        if (schema && schema->display_name && std::string_view{schema->display_name} == result_name) {
+            const auto inputs = result.input(now);
+            if (inputs.indexed_child_at(0).bound_output().output() == boundary.output(now).output()) {
+                Attempt::of(inputs.indexed_child_at(1).bound_output().owner_node()).part = node.graph_value();
+                return;
+            }
+        }
+    }
+    Attempt::of(selector_of(graph, now)).part = node.graph_value();
 }
 
 void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::NodeView node,
@@ -181,25 +238,7 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::
     if (!failure.modified()) {
         return;
     }
-    // The phase of a retained error describes its origin. The operation
-    // that raised it determines whether an enclosing capture may take it.
-    const auto& raised = checked_value(failure);
-    if ((CaptureRun::active && CaptureRun::active->failed.hook) ||
-        (!propagated_failure() && raised.context && raised.context->phase != "evaluate")) {
-        throw hgraph::ExecutionFailure{raised};
-    }
-    const auto selector = selector_of(node.graph(), now);
-    auto& attempt = Attempt::of(selector);
-    if (auto* part = std::exchange(attempt.part, nullptr)) {
-        attempt.ended = true;
-        attempt.remember_origin(part, raised, now);
-        // The SDK has finished evaluating this child. Stop outside the
-        // catch so teardown failures escape and completed writes survive.
-        part->view().stop();
-        if (CaptureRun::active) {
-            CaptureRun::active->retire(selector);
-        }
-    }
+    finish(selector_of(node.graph(), now), checked_value(failure), now);
 }
 
 /// Cached compute nodes accept invalid inputs and observe every input.
@@ -246,15 +285,17 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
         typeid(Attempt), std::move(builder), inputs, hgraph::Value{})};
 }
 
-hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef branch,
-                                     const hgraph::Port<CaptureKey>& key, const hgraph::WiringPortRef* moved) {
-    std::vector<hgraph::WiringPortRef> inputs{std::move(branch), key.erased()};
+hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
+                                     hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
+                                     const hgraph::WiringPortRef* moved) {
+    std::vector<hgraph::WiringPortRef> inputs{std::move(initial), key.erased(), std::move(branch)};
     auto& types = hgraph::TypeRegistry::instance();
-    const auto* schema = types.un_named_tsb({{"branch", inputs[0].schema}, {"key", inputs[1].schema}});
+    const auto* schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
+                                             {"branch", inputs[2].schema}});
     if (moved) {
         inputs.push_back(*moved);
-        schema = types.un_named_tsb({{"branch", inputs[0].schema}, {"key", inputs[1].schema},
-                                     {"keys", inputs[2].schema}});
+        schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
+                                     {"branch", inputs[2].schema}, {"keys", inputs[3].schema}});
     }
     auto descriptor = cached_compute<CaptureResult>(result_name, schema, inputs[0].schema, inputs.size());
     return hgraph::graph_wiring_detail::add_concrete_node(
@@ -262,10 +303,10 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
         inputs, hgraph::Value{});
 }
 
-const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result) {
+const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor) {
     const auto* schema = result ? result->builder.type().schema() : nullptr;
     if (schema && schema->display_name && std::string_view{schema->display_name} == result_name) {
-        return result->inputs[0].source.peered_node();
+        return result->inputs[successor ? 2 : 0].source.peered_node();
     }
     return result;
 }

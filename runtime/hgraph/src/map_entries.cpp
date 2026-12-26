@@ -500,8 +500,10 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         // CTRL-2. A dynamic collection owns its children. Only its root
         // knows about a rebind. Descend only when it was not sampled.
         if (schema->kind == hgraph::TSTypeKind::TSD) {
-            auto mutation = target.as_dict().begin_mutation(now);
             const auto input = source.as_dict();
+            // ERR-8.5: handover can reuse a slot held by a previous part.
+            drop_absent(target, input);
+            auto mutation = target.as_dict().begin_mutation(now);
             for (const auto& [key, child] : input.items()) {
                 // Even a still-invalid child occupies its key.
                 if (child.valid()) {
@@ -521,7 +523,13 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
                 target.as_list().resize(size);
             }
             for (std::size_t i = 0; i < size; ++i) {
-                publish_map_entry(target.indexed_child_at(i), source.indexed_child_at(i));
+                const auto child = source.indexed_child_at(i);
+                const auto entry = target.indexed_child_at(i);
+                if (child.valid()) {
+                    publish_map_entry(entry, child);
+                } else {
+                    silence(entry, child);
+                }
             }
             if (!target.valid()) {
                 target.data_view().begin_mutation(now).mark_empty_delta();

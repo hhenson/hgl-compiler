@@ -185,18 +185,21 @@ hgraph: partial
 
 - The failure ends the part in that cycle. A selector in the enclosing graph
   starts a fresh part on the next input tick unless restart is disabled.
-  A parent node retains both outputs. A feed read inside contributes a tick too.
+  A parent node retains both outputs. A feed read inside contributes a tick
+  too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
   errors across attempts. Nested graphs keep their own identities.
 - `capture(map, f, xs)` includes the keyed map and all its members in the
-  part. A fresh result replaces retained window history. Separate key-set
-  notifications keep silent changes of dictionary membership visible.
+  part. A fresh result replaces retained window history, keys and fields.
+  Key-set notifications follow membership even before a first value (SET-1).
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
   The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
-- Captured children run their hooks in runs with no cycles. HGL start and
-  stop failures escape enclosing boundaries. Host exceptions remain #2079.
+- The first part starts with its parent before evaluation, including in runs
+  with no cycles. Deferred construction and HGL start and stop failures escape
+  enclosing boundaries with their raise sites (ERR-17). Host exceptions
+  remain #2079.
 - An input reader that missed an evaluation can still observe the loss of
   a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
 - Left: Capture support follows the unsupported callable and instance limits

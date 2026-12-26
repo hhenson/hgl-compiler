@@ -144,7 +144,7 @@ impl Builder<'_, '_> {
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
-            if let Some(map) = &mapping {
+            let (input, ty, configuration) = if let Some(map) = &mapping {
                 let configured = map.join == Some(position)
                     || map.inputs.iter().any(
                         |input| matches!(input, KeyedMapInput::Configuration(i) if *i == position),
@@ -154,68 +154,48 @@ impl Builder<'_, '_> {
                 if !configured && !connection {
                     continue;
                 }
-                let (from, source) = if configured {
-                    captures.configured.push(inputs.len());
-                    (
-                        Ok(self.ordinary(arg)),
-                        CaptureSource::Configuration(format!("option_{position}")),
-                    )
-                } else {
-                    captures.inputs.push(inputs.len());
-                    let kind = if arg.is_connection() {
-                        CaptureSource::Connection
-                    } else {
-                        CaptureSource::Constant
-                    };
-                    (self.connection(arg, &arg.ty), kind)
-                };
-                if changing && from.is_ok() {
-                    bind_expression(&mut self.bound, arg);
-                }
-                given.push((position, connection.then(|| arg.ty.clone())));
-                inputs.push(CaptureInput {
-                    from,
-                    ty: arg.ty.clone(),
-                    at: arg.at,
-                    source,
-                });
-                continue;
-            }
-            let index = concrete.map_or_else(
-                || argument.parameter.filter(|_| argument.pack.is_none()),
-                |item| item.parameter(argument),
-            );
-            let parameter = index
-                .and_then(|i| signature.parameters.get(i))
-                .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
-            let (from, ty, at, source) = if !arg.is_connection() && (lifted || parameter.constant) {
-                captures.configured.push(inputs.len());
-                given.push((position, None));
                 (
-                    Ok(self.ordinary(arg)),
+                    arg,
                     arg.ty.clone(),
-                    arg.at,
-                    CaptureSource::Configuration(parameter.name.clone()),
+                    configured.then(|| format!("option_{position}")),
                 )
             } else {
-                // FN-3, TYPE-14: form constants and widened connections
-                // outside the child. A reader, however, fails inside it.
-                let source = reader_operand(arg);
-                let widened;
-                let ty = if reader_inner(arg).is_some() {
-                    raw.push(position);
-                    &source.ty
-                } else if !lifted && !arg.is_connection() {
-                    &parameter.ty
-                } else if !lifted && arg.widened {
-                    // The signature's type may still hold a generic `T?`;
-                    // the analyser's mark says the argument's own `T` is
-                    // taken as the `T?` of this call.
-                    widened = Type::Nullable(Box::new(arg.ty.clone()));
-                    &widened
+                let index = concrete.map_or_else(
+                    || argument.parameter.filter(|_| argument.pack.is_none()),
+                    |item| item.parameter(argument),
+                );
+                let parameter = index
+                    .and_then(|i| signature.parameters.get(i))
+                    .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
+                if !arg.is_connection() && (lifted || parameter.constant) {
+                    (arg, arg.ty.clone(), Some(parameter.name.clone()))
                 } else {
-                    &arg.ty
-                };
+                    // FN-3, TYPE-14: form constants and widened connections
+                    // outside the child. A reader, however, fails inside it.
+                    let source = reader_operand(arg);
+                    let widened;
+                    let ty = if reader_inner(arg).is_some() {
+                        raw.push(position);
+                        &source.ty
+                    } else if !lifted && !arg.is_connection() {
+                        &parameter.ty
+                    } else if !lifted && arg.widened {
+                        // The signature's type may still hold a generic `T?`;
+                        // the analyser's mark says the argument's own `T` is
+                        // taken as the `T?` of this call.
+                        widened = Type::Nullable(Box::new(arg.ty.clone()));
+                        &widened
+                    } else {
+                        &arg.ty
+                    };
+                    (source, ty.clone(), None)
+                }
+            };
+            let (from, source) = if let Some(name) = configuration {
+                captures.configured.push(inputs.len());
+                given.push((position, None));
+                (Ok(self.ordinary(input)), CaptureSource::Configuration(name))
+            } else {
                 captures.inputs.push(inputs.len());
                 given.push((position, Some(ty.clone())));
                 let kind = if arg.is_connection() {
@@ -223,7 +203,7 @@ impl Builder<'_, '_> {
                 } else {
                     CaptureSource::Constant
                 };
-                (self.connection(source, ty), ty.clone(), source.at, kind)
+                (self.connection(input, &ty), kind)
             };
             if changing && from.is_ok() {
                 bind_expression(&mut self.bound, arg);
@@ -231,7 +211,7 @@ impl Builder<'_, '_> {
             inputs.push(CaptureInput {
                 from,
                 ty,
-                at,
+                at: input.at,
                 source,
             });
         }

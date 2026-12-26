@@ -40,6 +40,9 @@ bool propagated_failure() noexcept {
 Failure::Failure(hglrt::error failure, std::source_location where)
     : hgraph::ExecutionFailure(std::move(failure)), where_(where) {
     count_failure(error().context.has_value());
+    if (auto* run = detail::CaptureRun::active) {
+        run->where = where;
+    }
 }
 
 void fail(std::string_view code, std::string message, std::source_location where) {
