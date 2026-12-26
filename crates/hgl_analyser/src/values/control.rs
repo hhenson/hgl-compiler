@@ -495,7 +495,8 @@ impl<'a> Typer<'a> {
             {
                 checked_condition = Some(self.condition(&condition));
             }
-            self.active_field_condition(&condition)
+            let selected = self
+                .active_field_condition(&condition)
                 .or_else(|| self.active_pack_condition(&condition))
                 .or_else(|| {
                     if self.flow.field_passes().is_empty() || checked_condition.is_some() {
@@ -509,7 +510,29 @@ impl<'a> Typer<'a> {
                         return None;
                     }
                     self.active_field_condition(&condition)
-                })
+                });
+            if selected.is_none()
+                && !self.flow.field_passes().is_empty()
+                && Self::holds_pack_membership(&guard)
+                && self.condition_needs_instance(&guard)
+            {
+                // CTRL-16, GEN-7j: a concrete field layout can still
+                // leave the condition waiting for the call's pack keys.
+                self.env.program.defer_to_instances(
+                    self.env.declaration.typing_owner(),
+                    (guard.owner, guard.used),
+                    crate::obligations::Entry::Pass,
+                    guard.at(),
+                );
+                let branches = (&then, otherwise.as_ref());
+                return self.instance_branches(
+                    ExprKind::DeferredPackCondition,
+                    branches,
+                    (expected, value_use, fit),
+                    node,
+                );
+            }
+            selected
         };
         if let Some(selected) = selected {
             // CTRL-16: a constant condition in a concrete pass
@@ -1221,9 +1244,7 @@ impl<'a> Typer<'a> {
         if self.flow.field_passes().is_empty() {
             return None;
         }
-        if condition
-            .operations()
-            .any(|part| part.predicate() == Some(Predicate::Membership))
+        if Self::holds_pack_membership(condition)
             && let Ok(selected) = self.read_pack_condition(condition, None)
         {
             return Some(selected);

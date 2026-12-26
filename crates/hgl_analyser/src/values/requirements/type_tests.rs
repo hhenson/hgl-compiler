@@ -94,6 +94,18 @@ impl Typer<'_> {
         condition.operations().any(|part| self.tests_type(&part))
     }
 
+    /// Whether a guard asks for a type pack's key (GEN-17c).
+    pub(in crate::values) fn holds_pack_membership(condition: &SourceUse) -> bool {
+        condition
+            .operations()
+            .any(|part| part.predicate() == Some(Predicate::Membership))
+    }
+
+    /// CTRL-16: a constant guard can wait for an instance's arguments.
+    pub(in crate::values) fn condition_needs_instance(&self, condition: &SourceUse) -> bool {
+        matches!(self.constant_condition(condition), Some(Folded::InInstance))
+    }
+
     /// The value of a condition that is a constant expression, by its parts.
     fn constant_condition(&self, condition: &SourceUse) -> Option<Folded> {
         let condition = condition.ungrouped();
@@ -135,7 +147,7 @@ impl Typer<'_> {
             let of_tests = match operator {
                 BinaryOperator::And | BinaryOperator::Or => true,
                 BinaryOperator::Equal | BinaryOperator::NotEqual => {
-                    self.holds_type_test(&condition)
+                    self.holds_type_test(&condition) || Self::holds_pack_membership(&condition)
                 }
                 _ => false,
             };

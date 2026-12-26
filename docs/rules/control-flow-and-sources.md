@@ -439,7 +439,11 @@ analyser: partial
   selected branch. Type queries in that condition read the current field
   bindings (TYPE-18). The body reader uses the current field name and the
   instance's pack keys in negated and compound membership guards (GEN-7j,
-  GEN-17, #3458). A switch label can read the constant field name.
+  GEN-17c, #3458). A constant guard that depends on a generic pack waits for
+  its keys even where the field layout is already known. In a reread
+  over a generic struct, the type pack supplies the keys. A guard with a
+  runtime operand checks both arms. A switch label can read the constant
+  field name.
 - In a generic body, an `if` whose condition reads only the names of field
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested

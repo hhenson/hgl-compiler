@@ -1,0 +1,58 @@
+module field_pack_guards.deferred
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+const POINT: Point = Point(x: 1, y: 2)
+const KEY: str = "a"
+
+const fn negated<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { let s: i64 = true }
+    }
+    return 0
+}
+
+const fn generic_fields<S, ...Ps>(row: S, args: ...{Ps}) -> i64 requires S in struct {
+    for name, value in row {
+        if !(KEY in arg_keys(Ps)) && name == "x" { let s: i64 = true }
+    }
+    return 0
+}
+
+const fn compared<...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if (KEY in arg_keys(Ps)) == false { let s: i64 = true }
+    }
+    return 0
+}
+
+const NEGATED_PRESENT: i64 = negated(a: 1)
+# expect-error(type, "type.mismatch")
+const NEGATED_ABSENT: i64 = negated(b: 1)
+
+const GENERIC_PRESENT: i64 = generic_fields<Point>(POINT, a: 1)
+# expect-error(type, "type.mismatch")
+const GENERIC_ABSENT: i64 = generic_fields<Point>(POINT, b: 1)
+
+const COMPARED_PRESENT: i64 = compared(a: 1)
+# expect-error(type, "type.mismatch")
+const COMPARED_EMPTY: i64 = compared()
+
+# Each field pass checks both arms when the guard reads the runtime flag.
+const fn runtime<...Ps>(flag: bool, args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) && flag {
+            # expect-error(type, "type.mismatch")
+            # expect-error(type, "type.mismatch")
+            let s: i64 = true
+        } else {
+            # expect-error(type, "type.mismatch")
+            # expect-error(type, "type.mismatch")
+            let s: bool = 1
+        }
+    }
+    return 0
+}

@@ -9,3 +9,13 @@ fn field_passes_select_negated_and_compound_pack_guards() {
         include_str!("fixtures/field_pack_guards.hgl"),
     );
 }
+
+/// CTRL-16, GEN-7j, GEN-17c: read direct arms after a concrete pack
+/// selects them. A guard with a runtime operand still checks both arms.
+#[test]
+fn field_passes_defer_only_constant_pack_guards() {
+    crate::common::as_annotated(
+        "field_pack_guards.deferred.hgl",
+        include_str!("fixtures/field_pack_guards.deferred.hgl"),
+    );
+}

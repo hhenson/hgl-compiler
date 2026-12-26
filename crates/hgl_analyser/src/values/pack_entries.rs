@@ -222,7 +222,15 @@ impl<'a> Typer<'a> {
         expected: &Type,
         key: Option<(Location, &Argument)>,
     ) -> Result<ConstantValue, Fault> {
-        let inputs = self.env.inputs.pack_inputs.ok_or(Fault::NotConstant)?;
+        // GEN-17c needs only the type pack's keys. A body reread for a
+        // generic struct layout can supply them without value entries.
+        let packs = self
+            .env
+            .inputs
+            .pack_inputs
+            .map(|inputs| inputs.types)
+            .or(self.env.inputs.type_packs)
+            .ok_or(Fault::NotConstant)?;
         let arguments: Vec<_> = self
             .env
             .instance()
@@ -249,7 +257,7 @@ impl<'a> Typer<'a> {
             file: self.env.file,
             parameter: &parameter,
             arguments: &arguments,
-            type_packs: inputs.types.bindings(),
+            type_packs: packs.bindings(),
             constants: &self.constants,
         };
         let read = crate::constant::typed((node.owner, node.used), Some(expected), &scope)?;
