@@ -109,8 +109,12 @@ pub(super) fn toolchain_directory(cache: &Path, key: &str) -> PathBuf {
 
 /// Whether a locked directory holds a toolchain cache entry. The marker
 /// covers preparation in progress, and the description covers older entries.
-pub(super) fn owns_toolchain(directory: &Path) -> bool {
-    if directory.parent().and_then(Path::file_name) != Some(TOOLCHAINS.as_ref())
+pub(super) fn owns_toolchain(directory: &Path, toolchains_root: Option<&Path>) -> bool {
+    let Some(parent) = directory.parent() else {
+        return false;
+    };
+    // A linked cache directory can have a different name at its destination.
+    if (parent.file_name() != Some(TOOLCHAINS.as_ref()) && Some(parent) != toolchains_root)
         || !directory
             .file_name()
             .and_then(|name| name.to_str())
@@ -634,7 +638,7 @@ impl Toolchain {
     /// library's, which may change with Rust's release: a cache made by
     /// an `hgl` built with another is then made again.
     /// Refuse a partial scan before reuse and when checking a finished build.
-    pub(super) fn try_key(&self) -> Result<String, String> {
+    pub(super) fn try_key(&self, cache: &Path) -> Result<String, String> {
         let mut hash = DefaultHasher::new();
         FORMAT.hash(&mut hash);
         self.hgraph.build.hash(&mut hash);
@@ -662,7 +666,15 @@ impl Toolchain {
         ] {
             hash_file(&self.hgraph.sdk.join(file), &mut hash);
         }
-        sdk_headers(&self.hgraph.sdk.join("include"))?.hash(&mut hash);
+        // #2543: the header scan sees canonical paths through every alias.
+        // On a cold build the cache may not exist until preparation.
+        let toolchains = cache.join(TOOLCHAINS);
+        let root = match fs::canonicalize(&toolchains) {
+            Ok(path) => Some(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("{}: {error}", toolchains.display())),
+        };
+        sdk_headers(&self.hgraph.sdk.join("include"), root)?.hash(&mut hash);
         hash_dependency_libraries(&self.hgraph.deps.join("lib"), &mut hash);
         hgl_hgraph::runtime::FILES.hash(&mut hash);
         Ok(format!("{:016x}", hash.finish()))
@@ -2654,7 +2666,8 @@ mod tests {
     impl Toolchain {
         /// The key for a test fixture whose inputs are all accessible.
         fn key(&self) -> String {
-            self.try_key().unwrap()
+            self.try_key(&self.hgraph.sdk.with_file_name("cache"))
+                .unwrap()
         }
     }
 
@@ -2700,7 +2713,7 @@ mod tests {
         let directory = cache.path().join("toolchains/0123456789abcdef");
         fs::create_dir_all(&directory).unwrap();
         let _held = super::lock(&directory).unwrap();
-        assert!(!super::owns_toolchain(&directory));
+        assert!(!super::owns_toolchain(&directory, None));
 
         let marker = directory.join(super::TOOLCHAIN_MARKER);
         fs::write(&marker, "a file of the user's own").unwrap();
@@ -2713,7 +2726,7 @@ mod tests {
         fs::remove_file(marker).unwrap();
         super::mark_toolchain(&directory).unwrap();
         super::mark_toolchain(&directory).unwrap();
-        assert!(super::owns_toolchain(&directory));
+        assert!(super::owns_toolchain(&directory, None));
         assert!(super::cached_description(&directory).is_none());
     }
 
@@ -2983,14 +2996,15 @@ mod tests {
         symlink("..", include.join("up")).unwrap();
         let header = sdk.join("version.h");
         fs::write(&header, "before").unwrap();
-        let original = toolchain.key();
+        let cache = bundle.path().join("cache");
+        let original = toolchain.try_key(&cache).unwrap();
         let permissions = fs::metadata(sdk).unwrap().permissions();
         fs::set_permissions(sdk, fs::Permissions::from_mode(0o100)).unwrap();
         let listed = fs::read_dir(sdk).is_ok();
-        let before = toolchain.try_key();
+        let before = toolchain.try_key(&cache);
         fs::write(&header, "after").unwrap();
         let visible = fs::read_to_string(include.join("up/version.h")).unwrap();
-        let after = toolchain.try_key();
+        let after = toolchain.try_key(&cache);
         fs::set_permissions(sdk, permissions).unwrap();
         assert_eq!(visible, "after");
         if listed {
@@ -3002,7 +3016,7 @@ mod tests {
                 assert!(error.contains("up may hold SDK headers"), "{error}");
             }
         }
-        assert_ne!(original, toolchain.key());
+        assert_ne!(original, toolchain.try_key(&cache).unwrap());
     }
 
     /// #2543: a walk back through an ordinary directory stops at the
@@ -3020,7 +3034,7 @@ mod tests {
         for alias in ["a", "b"] {
             symlink("..", include.join(alias)).unwrap();
         }
-        let visited = super::sdk_headers(&include).unwrap();
+        let visited = super::sdk_headers(&include, None).unwrap();
         let expected = ["", "a", "a/outside.h", "b", "b/outside.h", "inside.h"];
         assert_eq!(
             visited.into_keys().collect::<Vec<_>>(),
@@ -3033,6 +3047,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn sdk_ancestor_keeps_cold_and_warm_keys_equal_across_outputs() {
+        check_ancestor_outputs(false);
+    }
+
+    /// #2543: the same entries are visible via cache/toolchains and store.
+    #[cfg(unix)]
+    #[test]
+    fn sdk_ancestor_keeps_keys_stable_with_a_linked_toolchains_directory() {
+        check_ancestor_outputs(true);
+    }
+
+    #[cfg(unix)]
+    fn check_ancestor_outputs(linked: bool) {
         use crate::hgraph::{Stamp, Workspace};
 
         let project = tempfile::tempdir().unwrap();
@@ -3042,11 +3068,17 @@ mod tests {
         fs::create_dir_all(&include).unwrap();
         std::os::unix::fs::symlink("../..", include.join("up")).unwrap();
         let cache = project.path().join("cache");
+        if linked {
+            fs::create_dir(&cache).unwrap();
+            fs::create_dir(project.path().join("store")).unwrap();
+            std::os::unix::fs::symlink("../store", cache.join(super::TOOLCHAINS)).unwrap();
+        }
         let out = project.path().join("build");
         let workspace = Workspace::open(Some(&out), &[], &cache, false).unwrap();
         let header = out.join("version.h");
         fs::write(&header, "first").unwrap();
-        let cold = toolchain.key();
+        let key = || toolchain.try_key(&cache).unwrap();
+        let cold = key();
         assert!(toolchain.prepared(&cache, &cold).is_none());
 
         let entry = super::toolchain_directory(&cache, &cold);
@@ -3054,26 +3086,46 @@ mod tests {
         let _held = super::lock(&entry).unwrap();
         super::mark_toolchain(&entry).unwrap();
         fs::write(entry.join("runtime.a"), "runtime").unwrap();
-        assert_eq!(cold, toolchain.key());
+        assert_eq!(cold, key());
+        if linked {
+            // With a different cache, "store" has no special meaning.
+            let other = project.path().join("other-cache");
+            assert_ne!(cold, toolchain.try_key(&other).unwrap());
+        }
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
         )
         .unwrap();
         description.save(&entry.join(super::DESCRIPTION)).unwrap();
+        // A prepared entry from an older build can lack the marker.
+        fs::remove_file(entry.join(super::TOOLCHAIN_MARKER)).unwrap();
+        assert_eq!(cold, key());
 
         fs::write(out.join("build.ninja"), "generated").unwrap();
         fs::create_dir(out.join("run")).unwrap();
         fs::write(out.join("run/app-demo"), "executable").unwrap();
         Stamp::record_previous_optional(&workspace, &["run/app-demo".to_string()]).unwrap();
-        assert_eq!(cold, toolchain.key());
+        assert_eq!(cold, key());
         fs::write(out.join("build.ninja"), "regenerated").unwrap();
-        let warm = toolchain.key();
+        let warm = key();
         assert_eq!(cold, warm);
         assert_eq!(toolchain.prepared(&cache, &warm), Some(description));
         fs::write(&header, "second").unwrap();
-        let edited = toolchain.key();
+        let edited = key();
         assert_ne!(warm, edited);
         assert!(toolchain.prepared(&cache, &edited).is_none());
+
+        if linked {
+            // A lock and a key-shaped name do not establish ownership.
+            let sibling = project.path().join("store/0123456789abcdef");
+            fs::create_dir(&sibling).unwrap();
+            let _other = super::lock(&sibling).unwrap();
+            let handwritten = sibling.join("config.h");
+            fs::write(&handwritten, "first").unwrap();
+            let first = key();
+            fs::write(&handwritten, "second").unwrap();
+            assert_ne!(first, key());
+        }
     }
 
     /// #2543: a different include root, directory or file can change relative

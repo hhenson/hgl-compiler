@@ -179,14 +179,20 @@ impl Files {
 /// SDK includes use the same input identities and output ownership as
 /// providers. The toolchain key is still being computed, so there is no
 /// selected cache entry yet (#2543).
-pub(super) fn sdk_headers(root: &Path) -> Result<BTreeMap<PathBuf, String>, String> {
+pub(super) fn sdk_headers(
+    root: &Path,
+    toolchains_root: Option<PathBuf>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
     let mut scanned = ScannedFiles::default();
     if !fs::symlink_metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         read_directory(
             root,
             &mut Vec::new(),
             &mut scanned,
-            &mut BuildOutputs::default(),
+            &mut BuildOutputs {
+                toolchains_root,
+                ..BuildOutputs::default()
+            },
             "SDK headers",
         )?;
     }
@@ -336,6 +342,8 @@ fn location(path: &Path) -> blake3::Hash {
 #[derive(Default)]
 struct BuildOutputs {
     selected_toolchain: Option<PathBuf>,
+    /// The configured cache's resolved `toolchains` directory, if present.
+    toolchains_root: Option<PathBuf>,
     toolchains: HashMap<PathBuf, bool>,
     stamps: HashMap<PathBuf, Option<PreviousBuild>>,
 }
@@ -365,7 +373,9 @@ impl BuildOutputs {
                 if *self
                     .toolchains
                     .entry(directory.to_path_buf())
-                    .or_insert_with(|| sdk::owns_toolchain(directory))
+                    .or_insert_with(|| {
+                        sdk::owns_toolchain(directory, self.toolchains_root.as_deref())
+                    })
                 {
                     return true;
                 }

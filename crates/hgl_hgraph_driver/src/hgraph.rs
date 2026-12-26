@@ -222,7 +222,7 @@ impl BuildSession {
         let found = Toolchain::from_hgraph(hgraph, debug, no_pch, interrupt);
         interrupt.check()?;
         let (toolchain, toolchain_key) = match found.and_then(|toolchain| {
-            let key = toolchain.try_key()?;
+            let key = toolchain.try_key(&workspace.cache)?;
             Ok((toolchain, key))
         }) {
             Ok(pair) => pair,
@@ -385,7 +385,7 @@ impl BuildSession {
         // A reusable debug launch needs the sources from its line tables
         // as well as the executable.
         artifacts.extend(debug_sources);
-        if self.toolchain.try_key()? != self.toolchain_key {
+        if self.toolchain.try_key(&self.workspace.cache)? != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
         self.files.validate()?;
