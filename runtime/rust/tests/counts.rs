@@ -20,12 +20,16 @@ use hgl_engine::{
 };
 
 #[forbid(unsafe_code)]
-#[expect(dead_code, reason = "no count reads a result")]
+#[expect(dead_code, reason = "only some graph fixtures are used for counts")]
 mod common;
 
 #[forbid(unsafe_code)]
 #[path = "counts/activity.rs"]
 mod activity;
+
+#[forbid(unsafe_code)]
+#[path = "counts/alarms.rs"]
+mod alarms;
 
 #[forbid(unsafe_code)]
 #[path = "counts/branches.rs"]
