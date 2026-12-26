@@ -11,6 +11,8 @@ use std::{collections::BTreeMap, time::Duration};
 const MS: Duration = Duration::from_millis(1);
 const BLOCK: usize = 192;
 const HEADER: usize = frame::HEADER_LEN + mux::HEADER;
+// The largest control is an offer with three further u32 fields.
+const CONTROL: usize = HEADER + 12;
 const IDLE: u32 = 20;
 
 fn settings() -> Settings {
@@ -34,8 +36,8 @@ fn settings() -> Settings {
             block_bytes: BLOCK,
             channels: 8,
             window: 1024,
-            queue_bytes: BLOCK + HEADER,
-            control_bytes: HEADER,
+            queue_bytes: BLOCK + CONTROL,
+            control_bytes: CONTROL,
             ..Default::default()
         },
     }
@@ -53,6 +55,10 @@ fn carrier() -> network::Settings {
 
 #[derive(Default)]
 struct Stream {
+    accepted: bool,
+    granted: bool,
+    released: usize,
+    complete: usize,
     remaining: usize,
     sent: usize,
     received: usize,
@@ -71,6 +77,7 @@ struct Peer {
     streams: BTreeMap<ChannelId, Stream>,
     ends: Vec<(ChannelId, Reason)>,
     beats: Vec<Time>,
+    aborted: Vec<(ChannelId, [u8; mux::ABORT_BYTES], usize, usize)>,
     writes: Vec<(Time, usize)>,
     alive: bool,
     live_since: Option<Time>,
@@ -86,6 +93,7 @@ impl Peer {
             streams: BTreeMap::new(),
             ends: vec![],
             beats: vec![],
+            aborted: vec![],
             writes: vec![],
             alive: true,
             live_since: None,
@@ -127,13 +135,31 @@ impl Peer {
         let now = net.now();
         while !bytes.is_empty() {
             let mut taken = None;
+            let mut last = false;
             let n = self
                 .session
                 .read(now, a, bytes, |event| match event {
                     mux::Event::Opened(id) => {
                         assert!(self.streams.insert(id, Stream::default()).is_none());
                     }
-                    mux::Event::Data(id, data) => {
+                    mux::Event::Accepted(id) => self.streams.get_mut(&id).unwrap().accepted = true,
+                    mux::Event::Granted(id) => self.streams.get_mut(&id).unwrap().granted = true,
+                    mux::Event::Released(id) => {
+                        let s = self.streams.get_mut(&id).unwrap();
+                        s.released += 1;
+                        s.granted = false;
+                    }
+                    mux::Event::Offered(id, _) => assert!(self.streams.contains_key(&id)),
+                    mux::Event::Aborted(id, payload) => {
+                        let s = self.streams.remove(&id).expect("abort once");
+                        assert!(s.complete < s.received);
+                        self.aborted.push((id, payload, s.complete, s.received));
+                    }
+                    mux::Event::Rejected(_) | mux::Event::Declined(_) | mux::Event::Refused(_) => {
+                        panic!("unexpected refusal {event:?}")
+                    }
+                    mux::Event::Last(id, data) | mux::Event::Data(id, data) => {
+                        last = matches!(event, mux::Event::Last(..));
                         let s = self
                             .streams
                             .get_mut(&id)
@@ -141,6 +167,9 @@ impl Peer {
                         for &b in data {
                             assert_eq!(b, byte(self.other, id, s.received));
                             s.received += 1;
+                        }
+                        if last {
+                            s.complete = s.received;
                         }
                         taken = Some((id, data.len()));
                     }
@@ -155,6 +184,9 @@ impl Peer {
             self.actions(net);
             if let Some((id, count)) = taken {
                 self.session.taken(now, id, count).unwrap();
+                if last {
+                    self.session.release(now, id).unwrap();
+                }
             }
             bytes = &bytes[n..];
         }
@@ -185,6 +217,7 @@ impl Peer {
                 break;
             }
             net.send(self.id, a, &buf[..n]);
+            self.actions(net);
             if self.record_writes {
                 self.writes.push((net.now(), n));
             }
@@ -207,7 +240,7 @@ impl Pair {
         }
     }
 
-    fn step(&mut self) {
+    fn deliver(&mut self) {
         let now = self.net.now();
         while let Some((id, a, event)) = self.net.poll() {
             let peer = self.peers.iter_mut().find(|p| p.id == id).unwrap();
@@ -215,7 +248,7 @@ impl Pair {
             match event {
                 network::Event::Open(accepted) => {
                     assert!(accepted <= now);
-                    if peer.session.opened(now, a).is_err() {
+                    if peer.session.opened(now, a, accepted).is_err() {
                         self.net.close(id, a);
                     }
                 }
@@ -224,6 +257,11 @@ impl Pair {
             }
             peer.actions(&mut self.net);
         }
+    }
+
+    fn step(&mut self) {
+        self.deliver();
+        let now = self.net.now();
         for p in &mut self.peers {
             if p.alive && p.session.deadline().is_some_and(|t| t <= now) {
                 p.session.tick(now, self.net.sample()).unwrap();
@@ -338,7 +376,8 @@ fn urgent(seed: u64) {
     for id in bulk {
         p.send(now, id, 1 << 20);
     }
-    pair.run(10 + (seed % 12) as usize);
+    pair.run(16 + (seed % 12) as usize);
+    assert!(pair.peers[0].streams[&small].accepted);
     assert!(pair.peers[1].streams.contains_key(&small));
     let size = 1 + seed as usize % 32;
     let bound =
@@ -443,7 +482,12 @@ fn rubbish(seed: u64) {
     let a = pair.connected();
     let now = pair.net.now();
     let index = seed as usize % 2;
-    let victim = &mut pair.peers[index];
+    let [victim, sender] = if index == 0 {
+        pair.peers.each_mut()
+    } else {
+        let [left, right] = pair.peers.each_mut();
+        [right, left]
+    };
     for _ in 0..settings().mux.channels {
         victim.open(now);
     }
@@ -456,20 +500,15 @@ fn rubbish(seed: u64) {
         input[0] = 0xff;
         input.len()
     } else {
-        // Each side has read exactly two handshake controls.
-        let mut writer = frame::Writer::new(settings().frame).unwrap();
-        let head = frame::MessageHead {
-            kind: frame::Kind::Data,
-            session: victim.session.live().unwrap().1,
-            channel: ChannelId(0),
-            sequence: 2,
-        };
-        let len = 1 + pair.net.sample() as usize % (BLOCK - frame::HEADER_LEN);
-        input[0] = 0xff;
-        writer
-            .start(now, head, 0, len as u32, &input[..len])
+        // Corrupt only the tag of a real OPEN, leaving both channel
+        // numbers intact so that the record reaches the mux decoder.
+        sender.open(now);
+        let len = sender
+            .session
+            .write(now, a, &mut input, |_, _| panic!())
             .unwrap();
-        writer.write(now, &mut input)
+        input[frame::HEADER_LEN] = 0xff;
+        len
     };
     let cut = 1 + pair.net.sample() as usize % (frame::HEADER_LEN - 1);
 
@@ -477,11 +516,17 @@ fn rubbish(seed: u64) {
         victim.session.read(now, a, &input[..cut], |_| panic!()),
         Ok(cut)
     );
-    assert!(
-        victim
-            .session
-            .read(now, a, &input[cut..length], |_| panic!())
-            .is_err()
+    let error = victim
+        .session
+        .read(now, a, &input[cut..length], |_| panic!())
+        .unwrap_err();
+    assert_eq!(
+        error,
+        hgl_net::Error::Malformed(if seed % 4 < 2 {
+            "frame version"
+        } else {
+            "mux control"
+        })
     );
     victim.actions(&mut pair.net);
     assert_eq!(victim.ends.len(), settings().mux.channels);
@@ -494,4 +539,172 @@ fn rubbish(seed: u64) {
 #[test]
 fn malformed_input_retires_the_path() {
     replay(rubbish);
+}
+
+// #3528.2 and #3546.1. The two cursors are independent: a complete
+// carrier write can still leave bytes in the frame writer and vice versa.
+#[test]
+fn confirmation_needs_both_cursors_and_the_original_deadline() {
+    for finish in [false, true] {
+        let mut pair = Pair::new(
+            0,
+            network::Settings {
+                rate: BLOCK,
+                buffer: BLOCK,
+                spread: 0,
+                ..carrier()
+            },
+        );
+        pair.run(4);
+        pair.deliver();
+        let now = pair.net.now();
+        let a = pair
+            .net
+            .writable()
+            .into_iter()
+            .find(|(id, _, _)| *id == pair.peers[1].id)
+            .unwrap()
+            .1;
+        let high = &mut pair.peers[1].session;
+        let mut bytes = [0; BLOCK];
+        let first = high
+            .prepare(now, a, &mut bytes[..1], |_, _| panic!())
+            .unwrap();
+        assert_eq!(first, 1);
+        high.written(now, a, first).unwrap();
+        assert!(high.open(now).is_err());
+        let rest = high
+            .prepare(now, a, &mut bytes[first..], |_, _| panic!())
+            .unwrap();
+        assert!(rest > 1);
+        assert!(high.written(now, a, rest + 1).is_err());
+        high.written(now, a, rest - 1).unwrap();
+        assert!(high.prepare(now, a, &mut bytes, |_, _| panic!()).is_err());
+        assert_eq!(high.live(), None);
+        assert_eq!(high.poll(), None);
+        // The accept was at zero and the open was at one.
+        let deadline = Time(settings().link.handshake);
+        assert_eq!(high.deadline(), Some(deadline));
+        if finish {
+            high.written(deadline, a, 1).unwrap();
+            assert!(matches!(high.poll(), Some(Event::Live(path, _)) if path == a));
+            assert!(high.open(deadline).is_ok());
+        } else {
+            high.tick(deadline, 0).unwrap();
+            assert_eq!(high.poll(), Some(Event::Close(a)));
+            assert!(high.written(deadline, a, 1).is_err());
+            assert_eq!(high.live(), None);
+        }
+    }
+}
+
+// #3546.2. Keep the entire valid inner OPEN but route it to another
+// channel in the outer frame. Neither an Opened nor an ACCEPT may escape.
+#[test]
+fn frame_channel_must_agree_before_admission() {
+    let mut pair = Pair::new(1, carrier());
+    pair.run(20);
+    let a = pair.connected();
+    let now = pair.net.now();
+    let [sender, receiver] = &mut pair.peers;
+    let id = sender.open(now);
+    let mut bytes = [0; BLOCK];
+    let n = sender
+        .session
+        .write(now, a, &mut bytes, |_, _| panic!())
+        .unwrap();
+    // Read the independent frame head after the two handshake records.
+    // Channel follows version, kind and session in the v1 header (#3529).
+    assert_eq!(&bytes[10..18], &id.0.to_be_bytes());
+    assert_eq!(mux::record_channel(&bytes[frame::HEADER_LEN..n]), Ok(id));
+    bytes[10..18].copy_from_slice(&(id.0 + 2).to_be_bytes());
+    assert_eq!(
+        receiver.session.read(now, a, &bytes[..n], |_| panic!()),
+        Err(hgl_net::Error::Malformed("record channel"))
+    );
+    receiver.actions(&mut pair.net);
+    assert!(receiver.ends.is_empty());
+    assert!(receiver.session.live().is_none());
+}
+
+// #3530.2 and #3546.2. Return credit after each copy, release only on
+// Last. Reuse the same slot and abort mid-frame on the second transfer.
+fn sized(seed: u64) {
+    let mut pair = Pair::new(seed, carrier());
+    pair.run(20);
+    let a = pair.connected();
+    let now = pair.net.now();
+    let sender = &mut pair.peers[0];
+    let id = sender.session.open_sized(now).unwrap();
+    sender.streams.insert(id, Stream::default());
+    pair.run(12);
+    let size = 2 * settings().mux.window + 1 + seed as u32 % 125;
+    let offer = mux::Offer {
+        size: mux::Size {
+            encoded: size,
+            decoded: size,
+        },
+        reply: None,
+    };
+    for round in 0..2 {
+        let now = pair.net.now();
+        let sender = &mut pair.peers[0];
+        assert!(sender.streams[&id].accepted);
+        assert_eq!(sender.streams[&id].released, round);
+        sender.session.offer(now, id, offer).unwrap();
+        assert!(sender.session.ready(now, id).is_err());
+        pair.run(12);
+        assert!(pair.peers[0].streams[&id].granted);
+        pair.peers[0].send(pair.net.now(), id, size as usize);
+        if round == 0 {
+            pair.run(130);
+            assert_eq!(pair.peers[1].streams[&id].complete, size as usize);
+        } else {
+            pair.run(7);
+            let submitted = pair.peers[0].streams[&id].sent;
+            assert!(submitted > size as usize && submitted < 2 * size as usize);
+            let payload = [seed as u8; mux::ABORT_BYTES];
+            pair.peers[0]
+                .session
+                .abort(pair.net.now(), id, payload)
+                .unwrap();
+            pair.run(30);
+            assert_eq!(
+                pair.peers[1].aborted,
+                [(id, payload, size as usize, submitted)]
+            );
+            assert_eq!(pair.connected(), a);
+            assert!(pair.peers.iter().all(|p| p.streams.is_empty()));
+        }
+    }
+}
+
+#[test]
+fn sized_transfers_cross_windows_and_abort_in_order() {
+    replay(sized);
+}
+
+// #3546.5. A stalled carrier holds a complete staged frame past S. The
+// write that resumes it must start a fresh interval even after tick.
+#[test]
+fn staged_open_does_not_reset_the_idle_timer() {
+    let mut pair = Pair::new(0, carrier());
+    pair.run(20);
+    let a = pair.connected();
+    let now = pair.net.now();
+    let peer = &mut pair.peers[0];
+    let due = peer.live_since.unwrap().after(MS * IDLE);
+    peer.open(now);
+    let s = &mut peer.session;
+    let mut buf = [0; BLOCK];
+    let n = s.prepare(now, a, &mut buf, |_, _| panic!()).unwrap();
+    assert_eq!(n, HEADER);
+    assert_eq!(s.deadline(), Some(due));
+    s.tick(due, 0).unwrap();
+    s.written(due, a, 1).unwrap();
+    assert_eq!(s.deadline(), Some(due.after(MS * IDLE)));
+    let resumed = due.after(MS);
+    s.written(resumed, a, n - 1).unwrap();
+    assert_eq!(s.write(resumed, a, &mut buf, |_, _| panic!()), Ok(0));
+    assert_eq!(s.deadline(), Some(resumed.after(MS * IDLE)));
 }
