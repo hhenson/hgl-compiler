@@ -39,6 +39,7 @@ analyser: partial
 lowering: partial
 
 - Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
+- Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016).
 - Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
 
 hgraph: partial
@@ -62,6 +63,10 @@ hgraph: partial
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
   and again at the start of a nested graph's body (#2538). The pinned catalogue has no row for
   the code yet.
+- A result-bearing child-hosting operator (`if`, `switch`, `capture`, `map`, `reduce`) whose
+  child has `holds_sink` receives one passive no-output reader (`hglrt::keep`) in its
+  enclosing graph so its sinks and kept child results run even when nothing reads the host's
+  result; a host whose children hold no sink gets nothing (hgl_spec#643, #3016).
 - Left: `atomic<V>?` is not written as a temporal value, constant or not, and a tuple's
   connection is not widened to a `T?` parameter (#2501).
 

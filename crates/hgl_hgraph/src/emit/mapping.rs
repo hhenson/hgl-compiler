@@ -314,6 +314,14 @@ impl Emitter<'_> {
             let named = holds.named(format!("{name}children_"));
             scope.before.push(format!("{named};"));
         }
+        // FN-3: keep a map whose child holds a sink with one passive
+        // no-output reader in the enclosing graph.
+        if map.child.holds_sink {
+            scope.before.push(format!(
+                "::{}::keep({WIRING}, {name}children_);",
+                crate::runtime::NAMESPACE
+            ));
+        }
         publish
     }
 

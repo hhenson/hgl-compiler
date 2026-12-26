@@ -24,6 +24,7 @@ mod service_plans;
 mod service_timing;
 mod services;
 mod simple;
+mod sinks;
 mod types;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.

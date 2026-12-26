@@ -45,6 +45,8 @@ mod callback_lines;
 mod captured_names;
 #[path = "emit/checked_calls.rs"]
 mod checked_calls;
+#[path = "emit/child_sinks.rs"]
+mod child_sinks;
 #[path = "emit/collection_operations.rs"]
 mod collection_operations;
 #[path = "emit/composite_entries.rs"]
