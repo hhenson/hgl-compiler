@@ -1327,6 +1327,33 @@ fn equal_zeros_keep_the_first_type_witness() {
             }
         }
     }
+    // GEN-2d.2, GEN-3c.3: the tuple needs one of its two slots
+    // before it can bind the other. A default must not choose the sign.
+    let pair = "any T in types(Ts) { T == tuple<A, Scaled<f>> }";
+    let zero = "f == 0.0";
+    for (a, b) in [(pair, zero), (zero, pair)] {
+        for (default, extra, args, sibling, expected) in [
+            ("", "", "y", "", 0.0),
+            (" = -0.0", ", x: tuple<str, Scaled<-0.0>>", "y, x", "", 0.0),
+            // If another witness supplies A, the tuple can bind f directly.
+            (
+                "",
+                ", x: tuple<str, Scaled<-0.0>>, z: list<str>",
+                "y, x, z",
+                " && any U in types(Ts) { U == list<A> }",
+                -0.0,
+            ),
+        ] {
+            let pick = format!("pick{}", cases.len());
+            let caller = format!("key{}", cases.len());
+            source.push_str(&format!(
+                "const fn {pick}<A, const f: f64{default}, ...Ts>(xs: ...Ts) -> f64 \
+                 requires {a} && {b}{sibling} => f\n\
+                 const fn {caller}(y: tuple<i64, Scaled<0.0>>{extra}) -> f64 => {pick}({args})\n"
+            ));
+            cases.push((caller, pick, expected));
+        }
+    }
     let checked = module(&source);
     assert!(checked.findings.is_empty(), "{}", checked.report);
     for (caller, pick, expected) in cases {

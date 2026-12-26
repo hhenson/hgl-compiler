@@ -685,6 +685,29 @@ impl Witnesses<'_, '_> {
             .collect()
     }
 
+    /// GEN-2d.2, GEN-3c.3–4, UNIT-13: a plain zero equality waits
+    /// for a type witness to choose the sign. If the pattern still has
+    /// two unknowns, that same equality can supply one before defaults.
+    fn deferred_zero(
+        &self,
+        terms: &[SourceUse],
+        state: &[Option<Argument>],
+    ) -> Option<(usize, Argument)> {
+        let typer = self.typer?;
+        terms
+            .iter()
+            .filter(|term| term.relation())
+            .find_map(|term| {
+                let (slot, value) =
+                    typer.value_equality(self.declaration, self.generics, term, state, &[])?;
+                let value = value?;
+                (state[slot].is_none()
+                    && !self.held.contains(&self.generics[slot].at)
+                    && matches!(&value, Argument::Constant(c) if contains_float_zero(&c.value)))
+                .then_some((slot, value))
+            })
+    }
+
     /// GEN-10b.5: explore in view order and deliver each complete trial
     /// immediately. A strict branch must supply its one unresolved slot.
     fn explore(
@@ -862,6 +885,16 @@ impl Witnesses<'_, '_> {
                         }
                     }
                 }
+            }
+            // Retry only a stalled group. A sibling offer may still
+            // make the type pattern bind the zero directly (GEN-10b.1).
+            if strict.is_none()
+                && other.is_empty()
+                && slots.iter().any(|&i| state[i].is_none())
+                && let Some(binding) = self.deferred_zero(terms, &state)
+            {
+                other.push(binding);
+                unchanged = false;
             }
             let visited = strict.is_none() && unchanged;
             if visited {
