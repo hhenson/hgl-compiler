@@ -106,6 +106,12 @@ export fn accepted_lots(order: atomic<Order>) -> i64 {
     return gate.value
 }
 
+/** Stop accepting orders after the first refusal (ERR-8). */
+fn until_refusal(order: atomic<Order>) -> i64 {
+    let gate = capture{restart: false}(accepted, order)
+    return gate.value
+}
+
 /** The code of each refusal stopped at the capture boundary. */
 export fn refusals(order: atomic<Order>) -> str {
     let gate = capture(accepted, order)
@@ -235,6 +241,11 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
+    assert eval until_refusal(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [3]
 }
 
 test a_capture_reports_each_refusal {

@@ -144,3 +144,17 @@ fn a_capture_labels_each_configuration_of_one_name_apart() {
     // One whose name is its own keeps it.
     assert!(found.contains(&"only"), "{}", lists[0]);
 }
+
+/// ERR-8: the enclosing graph supplies the policy to the boundary.
+#[test]
+fn capture_passes_the_restart_policy_to_the_runtime() {
+    let emitted = written(
+        "module probe.names\n\n\
+         fn price(x: i64) -> i64 => 12 // x\n\
+         fn watch(x: i64, const again: bool) -> i64 =>\n\
+         \x20   capture{restart: again}(price, x).value\n",
+    );
+    assert!(emitted.output.files.iter().any(|file| {
+        file.text.contains("::hglrt::capture_with_restart<") && file.text.contains("again_hgl")
+    }));
+}

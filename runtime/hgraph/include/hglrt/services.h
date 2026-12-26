@@ -776,8 +776,7 @@ struct Designate {
 
 // ---- The nodes of a call -----------------------------------------------------
 
-/// A client of a `request`. Its id is there as it starts, so that a `capture`
-/// that ends its child's first pass leaves the call whole.
+/// A client of a `request`. Each new part joins with its own id (ERR-8).
 struct Client {
     static constexpr auto name = "hgl.service.client";
 
@@ -1005,8 +1004,8 @@ struct Crossed {
 };
 
 /// The adaptor's output as a connection in a child. `Designate` writes a new
-/// reference here itself, as hgraph writes what crosses into a child, so that a
-/// `capture` that ends a pass of the child leaves it following the output.
+/// reference here itself, as hgraph writes what crosses into a child.
+/// A fresh part samples the current designation as it starts (ERR-8).
 template <class S>
 struct Follow {
     static constexpr auto name = "hgl.service.follow";
@@ -1223,6 +1222,14 @@ void serve_request(hgraph::Wiring& wiring, std::string_view name,
 template <class S>
 hgraph::Port<S> feed(hgraph::Wiring& wiring, std::string_view name) {
     detail::Instance& instance = detail::found(name, detail::Kind::feed, typeid(S));
+    // ERR-8, SVC-4: follow the same feed from outside the failed part.
+    for (auto* scope = hglrt::detail::CaptureFeeds::current; scope; scope = scope->outer) {
+        scope->watches.emplace_back([&instance, id = std::string{name}](
+                                        hgraph::Wiring& parent, hglrt::detail::CaptureFeeds::Pulse ticks) {
+            auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance));
+            return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
+        });
+    }
     return detail::follow<S>(wiring, instance, detail::in_child(wiring, name, instance));
 }
 

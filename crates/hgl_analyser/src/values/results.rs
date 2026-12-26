@@ -54,10 +54,7 @@ impl<'a> Typer<'a> {
             "err" => self.tagged(false, name, application, expected, fit),
             "is_ok" => self.tag_test(true, name, application),
             "is_err" => self.tag_test(false, name, application),
-            "capture" => {
-                self.reject_options(name, application);
-                self.capture(application)
-            }
+            "capture" => self.capture(application),
             _ => return None,
         })
     }
@@ -496,6 +493,19 @@ impl<'a> Typer<'a> {
             );
             return self.unread_call(&application.retain());
         }
+        // ERR-8: the parser admits just one option, named restart.
+        let restart = application.inputs().iter().find_map(|input| {
+            if !matches!(input.role, crate::body::terms::Role::Configuration(_)) {
+                return None;
+            }
+            let option = application.child_use(input.value)?;
+            let value = self.expression_use(option, Some(&BOOL));
+            Some(Box::new(self.fit(
+                value,
+                &BOOL,
+                "the restart option of `capture`",
+            )))
+        });
         // "It names a callable": the first argument, by position.
         let first = application.arguments().next();
         let Some((label, callable)) = first else {
@@ -594,7 +604,7 @@ impl<'a> Typer<'a> {
         }
         self.check_capture_phase(&call, self.category(&call), Some(callee.text.as_ref()));
         self.retain_read(super::Read::Capture, at, application);
-        (ExprKind::Capture(Box::new(call)), Type::Unknown)
+        (ExprKind::Capture(Box::new(call), restart), Type::Unknown)
     }
 
     /// ERR-7: capture cannot cover a call that does only wiring-time work.
@@ -648,7 +658,7 @@ impl<'a> Typer<'a> {
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
             | ExprKind::DeferredPresent(local) => self.flow.captures().get(local).cloned(),
-            ExprKind::Capture(call) => {
+            ExprKind::Capture(call, _) => {
                 Some(captured_output(self.env.program, self.flow.locals(), call))
             }
             _ => None,
@@ -662,7 +672,7 @@ impl<'a> Typer<'a> {
         if self.capture_of(value).is_none() {
             return;
         }
-        let call = matches!(value.kind, ExprKind::Capture(_));
+        let call = matches!(value.kind, ExprKind::Capture(_, _));
         let stands = holding.is_some_and(|place| match place {
             CapturePlace::Call(at) => call && at == value.at,
             CapturePlace::Projected(at) => at == value.at,

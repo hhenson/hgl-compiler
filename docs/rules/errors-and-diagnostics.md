@@ -164,14 +164,24 @@ hgraph: partial
 
 ## ERR-8
 
+parser: done
+
+- Only `restart` is accepted in the optional braces after `capture`.
+
+analyser: done
+
+- The option takes a wiring-time bool.
+
+lowering: done
+
+- The boundary evaluates the option before the arguments of the covered call.
+
 hgraph: partial
 
-- The capture emits the original failure event. The child stays live for later work, with its state.
-  Start and stop failures escape; re-raising preserves the first provenance.
-- Left: The captured part does not end. Its nodes are to stop in the cycle of
-  the failure, and the next tick of an input is to start a new part with fresh
-  state (conditions 1 and 3); `capture{restart: false}` starts none
-  (condition 4).
+- The failure ends the part in that cycle. A selector in the enclosing graph
+  starts a fresh part on the next input tick unless restart is disabled.
+  A parent node retains both outputs. A feed read inside contributes a tick too.
+- Start and stop failures must escape even through nested boundaries (#2079).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 

@@ -550,7 +550,7 @@ fn a_capture_is_read_through_two_connections() {
     else {
         panic!("`captured_value` begins with a `let`");
     };
-    let ExprKind::Capture(call) = &seen.kind else {
+    let ExprKind::Capture(call, _) = &seen.kind else {
         panic!("the `let` holds a capture, and this is {:?}", seen.kind);
     };
     let ExprKind::Call { arguments, .. } = &call.kind else {
@@ -1359,7 +1359,7 @@ fn nested_capture_recovery_preserves_deferred_operator() {
     else {
         panic!("`composed` begins with a `let`");
     };
-    let ExprKind::Capture(op) = &seen.kind else {
+    let ExprKind::Capture(op, _) = &seen.kind else {
         panic!("the `let` holds a capture");
     };
     let ExprKind::Call {
@@ -1638,4 +1638,29 @@ fn a_whole_capture_is_a_value_of_no_place() {
         "fn admitted() -> str => wrapper(1)\n",
     ));
     assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+}
+
+/// ERR-8, FN-3: the policy is the boundary's own wiring-time bool.
+#[test]
+fn capture_restart_option() {
+    for (option, expected) in [
+        ("restart", None),
+        ("false", None),
+        ("1", Some("type.mismatch")),
+        ("open", Some("connection.as_constant")),
+    ] {
+        let checked = module(&format!(
+            "fn share(x: i64) -> i64 {{ when {{ return 12 // x }} }}\n\
+             fn watch(x: i64, open: bool, const restart: bool) -> i64 {{\n\
+             let seen = capture{{restart: {option}}}(share, x)\n\
+             return seen.value\n}}\n"
+        ));
+        let reports = checked.summary();
+        if let Some(code) = expected {
+            assert_eq!(reports.len(), 1, "{}", checked.report);
+            assert!(reports[0].contains(code), "{}", checked.report);
+        } else {
+            assert_eq!(reports, NONE, "{}", checked.report);
+        }
+    }
 }

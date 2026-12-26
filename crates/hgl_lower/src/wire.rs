@@ -339,7 +339,7 @@ pub(crate) fn statement(
             };
             let declared = &site.locals[*local];
             // ERR-7: decide before an empty block is stripped from its tail.
-            declares = Some(if matches!(value.kind, ExprKind::Capture(_)) {
+            declares = Some(if matches!(value.kind, ExprKind::Capture(_, _)) {
                 Declaration::Capture
             } else {
                 Declaration::Local(declared.kind)
@@ -698,14 +698,14 @@ impl<'a, 'p> Builder<'a, 'p> {
             | ExprKind::Pairs(_) => self
                 .made(expr)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
-            ExprKind::Capture(call) => self.capture(expr, call),
+            ExprKind::Capture(call, restart) => self.capture(expr, call, restart.as_deref()),
             ExprKind::Receive { form, call, .. } => self.receive(expr, *form, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {
                     ExprKind::Local(id) | ExprKind::Narrowed(id) if (site.is_connection)(id) => {
                         Operand::Local { local: id }
                     }
-                    ExprKind::Capture(_) => self.port(capture)?,
+                    ExprKind::Capture(_, _) => self.port(capture)?,
                     _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
                 };
                 Ok(self.push(

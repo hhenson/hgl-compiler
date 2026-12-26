@@ -287,6 +287,12 @@ impl Parser<'_> {
     /// configuration (EXPR-10), and a run's, written the same way after
     /// `eval` or `run` and after `run_config` in an `inject` (RUN-6).
     pub(crate) fn configuration(&mut self) {
+        self.configuration_entries(false);
+    }
+
+    /// ERR-8, LEX-10: only the bare capture form reserves this option.
+    fn configuration_entries(&mut self, capture: bool) {
+        let mut first = true;
         self.start(OperatorConfig);
         if self.nth(1) == RBrace {
             self.error(
@@ -302,6 +308,10 @@ impl Parser<'_> {
                 if !(parser.at_member_name() && parser.nth(1) == Colon) {
                     return;
                 }
+                if capture && (!first || !parser.at_word("restart")) {
+                    parser.error("capture takes one option named `restart`", "ERR-8", None);
+                }
+                first = false;
                 parser.start(ConfigArg);
                 parser.bump();
                 parser.bump();
@@ -371,8 +381,12 @@ impl Parser<'_> {
 
     /// Reports the opening parenthesis as the token expected after configuration.
     fn call_suffix(&mut self) {
+        self.configured_suffix(false);
+    }
+
+    fn configured_suffix(&mut self, capture: bool) {
         if self.call_configuration_ahead() {
-            self.configuration();
+            self.configuration_entries(capture);
         }
         if self.at(LParen) && !self.nl() {
             self.attached(Bracket::Call);
@@ -385,6 +399,7 @@ impl Parser<'_> {
     fn postfix_expr(&mut self) -> bool {
         let mark = self.mark();
         let start = self.position;
+        let capture = self.at_word("capture");
         let mut bare_fn = self.primary_expr();
         if self.position == start {
             // No operand, so nothing for a suffix to apply to.
@@ -414,7 +429,7 @@ impl Parser<'_> {
                 bare_fn = false;
             }
             match kind {
-                CallExpr => self.call_suffix(),
+                CallExpr => self.configured_suffix(capture && self.position == start + 1),
                 IndexExpr => {
                     self.attached(Bracket::Index);
                     if self.index_suffix().is_some() {

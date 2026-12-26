@@ -137,7 +137,7 @@ test no_change_after_a_pause_leaves_the_alarm {
         == ["valid", _, "loss", "alarm"]
 }
 
-# ERR-8: an evaluation that fails has seen its inputs' change.
+# ERR-8: a new part samples the permit even if the old one passivated it.
 fn guarded(xs: list<i64>, permit: i64, spare: i64) -> bool
     expect permit == 1 raises "review.closed"
 {
@@ -159,12 +159,12 @@ test loss_after_a_failed_gain {
         spare: [1, _, _],
     ) == [false, _, false]
 }
-test failed_loss_is_seen_once {
+test a_new_permit_restarts_after_loss {
     assert eval guard_code(
         xs: [[1], delta<list<i64>>(removed: {0,}), delta<list<i64>>(size_modified: 3)],
         permit: [1, 0, 0],
         spare: [1, _, _],
-    ) == [_, "review.closed", _]
+    ) == [_, "review.closed", "review.closed"]
 }
 
 # FN-16: a node that follows what its `ref` result designates.

@@ -32,6 +32,9 @@ using hglrt_test::replayed;
 /// if value < 0 { fail }; return count } }`: counts its evaluations, and
 /// fails on a negative input after it counted it.
 struct Attempt {
+    inline static std::vector<datetime> stops;
+    static void stop(hgraph::DateTime now) { stops.push_back(now); }
+
     static constexpr auto name = "test::attempt";
 
     static void start(hgraph::State<i64> state) { state.set(i64{0}); }
@@ -90,21 +93,34 @@ struct Observe {
 
 TEST_CASE("a capture gives the call's value and ticks its error with each failure (ERR-7, ERR-8)") {
     seen.clear();
+    Attempt::stops.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto boundary =
             hglrt::capture<CapturedAttempt>(wiring, replayed(wiring, Dense<i64>{5, -3, std::nullopt, 7}));
         hgraph::wire<Observe>(wiring, hglrt::captured_value(boundary), hglrt::captured_error(boundary));
     });
-    // ERR-7: "before failure the stream is invalid, and later success leaves
-    // its retained error valid but unmodified". ERR-8: "The child remains
-    // live for future ordinary work": the failing attempt was counted, and
-    // the next counts on from it; nothing wakes the child in a cycle with no
-    // input.
+    // ERR-8: the first part stops on failure. Its successor starts at
+    // the next publication, with a fresh count and the old error held.
+    REQUIRE(Attempt::stops.size() == 2);
+    CHECK(Attempt::stops.front() == start + 1us);
     CHECK(seen == std::vector<Seen>{
                       {start, 1, false, std::nullopt},
                       {start + 1us, std::nullopt, true, "numeric.out_of_range"},
-                      {start + 3us, 3, true, std::nullopt},
+                      {start + 3us, 1, true, std::nullopt},
                   });
+}
+
+TEST_CASE("restart false ends only this capture on its first failure (ERR-8)") {
+    seen.clear();
+    Attempt::stops.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto boundary = hglrt::capture_with_restart<CapturedAttempt>(
+            wiring, false, replayed(wiring, Dense<i64>{5, -3, 7, -4}));
+        hgraph::wire<Observe>(wiring, hglrt::captured_value(boundary), hglrt::captured_error(boundary));
+    });
+    CHECK(Attempt::stops == std::vector<datetime>{start + 1us});
+    CHECK(seen == std::vector<Seen>{{start, 1, false, std::nullopt},
+                                    {start + 1us, std::nullopt, true, "numeric.out_of_range"}});
 }
 
 std::vector<hglrt::error> errors;
@@ -190,6 +206,38 @@ TEST_CASE("a failure of a start escapes a capture (ERR-8)") {
     }
     REQUIRE(escaped.has_value());
     CHECK(escaped->code == "numeric.division_by_zero");
+}
+
+struct BadStop {
+    static constexpr auto name = "test::bad_stop";
+    static void eval(hgraph::DateTime) {}
+    static void stop() { hglrt::fail(hglrt::codes::division_by_zero, "teardown"); }
+};
+
+struct CapturedStop {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        const auto result = hgraph::wire<Attempt>(wiring, value);
+        hgraph::wire<BadStop>(wiring);
+        return result;
+    }
+};
+
+TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-8, ERR-17)") {
+    Attempt::stops.clear();
+    errors.clear();
+    std::optional<hglrt::error> escaped;
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            const auto boundary = hglrt::capture<CapturedStop>(wiring, replayed(wiring, Dense<i64>{-1, 2}));
+            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+        });
+    } catch (const std::exception& failure) {
+        escaped = hglrt::carried_error(failure);
+    }
+    REQUIRE(escaped.has_value());
+    CHECK(escaped->code == "numeric.division_by_zero");
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+    CHECK(errors.empty());
 }
 
 using Book = hglrt::dict<hglrt::str, i64>;

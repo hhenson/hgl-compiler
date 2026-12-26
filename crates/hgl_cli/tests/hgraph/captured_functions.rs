@@ -112,8 +112,195 @@ fn gate(sel: i64, a: i64, permit: i64) -> str {
     return watched(fn(p) => checked(target, p), permit)
 }
 
+# ERR-8, END-10: payload and clear must not recreate a failed sink.
+fn fail_on_designation(ref target: i64) {
+    state value: i64 = 0
+    when modified(target) {
+        let failure: result<i64, error> = err(error(message: "designated"))
+        value = failure
+    }
+}
+fn observed(sel: i64, x: i64) -> str =>
+    capture(fail_on_designation, designate(sel, x)).error.message
+
 test captured_reference {
+    assert eval observed([1, _, 2, _, 1], [_, 7, _, 9]) == ["designated", _, _, _, "designated"]
     assert eval gate([0, 1, _, 2, 1], [_, _, 7, _, 9], [1, 1, 1, 0, 1]) == [_, _, _, "gate.closed", _]
+}
+
+# ERR-8: the option belongs to the boundary, including when it is a parameter.
+fn counted(x: i64, n: i64) -> i64 {
+    state count: i64 = 0
+    when {
+        count += 1
+        return count * 100 + 12 // x + n
+    }
+}
+fn policy(x: i64, n: i64, const restart: bool) -> i64 =>
+    capture{restart: restart}(counted, x, n).value
+fn once(x: i64) -> i64 => capture{restart: false}(node, x).value
+fn keyed(xs: dict<str, i64>) -> dict<str, i64> => map(once, xs)
+
+fn once_in_branch(on: bool, x: i64) -> i64 => if on { once(x) } else { -1 }
+
+test restart_policy {
+    assert eval once_in_branch([true, _, _, false, true], [2, 0, 5]) == [5, _, _, -1, 2]
+    assert eval policy([2, 0, _, _, 3], [1, 2, _, 3], true) == [107, _, _, _, 107]
+    assert eval policy([2, 0, _, _, 3], [1, 2, _, 3], false) == [107]
+    assert eval keyed([["a": 2, "b": 5], delta<dict<str, i64>>(updated: ["a": 0]),
+        delta<dict<str, i64>>(updated: ["a": 5, "b": 2])]) ==
+        [["a": 5, "b": 2], _, delta<dict<str, i64>>(updated: ["b": 5])]
+}
+
+# ERR-8, ERR-4: the three Core regressions in captured_failures,
+# capture_progress and error_provenance, with the new lifetime expectations.
+const fn checked_attempt(value: i64, attempt: i64) -> result<i64, error> {
+    if value < 0 { return err(error(message: "negative input")) }
+    return ok(attempt)
+}
+
+fn attempt_number(value: i64) -> i64 {
+    state attempt: i64 = 0
+    when {
+        attempt += 1
+        return checked_attempt(value, attempt)
+    }
+}
+
+fn successful_attempts(value: i64) -> i64 {
+    let boundary = capture(attempt_number, value)
+    return boundary.value
+}
+
+fn publish_before_dividing(const d: i64, const move_wake: bool) -> i64 {
+    inject scheduler, out
+    start {
+        schedule(scheduler, 1us, tag: "first")
+        schedule(scheduler, 3us, tag: "next")
+    }
+    when scheduled() {
+        if scheduler.is_scheduled {
+            if move_wake { schedule(scheduler, 4us, tag: "next") }
+            out = 6
+            out = 7
+            return 12 // d
+        }
+        return 8
+    }
+}
+
+fn describe_pass(x: i64, failure: error) -> str {
+    when valid([]) {
+        if modified(failure) {
+            if failure.code == "numeric.division_by_zero" && modified(x) && x == 7 {
+                return "7 and failure"
+            }
+            return "unexpected failure"
+        }
+        if modified(x) {
+            if valid(failure) && x == 8 { return "8 after failure" }
+            return convert<str>(x)
+        }
+        return "no change"
+    }
+}
+
+fn watch_pass(const d: i64, const move_wake: bool) -> str {
+    let c = capture(publish_before_dividing, d, move_wake)
+    return describe_pass(c.value, c.error)
+}
+
+fn forward_or_raise_again(first: error, repeat: bool) -> error {
+    when modified(first) && valid(first) { return first }
+    when modified(repeat) && valid(first) {
+        let failure: result<error, error> = err(first)
+        return failure
+    }
+}
+
+fn handled_inside(value: i64, repeat: bool) -> error {
+    let inner = capture(attempt_number, value)
+    return forward_or_raise_again(inner.error, repeat)
+}
+
+fn original_time(first: error, repeated: error) -> datetime? {
+    when modified(repeated) && valid(first, repeated) {
+        let original = first.context
+        let again = repeated.context
+        if original == null || again == null { return null }
+        if original.node != again.node { return null }
+        if original.phase != "evaluate" || again.phase != "evaluate" { return null }
+        if original.evaluation_time != again.evaluation_time { return null }
+        return again.evaluation_time
+    }
+}
+
+fn time_at_outer_boundary(value: i64, repeat: bool) -> datetime? {
+    let outer = capture(handled_inside, value, repeat)
+    return original_time(outer.value, outer.error)
+}
+
+test fresh_parts {
+    assert eval successful_attempts(value: [8, -1, _, 9]) == [1, _, _, 1]
+    assert eval watch_pass(d: 0, move_wake: false) == [_, "7 and failure"]
+    assert eval watch_pass(d: 0, move_wake: true) == [_, "7 and failure"]
+    let first_failure = earliest_start + 1us
+    assert eval time_at_outer_boundary(value: [8, -1], repeat: [_, _, _, true, _, true]) ==
+        [_, _, _, first_failure]
+    assert eval time_at_outer_boundary(value: [8, -1], repeat: [_, _, _, true, _, true, _, true]) ==
+        [_, _, _, first_failure, _, _, _, earliest_start + 5us]
+}
+
+# SOURCE-3, ERR-8: examples.closing_prices.
+fn price_at(x: i64) -> i64 {
+    when { return 12 // x }
+}
+fn close_at(const t: datetime) -> i64 {
+    yield t + 3us: 7
+    yield t + 5us: 8
+}
+fn session(x: i64, const t: datetime) -> i64 {
+    let p = price_at(x)
+    return if p > 0 { close_at(t) } else { -1 }
+}
+fn status(value: i64, problem: error) -> i64 {
+    when modified(problem) && valid(problem) {
+        if modified(value) { return -9 }
+        if problem.code == "numeric.division_by_zero" { return 0 }
+        return -8
+    }
+    when modified(value) && valid(value) { return value }
+}
+fn day(x: i64, const t: datetime) -> i64 {
+    let c = capture(session, x, t)
+    return status(c.value, c.error)
+}
+fn stamped(const t: datetime) -> i64 {
+    inject clock
+    {
+        yield t + 3us: 7
+        let at = clock.evaluation_time
+        if at == t + 3us { yield t + 5us: 3 }
+        else if at == t + 4us { yield t + 5us: 4 }
+        else { yield t + 5us: 5 }
+    }
+}
+
+fn timed(x: i64, const t: datetime) -> i64 {
+    let p = price_at(x)
+    return if p > 0 { stamped(t) } else { -1 }
+}
+fn restarted(x: i64, const t: datetime) -> i64 {
+    let c = capture{restart: true}(timed, x, t)
+    return status(c.value, c.error)
+}
+
+test source_restart {
+    assert eval day([2, _, _, _, 0], earliest_start) == [_, _, _, 7, 0]
+    assert eval day([2, _, _, 0, 2], earliest_start) == [_, _, _, 0, _, 8]
+    assert eval restarted([2, _, _, 0, 2], earliest_start) == [_, _, _, 0, _, 4]
+    assert eval restarted([2, _, _, 0, _, 2], earliest_start) == [_, _, _, 0, _, 5]
+    assert eval restarted([2, _, _, 0], earliest_start) == [_, _, _, 0]
 }
 "#;
 
@@ -131,7 +318,7 @@ fn captured_function_parameters_run_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 22 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

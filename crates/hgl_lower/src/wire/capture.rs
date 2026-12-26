@@ -17,6 +17,8 @@ use std::rc::Rc;
 /// ERR-7: the arguments in the enclosing graph, and the work inside.
 #[derive(Debug, Clone)]
 pub struct Capture {
+    /// ERR-8: evaluated once in the parent. Omission enables restart.
+    pub restart: Option<Operand>,
     /// The called declaration, including a native candidate (NATIVE-7).
     /// An anonymous function has none (FN-17).
     pub origin: Option<(usize, usize)>,
@@ -54,7 +56,13 @@ pub enum CaptureSource {
 }
 
 impl Builder<'_, '_> {
-    pub(super) fn capture(&mut self, value: &Expr, call: &Expr) -> Result<Operand, Unwritten> {
+    pub(super) fn capture(
+        &mut self,
+        value: &Expr,
+        call: &Expr,
+        restart: Option<&Expr>,
+    ) -> Result<Operand, Unwritten> {
+        let restart = restart.map(|option| self.ordinary(option));
         let unknown = || Unwritten::new(value.at, &reasons::CAPTURE_FORM);
         let ExprKind::Call {
             callee, arguments, ..
@@ -222,6 +230,7 @@ impl Builder<'_, '_> {
             holds_sink: false,
         };
         let capture = Box::new(Capture {
+            restart,
             origin,
             inputs,
             child,

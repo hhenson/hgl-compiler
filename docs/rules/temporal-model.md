@@ -409,11 +409,9 @@ hgraph: done
 - hgraph reports the loss of a scalar cleared in place alone. A node that asks
   what woke it reads every other loss from what its input's data or binding did
   in the cycle: a collection's, a removed key's, a designation's
-  (`hglrt::LossWatch`, #1708). So it sees one after a cycle that another node's
-  failure ended before it (ERR-8), and none of what a producer lost in the cycle
-  the node started in (CTRL-2). Where the data does not say, the validity the
-  node kept as its last evaluation ended does; after a failure since, the node
-  may have missed a cycle, and hgraph's wake is taken for a loss (#2138).
+  (`hglrt::LossWatch`, #1708). A fresh node sees no loss from before its
+  start, including on restart after a captured failure (CTRL-2, ERR-8).
+  A loss by itself cannot restart the captured part.
   Such a node asks its required inputs' validity in `eval`, so a value lost or
   given while another input holds it back is known there (TIME-4).
 

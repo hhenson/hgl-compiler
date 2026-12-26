@@ -1415,8 +1415,8 @@ pub enum ExprKind {
     /// inside it the binding's own.
     ProvedStruct(Box<Expr>),
     /// `capture(callable, args...)`: a temporal error boundary around
-    /// the call it holds (ERR-7).
-    Capture(Box<Expr>),
+    /// the call it holds (ERR-7) and its optional restart expression (ERR-8).
+    Capture(Box<Expr>, Option<Box<Expr>>),
     /// `seen.value` or `seen.error`: one of the two connections a
     /// capture is read through (ERR-7).
     Captured {
@@ -2599,6 +2599,12 @@ impl Expr {
                 }
                 right.walk_nodes_at(child, visit)?;
             }
+            ExprKind::Capture(call, restart) => {
+                if let Some(value) = restart {
+                    value.walk_nodes_at(child, visit)?;
+                }
+                call.walk_nodes_at(child, visit)?;
+            }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
             | ExprKind::ParentList(inner)
@@ -2616,7 +2622,6 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture(inner)
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)
@@ -2793,6 +2798,12 @@ impl Expr {
                 }
                 right.walk_nodes_mut(visit);
             }
+            ExprKind::Capture(call, restart) => {
+                if let Some(value) = restart {
+                    value.walk_nodes_mut(visit);
+                }
+                call.walk_nodes_mut(visit);
+            }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
             | ExprKind::ParentList(inner)
@@ -2810,7 +2821,6 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture(inner)
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)

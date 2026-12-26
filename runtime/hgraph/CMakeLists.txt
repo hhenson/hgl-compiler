@@ -236,6 +236,7 @@ add_library(hglrt SHARED
     src/buffer_pool.cpp
     src/bytes.cpp
     src/capabilities.cpp
+    src/capture.cpp
     src/channels.cpp
     src/checked.cpp
     src/collections.cpp

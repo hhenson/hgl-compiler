@@ -672,6 +672,8 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
 }
 
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
+    // ERR-8: rank the clients themselves, before the node retaining their result.
+    child = hglrt::detail::capture_host(child);
     const auto set = detail::composing();
     const auto held = set ? std::exchange(set->in_children, {}) : decltype(set->in_children){};
     for (const auto& [name, place] : names) {
