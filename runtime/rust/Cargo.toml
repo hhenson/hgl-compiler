@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[dependencies]
+hgl_value_rules.workspace = true
+
 # The workspace's lints, written out: it forbids `unsafe`, and a crate cannot
 # loosen a `forbid` that it inherits. Here it is denied outside the frame code
 # and the code that establishes which types can lie in frames.

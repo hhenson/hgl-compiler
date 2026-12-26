@@ -424,6 +424,7 @@ dependencies = [
  "hgl_runner",
  "hgl_source",
  "hgl_targets",
+ "nix",
  "pulldown-cmark",
  "serde_json",
  "shlex",
@@ -476,6 +477,9 @@ dependencies = [
 [[package]]
 name = "hgl_engine"
 version = "2026.12.15"
+dependencies = [
+ "hgl_value_rules",
+]
 
 [[package]]
 name = "hgl_fetch"
