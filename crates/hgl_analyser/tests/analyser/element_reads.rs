@@ -355,21 +355,32 @@ const fn partial(xs: list<i64>?) -> bool => getitem_<list<i64>?>(xs, 0) #! type/
 /// GEN-7, GEN-8: the same checks apply after a graph's arguments settle.
 #[test]
 fn settled_written_index_types() {
-    for (rows, types, finding) in [
-        ("list<i64>", "list<i64>, T, i64", ""),
+    // EXPR-1/2: grouping can disappear from either argument in typed IR.
+    for (rows, types, operands, finding) in [
+        ("list<i64>", "list<i64>, T, i64", "chosen, 0", ""),
+        ("list<i64>", "list<i64>", "(chosen), 0", ""),
+        (
+            "list<i64>",
+            "list<i64>",
+            "key: (0), container: (chosen)",
+            "",
+        ),
         (
             "list<i64>",
             "list<i64>, str, i64",
+            "chosen, 0",
             "#! type/type.mismatch EXPR-5",
         ),
         (
             "list<i64>",
             "list<i64>, T, bool",
+            "chosen, 0",
             "#! type/type.mismatch EXPR-5",
         ),
         (
             "result<list<i64>, error>",
             "result<list<i64>, error>, i64, i64",
+            "chosen, 0",
             "",
         ),
     ] {
@@ -380,7 +391,7 @@ impl const fn predicate<T>(input: T) -> bool => true
 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
 fn read<T>(const input: T, const rows: {rows}) -> i64 {{
     let chosen = if predicate(input) {{ rows }}
-    return getitem_<{types}>(chosen, 0)
+    return getitem_<{types}>({operands})
 }}
 fn used(const rows: {rows}) -> i64 => read(1, rows) {finding}
 "#
@@ -434,9 +445,9 @@ fn growing(xs: list<i64>) -> i64 {
 /// settles after selection, even when the destination accepts it.
 #[test]
 fn written_projection_after_selection() {
-    for (field, element, finding) in [
-        ("atomic<Inner>", "T", ""),
-        ("Inner", "bool", "#! type/type.mismatch EXPR-5"),
+    for (field, finding) in [
+        ("atomic<Inner>", ""),
+        ("Inner", "#! type/type.mismatch EXPR-5"),
     ] {
         let source = format!(
             r#"module m
@@ -450,14 +461,38 @@ fn read_holder<T>(const input: T) -> atomic<Inner> {{
     return getattr_<Holder, {field}>(built, "inner")
 }}
 fn connection() -> atomic<Inner> => read_holder(1) {finding}
+"#
+        );
+        marked(&[("m.hgl", &source)]);
+    }
+}
+
+/// GEN-7 D1, GEN-8, EXPR-8, IDX-3: the tuple fixes position zero
+/// even without a call. Only an undecided comparison waits for selection.
+#[test]
+fn written_tuple_result_type() {
+    let mismatch = "#! type/type.mismatch EXPR-5";
+    for (element, finding, use_read) in [
+        ("bool", mismatch, ""),
+        ("bool", mismatch, "fn used() -> i64 => read(1)"),
+        ("list<T>", mismatch, ""),
+        ("T", "", "fn used() -> i64 => read(1)"),
+        (
+            "T",
+            "",
+            r#"fn used() -> i64 => read("s") #! type/type.mismatch EXPR-5"#,
+        ),
+    ] {
+        let source = format!(
+            r#"module m
 operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => true
 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
 fn read<T>(const input: T) -> i64 {{
     let chosen = if predicate(input) {{ 1 }}
-    return getitem_<tuple<i64, i64>, i64, {element}>((chosen, 2), 0)
+    return getitem_<tuple<i64, i64>, i64, {element}>((chosen, 2), 0) {finding}
 }}
-fn used() -> i64 => read(1) {finding}
+{use_read}
 "#
         );
         marked(&[("m.hgl", &source)]);
@@ -563,6 +598,22 @@ fn guarded<T>(const input: T) -> i64 {
     return 0
 }
 fn ordinary() -> i64 => guarded("s") #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}
+
+/// GEN-2b/e, EXPR-5: the written owner supplies the expected result of
+/// a constructor or a generic call, including the integer literal inside.
+#[test]
+fn contextual_projection_calls() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Box<T> { item: T }
+const fn singleton<T>(x: T) -> list<T> => [x]
+const fn field() -> f64 => getattr_<Box<f64>, f64>(Box(item: 1), "item")
+const fn item() -> f64 => getitem_<list<f64>>(singleton(1), 0)
+const fn wrong() -> f64 => getitem_<list<f64>>(singleton("bad"), 0) #! type/type.mismatch EXPR-5
 "#,
     )]);
 }

@@ -31,6 +31,8 @@ test brackets_say_the_types {
     let limits = Limits(sizes: ["a": 1])
     let sizes: dict<str, i64> = limits.sizes
     assert sizes == ["a": 1]
+    let prices = getattr_<Limits<str, f64>>(Limits(sizes: ["a": 1]), "sizes")
+    assert prices["a"] == 1.0
 }
 
 fn started(quote: Quote) -> bool {

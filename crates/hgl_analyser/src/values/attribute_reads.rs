@@ -51,7 +51,13 @@ impl<'a> Typer<'a> {
             let types = self.written_types(call, callee, public, generics);
             let hint = types.as_ref().and_then(|[owner, _]| owner.as_ref());
             let base = self.projection_base_with_hint(value, hint);
-            if !language_member(&base.ty, &read)
+            // ERR-3, GEN-7: a tag test already identifies a result
+            // payload even while the binding's type is unknown. Let
+            // DeferredMember keep the fact and check its category later.
+            let guarded = matches!(&read, MemberName::Field(field)
+                if base.ty == Type::Unknown && self.payload_proven(&base, field));
+            if !guarded
+                && !language_member(&base.ty, &read)
                 && !self.generic_struct(owner_shape(&base.ty), &read)
             {
                 self.take_back(mark, false);
@@ -185,12 +191,15 @@ impl<'a> Typer<'a> {
     ) -> Option<(ExprKind, Type)> {
         let operator = deferred.identity;
         let named = [operator.declaration];
+        // EXPR-1/2: typed operands can lose grouping. Arguments and
+        // contextual flags both follow the written order, even with labels.
         let read = |node: Written<'_>| {
-            let at = node.at();
+            let position = self
+                .supplied(call)
+                .position(|(_, arg)| arg.used == node.used)?;
             arguments
-                .iter()
-                .zip(&deferred.contextual)
-                .find(|(given, _)| given.value.at == at)
+                .get(position)
+                .zip(deferred.contextual.get(position))
         };
         let found = (operator.module, named.as_slice());
         if let Some((public, value, name)) =
@@ -210,19 +219,17 @@ impl<'a> Typer<'a> {
             return None;
         }
         let (given, contextual) = read(key)?;
-        let value = (!contextual).then(|| given.value.clone());
-        if value.is_none() {
+        let key_first = self.key_first(call, key);
+        let (key, value) = if *contextual {
             self.index_instance_locals();
-        }
+            (key, None)
+        } else {
+            // Retain the key's actual operand after EXPR-1 or CTRL-16.
+            let source = self.fitted_operand(Some(key.site()), given.value.at)?;
+            (source, Some(given.value.clone()))
+        };
         let types = self.written_types(call, callee, public, generics);
-        Some(self.projected_index(
-            base,
-            key,
-            value,
-            types,
-            call.at(),
-            self.key_first(call, key),
-        ))
+        Some(self.projected_index(base, key, value, types, call.at(), key_first))
     }
 
     /// GEN-8, GEN-19d: check the types written for the language's read,
@@ -244,7 +251,12 @@ impl<'a> Typer<'a> {
             return unread;
         }
         let (kind, ty) = self.index_of(base, key, value);
-        let (kind, ty) = if self.modes.graph() && pending_tuple_entry(&kind) {
+        // GEN-7 D1, IDX-3: the tuple type can settle V before its
+        // element fits. Defer only a comparison still undecided.
+        let (kind, ty) = if self.modes.graph()
+            && pending_tuple_entry(&kind)
+            && result.as_ref().is_some_and(|v| same_type(v, &ty).is_none())
+        {
             (kind, ty)
         } else {
             self.written_result(result, kind, ty, at)
@@ -545,8 +557,8 @@ impl<'a> Typer<'a> {
 }
 
 /// GEN-7/8, EXPR-8: C gives a tuple literal its target types before
-/// every element has settled. Check V when the instance fits the
-/// selected element to its target. Tuple positions are normalised.
+/// every element has settled. A dependent V still needs checking in
+/// the instance. Tuple positions are normalised.
 pub(super) fn pending_tuple_entry(kind: &ExprKind) -> bool {
     let ExprKind::Index { base, index } = kind else {
         return false;

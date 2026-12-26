@@ -1116,11 +1116,13 @@ fn graph_instances_propagate_settled_atomic_wrappers() {
 /// deferred call. The member keeps the implicit success read.
 #[test]
 fn graph_instances_read_members_of_settled_results() {
-    // IDX-1, GEN-19b/e: all three spellings read Item.text.
+    // EXPR-1/2, IDX-1, GEN-19b/e: each spelling reads Item.text.
     for read in [
         "outcome.text",
         r#"getattr_(outcome, "text")"#,
         r#"getattr_<Item, str>(outcome, "text")"#,
+        r#"getattr_((outcome), "text")"#,
+        r#"getattr_(name: "text", value: (outcome))"#,
     ] {
         let checked = module(
             &concat!(
@@ -3639,7 +3641,7 @@ fn graph_instances_check_settled_tag_tests() {
 /// with the fact at that read, and a temporal tag test gives no fact.
 #[test]
 fn graph_instances_recheck_deferred_result_projections() {
-    let checked = module(concat!(
+    let source = concat!(
         "operator predicate<T>(input: T) -> bool\n",
         "impl const fn predicate<T>(input: T) -> bool => true\n",
         "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
@@ -3669,7 +3671,29 @@ fn graph_instances_recheck_deferred_result_projections() {
         "fn temporal_guarded() -> i64 => temporal_guard(1)\n",
         "fn ordinary_guarded() -> i64 => guarded(\"s\")\n",
         "fn ordinary_wrong_side() -> str => wrong_side(\"s\")\n",
-    ));
+    );
+    // ERR-3, GEN-19b: a written read needs the same lexical fact as a dot.
+    check_result_projections(source);
+    check_result_projections(
+        &source
+            .replace("chosen.value", r#"getattr_(chosen, "value")"#)
+            .replace("chosen.error", r#"getattr_(chosen, "error")"#),
+    );
+    check_result_projections(
+        &source
+            .replace(
+                "chosen.value",
+                r#"getattr_<result<i64, error>, i64>(name: "value", value: (chosen))"#,
+            )
+            .replace(
+                "chosen.error",
+                r#"getattr_(name: "error", value: (chosen))"#,
+            ),
+    );
+}
+
+fn check_result_projections(source: &str) {
+    let checked = module(source);
     assert_eq!(
         checked.summary(),
         [
