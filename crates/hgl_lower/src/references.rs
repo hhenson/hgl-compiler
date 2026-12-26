@@ -15,8 +15,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{
-    AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Node, Stmt,
-    TextCall, UnaryOperator, Value, walk_block_nodes_if,
+    AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Stmt,
+    TextCall, UnaryOperator, Value,
 };
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
@@ -132,7 +132,8 @@ pub fn preserved_inputs(
     selection: &Selection,
 ) -> SwitchReferences {
     let locals = &body.locals;
-    let mut analysis = RefUseAnalysis::new(program, instances);
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     let mut plan = SwitchReferences::default();
     for branch in &selection.branches {
         let uses = analysis.analyse_branch(body, branch);
@@ -238,7 +239,8 @@ fn child_references<'t>(
     child: &crate::selection::Graph,
     inputs: impl Iterator<Item = Option<&'t Type>>,
 ) -> CaptureReferences {
-    let mut analysis = RefUseAnalysis::new(program, instances);
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     let mut demand = DemandGraph::for_body(body);
     let inputs: Vec<_> = inputs.map(|ty| (ty, demand.fresh_node())).collect();
     let nodes: Vec<_> = inputs.iter().map(|(_, node)| Some(*node)).collect();
@@ -288,7 +290,8 @@ pub fn call_references(
     call: &Call,
     demand: Demand,
 ) -> CallReferences {
-    let mut summary = RefUseAnalysis::new(program, instances).lowered_callee_summary(call);
+    let mut summary = RefUseAnalysis::new(program, instances, &instances.expansions.borrow())
+        .lowered_callee_summary(call);
     let unchanged = unchanged_return_param(program, instances, call, &summary);
     // CTRL-1, CTRL-13, EXPR-7: a call may choose among several parameters.
     // Pass demand back along the same return edges as for a named local,
@@ -369,7 +372,8 @@ pub fn map_split_references(
         .map(|input| matches!(input.source, MapSource::Split(_)).then(|| demand.fresh_node()))
         .collect();
     let scope = demand.fresh_scope();
-    let mut analysis = RefUseAnalysis::new(program, instances);
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     analysis.split_entries = true;
     analysis.collect_call(&map.child, scope, &body.locals, &inputs, &mut demand);
     let refs = DemandGraph::solve_from(
@@ -446,7 +450,8 @@ pub fn graph_routes(
     body: &Body,
     guarded: bool,
 ) -> GraphRoutes {
-    let mut analysis = RefUseAnalysis::new(program, instances);
+    let expanded = instances.expansions.borrow();
+    let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     let mut demand = DemandGraph::for_body(body);
     analysis.collect_hir_stmts(
         &body.statements,
@@ -479,6 +484,40 @@ pub fn graph_routes(
         split: summary.split_ref_params,
         uses: demand.solve_uses(),
     }
+}
+
+/// CTRL-5: `expr` has a `return`.
+fn expression_returns(expr: &Expr) -> bool {
+    let mut found = false;
+    expr.walk_nodes(&mut |node| {
+        found |= matches!(
+            node,
+            hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
+        );
+    });
+    found
+}
+
+/// CTRL-2, CTRL-5: `expr` has a selection over a connection that may return,
+/// so a `return` of `expr` is among its branches.
+fn selection_returns(expr: &Expr) -> bool {
+    use hgl_analyser::hir::Node;
+    let mut found = false;
+    expr.walk_nodes(&mut |node| {
+        found |= match node {
+            Node::Statement(stmt @ Stmt::Switch { selector, .. }) => {
+                selector.is_connection() && crate::graphs::may_return(std::slice::from_ref(stmt))
+            }
+            Node::Expression(
+                value @ Expr {
+                    kind: ExprKind::If { condition, .. },
+                    ..
+                },
+            ) => condition.is_connection() && expression_returns(value),
+            _ => false,
+        };
+    });
+    found
 }
 
 /// EXPR-7, FN-16: a graph parameter both projected and given to a reference
@@ -594,7 +633,7 @@ impl<'body> DemandGraph<'body> {
     }
 
     fn with_known_locals<T>(&self, read: impl Fn(&[(usize, Rc<Expr>)]) -> Option<T>) -> Option<T> {
-        use hgl_analyser::hir::walk_statement_nodes;
+        use hgl_analyser::hir::{Node, walk_statement_nodes};
         // Most bounds and keys are literals. Retry with the enclosing immutable
         // declarations only if the bounded reader needs more context.
         read(&[]).or_else(|| {
@@ -954,6 +993,8 @@ impl<'a, 's> Taking<'a, 's> {
 struct RefUseAnalysis<'a> {
     program: &'a Program,
     instances: &'a Instances,
+    // CTRL-5: share the bodies expanded for selection lowering.
+    expanded: &'a crate::body::Expansions,
     // MAP-2: a split can restore its original endpoint inside the child.
     // A projection of that endpoint does not preclude a reference reader.
     split_entries: bool,
@@ -966,10 +1007,15 @@ struct RefUseAnalysis<'a> {
 }
 
 impl<'a> RefUseAnalysis<'a> {
-    fn new(program: &'a Program, instances: &'a Instances) -> Self {
+    fn new(
+        program: &'a Program,
+        instances: &'a Instances,
+        expanded: &'a crate::body::Expansions,
+    ) -> Self {
         Self {
             program,
             instances,
+            expanded,
             split_entries: false,
             memo: HashMap::new(),
             stable: BTreeSet::new(),
@@ -1228,6 +1274,10 @@ impl<'a> RefUseAnalysis<'a> {
         if !signature.result.as_ref().is_some_and(can_wrap_ref) {
             return BTreeSet::new();
         }
+        // CTRL-5, CTRL-14, CTRL-15, FN-16: the return and write scans must
+        // see exactly the passes that selection lowering composed. This also
+        // keeps the held source of an empty fixed-list connection (TYPE-10).
+        let body = self.expanded.get(body);
         let mut demand = DemandGraph::for_body(body);
         demand.forwarding = true;
         self.collect_hir_stmts(
@@ -1592,58 +1642,6 @@ impl<'a> RefUseAnalysis<'a> {
         passes::pass_count(sequence, &|bound| self.known_bound(bound, demand), &|key| {
             demand.with_known_locals(|locals| self.program.collection_key(key, locals))
         })
-    }
-
-    /// CTRL-5, CTRL-14, EXPR-16: match the arms seen by selection lowering.
-    /// The HIR still contains returning loops that expansion erases entirely.
-    fn empty_returning_range(&self, node: Node, demand: &DemandGraph) -> bool {
-        let Node::Statement(Stmt::For { sequence, body, .. }) = node else {
-            return false;
-        };
-        let ExprKind::Range { lower, upper } = &sequence.kind else {
-            return false;
-        };
-        // Only loops with a temporal return are expanded by each::returns.
-        self.range_count(lower, upper, demand) == Some(PassCount::exact(0))
-            && crate::graphs::temporal_return(body)
-    }
-
-    /// CTRL-5, FN-16: can an arm return before the continuation?
-    fn may_return(&self, statements: &[Stmt], tail: Option<&Expr>, demand: &DemandGraph) -> bool {
-        let mut found = false;
-        walk_block_nodes_if(statements, tail, &mut |node| {
-            found |= matches!(node, Node::Statement(Stmt::Return { .. }));
-            !found && !self.empty_returning_range(node, demand)
-        });
-        found
-    }
-
-    /// CTRL-2, CTRL-5: a selection in a returned value may itself return,
-    /// making the enclosing return one of its branches.
-    fn selection_returns(&self, expr: &Expr, demand: &DemandGraph) -> bool {
-        let mut found = false;
-        walk_block_nodes_if(&[], Some(expr), &mut |node| {
-            if found || self.empty_returning_range(node, demand) {
-                return false;
-            }
-            found = match node {
-                Node::Statement(stmt @ Stmt::Switch { selector, .. })
-                    if selector.is_connection() =>
-                {
-                    self.may_return(std::slice::from_ref(stmt), None, demand)
-                }
-                Node::Expression(
-                    value @ Expr {
-                        kind: ExprKind::If { condition, .. },
-                        ..
-                    },
-                ) if condition.is_connection() => self.may_return(&[], Some(value), demand),
-                _ => return true,
-            };
-            // The arm scan already checked every nested selection.
-            false
-        });
-        found
     }
 
     fn collect_each(
@@ -2015,7 +2013,7 @@ impl<'a> RefUseAnalysis<'a> {
                 } else {
                     // CTRL-2, CTRL-5: a selection in the value that may
                     // return makes this return one of its branches too.
-                    let selected = demand.forwarding && self.selection_returns(value, demand);
+                    let selected = demand.forwarding && selection_returns(value);
                     let ret = (track_return && !selected).then_some(DemandNode::Return);
                     self.collect_hir_expr(
                         value,
@@ -2107,7 +2105,7 @@ impl<'a> RefUseAnalysis<'a> {
                         .chain(default.as_deref())
                         .collect();
                     demand.selected(
-                        arms.iter().any(|arm| self.may_return(arm, None, demand)),
+                        arms.iter().any(|arm| crate::graphs::may_return(arm)),
                         arms.iter()
                             .flat_map(|arm| crate::graphs::assigned_outside(arm, None)),
                     );
@@ -2342,8 +2340,7 @@ impl<'a> RefUseAnalysis<'a> {
                 if selects {
                     let arms = std::iter::once(&**then).chain(otherwise.as_deref());
                     demand.selected(
-                        arms.clone()
-                            .any(|arm| self.may_return(&[], Some(arm), demand)),
+                        arms.clone().any(expression_returns),
                         arms.flat_map(|arm| crate::graphs::assigned_outside(&[], Some(arm))),
                     );
                 }
@@ -3041,13 +3038,8 @@ const fn local_count(a: i64, b: i64) -> i64 {
         let body = body(&program, "review.extent", "local_count");
         let instances = Instances::default();
         let mut demand = DemandGraph::for_body(body);
-        RefUseAnalysis::new(&program, &instances).collect_hir_stmts(
-            &body.statements,
-            &body.locals,
-            None,
-            true,
-            &mut demand,
-        );
+        RefUseAnalysis::new(&program, &instances, &instances.expansions.borrow())
+            .collect_hir_stmts(&body.statements, &body.locals, None, true, &mut demand);
         let returned = demand.solve_return_value();
         assert!(
             !returned.contains(&0) && returned.contains(&1),
@@ -3089,13 +3081,8 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
             let body = body(&program, "review.extent", "shift");
             let instances = Instances::default();
             let mut demand = DemandGraph::for_body(body);
-            RefUseAnalysis::new(&program, &instances).collect_hir_stmts(
-                &body.statements,
-                &body.locals,
-                None,
-                true,
-                &mut demand,
-            );
+            RefUseAnalysis::new(&program, &instances, &instances.expansions.borrow())
+                .collect_hir_stmts(&body.statements, &body.locals, None, true, &mut demand);
             let returned = demand.solve_return_value();
             let reached: Vec<_> = (0..5).filter(|id| returned.contains(id)).collect();
             assert_eq!(reached, expected, "{iteration}");
@@ -3139,7 +3126,8 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
         let program = program(&[("review.loops.hgl", &src)]);
         let body = body(&program, "review.loops", "many");
         let instances = Instances::default();
-        let mut analysis = RefUseAnalysis::new(&program, &instances);
+        let expanded = instances.expansions.borrow();
+        let mut analysis = RefUseAnalysis::new(&program, &instances, &expanded);
         let mut demand = DemandGraph::for_body(body);
         analysis.collect_hir_stmts(&body.statements, &body.locals, None, false, &mut demand);
         assert_eq!(demand.writes.len(), loops);

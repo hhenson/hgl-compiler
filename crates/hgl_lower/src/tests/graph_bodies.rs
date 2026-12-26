@@ -21,6 +21,10 @@ fn looped(p: f64, q: bool, const n: i64) -> f64 {
     for i in 0..<3 { if q { return p } }
     return 0.0
 }
+fn ordinary(p: f64, q: bool, const xs: list<i64, 0>) -> f64 {
+    for i in xs { if q { return p } }
+    return 0.0
+}
 fn placed(p: f64) -> f64 {
     var pair: Pair? = Pair(a: p, b: p)
     pair.a = p
@@ -59,6 +63,11 @@ fn a_graph_is_lowered_whole_within_the_pass_budget() {
     let lowered = lower(3);
     let looped = graph(&lowered, "looped").expect("a graph");
     let looped = looped.as_ref().expect("three passes");
+    // CTRL-5, FN-16: forwarding sees the very same expanded body.
+    assert!(std::ptr::eq(
+        lowered.instances.expansions.borrow().get(written),
+        looped.body(written)
+    ));
     assert!(looped.body(written).locals.len() > written.locals.len());
     assert_eq!(looped.graph.captures.inputs, [0, 1]);
     assert_eq!(looped.graph.captures.configured, [2]);
@@ -67,10 +76,20 @@ fn a_graph_is_lowered_whole_within_the_pass_budget() {
         [Output::Returned(_)]
     ));
     assert!(looped.graph.body.last().expect("a selection").ends);
+    // CTRL-15, TYPE-10: an ordinary collection is outside position expansion.
+    let ordinary = body(&program, "m", "ordinary");
+    assert_eq!(
+        lowered.instances.expansions.borrow().get(ordinary),
+        ordinary
+    );
     let lowered = lower(2);
     let refused = graph(&lowered, "looped").expect("a graph").as_ref();
     let refused = refused.expect_err("two passes");
     assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
+    assert!(std::ptr::eq(
+        lowered.instances.expansions.borrow().get(written),
+        written
+    ));
 }
 
 /// EXPR-3, GEN-21c: no part of a connection of a `T?` is rebound.

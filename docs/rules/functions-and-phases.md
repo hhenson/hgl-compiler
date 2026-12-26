@@ -354,7 +354,7 @@ lowering: partial
 - Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Computes the same for the inputs of a `capture`, the graph parameters that need both routes, and those a graph may return with their designation through any return, other than through a selection over a connection (`capture_references`, `graph_routes`, #2105).
-- A return removed by empty-range expansion in a temporal `if` or `switch` leaves the continuation free to forward its result's designation (CTRL-5, CTRL-14, #3465).
+- Uses the expanded passes of returning ranges and fixed-list connections for reference forwarding. An empty pass sequence contributes no writes or returns to a temporal `if` or `switch` (CTRL-5, CTRL-14, CTRL-15, #3465).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

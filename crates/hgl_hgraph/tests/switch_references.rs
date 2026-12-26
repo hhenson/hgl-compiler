@@ -1401,77 +1401,138 @@ fn a_named_choice_returns_both_routes() {
     );
 }
 
-// CTRL-5, CTRL-14, FN-16: only a return surviving loop expansion makes
-// the final choice part of the temporal selection (#3465).
-#[test]
-fn only_nonempty_ranges_select_the_return() {
+/// CTRL-5, FN-16: check the original body and the actual wire of its caller.
+fn check_forwarded(lowered: &hgl_lower::Lowered, name: &str, expected: &[usize]) {
     use hgl_lower::references::{Demand, call_references, graph_routes};
     use hgl_lower::services::BodyId;
     use hgl_lower::wire::Wired;
+
+    let program = lowered.program;
+    let instances = &lowered.instances;
+    let module = program.module_index("ranges").unwrap();
+    let unit = &program.modules[module];
+    let caller = format!("call_{name}");
+    let index = unit
+        .declarations
+        .iter()
+        .position(|d| d.name == caller)
+        .unwrap();
+    let id = BodyId::Declared((module, index));
+    let graph = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+    let (_, wire) = graph.graph.call();
+    let Wired::Call { call, .. } = &wire.what else {
+        panic!("expected a call in {caller}")
+    };
+    let (owner, callee) = call.callee.declaration().unwrap();
+    assert_eq!(owner, module);
+    assert_eq!(unit.declarations[callee].name, name);
+    let hgl_analyser::Detail::Callable(signature) = &unit.details[callee] else {
+        panic!("{name}")
+    };
+    let body = unit.bodies[callee].as_ref().unwrap();
+    let routes = graph_routes(program, instances, signature, body, false);
+    let arguments = call_references(program, instances, call, Demand::Reference);
+    let expected = expected.iter().copied().collect();
+    assert_eq!(routes.forwarded, expected, "{name}");
+    assert_eq!(arguments.forwarded, expected, "{caller}");
+}
+
+// CTRL-5, CTRL-14, CTRL-15, EXPR-16, TYPE-10, FN-16: only surviving
+// writes and returns can replace the continuation's endpoints (#3465).
+#[test]
+fn only_nonempty_ranges_select_the_return() {
     use std::fmt::Write;
 
     let mut source = String::from("module ranges\nstruct Pair { left: i64 }\n");
-    let cases = [
-        ("if_empty", "if probe == 1 {", 0),
-        ("if_once", "if probe == 1 {", 1),
-        ("switch_empty", "switch probe { case 1:", 0),
-        ("switch_once", "switch probe { case 1:", 1),
-    ];
-    for (name, arm, end) in cases {
+    let mut cases = Vec::new();
+    let early = "if probe == 2 { return b }";
+    for end in [0, 1] {
         writeln!(
             source,
-            r"
-fn {name}(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {{
-    {arm} for i in 0..<{end} {{ if probe == 2 {{ return b }} }} }}
-    let _x = if probe == 1 {{ a.left }} else {{ b.left }}
-    return if yes {{ a }} else {{ b }}
-}}
-fn call_{name}(probe: i64, p: Pair, q: Pair) -> Pair => {name}(probe, true, p, q)"
+            "fn held_{end}(xs: list<i64, {end}>) -> list<i64, {end}> => xs"
         )
         .unwrap();
+        for (branch, arm) in [
+            ("if", "if probe == 1 {"),
+            ("switch", "switch probe { case 1:"),
+        ] {
+            for (kind, pass) in [
+                ("range", format!("for i in 0..<{end} {{ {early} }}")),
+                ("write", format!("for i in 0..<{end} {{ x = b\n {early} }}")),
+                (
+                    "nested",
+                    format!(
+                        "for i in 0..<{} {{ for j in 0..<i {{ {early} }} }}",
+                        end + 1
+                    ),
+                ),
+                ("list", format!("for i in held_{end}(xs) {{ {early} }}")),
+            ] {
+                let name = format!("{branch}_{kind}_{end}");
+                let (init, result) = if kind == "write" {
+                    ("var x = a", "x")
+                } else {
+                    ("", "a")
+                };
+                writeln!(source, r"
+fn {name}(probe: i64, const yes: bool, a: Pair, b: Pair, xs: list<i64, {end}>) -> Pair {{
+    {init}
+    {arm} {pass} }}
+    let _x = if probe == 1 {{ a.left }} else {{ b.left }}
+    return if yes {{ {result} }} else {{ b }}
+}}
+fn call_{name}(probe: i64, p: Pair, q: Pair, xs: list<i64, {end}>) -> Pair => {name}(probe, true, p, q, xs)").unwrap();
+                cases.push((name, end, kind));
+            }
+        }
+    }
+    // CTRL-5, EXPR-2: a temporal selection inside a returned argument
+    // can also take the continuation (review.routes.hgl's tap_or_return).
+    source.push_str(
+        r#"fn first_pair(a: Pair, b: Pair) -> Pair => a
+fn record_pair_presence(probe: i64, ref p: Pair) {
+    inject global_state
+    when modified(probe) { put(global_state, "seen_pair", valid(p)) }
+}
+"#,
+    );
+    for end in [0, 1] {
+        writeln!(source, r"
+fn tap_or_return_{end}(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair {{
+    record_pair_presence(probe, p)
+    return first_pair(p, if flag {{
+        for i in 0..<{end} {{ if probe == 2 {{ return q }} else {{ return p }} }}
+        q
+    }} else {{ q }})
+}}
+fn call_tap_or_return_{end}(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair => tap_or_return_{end}(probe, p, flag, q)").unwrap();
     }
     let cpp = emit_checked(&[("ranges.hgl", &source)], |lowered| {
-        let program = lowered.program;
-        let instances = &lowered.instances;
-        let module = program.module_index("ranges").unwrap();
-        let unit = &program.modules[module];
-        for (name, _, end) in cases {
-            let caller = format!("call_{name}");
-            let index = unit
-                .declarations
-                .iter()
-                .position(|d| d.name == caller)
-                .unwrap();
-            let id = BodyId::Declared((module, index));
-            let graph = lowered.graphs.body(id).unwrap().as_ref().unwrap();
-            let (_, wire) = graph.graph.call();
-            let Wired::Call { call, .. } = &wire.what else {
-                panic!("expected a call in {caller}")
-            };
-            let (owner, callee) = call.callee.declaration().unwrap();
-            assert_eq!(owner, module);
-            assert_eq!(unit.declarations[callee].name, name);
-            let hgl_analyser::Detail::Callable(signature) = &unit.details[callee] else {
-                panic!("{name}")
-            };
-            let body = unit.bodies[callee].as_ref().unwrap();
-            let routes = graph_routes(program, instances, signature, body, false);
-            let arguments = call_references(program, instances, call, Demand::Reference);
-            let expected = if end == 0 {
-                [2, 3].into()
-            } else {
-                Default::default()
-            };
-            assert_eq!(routes.forwarded, expected, "{name}");
-            assert_eq!(arguments.forwarded, expected, "{caller}");
+        for (name, end, _) in &cases {
+            check_forwarded(lowered, name, if *end == 0 { &[2, 3] } else { &[] });
         }
+        check_forwarded(lowered, "tap_or_return_0", &[1]);
+        check_forwarded(lowered, "tap_or_return_1", &[]);
     });
-    for (name, _, end) in cases {
+    for (name, end, kind) in cases {
         let body = whole_namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+        if kind == "list" {
+            // CTRL-15: even zero positions evaluate the source once per form.
+            let ordinary = namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+            assert_eq!(
+                ordinary.matches(&format!("w_::held_{end}_hgl(")).count(),
+                1,
+                "{ordinary}"
+            );
+        }
         if end == 0 {
+            let first = if kind == "write" {
+                "return {x_hgl, ref_alias_"
+            } else {
+                "return {a_hgl, ref_02_};"
+            };
             assert!(
-                body.contains("return {a_hgl, ref_02_};")
-                    && body.contains("return {b_hgl, ref_03_};"),
+                body.contains(first) && body.contains("return {b_hgl, ref_03_};"),
                 "{body}"
             );
         } else {

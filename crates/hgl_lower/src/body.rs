@@ -7,7 +7,7 @@
 //! call that is made of it ([`Call::graph`](crate::wire::Call::graph)).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Body, ValueCategory};
@@ -24,6 +24,38 @@ use crate::wire::readers::Readers;
 /// not admit (CTRL-5), which a target reports where it writes the graph.
 pub type Lowering = Result<GraphBody, Unwritten>;
 
+/// CTRL-5, FN-16: keep the expansion of each returning loop available to
+/// reference analysis, which starts at the original declaration or call.
+#[derive(Default)]
+pub(crate) struct Expansions {
+    // GEN-2: several instances can have the same source location. Compare
+    // their typed bodies too, including copies of anonymous functions.
+    bodies: HashMap<hgl_diagnostics::Location, Vec<(Body, Rc<Body>)>>,
+}
+
+impl Expansions {
+    fn record(&mut self, written: &Body, expanded: Body) -> Rc<Body> {
+        // An expanded loop always has at least its iteration local.
+        let bodies = self.bodies.entry(written.locals[0].at).or_default();
+        if let Some((_, body)) = bodies.iter().find(|(original, _)| original == written) {
+            return Rc::clone(body);
+        }
+        let body = Rc::new(expanded);
+        bodies.push((written.clone(), Rc::clone(&body)));
+        body
+    }
+
+    /// The body that selection lowering used, with pass-local bindings.
+    pub(crate) fn get<'a>(&'a self, written: &'a Body) -> &'a Body {
+        written
+            .locals
+            .first()
+            .and_then(|first| self.bodies.get(&first.at))
+            .and_then(|bodies| bodies.iter().find(|(original, _)| original == written))
+            .map_or(written, |(_, expanded)| expanded.as_ref())
+    }
+}
+
 /// A graph's body, whole. The root's captures are its parameters: temporal
 /// ones `inputs`, `const` ones `configured`.
 #[derive(Debug, Clone)]
@@ -32,7 +64,7 @@ pub struct GraphBody {
     /// The typed body with the passes of its returning loops written out,
     /// which have locals of their own (CTRL-5, CTRL-15). `None` where it has
     /// no such loop: `graph` then names the locals of the body as analysed.
-    pub expanded: Option<Body>,
+    pub expanded: Option<Rc<Body>>,
     /// The graph.
     pub graph: Graph,
 }
@@ -93,7 +125,9 @@ impl GraphBody {
         Ok(Self {
             expanded: match expanded {
                 Cow::Borrowed(_) => None,
-                Cow::Owned(body) => Some(body),
+                Cow::Owned(expanded) => {
+                    Some(instances.expansions.borrow_mut().record(body, expanded))
+                }
             },
             graph,
         })
@@ -102,7 +136,7 @@ impl GraphBody {
     /// The typed body whose locals the graph names, of `written`, the body
     /// it was lowered from.
     pub fn body<'b>(&'b self, written: &'b Body) -> &'b Body {
-        self.expanded.as_ref().unwrap_or(written)
+        self.expanded.as_deref().unwrap_or(written)
     }
 }
 
