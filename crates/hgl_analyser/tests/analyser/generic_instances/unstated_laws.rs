@@ -583,10 +583,27 @@ fn a_graph_key_must_fit_every_admitted_value_type() {
          fn outer<T, A>(op: const fn(i64, i64) -> i64, x: T, z: A) -> bool \
             requires T in {{i64, str}} && A in {{i64, str}} => g(op, wrap(x), z, wrap(x))\n"
     );
+    // GEN-7c.2: without a membership, A still admits str.
+    check_unresolved_law(&source.replace(" && A in {i64, str}", ""));
     check_unresolved_law(&source);
     check_unresolved_law(&source.replace("A in {i64, str}", "A in {str}"));
     let supplied = module(&source.replace("A in {i64, str}", "A in {i64}"));
     assert!(supplied.findings.is_empty(), "{}", supplied.report);
+
+    // GEN-8d: S may still be supplied by a call resolved in the instance.
+    let pending = source
+        .replace("outer<T, A>", "outer<T>")
+        .replace("x: T, z: A", "x: T")
+        .replace(" && A in {i64, str}", "")
+        .replace(", z, wrap(x)", ", number(x), wrap(x)");
+    check_callers(
+        &format!(
+            "operator number<T, R>(x: T) -> R\n\
+         impl const fn number(x: i64) -> i64 => x\n\
+         impl const fn number(x: str) -> i64 => 1\n{pending}"
+        ),
+        "",
+    );
 }
 
 /// GEN-10f.5: the shape of S is known even while k is pending.
@@ -811,16 +828,36 @@ fn unrelated_choices_cannot_hide_an_impossible_law() {
             vec!["i64"; names.len()].join(", ")
         ),
     );
-    let checked = module(&required);
-    assert_eq!(checked.findings.len(), 1, "{required}: {}", checked.report);
-    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
-    assert!(
-        checked
-            .report
-            .contains("limit on combinations of stated requirements"),
-        "{}",
-        checked.report
-    );
+    // GEN-17c.3 requires a bound name as the key. A key guard keeps
+    // declaration-time admission, unlike a type test (GEN-7j.2).
+    let guarded = required
+        .replace("const fn outer", "const Key: str = \"a\"\nconst fn outer")
+        .replace(
+            &format!("outer<T, {types}>"),
+            &format!("outer<T, {types}, ...Ps>"),
+        )
+        .replace(
+            &format!("z: tuple<{types}>)"),
+            &format!("z: tuple<{types}>, args: ...{{Ps}})"),
+        )
+        .replace(
+            "=> g(op, wrap(x), x, z)",
+            "{\nif Key in arg_keys(Ps) { return g(op, wrap(x), x, z) }\nreturn false\n}",
+        );
+    for program in [&required, &guarded] {
+        let checked = module(program);
+        assert_eq!(checked.findings.len(), 1, "{program}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+        assert!(
+            checked
+                .report
+                .contains("limit on combinations of stated requirements"),
+            "{}",
+            checked.report
+        );
+    }
+    let selected = module(&guarded.replace("Key in arg_keys(Ps)", "T is i64"));
+    assert!(selected.findings.is_empty(), "{}", selected.report);
 }
 
 /// GEN-3c/d, GEN-8d, GEN-10b: when wrap waits for an instance, the

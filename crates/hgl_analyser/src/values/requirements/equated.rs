@@ -211,6 +211,7 @@ impl Typer<'_> {
                                     other,
                                     &generics[index],
                                     &known,
+                                    &caller,
                                     &substitutions[known.len()..],
                                 )
                             {
@@ -349,6 +350,7 @@ impl Typer<'_> {
         other: &SourceUse,
         generic: &GenericParameter,
         known: &[(Location, &Argument)],
+        caller: &[Location],
         keys: &[(Location, &Argument)],
     ) -> bool {
         if let [(key, Argument::Constant(_))] = keys
@@ -356,10 +358,15 @@ impl Typer<'_> {
             && let GenericKind::Value(ty) = &generic.kind
         {
             let expected = substitute_within(ty, known);
-            return mentions_any(&expected)
-                || self
-                    .instance_value_with_keys(other.view(), &expected, (&[], &[]), keys)
-                    .is_ok();
+            // GEN-7c.2: a pending callee type can still settle. A
+            // caller type left symbolic after admission gives no
+            // guarantee that this key fits every instance.
+            if mentions_any(&expected) {
+                return !mentions(&expected, caller);
+            }
+            return self
+                .instance_value_with_keys(other.view(), &expected, (&[], &[]), keys)
+                .is_ok();
         }
         true
     }

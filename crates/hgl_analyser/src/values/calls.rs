@@ -2761,15 +2761,16 @@ impl<'a> Typer<'a> {
                     self.env.file,
                     Span::new(call.name.span.start, call.list.span().end),
                 );
-                self.results
-                    .diagnostics
-                    .emit(super::requirements::untold_with_reason(
-                        self.env.program,
-                        callee,
-                        at,
-                        &condition,
-                        super::requirements::TRIAL_LIMIT,
-                    ));
+                let report = super::requirements::untold_with_reason(
+                    self.env.program,
+                    callee,
+                    at,
+                    &condition,
+                    super::requirements::TRIAL_LIMIT,
+                );
+                // GEN-7c.2: the proof limit belongs to declaration-time
+                // admission, even in a branch selected by a pack key.
+                self.results.diagnostics.emit(report.with_rule("GEN-7c"));
             }
             return Unstated::default();
         }
