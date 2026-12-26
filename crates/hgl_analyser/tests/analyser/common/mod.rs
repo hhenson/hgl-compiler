@@ -13,10 +13,29 @@ use std::str::FromStr;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
-use hgl_lexer::{TokenKind, lex, literal};
+use hgl_lexer::{Token, TokenKind, lex, literal};
 use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
-use hgl_source::{SourceMap, Span};
+use hgl_source::{SourceFile, SourceMap, Span};
+
+/// UNIT-11: only the exact module path `core` replaces the bundled core.
+/// The source has already lost its leading BOM (LEX-16). Skip comments
+/// (LEX-21, SDOC-1) and blank lines before the header, keeping its end (LEX-5).
+fn declares_core(source: &SourceFile, tokens: &[Token]) -> bool {
+    let mut header = tokens
+        .iter()
+        .filter(|token| !token.kind.is_trivia())
+        .skip_while(|token| token.kind == TokenKind::Newline);
+    header
+        .next()
+        .is_some_and(|token| token.kind == TokenKind::KwModule)
+        && header.next().is_some_and(|token| {
+            token.kind == TokenKind::Ident && source.slice(token.span) == Program::CORE
+        })
+        && header
+            .next()
+            .is_none_or(|token| token.kind != TokenKind::Dot)
+}
 
 /// Parse one input as the driver does, leaving source attachment to the caller.
 pub fn parse_file(
@@ -25,8 +44,21 @@ pub fn parse_file(
     text: &str,
     diagnostics: &mut Diagnostics,
 ) -> ParsedFile {
+    // A temporary flag discards the header result for a standalone parse.
+    parse_input(sources, name, text, diagnostics, &mut false)
+}
+
+/// Record a core declaration from the same tokens the parser receives.
+fn parse_input(
+    sources: &mut SourceMap,
+    name: &str,
+    text: &str,
+    diagnostics: &mut Diagnostics,
+    own_core: &mut bool,
+) -> ParsedFile {
     let file = sources.add(name, text).expect("a source file");
     let tokens = lex(sources, file, diagnostics);
+    *own_core |= declares_core(sources.file(file), &tokens);
     literal::validate_literals(sources, file, &tokens, diagnostics);
     let tree = parse(
         sources,
@@ -48,7 +80,7 @@ pub fn with_core(
     text: &str,
     diagnostics: &mut Diagnostics,
 ) -> Vec<ParsedFile> {
-    let mut parsed = inputs(sources, &[("m.hgl", text)], diagnostics);
+    let mut parsed = inputs(sources, &[("m.hgl", text)], diagnostics, &mut false);
     parsed.extend(supplied_core(sources, diagnostics));
     parsed
 }
@@ -57,11 +89,12 @@ fn inputs(
     sources: &mut SourceMap,
     files: &[(&str, &str)],
     diagnostics: &mut Diagnostics,
+    own_core: &mut bool,
 ) -> Vec<ParsedFile> {
     files
         .iter()
         .map(|&(name, text)| {
-            let input = parse_file(sources, name, text, diagnostics);
+            let input = parse_input(sources, name, text, diagnostics, own_core);
             let source = sources.file(input.file).clone();
             input.with_source(source)
         })
@@ -79,7 +112,7 @@ fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<
         }
         files
     } else {
-        inputs(sources, &hgl_analyser::CORE_FILES, diagnostics)
+        inputs(sources, &hgl_analyser::CORE_FILES, diagnostics, &mut false)
     }
 }
 
@@ -234,13 +267,8 @@ pub fn check_broken(files: &[(&str, &str)]) -> Checked {
 pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Checked {
     let mut sources = SourceMap::new();
     let mut front_end = Diagnostics::new();
-    let own_core = files.iter().any(|(_, text)| {
-        text.lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty() && !line.starts_with('#'))
-            .is_some_and(|line| line == "module core" || line.starts_with("module core "))
-    });
-    let mut parsed_base = inputs(&mut sources, files, &mut front_end);
+    let mut own_core = false;
+    let mut parsed_base = inputs(&mut sources, files, &mut front_end, &mut own_core);
     if !own_core {
         parsed_base.extend(supplied_core(&mut sources, &mut front_end));
     }
@@ -431,14 +459,8 @@ fn check_configured(
 ) -> Checked {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
-    // A file belongs to core when its `module` line names it.
-    let own_core = files.iter().any(|(_, text)| {
-        text.lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty() && !line.starts_with('#'))
-            .is_some_and(|line| line == "module core" || line.starts_with("module core "))
-    });
-    let mut parsed = inputs(&mut sources, files, &mut diagnostics);
+    let mut own_core = false;
+    let mut parsed = inputs(&mut sources, files, &mut diagnostics, &mut own_core);
     if !own_core {
         parsed.extend(supplied_core(&mut sources, &mut diagnostics));
     }

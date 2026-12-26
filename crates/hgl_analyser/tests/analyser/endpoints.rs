@@ -376,6 +376,63 @@ fn the_spelling_is_active_alone_does_not_make_an_endpoint_query() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// UNIT-11: a cached core must not fill gaps in a program's own core.
+/// LEX-16, LEX-21 and SDOC-1 allow these spellings of the same header.
+#[test]
+fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
+    let probe = (
+        "probe.hgl",
+        "module probe\nconst fn read(clock: Clock) -> i64 => 0\n",
+    );
+    let warm = check(&[probe]);
+    assert!(warm.core_supplied);
+    assert!(hgl_driver::source::CoreBase::shared().is_some());
+    assert_eq!(warm.summary(), NONE, "{}", warm.report);
+
+    let local = (
+        "local.hgl",
+        concat!(
+            "module local\n",
+            "const fn is_active(left: i64, right: i64) -> i64 => left\n",
+            "const fn call() -> i64 => is_active(1, 2)\n",
+            "const fn probe(clock: Clock) -> i64 => 0\n",
+        ),
+    );
+    for header in [
+        "/* minimal core */\nmodule core part custom\n",
+        "/** minimal core */\nmodule core part custom\n",
+        "\u{feff}module core part custom\n",
+        "module core\tpart custom\n",
+        "module  core\n",
+        "module core/*note*/\n",
+        "/* minimal core */\nmodule core\n",
+    ] {
+        let files = [local, ("core.hgl", header)];
+        for (path, checked) in [
+            ("check", check(&files)),
+            ("isolated", common::check_broken_isolated(&files, &[])),
+        ] {
+            assert!(
+                !checked.core_supplied,
+                "{path} {header:?}\n{}",
+                checked.report
+            );
+            // UNIT-10: only Clock is missing. No duplicate unnamed core (UNIT-1).
+            assert_eq!(
+                checked.summary(),
+                ["local.hgl:4:23 name/name.unknown UNIT-10"],
+                "{path} {header:?}\n{}",
+                checked.report
+            );
+            assert_eq!(checked.findings[0].primary, "Clock", "{path} {header:?}");
+        }
+    }
+
+    let sub = check(&[probe, ("sub.hgl", "module core.sub\n")]);
+    assert!(sub.core_supplied);
+    assert_eq!(sub.summary(), NONE, "{}", sub.report);
+}
+
 /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
 /// one level deep ... `all_valid` takes only a type with children or a
 /// window; another endpoint, a set's among them, is rejected
