@@ -4977,9 +4977,8 @@ fn candidate_bindings(
                 // TYPE-11, FN-12: a value candidate's parameter binds a
                 // window's connection in composition as the list it holds:
                 // the `T` of `list<T>` is V, and a bare `T` is `list<V>`
-                // (fit::inferred_from). A temporal candidate's parameter
-                // takes no window. An omission mark does not change the
-                // connection given to the candidate (TYPE-14).
+                // (fit::inferred_from). A temporal one takes no window. An
+                // omission mark changes nothing here (TYPE-14).
                 held = typer.inferred_from(true, &given.value, Takes::Parameters);
                 &held
             } else {
