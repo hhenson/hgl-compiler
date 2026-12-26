@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""pack-tests NAME [cargo options]: builds the workspace's test programs and writes
+NAME.tar.gz: `hgl-tests`, and in `tree` the tracked sources and the programs."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+
+name, *options = sys.argv[1:]
+build, source = os.environ["HGL_AI_BUILD_DIR"], os.getcwd()
+doc_tests = f"{build}/{name}-doc"
+# Longer than the path of any test directory, with one more part to fill.
+place = "/hgl-compiler-pack/".ljust(240, "x")
+env = dict(
+    os.environ,
+    # The builder keeps no artifact over 256 MiB. No test reads a program's symbols.
+    CARGO_PROFILE_DEV_STRIP="symbols",
+    RUSTC_WORKSPACE_WRAPPER=f"{build}/packed-rustc",
+    HGL_PACK_PLACE=place,
+    HGL_PACK_SOURCE=source,
+    HGL_PACK_DOC_TESTS=doc_tests,
+)
+cargo = subprocess.Popen(
+    ["cargo", "test", "--workspace", "--no-run", "--locked", "--message-format=json", *options],
+    stdout=subprocess.PIPE,
+    text=True,
+    env=env,
+)
+files, programs = {}, []
+for line in cargo.stdout:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        print(line, end="", flush=True)
+        continue
+    if message.get("executable"):
+        target = message["target"]
+        if message["profile"]["test"]:
+            crate = os.path.relpath(os.path.dirname(message["manifest_path"]), source)
+            kind = target["kind"][0]
+            packed = f"target/debug/tests/{os.path.basename(crate)}-{kind}-{target['name']}"
+            shown = os.path.relpath(target["src_path"], os.path.join(source, crate))
+            label = shown if kind == "test" else f"unittests {shown}"
+            programs.append({"crate": crate, "kind": kind, "label": label, "program": packed})
+        else:
+            packed = f"target/debug/{target['name']}"
+        files[packed] = message["executable"]
+        # The builder would pack each program that the log names a second time.
+        message["executable"] = None
+    print(json.dumps(message), flush=True)
+if cargo.wait() != 0:
+    sys.exit(cargo.returncode if cargo.returncode > 0 else 128 - cargo.returncode)
+
+shutil.rmtree(doc_tests, ignore_errors=True)
+os.mkdir(doc_tests)
+keep = "target.'cfg(all())'.runner=" + json.dumps(f"{build}/keep-doc-test")
+subprocess.run(
+    ["cargo", "test", "--workspace", "--doc", "--locked", "--config", keep, *options],
+    env=env,
+    check=True,
+)
+for kept in sorted(os.listdir(doc_tests)):
+    crate, packed = kept.rsplit("-doc-", 1)[0].replace("@", "/"), f"target/debug/tests/{kept}"
+    files[packed] = f"{doc_tests}/{kept}"
+    label = f"Doc-tests {os.path.basename(crate)}"
+    programs.append({"crate": crate, "kind": "doc", "label": label, "program": packed})
+
+# In Cargo's order: by crate, the crate's own unit tests before tests/, the examples last.
+programs.sort(key=lambda p: (p["kind"] == "doc", p["crate"], p["kind"] == "test", p["label"]))
+listed = f"{build}/{name}.json"
+with open(listed, "w", encoding="utf-8") as out:
+    json.dump({"place": place, "binaries": sorted(files), "programs": programs}, out)
+tracked = subprocess.run(
+    ["git", "ls-files", "-z", "--recurse-submodules"], stdout=subprocess.PIPE, check=True
+).stdout
+with tarfile.open(f"{build}/{name}.tar.gz", "w:gz", compresslevel=1) as tar:
+    tar.add(f"{build}/hgl-tests", "hgl-tests")
+    tar.add(listed, "tree/target/debug/programs.json")
+    for path in map(os.fsdecode, filter(None, tracked.split(b"\0"))):
+        tar.add(path, f"tree/{path}", recursive=False)
+    for packed, program in files.items():
+        tar.add(program, f"tree/{packed}")
