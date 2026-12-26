@@ -23,6 +23,8 @@ function compares two values of any struct field by field.
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
+- A callback, `neg_`, selected when a generic graph supplies the input
+  type ([GEN-7][generics], [FN-17][functions]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
@@ -410,6 +412,15 @@ const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 ```
 
+The `reading` helper uses one module constant for the conversion policy
+in both the requirement and the call ([GEN-16][generics]).
+
+```hgl
+const STRICT: InvalidPolicy = .fail
+const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
+    convert<f64>{invalid: STRICT}(value)
+```
+
 An amount can carry its currency in its type, as a `const` argument that
 is a `str` ([GEN-13][generics]). `Amount<"GBP">` and `Amount<"EUR">` are
 two types, so a function that takes one currency cannot be given the other,
@@ -597,13 +608,34 @@ test a_forward_trade_alone_has_months {
 }
 ```
 
+To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
+integer batch number, the `active_batch` node makes `lots` a connection
+of integers. The graph instance can then choose integer negation.
+
+```hgl
+operator active_batch<T>(batch: T) -> bool
+impl const fn active_batch<T>(batch: T) -> bool => true
+impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
+
+const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
+
+fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
+    let lots = if active_batch(batch) { fills }
+    return transform(neg_, lots)
+}
+
+test reverse_active_fills {
+    assert eval reverse_fills(batch: 1, fills: 5) == [-5]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:205 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:211 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -619,8 +651,9 @@ passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_q
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
+passed   executable  examples.generic_stats::reverse_active_fills
 rejection cases: 1 passed, 0 failed
-executable cases: 15 passed, 0 failed, 0 not run
+executable cases: 16 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

@@ -2,6 +2,7 @@
 
 use crate::body::Site;
 use hgl_diagnostics::Location;
+use std::rc::Rc;
 
 use super::Typer;
 use crate::hir::Hook;
@@ -96,6 +97,9 @@ pub(super) struct Modes {
     /// Reads a branch that is left to the instances for what the types of its
     /// tests of a value name (EXPR-34, GEN-7j).
     naming_tests: bool,
+    /// The parameter locations with finite choices while reading a deferred
+    /// arm for D2–D4. An empty list still enables admission (GEN-7b to GEN-7d).
+    branch_memberships: Option<Rc<[Location]>>,
 }
 
 /// One temporary position of [`Modes`], for [`Typer::with_position`]. Only
@@ -145,6 +149,9 @@ impl Modes {
     pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
     /// A trial of a branch for what its tests name (EXPR-34, GEN-7j).
     pub(super) const NAMING_TESTS: Position<bool> = Position(|modes| &mut modes.naming_tests);
+    /// Declaration admission in a deferred arm (GEN-7j).
+    pub(super) const BRANCH_MEMBERSHIPS: Position<Option<Rc<[Location]>>> =
+        Position(|modes| &mut modes.branch_memberships);
 }
 
 /// What a reader asks of its modes.
@@ -262,6 +269,16 @@ impl Modes {
     /// Whether a branch is read for what its tests name (EXPR-34, GEN-7j).
     pub(super) fn naming_tests(&self) -> bool {
         self.naming_tests
+    }
+
+    /// Whether the current arm read keeps declaration admission reports.
+    pub(super) fn admitting_branch(&self) -> bool {
+        self.branch_memberships.is_some()
+    }
+
+    /// Locations whose finite choices can affect fitting in this admission read.
+    pub(super) fn branch_memberships(&self) -> Option<&Rc<[Location]>> {
+        self.branch_memberships.as_ref()
     }
 }
 

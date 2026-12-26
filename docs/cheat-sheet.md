@@ -25,6 +25,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance; `!=` too | `0.0`: exact | [NUM-4][num] |
 | `requires eq_{abs: f64}(T, T) -> bool` | A generic body may use `==` with `abs` | a warning at a use whose options it leaves out | [GEN-16][gen] |
+| `requires convert{invalid: STRICT}(T) -> i64` | A module constant supplies a generic value option | The candidate’s default when omitted | [GEN-16][gen] |
 | `london =={utc: true} utc` | The same instant, whatever the zone | `false` | [TYPE-2][types] |
 | `convert<i64>{invalid: .fail}("12")` | `.error` a `result`, `.fail` raises | `.error` | [OPS-8][ops] |
 | `convert<i64>{rounding: .half_even}(2.5)` | `.floor`, `.ceiling`, `.half_up`, `.half_down` | `.truncate` | [OPS-8][ops] |
@@ -80,8 +81,10 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
+| `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
+| `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
@@ -261,6 +264,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `fn cost(price: i64, lots: i64) -> i64 => nodes::costed(price, lots)` | A graph: no `when`, `state` or `yield` | `@graph` | [FN-2][fn] |
 | `when modified(price) && valid(lots) { return price * lots }` | A node: a tick of `price` alone wakes it | `@compute_node`, `active=`, `valid=` | [TIME-3][time] |
 | `when valid([])` | Runs whatever is valid; with no `valid` there, each input must be | `valid=()` | [TIME-4][time] |
+| `let c = items[0].bid`, `if valid(c) { return c }` | Hold a pack entry's child and read it under its guard | `valid` on the child | [TIME-4][time], [ERR-14][err] |
 | `fn told(price: i64)` | A node with no result (a sink). Stays live even in an unread branch, `capture` or `map`, where what a kept child returns also runs (and can fail), while an unread node with a result is wired out | `@sink_node` | [FN-2][fn], [FN-3][fn] |
 | `yield 1s: 1` | A source: a value, so long after the last | `@generator` | [SOURCE-1][ctrl], [SOURCE-2][ctrl] |
 | `start { append(seen, 0) }`, `stop { write("done\n", .err) }` | Run once, as the node starts and as it stops | `@f.start`, `@f.stop` | [TIME-5][time] |
@@ -292,9 +296,10 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
+| `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
 | `instantiate same<i64>` | That instance is made, though nothing calls it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
-| `requires each arg in arg_keys(As) { As[arg] in {i64, str} }` | The same asked of each in a pack; `any` asks it of one | `requires=` | [GEN-10][gen] |
+| `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. Here the first matching key gives `n` its value, 0 for `first_key(7)` | `requires=` | [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |
 | `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |

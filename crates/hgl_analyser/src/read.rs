@@ -860,7 +860,13 @@ impl<'a> Reader<'a> {
             },
             Around::Input { parent, input } => {
                 use crate::body::terms::{Operand, Role};
-                if !direct_input(input) {
+                // GEN-16h: a label does not change the operand position of
+                // an option in a named operator requirement (GEN-10d, GEN-17).
+                if matches!(input.role, Role::Configuration(_))
+                    && by_term(parent.term) == Holds::PredicateCall
+                {
+                    Holds::PredicateCall
+                } else if !direct_input(input) {
                     // An input with a node of its own: a function type's
                     // `-> T` holds its result; the others (an argument, a
                     // parameter) hold no rule's operand.

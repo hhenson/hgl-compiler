@@ -266,6 +266,7 @@ fn fact_local(fact: &Fact) -> Option<LocalId> {
         Fact::Struct(local, _) => Some(local),
         Fact::AllValid(_)
         | Fact::ChildValid(_)
+        | Fact::ChildAdmitted(_)
         | Fact::DeferredChildGuard { .. }
         | Fact::DeferredPackGuard { .. } => None,
     }

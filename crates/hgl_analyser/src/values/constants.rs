@@ -229,9 +229,9 @@ impl<'a> Typer<'a> {
             })
     }
 
-    /// The declared type of a generic value parameter of the declaration
-    /// being read, by where it is declared.
-    fn value_parameter(&self, at: Location) -> Option<Type> {
+    /// The type of a generic value parameter or pending field name,
+    /// by where it is declared (GEN-7j, CTRL-16).
+    pub(super) fn value_parameter(&self, at: Location) -> Option<Type> {
         self.env
             .signature
             .generics
@@ -249,6 +249,19 @@ impl<'a> Typer<'a> {
                 GenericKind::Value(ty) => Some(ty.clone()),
                 _ => None,
             })
+            .or_else(|| {
+                self.pending_field_names()
+                    .any(|declared| declared == at)
+                    .then_some(Type::Scalar(Scalar::Str))
+            })
+    }
+
+    /// The field names that an instance's struct layout will supply (CTRL-16).
+    pub(super) fn pending_field_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.flow
+            .field_names()
+            .iter()
+            .map(|(name, ..)| self.flow.locals()[*name].at)
     }
 
     pub(super) fn typed_in_scope(
@@ -340,8 +353,8 @@ impl<'a> Typer<'a> {
         deferred
     }
 
-    /// True where `value` names a generic value parameter of the
-    /// declaration that no instance has given a value yet.
+    /// True where `value` names a generic argument or a field name
+    /// that the instance still has to supply (GEN-7j, CTRL-16).
     pub(super) fn left_to_instances(&self, value: &ConstantValue) -> bool {
         let given = self.env.instance();
         let own: Vec<Location> = self
@@ -349,6 +362,7 @@ impl<'a> Typer<'a> {
             .generic_locations()
             .into_iter()
             .filter(|at| !given.iter().any(|(declared, _)| declared == at))
+            .chain(self.pending_field_names())
             .collect();
         value.names_one_of(&own)
     }
@@ -363,14 +377,33 @@ impl<'a> Typer<'a> {
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
     ) -> Result<ConstantValue, Fault> {
+        self.instance_value_with_keys(node, expected, (generics, arguments), &[])
+    }
+
+    /// GEN-10b, GEN-17b: evaluate an equality operand with the current
+    /// witness in scope at the location of the quantifier's binder.
+    pub(super) fn instance_value_with_keys(
+        &self,
+        node: Written<'_>,
+        expected: &Type,
+        (generics, arguments): (&[GenericParameter], &[Argument]),
+        keys: &[(Location, &Argument)],
+    ) -> Result<ConstantValue, Fault> {
         let map: Vec<_> = generics
             .iter()
             .map(|generic| generic.at)
             .zip(arguments)
             .collect();
-        let parameter = |at| given_value_type(generics, &map, at);
+        let parameter = |at| {
+            given_value_type(generics, &map, at).or_else(|| {
+                let (_, Argument::Constant(key)) = keys.iter().find(|(key, _)| *key == at)? else {
+                    return None;
+                };
+                crate::constant::given_type(self.env.program, &key.value)
+            })
+        };
         let expected = whole(expected).then_some(expected);
-        let read = self.typed_in_scope(node, expected, &parameter, &[])?;
+        let read = self.typed_in_scope(node, expected, &parameter, keys)?;
         let value = crate::constant::fit(read, expected, self.env.program)?;
         Ok(value.substituted(
             &|at| match map.iter().find(|(declared, _)| *declared == at)?.1 {
