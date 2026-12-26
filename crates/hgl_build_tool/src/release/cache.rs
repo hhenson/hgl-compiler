@@ -85,6 +85,12 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
             }
         }
     }
+    if let Some(file) = env::var_os("CMAKE_TOOLCHAIN_FILE").filter(|file| !file.is_empty()) {
+        inputs.insert(
+            "CMAKE_TOOLCHAIN_FILE".into(),
+            toolchain_key(Path::new(&file))?,
+        );
+    }
     for path in recipe {
         inputs.insert(path.to_string(), sha256(fs::read(path)?));
     }
@@ -100,6 +106,27 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         }
     }
     Ok(sha256(serde_json::to_vec(&inputs)?))
+}
+
+// A toolchain can refer to its own directory. Keep both the name and the
+// contents, including edits made without moving the file (#3411).
+fn toolchain_key(path: &Path) -> Result<String> {
+    // CMake resolves relative names in each dependency's build or source
+    // directory. Reading a namesake in the compiler checkout would be wrong.
+    if !path.is_absolute() {
+        return Err("native-key requires an absolute CMAKE_TOOLCHAIN_FILE".into());
+    }
+    let bytes = fs::read(path).map_err(|error| {
+        format!(
+            "cannot read CMAKE_TOOLCHAIN_FILE {}: {error}",
+            path.display()
+        )
+    })?;
+    Ok(format!(
+        "{}:{}",
+        sha256(path.as_os_str().as_encoded_bytes()),
+        sha256(bytes)
+    ))
 }
 
 fn compiler(variable: &str, default: &str) -> Command {
@@ -253,6 +280,22 @@ fn set_times(path: &Path, metadata: &fs::Metadata, link: bool) -> io::Result<()>
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolchain_key_tracks_the_file_and_its_release_flags() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("toolchain.cmake");
+        assert!(toolchain_key(&file).is_err());
+        assert!(toolchain_key(Path::new("toolchain.cmake")).is_err());
+        fs::write(&file, "set(CMAKE_CXX_FLAGS_RELEASE -O0 CACHE STRING \"\")")?;
+        let unoptimized = toolchain_key(&file)?;
+        let other = root.path().join("other.cmake");
+        fs::copy(&file, &other)?;
+        assert_ne!(unoptimized, toolchain_key(&other)?);
+        fs::write(&file, "set(CMAKE_CXX_FLAGS_RELEASE -O2 CACHE STRING \"\")")?;
+        assert_ne!(unoptimized, toolchain_key(&file)?);
+        Ok(())
+    }
 
     #[test]
     fn copies_and_reuses_complete_native_caches_with_debug_links() -> Result<()> {

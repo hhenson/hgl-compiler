@@ -352,3 +352,6 @@ cache. The Linux bundle job restores its verified native tree by an exact
 key covering the pinned hgraph tag, build recipe and Linux toolchain.
 The archive verifiers unpack the resulting bundles on fresh runners.
 Use distinct local cache directories for each build platform.
+With `CMAKE_TOOLCHAIN_FILE`, packaging uses a subdirectory named by
+`native-key`, which includes the file's absolute path and contents. Give
+an absolute path so the key and every CMake configure read the same file.

@@ -309,6 +309,13 @@ build_native() (
     compress_debug "$debug/hgraph-sdk/lib" "$debug/hgraph-deps/lib"
 )
 
+# A local cache directory can stay fixed across builds. Isolate overrides
+# by the same key that selects a native tree in the release workflow.
+if [[ -n $native_cache && -n ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
+    native_key=$("${build_tool[@]}" native-key --target "$target")
+    native_cache=$native_cache/$native_key
+fi
+
 # The debugger's source tree comes from this checkout, even with cached libraries.
 if [[ -z ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     clone hgraph https://github.com/hhenson/hgraph.git "$hgraph_tag"
