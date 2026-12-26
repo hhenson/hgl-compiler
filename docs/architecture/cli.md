@@ -63,11 +63,13 @@ values names it: its transpiler writes graphs, and tests of bare `eval`s with th
   fetched. The driver writes the manifests.
 - **Place.** `--keep DIR`, or a directory for the program's roots under
   `hgl-rust` in the cache that hgraph's builds use (`HGL_NATIVE_CACHE`). Its
-  lock is held from the first write to the last test. A file with the same text
-  is not written again, and Cargo knows what is new: there is no stamp.
-- **Build.** `cargo build --offline --target-dir DIR/target`, with `--jobs`
-  passed on. `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` are taken out of its
-  environment. Generated crates have `opt-level` 0 and the carried ones 3.
+  lock is held from the first write to the last test. Emitting to the same
+  directory takes the same lock. Rewriting removes stale sources and manifests
+  from generated packages and preserves the timestamps of identical files.
+- **Build.** `cargo build --offline --target host-tuple --target-dir DIR/target`,
+  with `--jobs` passed on. The driver forces panic unwinding and sets
+  `CARGO_ENCODED_RUSTFLAGS` to an empty value to mask ambient Rust flags.
+  Generated crates have `opt-level` 0 and the carried ones 3.
 - **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
   built, the `rust-version` of the carried crates. A newer one is accepted.
 

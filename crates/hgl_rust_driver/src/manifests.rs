@@ -9,7 +9,8 @@ use std::fmt::Write as _;
 use hgl_rust::runtime::{CRATES, OLDEST_RUST};
 use hgl_rust::{File, Output, directory};
 
-const HEADER: &str = "# Written by the hgl compiler. Do not edit.\n";
+/// Marks a manifest owned by the generator.
+pub(crate) const HEADER: &str = "# Written by the hgl compiler. Do not edit.\n";
 
 /// Every manifest of the workspace of `output`.
 pub(crate) fn of(output: &Output) -> Vec<File> {
@@ -34,7 +35,9 @@ fn root(output: &Output) -> File {
     }
     // The carried crates are built once and called in every cycle. Generated
     // code is compiled again at each change.
-    text.push_str("]\n\n[profile.dev]\nopt-level = 0\ndebug = \"line-tables-only\"\n");
+    text.push_str(
+        "]\n\n[profile.dev]\nopt-level = 0\npanic = \"unwind\"\ndebug = \"line-tables-only\"\n",
+    );
     for made in CRATES {
         let _ = write!(
             text,
