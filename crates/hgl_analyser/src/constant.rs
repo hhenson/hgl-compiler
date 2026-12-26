@@ -74,8 +74,7 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::hir::{
-    BinaryOperator, CalendarDate, ClockTime, Temporal, Tenor, TypePackArgument, UnaryOperator,
-    Value,
+    BinaryOperator, CalendarDate, ClockTime, Temporal, TypePackArgument, UnaryOperator, Value,
 };
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
@@ -2787,21 +2786,11 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
         (UnaryOperator::Negate, V::Float(value)) => Some(V::Float(-value)),
         (UnaryOperator::Negate, V::Duration(value)) => value.checked_neg().map(V::Duration),
         // TEN-2: "a negation ... appl[ies] to each count".
-        (UnaryOperator::Negate, V::Tenor(tenor)) => negated_tenor(*tenor).map(V::Tenor),
+        (UnaryOperator::Negate, V::Tenor(tenor)) => tenor.negated().ok().map(V::Tenor),
         (UnaryOperator::Not, V::Bool(value)) => Some(V::Bool(!value)),
         _ => None,
     };
     worked_out.unwrap_or(V::Unevaluated)
-}
-
-fn negated_tenor(tenor: Tenor) -> Option<Tenor> {
-    Some(match tenor {
-        Tenor::Moves { months, days } => Tenor::Moves {
-            months: months.checked_neg()?,
-            days: days.checked_neg()?,
-        },
-        Tenor::BusinessDays(days) => Tenor::BusinessDays(days.checked_neg()?),
-    })
 }
 
 /// `left op right`, worked out where it can be: core's own arithmetic
@@ -2995,12 +2984,11 @@ pub(crate) fn combined(
         // TEN-2: "A sum, a difference, a negation, and a scaling apply
         // to each count. The operands of a sum or a difference are of
         // one form".
-        (Op::Add | Op::Subtract, V::Tenor(left), V::Tenor(right)) => {
-            tenor_sum(operator, *left, *right).map(V::Tenor)
-        }
+        (Op::Add, V::Tenor(left), V::Tenor(right)) => left.plus(*right).ok().map(V::Tenor),
+        (Op::Subtract, V::Tenor(left), V::Tenor(right)) => left.minus(*right).ok().map(V::Tenor),
         (Op::Multiply, V::Tenor(tenor), V::Int(factor))
         | (Op::Multiply, V::Int(factor), V::Tenor(tenor)) => {
-            scaled_tenor(*tenor, *factor).map(V::Tenor)
+            tenor.times(*factor).ok().map(V::Tenor)
         }
         // OPS-1: "`+` | `str` and `str` | `str`".
         (Op::Add, V::Str(left), V::Str(right)) => Some(V::Str(format!("{left}{right}"))),
@@ -3194,40 +3182,6 @@ fn mixed(whole: i64, real: f64) -> std::cmp::Ordering {
         Ordering::Equal if real > floor => Ordering::Less,
         order => order,
     }
-}
-
-fn tenor_sum(operator: BinaryOperator, left: Tenor, right: Tenor) -> Option<Tenor> {
-    let add = |left: i64, right: i64| match operator {
-        BinaryOperator::Add => left.checked_add(right),
-        _ => left.checked_sub(right),
-    };
-    match (left, right) {
-        (
-            Tenor::Moves { months, days },
-            Tenor::Moves {
-                months: other_months,
-                days: other_days,
-            },
-        ) => Some(Tenor::Moves {
-            months: add(months, other_months)?,
-            days: add(days, other_days)?,
-        }),
-        (Tenor::BusinessDays(left), Tenor::BusinessDays(right)) => {
-            Some(Tenor::BusinessDays(add(left, right)?))
-        }
-        // `tenor.mixed_units`: an error, and no value.
-        _ => None,
-    }
-}
-
-fn scaled_tenor(tenor: Tenor, factor: i64) -> Option<Tenor> {
-    Some(match tenor {
-        Tenor::Moves { months, days } => Tenor::Moves {
-            months: months.checked_mul(factor)?,
-            days: days.checked_mul(factor)?,
-        },
-        Tenor::BusinessDays(days) => Tenor::BusinessDays(days.checked_mul(factor)?),
-    })
 }
 
 /// True when `value` contains a `type(...)` query deferred from `read`
@@ -3509,6 +3463,59 @@ impl ConstantValue {
 mod tests {
     use super::*;
     use crate::type_facts::{from_instant, same_temporal};
+
+    /// TYPE-17, TEN-1, TEN-2: each count folds independently, including
+    /// subtraction of the least count and either order of a scaling.
+    #[test]
+    fn tenor_counts_fold() {
+        use crate::hir::Tenor::{BusinessDays, Moves};
+        use BinaryOperator::{Add, Multiply, Subtract};
+        use ConstantValue::{Int, Tenor};
+
+        let moves = |months, days| Tenor(Moves { months, days });
+        let by = moves(3, -2);
+        let business = Tenor(BusinessDays(i64::MIN));
+        for (folded, expected) in [
+            (combined(Add, &by, &moves(-4, 7)), moves(-1, 5)),
+            (
+                combined(Subtract, &business, &business),
+                Tenor(BusinessDays(0)),
+            ),
+            (negated_or_not(UnaryOperator::Negate, &by), moves(-3, 2)),
+            (combined(Multiply, &by, &Int(-2)), moves(-6, 4)),
+            (
+                combined(Multiply, &Int(0), &business),
+                Tenor(BusinessDays(0)),
+            ),
+        ] {
+            assert_eq!(folded.same(&expected), Some(true), "{folded:?}");
+        }
+    }
+
+    /// TEN-2: mixed forms and overflows have no constant value.
+    #[test]
+    fn tenor_faults_stay_unevaluated() {
+        use crate::hir::Tenor::{BusinessDays, Moves};
+        use BinaryOperator::{Add, Multiply, Subtract};
+        use ConstantValue::{Int, Tenor, Unevaluated};
+
+        let by = Tenor(Moves {
+            months: 1,
+            days: i64::MAX,
+        });
+        let least = Tenor(BusinessDays(i64::MIN));
+        for folded in [
+            combined(Add, &by, &least),
+            combined(Subtract, &least, &by),
+            combined(Add, &by, &by),
+            combined(Subtract, &least, &Tenor(BusinessDays(1))),
+            negated_or_not(UnaryOperator::Negate, &least),
+            combined(Multiply, &by, &Int(2)),
+            combined(Multiply, &Int(-1), &least),
+        ] {
+            assert!(matches!(folded, Unevaluated), "{folded:?}");
+        }
+    }
 
     fn datetime(hour: u8, offset: i16) -> Temporal {
         Temporal {
