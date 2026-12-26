@@ -20,6 +20,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("feed", &["codec"]),
     ("image", &["codec"]),
     ("locator", &["wire"]),
+    ("session", &["frame", "link", "mux"]),
 ];
 
 /// The layers that a file names.
