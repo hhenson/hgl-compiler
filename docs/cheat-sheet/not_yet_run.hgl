@@ -43,3 +43,14 @@ const fn radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else 
 test the_struct_a_value_holds {
     assert radius(Round(name: "disc", radius: 2.0)) == 2.0
 }
+
+# EXPR-17, UNIT-12, CTRL-15: exporting a temporal case binding is not yet supported (#1042).
+fn selected(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route { default: let saved = item + 1 }
+        if flag { saved } else { item }
+    }]
+
+test a_comprehension_reads_a_temporal_case_binding {
+    assert eval selected([[2, 4], [6, 8]], [true, false], route: [0, 0]) == [[3, 5], [6, 8]]
+}

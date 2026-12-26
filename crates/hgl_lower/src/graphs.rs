@@ -10,8 +10,8 @@ use crate::calls::{
 };
 use crate::instances::Instances;
 use hgl_analyser::hir::{
-    Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, Node, Stmt, ValueCategory,
-    walk_block_nodes_if, walk_statement_nodes,
+    Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
+    ValueCategory, walk_block_nodes_if, walk_statement_nodes,
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Scalar, Type};
 use hgl_diagnostics::Location;
@@ -417,8 +417,8 @@ pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize>
 }
 
 /// Adds what `node`, a part of a child graph's statements, names to
-/// `read`, and what it declares to `declared`: a local read or
-/// assigned, and a `let`, a `var` or a loop's names.
+/// `read`, and what it declares to `declared`: a local read or assigned,
+/// an anonymous capture (FN-14), and a `let`, a `var` or a loop's names.
 pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: &mut Vec<usize>) {
     use hgl_analyser::hir::Node;
     match node {
@@ -433,15 +433,22 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
             kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
             ..
         }) => read.push(*local),
-        Node::Expression(Expr {
-            kind:
-                ExprKind::Call {
-                    callee: Callee::Anonymous(function),
-                    ..
-                },
-            ..
-        }) => read.extend(&function.captures),
+        Node::Expression(expression) => read.extend_from_slice(anonymous_captures(expression)),
         _ => {}
+    }
+}
+
+/// FN-14: a direct call or a static function argument can read locals
+/// through its captures. The callee's body has its own local table.
+pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
+    let callee = match &expression.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        _ => return &[],
+    };
+    match callee {
+        Callee::Anonymous(function) => &function.captures,
+        _ => &[],
     }
 }
 
