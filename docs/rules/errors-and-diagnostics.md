@@ -332,3 +332,9 @@ analyser: done
 hgraph: planned
 
 - The first failure of a run, its file and its line, the same on every target.
+
+hgl-rust: partial
+
+- A shared lifted scalar native reports the first call in wiring, even when
+  only a later result is read (ERR-17.5).
+- Left: locations for other native nodes, adaptors and lifted HGL bodies.

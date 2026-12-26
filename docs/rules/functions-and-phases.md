@@ -70,6 +70,14 @@ hgraph: partial
 - Left: `atomic<V>?` is not written as a temporal value, constant or not, and a tuple's
   connection is not widened to a `T?` parameter (#2501).
 
+hgl-rust: partial
+
+- Within one graph, equal lifted scalar natives share the first call's output
+  before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
+  policy, endpoints in parameter order and scalar binding. The sign of zero
+  counts and all NaNs match.
+- Left: sharing for other node kinds and non-scalar configuration.
+
 ## FN-4
 
 analyser: partial
@@ -118,6 +126,12 @@ hgraph: partial
 - The node calls the instance that the call's own arguments select, also where a constant of the graph decides it, as the pattern of a `format` does (GEN-2, FMT-3, #745).
 - So does a helper with no result, as a `debug_print` of connections that no graph candidate takes (DBG-1, #1570).
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- Supported scalar natives lift over active inputs, with at most one scalar
+  argument as configuration. Equal calls share a node (FN-3).
+- Left: lifted HGL bodies and inputs with fallbacks or delayed admission.
 
 ## FN-7
 

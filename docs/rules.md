@@ -78,6 +78,8 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
+The Rust target tests sharing of lifted scalar natives and the first call's
+failure location in generated graphs (FN-3, FN-6, ERR-17).
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
 graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary

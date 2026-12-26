@@ -120,12 +120,15 @@ impl Node<'_> {
         format!("({}{comma})", parts.join(", "))
     }
 
-    /// The call that wires a node of the type `node`.
-    pub(crate) fn wired(&self, node: &str) -> String {
+    /// FN-3, FN-6: all modules use the same native table. Its row identifies
+    /// the candidate and policy. The scalar parameter distinguishes x - k
+    /// from k - x even when their inputs and configuration match.
+    pub(crate) fn wired(&self, node: &str, row: usize) -> String {
         let constant = self.constant.as_ref();
+        let parameter = constant.map_or("", |constant| constant.name);
         let constant = constant.map_or("()", |constant| constant.from.as_str());
         let wires = self.tuple(|input| input.from.clone());
-        format!("wiring.node::<{node}>({constant}, {wires})")
+        format!("wiring.lifted::<{node}>(({row}, {parameter:?}), {constant}, {wires})")
     }
 
     /// The type `node`, whose value is that of `native`. It fails as the call at
@@ -188,12 +191,13 @@ impl Node<'_> {
     }
 }
 
-/// The written bodies with the declaration's name and input types. A call
-/// also has to match a body by result and policy.
+/// The rows and bodies with the declaration's name and input types. Number
+/// before filtering so that all calls agree on the row (FN-3). The caller
+/// also matches the result and policy.
 pub(crate) fn candidates<'a>(
     name: &'a str,
     signature: &Signature,
-) -> impl Iterator<Item = &'static Native> + 'a {
+) -> impl Iterator<Item = (usize, &'static Native)> + 'a {
     let parameters: Vec<_> = signature
         .parameters
         .iter()
@@ -203,7 +207,8 @@ pub(crate) fn candidates<'a>(
         .iter()
         .copied()
         .flatten()
-        .filter(move |native| native.name == name && native.parameters == parameters)
+        .enumerate()
+        .filter(move |(_, native)| native.name == name && native.parameters == parameters)
 }
 
 #[cfg(test)]
