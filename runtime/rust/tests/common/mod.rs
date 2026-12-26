@@ -15,6 +15,7 @@ use hgl_engine::{
 pub mod keyed;
 #[macro_use]
 pub mod members;
+pub mod given;
 pub mod refs;
 pub mod refs_model;
 pub mod said;
@@ -330,7 +331,7 @@ impl Alone {
     }
 
     pub fn stop(mut self) -> Result<(), Failure> {
-        self.instance.end()
+        self.instance.end(self.sched.given())
     }
 }
 

@@ -75,11 +75,11 @@ timed! {
         let Some(&x) = x.value() else { return Ok(()) };
         match x {
             1 => {
-                timer.after(3, Some("a"), cx, at)?;
-                timer.after(5, Some("b"), cx, at)?;
-                timer.after(5, None, cx, at)?;
+                timer.after(3, Some("a"), false, cx, at)?;
+                timer.after(5, Some("b"), false, cx, at)?;
+                timer.after(5, None, false, cx, at)?;
             }
-            2 => timer.after(1, Some("a"), cx, at)?,
+            2 => timer.after(1, Some("a"), false, cx, at)?,
             3 => timer.un_schedule(Some("b")),
             4 => timer.un_schedule(None),
             5 => timer.reset(),
@@ -99,10 +99,11 @@ timed! {
             out.write(-1);
         } else if let Some(&x) = x.value() {
             let after = if x > 0 { 4 } else { x };
-            own.timer.at(cx.now() + after, Some("t"));
+            own.timer.at(cx.now() + after, Some("t"), false, cx);
             out.write(x);
         }
     }
+    const DROPS: bool = true;
 }
 
 timed! {
@@ -113,12 +114,13 @@ timed! {
     |own, out, cx| {
         if x.modified() && let Some(&x) = x.value() {
             let after = if x > 0 { 4 } else { x };
-            own.timer.at(cx.now() + after);
+            own.timer.at(cx.now() + after, cx);
             out.write(x);
         } else if own.timer.is_due() && !x.lost() {
             out.write(-1);
         }
     }
+    const DROPS: bool = true;
 }
 
 timed! {
@@ -145,7 +147,7 @@ timed! {
         if own.timer.is_scheduled_now() {
             out.write(v.value().map_or(0, |v| -v));
         } else {
-            own.timer.after(3, Some("quiet"), cx, Self::DESC.at)?;
+            own.timer.after(3, Some("quiet"), false, cx, Self::DESC.at)?;
             out.write(v.value().copied().unwrap_or(-100));
         }
     }
@@ -155,10 +157,10 @@ timed! {
     /// Reads what a reference leads to at its own times only.
     Polled, 6, Scheduler {},
     (target: Named<i64>) -> i64,
-    start |timer, cx| { timer.after(2, None, cx, Self::DESC.at)?; },
+    start |timer, cx| { timer.after(2, None, false, cx, Self::DESC.at)?; },
     |own, out, cx| {
         if own.timer.is_scheduled_now() {
-            own.timer.after(2, None, cx, Self::DESC.at)?;
+            own.timer.after(2, None, false, cx, Self::DESC.at)?;
             out.write(target.valid().into());
         }
     }
@@ -284,16 +286,21 @@ pub enum Ask {
     After(Time, Option<&'static str>),
     /// The same with a time, so long after that of the body.
     At(Time, Option<&'static str>),
+    /// The two with `on_wall_clock: true`.
+    AfterClock(Time, Option<&'static str>),
+    AtClock(Time, Option<&'static str>),
     Cancel(Option<&'static str>),
     Reset,
 }
-use Ask::{After, At, Cancel, Reset};
+use Ask::{After, AfterClock, At, AtClock, Cancel, Reset};
 
 impl Ask {
     pub(super) fn of(self, scheduler: &mut Scheduler, cx: &Cx<'_>, at: Place) -> Result<(), Fault> {
         match self {
-            After(delay, tag) => scheduler.after(delay, tag, cx, at)?,
-            At(after, tag) => scheduler.at(cx.now() + after, tag),
+            After(delay, tag) => scheduler.after(delay, tag, false, cx, at)?,
+            At(after, tag) => scheduler.at(cx.now() + after, tag, false, cx),
+            AfterClock(delay, tag) => scheduler.after(delay, tag, true, cx, at)?,
+            AtClock(after, tag) => scheduler.at(cx.now() + after, tag, true, cx),
             Cancel(tag) => scheduler.un_schedule(tag),
             Reset => scheduler.reset(),
         }
@@ -333,6 +340,7 @@ impl Asks {
 impl Piece for Asks {
     const DESC: &'static NodeDesc = &desc("asks", 20);
     const STARTS: bool = true;
+    const DROPS: bool = true;
     type Consts = Played;
     type In = (i64,);
     type Out = i64;
@@ -401,8 +409,8 @@ timed! {
     CauseOfWake, 31, Scheduler {},
     (value: i64) -> i64,
     start |timer, cx| {
-        timer.after(2, Some("with input"), cx, Self::DESC.at)?;
-        timer.after(4, Some("alone"), cx, Self::DESC.at)?;
+        timer.after(2, Some("with input"), false, cx, Self::DESC.at)?;
+        timer.after(4, Some("alone"), false, cx, Self::DESC.at)?;
     },
     |own, out, _cx| {
         let cause = i64::from(value.modified()) + 2 * i64::from(own.timer.is_scheduled_now());
@@ -414,7 +422,7 @@ timed! {
     /// `when modified([]) && valid([]) { return [modified([]), modified(value)] }`
     EmptySelection, 32, Scheduler {},
     (value: i64) -> i64,
-    start |timer, cx| { timer.after(2, None, cx, Self::DESC.at)?; },
+    start |timer, cx| { timer.after(2, None, false, cx, Self::DESC.at)?; },
     |own, out, _cx| {
         assert!(own.timer.is_scheduled_now(), "nothing else wakes it");
         out.write(10 + i64::from(value.modified()));
@@ -440,7 +448,7 @@ timed! {
     /// `start { schedule(scheduler, 0s) }`. 1 for the input, 2 for the scheduler.
     WakeAtStart, 34, Scheduler {},
     (value: i64) -> i64,
-    start |timer, cx| { timer.after(0, None, cx, Self::DESC.at)?; },
+    start |timer, cx| { timer.after(0, None, false, cx, Self::DESC.at)?; },
     |own, out, _cx| {
         if own.timer.is_scheduled_now() {
             out.write(2);
@@ -469,14 +477,15 @@ timed! {
     AsksForNever, 36, Scheduler {},
     (value: i64) -> i64,
     start |_timer, _cx| {},
-    |own, out, _cx| {
+    |own, out, cx| {
         if own.timer.is_scheduled_now() {
             out.write(2);
         } else if value.modified() {
-            own.timer.at(hgl_engine::NEVER, None);
+            own.timer.at(hgl_engine::NEVER, None, false, cx);
             out.write(1);
         }
     }
+    const DROPS: bool = true;
 }
 
 timed! {
@@ -484,14 +493,15 @@ timed! {
     AlarmForNever, 37, Alarm {},
     (value: i64) -> i64,
     start |_timer, _cx| {},
-    |own, out, _cx| {
+    |own, out, cx| {
         if value.modified() {
-            own.timer.at(hgl_engine::NEVER);
+            own.timer.at(hgl_engine::NEVER, cx);
             out.write(1);
         } else if own.timer.is_due() {
             out.write(2);
         }
     }
+    const DROPS: bool = true;
 }
 
 timed! {
@@ -499,8 +509,8 @@ timed! {
     WaitForValue, 38, Scheduler {},
     (value: i64) -> i64,
     start |timer, cx| {
-        timer.after(1, Some("early"), cx, Self::DESC.at)?;
-        timer.after(3, Some("late"), cx, Self::DESC.at)?;
+        timer.after(1, Some("early"), false, cx, Self::DESC.at)?;
+        timer.after(3, Some("late"), false, cx, Self::DESC.at)?;
     },
     |own, out, _cx| {
         assert!(own.timer.is_scheduled_now(), "nothing else wakes it");
@@ -518,10 +528,10 @@ timed! {
     CancelFromWake, 39, Scheduler {},
     () -> i64,
     start |timer, cx| {
-        timer.after(1, Some("first"), cx, Self::DESC.at)?;
-        timer.after(1, Some("also"), cx, Self::DESC.at)?;
-        timer.after(3, None, cx, Self::DESC.at)?;
-        timer.after(5, Some("third"), cx, Self::DESC.at)?;
+        timer.after(1, Some("first"), false, cx, Self::DESC.at)?;
+        timer.after(1, Some("also"), false, cx, Self::DESC.at)?;
+        timer.after(3, None, false, cx, Self::DESC.at)?;
+        timer.after(5, Some("third"), false, cx, Self::DESC.at)?;
     },
     |own, out, _cx| {
         let timer = &mut own.timer;
@@ -540,8 +550,8 @@ timed! {
     DueAfterReset, 40, Scheduler {},
     () -> i64,
     start |timer, cx| {
-        timer.after(1, Some("first"), cx, Self::DESC.at)?;
-        timer.after(3, Some("second"), cx, Self::DESC.at)?;
+        timer.after(1, Some("first"), false, cx, Self::DESC.at)?;
+        timer.after(3, Some("second"), false, cx, Self::DESC.at)?;
     },
     |own, out, _cx| {
         own.timer.reset();
@@ -569,7 +579,7 @@ timed! {
     /// `when scheduled() { return input }`
     ScheduledOnly, 42, Scheduler {},
     (input: Named<i64>) -> Ref<i64>,
-    start |timer, cx| { timer.after(1, None, cx, Self::DESC.at)?; },
+    start |timer, cx| { timer.after(1, None, false, cx, Self::DESC.at)?; },
     |own, out, _cx| {
         if own.timer.is_scheduled_now() {
             out.name(input.get());
@@ -624,7 +634,7 @@ timed! {
     /// `modified([])` and `modified(quote)`, in the handler that ran.
     OpeningScheduler, 46, Scheduler {},
     (quote: Named<i64>) -> i64,
-    start |timer, cx| { timer.after(0, None, cx, Self::DESC.at)?; },
+    start |timer, cx| { timer.after(0, None, false, cx, Self::DESC.at)?; },
     |own, out, _cx| {
         let scheduled = own.timer.is_scheduled_now();
         if scheduled || quote.modified() {

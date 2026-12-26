@@ -14,16 +14,19 @@
 //! the `map`. What such a graph reads of those around comes in at its ports.
 
 use std::any::Any;
+use std::panic::resume_unwind;
 use std::sync::Arc;
 
 use crate::due::Levels;
-use crate::failure::{Failure, Phase};
+use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
 use crate::memory::{
     Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time,
 };
-use crate::piece::{Cx, Fault, Inputs, Piece, Reader};
+use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
+use crate::store::Entries;
 use crate::views::{NEVER, News};
+use crate::wakes::Timer;
 use crate::wiring::{AnyLink, Edge, Graph, Heard, NodeId, Storage, Wiring};
 
 /// The `seq` of a node that the plan leaves out.
@@ -39,7 +42,8 @@ pub struct Plan {
     /// The nodes whose value owns memory, by their place in memory. A frame
     /// that is a copy of another has these alone made anew.
     pub(crate) owners: Box<[u32]>,
-    /// The nodes with a `start` and those with a `stop`, by `seq`, rising.
+    /// The nodes with a `start`, and those that are called as the graph ends: they have a
+    /// `stop`, or may tell of wakes that were dropped. By `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
     /// The nodes that are due when an instance starts, by `seq`, rising.
@@ -51,6 +55,11 @@ pub struct Plan {
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
     pub(crate) key: Option<KeyNode>,
+    /// Whether a node of it, or of a graph in it, reads how long a cycle takes.
+    pub(crate) clocked: bool,
+    /// What the wiring put in the store, that of the graphs in it too (FN-9). Each run
+    /// begins with a copy.
+    pub(crate) globals: Entries,
 }
 
 /// The nodes that hear what happens at one port, by `seq`.
@@ -139,6 +148,7 @@ impl<P: Piece> Called for Record<P> {
             Job::Start(frame, cx) => {
                 let own = &mut frame.split(*at).1.own;
                 phase = Phase::Start;
+                cx.says = Says::of::<P>();
                 let now = cx.now();
                 if let Some(timer) = own.timer() {
                     timer.wakes().starts(now);
@@ -156,6 +166,7 @@ impl<P: Piece> Called for Record<P> {
             Job::Run(frame, cx) => {
                 // All that the node reads lies below it, and only its own
                 // struct is exclusive.
+                cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                 let mut out = Out::new(out, cx.now());
@@ -169,12 +180,27 @@ impl<P: Piece> Called for Record<P> {
             }
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
+                cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
-                let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                 if let Some(timer) = own.timer() {
                     timer.wakes().stops(cx.now());
                 }
-                own.stop(consts, inputs, In::new(out, cx.now()), cx)
+                let stopped = caught(|| {
+                    if !P::STOPS {
+                        return Ok(());
+                    }
+                    let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
+                    own.stop(consts, inputs, In::new(out, cx.now()), cx)
+                });
+                // Also where that failed or panicked. What the log does then does not
+                // hide it: the first failure is the one to report.
+                let drops = own.timer().and_then(Timer::drops);
+                let told = drops.map_or(Ok(()), |drops| caught(|| drops.tell(cx)));
+                let done = stopped.unwrap_or_else(|said| resume_unwind(said));
+                if done.is_ok() {
+                    told.unwrap_or_else(|said| resume_unwind(said));
+                }
+                done
             }
             Job::Find(frame, hint, found) => {
                 if let Some(timer) = frame.split(*at).1.own.timer() {
@@ -218,6 +244,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         storage,
         outer,
         begins,
+        clocked,
+        globals,
         ..
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
@@ -227,6 +255,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     for port in ports {
         used[port.node as usize] = false;
     }
+    let clocked = clocked.iter().any(|node| used[*node as usize]);
     let (seqs, count) = by_rank(&graph, &used);
     let readers = Readers::new(&graph, &used);
     let order = match storage {
@@ -296,6 +325,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         result,
         ports,
         key,
+        clocked,
+        globals: globals.into_entries(),
     }
 }
 

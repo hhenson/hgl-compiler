@@ -25,7 +25,7 @@ fn random(part: u64) {
     for seed in part * seeds..(part + 1) * seeds {
         let had = random_waits(seed, steps);
         println!("seed {seed}: {had:?}");
-        let enough = had.evaluations > 1000 && had.woken > 100 && had.left > 10;
+        let enough = had.evaluations > 1000 && had.woken > 100 && had.left > 10 && had.dropped > 10;
         assert!(enough || cfg!(miri), "seed {seed}: {had:?}");
     }
 }

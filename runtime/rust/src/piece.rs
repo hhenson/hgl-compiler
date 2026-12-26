@@ -7,10 +7,14 @@
 
 use std::marker::PhantomData;
 
+use crate::given::{Clock, Given};
 use crate::hints::{Hint, Hints};
+use crate::log::Logger;
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
+use crate::plan::Plan;
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
+use crate::store::Store;
 use crate::wakes::Timer;
 use crate::wants::{Want, Wanted, Wants};
 use crate::wiring::{Edges, Sources, Wire};
@@ -50,11 +54,29 @@ pub struct NodeDesc {
     pub at: Place,
 }
 
+/// What the type of a node says of its bodies, for what they ask of a [`Cx`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Says {
+    clocked: bool,
+    drops: bool,
+}
+
+impl Says {
+    pub(crate) const fn of<P: Piece>() -> Self {
+        Says {
+            clocked: P::CLOCKED,
+            drops: P::DROPS,
+        }
+    }
+}
+
 /// The run, as the body of a node sees it.
 pub struct Cx<'r> {
     now: Time,
     /// The `seq` of the node whose body runs.
     pub(crate) node: u32,
+    /// What that node says of itself. Its record tells it before each body.
+    pub(crate) says: Says,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
     /// Whether this is inside a cycle, and not between two.
@@ -65,6 +87,9 @@ pub struct Cx<'r> {
     /// The member that the graph is of its host, and the wants of all of these.
     /// `None` for a graph that is in no other.
     host: Option<(u32, &'r mut Wants)>,
+    /// The graph's plan, and what the run is given. `None` only where a test of the
+    /// engine calls a record that is in no graph.
+    of: Option<(&'r Plan, &'r Given)>,
 }
 
 impl<'r> Cx<'r> {
@@ -87,11 +112,19 @@ impl<'r> Cx<'r> {
         Cx {
             now,
             node: 0,
+            says: Says::default(),
             woken: false,
             in_cycle: false,
             run: None,
             host: None,
+            of: None,
         }
+    }
+
+    /// The same for a node of a graph with that plan, in a run that is given `given`.
+    pub(crate) fn of(self, plan: &'r Plan, given: &'r Given) -> Self {
+        let of = Some((plan, given));
+        Cx { of, ..self }
     }
 
     /// The same for a member, which can ask its host for keys.
@@ -117,10 +150,43 @@ impl<'r> Cx<'r> {
         }
     }
 
-    /// The time of the cycle. In `start` it is the time at which the graph
-    /// starts, and in `stop` that of the last cycle.
+    /// The time of the cycle, HGL's `clock.evaluation_time`. In `start` it is the
+    /// time at which the graph starts, and in `stop` that of the last cycle.
     pub fn now(&self) -> Time {
         self.now
+    }
+
+    /// What the run is given. It outlives the body.
+    pub(crate) fn given(&self) -> &'r Given {
+        self.graph().1
+    }
+
+    fn graph(&self) -> (&'r Plan, &'r Given) {
+        self.of.expect("a body runs in a graph")
+    }
+
+    /// `clock`
+    pub fn clock(&self) -> Clock<'r> {
+        Clock::new(self.now, self.says.clocked, self.given())
+    }
+
+    /// `logger`
+    pub fn logger(&self) -> Logger<'r> {
+        let (plan, given) = self.graph();
+        Logger::new(given, plan, self.node, self.now)
+    }
+
+    /// `global_state`: the store of the run.
+    pub fn global_state(&self) -> &'r Store {
+        &self.given().store
+    }
+
+    /// The node asks for a wake with `at`, which can be dropped.
+    pub(crate) fn may_drop(&self) {
+        assert!(
+            self.says.drops,
+            "a node that asks for a wake at a time says so in `Piece::DROPS`"
+        );
     }
 }
 
@@ -139,6 +205,15 @@ pub trait Piece: Stored + Sized {
     const STARTS: bool = false;
     /// Whether it has a [`stop`](Self::stop), in the same way.
     const STOPS: bool = false;
+    /// Whether it may ask its [`Scheduler`](crate::Scheduler) or its
+    /// [`Alarm`](crate::Alarm) for a wake with `at`. Such a wake can be dropped, and how
+    /// many were is logged as the node stops (CAP-4). A node that does not say so panics
+    /// at the call.
+    const DROPS: bool = false;
+    /// Whether it may read the [`now`](Clock::now) or the
+    /// [`cycle_time`](Clock::cycle_time) of its clock. Where no node does, a simulation
+    /// reads no clock. A node that does not say so panics at the read.
+    const CLOCKED: bool = false;
     /// Whether it is kept though nothing reads it: a node with no result
     /// (FN-3).
     const SINK: bool = false;

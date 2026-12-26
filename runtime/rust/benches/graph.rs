@@ -21,13 +21,16 @@
 //! each key in the first cycle: once with the `map`, and once without it, for
 //! what the source, the check and a tick take in both.
 //!
-//! Last the members that select from a dictionary around them, `d[k]`, with the
+//! Then the members that select from a dictionary around them, `d[k]`, with the
 //! nanoseconds of a cycle: with the `map` and without it, and the difference for
 //! each member that has something to do. `--keys N` is the most members and keys.
 //!
 //! Then the nodes that wait: the nanoseconds of a cycle in which one member of
 //! 100,000, or of `--keys N`, is woken and waits again, and of a call that moves a
 //! wake with a tag where so many are pending.
+//!
+//! Last what a run is given: the nanoseconds of a `get` and of a `put` of an `i64`, among
+//! 10 keys of its store, and of a cycle of one node, with and without a read of the clock.
 
 #![forbid(unsafe_code)]
 
@@ -39,7 +42,7 @@ use common::keyed::{Changes, CheckDict, Load, every_key, mapped, moving, one_key
 use common::members::{Act, dict, value};
 use common::selects::{Turn, chosen, churn};
 use common::waiting::{Alarmed, MOVES, Wait, Waiter, Waiting, waiting};
-use common::{Alone, Every, START, Ticking, Ticks};
+use common::{Alone, Every, START, Ticking, Ticks, every};
 use hgl_engine::{
     Cx, Driver, FOREVER, Fault, In, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring, stored,
 };
@@ -407,6 +410,109 @@ fn after(wiring: Wiring, before: i64, cycles: i64) -> f64 {
     time
 }
 
+/// The keys of the store, and so how often a node uses it in an evaluation.
+const NAMES: [&str; 10] = [
+    "orders",
+    "last price",
+    "limits by account",
+    "seen",
+    "a",
+    "b",
+    "session",
+    "count",
+    "previous",
+    "the name of a key that is longer than most",
+];
+
+stored! {
+    /// Uses the store, or does nothing: see its `const`.
+    struct Uses {}
+}
+impl Uses {
+    const NOTHING: i64 = 0;
+    const GET: i64 = 1;
+    const PUT: i64 = 2;
+}
+
+stored! {
+    /// Reads how long the cycle takes.
+    struct Clocked {}
+}
+
+/// Writes a sink with one input.
+macro_rules! sink {
+    ($name:ident, $line:literal, $clocked:literal, |$what:ident, $x:ident, $cx:ident| $body:block) => {
+        impl Piece for $name {
+            const DESC: &'static NodeDesc = &NodeDesc {
+                name: stringify!($name),
+                at: Place { file: "bench.hgl", line: $line },
+            };
+            const SINK: bool = true;
+            const CLOCKED: bool = $clocked;
+            type Consts = i64;
+            type In = (i64,);
+            type Out = ();
+
+            fn init(_: &i64) -> Result<Self, Fault> {
+                Ok($name {})
+            }
+
+            fn run(
+                &mut self,
+                $what: &i64,
+                ($x,): (In<'_, i64>,),
+                _: &mut Out<'_, ()>,
+                $cx: &mut Cx<'_>,
+            ) -> Result<(), Fault> {
+                $body
+                Ok(())
+            }
+        }
+    };
+}
+sink!(Uses, 80, false, |what, x, cx| {
+    let (store, at) = (cx.global_state(), Self::DESC.at);
+    let x = *x.value().expect("it ticks");
+    for key in NAMES {
+        match *what {
+            Uses::GET => {
+                black_box(store.get::<i64>(key, at)?);
+            }
+            Uses::PUT => store.put(key, x, at)?,
+            _ => {}
+        }
+    }
+});
+sink!(Clocked, 81, true, |_what, _x, cx| {
+    black_box(cx.clock().cycle_time());
+});
+
+/// The nanoseconds of a cycle with a source and this sink.
+fn cycle_of<P: Piece<Consts = i64, In = (i64,), Out = ()>>(what: i64) -> f64 {
+    let mut wiring = Wiring::new();
+    for key in NAMES {
+        let put = wiring.global_state().put(key, 0_i64, Uses::DESC.at);
+        put.expect("no key has a type yet");
+    }
+    let tick = wiring.node::<Ticking>(every(1, i64::MAX), ());
+    wiring.node::<P>(what, (tick,));
+    after(wiring, 1000, 20_000)
+}
+
+/// Prints the rows of what a run is given.
+fn given(rounds: i64) {
+    let least = |time: &dyn Fn() -> f64| (0..rounds).map(|_| time()).fold(f64::INFINITY, f64::min);
+    let nothing = least(&|| cycle_of::<Uses>(Uses::NOTHING));
+    println!("\nthe store\tns/call");
+    for (name, what) in [("get", Uses::GET), ("put", Uses::PUT)] {
+        let time = least(&|| cycle_of::<Uses>(what)) - nothing;
+        println!("{name}\t{:.1}", time / NAMES.len() as f64);
+    }
+    println!("\nthe clock\tns/cycle");
+    println!("not read\t{nothing:.0}");
+    println!("read once\t{:.0}", least(&|| cycle_of::<Clocked>(0)));
+}
+
 /// Prints the rows of the nodes that wait.
 fn waits(keys: Option<i64>, rounds: i64) {
     let least = |time: &dyn Fn() -> f64| (0..rounds).map(|_| time()).fold(f64::INFINITY, f64::min);
@@ -469,4 +575,5 @@ fn main() {
     maps(keys, rounds);
     selects(keys, rounds);
     waits(keys, rounds);
+    given(rounds);
 }
