@@ -25,18 +25,6 @@ struct Flight {
     action: Action,
 }
 
-impl Flight {
-    // No prefix may reach the state machine. Having checked this, the
-    // exploration can share one successor for all cuts and outright loss.
-    fn check_wire(self) {
-        match self.action {
-            Action::Dial(a) => check_record(a, a.encode(), Attempt::decode),
-            Action::Send(_, m) => check_record(m, m.encode(), Message::decode),
-            _ => {}
-        }
-    }
-}
-
 fn check_record<T: Eq + std::fmt::Debug>(
     value: T,
     mut bytes: Vec<u8>,
@@ -56,6 +44,10 @@ struct World {
     ids: [ProcessId; 2],
     sides: [Option<Link>; 2],
     next_id: u128,
+    // Independent local connect and remote accept notifications.
+    opens: Vec<(usize, Attempt, Time)>,
+    writes: Vec<Flight>,
+    written: Vec<Session>,
     pending: Vec<Flight>,
     history: Vec<Flight>,
     // An independent record of what the driver has been told it may use.
@@ -69,10 +61,8 @@ impl World {
     fn established(dialler: usize) -> Self {
         let mut w = Self::new();
         w.timer(dialler);
-        for _ in 0..5 {
-            let f = w.pending.pop().unwrap();
-            w.deliver(f);
-        }
+        w.open_pair(0);
+        w.handshake();
         assert!(w.using.iter().all(Option::is_some));
         w
     }
@@ -84,6 +74,9 @@ impl World {
             ids,
             sides: [0, 1].map(|i| Some(Link::new(ids[i], ids[1 - i], settings()).unwrap())),
             next_id: 3,
+            opens: vec![],
+            writes: vec![],
+            written: vec![],
             pending: vec![],
             history: vec![],
             using: [None; 2],
@@ -102,7 +95,6 @@ impl World {
     }
 
     fn drain(&mut self, i: usize) {
-        let mut sent = None;
         while let Some(action) = self.part(i).poll() {
             let lower = self.ids[i] < self.ids[1 - i];
             let flight = Flight { from: i, action };
@@ -110,6 +102,9 @@ impl World {
                 Action::Dial(a) => {
                     assert_eq!((a.from, a.to), (self.ids[i], self.ids[1 - i]));
                     assert!(!self.saw(action));
+                    for at in [i, 1 - i] {
+                        self.opens.push((at, a, self.now));
+                    }
                 }
                 Action::Send(a, m) => {
                     assert!(self.opened[i].contains(&a));
@@ -129,16 +124,16 @@ impl World {
                             assert!(self.now.since(self.sent[i]) >= settings().send_after);
                         }
                     }
-                    sent = Some(a);
-                    self.sent[i] = self.now;
+                    if matches!(m, Message::Confirmed(_) | Message::Heartbeat(_)) {
+                        self.writes.push(flight);
+                    } else {
+                        self.pending.push(flight);
+                    }
                 }
                 Action::Live(a, s) => {
                     assert_eq!(self.using[i].replace((a, s)), None);
                     assert!(self.opened[i].contains(&a));
-                    assert!(
-                        self.saw(Action::Send(a, Message::Confirmed(s))),
-                        "unconfirmed data"
-                    );
+                    assert!(self.written.contains(&(a, s)), "unconfirmed data");
                     assert!(
                         !self
                             .history
@@ -161,22 +156,11 @@ impl World {
                 Action::Close(a) => {
                     assert_ne!(self.using[i].map(|x| x.0), Some(a));
                     self.opened[i].retain(|x| *x != a);
+                    self.pending.push(flight);
                 }
                 _ => panic!("unexpected action {action:?}"),
             }
-            if matches!(
-                action,
-                Action::Dial(_) | Action::Send(..) | Action::Close(_)
-            ) {
-                self.pending.push(flight);
-            }
             self.history.push(flight);
-        }
-        if let Some(a) = sent
-            && self.using[i].map(|x| x.0) == Some(a)
-        {
-            let now = self.now;
-            self.part(i).sent(now, a).unwrap();
         }
         self.check();
     }
@@ -195,56 +179,155 @@ impl World {
     }
 
     fn timer(&mut self, i: usize) {
+        self.timer_with(i, 0);
+    }
+
+    fn timer_with(&mut self, i: usize, sample: u32) {
         let now = self.now;
         let before = self.using[i];
         let silent = self.using[i].is_some() && now.since(self.heard[i]) >= settings().dead_after;
         let due = now.since(self.sent[i]) >= settings().send_after;
-        self.part(i).tick(now, 0).unwrap();
+        self.part(i).tick(now, sample).unwrap();
         self.drain(i);
         if silent {
             assert_eq!(self.using[i], None, "silent connection still live");
-        } else if before.is_some() {
+        } else if let Some((a, s)) = before {
             assert_eq!(self.using[i], before, "premature timeout");
             if due {
-                assert_eq!(self.sent[i], now, "missing idle heartbeat");
+                assert_eq!(
+                    self.writes
+                        .iter()
+                        .filter(
+                            |f| f.from == i && f.action == Action::Send(a, Message::Heartbeat(s))
+                        )
+                        .count(),
+                    1,
+                    "missing or doubled heartbeat"
+                );
             }
         }
+    }
+
+    fn open(&mut self, (i, a, start): (usize, Attempt, Time)) {
+        let now = self.now;
+        let Some(link) = &mut self.sides[i] else {
+            return;
+        };
+        let before = (link.live(), link.deadline());
+        if link.opened(now, a, start).is_err() {
+            assert_eq!((link.live(), link.deadline()), before);
+            assert_eq!(link.poll(), None);
+            return;
+        }
+        assert!(!self.opened[i].contains(&a));
+        self.opened[i].push(a);
+        self.drain(i);
+        if self.ids[i] > self.ids[1 - i] {
+            assert!(
+                self.opened[i].contains(&a),
+                "follower closed a healthy dial"
+            );
+        }
+    }
+
+    // Convenience for examples only. The explorer schedules each separately.
+    fn open_pair(&mut self, index: usize) -> Attempt {
+        let first = self.opens.remove(index);
+        let second = self.opens.remove(index);
+        self.open(first);
+        self.open(second);
+        first.1
+    }
+
+    // Keep queued and written records distinct. Only a completed write
+    // can become input, and it can still be lost before delivery.
+    fn write(&mut self, k: usize) {
+        let f = self.writes.remove(k);
+        let i = f.from;
+        let now = self.now;
+        let Action::Send(a, m) = f.action else {
+            unreachable!()
+        };
+        let Some(link) = &mut self.sides[i] else {
+            return;
+        };
+        if let Message::Confirmed(s) = m
+            && self.using[i] != Some((a, s))
+        {
+            if link.confirmed_written(now, a, s).is_err() {
+                return;
+            }
+            self.written.push((a, s));
+            self.drain(i);
+        } else {
+            if matches!(m, Message::Heartbeat(_)) && !link.heartbeat_due(now, a) {
+                return;
+            }
+            if link.sent(now, a).is_err() {
+                return;
+            }
+            self.sent[i] = now;
+        }
+        self.pending.push(f);
+    }
+
+    fn handshake(&mut self) {
+        for _ in 0..4 {
+            if !self.writes.is_empty() {
+                self.write(0);
+            }
+            self.control();
+        }
+    }
+
+    fn control(&mut self) {
+        let k = self
+            .pending
+            .iter()
+            .position(|f| matches!(f.action, Action::Send(..)))
+            .unwrap();
+        let f = self.pending.remove(k);
+        self.deliver(f);
+    }
+
+    // Every nonempty proper prefix has the same link effect. The pending
+    // record can still complete later, disappear, or outlive the connection.
+    fn prefix(&mut self, f: Flight) {
+        let Action::Send(a, _) = f.action else {
+            unreachable!()
+        };
+        let i = 1 - f.from;
+        let now = self.now;
+        if let Some(link) = &mut self.sides[i] {
+            let live = self.using[i].is_some_and(|(current, _)| current == a)
+                && now.since(self.heard[i]) <= settings().dead_after;
+            assert_eq!(link.received(now, a).is_ok(), live);
+            if live {
+                self.heard[i] = now;
+            }
+        }
+        self.check();
     }
 
     fn deliver(&mut self, f: Flight) {
         let now = self.now;
         let i = 1 - f.from;
-        if let Action::Dial(a) = f.action {
-            // The dial completed. Either end can already have abandoned it.
-            for j in [f.from, i] {
-                if self.sides[j].is_some() && self.part(j).opened(now, a).is_ok() {
-                    assert!(!self.opened[j].contains(&a));
-                    self.opened[j].push(a);
-                    self.drain(j);
-                    if self.ids[j] > self.ids[1 - j] {
-                        assert!(
-                            self.opened[j].contains(&a),
-                            "follower closed a healthy dial"
-                        );
-                    }
+        if self.sides[i].is_none() {
+            return;
+        }
+        match f.action {
+            Action::Send(a, m) => {
+                self.prefix(f);
+                let old = self.using[i];
+                let known = self.opened[i].contains(&a);
+                let _ = self.part(i).receive(now, a, m);
+                self.drain(i);
+                if !known {
+                    assert_eq!(old, self.using[i], "retired attempt changed the winner");
                 }
             }
-        } else if self.sides[i].is_some() {
-            match f.action {
-                Action::Send(a, m) => {
-                    let old = self.using[i];
-                    let known = self.opened[i].contains(&a);
-                    if self.part(i).receive(now, a, m).is_ok() && old.map(|x| x.0) == Some(a) {
-                        self.heard[i] = now;
-                    }
-                    self.drain(i);
-                    if !known {
-                        assert_eq!(old, self.using[i], "retired attempt changed the winner");
-                    }
-                }
-                Action::Close(a) => self.cut(i, a),
-                _ => unreachable!(),
-            }
+            Action::Close(a) => self.cut(i, a),
+            _ => unreachable!(),
         }
     }
 
@@ -285,8 +368,9 @@ impl World {
             .map(|t| t.max(self.now))
     }
 
-    // A constructive liveness check from EVERY prefix. Restore failed peers,
-    // give every outstanding packet a turn, then run timely reliable delivery.
+    // Two concrete fair continuations from EVERY prefix, not a proof over
+    // arbitrary fair schedules. Forward uses equal minimum retry delays.
+    // Reverse also reverses timer order and gives one end maximum jitter.
     fn heal(mut self, reverse: bool) {
         for i in 0..2 {
             if self.sides[i].is_none() {
@@ -295,7 +379,15 @@ impl World {
         }
         let mut stable = None;
         for _ in 0..96 {
-            if !self.pending.is_empty() {
+            // Finish admission before releasing buffered controls.
+            if !self.opens.is_empty() {
+                let event = self
+                    .opens
+                    .remove(if reverse { self.opens.len() - 1 } else { 0 });
+                self.open(event);
+            } else if !self.writes.is_empty() {
+                self.write(if reverse { self.writes.len() - 1 } else { 0 });
+            } else if !self.pending.is_empty() {
                 let index = if reverse { self.pending.len() - 1 } else { 0 };
                 let f = self.pending.remove(index);
                 self.deliver(f);
@@ -313,7 +405,7 @@ impl World {
                 }
                 self.now = self.next().expect("no route to a retry");
                 for i in if reverse { [1, 0] } else { [0, 1] } {
-                    self.timer(i);
+                    self.timer_with(i, if reverse && i == 1 { u32::MAX } else { 0 });
                 }
             }
         }
@@ -333,8 +425,30 @@ impl World {
         let mut branch = |w: Self| {
             states += w.explore(depth - 1);
         };
+        for (k, &event) in self.opens.iter().enumerate() {
+            let a = event.1;
+            check_record(a, a.encode(), Attempt::decode);
+            let mut w = self.clone();
+            w.opens.remove(k);
+            branch(w.clone());
+            w.open(event);
+            branch(w);
+            let mut repeated = self.clone();
+            repeated.open(event);
+            branch(repeated);
+        }
+        for k in 0..self.writes.len() {
+            let mut w = self.clone();
+            w.write(k);
+            branch(w);
+        }
         for (k, &f) in self.pending.iter().enumerate() {
-            f.check_wire();
+            if let Action::Send(_, m) = f.action {
+                check_record(m, m.encode(), Message::decode);
+                let mut w = self.clone();
+                w.prefix(f);
+                branch(w);
+            }
             let mut w = self.clone();
             w.pending.remove(k);
             branch(w.clone());
@@ -379,11 +493,16 @@ fn every_prefix_is_safe_and_recovers() {
     w.timer(0);
     w.timer(1);
     states += w.explore(4);
-    for _ in 0..5 {
-        let f = w.pending.pop().unwrap();
-        w.deliver(f);
+    w.open_pair(2);
+    for _ in 0..3 {
         states += w.explore(3);
+        w.control();
     }
+    states += w.explore(3);
+    w.write(0);
+    states += w.explore(3);
+    w.control();
+    states += w.explore(3);
     // Three idle sends precede the first silence deadline. Seed that
     // boundary explicitly so a shallow prefix can reach one-sided death.
     let mut silent = World::established(0);
@@ -391,9 +510,15 @@ fn every_prefix_is_safe_and_recovers() {
     for _ in 0..3 {
         silent.now = silent.next().unwrap();
         silent.timer(0);
+        silent.write(0);
     }
     assert_eq!(silent.next(), Some(Time(settings().dead_after)));
     states += silent.explore(3);
+    // Include the race between a partial read and expiry at the same time.
+    let mut edge = heartbeat_at_deadline();
+    states += edge.explore(3);
+    edge.prefix(edge.pending[0]);
+    states += edge.explore(3);
     eprintln!("{states} prefixes");
 }
 
@@ -413,13 +538,8 @@ fn crossed_dials_wait_for_both_confirmations() {
         let mut w = World::new();
         w.timer(0);
         w.timer(1);
-        let winner = w.pending.remove(first);
-        let loser = w.pending.remove(0);
-        let Action::Dial(a) = winner.action else {
-            unreachable!()
-        };
-        w.deliver(winner);
-        w.deliver(loser);
+        let a = w.open_pair(first * 2);
+        w.open_pair(0);
         assert_eq!(w.using, [None, None]);
         assert_eq!(w.opened[1].len(), 2);
         let s = SessionId(1);
@@ -442,6 +562,10 @@ fn crossed_dials_wait_for_both_confirmations() {
                 .unwrap();
             let f = w.pending.remove(k);
             w.deliver(f);
+            if matches!(control, Message::Confirm(_)) {
+                assert_eq!(w.using, [None, None]);
+                w.write(0);
+            }
             assert_eq!(w.using, live);
             let start = w.history.len();
             w.deliver(f);
@@ -449,8 +573,12 @@ fn crossed_dials_wait_for_both_confirmations() {
             let repeated: Vec<_> = w.history[start..].iter().map(|f| f.action).collect();
             assert!(repeated.into_iter().eq(reply.map(|m| Action::Send(a, m))));
         }
+        w.write(0);
         while let Some(f) = w.pending.pop() {
             w.deliver(f);
+            if !w.writes.is_empty() {
+                w.write(0);
+            }
         }
         assert_eq!(w.using, [Some((a, s)); 2]);
         let third = Attempt {
@@ -459,8 +587,8 @@ fn crossed_dials_wait_for_both_confirmations() {
             number: 2,
             replaces: None,
         };
-        w.part(0).opened(ms(1), third).unwrap();
-        assert_eq!(actions(w.part(0)), [Action::Close(third)]);
+        assert!(w.part(0).opened(ms(1), third, ms(1)).is_err());
+        assert_eq!(w.part(0).poll(), None);
         assert_eq!(w.part(0).live(), Some((a, s)));
     }
 }
@@ -513,33 +641,22 @@ fn replacement_retires_only_the_named_session() {
         w.timer(i);
         w.now = ms(1);
         w.timer(i);
-        let dial = w.pending.pop().unwrap();
-        let Action::Dial(a) = dial.action else {
-            unreachable!()
-        };
+        let dial = w.opens[0];
+        let a = w.open_pair(0);
         assert_eq!(a.replaces, Some(s));
-        w.deliver(dial);
         assert_eq!(w.using, [None, None]);
-        for _ in 0..4 {
-            let k = w
-                .pending
-                .iter()
-                .position(|f| matches!(f.action, Action::Send(..)))
-                .unwrap();
-            let f = w.pending.remove(k);
-            w.deliver(f);
-        }
+        w.handshake();
         let new = Some((a, SessionId(2)));
         assert_eq!(w.using, [new; 2]);
         while let Some(f) = w.pending.pop() {
             w.deliver(f);
         }
-        w.deliver(dial);
+        w.open(dial);
         let late = Attempt {
             number: a.number + 1,
             ..a
         };
-        w.part(1 - i).opened(ms(1), late).unwrap();
+        assert!(w.part(1 - i).opened(ms(1), late, ms(1)).is_err());
         assert_eq!(w.part(1 - i).live(), new);
     }
 }
@@ -553,17 +670,19 @@ fn restart_fences_dials_and_controls_even_with_the_same_session_number() {
     w.restart(0);
     assert_eq!(w.using, [None, None]);
     w.timer(0);
-    for _ in 0..5 {
-        let f = w.pending.pop().unwrap();
-        w.deliver(f);
-    }
+    w.open_pair(0);
+    w.handshake();
     let new = w.using;
     assert_eq!(new[0].unwrap().1, SessionId(1));
     for f in prior {
-        if matches!(f.action, Action::Dial(_) | Action::Send(..)) {
+        if let Action::Dial(a) = f.action {
+            for i in 0..2 {
+                w.open((i, a, ms(0)));
+            }
+        } else if matches!(f.action, Action::Send(..)) {
             w.deliver(f);
-            assert_eq!(w.using, new);
         }
+        assert_eq!(w.using, new);
     }
     w.heal(false);
 }
@@ -610,18 +729,18 @@ fn excess_or_malformed_input_cannot_accumulate() {
         replaces: None,
     };
     for n in 1..=1000 {
-        assert_eq!(link.opened(ms(0), dial(n)).is_ok(), n <= 2);
+        assert_eq!(link.opened(ms(0), dial(n), ms(0)).is_ok(), n <= 2);
     }
     link.tick(ms(5), 0).unwrap();
     for n in 1001..=2000 {
-        assert!(link.opened(ms(5), dial(n)).is_err());
+        assert!(link.opened(ms(5), dial(n), ms(5)).is_err());
     }
     assert_eq!(
         actions(&mut link),
         [Action::Close(dial(1)), Action::Close(dial(2))]
     );
-    assert!(link.opened(ms(5), dial(999)).is_err());
-    link.opened(ms(5), dial(1001)).unwrap();
+    assert!(link.opened(ms(5), dial(999), ms(5)).is_err());
+    link.opened(ms(5), dial(1001), ms(5)).unwrap();
     assert!(Attempt::decode(&dial(0).encode()).is_err());
     assert!(Message::decode(&[255; 9]).is_err());
     assert!(Message::decode(&Message::Choose(SessionId(0)).encode()).is_err());
@@ -664,5 +783,191 @@ fn successive_failures_double_the_retry_ceiling_up_to_the_limit() {
         link.tick(now, u32::MAX).unwrap();
         now = now.after(Duration::from_millis(wait));
         assert_eq!(link.deadline(), Some(now));
+    }
+}
+
+// #3528 promise 2. Drain the control actions, but stall the actual carrier.
+#[test]
+fn only_the_last_confirmed_byte_opens_the_gate() {
+    let mut w = World::new();
+    w.timer(0);
+    let a = w.open_pair(0);
+    for _ in 0..3 {
+        w.control();
+    }
+    let s = SessionId(1);
+    assert_eq!(w.writes[0].action, Action::Send(a, Message::Confirmed(s)));
+    assert_eq!(w.using, [None; 2]);
+    assert_eq!(w.part(1).deadline(), Some(ms(5)));
+    // One byte of Confirmed is not permission to send waiting data.
+    w.now = ms(4);
+    w.part(1).sent(ms(4), a).unwrap();
+    assert_eq!(w.part(1).deadline(), Some(ms(5)));
+    assert!(w.part(1).confirmed_written(ms(4), a, SessionId(2)).is_err());
+    assert_eq!(w.part(1).live(), None);
+
+    let mut expired = w.clone();
+    expired.now = ms(5);
+    expired.timer(1);
+    assert_eq!(expired.pending[0].action, Action::Close(a));
+    assert!(expired.part(1).confirmed_written(ms(5), a, s).is_err());
+    assert_eq!(expired.part(1).live(), None);
+
+    let mut broken = w.clone();
+    broken.cut(1, a);
+    assert!(broken.part(1).confirmed_written(ms(4), a, s).is_err());
+    let mut restarted = w.clone();
+    restarted.restart(0);
+    assert!(restarted.part(1).confirmed_written(ms(4), a, s).is_err());
+    restarted.write(0);
+    assert_eq!(restarted.using, [None; 2]);
+    restarted.heal(true);
+
+    // A completion at T precedes the timer. Lose that record before
+    // delivery. L still cannot use the connection and expires at T.
+    w.now = ms(5);
+    w.write(0);
+    assert_eq!(w.using, [None, Some((a, s))]);
+    assert_eq!(w.part(1).deadline(), Some(ms(7)));
+    w.pending.clear();
+    w.timer(0);
+    assert_eq!(w.using[0], None);
+    assert_eq!(w.pending[0].action, Action::Close(a));
+    w.heal(false);
+}
+
+// #3528 promise 4. H's outgoing y was cancelled when L's x won. The
+// carrier withholds both the y notification and its close until retry z.
+#[test]
+fn unseen_losing_dial_cannot_steal_the_retry() {
+    let mut w = World::new();
+    w.timer(0);
+    w.timer(1);
+    let x = w.open_pair(0);
+    let y = w.opens[0].1;
+    w.handshake();
+    assert_eq!(w.using, [Some((x, SessionId(1))); 2]);
+    assert!(w.saw(Action::Close(y)));
+    w.cut(0, x);
+    w.timer(0);
+    w.now = ms(1);
+    w.timer(0);
+    let z = w.opens[2].1;
+    let deadline = w.part(0).deadline();
+    assert!(w.part(0).opened(ms(1), y, ms(0)).is_err());
+    assert_eq!(w.part(0).poll(), None);
+    assert_eq!(w.part(0).deadline(), deadline);
+    assert_eq!(w.open_pair(2), z);
+    w.handshake();
+    assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
+    // Both completion notifications and the old closes now race live data.
+    while let Some(event) = w.opens.pop() {
+        w.open(event);
+    }
+    while let Some(f) = w.pending.pop() {
+        w.deliver(f);
+    }
+    assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
+}
+
+// hgl_std#134 §3. T includes authentication at the receiving end.
+#[test]
+fn inbound_handshake_budget_starts_at_accept() {
+    let a = Attempt {
+        from: ProcessId(2),
+        to: ProcessId(1),
+        number: 1,
+        replaces: None,
+    };
+    let mut lower = Link::new(a.to, a.from, Settings::default()).unwrap();
+    assert!(lower.opened(ms(3001), a, ms(0)).is_err());
+    assert_eq!(lower.poll(), None);
+    let mut lower = Link::new(a.to, a.from, Settings::default()).unwrap();
+    lower.opened(ms(2900), a, ms(0)).unwrap();
+    assert_eq!(
+        lower.poll(),
+        Some(Action::Send(a, Message::Choose(SessionId(1))))
+    );
+    assert_eq!(lower.deadline(), Some(ms(3000)));
+    lower.tick(ms(3000), 0).unwrap();
+    assert_eq!(actions(&mut lower), [Action::Close(a)]);
+}
+
+// Leave the first heartbeat in flight until the receiver's D. Its own
+// outbound heartbeat is queued behind a blocked write.
+fn heartbeat_at_deadline() -> World {
+    let mut w = World::established(0);
+    w.now = ms(2);
+    w.timer(0);
+    w.timer(1);
+    w.write(0);
+    w.now = ms(4);
+    w.timer(0);
+    w.now = ms(7);
+    w
+}
+
+// #3528 promise 3. Decode gives Short, but even one byte resets silence.
+#[test]
+fn heartbeat_prefix_at_expiry_can_complete_or_time_out() {
+    let mut w = heartbeat_at_deadline();
+    let f = w.pending[0];
+    let Action::Send(_, m) = f.action else {
+        unreachable!()
+    };
+    assert_eq!(
+        Message::decode(&m.encode()[..1]),
+        Err(hgl_net::Error::Short)
+    );
+    let mut loss = w.clone();
+    loss.timer(1);
+    assert_eq!(loss.using[1], None);
+    w.prefix(f);
+    w.timer(1);
+    assert_eq!(w.heard[1], ms(7));
+    assert_eq!(w.part(1).deadline(), Some(ms(14)));
+    let mut complete = w.clone();
+    complete.now = ms(8);
+    complete.control();
+    assert_eq!(complete.part(1).deadline(), Some(ms(15)));
+    complete.now = ms(14);
+    complete.timer(1);
+    assert!(complete.using[1].is_some());
+    w.now = ms(14);
+    w.timer(1);
+    assert_eq!(w.using[1], None);
+    w.control();
+    assert_eq!(w.using[1], None);
+}
+
+// #3528 promises 1 and 4. Each local completion races the remote one,
+// including a break on the first end before notification on the second.
+#[test]
+fn separate_open_notifications_survive_equal_retry_deadlines() {
+    for dialler in 0..2 {
+        for first in 0..2 {
+            let mut w = World::new();
+            w.timer(dialler);
+            w.timer(1 - dialler);
+            let event = w.opens.remove(first);
+            let late = w.opens.remove(0);
+            w.open(event);
+            w.now = ms(5);
+            w.cut(event.0, event.1);
+            w.timer(0);
+            w.timer(1);
+            // Both the original deadline and the first end's break have
+            // passed. A notification now cannot alter either timer.
+            w.now = ms(6);
+            for i in 0..2 {
+                assert_eq!(w.part(i).deadline(), Some(ms(6)));
+            }
+            w.open(late);
+            for i in 0..2 {
+                assert_eq!(w.part(i).deadline(), Some(ms(6)));
+            }
+            w.clone().heal(false);
+            w.heal(true);
+        }
     }
 }
