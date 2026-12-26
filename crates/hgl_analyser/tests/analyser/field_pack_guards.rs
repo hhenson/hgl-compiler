@@ -24,9 +24,7 @@ fn field_passes_defer_only_constant_pack_guards() {
 /// before an operator can use the member's type.
 #[test]
 fn selected_field_pack_members_report_the_lookup_once() {
-    crate::common::as_annotated(
-        "field_pack_guards.selected_member.hgl",
-        r#"module field_pack_guards.selected_member
+    let source = r#"module field_pack_guards.selected_member
 
 struct Point { x: i64 }
 const POINT: Point = Point(x: 1)
@@ -36,7 +34,7 @@ const SECOND: i64 = 1
 const fn ident<T>(value: T) -> T => value
 const fn read_second<...Ps>(items: ...Ps) -> i64 {
     for name in POINT {
-        if FIRST in arg_keys(Ps) { let n = 1 + ident<Ps[SECOND]>(7) }
+        if FIRST in arg_keys(Ps) { ARM }
     }
     return 0
 }
@@ -45,8 +43,16 @@ const SKIPPED: i64 = read_second()
 # expect-error(type, "pack.name")
 const MISSING: i64 = read_second(7)
 const PRESENT: i64 = read_second(7, 8)
-"#,
-    );
+"#;
+    for arm in [
+        "let n = 1 + ident<Ps[SECOND]>(7)",
+        "let v = ident<Ps[SECOND]>(7)\n            let n = 1 + v",
+    ] {
+        crate::common::as_annotated(
+            "field_pack_guards.selected_member.hgl",
+            &source.replace("ARM", arm),
+        );
+    }
 }
 
 /// GEN-7b, GEN-17: a compound guard establishes the key. Arithmetic on
@@ -65,18 +71,24 @@ fn compound_field_pack_guards_check_reflected_operands() {
 struct Point {{ x: i64 }}
 const POINT: Point = Point(x: 1)
 const key: str = "item"
+const fn ident<T>(value: T) -> T => value
 
 const fn total<...Ps>(f: const fn(...{{Ps}}) -> i64, a: Ps[key], b: Ps[key]) -> i64{bound} {{
     for name in POINT {{
         if (key in arg_keys(Ps)) == true {{
-            {diagnostic}let n = a + b
+            {diagnostic}let n = ADDITION
         }}
     }}
     return 0
 }}
 "#,
         );
-        crate::common::as_annotated("field_pack_guards.reflected.hgl", &text);
+        for addition in ["a + b", "ident<Ps[key]>(a) + b"] {
+            crate::common::as_annotated(
+                "field_pack_guards.reflected.hgl",
+                &text.replace("ADDITION", addition),
+            );
+        }
     }
 }
 
