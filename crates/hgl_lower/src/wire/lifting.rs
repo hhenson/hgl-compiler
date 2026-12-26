@@ -212,13 +212,14 @@ impl Builder<'_, '_> {
                 }
                 // FN-12, TYPE-9, TYPE-11: the ordinary view of a window is
                 // a list, and that of an atomic connection is its whole value.
-                let mut read = match ty {
+                // An omission mark is not part of either view (TYPE-14).
+                let mut read = match ty.omission_removed() {
                     Type::RollingWindow { value, .. } => Type::List {
                         element: value.clone(),
                         size: None,
                     },
                     Type::Atomic(payload) => (**payload).clone(),
-                    _ => ty.clone(),
+                    other => other.clone(),
                 };
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in

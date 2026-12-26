@@ -131,6 +131,9 @@ hgraph: partial
   and implicit nulls.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
+- A one-field aggregate receives its written argument or default as a field
+  even when TYPE-9 erases a nested atomic argument to the aggregate's own C++
+  type (TYPE-3, TYPE-4, TYPE-8, #3293).
 - Recursive omission is diagnosed in source as `default.cycle` (UNIT-8).
 - A constructor given a connection in a graph is a structural port of its fields,
   at any depth, and makes no node (`hglrt::made`, #1225). A field is the
@@ -442,11 +445,14 @@ analyser: partial
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
+- An omission-optional window parameter or field selects the list candidate
+  of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
 - Left: A size computed by a call can stay unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
 lowering: partial
 
 - A lifted call reads a window input through its ordinary view, the `list<V>` it holds (`hgl_lower::wire::lifting`).
+  An omission-optional window uses the same view.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -454,6 +460,8 @@ hgraph: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A lifted `len` on an optional window input waits for the minimum and
+  gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
   that cycle also removes an old value, and no removed value either (#2040).
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
@@ -483,7 +491,8 @@ hgraph: partial
   Sampling a valid window gives no delta even on a coincident arrival.
   A continuing selection keeps its first ordinary arrival. A join of a
   `publish` and its feedback follow SVC-52 and SVC-53.
-  Endpoint restrictions are under END-9.
+  The target also declines an omission-optional window field of a temporal
+  struct. Endpoint restrictions are under END-9.
 
 ## TYPE-12
 

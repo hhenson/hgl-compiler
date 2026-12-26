@@ -92,6 +92,7 @@ test a_struct_write_fails_where_it_sets_a_field {
 fn listed(step: i64) -> list<i64> {
     inject out
     when {
+        if step == 0 { return [] }
         if step != 1 { invalidate(out) }
         if step == 1 { return [1, 2] }
         if step == 2 { return delta<list<i64>>(size_modified: 2) }
@@ -105,6 +106,8 @@ fn holds_list(step: i64) -> bool => holds_items(listed(step))
 
 test a_list_write_fails_where_it_gives_a_position_or_leaves_none {
     assert eval holds_list(step: [1, 2, 1]) == [true, false, true]
+    # TIME-3, TIME-7, END-7: clearing [] before a vacant resize still wakes its reader.
+    assert eval holds_list(step: [0, 2]) == [true, false]
     assert raises("value.write_after_invalidate") { eval listed(step: [1, 3]) }
     assert raises("value.write_after_invalidate") { eval listed(step: [1, 4]) }
 }

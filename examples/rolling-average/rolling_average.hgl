@@ -17,6 +17,13 @@ fn last_three(reading: f64) -> rolling_window<f64, 3, 2> {
     when { return reading }
 }
 
+/** Counts the samples of an optional sensor window once it is ready (TYPE-11, TYPE-14, FN-12). */
+fn sample_count(readings: rolling_window<f64, 3, 2>?) -> i64 => len(readings)
+
+test the_count_starts_when_the_window_is_ready {
+    assert eval sample_count(readings: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+}
+
 /** The readings of the last five seconds. */
 fn last_5s(reading: f64) -> rolling_window<f64, 5s, 0s> {
     when { return reading }

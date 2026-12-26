@@ -1,6 +1,8 @@
 // What an input lost in the present cycle (TIME-3, END-4): timing.h's
 // `lost_in_cycle`, by hgraph's record of the cycle's changes.
 
+#include "list_growth.h"
+
 #include <hglrt/timing.h>
 
 #include <hgraph/types/time_series/ts_data/dict_view.h>
@@ -14,6 +16,8 @@
 namespace hglrt {
 
 namespace {
+
+thread_local detail::ListGrowth* list_growth = nullptr;
 
 /// `fn_valid` by the schema (END-7): hgraph takes a struct or a tuple for
 /// valid once a write reached it, whether or not a part of it holds a value,
@@ -61,7 +65,7 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
             return std::nullopt;
         }
         if (before == 0 && count != 0) {
-            return empty;
+            return detail::ListGrowth::was_valid(data, now).value_or(empty);
         }
         // A position cut off keeps its value to the cycle's end.
         for (const auto& [index, child] : list.removed_items(now)) {
@@ -93,6 +97,31 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
 }
 
 } // namespace
+
+detail::ListGrowth::ListGrowth() : previous_(list_growth) { list_growth = this; }
+detail::ListGrowth::~ListGrowth() { list_growth = previous_; }
+
+void detail::ListGrowth::record(const hgraph::TSDataView& list, hgraph::DateTime now) {
+    if (list_growth == nullptr || list.as_list().structural_delta(now).time == now ||
+        list.tracking().cleared_at(now)) {
+        return;
+    }
+    if (list_growth->time_ != now) {
+        list_growth->lists_.clear();
+        list_growth->time_ = now;
+    }
+    // Keep the first observation: a clear and subsequent growth can both
+    // reach the list after hgraph discards the clear's structural delta.
+    list_growth->lists_.try_emplace(list.data(), list.last_modified_time() < now && holds_value(list));
+}
+
+std::optional<bool> detail::ListGrowth::was_valid(const hgraph::TSDataView& list, hgraph::DateTime now) {
+    if (list_growth == nullptr || list_growth->time_ != now) {
+        return std::nullopt;
+    }
+    const auto found = list_growth->lists_.find(list.data());
+    return found == list_growth->lists_.end() ? std::nullopt : std::optional{found->second};
+}
 
 std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
     const auto now = input.evaluation_time();

@@ -42,6 +42,8 @@ fn sum_from_two(price: f64) -> f64 => total(from_two(price))
 fn sum_two_seconds(price: f64) -> f64 => total(two_seconds(price))
 fn newest(price: f64) -> f64 => from_two(price)[-1]
 fn oldest(price: f64) -> f64 => from_two(price)[0]
+# TYPE-11, TYPE-14, FN-12: len lifts over an omissible window.
+fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
 
 test windows {
     assert eval sum_three(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
@@ -49,6 +51,7 @@ test windows {
     assert eval sum_two_seconds(price: [0s: 1.0, 1s: 2.0]) == [0s: 1.0, 1s: 3.0, 2s + 1us: 2.0]
     assert eval newest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 2.0, 3.0, 4.0]
     assert eval oldest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 1.0, 1.0, 2.0]
+    assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
 }
 
 /** The value before this one: what other libraries call `lag`. */

@@ -56,8 +56,8 @@ bool ticked(const E& input) {
 /// it is right after a cycle in which another node's failure ended the pass
 /// before the input's node (ERR-8). Nothing where the data does not say, as
 /// of an old binding that published in this cycle too. The data of a list that
-/// had no positions and was given some is the same whether it was empty, a
-/// value, or had none: `empty` says which.
+/// had no positions and was given some needs the producer's record of
+/// whether it held an empty value. `empty` supplies the fallback.
 [[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty);
 
 /// What a node's state keeps of an input from one evaluation to the next,
@@ -108,9 +108,8 @@ class [[nodiscard]] LossWatch {
         if (started == view.evaluation_time()) {
             return false;
         }
-        // After a failure the record may be old, and alone it is no sign that
-        // a list was empty. hgraph's `modified` answers there: a list with no
-        // value never sets it, and a struct does where a write reached it.
+        // Use the reader's previous observation when producer evidence is
+        // unavailable. After a failure that observation may be stale.
         const bool failed = record.failures != failures_raised();
         const bool empty = failed ? view.modified() : record.valid;
         return lost_in_cycle(view, empty).value_or(record.valid || failed);

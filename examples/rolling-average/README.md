@@ -76,6 +76,17 @@ test the_average_waits_for_two_readings {
 }
 ```
 
+`len` counts the held readings once the window reaches its minimum. The
+`?` lets the caller omit the window ([TYPE-14][types], [FN-12][functions]).
+
+```hgl
+fn sample_count(readings: rolling_window<f64, 3, 2>?) -> i64 => len(readings)
+
+test the_count_starts_when_the_window_is_ready {
+    assert eval sample_count(readings: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+}
+```
+
 `removed_value` gives the value that left the window in this cycle, or
 an `err` in a cycle where none did ([END-9][core-endpoints]). It is read
 into a `result`, and `left` publishes only an `ok`:
@@ -187,13 +198,14 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+passed   executable  examples.rolling_average::the_count_starts_when_the_window_is_ready
 passed   executable  examples.rolling_average::the_average_waits_for_two_readings
 passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
 passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_oldest
 passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
 passed   executable  examples.rolling_average::each_sensor_warms_up_independently
 rejection cases: 0 passed, 0 failed
-executable cases: 5 passed, 0 failed, 0 not run
+executable cases: 6 passed, 0 failed, 0 not run
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts

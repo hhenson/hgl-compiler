@@ -50,6 +50,22 @@ fn has(unit: &str, snippet: &str, times: usize) {
     );
 }
 
+/// TYPE-11, TYPE-14, FN-12, GEN-5: the selected list candidate reads the
+/// available window, including when the window may be omitted.
+#[test]
+fn lifted_len_reads_optional_windows_as_lists() {
+    let unit = written(
+        "module m
+struct Feed { prices: rolling_window<f64, 3, 2> }
+fn required(prices: rolling_window<f64, 3, 2>) -> i64 => len(prices)
+fn optional(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
+fn field(feed: Feed) -> i64 => len(feed.prices)
+",
+    );
+    has(&unit, "::hglrt::len_list_T_<::hgraph::Float>(", 3);
+    has(&unit, "::hglrt::window_value(", 3);
+}
+
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact
 /// `hglrt::` provider names and template arguments, including fixed-size
 /// `list<T, N>` passed to `len<T>(values: list<T>)`.
