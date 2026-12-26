@@ -8,7 +8,7 @@ use crate::nodes::{
     Act::{Lose, Write},
     Join, Pass, Play, Run, fail, log, say,
 };
-use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Wiring, stored};
+use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Wire, Wiring, stored};
 
 node! {
     /// Reports the loss visible to the innermost stop hook.
@@ -120,39 +120,60 @@ fn stop_remembers_each_input() {
     }
 }
 
-/// CTRL-2, MAP-7. A restarted map sees only current keys, including
-/// after all the keys disappeared during an earlier visit.
-#[test]
-fn map_restarts_with_changed_keys() {
+fn map_with_stop_hooks(w: &mut Wiring) -> Wire<i64> {
     use crate::common::members::{
         Act::{Clear, Set},
         MAP, dict,
     };
-    shows("3 - _ 7 0 - 0 9", |w| {
-        let side = w.replay(vec![
-            (0, true),
-            (1, false),
-            (3, true),
-            (5, false),
-            (6, true),
-        ]);
-        let d = dict(
-            w,
-            vec![
-                (0, vec![Set(1, 1), Set(2, 2)]),
-                (2, vec![Clear, Set(3, 7)]),
-                (4, vec![Clear]),
-                (7, vec![Set(1, 9)]),
-            ],
-        );
-        w.if_then(IF, side, |a| {
-            let d = a.outer(d);
-            let values = a.map(MAP, hgl_engine::Join::Inner, (d,), |m, (x,)| {
-                m.node::<Pass>(5, (x,))
-            });
-            a.node::<branches::Total>((), (values,))
-        })
-    });
+    let side = w.replay(vec![
+        (0, true),
+        (1, false),
+        (3, true),
+        (5, false),
+        (6, true),
+    ]);
+    let d = dict(
+        w,
+        vec![
+            (0, vec![Set(1, 1), Set(2, 2)]),
+            (2, vec![Clear, Set(3, 7)]),
+            (4, vec![Clear]),
+            (7, vec![Set(1, 9)]),
+        ],
+    );
+    w.if_then(IF, side, |a| {
+        let d = a.outer(d);
+        let values = a.map(MAP, hgl_engine::Join::Inner, (d,), |m, (x,)| {
+            m.node::<Pass>(5, (x,))
+        });
+        a.node::<branches::Total>((), (values,))
+    })
+}
+
+/// CTRL-2, MAP-7. A restarted map sees only current keys, including
+/// after all the keys disappeared during an earlier visit.
+#[test]
+fn map_restarts_with_changed_keys() {
+    shows("3 - _ 7 0 - 0 9", map_with_stop_hooks);
+}
+
+/// CTRL-2, ERR-8. Both members stop on a flip even if the first fails.
+/// The failure still names the branch and the member that failed.
+#[test]
+fn map_stop_failure_on_flip() {
+    let mut w = Wiring::new();
+    let result = map_with_stop_hooks(&mut w);
+    w.result(result);
+    fail(&["stop 5"]);
+    let failed = drive::<i64>(w, |_| {}, |_, _| {}).unwrap_err();
+    fail(&[]);
+    assert_eq!(failed.first.phase, Phase::Stop);
+    let steps = &failed.first.path.steps;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].node, IF);
+    assert_eq!(steps[1].node, crate::common::members::MAP);
+    assert!([1, 2].contains(&steps[1].key));
+    assert_eq!(log().iter().filter(|s| s.starts_with("stop 5 ")).count(), 2);
 }
 
 /// CTRL-2, CTRL-3, CTRL-6, CTRL-13. A dash is a loss, an underscore silence.

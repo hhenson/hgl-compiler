@@ -228,6 +228,36 @@ impl Keys {
         }
     }
 
+    /// After a branch has stopped its map, only allocation capacity survives
+    /// (CTRL-2). Even the same key in the same slot has a new identity (END-10).
+    pub(crate) fn reset(&mut self) {
+        use std::mem::take;
+
+        self.index.clear();
+        self.keys.clear();
+        self.marks.clear();
+        self.generations.clear();
+        self.touched.clear();
+        self.free.clear();
+        self.later.marks.clear();
+        self.later.touched.clear();
+        // Move the empty containers into a fresh table, including its new DictId.
+        *self = Self {
+            index: take(&mut self.index),
+            keys: take(&mut self.keys),
+            marks: take(&mut self.marks),
+            generations: take(&mut self.generations),
+            touched: take(&mut self.touched),
+            free: take(&mut self.free),
+            later: Later {
+                marks: take(&mut self.later.marks),
+                touched: take(&mut self.later.touched),
+                ..Later::default()
+            },
+            ..Self::new()
+        };
+    }
+
     /// Begin once per writer evaluation. Only a new cycle releases slots
     /// and clears the cycle delta (TIME-7). A later walk starts with the
     /// membership and validity that the previous walk left.

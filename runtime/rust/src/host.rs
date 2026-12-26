@@ -69,20 +69,6 @@ struct Member {
     looked_at: bool,
 }
 
-impl Member {
-    /// A restarted map gives the slots in its look list one gather to
-    /// find their keys again. Step 2 releases any unused ones.
-    fn fate(&self) -> Fate {
-        if self.live || self.sources > 0 || self.looked_at {
-            Fate::Keep
-        } else if self.generation == last_generation() {
-            Fate::Retire
-        } else {
-            Fate::Free
-        }
-    }
-}
-
 /// What a host keeps from one entry to the next, also inside one turn. Its
 /// lists are used again, so a turn allocates nothing once they have grown.
 ///
@@ -357,7 +343,16 @@ impl Template {
             own.forget_gone();
         }
         let members = &own.members;
-        turn.keys.begin(*now, |slot| members[slot as usize].fate());
+        turn.keys.begin(*now, |slot| {
+            let member = &members[slot as usize];
+            if member.live || member.sources > 0 {
+                Fate::Keep
+            } else if member.generation == last_generation() {
+                Fate::Retire
+            } else {
+                Fate::Free
+            }
+        });
 
         own.by_key.resize(self.by_key.len(), Seen::default());
     }
@@ -953,37 +948,24 @@ impl<V: Stored> Host<V> {
                 slab.clear(slot);
             }
         }
-        swap(&mut out.entries, &mut empty.entries);
         if own.turn != NEVER {
-            own.look.clear();
-            own.slots.fill(ABSENT);
-            // End the old entries outside any observable cycle. On the
-            // next begin their generations advance before the keys can
-            // start fresh members (END-10, MAP-7).
-            out.keys
-                .begin(NEVER, |slot| own.members[slot as usize].fate());
-            for (slot, member) in own.members.iter_mut().enumerate() {
-                let slot = slot as u32;
-                let generation = member.generation + u32::from(out.keys.held(slot));
-                *member = Member {
-                    generation,
-                    ..Member::default()
-                };
-                if out.keys.find(out.keys.key(slot)) == Some(slot) {
-                    out.keys.leave(slot);
-                    look_at(&mut own.look, member, slot);
+            out.keys.reset();
+            if let Some(all) = &mut own.publications {
+                all.clear();
+            }
+            // A direct child of a branch has no enclosing map subscription.
+            // Forget which dictionaries were present and retire the last wants.
+            if !own.by_key.is_empty() {
+                for dict in 0..own.by_key.len() {
+                    own.wants.there(dict, false);
                 }
+                own.wants.settle(|_| None, &mut Cx::ending(own.turn));
             }
         }
-        // An empty table with only a historical key stamp cannot supply
-        // fresh key news. Keep the new table in that case.
-        if out.keys.at() == NEVER {
-            swap(&mut out.keys, &mut empty.keys);
-        } else {
-            own.members.clear();
-            own.slots.clear();
-            own.look.clear();
-        }
+        swap(out, empty);
+        own.members.clear();
+        own.slots.clear();
+        own.look.clear();
         own.by_key.clear();
         own.gone.clear();
         own.ended.clear();

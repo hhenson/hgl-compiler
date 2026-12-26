@@ -132,18 +132,29 @@ node! {
 
 /// CTRL-2, MAP-7. A new map sees every held key.
 pub fn in_branch(w: &mut Wiring) -> Wire<i64> {
+    map_in_branch(w, None)
+}
+
+/// The held-key replay, optionally with a second arm to measure warm flips.
+pub fn map_in_branch(w: &mut Wiring, other: Option<i64>) -> Wire<i64> {
     let side = w.replay(vec![(0, false), (1, true), (3, false), (4, true)]);
     let d = dict(
         w,
         vec![(0, vec![Set(1, 1)]), (2, vec![Set(1, 2), Set(2, 3)])],
     );
-    w.if_then(IF, side, |b| {
+    let counts = |b: &mut Wiring| {
         let d = b.outer(d);
         let counts = b.map(MAP, Join::Inner, (d,), |m, (x,)| {
             m.node::<Counted>((), (x,))
         });
         b.node::<Total>((), (counts,))
-    })
+    };
+    if let Some(value) = other {
+        let other = w.replay(vec![(0, value)]);
+        w.if_else(IF, side, counts, |b| b.outer(other))
+    } else {
+        w.if_then(IF, side, counts)
+    }
 }
 
 node! {

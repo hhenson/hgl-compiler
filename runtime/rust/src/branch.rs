@@ -208,8 +208,12 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             u32::MAX,
             cx.given(),
         );
+        // A failed stop ends the run (ERR-8). Only save buffers for reuse
+        // after every stop completed successfully.
+        if stopped.is_ok() {
+            slot.exchange();
+        }
         // Scalar results were copied. No reader needs the old frame (CTRL-13).
-        slot.exchange();
         slot.slab.clear(0);
         while own.storage.hints.len() != 0 {
             own.storage.hints.drop_first();
@@ -415,6 +419,37 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
 mod tests {
     use crate::common::branches;
     use crate::{Wiring, trial, wiring::LINKS};
+
+    /// END-10, TIME-7. Neither the cycle nor a later walk leaves marks
+    /// for a new map, even when it starts at the same time with the same key.
+    #[test]
+    fn stopped_map_forgets_both_walks() {
+        use crate::dict::{Dict, Fate, Seen};
+        use crate::views::{NEVER, News};
+
+        let mut keys = Dict::<i64>::default().keys;
+        keys.begin(10, |_| Fate::Free);
+        let slot = keys.slot(7);
+        keys.enter(slot);
+        let old = keys.id(slot);
+        keys.begin(10, |_| Fate::Free);
+        keys.note(slot, News::Value, true);
+        let mut seen = Seen::default();
+        assert_eq!(seen.gather(&keys, 10).1, [slot]);
+
+        keys.reset();
+        assert!(seen.replaced(&keys));
+        assert_eq!((keys.slots(), keys.at(), keys.find(7)), (0, NEVER, None));
+        assert!(keys.touched(10).is_empty());
+        assert!(seen.gather(&keys, 10).1.is_empty());
+        keys.begin(10, |_| Fate::Free);
+        assert_eq!(keys.slot(7), slot);
+        keys.enter(slot);
+        assert!(!keys.holds(old));
+        assert!(keys.entered(slot));
+        assert!(!keys.has_value(slot));
+        assert_eq!(keys.news(slot), News::None);
+    }
 
     /// CTRL-2, CTRL-13. No pause can start the child a second time,
     /// lose a sample, or let the old branch finish another evaluation.

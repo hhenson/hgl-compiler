@@ -2,7 +2,7 @@
 //! Count the retained bytes separately from the allocation-free cycles.
 
 use super::counted;
-use crate::common::branches::{IF, SWITCH, desc, in_branch};
+use crate::common::branches::{IF, SWITCH, desc, map_in_branch};
 use crate::common::keyed::Counted;
 use crate::common::members::drive;
 use crate::common::{Alone, START, Ticks};
@@ -169,8 +169,14 @@ fn nested_flips_reuse_storage() {
 /// branch already has room for them from the tick at 2us.
 #[test]
 fn map_reuses_storage_for_held_keys() {
+    for other in [None, Some(99)] {
+        check_map_flip(other);
+    }
+}
+
+fn check_map_flip(other: Option<i64>) {
     let mut w = Wiring::new();
-    let result = in_branch(&mut w);
+    let result = map_in_branch(&mut w, other);
     w.result(result);
     let before = Cell::new(super::counts());
     let mut returned = false;
@@ -183,7 +189,7 @@ fn map_reuses_storage_for_held_keys() {
                 assert_eq!(result.value(), Some(&3));
             }
             if time == 3 {
-                assert!(!result.valid());
+                assert_eq!(result.value().copied(), other);
                 assert_eq!(made.allocations, 0, "{made:?}");
             }
             if time == 4 {
