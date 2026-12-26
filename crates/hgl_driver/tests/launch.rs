@@ -1,0 +1,283 @@
+//! Scripted test hosts for the driver's launch, results and record paths.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Mutex;
+
+use hgl_driver::EXIT_FAILED;
+use hgl_driver::EXIT_REJECTED;
+use hgl_driver::case_outcome::CaseOutcome;
+use hgl_driver::cases::{Action, NativeTest, TestCase};
+use hgl_driver::launch::write_record;
+use hgl_driver::launch::{Host, print_cases, run_cases};
+use hgl_driver::record::RecordFile;
+use hgl_runner::{CaseKind, CaseSelection};
+
+#[path = "support/executable.rs"]
+mod executable;
+
+fn runnable(name: &str) -> TestCase {
+    TestCase {
+        identity: format!("demo::{name}"),
+        file: "demo.hgl".into(),
+        kind: CaseKind::Executable,
+        selection: CaseSelection::Named { integration: false },
+        action: Action::Run(NativeTest {
+            module: "demo".into(),
+            stem: "demo".into(),
+            timeout: None,
+            statements: vec![(40, "demo.hgl:7:5".into()), (52, "demo.hgl:9:5".into())],
+        }),
+    }
+}
+
+fn scripted_host(directory: &Path, script: &str, check: impl FnOnce(&Host, &Mutex<Vec<String>>)) {
+    let path = directory.join("host");
+    executable::publish_executable(&path, script.as_bytes(), fs::Permissions::from_mode(0o700));
+    let written = Mutex::new(Vec::new());
+    let host = Host {
+        directory,
+        executable: &|_| path.clone(),
+        libraries: None,
+        jobs: Some("1"),
+        written: &|paths| {
+            written
+                .lock()
+                .unwrap()
+                .extend(paths.iter().map(ToString::to_string))
+        },
+    };
+    check(&host, &written);
+}
+
+#[test]
+fn a_cut_utf8_cell_keeps_complete_results() {
+    let directory = tempfile::tempdir().unwrap();
+    scripted_host(
+        directory.path(),
+        "#!/bin/sh\nprintf 'start 0\\nfailed 0 52 boom\\nstart 1\\neval 1 40\\ncell 1 0 \"\\303' > \"$2\"\nexit 1\n",
+        |host, written| {
+            let first = runnable("first");
+            let second = runnable("second");
+            let cases = [&first, &second];
+            let outcomes = run_cases(&cases, Ok(host), true);
+            assert_eq!(
+                outcomes[0].0,
+                CaseOutcome::Failed("demo.hgl:9:5: boom".into())
+            );
+            assert!(
+                matches!(&outcomes[1].0, CaseOutcome::NotRun(reason) if reason.ends_with("while running this test"))
+            );
+            let record_path = directory.path().join("record.txt");
+            let tests: Vec<_> = cases
+                .iter()
+                .map(|case| case.identity.as_str())
+                .zip(outcomes.into_iter().map(|(_, record)| record))
+                .collect();
+            RecordFile::create(&record_path, "fixture")
+                .unwrap()
+                .write(&tests)
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(record_path).unwrap(),
+                "target fixture\ntest demo::first\nfailed 9\ntest demo::second\neval 7\nstopped\n"
+            );
+            assert_eq!(*written.lock().unwrap(), ["results/demo.0.txt"]);
+        },
+    );
+}
+
+/// TST-14: an early exit reports what became of the case.
+#[test]
+fn only_written_results_reach_the_callback() {
+    let directory = tempfile::tempdir().unwrap();
+    let case = runnable("first");
+    scripted_host(
+        directory.path(),
+        "#!/bin/sh\nexit 127\n",
+        |host, written| {
+            let path = directory.path().join("results/demo.0.txt");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "start 0\npassed 0\n").unwrap();
+            let outcomes = run_cases(&[&case], Ok(host), true);
+            assert!(
+                matches!(&outcomes[0].0, CaseOutcome::NotRun(reason) if reason.ends_with("before this test"))
+            );
+            assert_eq!(outcomes[0].1.ending(), "not run");
+            assert!(!path.exists());
+            assert!(written.lock().unwrap().is_empty());
+        },
+    );
+    scripted_host(
+        directory.path(),
+        "#!/bin/sh\nprintf 'start 0\\n' > \"$2\"\nexit 127\n",
+        |host, written| {
+            let outcomes = run_cases(&[&case], Ok(host), true);
+            assert!(
+                matches!(&outcomes[0].0, CaseOutcome::NotRun(reason) if reason.ends_with("while running this test"))
+            );
+            assert_eq!(outcomes[0].1.ending(), "stopped");
+            assert_eq!(*written.lock().unwrap(), ["results/demo.0.txt"]);
+        },
+    );
+}
+
+fn with_missing_executable(directory: &Path, check: impl FnOnce(&Host)) {
+    let host = Host {
+        directory,
+        executable: &|_| directory.join("missing-host"),
+        libraries: None,
+        jobs: Some("1"),
+        written: &|paths| panic!("a host that never launched wrote {paths:?}"),
+    };
+    check(&host);
+}
+
+#[test]
+fn a_failed_spawn_keeps_the_requested_record() {
+    let directory = tempfile::tempdir().unwrap();
+    with_missing_executable(directory.path(), |host| {
+        let case = runnable("first");
+        let results = host.directory.join("results");
+        fs::create_dir(&results).unwrap();
+        let separate = host.directory.join("record.txt");
+        let colliding = results.join("../results/demo.0.txt");
+        for path in [&separate, &colliding] {
+            let record = RecordFile::create(path, "fixture").unwrap();
+            assert_eq!(
+                print_cases(&[&case], Ok(host), Some(record)),
+                ExitCode::from(EXIT_FAILED)
+            );
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                "target fixture\ntest demo::first\nnot run\n"
+            );
+        }
+    });
+}
+
+/// A hard link reproduces the identity check with distinct canonical paths,
+/// without needing to mount the workspace twice.
+#[test]
+fn a_results_file_with_the_records_identity_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let results = directory.path().join("results/demo.0.txt");
+    fs::create_dir(results.parent().unwrap()).unwrap();
+    let record_path = directory.path().join("record.txt");
+    let record = RecordFile::create(&record_path, "fixture").unwrap();
+    fs::hard_link(&record_path, &results).unwrap();
+    assert_ne!(
+        record_path.canonicalize().unwrap(),
+        results.canonicalize().unwrap()
+    );
+    with_missing_executable(directory.path(), |host| {
+        assert_eq!(
+            print_cases(&[&runnable("first")], Ok(host), Some(record)),
+            ExitCode::from(EXIT_FAILED)
+        );
+    });
+    let expected = "target fixture\ntest demo::first\nnot run\n";
+    assert_eq!(fs::read_to_string(&record_path).unwrap(), expected);
+    assert_eq!(fs::read_to_string(&results).unwrap(), expected);
+}
+
+/// A record at `path`. A pipe there has lost its last reader, so that a write fails.
+fn record_at(path: &Path) -> RecordFile {
+    // A pipe opens for writing alone only while it has a reader.
+    let _reader = (path.metadata())
+        .is_ok_and(|found| found.file_type().is_fifo())
+        .then(|| {
+            let mut both = fs::OpenOptions::new();
+            both.read(true).write(true).open(path).unwrap()
+        });
+    RecordFile::create(path, "fixture").unwrap()
+}
+
+/// TST-14: the final record error still reports the failed and unrun cases.
+#[test]
+fn a_final_record_write_error_keeps_exit_one() {
+    // Run this test in a child so its real stdout and stderr can be captured
+    // separately. The environment value selects the child branch and record.
+    const RECORD_PATH: &str = "HGL_DRIVER_TEST_RECORD_PATH";
+    if let Some(record_path) = std::env::var_os(RECORD_PATH) {
+        let directory = std::env::current_dir().unwrap();
+        with_missing_executable(&directory, |host| {
+            let mut rejected = runnable("rejected");
+            rejected.kind = CaseKind::Rejection;
+            rejected.action = Action::Checked(CaseOutcome::Failed("expected rejection".into()));
+            let unrun = runnable("unrun");
+            let record = record_at(Path::new(&record_path));
+            assert_eq!(
+                print_cases(&[&rejected, &unrun], Ok(host), Some(record)),
+                ExitCode::from(EXIT_REJECTED)
+            );
+        });
+        return;
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let pipe = directory.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let run = |path: &Path| {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_final_record_write_error_keeps_exit_one",
+                "--nocapture",
+                "--quiet",
+            ])
+            .env(RECORD_PATH, path)
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        (stdout, stderr)
+    };
+    let (regular_output, regular_errors) = run(&directory.path().join("record.txt"));
+    let (broken_output, broken_errors) = run(&pipe);
+    // Libtest's elapsed-time line can differ between runs. Compare the
+    // printed report up through its executable totals.
+    let report = |stdout: String| {
+        stdout
+            .lines()
+            .skip_while(|line| !line.starts_with("FAILED"))
+            .take_while(|line| !line.is_empty() && *line != ".")
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let regular_report = report(regular_output);
+    assert!(
+        regular_report
+            .lines()
+            .any(|line| line == "FAILED   rejection   demo::rejected"),
+        "{regular_report}"
+    );
+    assert!(
+        regular_report
+            .lines()
+            .any(|line| line == "not run  executable  demo::unrun"),
+        "{regular_report}"
+    );
+    assert_eq!(report(broken_output), regular_report);
+    assert!(regular_errors.is_empty(), "{regular_errors}");
+    assert!(
+        broken_errors.starts_with(&format!(
+            "hgl: the record {} cannot be written:",
+            pipe.display()
+        )),
+        "{broken_errors}"
+    );
+    assert_eq!(broken_errors.lines().count(), 1, "{broken_errors}");
+
+    assert_eq!(
+        write_record(Some(record_at(&pipe)), &[], ExitCode::SUCCESS),
+        ExitCode::from(EXIT_REJECTED)
+    );
+}

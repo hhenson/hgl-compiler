@@ -701,6 +701,10 @@ enum class WindowReset { All, Withdrawn };
 /// Discard retained samples without publishing a change to the parent.
 void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);
 
+/// TIME-3, TIME-7, END-7: keep the validity of any list whose storage
+/// survives this clear and may be resized later in the same cycle.
+void remember_lists_before_clear(const hgraph::TSOutputView& target);
+
 } // namespace detail
 
 /// `invalidate<T>(input: endpoint<T>)` (END-4): clears the validity,
@@ -713,6 +717,7 @@ template <class E>
 void fn_invalidate(const E& endpoint) {
     if constexpr (std::is_base_of_v<hgraph::TSBOutputView, E> ||
                   std::is_base_of_v<hgraph::TSLOutputView, E>) {
+        detail::remember_lists_before_clear(endpoint.base());
         // END-4, TYPE-11: expiry observers must see empty windows when
         // the SDK invalidates the children and notifies their subscribers.
         detail::clear_windows(endpoint.base(), detail::WindowReset::All);

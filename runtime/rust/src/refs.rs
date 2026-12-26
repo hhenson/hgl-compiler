@@ -3,7 +3,7 @@
 //!
 //! What a reference can name is known when the graph is wired: its *candidates*,
 //! those of the `ref` parameters ([`Named`]) and of the dictionaries ([`Keyed`])
-//! of its node, one after the other. A designation ([`To`]) is a number in that
+//! of its node, each once. A designation ([`To`]) is a number in that
 //! list, and for the entry of a dictionary which one it is ([`EntryId`]). So it
 //! holds no address, and no offset is made from it.
 //!
@@ -57,17 +57,19 @@ registered! {
 const _: () = assert!(size_of::<To>() == 24, "a designation is a small value");
 
 impl To {
-    /// The same in a list where the candidates begin at `base`.
-    fn after(self, base: u32) -> Self {
+    /// Translate the input's candidate number to the forwarding node's
+    /// list, where several inputs may share one candidate (FN-16).
+    fn forwarded(self, indices: &[u32]) -> Self {
+        let index = |at: u32| indices[at as usize];
         match self {
             // Whoever passes on what has expired names nothing.
             To::Nothing | To::Expired => To::Nothing,
-            To::At(at) => To::At(base + at),
+            To::At(at) => To::At(index(at)),
             To::Entry { at, entry } => To::Entry {
-                at: base + at,
+                at: index(at),
                 entry,
             },
-            To::Key { at, key } => To::Key { at: base + at, key },
+            To::Key { at, key } => To::Key { at: index(at), key },
         }
     }
 }
@@ -182,22 +184,26 @@ impl<T> KeyedIn<'_, T> {
 }
 
 /// Where a [`Named`] is found.
-pub struct NamedLink<T> {
-    /// The number of its first candidate in the list of its node.
-    pub(crate) base: u32,
-    /// Where the designation lies, or `None` for an ordinary connection: that is
-    /// the one candidate.
-    pub(crate) cell: Option<Link<Ref<T>>>,
+pub enum NamedLink<T> {
+    /// The one candidate of an ordinary connection.
+    Direct(u32),
+    /// The input designation and its candidates in this node's list.
+    Forward {
+        /// Where the designation lies.
+        cell: Link<Ref<T>>,
+        /// Indexed by the input designation's candidate number.
+        indices: Box<[u32]>,
+    },
 }
 
 impl<T: Stored> NamedLink<T> {
     pub(crate) fn view(&self, lower: &Lower<'_>, now: Time) -> Named<T> {
-        let (to, modified, lost) = match self.cell {
-            // It was given when the graph started, and stays.
-            None => (Some(To::At(self.base)), lower.started() == now, false),
-            Some(cell) => {
-                let cell = lower.input(cell, now);
-                let to = cell.value().map(|cell| cell.to.after(self.base));
+        let (to, modified, lost) = match self {
+            // It was given when the graph started, and stays (TIME-10).
+            Self::Direct(at) => (Some(To::At(*at)), lower.started() == now, false),
+            Self::Forward { cell, indices } => {
+                let cell = lower.input(*cell, now);
+                let to = cell.value().map(|cell| cell.to.forwarded(indices));
                 (to, cell.modified(), cell.lost())
             }
         };
@@ -268,9 +274,9 @@ impl<T: Stored> Source<T> {
     }
 }
 
-/// What a resolver has beside the value: its second output, the designation, and
-/// the key that it wants.
-pub(crate) type Follower<T> = Node<Ref<T>, Want>;
+/// A resolver keeps the designation, a separate stamp for the producer's
+/// stop hook (ERR-5, END-6) and the key it wants.
+pub(crate) type Follower<T> = Node<Ref<T>, Node<(), Want>>;
 
 /// The record of the resolver of one reference.
 pub(crate) struct Resolver<T: Stored> {
@@ -287,6 +293,13 @@ pub(crate) struct Resolver<T: Stored> {
 struct Changed {
     value: bool,
     name: bool,
+}
+
+/// The result of comparing the current request with the retained designation.
+struct Selection<'c, T> {
+    found: Option<To>,
+    target: Option<&'c Stamped<T>>,
+    moved: bool,
 }
 
 impl<T: Stored + Copy> Resolver<T> {
@@ -402,24 +415,21 @@ impl<T: Stored + Copy> Resolver<T> {
         Some((by_key, key))
     }
 
-    fn run(&self, lower: &Lower<'_>, node: &mut Node<T, Follower<T>>, cx: &mut Cx<'_>) -> Changed {
-        #[cfg(test)]
-        crate::trial::count(|counts| counts.resolved += 1);
-        let now = cx.now();
-        let Node {
-            out: cell,
-            own: want,
-        } = &mut node.own;
-        let mut name = Out::new(cell, now);
-        let mut value = Out::new(&mut node.out, now);
-
-        let (asked, said) = self.source.read(lower, now, cx.report());
-        let had = name.value().map(|had| had.to);
+    /// TIME-10, END-10. Compare the endpoints without publishing a value.
+    fn select<'c>(
+        &self,
+        lower: &Lower<'c>,
+        now: Time,
+        asked: Option<To>,
+        said: bool,
+        had: Option<To>,
+    ) -> Selection<'c, T> {
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
         let target = found.and_then(|found| self.target(lower, now, found));
         // Aliases such as `pick(flag, x, x)` are quiet (TIME-10). A split port
         // and an entry can share a place but only the entry expires (END-10).
         let moved = found != had
+            && found != Some(To::Expired)
             && match (had, found) {
                 (Some(before @ To::At(_)), Some(To::At(_)))
                 | (Some(before @ To::Entry { .. }), Some(To::Entry { .. })) => {
@@ -428,11 +438,49 @@ impl<T: Stored + Copy> Resolver<T> {
                 }
                 _ => true,
             };
+        Selection {
+            found,
+            target,
+            moved,
+        }
+    }
+
+    /// ERR-5, TIME-7, END-6. A failure may interrupt a walk before resolution.
+    /// Only the producer's hook sees this comparison. No reader is woken.
+    fn stop_stamp(&self, lower: &Lower<'_>, now: Time, cell: &Stamped<Ref<T>>) -> Time {
+        let Source::Named(link) = self.source else {
+            unreachable!("only a reference producer has a stop hook");
+        };
+        let request = lower.output(link);
+        let Some(asked) = In::new(request, now).value() else {
+            return request.stamp();
+        };
+        let had = In::new(cell, now).value().map(|name| name.to);
+        // END-10. Losing a held entry is silent. A later forwarding of an
+        // expired input asks for Nothing explicitly (see To::forwarded).
+        let said = had != Some(asked.to) && had != Some(To::Expired);
+        let selection = self.select(lower, now, Some(asked.to), said, had);
+        if selection.moved { now } else { cell.stamp() }
+    }
+
+    fn run(&self, lower: &Lower<'_>, node: &mut Node<T, Follower<T>>, cx: &mut Cx<'_>) -> Changed {
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.resolved += 1);
+        let now = cx.now();
+        let Node { out: cell, own } = &mut node.own;
+        let mut name = Out::new(cell, now);
+        let want = &mut own.own;
+        let mut value = Out::new(&mut node.out, now);
+        let (asked, said) = self.source.read(lower, now, cx.report());
+        let had = name.value().map(|had| had.to);
+        let Selection {
+            found,
+            target,
+            moved,
+        } = self.select(lower, now, asked, said, had);
         match found {
-            // No write: the followers hear nothing.
-            Some(To::Expired) => name.inside().to = To::Expired,
             Some(found) if moved => name.write(Ref::new(found)),
-            // A passive ref parameter samples the current path (FN-16).
+            // Keep the current path, including silent expiry (FN-16, END-10).
             Some(found) => name.inside().to = found,
             None => name.invalidate(),
         }
@@ -476,7 +524,10 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
             Job::Init(start) => {
                 let own = Node {
                     out: Stamped::never(Ref::default()),
-                    own: Want::NONE,
+                    own: Node {
+                        out: Stamped::never(()),
+                        own: Want::NONE,
+                    },
                 };
                 let out = Stamped::never(T::default());
                 start.make(self.at, Node { out, own });
@@ -488,7 +539,7 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
                     cx.record(self.at.link(), News::Value);
                 }
                 if name {
-                    cx.record(self.at.second(), News::Value);
+                    cx.record(self.at.resolution().0, News::Value);
                 }
                 return match (value, name) {
                     (true, true) => Flow::Ran(readers),
@@ -497,8 +548,13 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
                     (false, false) => Flow::Idle,
                 };
             }
+            Job::Stop(frame, cx) => {
+                let (lower, node) = frame.split(self.at);
+                let stamp = self.stop_stamp(&lower, cx.now(), &node.own.out);
+                node.own.own.out.replace_stamp(stamp);
+            }
             Job::Describe(node) => *node = Some(DESC),
-            Job::Start(..) | Job::Stop(..) | Job::Find(..) => {}
+            Job::Start(..) | Job::Find(..) => {}
         }
         Flow::Idle
     }

@@ -72,7 +72,7 @@ fn optional_windows_and_atomics_run_on_the_sdk() {
     runs(
         "left_out_inputs",
         include_str!("../fixtures/demo.left_out_inputs.hgl"),
-        17,
+        18,
     );
 }
 

@@ -1,5 +1,5 @@
 module demo.left_out_inputs
-# eval-run: compiler, 17 tests: an optional window or atomic input left out, given `null` and connected, on the hgraph runtime
+# eval-run: compiler, 18 tests: an optional window or atomic input left out, given `null` and connected, on the hgraph runtime
 
 # UNIT-8, TYPE-14: the `?` of a type that is no ordinary value says only that the
 # input may be left out, and a `null` written for one leaves it out.
@@ -67,6 +67,15 @@ test window_at { assert eval w_at(bid: [1.0]) == [false] }
 test window_out { assert eval w_out(bid: [1.0]) == [false] }
 test window_read { assert eval w_read(bid: [1.0, 2.0, 3.0], price: [_, 5.0, 6.0]) == [-1, 1, 2] }
 test window_never_moves { assert eval never_moves(bid: [1.0, 2.0]) == [false, false] }
+
+# TYPE-11, TYPE-14, FN-12, GEN-5: len reads the held list once the window is ready.
+fn window_count(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
+fn omitted_count(tick: i64) -> i64 => window_count()
+test optional_window_count {
+    assert eval window_count(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+    assert eval omitted_count(tick: [1, 2]) == [_, _]
+}
+
 test window_passed_on {
     assert eval passed_null(bid: [1.0]) == [false]
     assert eval passed_given(bid: [1.0, 2.0], price: [_, 1.0]) == [false, true]

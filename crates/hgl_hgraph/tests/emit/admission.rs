@@ -99,3 +99,82 @@ export fn saved(x: i64) -> {read} {{
         }
     }
 }
+
+/// TIME-3, TIME-8. A target-only refusal and a mixed selector keep
+/// statement order. Simulate an unsupported injection after analysis,
+/// since RUN-6 rejects run_config in an actual node.
+#[test]
+fn the_first_refusal_in_a_node_wins() {
+    use hgl_analyser::{Injectable, LocalKind};
+    let source = r#"module m
+fn mixed(x: i64) -> i64 {
+    inject clock
+    when modified([]) && modified(x) { return x }
+}
+"#;
+    for injection_first in [true, false] {
+        let (_, mut program, mut diagnostics) = super::analysed(&[("m.hgl", source)]);
+        let module = program.module_index("m").unwrap();
+        let body = program.modules[module].bodies[0].as_mut().unwrap();
+        let local = body
+            .locals
+            .iter_mut()
+            .find(|local| local.name == "clock")
+            .unwrap();
+        local.kind = LocalKind::Inject(Injectable::RunConfig);
+        local.name = "run_config".into();
+        if !injection_first {
+            body.statements.swap(0, 1);
+        }
+        let lowered = hgl_lower::lower(
+            &program,
+            super::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut diagnostics,
+        );
+        let node = lowered.nodes.declared((module, 0), None).first().unwrap();
+        assert_eq!(node.injected[0].kind, Injectable::RunConfig);
+        let refusal = node.refusal.unwrap();
+        let (at, what) = if injection_first {
+            (node.injected[0].at, "an injected `run_config`")
+        } else {
+            (
+                refusal.at,
+                "`modified([])` beside another `modified` selector",
+            )
+        };
+        let before = diagnostics.len();
+        super::transpile_for(
+            &lowered,
+            &hgl_hgraph::runtime::provides,
+            None,
+            &mut diagnostics,
+        );
+        let messages: Vec<_> = diagnostics.as_slice()[before..]
+            .iter()
+            .filter(|report| report.primary.file == at.file)
+            .map(|report| (report.primary, report.message.clone()))
+            .collect();
+        assert_eq!(
+            messages,
+            [(at, format!("the hgraph target does not write {what} yet"))]
+        );
+    }
+}
+
+/// TIME-3, TIME-4, FN-16 (#3296). Following inputs defers even the
+/// common validity tests to the handler, in header order.
+#[test]
+fn a_followed_result_preserves_written_validity_order() {
+    let unit = keyed_unit(
+        include_str!("../../../hgl_lower/src/tests/fixtures/nodes/code/m.hgl"),
+        "pick",
+    );
+    let pick = unit.split_once("// pick(").unwrap().1;
+    assert!(
+        pick.contains(
+            "::hglrt::fn_valid(b_hgl) && ::hglrt::fn_valid(a_hgl) && ::hglrt::fn_modified(side_hgl)"
+        ),
+        "{pick}"
+    );
+}

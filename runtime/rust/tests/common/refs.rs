@@ -779,14 +779,14 @@ fn two_results() {
     shows("1 2 5 6 7 2", |wiring| counts(wiring).2);
 }
 
-/// What a reference names keeps its place among the candidates of the next one,
-/// whichever parameter that is.
+/// FN-16. A forwarded designation keeps its endpoint when the candidate
+/// numbers change.
 fn a_pick_of_a_pick() {
     shows("9 2 3 8 5", |wiring| {
         let inner = picked(wiring, ["0 1 0 _ 1", "1 _ 3 _ _", "2 _ _ _ 5"]);
         let (flag, x) = (row(wiring, "0 1 _ 0 1"), row(wiring, "9 _ _ 8 _"));
-        // Its candidates are `x`, and then the two of `inner`. It follows the
-        // reference, so that `inner` moves it too.
+        // The first reference parameter is `x`, but its candidate follows both
+        // of `inner` in wiring order. Each input maps to its own numbers.
         let outer = wiring.node::<Follows>((), (flag, x, inner));
         let relayed = wiring.follow(outer);
         let relayed = wiring.node::<Relay>((), (relayed,));
@@ -855,4 +855,28 @@ fn one_endpoint_twice() {
         let picked = picked(wiring);
         wiring.node::<CountWakes>((), (picked,))
     });
+}
+
+node! {
+    /// TIME-10, TIME-3. The activity filter must see the initial reference.
+    FirstName, 60, { activity: hgl_engine::Activity = hgl_engine::Activity::new() },
+    (r: Named<i64>) -> bool,
+    |_own, out, _cx| {
+        out.write(r.modified());
+    }
+
+    fn activity(&mut self) -> Option<&mut hgl_engine::Activity> {
+        Some(&mut self.activity)
+    }
+}
+
+node! {
+    /// FN-16. Forward the last of twelve possible paths.
+    Twelfth, 61, {},
+    (_a: Named<i64>, _b: Named<i64>, _c: Named<i64>, _d: Named<i64>,
+     _e: Named<i64>, _f: Named<i64>, _g: Named<i64>, _h: Named<i64>,
+     _i: Named<i64>, _j: Named<i64>, _k: Named<i64>, last: Named<i64>) -> Ref<i64>,
+    |_own, out, _cx| {
+        out.name(last.get());
+    }
 }

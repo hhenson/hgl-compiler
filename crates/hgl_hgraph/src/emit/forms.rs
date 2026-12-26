@@ -34,7 +34,7 @@ use crate::runtime;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Expr, Publication, Stmt};
 use hgl_diagnostics::Location;
-use hgl_lower::nodes::Handler;
+use hgl_lower::nodes::When;
 
 use super::Emitter;
 use super::graphs::WIRING;
@@ -113,7 +113,7 @@ pub(super) trait Family: Sync {
         &self,
         _emitter: &mut Emitter<'_>,
         _ty: &Type,
-        _selected: &[(&Handler<'_>, Location)],
+        _selected: &[When<'_>],
         _handlers: &str,
     ) -> Option<String> {
         None
@@ -323,7 +323,7 @@ impl Emitter<'_> {
     pub(super) fn evaluation(
         &mut self,
         ty: &Type,
-        selected: &[(&Handler<'_>, Location)],
+        selected: &[When<'_>],
         handlers: &str,
     ) -> String {
         match FAMILIES

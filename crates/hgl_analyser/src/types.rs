@@ -149,7 +149,7 @@ pub enum NamedKind {
 /// `Box<Type>` is a `Type` stored elsewhere and pointed to: a type that
 /// holds another, as `list<f64>` holds `f64`, cannot hold it directly,
 /// since its size would then have no end.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Type {
     /// `Type`: a type held as an ordinary compile-time value (TYPE-18).
     TypeValue,
@@ -285,6 +285,107 @@ pub enum Type {
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
+}
+
+/// GEN-13: each requirement can wrap the previous instance's type in
+/// another list. Copy the whole run with one stack frame while the
+/// requirement tests themselves are still on the stack.
+fn clone_lists(mut ty: &Type) -> Type {
+    let mut sizes = Vec::new();
+    while let Type::List { element, size } = ty {
+        sizes.push(size);
+        ty = element;
+    }
+    // TYPE-10: rebuild from the inside out with each list's own size.
+    let mut copy = ty.clone();
+    for size in sizes.into_iter().rev() {
+        copy = Type::List {
+            element: Box::new(copy),
+            size: size.clone(),
+        };
+    }
+    copy
+}
+
+impl Clone for Type {
+    fn clone(&self) -> Self {
+        match self {
+            Self::TypeValue => Self::TypeValue,
+            Self::Scalar(scalar) => Self::Scalar(*scalar),
+            Self::Named {
+                name,
+                module,
+                declaration,
+                arguments,
+                kind,
+            } => Self::Named {
+                name: name.clone(),
+                module: *module,
+                declaration: *declaration,
+                arguments: arguments.clone(),
+                kind: *kind,
+            },
+            Self::Parameter { name, at } => Self::Parameter {
+                name: name.clone(),
+                at: *at,
+            },
+            Self::PackMember {
+                pack,
+                name,
+                key,
+                by_position,
+            } => Self::PackMember {
+                pack: *pack,
+                name: name.clone(),
+                key: key.clone(),
+                by_position: *by_position,
+            },
+            Self::Tuple(elements) => Self::Tuple(elements.clone()),
+            Self::Expansion { pack, pattern } => Self::Expansion {
+                pack: *pack,
+                pattern: pattern.clone(),
+            },
+            Self::List { element, .. } if matches!(**element, Self::List { .. }) => {
+                clone_lists(self)
+            }
+            Self::List { element, size } => Self::List {
+                element: element.clone(),
+                size: size.clone(),
+            },
+            Self::Set(inner) => Self::Set(inner.clone()),
+            Self::Dict { key, value } => Self::Dict {
+                key: key.clone(),
+                value: value.clone(),
+            },
+            Self::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            } => Self::RollingWindow {
+                value: value.clone(),
+                maximum: maximum.clone(),
+                minimum: minimum.clone(),
+            },
+            Self::Signal => Self::Signal,
+            Self::Endpoint(inner) => Self::Endpoint(inner.clone()),
+            Self::Atomic(inner) => Self::Atomic(inner.clone()),
+            Self::Result { value, error } => Self::Result {
+                value: value.clone(),
+                error: error.clone(),
+            },
+            Self::Error => Self::Error,
+            Self::ErrorContext => Self::ErrorContext,
+            Self::Delta(inner) => Self::Delta(inner.clone()),
+            Self::Trace { cell, style } => Self::Trace {
+                cell: cell.clone(),
+                style: *style,
+            },
+            Self::Function(function) => Self::Function(function.clone()),
+            Self::Nullable(inner) => Self::Nullable(inner.clone()),
+            Self::StripNull(inner) => Self::StripNull(inner.clone()),
+            Self::Unknown => Self::Unknown,
+        }
+    }
 }
 
 /// The signature a parameter taking a function expects (FN-17).
