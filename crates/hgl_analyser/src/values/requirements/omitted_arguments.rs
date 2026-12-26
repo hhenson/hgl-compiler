@@ -155,7 +155,7 @@ impl Typer<'_> {
                 break;
             }
             quantifiers::bind_except(self.env.program, declaration, generics, packs, held, found);
-            self.generic_value_equalities(declaration, generics, found);
+            self.generic_value_equalities(declaration, generics, packs, found);
             if unresolved(found) == before {
                 break;
             }
@@ -169,6 +169,7 @@ impl Typer<'_> {
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) {
         let Some(condition) = declaration.written_condition(self.env.program) else {
@@ -191,7 +192,9 @@ impl Typer<'_> {
         };
         loop {
             let mut changed = false;
-            for relation in &conjuncts {
+            for conjunct in &conjuncts {
+                let body = conjunct.iteration_body();
+                let relation = body.as_ref().unwrap_or(conjunct).condition_term();
                 if relation.predicate() != Some(Predicate::Equal) {
                     continue;
                 }
@@ -205,6 +208,26 @@ impl Typer<'_> {
                         (None, Some(index)) => (index, left),
                         _ => continue,
                     };
+                // GEN-10b.1, GEN-15a: an equality can offer a value
+                // parameter too. A view must have a witness even when
+                // the equality uses only the call's own parameters.
+                if let Some(domain) = conjunct.iteration_domain() {
+                    let Some(name) = conjunct.quantifier_name() else {
+                        continue;
+                    };
+                    if quantifiers::view_elements(
+                        self.env.program,
+                        domain,
+                        &name.text,
+                        generics,
+                        packs,
+                        found,
+                    )
+                    .is_none_or(|elements| elements.is_empty())
+                    {
+                        continue;
+                    }
+                }
                 let GenericKind::Value(ty) = &generics[index].kind else {
                     continue;
                 };

@@ -4,6 +4,7 @@
 
 use hgl_diagnostics::Location;
 
+use super::super::dependent_packs::PackTypes;
 use super::super::inference::unsaid;
 use super::super::quantifiers;
 use super::super::unification::infer;
@@ -63,6 +64,22 @@ impl Typer<'_> {
             .filter(|(_, bound)| **bound)
             .filter_map(|((generic, value), _)| Some((generic.at, value.as_ref()?)))
             .collect();
+        let types = PackTypes::new(generics, packs);
+        // GEN-7c: after substitution the names may be the caller's.
+        // Blank just the symbolic parts when inferring from fixed ones.
+        let ty = Argument::Type(Type::Unknown);
+        let value = Argument::Constant(unsaid());
+        let blanks: Vec<_> = generics
+            .iter()
+            .chain(&self.env.signature.generics)
+            .map(|generic| {
+                let blank = match generic.kind {
+                    GenericKind::Value(_) => &value,
+                    _ => &ty,
+                };
+                (generic.at, blank)
+            })
+            .collect();
         let mut sources = Vec::new();
         for conjunct in conjuncts {
             let body = conjunct.iteration_body();
@@ -71,42 +88,45 @@ impl Typer<'_> {
                 continue;
             };
             let mut consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
+                let start = sources.len();
                 let mut record = |follows: &SourceUse, other: &SourceUse| {
-                    // GEN-3c: only top-level equalities bind a bare
-                    // value parameter. Inside any, only type patterns bind.
+                    // GEN-10b.1-2: equality can bind a value parameter,
+                    // whereas a membership can only offer type patterns.
                     if follows.named_type()
                         && let Some(index) = parameter(follows)
                         && matches!(generics[index].kind, GenericKind::Value(_))
                     {
-                        if body.is_some() {
-                            return;
+                        if relation.predicate() == Some(Predicate::Equal) {
+                            let mut inputs: Vec<_> = view.into_iter().collect();
+                            other.visit(|part| {
+                                inputs.extend(parameter(part));
+                                true
+                            });
+                            sources.push((index, inputs));
                         }
-                        let mut inputs = Vec::new();
-                        other.visit(|part| {
-                            inputs.extend(parameter(part));
-                            true
-                        });
-                        sources.push((index, inputs));
-                        return;
+                        return true;
                     }
                     let written =
                         |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
-                    if let (Some(pattern), Some(actual)) = (written(follows), written(other)) {
-                        pattern_sources(
-                            &pattern.ty,
-                            &actual.ty,
-                            view,
-                            generics,
-                            fixed,
-                            bindings,
-                            &mut sources,
-                        );
-                    }
+                    let (Some(pattern), Some(actual)) = (written(follows), written(other)) else {
+                        return true;
+                    };
+                    pattern_sources(
+                        (&pattern.ty, &actual.ty),
+                        view,
+                        (generics, fixed),
+                        (&types, bindings),
+                        &blanks,
+                        &mut sources,
+                    )
                 };
                 match relation.predicate() {
                     Some(Predicate::Equal) => {
-                        record(&left, &right);
-                        record(&right, &left);
+                        // GEN-1: a contradiction in either direction
+                        // rules out every binding from this equality.
+                        if !record(&left, &right) || !record(&right, &left) {
+                            sources.truncate(start);
+                        }
                     }
                     Some(Predicate::Membership) if body.is_some() && right.constraint_set() => {
                         for alternative in right.parts() {
@@ -128,15 +148,13 @@ impl Typer<'_> {
             if self.binding(&callee).is_some() {
                 continue;
             }
-            // GEN-10b/f: a variadic argument pack can be known without
-            // a scalar binding. A fixed view may still await a body input.
-            let pending = parameter(&subject).filter(|&slot| {
-                !fixed[slot]
-                    && !packs
-                        .iter()
-                        .any(|pack| pack.parameter == slot && !pack.infer_from_arguments)
-            });
+            // GEN-10b/f: a captured pack may have a known length and
+            // still depend on the caller. Use its entries in this trial.
+            let pending = parameter(&subject).filter(|&slot| !fixed[slot]);
             if let Some(slot) = pending
+                && !packs
+                    .iter()
+                    .any(|pack| pack.parameter == slot && !pack.infer_from_arguments)
                 && (!bound[slot]
                     || matches!(
                         found[slot],
@@ -277,18 +295,16 @@ impl Typer<'_> {
     }
 }
 
-/// GEN-3c: a type pattern can bind one unresolved slot. Check a known
-/// opposite type by the same inference and equality as `quantifiers::equality`.
-/// For an input still to come, only identify the slots inference can reach.
+/// GEN-3c: record the slots inference can reach in one direction.
+/// Return false if known parts rule out the whole equality.
 fn pattern_sources(
-    pattern: &Type,
-    actual: &Type,
+    (pattern, actual): (&Type, &Type),
     view: Option<usize>,
-    generics: &[GenericParameter],
-    fixed: &[bool],
-    known: &[(Location, &Argument)],
+    (generics, fixed): (&[GenericParameter], &[bool]),
+    (packs, known): (&PackTypes<'_>, &[(Location, &Argument)]),
+    blanks: &[(Location, &Argument)],
     sources: &mut Vec<(usize, Vec<usize>)>,
-) {
+) -> bool {
     // GEN-8d: record dependencies before substituting a caller's type
     // for a slot. A forwarded tuple may still have open elements, but
     // it can never become a struct. Scan each side once per parameter.
@@ -299,35 +315,23 @@ fn pattern_sources(
     };
     let needed = slots(pattern);
     if needed.is_empty() {
-        return;
+        return true;
     }
     let inputs = slots(actual);
-    // GEN-3d: read resolved strips, leaving the others as dependencies.
-    let pattern = strip_null_where_resolved(substitute_within(pattern, known));
-    let actual = strip_null_where_resolved(substitute_within(actual, known));
+    // GEN-17b, GEN-3d: project each keyed member with this witness
+    // in place before reading strips and comparing the two sides.
+    let project = |ty| packs.project(ty, known).map(strip_null_where_resolved);
+    let (Ok(pattern), Ok(actual)) = (project(pattern), project(actual)) else {
+        return false;
+    };
     let mut inferred = vec![None; generics.len()];
-    // GEN-7c: even a partially known opposite side can constrain
-    // repeated occurrences of one slot to incompatible values.
-    if inputs.is_empty() {
-        infer(&pattern, &actual, generics, &mut inferred);
-    } else {
-        // Inference keeps the first binding. Leave pending inputs blank
-        // so an earlier one cannot hide two contradictory fixed values.
-        let ty = Argument::Type(Type::Unknown);
-        let value = Argument::Constant(unsaid());
-        let pending: Vec<_> = inputs
-            .iter()
-            .map(|&index| {
-                let generic = &generics[index];
-                let blank = match generic.kind {
-                    GenericKind::Value(_) => &value,
-                    _ => &ty,
-                };
-                (generic.at, blank)
-            })
-            .collect();
-        let evidence = substitute_within(&actual, &pending);
+    // GEN-7c: inference keeps the first binding. An earlier symbolic
+    // occurrence cannot hide two contradictory fixed values.
+    if mentions_any(&actual) {
+        let evidence = substitute_within(&actual, blanks);
         infer(&pattern, &evidence, generics, &mut inferred);
+    } else {
+        infer(&pattern, &actual, generics, &mut inferred);
     }
     let trial: Vec<_> = generics
         .iter()
@@ -347,7 +351,7 @@ fn pattern_sources(
         same_type(&checked, &actual) == Some(true)
     };
     if !compatible {
-        return;
+        return false;
     }
     if view.is_some() || !inputs.is_empty() {
         // A pending type may expose further slots. A self-match only
@@ -362,4 +366,5 @@ fn pattern_sources(
             sources.push((index, from));
         }
     }
+    true
 }

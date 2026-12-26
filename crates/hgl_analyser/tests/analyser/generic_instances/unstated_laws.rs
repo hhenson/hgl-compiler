@@ -432,7 +432,7 @@ fn a_fixed_field_view_can_wait_for_a_body_input() {
     }
 }
 
-/// GEN-10b/f, GEN-8d: a tuple capture and an argument pack both
+/// GEN-10b/f, GEN-17b, GEN-8d: a tuple capture and an argument pack both
 /// have fixed witnesses before the instance supplies k.
 #[test]
 fn a_fixed_pack_can_wait_for_a_body_input() {
@@ -441,13 +441,15 @@ fn a_fixed_pack_can_wait_for_a_body_input() {
         ("tuple<...Ts>", format!("({entries})")),
         ("...Ts", entries.to_string()),
     ] {
-        check_instances(&format!(
-            "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const other: bool, ...Ts>(\
-                op: const fn(i64, i64) -> i64, b: Box<k>, xs: {parameter}) -> bool \
-                requires law == (k && other) && any U in types(Ts) {{ U == tuple<Box<k>, Box<other>> }} => law\n\
-             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
-                requires T in {{i64, str}} => g(op, wrap(x), {arguments})\n"
-        ));
+        for (domain, operand) in [("U in types(Ts)", "U"), ("key in arg_keys(Ts)", "Ts[key]")] {
+            check_instances(&format!(
+                "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const other: bool, ...Ts>(\
+                    op: const fn(i64, i64) -> i64, b: Box<k>, xs: {parameter}) -> bool \
+                    requires law == (k && other) && any {domain} {{ {operand} == tuple<Box<k>, Box<other>> }} => law\n\
+                 const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                    requires T in {{i64, str}} => g(op, wrap(x), {arguments})\n"
+            ));
+        }
     }
 }
 
@@ -467,23 +469,27 @@ fn check_unresolved_law(source: &str) {
     );
 }
 
-/// GEN-3c, GEN-10b: a value equality binds at top level. A value
-/// test inside any cannot supply law, even if its view is pending.
+/// GEN-10b.1, GEN-15a: equality can bind a value in a nonempty
+/// view. Only a membership of types can offer a binding (GEN-10b.2).
 #[test]
-fn a_value_test_inside_any_cannot_bind_a_law() {
+fn an_any_can_bind_a_value_by_equality_but_not_by_membership() {
+    let source = |condition: &str| {
+        format!(
+            "{WAITING}struct Row {{ a: i64 }}\n\
+             const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+        )
+    };
     for condition in [
         "any U in field_types(Row) { law == k }",
         "any U in field_types(S) { law == k }",
-        "any U in field_types(Row) { k in {law} }",
+        "any U in field_types(S) { k == law }",
     ] {
-        check_unresolved_law(&format!(
-            "{WAITING}struct Row {{ a: i64 }}\n\
-             const fn g<S, const law: bool = associative(op), const k: bool>(\
-                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => k\n\
-             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
-                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
-        ));
+        check_instances(&source(condition));
     }
+    check_unresolved_law(&source("any U in field_types(Row) { k in {law} }"));
 }
 
 /// GEN-7c, GEN-18b.5: two pending arguments keep the equality
@@ -499,6 +505,8 @@ fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
         )
     };
     for condition in [
+        "tuple<Box<law>, Box<true>, Box<false>> == tuple<Box<m>, Box<k>, Box<k>>",
+        "tuple<Box<m>, Box<k>, Box<k>> == tuple<Box<law>, Box<true>, Box<false>>",
         "tuple<Box<law>, Box<law>, Box<true>, Box<true>> == tuple<Box<true>, Box<false>, Box<k>, Box<m>>",
         "tuple<Box<true>, Box<false>, Box<k>, Box<m>> == tuple<Box<law>, Box<law>, Box<true>, Box<true>>",
         "tuple<Box<law>, Box<law>, Box<k>, Box<m>> == tuple<Box<true>, Box<false>, Box<true>, Box<true>>",
@@ -508,6 +516,20 @@ fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
     }
     check_instances(&source(
         "tuple<Box<law>, Box<law>> == tuple<Box<k>, Box<m>>",
+    ));
+}
+
+/// GEN-7c: a forwarded value inside S cannot hide contradictory
+/// evidence for the same law in the remaining positions.
+#[test]
+fn a_symbolic_first_occurrence_cannot_hide_a_repeated_law_conflict() {
+    check_unresolved_law(&format!(
+        "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool, const m: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, c: Box<m>, y: S) -> bool \
+            requires tuple<Box<law>, Box<law>, Box<law>, Box<true>, Box<true>> == \
+                tuple<S, Box<true>, Box<false>, Box<k>, Box<m>> => k\n\
+         const fn outer<T, const t: bool>(op: const fn(i64, i64) -> i64, x: T, z: Box<t>) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), wrap(x), z)\n"
     ));
 }
 
@@ -522,23 +544,29 @@ fn a_forwarded_type_alone_cannot_defer_an_unstated_law() {
     ));
 }
 
-/// GEN-7c, GEN-8d: a forwarded type inside a tuple cannot turn
-/// the tuple into a Box or give it fields.
+/// GEN-7c.2, GEN-8d: neither a tuple nor either admitted T can
+/// be a Box or give a field that binds the law.
 #[test]
 fn a_deferred_law_still_checks_the_shape_of_a_forwarded_type() {
     for condition in ["S == Box<law>", "any U in field_types(S) { U == Box<law> }"] {
-        check_unresolved_law(&format!(
-            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+        for argument in ["(x, 1)", "x"] {
+            check_unresolved_law(&format!(
+                "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
                 op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => law\n\
              const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
-                requires T in {{i64, str}} => g(op, wrap(x), (x, 1))\n"
-        ));
+                requires T in {{i64, str}} => g(op, wrap(x), {argument})\n"
+            ));
+        }
     }
 }
 
 /// GEN-3c/d, GEN-8d, GEN-10b: when wrap waits for an instance, the
 /// argument passed straight through as T also becomes concrete there.
-fn check_forwarded_law(condition: &str, cases: [(&str, &str); 2]) {
+fn check_forwarded_law(
+    (generic, parameter): (&str, &str),
+    condition: &str,
+    cases: [(&str, &str); 2],
+) {
     let [(first, a), (second, b)] = cases;
     let source = format!(
         "struct Box<const b: bool> {{ x: i64 }}\n\
@@ -547,8 +575,8 @@ fn check_forwarded_law(condition: &str, cases: [(&str, &str); 2]) {
          operator wrap<T, R>(x: T) -> R\n\
          impl const fn wrap(x: {first}) -> Box<true> => Box<true>(x: 1)\n\
          impl const fn wrap(x: {second}) -> Box<false> => Box<false>(x: 2)\n\
-         const fn g<S, const law: bool = associative(op), const k: bool>(\
-            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => law\n\
+         const fn g<const law: bool = associative(op), const k: bool, {generic}>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: {parameter}) -> bool requires {condition} => law\n\
          const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
             requires T in {{{first}, {second}}} => g(op, wrap(x), x)\n\
          const fn sub(a: i64, b: i64) -> i64 => a - b\n\
@@ -563,6 +591,7 @@ fn check_forwarded_law(condition: &str, cases: [(&str, &str); 2]) {
 #[test]
 fn a_deferred_law_can_wait_for_a_forwarded_strip() {
     check_forwarded_law(
+        ("S", "S"),
         "tuple<Box<law>, strip_null(S)> == tuple<Box<true>, i64>",
         [("i64", "1"), ("i64?", "null")],
     );
@@ -572,6 +601,7 @@ fn a_deferred_law_can_wait_for_a_forwarded_strip() {
 #[test]
 fn a_deferred_law_can_wait_for_a_forwarded_type() {
     check_forwarded_law(
+        ("S", "S"),
         "S == Box<law>",
         [
             ("Box<true>", "Box<true>(x: 1)"),
@@ -580,10 +610,30 @@ fn a_deferred_law_can_wait_for_a_forwarded_type() {
     );
 }
 
+/// GEN-8d, GEN-10b: a fixed length does not settle the type of the
+/// forwarded entry, whether read by type or by key.
+#[test]
+fn a_deferred_law_can_wait_for_a_forwarded_pack_entry() {
+    for condition in [
+        "any U in types(Ts) { U == Box<law> }",
+        "any key in arg_keys(Ts) { Ts[key] == Box<law> }",
+    ] {
+        check_forwarded_law(
+            ("...Ts", "...Ts"),
+            condition,
+            [
+                ("Box<true>", "Box<true>(x: 1)"),
+                ("Box<false>", "Box<false>(x: 2)"),
+            ],
+        );
+    }
+}
+
 /// GEN-10b: the forwarded type supplies the view in each instance.
 #[test]
 fn a_deferred_law_can_wait_for_forwarded_fields() {
     check_forwarded_law(
+        ("S", "S"),
         "any U in field_types(S) { U == Box<law> }",
         [
             ("RowA", "RowA(tag: Box<true>(x: 1))"),
@@ -622,6 +672,7 @@ fn a_fixed_incompatible_type_cannot_supply_an_unstated_law() {
         "tuple<Box<law>, strip_null(S)> == tuple<Box<k>, str>",
         "any U in field_types(Row) { U == tuple<Box<law>, Box<k>> }",
         "any U in field_types(S) { U == Box<law> }",
+        "any U in field_types(S) { law == k }",
     ] {
         let source = format!(
             "{WAITING}struct Row {{ a: tuple<Box<true>, str> }}\n\

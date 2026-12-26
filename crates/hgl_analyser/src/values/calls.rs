@@ -2693,31 +2693,104 @@ impl<'a> Typer<'a> {
                 || parameters.any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot));
         }
 
-        // GEN-8d: only a call already deferred to an instance gets
-        // another chance to match a forwarded parameter. It is supplied
-        // before defaults, but its concrete value is still to come.
+        // GEN-8d, GEN-10b: knowing a pack's length does not settle
+        // entries that name a parameter of the caller. A forwarded value
+        // is supplied before defaults but only a deferred call can use
+        // its concrete value in the instance.
         let mut fixed = read.bound.clone();
-        if read.read.unknown && in_instance {
-            let caller: Vec<_> = self.env.signature.generics.iter().map(|g| g.at).collect();
+        let deferred = read.read.unknown && in_instance;
+        let caller = self.env.generic_locations();
+        let forwarded = |argument: &Argument, own: &[Location]| match argument {
+            Argument::Type(ty) => mentions(ty, own),
+            Argument::Constant(c) => c.value.names_one_of(own),
+            Argument::NoResult => false,
+        };
+        let mut has_forwarded = false;
+        if deferred {
             for (fixed, value) in fixed.iter_mut().zip(&read.read.found) {
-                let forwarded = match value {
-                    Some(Argument::Type(ty)) => mentions(ty, &caller),
-                    Some(Argument::Constant(c)) => c.value.names_one_of(&caller),
-                    _ => false,
-                };
-                *fixed &= !forwarded;
+                if *fixed && value.as_ref().is_some_and(|arg| forwarded(arg, &caller)) {
+                    *fixed = false;
+                    has_forwarded = true;
+                }
             }
         }
-        // GEN-3c, GEN-10b: an equality or witness needs every input.
-        // A source whose inputs are fixed has already had its chance.
-        let mut sources = self.binding_sources(
-            declaration,
-            generics,
-            (&read.bound, &fixed),
-            &read.read.found,
-            packs,
-        );
-        sources.retain(|(_, inputs)| inputs.iter().any(|&i| !fixed[i]));
+        for pack in packs.iter().filter(|pack| !pack.infer_from_arguments) {
+            let open = deferred && pack.types.iter().any(|ty| mentions(ty, &caller));
+            fixed[pack.parameter] = !open;
+            possible[pack.parameter] = true;
+            has_forwarded |= open;
+        }
+
+        let check = |found: &[Option<Argument>], packs: &[hir::TypePackArgument]| {
+            let mut sources =
+                self.binding_sources(declaration, generics, (&read.bound, &fixed), found, packs);
+            // GEN-3c: a source whose inputs are fixed has already had its chance.
+            sources.retain(|(_, inputs)| inputs.iter().any(|&i| !fixed[i]));
+            self.unstated_from_sources(call, read, possible.clone(), sources)
+        };
+        if !has_forwarded {
+            return check(&read.read.found, packs);
+        }
+
+        // GEN-7c.2: check each admitted assignment separately. Witnesses
+        // for different choices of T cannot supply one another's inputs.
+        let domains = self.finite_domains();
+        let choices: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| {
+                let own = [*at];
+                read.read.found.iter().zip(&read.bound).any(|(arg, bound)| {
+                    *bound && arg.as_ref().is_some_and(|arg| forwarded(arg, &own))
+                }) || packs
+                    .iter()
+                    .any(|pack| pack.types.iter().any(|ty| mentions(ty, &own)))
+            })
+            .collect();
+        let trials = domains.ordinary_trials(&choices);
+        if trials.is_empty() || trials.len() > crate::INSTANCES {
+            return check(&read.read.found, packs);
+        }
+        let mut left = vec![false; generics.len()];
+        let mut waiting = vec![false; generics.len()];
+        for trial in trials {
+            let map: Vec<_> = trial.iter().map(|(at, arg)| (*at, arg)).collect();
+            let found: Vec<_> = read
+                .read
+                .found
+                .iter()
+                .map(|arg| arg.as_ref().map(|arg| crate::instance::placed(arg, &map)))
+                .collect();
+            let mut placed = packs.to_vec();
+            for pack in &mut placed {
+                pack.place_types(|ty| substitute_within(ty, &map));
+            }
+            let result = check(&found, &placed);
+            for slot in result.left {
+                left[slot] = true;
+            }
+            for slot in result.waiting {
+                waiting[slot] = true;
+            }
+        }
+        let (left, waiting) = (0..generics.len())
+            .filter(|&i| left[i] || waiting[i])
+            .partition(|&i| left[i]);
+        Unstated { left, waiting }
+    }
+
+    /// GEN-2d, GEN-8: follow dependencies in one possible instance,
+    /// first with the call's own inputs, then with defaults.
+    fn unstated_from_sources(
+        &self,
+        call: FunctionCall<'_, 'a>,
+        read: &ReadCall<'_>,
+        mut possible: Vec<bool>,
+        mut sources: Vec<(usize, Vec<usize>)>,
+    ) -> Unstated {
+        let generics = &call.signature.generics;
+        let (module, index) = call.callee;
+        let declaration = &self.env.program.modules[module].declarations[index];
         loop {
             let mut changed = false;
             for (slot, inputs) in &sources {
@@ -2891,7 +2964,7 @@ impl<'a> Typer<'a> {
                     continue;
                 }
             }
-            self.generic_value_equalities(declared, generics, found);
+            self.generic_value_equalities(declared, generics, packs, found);
             if missing(found) < before {
                 continue;
             }

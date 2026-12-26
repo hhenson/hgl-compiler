@@ -4022,6 +4022,17 @@ fn requires_holds(
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
+        // GEN-10b, GEN-15a: inside a quantifier, keep a bare value
+        // parameter on the constant comparison path. Its written name
+        // alone is not a symbolic type.
+        if !keys.is_empty()
+            && let Type::Parameter { at, .. } = &read.ty
+            && parameters
+                .iter()
+                .any(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
+        {
+            return None;
+        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
