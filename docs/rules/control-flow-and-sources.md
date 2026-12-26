@@ -207,6 +207,9 @@ lowering: partial
 - A wiring-time switch with a possible miss and no default defers its enclosing
   temporal arm until selection. Enclosing composition still checks the temporal
   selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
+- An ordinary switch exposes the slot of a default binding used only as an
+  anonymous call's capture after the switch. The default assigns that slot
+  (UNIT-12, FN-14, #3444, tested in `hgl_lower` and `docs/cheat-sheet/branches.hgl`).
 - Left: labels using module constants computed by calls depend on constant evaluation, as the analyser's entry says (#240).
 
 hgraph: partial
