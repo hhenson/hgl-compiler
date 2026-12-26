@@ -2,11 +2,26 @@
 //! events to the caller's staging area. No input slice survives a call.
 
 use super::{
-    Change, Event, Mode, Progress, Scalar, Schema, Target, Type, Workspace, extension, limit,
+    Change, Event, Key, Mode, Progress, Scalar, Schema, Target, Type, Workspace, extension, limit,
     next_count,
 };
 use crate::Error;
 use crate::wire;
+
+// A nested member also consumes space in every enclosing key. The longest
+// prefix leaves the least room. Check before a target or codec sees the body.
+fn key_room(keys: &[Key], maximum: usize, need: usize) -> Result<usize, Error> {
+    let used = keys
+        .iter()
+        .filter(|key| key.collecting)
+        .map(|key| key.current.len())
+        .max();
+    let Some(used) = used else {
+        return Ok(usize::MAX);
+    };
+    limit(used.saturating_add(need), maximum)?;
+    Ok(maximum - used)
+}
 
 struct Node<'a> {
     ty: Type<'a>,
@@ -135,11 +150,18 @@ impl<'a> Reader<'a> {
                         .schema
                         .lookup(node.ty)
                         .ok_or(Error::Malformed("codec"))?;
-                    let p = extension(input.len(), || {
-                        codec.read(node.mode, &mut self.work.scratch, input, target)
+                    let room = key_room(&self.work.keys[..i], settings.key_bytes, 1)?;
+                    let part = &input[..room.min(input.len())];
+                    let p = extension(part.len(), || {
+                        codec.read(node.mode, &mut self.work.scratch, part, target)
                     })?;
                     if p.done {
                         node.state = State::End;
+                    } else if p.used == room {
+                        return Err(Error::TooLong {
+                            asked: (settings.key_bytes as u64).saturating_add(1),
+                            limit: settings.key_bytes as u64,
+                        });
                     }
                     self.work.record(&input[..p.used], settings)?;
                     input = &input[p.used..];
@@ -196,6 +218,7 @@ impl<'a> Reader<'a> {
     }
 
     fn header(&mut self, mut r: wire::Reader<'_>, target: &mut dyn Target) -> Result<(), Error> {
+        let depth = self.work.stack.len();
         let node = self.work.stack.last_mut().ok_or(Error::Short)?;
         node.state = State::End;
         let value = match node.ty {
@@ -216,6 +239,11 @@ impl<'a> Reader<'a> {
             Type::Text | Type::Bytes => {
                 let len = r.u32()? as usize;
                 limit(len, self.schema.settings.value_bytes as usize)?;
+                key_room(
+                    &self.work.keys[..depth],
+                    self.schema.settings.key_bytes,
+                    len,
+                )?;
                 limit(
                     self.work.total.saturating_add(len),
                     self.schema.settings.message_bytes,
@@ -244,6 +272,7 @@ impl<'a> Reader<'a> {
             1 => Change::Add,
             2 => Change::Change,
             3 => Change::Remove,
+            4 => Change::AddDelta,
             _ => return Err(Error::Malformed("entry marker")),
         };
         change.check(node.ty, node.mode)?;

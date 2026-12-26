@@ -59,7 +59,26 @@ fn canonical_fingerprints_and_bounded_fallback() {
     }
 }
 
-use Change::{Add, Change as Update, Remove};
+#[test]
+fn keys_and_members_must_be_nonnullable_and_stable() {
+    use Type::*;
+    // TYPE-14 excludes directly nullable keys. TYPE-1 excludes f64 at any depth.
+    for key in [
+        Optional(&Bool),
+        F64,
+        Struct(&[("px", F64)]),
+        List(1, &Optional(&F64)),
+        Dict(&Bool, &F64),
+    ] {
+        for ty in [Set(&key), Dict(&key, &Bool)] {
+            assert!(Schema::new(ty, &[], Settings::default()).is_err(), "{ty:?}");
+        }
+        schema(Dict(&Bool, &key));
+    }
+    schema(Set(&Struct(&[("flag", Optional(&Bool))])));
+}
+
+use Change::{Add, AddDelta, Change as Update, Remove};
 use hgl_net::Error;
 use std::{any::Any, cell::RefCell, rc::Rc};
 
@@ -426,7 +445,36 @@ fn edits_on_both_sides_of_a_live_key_and_the_next_frozen_delta() {
     }
 }
 
+#[test]
+fn a_new_key_can_start_with_bid_and_gain_ask_later() {
+    use Type::*;
+    // TYPE-16c, END-3, END-5. Only the child that became valid is present.
+    let s = schema(Dict(&I64, &Struct(&[("bid", I64), ("ask", I64)])));
+    let mut book = V::Map(Rc::new(vec![]));
+    let bid = V::Int(100);
+    let ask = V::Int(103);
+    for (change, index, price, expected) in [
+        (AddDelta, 0, bid.clone(), fields([bid.clone()])),
+        (Update, 1, ask.clone(), fields([bid, ask])),
+    ] {
+        let quote = V::Slots(Rc::new(vec![entry(index, Add, Some(price))]));
+        let delta = V::Map(Rc::new(vec![entry(V::Int(7), change, Some(quote))]));
+        every_block(&s, Mode::Delta, delta.clone());
+        let bytes = encode(&s, Mode::Delta, delta, 1);
+        apply(&mut book, decode(&s, Mode::Delta, &bytes, 1));
+        assert_eq!(book, V::Map(Rc::new(vec![row(7, expected)])));
+    }
+}
+
 fn apply(target: &mut V, delta: V) {
+    // The quote test adds previously absent fields in declaration order.
+    if let (V::Slots(slots), V::Slots(changes)) = (&mut *target, &delta) {
+        for e in changes.iter() {
+            assert_eq!((e.key as usize, e.change), (slots.len(), Add));
+            Rc::make_mut(slots).push(e.clone());
+        }
+        return;
+    }
     let (V::Map(rows), V::Map(changes)) = (target, delta) else {
         panic!()
     };
@@ -434,9 +482,17 @@ fn apply(target: &mut V, delta: V) {
     for e in changes.iter() {
         let i = rows.iter().position(|r| r.key == e.key);
         match e.change {
-            Add => {
+            Add | AddDelta => {
                 assert!(i.is_none());
-                rows.push(e.clone());
+                let value = e.payload.clone().unwrap();
+                let value = if e.change == AddDelta {
+                    let mut quote = fields([]);
+                    apply(&mut quote, value);
+                    quote
+                } else {
+                    value
+                };
+                rows.push(entry(e.key.clone(), Add, Some(value)));
                 rows.sort_by_key(|r| match r.key {
                     V::Int(i) => i,
                     _ => panic!(),
@@ -454,11 +510,16 @@ fn apply(target: &mut V, delta: V) {
 }
 
 #[derive(Default)]
-struct Counter(usize);
+struct Counter {
+    bytes: usize,
+    custom: usize,
+}
 impl Target for Counter {
     fn event(&mut self, event: Event<'_>) -> Result<(), Error> {
-        if let Event::Chunk(bytes) = event {
-            self.0 += bytes.len();
+        match event {
+            Event::Chunk(bytes) => self.bytes += bytes.len(),
+            Event::Custom(_) => self.custom += 1,
+            _ => {}
         }
         Ok(())
     }
@@ -489,7 +550,7 @@ fn no_allocation_in_either_direction_after_setup() {
             reader.finish().unwrap();
         }
     });
-    assert_eq!(target.0, 32 * 36_000);
+    assert_eq!(target.bytes, 32 * 36_000);
     assert_eq!(calls, 0);
 }
 
@@ -600,6 +661,32 @@ fn price_at_root_in_composites_and_as_a_default_override() {
 }
 
 #[test]
+fn price_changes_use_masked_ticks_and_adds_use_whole_ticks() {
+    use Type::*;
+    const PRICE: Type<'static> = Named("Price");
+    let table = [(PRICE, &Ticks("ticks", 1) as &dyn Codec)];
+    let ty = Struct(&[("bid", PRICE), ("book", Dict(&I64, &PRICE))]);
+    let s = Schema::new(ty, &table, Settings::default()).unwrap();
+    let book = V::Map(Rc::new(vec![
+        entry(V::Int(1), Update, Some(V::Price(-19))),
+        row(2, V::Price(31)),
+    ]));
+    let delta = V::Slots(Rc::new(vec![
+        entry(0, Update, Some(V::Price(-2))),
+        entry(1, Update, Some(book)),
+    ]));
+    let expected = [
+        2, 0, 0, 0, 0, 0, 0, 0, 1, // changed bid, !-2
+        2, 0, 0, 0, 1, // changed book
+        2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 18, // changed key 1, !-19
+        1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 31, // added key 2, unmasked
+        0, 0,
+    ];
+    assert_eq!(encode(&s, Mode::Delta, delta.clone(), 1), expected);
+    every_block(&s, Mode::Delta, delta);
+}
+
+#[test]
 fn formats_names_and_enum_cases_are_part_of_the_descriptor() {
     use Type::*;
     let ty = Struct(&[("book", Dict(&Text, &I64))]);
@@ -627,6 +714,27 @@ fn formats_names_and_enum_cases_are_part_of_the_descriptor() {
     assert_eq!(diff.path, "$.ask");
     assert!(diff.remote.contains("offer"));
     assert!(Schema::new(Named("unknown"), &[], Settings::default()).is_err());
+}
+
+#[test]
+fn peers_must_understand_initial_child_deltas() {
+    use Type::*;
+    for ty in [
+        Dict(&I64, &Bool),
+        Struct(&[("bid", Bool)]),
+        List(1, &Bool),
+        Optional(&Bool),
+    ] {
+        let s = schema(ty);
+        // The old peer has the same root row up to its format number.
+        let mut old = s.descriptor([0; 8]).unwrap().to_vec();
+        let at = old.windows(3).position(|name| name == b"hgl").unwrap() + 3;
+        assert_eq!(&old[at..at + 4], &2_u32.to_be_bytes());
+        old[at..at + 4].copy_from_slice(&1_u32.to_be_bytes());
+        let diff = s.compare(&old).unwrap().unwrap();
+        assert_eq!(diff.path, "$");
+        assert!(diff.remote.contains("hgl/1"));
+    }
 }
 
 struct Broken(usize);
@@ -708,6 +816,8 @@ fn matching_fingerprint_never_waives_validation() {
         ),
         (Set(&Bool), Mode::Value, &[1, 1, 1, 0, 0]),
         (Set(&Bool), Mode::Delta, &[2, 1, 0]),
+        (Set(&Bool), Mode::Delta, &[4, 1, 0]),
+        (Dict(&Bool, &Bool), Mode::Value, &[4, 1, 1, 0]),
         (Dict(&Bool, &Bool), Mode::Value, &[1, 1, 1, 1, 1, 0, 0]),
         (Dict(&Bool, &Bool), Mode::Delta, &[3, 0, 1, 0, 1, 0]),
     ] {
@@ -730,7 +840,7 @@ fn limits_apply_before_untrusted_lengths_can_grow_state() {
         message_bytes: 9,
         ..Settings::default()
     };
-    assert!(Schema::new(Set(&Optional(&Text)), &[], small).is_err());
+    assert!(Schema::new(List(1, &Optional(&Text)), &[], small).is_err());
     assert!(Schema::new(List(2, &Bool), &[], small).is_err());
     assert!(
         Schema::new(
@@ -774,6 +884,66 @@ fn limits_apply_before_untrusted_lengths_can_grow_state() {
             done: true
         })
     );
+}
+
+fn rejects_before_delivery(s: &Schema<'_>, bytes: &[u8], asked: u64, limit: u64) {
+    for split in 0..=bytes.len() {
+        let mut reader = Reader::new(s, Mode::Value);
+        let mut target = Counter::default();
+        let result = reader
+            .read(&bytes[..split], &mut target)
+            .and_then(|_| reader.read(&bytes[split..], &mut target));
+        assert_eq!(
+            result,
+            Err(Error::TooLong { asked, limit }),
+            "split {split}"
+        );
+        assert_eq!((target.bytes, target.custom), (0, 0), "split {split}");
+        assert!(reader.finish().is_err());
+    }
+}
+
+#[test]
+fn declared_key_bodies_must_fit_every_open_key_before_delivery() {
+    use Type::*;
+    let settings = Settings {
+        key_bytes: 5,
+        ..Settings::default()
+    };
+    let s = Schema::new(Set(&Text), &[], settings).unwrap();
+    let bytes = [1, 0, 0, 0, 2, 1, 2, 0];
+    rejects_before_delivery(&s, &bytes, 6, 5);
+    rejects_before_delivery(&s, &bytes[..5], 6, 5);
+    // The inner bytes fit exactly, but the outer key includes the inner marker.
+    let s = Schema::new(Set(&Set(&Bytes)), &[], settings).unwrap();
+    rejects_before_delivery(&s, &[1, 1, 0, 0, 0, 1, 42, 0, 0], 6, 5);
+}
+
+#[test]
+fn custom_key_reads_stop_at_the_outer_key_budget() {
+    use Type::*;
+    const PRICE: Type<'static> = Named("Price");
+    let table = [(PRICE, &Ticks("ticks", 1) as &dyn Codec)];
+    let ty = Set(&Set(&PRICE));
+    let bytes = [1, 1, 0, 0, 0, 42, 0, 0];
+    for key_bytes in [0, 1, 4] {
+        let settings = Settings {
+            key_bytes,
+            ..Settings::default()
+        };
+        let s = Schema::new(ty, &table, settings).unwrap();
+        rejects_before_delivery(&s, &bytes, key_bytes as u64 + 1, key_bytes as u64);
+    }
+    let settings = Settings {
+        key_bytes: 4,
+        ..Settings::default()
+    };
+    let s = Schema::new(Dict(&PRICE, &Bool), &table, settings).unwrap();
+    let mut reader = Reader::new(&s, Mode::Value);
+    let mut target = Counter::default();
+    reader.read(&[1, 0, 0, 0, 42, 1, 0], &mut target).unwrap();
+    reader.finish().unwrap();
+    assert_eq!(target.custom, 1);
 }
 
 // The virtual schedule advances only on a supplied block. A complete

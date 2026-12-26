@@ -77,7 +77,7 @@ impl<'a> Schema<'a> {
             keyed: Vec::new(),
             fingerprint: 0,
         };
-        schema.describe("$", schema.root, 1)?;
+        schema.describe("$", schema.root, 1, false)?;
         // FNV-1a 64 over the canonical bytes. Only a shortcut, never a
         // certificate that an incoming value is safe.
         schema.fingerprint = schema.bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -120,14 +120,37 @@ impl<'a> Schema<'a> {
         limit(self.bytes.len(), max)
     }
 
-    fn describe(&mut self, field: &str, ty: Type<'a>, depth: usize) -> Result<(), Error> {
+    fn describe(
+        &mut self,
+        field: &str,
+        ty: Type<'a>,
+        depth: usize,
+        in_key: bool,
+    ) -> Result<(), Error> {
         limit(depth, self.settings.depth)?;
+        // TYPE-14 forbids a nullable key or member, but permits nullable fields.
+        if matches!(
+            ty,
+            Type::Set(Type::Optional(_)) | Type::Dict(Type::Optional(_), _)
+        ) {
+            return Err(Error::Malformed("nullable key"));
+        }
+        // TYPE-1 applies through all descendants, even with a codec override.
+        if in_key && ty == Type::F64 {
+            return Err(Error::Malformed("key.unstable"));
+        }
         if self.keyed.len() < depth {
             self.keyed.push(false);
         }
         self.keyed[depth - 1] |= matches!(ty, Type::Set(_) | Type::Dict(..));
         let codec = self.lookup(ty);
-        let format = codec.map_or(("hgl", 1), |c| (c.name(), c.format()));
+        // Only these default codecs can emit Change::AddDelta. A format 1
+        // peer would accept the descriptor and then reject that marker.
+        let version = match ty {
+            Type::Dict(..) | Type::Struct(_) | Type::List(..) | Type::Optional(_) => 2,
+            _ => 1,
+        };
+        let format = codec.map_or(("hgl", version), |c| (c.name(), c.format()));
         let length;
         let (kind, detail) = match ty {
             Type::Bool => ("bool", ""),
@@ -156,7 +179,7 @@ impl<'a> Schema<'a> {
                     if name.is_empty() || fields[..i].iter().any(|(other, _)| *other == name) {
                         return Err(Error::Malformed("field"));
                     }
-                    self.describe(name, child, depth + 1)?;
+                    self.describe(name, child, depth + 1, in_key)?;
                 }
             }
             Type::Enum(cases) => {
@@ -172,12 +195,13 @@ impl<'a> Schema<'a> {
                     self.bytes.push(0);
                 }
             }
-            Type::Optional(item) | Type::Set(item) | Type::List(_, item) => {
-                self.describe("item", *item, depth + 1)?
+            Type::Optional(item) | Type::List(_, item) => {
+                self.describe("item", *item, depth + 1, in_key)?
             }
+            Type::Set(item) => self.describe("item", *item, depth + 1, true)?,
             Type::Dict(key, value) => {
-                self.describe("key", *key, depth + 1)?;
-                self.describe("value", *value, depth + 1)?;
+                self.describe("key", *key, depth + 1, true)?;
+                self.describe("value", *value, depth + 1, in_key)?;
             }
             _ => {}
         }

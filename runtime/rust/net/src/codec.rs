@@ -7,7 +7,7 @@
 //! release numbers or nominal struct names. Even an extra optional field
 //! is a difference. A match never waives validation of a message.
 //!
-//! # Format 1
+//! # Wire formats
 //!
 //! The caller supplies [Mode] and the exact message boundary. Integers,
 //! binary64 bits, u32 enum indices and u32 byte lengths are big-endian.
@@ -22,7 +22,12 @@
 //! u32 index in increasing order. Sets and dictionaries always send the
 //! whole key, in strictly increasing lexicographic order of encoded bytes.
 //! Sets use only add and remove. Removals and set members have no payload.
-//! Other entries carry a whole value for add or a nested delta for change.
+//! Keys and members cannot be nullable (TYPE-14) or contain f64 (TYPE-1).
+//! Dictionaries, structs, lists and optionals use default format 2 for
+//! the new marker 4. Other default codecs still use format 1.
+//! [Change::Add] carries a whole value. [Change::AddDelta] inserts a child
+//! with its initial delta, so a new quote can have a bid before it has an
+//! ask (TYPE-16c, END-3, END-5). [Change::Change] updates an existing child.
 //! The caller checks membership against its base before applying changes.
 //!
 //! # Pausing and storage
@@ -41,6 +46,11 @@
 //! Stage events until [Reader::finish] succeeds. Discard a failed message
 //! and reset before the next one. Delivery order and replay detection
 //! belong to the caller.
+
+// A safe extension can still index past its block. The cursor must be
+// able to turn that panic into a terminal error even outside the engine.
+#[cfg(panic = "abort")]
+compile_error!("hgl_net needs `panic = \"unwind\"` to report codec panics as errors");
 
 mod reader;
 mod schema;
@@ -168,20 +178,21 @@ pub enum Change {
     Change = 2,
     /// Remove without a payload.
     Remove = 3,
+    /// Insert a child with its own initial delta (TYPE-16c, END-3, END-5).
+    AddDelta = 4,
 }
 
 impl Change {
     fn mode(self) -> Mode {
-        if self == Self::Change {
-            Mode::Delta
-        } else {
-            Mode::Value
+        match self {
+            Self::Change | Self::AddDelta => Mode::Delta,
+            Self::Add | Self::Remove => Mode::Value,
         }
     }
 
     fn check(self, ty: Type<'_>, mode: Mode) -> Result<(), Error> {
         if (mode == Mode::Value && self != Self::Add)
-            || (matches!(ty, Type::Set(_)) && self == Self::Change)
+            || (matches!(ty, Type::Set(_)) && self.mode() == Mode::Delta)
         {
             return Err(Error::Malformed("change"));
         }
