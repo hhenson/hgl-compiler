@@ -2365,6 +2365,7 @@ impl<'a> Typer<'a> {
             (false, operator),
             call,
             &type_at,
+            Some(&operands),
             (&self.env.signature.generics, &[]),
             &Cell::new(None),
         )?;
@@ -2833,12 +2834,7 @@ impl<'a> Typer<'a> {
         let stating = requirements.into_iter().filter(|requirement| {
             requirement.operator == operator
                 && requirement.operands.iter().eq(operands.iter().copied())
-                && match (&requirement.result, result) {
-                    (Some(stated), Some(result)) => crate::declared::agree(result, stated),
-                    (Some(_), None) => false,
-                    // GEN-16c: states_callback checked the public result.
-                    (None, _) => true,
-                }
+                && requirement.matches_callback_result(result)
         });
         let stating: Vec<Stating> = stating
             .map(|requirement| Stating {
@@ -3030,7 +3026,7 @@ pub(super) fn read_requirement(
     }
     let result = call.requirement_result(written)?;
     let temporal = asks_as_graph(typer.env.program, owner);
-    let asking = typer.asking((temporal, operator), call, written, scope, unvalued)?;
+    let asking = typer.asking((temporal, operator), call, written, None, scope, unvalued)?;
     Some((operator, operands, result, asking))
 }
 
@@ -3203,6 +3199,16 @@ struct Requirement {
     result: Option<Type>,
     /// The options it names (GEN-16h), and which candidates it asks for.
     asking: Asking,
+}
+
+impl Requirement {
+    /// FN-17b, GEN-7b.4: a stated arrow must agree with the callback.
+    /// Without one, states_callback already checked the public result.
+    fn matches_callback_result(&self, result: Option<&Type>) -> bool {
+        self.result.as_ref().is_none_or(|stated| {
+            result.is_some_and(|expected| crate::declared::agree(expected, stated))
+        })
+    }
 }
 
 /// The requirement of the enclosing declaration that a call is

@@ -73,12 +73,16 @@ impl RequiredOption {
     /// GEN-16h: equal values alone cannot justify reusing admission.
     /// A dependent slot will also reread the original expression.
     fn same_readings(&self, other: &Self) -> bool {
-        self.readings == other.readings
-            && (self
-                .readings
-                .as_ref()
-                .is_none_or(|read| read.scope.is_none())
-                || self.node == other.node)
+        if let (Some(left), Some(right)) = (&self.readings, &other.readings)
+            && left.scope.is_some()
+            && right.scope.is_some()
+        {
+            // EXPR-5: the trial in an open slot can overflow as an
+            // integer. Its value is unavailable until inference. A
+            // repeated expression in the same scope will reread alike.
+            return self.node == other.node && left.scope == right.scope;
+        }
+        self.given == other.given && self.readings == other.readings
     }
 }
 
@@ -90,9 +94,8 @@ pub(super) struct Asking {
     pub(super) options: Vec<RequiredOption>,
     /// GEN-16b: whether a temporal candidate answers it too.
     pub(super) temporal: bool,
-    /// FN-17c: a void callback requires no result. An omitted requirement
-    /// arrow alone leaves the result unconstrained.
-    pub(super) void_callback: bool,
+    /// FN-17b–c: a callback requires its exact result, including no result.
+    pub(super) callback: bool,
 }
 
 /// GEN-16d.2: two constants with the same first reading may reach
@@ -100,13 +103,13 @@ pub(super) struct Asking {
 impl PartialEq for Asking {
     fn eq(&self, other: &Self) -> bool {
         self.temporal == other.temporal
-            && self.void_callback == other.void_callback
-            && self.options == other.options
+            && self.callback == other.callback
+            && self.options.len() == other.options.len()
             && self
                 .options
                 .iter()
                 .zip(&other.options)
-                .all(|(a, b)| a.same_readings(b))
+                .all(|(a, b)| a.name == b.name && a.same_readings(b))
     }
 }
 

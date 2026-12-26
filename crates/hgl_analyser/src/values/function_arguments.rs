@@ -321,7 +321,7 @@ impl<'a> Typer<'a> {
                 (
                     operator,
                     &Asking {
-                        void_callback: template.result.is_none(),
+                        callback: true,
                         ..Asking::default()
                     },
                 ),

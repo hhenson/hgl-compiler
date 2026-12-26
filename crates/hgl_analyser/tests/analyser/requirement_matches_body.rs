@@ -1180,10 +1180,35 @@ fn two_dependent_options_infer_a_shared_type() {
 /// EXPR-5, GEN-6f, GEN-16h.3: the guard sees the rounded f64 value.
 #[test]
 fn a_guard_reads_the_fitted_dependent_option() {
+    check_fitted_guard(
+        "operator pick<T>(v: T) -> T",
+        "impl const fn pick<U, const fallback: U>(v: U) -> U requires fallback == 9007199254740992.0 => v",
+    );
+}
+
+/// GEN-2d.3: the default copies the value in the inferred type.
+#[test]
+fn a_default_copies_the_fitted_dependent_option() {
+    check_fitted_guard(
+        "operator pick<T>(v: T) -> T",
+        "impl const fn pick<U, const fallback: U, const other: U = fallback>(v: U) -> U requires other == 9007199254740992.0 => v",
+    );
+}
+
+/// GEN-5 A6, GEN-16h.3: the public guard uses the inferred public type.
+#[test]
+fn a_public_guard_reads_the_fitted_dependent_option() {
+    check_fitted_guard(
+        "operator pick<T, const fallback: T>(v: T) -> T requires fallback == 9007199254740992.0",
+        "impl const fn pick<U, const fallback: U>(v: U) -> U => v",
+    );
+}
+
+fn check_fitted_guard(public: &str, candidate: &str) {
     assert_found(
         &[
-            "operator pick<T>(v: T) -> T",
-            "impl const fn pick<U, const fallback: U>(v: U) -> U requires fallback == 9007199254740992.0 => v",
+            public,
+            candidate,
             "const fn take<T>(v: T) -> T requires pick{fallback: 9007199254740993}(T) -> T => v",
             "const fn real<T>(v: T) -> T requires pick{fallback: 9007199254740992.0}(T) -> T => v",
             "const GOOD: f64 = take(1.0)",
@@ -1268,4 +1293,114 @@ fn a_dependent_option_can_rule_out_a_repeat() {
             &[expected],
         );
     }
+}
+
+/// FN-17b.1, GEN-7b.4: fallback to a requirement still needs agreement.
+#[test]
+fn a_plain_arrow_cannot_widen_for_a_callback() {
+    for candidate in [
+        "impl const fn measure(x: i64) -> i64 => x",
+        "impl const fn measure<T>(x: T) -> i64 => 1",
+    ] {
+        assert_found(
+            &[
+                "operator measure<T>(x: T) -> i64?",
+                candidate,
+                "const fn run_val<T>(f: const fn(T) -> i64?, x: T) -> i64? => f(x)",
+                "const fn bad<T>(x: T) -> i64? requires measure(T) -> i64 => run_val(measure, x)",
+                "const fn good<T>(x: T) -> i64? requires measure(T) -> i64 => measure(x)",
+            ],
+            &["m.hgl:5:69 type/type.mismatch FN-17"],
+        );
+    }
+}
+
+/// EXPR-5, ERR-9, GEN-16h.3: choose the arithmetic before reporting overflow.
+#[test]
+fn an_open_option_waits_for_the_arithmetic_type() {
+    assert_found(
+        &[
+            "operator pick<T>(v: T) -> T",
+            "impl const fn pick<U, const fallback: U>(v: U) -> U => v",
+            "const fn take<T>(v: T) -> T requires pick{fallback: 9223372036854775807 + 1}(T) -> T => v",
+            "const GOOD: f64 = take(1.0)",
+            "const BAD: i64 = take(1)",
+        ],
+        &[
+            "m.hgl:4:38 warning/requires.unused GEN-16i",
+            "m.hgl:6:18 type/constant.failure ERR-9",
+        ],
+    );
+}
+
+/// GEN-16d, GEN-16e: a failed unplaced reading cannot hide a real repeat.
+#[test]
+fn a_fitted_float_option_repeats_despite_unplaced_overflow() {
+    assert_found(
+        &[
+            "operator paced<T>(v: T) -> T",
+            "impl const fn paced<const step: f64>(v: str) -> str requires !(paced{step: 9223372036854775807 + 1}(str) -> str) => v",
+            "const fn check_it(v: str) -> str requires paced{step: 9223372036854775807 + 1}(str) -> str => v",
+            "const OUT: str = check_it(\"x\")",
+        ],
+        &["m.hgl:4:43 constraint/requires.cycle GEN-16"],
+    );
+}
+
+/// GEN-5h.4, GEN-16h.3: R7 prefers all-float among literal readings.
+#[test]
+fn generic_options_take_part_in_literal_tie_breaking() {
+    let mixed = "impl const fn both<const first: f64, const second: i64>(v: i64) -> i64 => v";
+    let floats = "impl const fn both<const first: f64, const second: f64>(v: i64) -> i64 => v";
+    for (one, two) in [(mixed, floats), (floats, mixed)] {
+        assert_found(
+            &[
+                "const STEP: i64 = 2",
+                "operator both(v: i64) -> i64",
+                one,
+                two,
+                "const fn lit(v: i64) -> i64 requires both{first: 1, second: 2}(i64) -> i64 => v",
+                "const fn typed(v: i64) -> i64 requires both{first: 1, second: STEP}(i64) -> i64 => v",
+                "const GOOD: i64 = lit(1)",
+                "const MIXED: i64 = typed(1)",
+            ],
+            &[
+                "m.hgl:6:38 warning/requires.unused GEN-16i",
+                "m.hgl:7:40 warning/requires.unused GEN-16i",
+            ],
+        );
+    }
+}
+
+/// GEN-16i.2, GEN-2b: a second operand supplies the option context.
+#[test]
+fn a_stated_option_uses_the_type_fixed_by_an_operand() {
+    assert_found(
+        &[
+            "const STEP: i64 = 1",
+            "operator paced<T, V>(v: T, w: V) -> T",
+            "impl const fn paced<U, const step: U>(v: str, w: U) -> str => v",
+            "const fn lit<T>(v: T, w: f64) -> T requires paced{step: 1.0}(T, f64) -> T => paced{step: 1}(v, w)",
+            "const fn typed<T>(v: T, w: f64) -> T requires paced{step: 1.0}(T, f64) -> T => paced{step: STEP}(v, w)",
+            "const fn whole<T>(v: T, w: f64) -> T requires paced{step: 1}(T, f64) -> T => paced{step: STEP}(v, w)",
+        ],
+        &[
+            "m.hgl:6:80 warning/requires.incomplete GEN-16i",
+            "m.hgl:7:78 warning/requires.incomplete GEN-16i",
+        ],
+    );
+}
+
+/// GEN-16d, EXPR-5: a repeat can also infer the float context from an operand.
+#[test]
+fn a_dependent_float_option_repeats_despite_unplaced_overflow() {
+    assert_found(
+        &[
+            "operator paced<T>(v: T) -> T",
+            "impl const fn paced<U, const step: U>(v: U) -> U requires !(paced{step: 9223372036854775807 + 1}(f64) -> f64) => v",
+            "const fn check_it(v: f64) -> f64 requires paced{step: 9223372036854775807 + 1}(f64) -> f64 => v",
+            "const OUT: f64 = check_it(1.0)",
+        ],
+        &["m.hgl:4:43 constraint/requires.cycle GEN-16"],
+    );
 }

@@ -1549,7 +1549,7 @@ impl<'a> Typer<'a> {
                     // body's own asks for does not matter: each instance
                     // judges the callee's (GEN-7e).
                     && requirement.asking.options == asking.options
-                    && !(asking.void_callback && requirement.result.is_some())
+                    && (!asking.callback || requirement.matches_callback_result(result))
                     && requirement.operands.iter().eq(types.iter().copied())
                     && match self.asked_by(requirement) {
                         Some(None) => asked.as_ref().is_none_or(|asked| {
@@ -1578,7 +1578,7 @@ impl<'a> Typer<'a> {
         // judged against the candidate its instance selects (GEN-16g).
         let mut candidates = self.requirement_candidates(operator, asking.temporal);
         // GEN-7b.4, FN-17c: a value arrow cannot supply a void callback.
-        if asking.void_callback {
+        if asking.callback && result.is_none() {
             candidates.retain(|(_, _, signature)| signature.result.is_none());
         }
         if unreadable(public, &candidates) {
