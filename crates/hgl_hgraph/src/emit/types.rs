@@ -222,32 +222,7 @@ fn scalar_type(scalar: Scalar) -> Option<&'static str> {
     })
 }
 
-/// True where a value of `ty` is passed and bound by value rather than
-/// by reference: it is small and holds nothing on the heap. A scalar but
-/// `str`, `bytes` and `zoned_datetime`, an enum, a struct that the copy
-/// rule takes as a value (`hgl_lower::copies::by_value`: at most two
-/// fields of such scalars), and an optional of one.
-/// What is passed by value is a copy, which is the value itself: no
-/// change of a place can reach it (the copy rule, `hgl_lower::copies`).
-pub(super) fn by_value(program: &Program, ty: &Type) -> bool {
-    match ty {
-        Type::Scalar(scalar) => !matches!(
-            scalar,
-            Scalar::Str | Scalar::Bytes | Scalar::ZonedDatetime | Scalar::Any
-        ),
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => match program.modules[*module].declarations[*declaration].kind {
-            DeclarationKind::Enum => true,
-            DeclarationKind::Struct => hgl_lower::copies::by_value(program, *module, *declaration),
-            _ => false,
-        },
-        Type::Nullable(inner) => by_value(program, inner),
-        _ => false,
-    }
-}
+pub(super) use hgl_lower::code::by_value;
 
 /// The C++ name of enum `declaration` of `module`, qualified from the
 /// global namespace. An enum of core's that the runtime library

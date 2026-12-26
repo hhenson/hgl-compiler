@@ -1,0 +1,541 @@
+=== fixture nodes/code/m.hgl
+=== instances 8
+--- core instance 0 `gt_` @s3:159412..159415 line 4175
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (0, 115),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate {
+          operator: (0, 38),
+          declaration: (0, 510),
+          generics: [Type(Whole("i64"))],
+          requirements: [],
+        },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "lhs",
+          at: @s3:159419..159422,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "rhs",
+          at: @s3:159427..159430,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Bool)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 1 `join` @s3:174902..174906 line 4523
+  suffix:
+    "arguments_1_0__list_str_"
+  key:
+    InstanceKey {
+      declaration: (0, 177),
+      generics: [],
+      packs: [],
+      functions: [],
+      pack_entries: Some([(1, Position(0), Whole("list<str>"))]),
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "separator",
+          at: @s3:174907..174916,
+          configuration: true,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: true,
+        },
+        Parameter {
+          name: "pack_1_0",
+          at: @s3:174929..174935,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: List { element: Scalar(Str), size: None },
+          pack: None,
+          pack_bounds: (1, Some(1)),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Str)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 2 `on_or_after` @s0:9230..9241 line 274
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 184),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:9245..9248,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:9256..9264,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 3 `on_or_before` @s0:9497..9509 line 284
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 185),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:9513..9516,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:9524..9532,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 4 `business_days_on` @s0:11623..11639 line 339
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 192),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:11643..11646,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @s0:11654..11659,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:11666..11674,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 5 `business_days_back` @s0:12063..12081 line 352
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 193),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12085..12088,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @s0:12096..12101,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12108..12116,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 6 `moved_on` @s0:12416..12424 line 364
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 194),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12428..12431,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @s0:12439..12441,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12450..12458,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 7 `moved_back` @s0:12738..12748 line 374
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 195),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12752..12755,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @s0:12763..12765,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12774..12782,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+=== readers
+=== runs 0
+=== graphs 0
+=== nodes 4
+--- m node `describe` @0:80..88 line 4
+  a#0: i64 Input
+  b#1: i64 Input
+  side#2: bool Input
+  name#3: str Setting
+  scheduler#4: core::Scheduler Injected
+  label#5: str
+  positive#6: bool
+  settings [3]
+  input #0 active
+  input #1 active
+  input #2 active valid
+  output str
+  inject Scheduler #4 @0:154..163
+  timer Scheduler #4
+  start @0:168..202
+    @0:176..200 typed
+  when @0:207..411 selects Named([2]) valid [1, 0, 2] conditions [0, 2]
+    woken Input
+    valid #1
+    valid #0
+    valid #2
+    modified [2]
+    holds typed @0:251..255
+    @0:270..275 let #5 Refer typed @0:278..282
+    @0:295..303 let #6 Own typed @0:306..311
+    @0:320..382 if typed @0:323..331
+      @0:334..346 publish out whole typed @0:341..346
+      @0:334..346 leave
+    else
+      @0:354..382 if typed @0:357..363
+        @0:366..380 publish out whole typed @0:373..380
+        @0:366..380 leave
+    @0:391..405 publish out whole typed @0:398..405
+    @0:391..405 leave
+  when @0:416..463 scheduled valid [2]
+    woken Timer
+    valid #2
+    @0:450..461 publish out whole typed @0:457..461
+    @0:450..461 leave
+--- m node `update` @0:531..537 line 17
+  x#0: i64 Input
+  out#1: i64 Out
+  input #0 active valid
+  output i64
+  when @0:574..647 valid [0]
+    valid #0
+    @0:589..596 publish out#1 whole typed @0:595..596
+    @0:605..624 if typed @0:608..613
+      @0:616..622 leave
+    @0:633..641 publish out whole typed @0:640..641
+    @0:633..641 leave
+--- m node `pick` @0:728..732 line 27
+  side#0: bool Input
+  a#1: f64 Input
+  b#2: f64 Input
+  input #0 active
+  input #1 valid
+  input #2 valid
+  output ref f64
+  when @0:778..866 selects Named([0]) valid [2, 1] conditions [0]
+    valid #2
+    valid #1
+    modified [0]
+    @0:823..843 if typed @0:826..830
+      @0:833..841 typed
+    @0:852..860 typed
+--- m node `snapshot` @0:927..935 line 35
+  x#0: i64 Input
+  items#1: list<i64>
+  before#2: list<i64>
+  input #0 active valid
+  output list<i64>
+  when @0:963..1080 valid [0]
+    valid #0
+    @0:982..987 typed
+    @0:1017..1023 let #2 Own typed @0:1026..1031
+    @0:1040..1052 typed
+    @0:1061..1074 publish out whole typed @0:1068..1074
+    @0:1061..1074 leave

@@ -693,6 +693,12 @@ hgraph: done
 - Uses the shared SDK tenor scalar and preserves its two forms and checked counts in
   emitted values.
 
+hgl-rust: partial
+
+- The lexer, analyser and Rust value rules share `Tenor` and its two forms
+  with signed 64-bit counts. The Rust target still needs to emit tenor
+  values and calls.
+
 ## TYPE-18
 
 parser: done

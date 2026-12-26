@@ -34,8 +34,7 @@
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
-use hgl_diagnostics::Location;
-use hgl_lower::nodes::Handler;
+use hgl_lower::nodes::When;
 use hgl_lower::types::fields_of;
 use hgl_lower::writes::stages_writes;
 
@@ -252,7 +251,7 @@ impl Family for Keyed {
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        selected: &[(&Handler<'_>, Location)],
+        selected: &[When<'_>],
         handlers: &str,
     ) -> Option<String> {
         schema(emitter, ty)?;
@@ -273,7 +272,7 @@ impl Family for Keyed {
             || !stages_writes(
                 selected
                     .iter()
-                    .map(|(handler, _)| (handler.body, handler.conditions.iter().copied())),
+                    .map(|handler| (handler.body, handler.conditions.iter().copied())),
                 out,
             )
         {

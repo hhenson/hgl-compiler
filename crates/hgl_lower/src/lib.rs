@@ -33,6 +33,7 @@
 //! * [`statement`]: what each statement of a graph's body is (FN-3, CTRL-1);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
 //! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
+//! * [`code`]: value bindings, branches and hook exits (EXPR-3, CTRL-10, FN-7);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`references`]: which captured inputs of a runtime selection may flow
@@ -66,6 +67,7 @@ pub mod calls;
 pub mod canonical;
 pub mod check;
 pub mod choice;
+pub mod code;
 pub mod codes;
 pub mod copies;
 pub mod each;
@@ -128,6 +130,8 @@ pub struct Lowered<'a> {
     /// The body of each graph, whole: a declaration's, an instance's and an
     /// adaptor's (FN-3, #1657). An anonymous function's hangs on its call.
     pub graphs: Graphs,
+    /// Written nodes, their instances and input variants (FN-2, GEN-2, ERR-15).
+    pub nodes: nodes::Nodes,
 }
 
 /// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
@@ -158,6 +162,7 @@ pub fn lower<'a>(
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
+    let nodes = nodes::Nodes::of(program, &instances, &readers);
     let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
     graphs.mark_runs(program, &instances, &mut runs);
@@ -168,6 +173,7 @@ pub fn lower<'a>(
         runs,
         services,
         graphs,
+        nodes,
     }
 }
 

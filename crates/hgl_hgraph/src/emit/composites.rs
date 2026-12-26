@@ -416,30 +416,3 @@ fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
 pub(super) fn contiguous(value: &str) -> String {
     format!("({value}).is_contiguous()")
 }
-
-/// True where `ty` is a struct, or the delta of a set, a dictionary, a tuple, a
-/// nullable or a struct, whose field or property a read names in place,
-/// so that a `let` of the read may refer to it where its base is one a
-/// `let` may refer to (`statements::refers`). A list's delta's
-/// `updated` and `removed`, and a tuple's `removed`, are made where they are
-/// read.
-pub(super) fn field_refers(base: &Type, member: usize) -> bool {
-    match base {
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        } => true,
-        Type::Delta(of) => match &**of {
-            Type::List { .. } => member == 2,
-            Type::Tuple(_) => member == 0,
-            Type::Set(_) | Type::Dict { .. } | Type::Nullable(_) => true,
-            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => true,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } => true,
-            _ => false,
-        },
-        _ => false,
-    }
-}

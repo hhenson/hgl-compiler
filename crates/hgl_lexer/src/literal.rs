@@ -388,21 +388,8 @@ pub fn decode_duration(text: &str) -> Result<i64, LiteralError> {
 
 // ---- Tenors ---------------------------------------------------------------
 
-/// What a tenor literal denotes (LEX-28, TYPE-17): "a count of months and
-/// a count of days, or a count of business days".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Tenor {
-    /// `1Y6M`, `2W`: a count of months and a count of days. "A year is
-    /// twelve months and a week seven days."
-    Moves {
-        /// The months, the years among them.
-        months: i64,
-        /// The days, the weeks among them.
-        days: i64,
-    },
-    /// `2B`: a count of business days.
-    BusinessDays(i64),
-}
+/// The TYPE-17 counts produced by decoding a tenor literal (LEX-28).
+pub use hgl_value_rules::tenors::Tenor;
 
 /// The value of a tenor literal (LEX-28).
 ///

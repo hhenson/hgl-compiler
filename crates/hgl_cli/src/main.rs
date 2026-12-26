@@ -953,7 +953,7 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
 /// under the default target's limits (FN-17), and prints
-/// [`hgl_lower::print::lowered`] and [`hgl_lower::print::graphs`] to
+/// the lowered facts, graphs and nodes to
 /// standard output, the diagnostics to standard error, and exits as
 /// `check` does. A program with errors is not lowered, and one lowering
 /// rejects (GEN-7) prints nothing.
@@ -983,6 +983,7 @@ fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
         if !diagnostics.has_errors() {
             print!("{}", hgl_lower::print::lowered(&lowered));
             print!("{}", hgl_lower::print::graphs(&lowered, None));
+            print!("{}", hgl_lower::print::nodes(&lowered, None));
         }
     }
     report(&sources, diagnostics)

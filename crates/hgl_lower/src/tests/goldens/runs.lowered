@@ -1850,3 +1850,16 @@ run @0:1908..1947 simulation
   graph inputs [value#0] configured [] stores [] gives [return: list<i64>]
     steps
       return: list<i64> = alias value#0 @0:296..301
+=== nodes 2
+--- m node `scaled` @0:98..104 line 5
+  value#0: i64 Input
+  factor#1: i64 Setting
+  settings [1]
+  input #0 active valid
+  output i64
+  when @0:153..183 valid [0]
+--- m node `sink` @0:603..607 line 19
+  divisor#0: i64 Input
+  quotient#1: i64
+  input #0 active valid
+  when @0:628..664 valid [0]

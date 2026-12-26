@@ -31,7 +31,9 @@ use super::calls::changes;
 use super::expressions::reads_an_element;
 use super::names;
 use super::reasons;
-use super::types::by_value;
+use hgl_lower::code::{Bind, Reads};
+
+mod hooks;
 use super::values::INDENT;
 
 /// What the code of one body is written with.
@@ -290,47 +292,9 @@ impl Emitter<'_> {
                 value: Some(value),
             } => {
                 let declared = &body.locals[*local];
-                if !self.check_any_conversion(&declared.ty, value) {
-                    return;
-                }
-                // The value first, which is what a reader reaches first.
-                let written = self.expression(scope, value);
-                let Some(ty) = self.written_type(&declared.ty, declared.at) else {
-                    return;
-                };
-                let name = scope.local(*local);
-                let line = if declared.kind == LocalKind::Var {
-                    // A place: it holds a value of its own, changed where
-                    // it is.
-                    format!("{ty} {name} = {written};")
-                } else if by_value(self.program, &declared.ty)
-                    || scope.copies.copied(*local)
-                    || !self.refers(value)
-                    // TYPE-8, TYPE-14: boxing an `i64` (or other value) into
-                    // `any` or `any?` produces a temporary box, so bind it by
-                    // value rather than by reference.
-                    || (declared.ty != value.ty
-                        && matches!(
-                            &declared.ty,
-                            hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Any)
-                        ))
-                    || (declared.ty != value.ty
-                        && matches!(
-                            &declared.ty,
-                            hgl_analyser::Type::Nullable(inner)
-                                if **inner == hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Any)
-                        ))
-                {
-                    // A copy, where what it reads could change while it
-                    // is in scope; a value of its own, where it is made
-                    // here.
-                    format!("const {ty} {name} = {written};")
-                } else {
-                    // A reference to what something else holds, which
-                    // nothing changes while it is in scope.
-                    format!("const {ty}& {name} = {written};")
-                };
-                text.push_str(&format!("{indent}[[maybe_unused]] {line}\n"));
+                let bind = (declared.kind != LocalKind::Var)
+                    .then(|| self.bind(self.program, &scope.copies, *local, &declared.ty, value));
+                self.declare(scope, *local, bind, value, &indent, text);
             }
             // EXPR-3: "A binding must be definitely assigned before it is
             // read", so the value it starts with is never read.
@@ -605,6 +569,38 @@ impl Emitter<'_> {
         let written = self.expression(scope, value);
         scope.updating = false;
         written
+    }
+
+    // EXPR-3. A mutable place has no immutable binding mode.
+    fn declare(
+        &mut self,
+        scope: &mut Scope,
+        local: LocalId,
+        bind: Option<Bind>,
+        value: &Expr,
+        indent: &str,
+        text: &mut String,
+    ) {
+        let declared = &scope.body.locals[local];
+        if !self.check_any_conversion(&declared.ty, value) {
+            return;
+        }
+        let written = self.expression(scope, value);
+        let Some(ty) = self.written_type(&declared.ty, declared.at) else {
+            return;
+        };
+        let name = scope.local(local);
+        let line = match bind {
+            None => format!("{ty} {name} = {written};"),
+            Some(Bind::Own) => format!("const {ty} {name} = {written};"),
+            Some(Bind::Refer) => format!("const {ty}& {name} = {written};"),
+        };
+        text.push_str(&format!("{indent}[[maybe_unused]] {line}\n"));
+    }
+
+    fn if_condition(&mut self, scope: &mut Scope, condition: &Expr) -> Option<String> {
+        self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
+            .then(|| self.expression(scope, condition))
     }
 
     /// CTRL-10: C++'s `if` for one that stands as a statement.
@@ -926,25 +922,17 @@ impl Emitter<'_> {
     /// True where `value` refers to a local, constant, or part of one.
     /// A contextual read or an ordered index expression yields a value.
     pub(super) fn refers(&self, value: &Expr) -> bool {
-        match &value.kind {
-            // TIME-1: a hook's read of a temporal input is a copy, of which
-            // a part does not outlive the read.
-            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                self.input_reader(*local).is_none()
-                    && self.role(*local) != super::nodes::Role::Input
-            }
-            ExprKind::Constant { .. } => true,
-            // EXPR-7: an element of a `str` or a `bytes` is made where it is read.
-            ExprKind::Index { base, index } => {
-                hgl_lower::wire::property(value).is_none()
-                    && !self.held_read(base, index)
-                    && self.refers(base)
-            }
-            ExprKind::Field { base, member } => {
-                super::composites::field_refers(&base.ty, *member) && self.refers(base)
-            }
-            _ => false,
-        }
+        Reads::refers(self, value)
+    }
+}
+
+impl Reads for Emitter<'_> {
+    fn input(&self, local: LocalId) -> bool {
+        self.input_reader(local).is_some() || self.role(local) == super::nodes::Role::Input
+    }
+
+    fn checked(&self, local: LocalId) -> bool {
+        self.role(local) == super::nodes::Role::Out || self.input_reader(local).is_some()
     }
 }
 
@@ -1004,9 +992,7 @@ impl<'i> Alternatives<'i> for WrittenIf<'i> {
 
     fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
         let (condition, ..) = self.parts();
-        emitter
-            .check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
-            .then(|| emitter.expression(scope, condition))
+        emitter.if_condition(scope, condition)
     }
 
     fn then(self) -> &'i Expr {

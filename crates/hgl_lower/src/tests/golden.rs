@@ -4,7 +4,8 @@
 //! A golden holds the fixture's [`Lowered`](crate::Lowered) as
 //! [`print::lowered`] writes it, the plan of each eval's run and each
 //! application's run statement among it (`runs`, #1950), then the body of each
-//! graph of module `m`, whole, as [`print::graphs`] does (#1657). Lowering's
+//! graph of module `m`, whole, and its written node headers (#1657, #3002).
+//! The code fixture adds the guards and executable blocks (#3296). Lowering's
 //! checker runs on each of them ([`crate::check`]).
 //!
 //! Renew them with
@@ -34,7 +35,7 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 /// Each fixture and the name of its golden.
-const FIXTURES: [(&str, &str, &str); 11] = [
+const FIXTURES: [(&str, &str, &str); 15] = [
     (
         "bindings/m.hgl",
         include_str!("fixtures/bindings/m.hgl"),
@@ -69,6 +70,24 @@ const FIXTURES: [(&str, &str, &str); 11] = [
         "readers/m.hgl",
         include_str!("fixtures/readers/m.hgl"),
         "readers",
+    ),
+    // TIME-3 to TIME-6, FN-16, FN-20, GEN-2 and ERR-15 (#3002).
+    ("nodes/m.hgl", include_str!("fixtures/nodes/m.hgl"), "nodes"),
+    (
+        "nodes/timers/m.hgl",
+        include_str!("fixtures/nodes/timers/m.hgl"),
+        "node_timers",
+    ),
+    (
+        "nodes/instances/m.hgl",
+        include_str!("fixtures/nodes/instances/m.hgl"),
+        "node_instances",
+    ),
+    // TIME-3, TIME-4, EXPR-3, CTRL-10 and FN-7 (#3296).
+    (
+        "nodes/code/m.hgl",
+        include_str!("fixtures/nodes/code/m.hgl"),
+        "node_code",
     ),
     ("runs/m.hgl", include_str!("fixtures/runs/m.hgl"), "runs"),
     (
@@ -132,5 +151,11 @@ fn printed(path: &str, text: &str) -> String {
     let module = program.modules.iter().position(|unit| unit.path == "m");
     assert!(module.is_some(), "a fixture of module m");
     out.push_str(&print::graphs(&lowered, module));
+    // Record executable code independently of the earlier interface snapshots.
+    if path.starts_with("nodes/code/") {
+        out.push_str(&print::nodes(&lowered, module));
+    } else {
+        out.push_str(&print::node_headers(&lowered, module));
+    }
     out
 }
