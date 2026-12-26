@@ -289,3 +289,89 @@ const BELOW: str = NAME[-3] #! type/constant.failure UNIT-13
 "#,
     )]);
 }
+
+/// TYPE-14, TYPE-9, EXPR-7: omission leaves the collection intact.
+/// An inner nullable payload needs a value read (ERR-12, GEN-19e).
+#[test]
+fn wrapped_atomic_indices() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Book { rows: atomic<list<i64, 2>>? }
+fn field(book: Book) -> i64 => book.rows[0]
+fn folded(pair: atomic<tuple<i64, str>>?) -> str => pair[0 + 1]
+fn named(pair: atomic<tuple<i64, str>>?) -> str => getitem_(pair, -1)
+fn entry(book: atomic<dict<str, i64>>?) -> i64 => book["a"]
+fn past(pair: atomic<tuple<i64, str>>?) -> i64 => pair[9] #! type/tuple.index EXPR-7
+fn below(pair: atomic<tuple<i64, str>>?) -> i64 => getitem_(pair, -3) #! type/tuple.index EXPR-7
+fn live(i: i64, pair: atomic<tuple<i64, str>>?) -> i64 => pair[i] #! phase/connection.as_constant FN-3
+fn wrong(pair: atomic<tuple<i64, str>>?) -> bool => pair[0] #! type/type.mismatch EXPR-5
+fn index(xs: atomic<list<i64, 2>>?) -> i64 => xs["a"] #! type/type.mismatch EXPR-5
+fn key(book: atomic<dict<str, i64>>?) -> i64 => book[4] #! type/type.mismatch EXPR-5
+fn unproved(pair: atomic<tuple<i64, str>?>) -> i64 => pair[0] #! type/type.mismatch GEN-19
+fn nullable(xs: atomic<list<i64, 2>?>?) -> i64 => getitem_(xs, 0) #! type/type.mismatch GEN-19
+fn nullable_dict(book: atomic<dict<str, i64>?>) -> i64 => book["a"] #! type/type.mismatch GEN-19
+fn hook(xs: atomic<list<i64, 2>?>) -> i64 { when { return xs[0] } }
+"#,
+    )]);
+    for (name, ty) in [
+        ("field", "i64"),
+        ("folded", "str"),
+        ("named", "str"),
+        ("entry", "i64"),
+    ] {
+        assert_eq!(
+            reads(&checked, name),
+            [(ty.to_string(), ValueCategory::Connection)]
+        );
+    }
+}
+
+/// GEN-8, GEN-19d/e: even a partial list of written types binds the
+/// language's read. C, K and V each constrain it.
+#[test]
+fn written_index_types() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn getitem_<C>(container: C, key: i64) -> bool => false
+const fn rows(xs: list<i64>) -> i64 => getitem_<list<i64>, i64, i64>(xs, 0)
+const fn book(xs: dict<str, i64>) -> i64 => getitem_<dict<str, i64>, str, i64>(key: "a", container: xs)
+const fn pair(xs: tuple<i64, str>) -> str => getitem_<tuple<i64, str>, i64, str>(xs, 1)
+const fn maybe(xs: list<i64>?) -> i64 => getitem_<list<i64>?>(xs, 0)
+const fn other(x: i64) -> bool => getitem_<i64>(x, 0)
+const fn count(xs: list<i64>) -> i64 => getitem_<list<i64>, i64, i64, i64>(xs, 0) #! type/generic.argument_count GEN-8
+const fn wrong_c(xs: list<i64>) -> i64 => getitem_<list<str>>(xs, 0) #! type/type.mismatch EXPR-5
+const fn wrong_k(xs: list<i64>) -> i64 => getitem_<list<i64>, str>(xs, 0) #! type/type.mismatch EXPR-5
+const fn wrong_v(xs: list<i64>) -> bool => getitem_<list<i64>, i64, bool>(xs, 0) #! type/type.mismatch EXPR-5
+const fn partial(xs: list<i64>?) -> bool => getitem_<list<i64>?>(xs, 0) #! type/type.mismatch EXPR-5
+"#,
+    )]);
+    for name in ["rows", "book", "pair", "maybe"] {
+        assert_eq!(reads(&checked, name).len(), 1, "{name}");
+    }
+}
+
+/// GEN-7, GEN-8: the same checks apply after a graph's arguments settle.
+#[test]
+fn settled_written_index_types() {
+    for (types, finding) in [
+        ("list<i64>, T, i64", ""),
+        ("list<i64>, str, i64", "#! type/type.mismatch EXPR-5"),
+        ("list<i64>, T, bool", "#! type/type.mismatch EXPR-5"),
+    ] {
+        let source = format!(
+            r#"module m
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+fn read<T>(const input: T, const rows: list<i64>) -> i64 {{
+    let chosen = if predicate(input) {{ rows }}
+    return getitem_<{types}>(chosen, 0)
+}}
+fn used(const rows: list<i64>) -> i64 => read(1, rows) {finding}
+"#
+        );
+        marked(&[("m.hgl", &source)]);
+    }
+}

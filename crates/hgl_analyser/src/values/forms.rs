@@ -404,9 +404,9 @@ pub(super) fn indexed_payload(ty: &Type) -> &Type {
 
 /// TYPE-9: the collection that an `atomic` of one holds whole, whose index and
 /// elements are those a bracket read of the atomic has, and any other type
-/// itself.
+/// itself. TYPE-14: an outer omission marker is no part of the atomic.
 pub(super) fn atomic_payload(ty: &Type) -> &Type {
-    match ty {
+    match ty.omission_removed() {
         Type::Atomic(payload) if index_collection(payload) => payload,
         _ => ty,
     }

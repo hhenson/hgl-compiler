@@ -256,6 +256,8 @@ fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
         "m.hgl",
         concat!(
             "module m\n",
+            "struct Book { sizes: atomic<list<i64, 2>>? }\n",
+            "fn size(book: Book) -> i64 => book.sizes[1]\n",
             "fn price(pair: atomic<tuple<i64, str>>) -> i64 => pair[0]\n",
             "fn first(xs: atomic<list<i64, 2>>) -> i64 => xs[0]\n",
             "fn last(xs: atomic<list<i64>>) -> i64 => xs[-1]\n",
@@ -274,6 +276,14 @@ fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
         assert_eq!(run.len(), 1, "{name}");
         assert!(matches!(child(&run[0]).1, Selector::At { .. }), "{name}");
     }
+    // TYPE-14: the field may be omitted. Its published type is atomic.
+    let run = steps(&program, "size");
+    assert!(matches!(
+        run.as_slice(),
+        [_, Step::Wire(Wire {
+            what: Wired::Child { parent: hgl_analyser::Type::Atomic(_), by, .. }, ..
+        })] if matches!(**by, Selector::At { .. })
+    ));
     for name in ["live", "entry"] {
         let at = At::new(&program, name, 0);
         let lowered = crate::tests::value(&at.site(false, true), returned(at.body));

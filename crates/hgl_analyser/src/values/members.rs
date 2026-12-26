@@ -1147,6 +1147,25 @@ impl<'a> Typer<'a> {
     /// None of the three has a child for the graph to select instead. A
     /// proved binding is a T already, so `base` holds no such read of it.
     pub(super) fn check_element_read(&mut self, base: &Expr) {
+        // TYPE-9, ERR-12: an atomic of a nullable composite publishes the
+        // null itself. It has no child to select through the nullable.
+        if let Type::Atomic(payload) = base.ty.omission_removed()
+            && let Type::Nullable(inner) = &**payload
+            && index_collection(inner)
+            && self.composes(base)
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                base.at,
+                format!(
+                    "an element of `{}` needs a non-null payload: read it in a node",
+                    base.ty
+                ),
+                "GEN-19",
+            ));
+            return;
+        }
         let given = match &base.kind {
             ExprKind::NullRead { value, .. } => value,
             ExprKind::Raised { result, .. } => result,

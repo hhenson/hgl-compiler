@@ -135,6 +135,9 @@ analyser: partial
 
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length (where a position below zero counts from the end, folded to its non-negative position `0..len` for downstream stages, #2934), read by the one reader (`constant`): a literal, a constant of a module, a field or an entry of one (FN-1), and a constant expression of those. An index that is no constant, or is outside the tuple, is `tuple.index`; one whose evaluation fails, `t[XS[9]]` or `t[1 // 0]`, is `constant.failure` (ERR-9); one that is a connection is `connection.as_constant` (FN-3, #1611)
 - An atomic list, tuple or dictionary is indexed as its payload is: the same index type, tuple bounds and result (TYPE-9, #2067).
+  An outer `?` allows omission. A nullable collection held inside an atomic
+  needs a non-null payload for projection in composition (TYPE-14, ERR-12,
+  GEN-19e, #3120). Tested in `element_reads`.
 - A bracket read or assignment on `list<V, N>` or `atomic<list<V, N>>` checks the same integer constants as a tuple. Positions from `-N` through `N - 1` are in range. Others report `list.index` at the index, including every constant position for an empty fixed list (GEN-21, GEN-33). A generic size or index waits for its instance (GEN-7i).
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15). For a fixed list, reads and assignments check the retained index with the instance's generic arguments (GEN-7i, GEN-7p).
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
@@ -155,7 +158,8 @@ lowering: partial
   index and selects the child directly. For a negative index or one whose sign lowering cannot establish, including
   a `const` parameter, lowering supplies a constant connection (FN-3).
 - A position of an atomic tuple and an ordinary index into an atomic list are a
-  child of the one endpoint, whose form is the position's own (TYPE-9, #1404).
+  child of the one endpoint, including an input or field that may be omitted
+  (TYPE-9, TYPE-14, #1404, #3120).
 - Left: another child of a connection is reported (`WIRE_CHILD`): an atomic list at
   a connection-valued index, and an entry of an atomic dictionary, among them.
 

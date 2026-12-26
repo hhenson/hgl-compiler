@@ -1514,13 +1514,6 @@ impl<'a> Typer<'a> {
             .or_else(|| list.callee())
             .unwrap_or_else(|| list.clone());
         let name = named.name()?;
-        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
-        // be a list, a dictionary or a tuple.
-        if callable.is_none()
-            && let Some(read) = self.settled_index_read(deferred, list.view(), arguments)
-        {
-            return Some(read);
-        }
         let map: Vec<_> = self
             .env
             .instance()
@@ -1540,6 +1533,14 @@ impl<'a> Typer<'a> {
                 .collect(),
             declined: given.declined.clone(),
         });
+        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
+        // be a list, a dictionary or a tuple.
+        if callable.is_none()
+            && let Some(read) =
+                self.settled_index_read(deferred, list.view(), &name, written.as_ref(), arguments)
+        {
+            return Some(read);
+        }
         self.index_instance_locals();
         let selected = self.with_position(
             Modes::CALLABLE,

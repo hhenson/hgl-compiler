@@ -686,9 +686,19 @@ impl<'a> Typer<'a> {
 
     /// The next field or index read of `node`, through grouping, without
     /// the parentheses it stands in itself (EXPR-1).
-    pub(super) fn following_read<'b>(&self, node: Written<'b>) -> Option<Written<'b>> {
-        let (parent, _) = node.body().parents.parent(node.used.term)?;
-        let parent = node.to(parent);
+    pub(super) fn following_read<'b>(&self, mut node: Written<'b>) -> Option<Written<'b>> {
+        // GEN-14, GEN-19b: a constructor arm and its static choice are
+        // one read. Continue past the choice to the guarded leaf (TIME-4).
+        let parent = loop {
+            let (parent, _) = node.body().parents.parent(node.used.term)?;
+            let parent = node.to(parent);
+            if !matches!(parent.term(), Term::Select { .. })
+                || parent.retain().construction().used.term != node.used.term
+            {
+                break parent;
+            }
+            node = parent;
+        };
         let base = match parent.projection() {
             Some(_) => parent.operand(Operand::Base)?.used.term,
             None => self.member_call(parent)?.0.used.term,

@@ -81,8 +81,10 @@ impl<'a> Typer<'a> {
         call: Written<'b>,
         identity: CoreName,
         found: (usize, &[usize]),
-    ) -> Option<(Written<'b>, Written<'b>)> {
-        self.projection_inputs(call, self.projection_operator(identity, found)?)
+    ) -> Option<(&'a Signature, Written<'b>, Written<'b>)> {
+        let public = self.projection_operator(identity, found)?;
+        let (base, key) = self.projection_inputs(call, public)?;
+        Some((public, base, key))
     }
 
     /// The value and the name or the key a call of `public` gives, by

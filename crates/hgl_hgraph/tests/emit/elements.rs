@@ -38,3 +38,33 @@ fn hook(word: str) -> str {
         assert_eq!(unit.matches(line).count(), 1, "`{line}` in:\n{unit}");
     }
 }
+
+/// TYPE-9, TYPE-14, EXPR-7: the optional input publishes a whole
+/// collection. Lowering selects the same position as on a required input.
+#[test]
+fn optional_atomic_positions() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"module m
+fn last(pair: atomic<tuple<i64, str>>?) -> str => pair[0 + 1]
+fn first(xs: atomic<list<i64, 2>>?) -> i64 => getitem_(xs, 0)
+"#,
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::atomic_field<1, ::hgraph::TS<::hgraph::Str>>"),
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::hglrt::atomic_element<").count(),
+        1,
+        "{unit}"
+    );
+}

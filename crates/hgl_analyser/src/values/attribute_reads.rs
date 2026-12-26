@@ -47,7 +47,7 @@ impl<'a> Typer<'a> {
             let mut awaits_type = false;
             let Some(base) = self.projected(value, |typer, ty| {
                 awaits_type = instance_type(ty);
-                language_member(ty) || typer.generic_struct(ty, &read)
+                language_member(ty, &read) || typer.generic_struct(owner_shape(ty), &read)
             }) else {
                 // GEN-7e: an instance selects as the use written with its
                 // own types does, and there the type can be one the
@@ -76,10 +76,7 @@ impl<'a> Typer<'a> {
             let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
             // GEN-8: V is the type of the field. The read stays as the dot
             // gives it, for its own checks in a hook (TIME-1, FN-16).
-            if let Some(written) = field_type
-                && !self.is_written(&written, &ty)
-            {
-                self.written_mismatch(&written, &ty, call.at());
+            if !self.check_written(field_type, &ty, call.at()) {
                 return Some((ExprKind::Unread, Type::Unknown));
             }
             return Some((kind, ty));
@@ -119,11 +116,14 @@ impl<'a> Typer<'a> {
     pub(super) fn written_index_read(
         &mut self,
         call: Written<'a>,
+        callee: &TokenSite,
         named: (usize, &[usize]),
+        generics: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
-        let (container, key) = self.projection_operands(call, CoreName::GetItem, named)?;
+        let (public, container, key) = self.projection_operands(call, CoreName::GetItem, named)?;
         let base = self.projected(container, |_, ty| indexes(ty))?;
-        Some(self.projected_index(base, key, None))
+        let types = self.written_types(call, callee, public, generics);
+        Some(self.projected_index(base, key, None, types, call.at()))
     }
 
     /// The value a projection reads from, read once to learn its type.
@@ -153,11 +153,13 @@ impl<'a> Typer<'a> {
         &mut self,
         deferred: &DeferredOperator,
         call: Written<'_>,
+        callee: &TokenSite,
+        generics: Option<&CallArguments>,
         arguments: &[hir::Argument],
     ) -> Option<(ExprKind, Type)> {
         let operator = deferred.identity;
         let named = [operator.declaration];
-        let (container, key) =
+        let (public, container, key) =
             self.projection_operands(call, CoreName::GetItem, (operator.module, &named))?;
         let read = |node: Written<'_>| {
             let at = node.at();
@@ -175,31 +177,56 @@ impl<'a> Typer<'a> {
         if value.is_none() {
             self.index_instance_locals();
         }
-        Some(self.projected_index(base, key, value))
+        let types = self.written_types(call, callee, public, generics);
+        Some(self.projected_index(base, key, value, types, call.at()))
     }
 
-    /// `base[key]`, `value` the key where it has been read.
+    /// GEN-8, GEN-19d: check the types written for the language's read,
+    /// including when the key has already been read in a graph instance.
     fn projected_index(
         &mut self,
         base: Expr,
         key: Written<'_>,
         value: Option<Expr>,
+        types: Option<[Option<Type>; 3]>,
+        at: Location,
     ) -> (ExprKind, Type) {
-        self.index_of(base, key, value)
+        let unread = (ExprKind::Unread, Type::Unknown);
+        let Some([container, index, result]) = types else {
+            return unread;
+        };
+        let shape = owner_shape(&base.ty);
+        if let Some(written) = container
+            && !self.admits(&written, base.ty.omission_removed())
+            && !self.admits(&written, shape)
+        {
+            self.written_mismatch(&written, &base.ty, base.at);
+            return unread;
+        }
+        if let Some((expected, _)) = super::members::index_operand(shape)
+            && !self.check_written(index, expected, key.at())
+        {
+            return unread;
+        }
+        let (kind, ty) = self.index_of(base, key, value);
+        if !self.check_written(result, &ty, at) {
+            return unread;
+        }
+        (kind, ty)
     }
 
-    /// GEN-8: the C and the V of core's `getattr_<C, V>` that the call
-    /// writes, each `None` where it writes none. `None` for arguments of a
-    /// wrong number or kind, which are reported.
-    fn written_types(
+    /// GEN-8: the written types of core's `getattr_<C, V>` or
+    /// `getitem_<C, K, V>`, leaving omitted arguments to the read.
+    fn written_types<const N: usize>(
         &mut self,
-        call: Written<'a>,
+        call: Written<'_>,
         callee: &TokenSite,
         public: &Signature,
         generics: Option<&CallArguments>,
-    ) -> Option<[Option<Type>; 2]> {
+    ) -> Option<[Option<Type>; N]> {
         let Some(given) = generics else {
-            return Some([None, None]);
+            // Construct each empty slot separately because a Type is not Copy.
+            return Some([const { None }; N]);
         };
         let given = self.explicit_generics(callee, public, &call.retain(), Some(given))?;
         if given.faulty {
@@ -209,7 +236,7 @@ impl<'a> Typer<'a> {
             Some(Argument::Type(ty)) => Some(ty),
             _ => None,
         });
-        Some([types.next().flatten(), types.next().flatten()])
+        Some(std::array::from_fn(|_| types.next().flatten()))
     }
 
     /// GEN-8, EXPR-5: whether what the member is read of is a value of the
@@ -252,15 +279,25 @@ impl<'a> Typer<'a> {
         true
     }
 
-    /// True where the field read, of type `ty`, is of the type `written`
-    /// for it: the field's own, or the one its value is read as (TYPE-9,
-    /// TYPE-11). A result is not converted, so a V that a `V?` or an `f64`
-    /// could take is another type.
-    fn is_written(&self, written: &Type, ty: &Type) -> bool {
-        let held = held_type(self.env.program, ty);
-        [ty, &held]
-            .into_iter()
-            .any(|ty| same_type(written, ty) != Some(false) && self.admits(written, ty))
+    /// GEN-8, TYPE-9, TYPE-11: a hook reads the held value. In
+    /// composition the projection keeps its temporal type. Neither
+    /// result is widened to fit a written V.
+    fn check_written(&mut self, written: Option<Type>, ty: &Type, at: Location) -> bool {
+        let Some(written) = written else {
+            return true;
+        };
+        let held;
+        let read = if self.modes.hook().is_some() && self.modes.naming() != Some(at) {
+            held = held_type(self.env.program, ty);
+            &held
+        } else {
+            ty
+        };
+        if same_type(&written, read) != Some(false) && self.admits(&written, read) {
+            return true;
+        }
+        self.written_mismatch(&written, read, at);
+        false
     }
 
     /// Reports the type `written` for what is a `ty`, at `at`.
@@ -334,9 +371,16 @@ fn indexes(ty: &Type) -> bool {
 /// True when the language reads a member of a value of `ty` itself: a
 /// struct's field among them, through a `T?` or a result (ERR-12,
 /// ERR-15) and of an `atomic<S>` (TYPE-9).
-fn language_member(ty: &Type) -> bool {
+fn language_member(ty: &Type, name: &MemberName) -> bool {
     match ty {
-        Type::Nullable(inner) | Type::Atomic(inner) => language_member(inner),
+        Type::Nullable(inner) | Type::Atomic(inner) => language_member(inner, name),
+        // ERR-3, GEN-19e: only value and error are the result's own.
+        Type::Result { value, .. } => match name {
+            MemberName::Field(field) if !matches!(field.as_str(), "value" | "error") => {
+                language_member(value, name)
+            }
+            _ => true,
+        },
         ty => super::members::has_members(ty),
     }
 }
@@ -352,11 +396,10 @@ fn owner_shape(ty: &Type) -> &Type {
     }
 }
 
-/// True when only an instance says whether the language reads a member of
-/// a value of `ty`: a type parameter, itself or through a `T?`.
+/// GEN-7e: a wrapped parameter can gain language members in an instance.
 fn instance_type(ty: &Type) -> bool {
-    match ty {
-        Type::Nullable(inner) | Type::Atomic(inner) => instance_type(inner),
-        ty => matches!(ty, Type::Parameter { .. } | Type::PackMember { .. }),
-    }
+    matches!(
+        owner_shape(ty),
+        Type::Parameter { .. } | Type::PackMember { .. }
+    )
 }
