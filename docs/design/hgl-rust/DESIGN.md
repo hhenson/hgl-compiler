@@ -487,9 +487,11 @@ scheduler holds tagged wakes, a new one under a tag replaces the pending; an `al
 cycle its active input ticked (TIME-11); a window's exit makes a cycle only where a reader of it exists (END-9); a
 source publishes at the times its `yield`s name (SOURCE-2 to 4, agreed as written [S]).
 **Mechanism.** Cells are fields of the piece's struct; `init` is apart from `restore`. Wake state is in the node: a
-`Scheduler`, an `Alarm`, or the `Wakes` of a source (section 8, 2c.1). A source is a piece whose struct holds its resume point and what lives over a
-`yield`; whether the emitter prints an `async` body or a state machine is decided by one experiment before slice 3:
-the body must lie in a frame, `stop` must read its state, and a restart must rebuild it.
+`Scheduler`, an `Alarm`, or the `Wakes` of a source (section 8, 2c.1). A source is a state machine (#3579).
+Its resume point and live locals lie in the piece beside `Source`, which holds one pending change and wake.
+`stop` sees the fields and restart rebuilds them. The pinned `async` trial borrowed state across yields and failed `Stored`.
+Counter, list and string bodies took 8/16/32 bytes and 1.51/0.95/2.30 ns per yield, against 96/112/120 bytes
+and 2.21/2.79/3.25 ns for `async` (including its state and output cells, excluding scheduling).
 
 ## 12. Types: one definition, and what a new type costs [D 11]
 **Behaviour.** One rule per type for equality, hash, order and text, wherever the value lies; a missing ability is
