@@ -924,8 +924,9 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
         {
             parent.input == child.input && gives_entry(parent.entry.as_ref(), child.entry.as_ref())
         }
+        (Fact::ChildValid(known), Fact::ChildAdmitted(child)) => known == child,
         // TIME-1: the fitted path must have the very same parent.
-        (Fact::AllValid(parent), Fact::ChildValid(child)) => {
+        (Fact::AllValid(parent), Fact::ChildValid(child) | Fact::ChildAdmitted(child)) => {
             parent.input == child.input
                 && parent.entry == child.entry
                 && child
@@ -951,7 +952,18 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
     kept.retain(|fact| !met.iter().any(|other| apart(fact, other)));
     // The structs of a binding are now one line of parents.
     kept.sort_by_key(|fact| met.iter().filter(|above| gives(fact, above)).count());
-    kept.into_iter().cloned().collect()
+    // ERR-14: a parent guard admits each child that exists. Only a
+    // proof about the child itself on every branch establishes presence.
+    kept.into_iter()
+        .map(|fact| match fact {
+            Fact::ChildValid(child)
+                if !child.steps.is_empty() && paths.iter().any(|branch| !branch.contains(fact)) =>
+            {
+                Fact::ChildAdmitted(child.clone())
+            }
+            _ => fact.clone(),
+        })
+        .collect()
 }
 
 /// Gives `visit` each struct that `ty` inherits from until it answers

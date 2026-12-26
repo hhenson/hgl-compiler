@@ -713,6 +713,9 @@ pub(super) enum Fact {
     /// This child of a type with children is valid: `valid(parts[1])`,
     /// which admits "that one" (TIME-1).
     ChildValid(ChildPath),
+    /// TIME-1, ERR-14: each branch admits this child, but a parent's
+    /// `all_valid` on one branch leaves its presence unproved.
+    ChildAdmitted(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
     /// A guard names a child of this entry before its shape is fitted, by

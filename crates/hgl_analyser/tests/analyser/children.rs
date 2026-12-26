@@ -1798,3 +1798,82 @@ fn missing(d: Outer) -> Recent {
 }"#,
     )]);
 }
+
+/// TIME-1, TIME-4, ERR-14: a join may admit a read without proving
+/// that a growing collection holds the child (#3066, review 14419).
+#[test]
+fn a_parent_guard_in_one_alternative_keeps_the_absence_check() {
+    for (ty, child) in [("list<i64>", "xs[3]"), ("dict<str, i64>", r#"xs["a"]"#)] {
+        for (out, fallible) in [("i64", false), ("result<i64, error>", true)] {
+            for header in ["all_valid(xs)", "valid([])"] {
+                let checked = common::module(&format!(
+                    r#"fn f(xs: {ty}) -> {out} {{
+    when {header} {{
+        if all_valid(xs) || valid({child}) {{ return {child} }}
+    }}
+}}"#,
+                ));
+                assert_eq!(checked.summary(), NONE, "{}", checked.report);
+                let mut reads = Vec::new();
+                walk_statements(&body(&checked, "f").statements, &mut |value| {
+                    if let ExprKind::CheckedChild {
+                        result, admitted, ..
+                    } = value.kind
+                    {
+                        reads.push((result, admitted));
+                    }
+                });
+                assert_eq!(reads, [(fallible, true)], "{ty}, {out}, {header}");
+            }
+        }
+    }
+}
+
+/// TYPE-9, GEN-7a: the explicitly admitted root can be atomic when
+/// only another possible entry has a temporal child (#3066).
+#[test]
+fn a_possible_entry_match_leaves_an_admitted_root_atomic() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64
+    ask: i64 }
+fn f<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0]) && valid(items[K].ask) && valid([]) { return items[0].bid }
+}
+fn separate(a: atomic<Quote>, b: Quote) -> i64 => f<1>(a, b)
+fn same(a: Quote) -> i64 => f<0>(a) #! phase/payload.unguarded TIME-1
+fn known<...Ts>(items: ...Ts) -> i64 {
+    when valid(items[0]) && valid(items[0].ask) && valid([]) {
+        return items[0].bid #! phase/payload.unguarded TIME-1
+    }
+}"#,
+    )]);
+}
+
+/// FN-19, ERR-14, TYPE-12: a homogeneous pack already gives the element
+/// type needed to follow an alias through its field (#3062).
+#[test]
+fn a_homogeneous_window_input_keeps_its_origin_before_fitting() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+struct Outer { r: Recent }
+fn relay(d: ...Outer) -> Recent {
+    when all_valid(d[0]) && all_valid(d[0].r) {
+        let v = d[0]
+        let b = v.r
+        return b
+    }
+}
+fn wired(a: Outer) -> Recent => relay(a)
+fn missing(d: ...Outer) -> Recent {
+    when all_valid(d[0]) {
+        let v = d[0]
+        let b = v.r
+        return b #! phase/payload.unguarded TIME-1
+    }
+}"#,
+    )]);
+}

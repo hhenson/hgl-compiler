@@ -205,8 +205,13 @@ impl<'a> Typer<'a> {
                 // its fields and indices at the original input too.
                 let origin = self.whole_input_origin(value)?;
                 let ty = match &origin.entry {
-                    Some(EntryKey::Key(key)) => self.packed_input_type(origin.input, Some(key))?,
-                    _ => &self.flow.locals()[origin.input].ty,
+                    Some(EntryKey::Key(key)) if self.env.inputs.pack_inputs.is_some() => {
+                        self.packed_input_type(origin.input, Some(key))?
+                    }
+                    // FN-19: before fitting, a homogeneous pack already
+                    // declares the endpoint type of each entry.
+                    Some(_) => self.packed_input_type(origin.input, None)?,
+                    None => &self.flow.locals()[origin.input].ty,
                 };
                 collection(ty).then_some((origin, value.at))
             }
@@ -891,7 +896,11 @@ impl<'a> Typer<'a> {
     fn may_be_absent(&self, path: &ChildPath, read: &Expr) -> bool {
         self.child_origin(read)
             .is_some_and(|origin| origin.may_be_absent)
-            && self.admitted_by_parent(read)
+            && (self.admitted_by_parent(read)
+                || self
+                    .flow
+                    .present()
+                    .contains(&Fact::ChildAdmitted(path.clone())))
             && !self
                 .flow
                 .present()
@@ -936,6 +945,7 @@ impl<'a> Typer<'a> {
             lift.facts.contains(&Fact::AllValid(path.clone()))
         } else {
             lift.facts.contains(&Fact::ChildValid(path.clone()))
+                || lift.facts.contains(&Fact::ChildAdmitted(path.clone()))
                 || lift.facts.contains(&Fact::AllValid(path.parent()))
         };
         if !admitted {
@@ -1075,7 +1085,9 @@ impl<'a> Typer<'a> {
     fn guard_may_admit(&self, path: &ChildPath, all_valid: bool) -> bool {
         self.flow.present().iter().any(|fact| match fact {
             Fact::AllValid(guarded) if all_valid => self.path_may_admit(guarded, path),
-            Fact::ChildValid(guarded) if !all_valid => self.path_may_admit(guarded, path),
+            Fact::ChildValid(guarded) | Fact::ChildAdmitted(guarded) if !all_valid => {
+                self.path_may_admit(guarded, path)
+            }
             _ => false,
         })
     }
@@ -1683,8 +1695,9 @@ impl<'a> Typer<'a> {
         // TIME-1: track the deepest admitted endpoint separately from
         // the deepest prefix known to be a collection. An all_valid
         // admits one temporal step, whatever payload follows it.
-        let mut admitted = 0;
-        let mut collection = 0;
+        // Some(0) names the entry itself. None means there is no proof.
+        let mut admitted = None;
+        let mut collection = None;
         for fact in self.flow.present() {
             match fact {
                 Fact::DeferredChildGuard {
@@ -1699,13 +1712,13 @@ impl<'a> Typer<'a> {
                     }
                     let depth = guard.len();
                     match proof {
-                        DeferredProof::Valid => admitted = admitted.max(depth),
-                        DeferredProof::AllValid => admitted = admitted.max(depth + 1),
+                        DeferredProof::Valid => admitted = admitted.max(Some(depth)),
+                        DeferredProof::AllValid => admitted = admitted.max(Some(depth + 1)),
                         DeferredProof::Collection => {
                             // GEN-7a: a possible match can supply admission
                             // but only a definite one rules out an atomic.
                             if key.is_some() && entry.as_ref() == key && path.starts_with(guard) {
-                                collection = collection.max(depth);
+                                collection = collection.max(Some(depth));
                             }
                         }
                     }
@@ -1715,36 +1728,39 @@ impl<'a> Typer<'a> {
                         && parent.steps.is_empty()
                         && matches_entry(&parent.entry) =>
                 {
-                    admitted = admitted.max(1);
+                    admitted = admitted.max(Some(1));
                 }
                 Fact::DeferredPackGuard {
                     pack: guarded,
                     all_valid: true,
-                } if *guarded == pack => admitted = admitted.max(1),
-                // An entry's validity alone cannot admit a child's delta.
+                } if *guarded == pack => admitted = admitted.max(Some(1)),
+                // TYPE-9: validity of this entry admits its atomic payload.
+                // A possible match inferred from another entry's child
+                // cannot establish an independent guard on this root.
                 Fact::ChildValid(parent)
-                    if kind == DeferredRead::Delta
-                        && parent.input == pack
+                    if parent.input == pack
                         && parent.steps.is_empty()
-                        && matches_entry(&parent.entry) =>
+                        && (parent.entry.as_ref() == key
+                            || kind == DeferredRead::Delta && matches_entry(&parent.entry)) =>
                 {
-                    guarded_entry = true
+                    admitted = admitted.max(Some(0));
                 }
-                Fact::DeferredPackGuard { pack: input, .. } | Fact::Valid(input)
+                Fact::Valid(input) if *input == pack => admitted = admitted.max(Some(0)),
+                Fact::DeferredPackGuard { pack: input, .. }
                     if kind == DeferredRead::Delta && *input == pack =>
                 {
-                    guarded_entry = true
+                    guarded_entry = true;
                 }
                 _ => {}
             }
         }
-        if !guarded_entry && admitted == 0 {
+        if !guarded_entry && admitted.is_none() {
             return false;
         }
         // TYPE-9: an atomic payload may be projected, but cannot be
         // named as a further endpoint for delta_value (TIME-9).
         if path.contains(&WrittenStep::Runtime)
-            || admitted >= path.len()
+            || admitted >= Some(path.len())
             || (kind == DeferredRead::Value && admitted > collection)
         {
             return true;
