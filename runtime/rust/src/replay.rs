@@ -8,11 +8,16 @@ use std::marker::PhantomData;
 
 use crate::memory::{Out, Stored, Time, Wakes};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
+use crate::stored::registered;
 use crate::wiring::{Wire, Wiring};
 
 /// What a [`Replay`] publishes: each value, and how long after the start of its
 /// graph. The plan keeps it, and all instances of the graph read it.
 pub(crate) struct Cells<T>(pub(crate) Box<[(Time, T)]>);
+
+registered! {
+    [T: Stored] Cells<T> { Self(cells) }
+}
 
 impl<T> Cells<T> {
     /// Panics if a time is below 0 or not after the one before (CEVAL-2).
@@ -34,6 +39,10 @@ pub(crate) struct Replay<T> {
     next: usize,
     wakes: Wakes,
     of: PhantomData<fn(T) -> T>,
+}
+
+registered! {
+    [T: Stored] Replay<T> { Self { next, wakes, of } }
 }
 
 impl<T: Stored + Clone + Default> Piece for Replay<T> {
