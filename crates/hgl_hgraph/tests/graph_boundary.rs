@@ -37,11 +37,17 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),
     ("store.rs", 32, 2),
+    // Child paths start at 0148ccf85 (#3582).
+    ("endpoints.rs", 38, 16),
 ];
 
 // The two files that classified small values and borrowed fields had
 // no expression reads. Track their type matches as well (#3296).
-const TYPE_FORMS: &[(&str, usize, usize)] = &[("types.rs", 42, 37), ("composites.rs", 60, 48)];
+const TYPE_FORMS: &[(&str, usize, usize)] = &[
+    ("types.rs", 42, 37),
+    ("composites.rs", 60, 48),
+    ("endpoints.rs", 32, 11),
+];
 
 fn reads(stream: TokenStream, names: &[&str]) -> usize {
     let tokens: Vec<_> = stream.into_iter().collect();
