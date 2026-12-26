@@ -233,7 +233,7 @@ impl Step {
     pub fn temp(&self) -> Option<Temp> {
         let outputs = match self {
             Self::Wire(wire) => wire.gives.as_slice(),
-            Self::KeyedMap(map) => std::slice::from_ref(&map.gives),
+            Self::KeyedMap(map) => map.gives.as_slice(),
             Self::Reduction(reduction) => std::slice::from_ref(&reduction.gives),
             Self::Selection(selection) => &selection.gives,
             Self::Each(each) => std::slice::from_ref(&each.entry.as_ref()?.gives),

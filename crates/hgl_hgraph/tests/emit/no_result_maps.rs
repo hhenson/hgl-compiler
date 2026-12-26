@@ -1,0 +1,83 @@
+//! MAP-10: the C++ of a native `map` of a function that gives no result.
+
+use super::emit_with;
+
+const SOURCE: &str = r#"module m
+publish audit(event: i64)
+feed seen() -> i64
+fn total(events: dict<requestor_id, i64>) -> i64 { when modified(events) { return 1 } }
+adaptor journal serves audit, seen { seen = total(audit.event) }
+
+fn noted(key: str, value: i64, by: i64) { when { debug_print("{} {}", key, value * by) } }
+fn plain(value: i64) { when { debug_print("{}", value) } }
+fn keyed(items: dict<str, i64>, by: i64, only: set<str>) { map{keys: only}(noted, items, by) }
+fn placed(items: list<i64>) { map(plain, items) }
+test plain_maps {
+    eval keyed([], [], [])
+    eval placed([])
+}
+"#;
+
+fn unit(more: &str) -> String {
+    let emitted = emit_with(
+        &[("m.hgl", &format!("{SOURCE}{more}"))],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let files = &emitted.output.files;
+    let unit = files.iter().find(|file| file.path == "modules/mod-m.cpp");
+    unit.expect("the module's unit").text.clone()
+}
+
+/// MAP-5, MAP-6, MAP-10: hgraph's `map_sink_` takes what `map_` does, its child
+/// gives nothing, and there is no result to publish.
+#[test]
+fn a_map_with_no_result_is_a_sink() {
+    let text = unit("");
+    assert_eq!(
+        text.matches("::hgraph::compiled::map_sink_(").count(),
+        2,
+        "{text}"
+    );
+    for (written, times) in [
+        ("::hglrt::explicit_map_keys(", 1),
+        ("::hgraph::MapKeyArg::First", 1),
+        ("::hgraph::MapKeyArg::None, ::std::nullopt)", 1),
+        (
+            "static void compose(::hgraph::Wiring& wiring_, ::hgraph::Port<",
+            2,
+        ),
+        ("::hgraph::compiled::map_(", 0),
+        ("keyed_map_child_result", 0),
+        ("published_map_", 0),
+    ] {
+        assert_eq!(text.matches(written).count(), times, "{written}\n{text}");
+    }
+}
+
+/// SVC-13, MAP-10: children that hold a client are named by a node, which
+/// `map_sink_` does not give. So each has a result that never ticks.
+#[test]
+fn a_map_with_no_result_that_holds_a_client_is_named() {
+    let text = unit(
+        "fn told(items: dict<str, i64>) { map(audit, items) }\n\
+         fn told_at(items: list<i64>) { map(audit, items) }\n\
+         test clients {\n    bind journal\n    eval told([])\n    eval told_at([])\n}\n",
+    );
+    assert_eq!(
+        text.matches("::hgraph::compiled::map_sink_(").count(),
+        2,
+        "{text}"
+    );
+    for form in ["TSD<::hgraph::Str, ", "TSL<"] {
+        let named = format!(
+            "::hglrt::services::holding_sink<::hgraph::{form}::hgraph::TS<::hgraph::Bool>>>(wiring_, "
+        );
+        assert_eq!(text.matches(&named).count(), 1, "{named}\n{text}");
+    }
+    assert!(
+        text.contains("::hgraph::boundary_of<::hglrt::services::Sink<keyed_map_"),
+        "{text}"
+    );
+    assert!(!text.contains("published_map_"), "{text}");
+}

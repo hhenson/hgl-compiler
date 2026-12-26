@@ -18,6 +18,7 @@
 use hgl_analyser::hir::{Expr, ExprKind, Hook, Value};
 use hgl_analyser::{ConstantValue, NamedKind, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
 use super::endpoints::declared_child;
@@ -44,13 +45,22 @@ struct Part {
 /// parts that the evaluation has invalidated (TIME-7, END-11).
 enum Reach {
     /// The field or the position at each step, all of them known here.
-    Known(Vec<usize>),
+    Known {
+        /// The field or the position at each step.
+        path: Vec<usize>,
+        /// The non-mutating C++ view of the part, checked by
+        /// `Invalidation::admit` before `out_position` extends any growing list
+        /// on the path.
+        probe: String,
+        /// True where a step on the path indexes a growing list.
+        grows: bool,
+    },
     /// An entry of a dictionary, or a part of one. The write adds the entry,
     /// which makes the dictionary valid whatever the entry is given. No
     /// `invalidate` names a part of a dictionary, so the write is held against
     /// the outermost dictionary on the path alone.
     Entry {
-        /// The C++ view of that dictionary.
+        /// The non-mutating C++ view of that dictionary.
         dict: String,
         /// The field or the position at each step to it.
         path: Vec<usize>,
@@ -60,18 +70,80 @@ enum Reach {
 }
 
 impl Reach {
-    /// The part at the field or the position `step` of this one, `None` for a
-    /// position that is not known here.
-    fn step(self, step: Option<usize>) -> Self {
-        match (self, step) {
-            (Reach::Known(mut path), Some(step)) => {
-                path.push(step);
-                Reach::Known(path)
+    /// The struct field `member` of this part.
+    fn field(self, member: usize, lib: &str) -> Self {
+        match self {
+            Reach::Known {
+                mut path,
+                probe,
+                grows,
+            } => {
+                path.push(member);
+                Reach::Known {
+                    path,
+                    probe: format!("::{lib}::child<{member}>({probe})"),
+                    grows,
+                }
             }
-            (Reach::Known(_), None) => Reach::Run,
             // An entry's parts are the entry's, and a part of what only the
             // run places is placed by the run.
+            reach => reach,
+        }
+    }
+
+    /// The tuple position `position` of this part.
+    fn tuple(self, position: i64, lib: &str) -> Self {
+        match (self, usize::try_from(position).ok()) {
+            (
+                Reach::Known {
+                    mut path,
+                    probe,
+                    grows,
+                },
+                Some(step),
+            ) => {
+                path.push(step);
+                Reach::Known {
+                    path,
+                    probe: format!("::{lib}::child<{position}>({probe})"),
+                    grows,
+                }
+            }
+            (Reach::Known { .. }, None) => Reach::Run,
             (reach, _) => reach,
+        }
+    }
+
+    /// The list element at `step` (`None` where only the run gives the
+    /// position), using the non-mutating `child` view for `probe` so `admit`
+    /// never resizes a growing list before refusing a write (TIME-7, END-11).
+    fn list(self, step: Option<usize>, growing: bool, index: &str, at: &str, lib: &str) -> Self {
+        match (self, step) {
+            (
+                Reach::Known {
+                    mut path,
+                    probe,
+                    grows,
+                },
+                Some(step),
+            ) => {
+                path.push(step);
+                Reach::Known {
+                    path,
+                    probe: format!("::{lib}::child({probe}, {index}, {at})"),
+                    grows: grows || growing,
+                }
+            }
+            (Reach::Known { .. }, None) => Reach::Run,
+            (reach, _) => reach,
+        }
+    }
+
+    /// An entry of the dictionary at this part.
+    fn entry(self) -> Self {
+        match self {
+            Reach::Known { path, probe, .. } => Reach::Entry { dict: probe, path },
+            reach => reach,
         }
     }
 }
@@ -100,8 +172,12 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
         let out = emitter.role(local) == Role::Out;
         let view = emitter.view(&scope.body.locals, local)?;
         return out.then_some(Part {
-            view,
-            reach: Reach::Known(Vec::new()),
+            view: view.clone(),
+            reach: Reach::Known {
+                path: Vec::new(),
+                probe: view,
+                grows: false,
+            },
         });
     }
     let lib = runtime::NAMESPACE;
@@ -116,7 +192,7 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
             };
             let Part { view, reach } = part(emitter, scope, base)?;
             let view = format!("::{lib}::child<{member}>({view})");
-            let reach = reach.step(Some(*member));
+            let reach = reach.field(*member, lib);
             Some(Part { view, reach })
         }
         ExprKind::Index { base, index } => {
@@ -128,26 +204,21 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                         return None;
                     };
                     let view = format!("::{lib}::child<{position}>({view})");
-                    let reach = reach.step(usize::try_from(position).ok());
+                    let reach = reach.tuple(position, lib);
                     Some(Part { view, reach })
                 }
                 Type::List { size, .. } => {
-                    let size = size.as_ref().map(|size| &size.value);
-                    let reach = reach.step(known_position(emitter, index, size));
+                    let size = fixed_list_size(size.as_ref()).map(|size| &size.value);
+                    let step = known_position(emitter, index, size);
                     let index = held(emitter, scope, "index", index);
                     let at = emitter.source_location(place.at);
                     let view = format!("::{lib}::out_position({view}, {index}, {at})");
+                    let reach = reach.list(step, size.is_none(), &index, &at, lib);
                     Some(Part { view, reach })
                 }
                 Type::Dict { .. } => {
                     let key = held(emitter, scope, "key", index);
-                    let reach = match reach {
-                        Reach::Known(path) => Reach::Entry {
-                            dict: view.clone(),
-                            path,
-                        },
-                        reach => reach,
-                    };
+                    let reach = reach.entry();
                     let view = format!("::{lib}::out_entry({view}, {key})");
                     Some(Part { view, reach })
                 }
@@ -224,8 +295,18 @@ pub(super) fn assignment(
         reach => {
             let mut admitted = given.clone();
             match reach {
-                Reach::Known(path) => admitted = emitter.admitted_part(&target, &path, &given),
-                // Before the entry is added.
+                // TIME-7, END-11: admit before `out_position` extends any
+                // growing list on the path so a refused write never resizes
+                // `out`.
+                Reach::Known { path, probe, grows } if marks && grows => {
+                    let checked = emitter.admitted_part(&probe, &path, &given);
+                    text.push_str(&format!("{indent}{checked};\n"));
+                }
+                Reach::Known { path, .. } => {
+                    admitted = emitter.admitted_part(&target, &path, &given);
+                }
+                // Before the entry is added, and before any list on the path
+                // to the dictionary is extended.
                 Reach::Entry { dict, path } if marks => {
                     let entered = emitter.admitted_part(&dict, &path, &given);
                     text.push_str(&format!("{indent}{entered};\n"));

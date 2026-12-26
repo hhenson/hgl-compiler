@@ -1,0 +1,247 @@
+module is_tests.reached
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Held<V> requires V is Round { v: V }
+
+struct Outer<U> { inner: Held<U>? }
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+const ROUND: Round = Round(name: "r", radius: 1.0)
+
+const SQUARE: Square = Square(name: "s", side: 1.0)
+
+# each checks one type of a branch, in every instance
+operator check_key<T>(x: T) -> i64
+
+impl const fn check_key<T>(x: T) -> i64 {
+    if T is Shape { let s: set<T>? = null }
+    return 0
+}
+
+operator check_delta<T>(x: T) -> i64
+
+impl const fn check_delta<T>(x: T) -> i64 {
+    if T is Shape { return 0 } else { let d: delta<T>? = null }
+    return 0
+}
+
+operator check_held<T>(x: T) -> i64
+
+impl const fn check_held<T>(x: T) -> i64 {
+    if T is Shape { let w: Outer<T>? = null }
+    return 0
+}
+
+const fn key<T>() -> i64 {
+    if T is Shape { let s: set<T>? = null }
+    return 0
+}
+
+const fn change<T>() -> i64 {
+    if T is Shape { return 0 } else { let d: delta<T>? = null }
+    return 0
+}
+
+const fn held<T>() -> i64 {
+    if T is Shape { let w: Outer<T>? = null }
+    return 0
+}
+
+const fn direct<T>() -> i64 {
+    if T is Shape { let w: Held<T>? = null }
+    return 0
+}
+
+const fn spread<T, ...Ts>() -> i64 {
+    if T is Shape { let p: Pair<...Ts>? = null }
+    return 0
+}
+
+const fn nested<T>() -> i64 {
+    if T is Shape { if T is Round { return 0 } else { let s: set<T>? = null } }
+    return 0
+}
+
+const fn sized<T, const N: i64>() -> i64 {
+    if T is Shape { let xs: list<i64, (N - 2)>? = null }
+    return 0
+}
+
+# GEN-16: a call of an operation that a `requires` states
+const fn requires_key<T>(x: T) -> i64 requires check_key(T) -> i64 => check_key(x)
+
+const fn requires_delta<T>(x: T) -> i64 requires check_delta(T) -> i64 => check_delta(x)
+
+const fn requires_held<T>(x: T) -> i64 requires check_held(T) -> i64 => check_held(x)
+
+const REQUIRED: list<i64> = [requires_key(1.5), requires_delta(1), requires_held(1), requires_held(ROUND)]
+
+# expect-error(type, "key.unstable")
+const REQUIRED_KEY: i64 = requires_key(ROUND)
+
+# expect-error(shape, "delta.unsupported_shape")
+const REQUIRED_DELTA: i64 = requires_delta(type(1))
+
+# expect-error(constraint, "requires.unmet")
+const REQUIRED_HELD: i64 = requires_held(SQUARE)
+
+# UNIT-8: a call in the default of a parameter
+const fn default_key<T>(x: T, n: i64 = key<T>()) -> i64 => n
+
+const fn default_delta<T>(x: T, n: i64 = change<T>()) -> i64 => n
+
+const fn default_held<T>(x: T, n: i64 = held<T>()) -> i64 => n
+
+const fn default_direct<T>(x: T, n: i64 = direct<T>()) -> i64 => n
+
+const fn default_nested<T>(x: T, n: i64 = nested<T>()) -> i64 => n
+
+const fn default_spread<T>(x: T, n: i64 = spread<T, i64>()) -> i64 => n
+
+const DEFAULTS: list<i64> = [default_key(1.5), default_delta(1), default_held(1), default_held(ROUND)]
+
+const MORE: list<i64> = [default_direct(ROUND), default_direct(1), default_nested(ROUND), default_nested(1.5), default_spread(1)]
+
+# expect-error(type, "key.unstable")
+const DEFAULT_KEY: i64 = default_key(ROUND)
+
+# expect-error(shape, "delta.unsupported_shape")
+const DEFAULT_DELTA: i64 = default_delta(type(1))
+
+# expect-error(constraint, "requires.unmet")
+const DEFAULT_HELD: i64 = default_held(SQUARE)
+
+# expect-error(constraint, "requires.unmet")
+const DEFAULT_DIRECT: i64 = default_direct(SQUARE)
+
+# expect-error(type, "key.unstable")
+const DEFAULT_NESTED: i64 = default_nested(SQUARE)
+
+# expect-error(type, "generic.argument_count")
+const DEFAULT_SPREAD: i64 = default_spread(ROUND)
+
+const fn default_size<T>(x: T, n: i64 = sized<T, 1>()) -> i64 => n
+
+const SIZE: i64 = default_size(1)
+
+# expect-error(type, "list.size")
+const DEFAULT_SIZE: i64 = default_size(ROUND)
+
+# GEN-7j: a test in a function written in the body, whose own branch is judged
+const fn once(f: const fn(i64) -> i64) -> i64 => f(0)
+
+const fn inner_key<T>() -> i64 {
+    return once(fn(n: i64) -> i64 {
+        if T is Shape { let s: set<T>? = null }
+        return n
+    })
+}
+
+const fn inner_held<T>() -> i64 {
+    return once(fn(n: i64) -> i64 {
+        if T is Shape { let w: Outer<T>? = null }
+        return n
+    })
+}
+
+const fn around<T>() -> i64 {
+    if T is Shape {
+        return once(fn(n: i64) -> i64 {
+            let s: set<T>? = null
+            return n
+        })
+    }
+    return 0
+}
+
+const fn default_inner<T>(x: T, n: i64 = inner_key<T>()) -> i64 => n
+
+const fn default_inner_held<T>(x: T, n: i64 = inner_held<T>()) -> i64 => n
+
+const fn default_around<T>(x: T, n: i64 = around<T>()) -> i64 => n
+
+const INNER: list<i64> = [default_inner(1.5), default_inner_held(ROUND), default_inner_held(1), default_around(1.5)]
+
+# expect-error(type, "key.unstable")
+const INNER_KEY: i64 = default_inner(ROUND)
+
+# expect-error(constraint, "requires.unmet")
+const INNER_HELD: i64 = default_inner_held(SQUARE)
+
+# expect-error(type, "key.unstable")
+const AROUND: i64 = default_around(ROUND)
+
+# TYPE-5: and in that of a field
+struct Kept<T> {
+    v: T
+    n: i64 = key<T>()
+}
+
+const KEPT: i64 = Kept<f64>(v: 1.5).n
+
+# expect-error(type, "key.unstable")
+const KEPT_KEY: i64 = Kept<Round>(v: ROUND).n
+
+test in_a_test {
+    assert [requires_key(1.5), requires_held(ROUND), default_held(ROUND)] == [0, 0, 0]
+    # expect-error(type, "key.unstable")
+    assert requires_key(ROUND) == 0
+    # expect-error(constraint, "requires.unmet")
+    assert requires_held(SQUARE) == 0
+    # expect-error(type, "key.unstable")
+    assert default_key(ROUND) == 0
+    # expect-error(constraint, "requires.unmet")
+    assert default_held(SQUARE) == 0
+}
+
+# GEN-8: a request that also has another fault, that leaves a callback to its
+# calls, and that leaves a parameter open
+const fn two_faults<T, ...Ts>(x: T, xs: tuple<...Ts>) -> i64 {
+    if T is Shape {
+        let p: Pair<...Ts>? = null
+        let s: set<T>? = null
+    }
+    return 0
+}
+
+const fn with_callback<T>(x: T, f: const fn(i64) -> i64) -> i64 {
+    if T is Shape { let s: set<T>? = null }
+    return f(0)
+}
+
+const fn two<T, U>(x: T, y: U) -> i64 {
+    if T is Shape { let s: set<T>? = null }
+    return 0
+}
+
+instantiate two_faults<f64, i64>
+
+instantiate with_callback<f64>
+
+instantiate two<f64, _>
+
+# expect-error(type, "key.unstable")
+instantiate two_faults<Round, i64>
+
+# expect-error(type, "key.unstable")
+instantiate with_callback<Round>
+
+# expect-error(type, "key.unstable")
+instantiate two<Round, _>
+
+instantiate inner_key<f64>
+
+# expect-error(type, "key.unstable")
+instantiate inner_key<Round>
+
+# expect-error(type, "key.unstable")
+instantiate around<Round>

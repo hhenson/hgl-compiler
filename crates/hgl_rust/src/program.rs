@@ -214,17 +214,16 @@ fn written_test(
             for (at, plan) in planned {
                 statements.push(*at);
                 let made = match plan {
+                    // ERR-1, TST-3: two statements on one line need distinct
+                    // keys. The driver maps each number back to its location.
                     Ok(plan) => {
-                        let place = place(lowered, module, *at);
-                        Writer::new(lowered, names, module).eval(index, plan, &place)
+                        Writer::new(lowered, names, module).eval(index, plan, statements.len())
                     }
                     Err(unwritten) => Piece::left_out(unwritten.at, refusal(unwritten)),
                 };
                 test.text.push_str(&made.text);
                 test.reach.uses.extend(made.reach.uses);
                 test.reach.broken = test.reach.broken.or(made.reach.broken);
-                // For the file's own `at`.
-                test.engine.insert("Place");
             }
         }
     }

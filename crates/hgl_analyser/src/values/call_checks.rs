@@ -160,7 +160,8 @@ impl<'a> Typer<'a> {
 
     /// MAP-9 gives a keyed map's callback a connection for the child's
     /// key. A `const` parameter needs a value known when the graph is
-    /// built (FN-1), before the keyed child starts.
+    /// built (FN-1), before the keyed child starts. A map of a function
+    /// that gives no result has none itself, and gives its key alike (MAP-10).
     fn keyed_map_key(&mut self, selected: &Selected) {
         let &Selected {
             module,
@@ -181,7 +182,7 @@ impl<'a> Typer<'a> {
             || Some(module) != self.env.program.core()
             || !matches!(
                 signature.result,
-                Some(Type::Dict { .. } | Type::List { size: None, .. })
+                None | Some(Type::Dict { .. } | Type::List { size: None, .. })
             )
         {
             return;

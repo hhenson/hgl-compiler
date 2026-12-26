@@ -14,20 +14,21 @@
 //!
 //! ```text
 //! start N             the test is about to run
-//! eval N LINE         a run of it begins, made by the statement at LINE
+//! eval N STATEMENT    a run begins at STATEMENT
 //! cell N TIME TEXT    the run's result published, TIME microseconds after its start
 //! ended N             the run stopped normally
 //! broke N CODE        the run failed, with its execution code, or `-`
 //! passed N            the test ran to its end
-//! failed N LINE TEXT  it failed in the statement at LINE
+//! failed N STATEMENT TEXT  it failed at STATEMENT
 //! unloaded N TEXT     the program has no test of that name
 //! ```
 //!
 //! `N` is the test's position among those named, from 0. The lines of the runs
 //! are written with `--record` only. Two things differ from hgraph's host:
 //!
-//! - `LINE` is a line of the HGL source, as [`Place`] has it, and not of the
-//!   generated file.
+//! - `STATEMENT` counts from one in each test. The driver maps it to
+//!   the HGL file, line and column, even for statements on the same line
+//!   (ERR-1, TST-3).
 //! - A test has no time limit here. The driver starts one that has a limit in
 //!   a process of its own, and ends that (TST-17).
 //!
@@ -46,7 +47,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Driver, FOREVER, Failure, Failures, NEVER, Next, Place, Plan, Run, Stored, Time, Wiring,
+    Driver, FOREVER, Failure, Failures, NEVER, Next, Plan, Run, Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -91,8 +92,8 @@ pub struct Running<'h> {
     results: &'h mut Results,
     /// The test's position among those named.
     number: usize,
-    /// The line of the statement under way, 0 before the first.
-    line: u32,
+    /// The statement under way, 0 before the first.
+    statement: usize,
     recording: bool,
 }
 
@@ -139,14 +140,14 @@ fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<
         let mut running = Running {
             results: &mut results,
             number,
-            line: 0,
+            statement: 0,
             recording,
         };
         // The engine reports a panic of a node as a failure. This is for one
         // in the test's own code or its wiring: the tests after it still run.
         // What the test had is dropped, so no half-made value is seen again.
         let ended = catch_unwind(AssertUnwindSafe(|| (test.body)(&mut running)));
-        let line = running.line;
+        let statement = running.statement;
         let failed = match ended {
             Ok(Ok(())) => None,
             Ok(Err(failures)) => Some(failures.to_string()),
@@ -154,7 +155,7 @@ fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<
         };
         results.say(&match failed {
             None => format!("passed {number}"),
-            Some(said) => format!("failed {number} {line} {}", escaped(&said)),
+            Some(said) => format!("failed {number} {statement} {}", escaped(&said)),
         });
     }
     if results.whole {
@@ -172,16 +173,17 @@ impl Results {
 }
 
 impl Running<'_> {
-    /// The statement `eval` at `at` (CEVAL-1): simulates the graph that `wire`
-    /// wires, from [`START`] until nothing is due. `T` is the type of its result,
-    /// and `()` where it has none. Panics where the result is of another type.
+    /// Runs the `eval` numbered `statement` in this test (CEVAL-1).
+    /// It simulates the graph that `wire` wires from [`START`] until nothing
+    /// is due before the exclusive end. `T` is the type of its result, and
+    /// `()` where it has none. Panics where the result is of another type.
     pub fn eval<T: Recorded>(
         &mut self,
-        at: Place,
+        statement: usize,
         wire: impl FnOnce(&mut Wiring),
     ) -> Result<(), Failures> {
-        self.line = at.line;
-        self.record("eval", &at.line.to_string());
+        self.statement = statement;
+        self.record("eval", &statement.to_string());
         let mut wiring = Wiring::new();
         wire(&mut wiring);
         let plan = Arc::new(wiring.plan());
@@ -209,11 +211,12 @@ impl Running<'_> {
     }
 }
 
-/// Simulates a graph from [`START`] until nothing is due. After each cycle,
-/// one that failed too, `cycled` gets the time since the start and the run: what
-/// the cycle published is there to read ([`published`]).
+/// Simulates a graph from [`START`] until nothing is due before `latest_end`.
+/// After each cycle, even one that failed, `cycled` gets the time since
+/// the start and the run with its publications ([`published`]).
 pub fn simulate(plan: &Arc<Plan>, mut cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
-    let mut run = Run::start(plan, START, FOREVER)?;
+    // CRUN-2, CRUN-3: even without a stated end, latest_end is exclusive.
+    let mut run = Run::start(plan, START, FOREVER - 1)?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
         // What a cycle published before it failed counts too.

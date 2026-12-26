@@ -73,6 +73,8 @@ mod losses;
 mod made;
 #[path = "emit/negative_indices.rs"]
 mod negative_indices;
+#[path = "emit/no_result_maps.rs"]
+mod no_result_maps;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
 #[path = "emit/omitted_defaults.rs"]

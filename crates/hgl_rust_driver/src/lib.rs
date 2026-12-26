@@ -248,14 +248,10 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
                     // their results files, which are numbered.
                     stem: test.module.clone(),
                     timeout: test.limit(),
-                    // The host gives lines of the HGL source.
-                    statements: test
-                        .statements
-                        .iter()
-                        .map(|at| {
-                            let start = sources.file(at.file).line_col(at.span.start);
-                            (start.line as usize, place(sources, *at))
-                        })
+                    // ERR-1, TST-3: the host numbers statements from one,
+                    // including those sharing an HGL source line.
+                    statements: (1..)
+                        .zip(test.statements.iter().map(|at| place(sources, *at)))
                         .collect(),
                 }),
             },

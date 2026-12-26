@@ -406,3 +406,52 @@ fn node(xs: list<i64>, base: i64) -> list<i64> => map(seen, xs, base)
     }
     assert!(matches!(call.what, Wired::Call { .. }));
 }
+
+const NO_RESULT: &str = r#"module m
+publish audit(event: i64)
+fn noted(key: str, value: i64) { when { debug_print("{} {}", key, value) } }
+const fn printed(value: i64) { debug_print("{}", value) }
+fn beside(all: dict<i64, i64>, value: i64?) { when valid([]) { debug_print("{}", valid(value)) } }
+fn by_key(items: dict<str, i64>) { map(noted, items) }
+fn by_position(items: list<i64>) { map(printed, items) }
+fn published(items: dict<str, i64>) { map(audit, items) }
+fn split_second(all: dict<i64, i64>, items: dict<str, i64>) { map(beside, all, items) }
+fn captured(items: dict<str, i64>, by: i64) { map(fn(value: i64) { noted("x", value * by) }, items) }
+"#;
+
+/// MAP-1, MAP-4, MAP-10, FN-14, SVC-51: a map of a function that gives no result
+/// is a statement. Its child gives nothing, and its form and key type come from
+/// the candidate and the first split dictionary, not from a result.
+#[test]
+fn a_map_with_no_result_is_a_statement() {
+    let program = program(&[("m.hgl", NO_RESULT)]);
+    for (graph, positional, sources) in [
+        ("by_key", false, "key split"),
+        ("by_position", true, "split"),
+        ("published", false, "split"),
+        ("split_second", false, "whole split"),
+        ("captured", false, "split captured"),
+    ] {
+        let run = At::new(&program, graph, 0).lower(0).steps;
+        let [.., Step::KeyedMap(map)] = run.as_slice() else {
+            panic!("{graph}: {run:?}")
+        };
+        assert!(map.gives.is_none(), "{graph}");
+        assert!(map.child.gives.is_empty(), "{graph}");
+        assert!(map.child.call().1.gives.is_none(), "{graph}");
+        assert_eq!(map.positional, positional, "{graph}");
+        let given: Vec<_> = map
+            .inputs
+            .iter()
+            .map(|input| match input.source {
+                MapSource::Key => "key",
+                MapSource::Split(_) => "split",
+                MapSource::Whole(_) => "whole",
+                MapSource::Configured(_) => "config",
+                MapSource::Captured(_) => "captured",
+            })
+            .collect();
+        assert_eq!(given.join(" "), sources, "{graph}");
+        assert_eq!(run.last().and_then(Step::temp).map(|temp| temp.0), None);
+    }
+}

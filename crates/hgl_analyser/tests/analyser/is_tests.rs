@@ -78,6 +78,63 @@ fn a_condition_selects_where_it_is_a_constant_expression() {
     );
 }
 
+/// GEN-7j, condition 2: the types written in a branch are judged where an
+/// instance selects it and not where it does not: a field's `requires` at any
+/// depth (GEN-3), a `signal` (TYPE-12), a spread pack (GEN-10), a key (TYPE-1,
+/// TYPE-14) and a delta (TYPE-16) (#3057).
+#[test]
+fn the_types_of_a_branch_are_judged_where_it_is_selected() {
+    as_annotated(
+        "is_tests.branches.hgl",
+        include_str!("fixtures/is_tests.branches.hgl"),
+    );
+}
+
+/// GEN-7j, condition 2: so they are however the instance is reached: by an
+/// operation that a `requires` states (GEN-16), a default (UNIT-8, TYPE-5) or an
+/// `instantiate` request (GEN-8) (#3057).
+#[test]
+fn the_types_of_a_branch_are_judged_however_the_instance_is_reached() {
+    as_annotated(
+        "is_tests.reached.hgl",
+        include_str!("fixtures/is_tests.reached.hgl"),
+    );
+}
+
+/// CTRL-16, GEN-7j: so they are where the instance's arguments alone select no
+/// branch: a condition that is no constant judges both, one on a pass judges
+/// what each pass selects, and a request takes its defaults (GEN-2d) (#3057).
+#[test]
+fn the_branches_of_an_undecided_condition_are_judged() {
+    as_annotated(
+        "is_tests.undecided.hgl",
+        include_str!("fixtures/is_tests.undecided.hgl"),
+    );
+}
+
+/// CTRL-15, CTRL-16: a condition that also names what a loop binds selects in a
+/// pass, which the walk of the instances does not follow yet (#3166): it judges
+/// the keys and the deltas of both branches (TYPE-1, TYPE-16), and does not read
+/// the body for them. So the members of a pack stand (GEN-10), and an argument
+/// that the body leaves out hides nothing (GEN-2d) (#3057).
+#[test]
+fn both_branches_are_judged_where_a_condition_names_a_loop() {
+    as_annotated(
+        "is_tests.loops.hgl",
+        include_str!("fixtures/is_tests.loops.hgl"),
+    );
+}
+
+/// UNIT-13, CTRL-16: a constant depends on what the selected branch reads, and
+/// on nothing in the other (#3057).
+#[test]
+fn a_constant_depends_on_the_selected_branch_alone() {
+    as_annotated(
+        "is_tests.cycles.hgl",
+        include_str!("fixtures/is_tests.cycles.hgl"),
+    );
+}
+
 /// UNIT-10: the names on either side are looked up as any are.
 #[test]
 fn a_test_looks_its_names_up() {

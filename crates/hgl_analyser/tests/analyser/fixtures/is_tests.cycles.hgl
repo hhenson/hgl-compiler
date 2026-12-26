@@ -1,0 +1,102 @@
+module is_tests.cycles
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Sized<const N: i64> { value: i64 }
+
+const ROUND: Round = Round(name: "r", radius: 1.0)
+
+const SQUARE: Square = Square(name: "s", side: 1.0)
+
+# UNIT-13, CTRL-16: a branch that is not selected reads nothing
+const OUT: i64 = if Round is Square { OUT } else { 1 }
+
+const OUT_ELSE: i64 = if Round is Shape { 1 } else { OUT_ELSE }
+
+const fn out() -> i64 {
+    if Round is Square { return BY_CALL }
+    return 1
+}
+
+const BY_CALL: i64 = out()
+
+const fn out_nested() -> i64 {
+    if Round is Square { if Round is Shape { return NESTED } }
+    return 1
+}
+
+const NESTED: i64 = out_nested()
+
+const fn out_size() -> i64 {
+    if Round is Square { let s: Sized<BY_SIZE>? = null }
+    return 1
+}
+
+const BY_SIZE: i64 = out_size()
+
+const fn by_default(x: i64 = if Round is Square { DEFAULTED } else { 1 }) -> i64 => x
+
+const DEFAULTED: i64 = by_default()
+
+const fn in_generic<T>(x: T) -> i64 {
+    if Round is Square { return GENERIC }
+    return 1
+}
+
+const GENERIC: i64 = in_generic(1)
+
+const fn by_instance<T>(x: T) -> i64 {
+    if T is Square { return INSTANCE_OUT }
+    return 1
+}
+
+const INSTANCE_OUT: i64 = by_instance(ROUND)
+
+# one that is selected does
+# expect-error(name, "constant.cycle")
+const IN: i64 = if Round is Shape { IN } else { 1 }
+
+const fn read() -> i64 {
+    if Round is Shape { return BY_READ }
+    return 1
+}
+
+# expect-error(name, "constant.cycle")
+const BY_READ: i64 = read()
+
+const fn read_nested() -> i64 {
+    if Round is Shape { if Round is Square { return 1 } else { return READ_NESTED } }
+    return 1
+}
+
+# expect-error(name, "constant.cycle")
+const READ_NESTED: i64 = read_nested()
+
+const fn read_size() -> i64 {
+    if Round is Shape { let s: Sized<READ_SIZE>? = null }
+    return 1
+}
+
+# expect-error(name, "constant.cycle")
+const READ_SIZE: i64 = read_size()
+
+# a condition that is no constant selects none
+const fn both(flag: bool) -> i64 {
+    if Round is Square && flag { return BOTH }
+    return 1
+}
+
+# expect-error(name, "constant.cycle")
+const BOTH: i64 = both(true)
+
+const fn selected_by_instance<T>(x: T) -> i64 {
+    if T is Square { return INSTANCE_IN }
+    return 1
+}
+
+# expect-error(name, "constant.cycle")
+const INSTANCE_IN: i64 = selected_by_instance(SQUARE)
