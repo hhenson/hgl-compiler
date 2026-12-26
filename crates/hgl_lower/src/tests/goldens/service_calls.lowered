@@ -763,3 +763,14 @@
               test_candidates: None,
               options: None,
             }
+=== nodes 2
+--- m node `silent` @0:827..833 line 24
+  keys#0: set<i64> Input
+  input #0 active valid
+  output dict<i64, i64>
+  when @0:874..882 valid [0]
+--- m node `quiet` @0:889..894 line 28
+  requests#0: dict<tuple<core::requestor_id, core::request_id>, i64> Input
+  input #0 active valid
+  output dict<tuple<core::requestor_id, core::request_id>, result<i64, error>>
+  when @0:1016..1024 valid [0]

@@ -9,6 +9,7 @@ mod build;
 mod clean;
 mod commands;
 mod debug_tests;
+mod inputs;
 mod plan;
 mod prepare;
 mod providers;
@@ -159,6 +160,8 @@ pub(super) struct BuildSession {
     cache: PathBuf,
     debug: bool,
     jobs: Option<String>,
+    /// Discovered paths for this invocation, including on a cache hit.
+    inputs: SourceTrees,
     /// The files of the program's providers as its key was made.
     files: Files,
 }
@@ -242,6 +245,7 @@ impl BuildSession {
             cache,
             debug,
             jobs,
+            inputs: SourceTrees::default(),
             files: Files::default(),
         })
     }
@@ -252,6 +256,7 @@ impl BuildSession {
         limits: LimitArgs,
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
+        self.inputs = sources.trees.clone();
         let key = Files::of(&sources.trees).and_then(|files| {
             self.files = files;
             stamp::key(
