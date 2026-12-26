@@ -33,7 +33,7 @@ use hgl_source::SourceMap;
 use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
-use build::{BuildPlan, Interrupt, Workspace, write_if_changed};
+use build::{BuildPlan, COMPILE_COMMANDS, Interrupt, Workspace, write_if_changed};
 use hgl_driver::cases::{Action, TestCase};
 use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
 use hgl_driver::progress::{self, Phase};
@@ -314,7 +314,7 @@ impl BuildSession {
     /// Exports compile commands from the manifest of this locked workspace.
     fn compile_commands(&self) -> Result<PathBuf, String> {
         let path = self.workspace.compile_commands(self.toolchain.ninja()?)?;
-        Stamp::record_optional(&self.workspace, &["compile_commands.json"])?;
+        Stamp::record_optional(&self.workspace, &[COMPILE_COMMANDS])?;
         Ok(path)
     }
 

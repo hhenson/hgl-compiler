@@ -5,9 +5,9 @@
 //! GraphBody, RunPlan --[Writer]--> Piece: Rust, what it reaches, what is left out
 //! ```
 //!
-//! A lifted call of a native candidate of core is a node of its own (FN-6). Its
-//! type stands in the function of the graph, before the first step: one for each
-//! such call in the source, however often a loop wires it.
+//! Each lifted call of a native candidate of core has its own Rust type in
+//! the graph function, however often a loop wires it. Equal calls share the
+//! first one's node when the graph is wired (FN-3, FN-6).
 //!
 //! It prints the steps that lowering gives, in their order, and decides
 //! nothing. It reads no expression and no callee of the typed tree: a value is
@@ -20,7 +20,6 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
-use hgl_analyser::hir::Cell;
 use hgl_analyser::{
     Argument, ConstantValue, DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type,
 };
@@ -30,9 +29,8 @@ use hgl_lower::body::GraphBody;
 use hgl_lower::each::{Each, Over};
 use hgl_lower::pieces::Reach;
 use hgl_lower::reasons::Reason;
-use hgl_lower::runs::{Given, Mode, Replayed, RunPlan, Trace};
 use hgl_lower::selection::{Form, Output, Step};
-use hgl_lower::simple::{self, Simple};
+use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
@@ -41,10 +39,7 @@ use crate::natives::{self, Node, Policy};
 use crate::program::place;
 use crate::{TARGET, codes};
 
-/// The last time that an `eval` can name, from its start at 1 us: the end of the year
-/// 9999 (TYPE-2). Replay times may lie past the run's exclusive end
-/// (CEVAL-2, CRUN-2). The test host limits which cycles run.
-const LAST_TIME: i64 = 253_402_300_799_999_998;
+mod test_body;
 
 /// What one function or one test is written as.
 #[derive(Default)]
@@ -164,135 +159,6 @@ impl<'a> Writer<'a> {
             self.nodes,
         );
         self.piece
-    }
-
-    /// The statement of test `test` of the module that makes the run `plan`
-    /// (TST-8, CEVAL-1). `statement` counts from one within that test.
-    pub(crate) fn eval(mut self, test: usize, plan: &RunPlan, statement: usize) -> Piece {
-        // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
-        // Lowering reports the second, and `hgl test` hears of it only here.
-        let services = &self.lowered.services;
-        if services.eval(self.module, test, plan.at).is_some()
-            || services.refused(plan.at).is_some()
-        {
-            self.decline(plan.at, "a run that reaches a service");
-        }
-        if plan.mode == Mode::RealTime {
-            self.decline(plan.at, "`run`");
-        }
-        if plan.bounds.configured() {
-            self.decline(plan.at, "the bounds of a run");
-        }
-        let mut wired = String::new();
-        for given in &plan.given {
-            let input = self.given(given, plan.at, &mut wired);
-            self.inputs.push(input);
-        }
-        match &plan.call {
-            Ok(run) => {
-                for step in &run.steps {
-                    wired.push_str(&self.step(step, plan.at, 3, false));
-                }
-                // CEVAL-1: the result is recorded. A target with none is a
-                // sink (TST-8).
-                if plan.record.is_some() {
-                    let result = self.operand(&run.result, plan.at);
-                    let _ = writeln!(wired, "{}wiring.result({result});", indent(3));
-                }
-            }
-            Err(unwritten) => self.refuse(unwritten),
-        }
-        let result = match &plan.record {
-            None => "()",
-            Some(record) => self.recorded(&record.ty, plan.at),
-        };
-        self.piece.text = format!(
-            "        test.eval::<{result}>({statement}, |wiring| {{\n{wired}        }})?;\n"
-        );
-        self.piece
-    }
-
-    /// One input of an `eval` at `at` (EXPR-2). A trace is wired in `wired`, and
-    /// its name given.
-    fn given(&mut self, given: &Given, at: Location, wired: &mut String) -> String {
-        match given {
-            Given::Replayed(replayed) => {
-                let name = names::input(self.inputs.len());
-                let replay = self.replay(replayed);
-                let _ = writeln!(wired, "{}let {name} = {replay};", indent(3));
-                name
-            }
-            // It is held to fail in its turn. What is written here cannot fail, so
-            // it stands where it is used.
-            Given::Held { value, .. } => self.operand(value, at),
-            _ => {
-                self.decline(at, "an unrecognized `eval` argument form");
-                String::new()
-            }
-        }
-    }
-
-    /// The engine's own `replay` of a trace written out (CEVAL-1, CEVAL-2). Core's
-    /// is not needed for it.
-    fn replay(&mut self, replayed: &Replayed) -> String {
-        let ty = self.scalar(&replayed.ty, replayed.at);
-        let cells = match &replayed.trace {
-            Trace::Cells(cells) => self.cells(cells),
-            _ => {
-                self.decline(replayed.at, "a trace that is not written out");
-                String::new()
-            }
-        };
-        format!("wiring.replay::<{ty}>(vec![{cells}])")
-    }
-
-    /// The time and the value of each publication of a trace. A `_` is none, and
-    /// the place of a cell is its time (TST-6), unless it has one (TST-7).
-    fn cells(&mut self, cells: &[Cell]) -> String {
-        let mut written = Vec::new();
-        for (place, cell) in (0..).zip(cells) {
-            let Some(published) = &cell.value else {
-                continue;
-            };
-            let time = match &cell.time {
-                None => place,
-                Some(time) => match simple::micros(time) {
-                    Some(micros) if micros <= LAST_TIME => micros,
-                    Some(_) => {
-                        self.decline(time.at, "a time of a trace past the year 9999");
-                        continue;
-                    }
-                    None => {
-                        self.decline(time.at, "a time of a trace that is no `duration` literal");
-                        continue;
-                    }
-                },
-            };
-            if cell.publication.is_delta() {
-                self.decline(published.at, "a delta in a trace");
-            }
-            let value = match simple::literal(published) {
-                Some(value) => self.value(Some(value), published.at),
-                None => {
-                    self.decline(published.at, "a cell of a trace that is no literal");
-                    continue;
-                }
-            };
-            written.push(format!("({time}, {value})"));
-        }
-        written.join(", ")
-    }
-
-    /// The Rust of the type of a result that is recorded, one whose text the test
-    /// host writes. That of an `f64` comes with slice V2.
-    fn recorded(&mut self, ty: &Type, at: Location) -> &'static str {
-        match ty {
-            Type::Scalar(Scalar::I64 | Scalar::Bool) => self.scalar(ty, at),
-            _ => {
-                self.decline(at, format!("the record of a result of type `{ty}`"));
-                "()"
-            }
-        }
     }
 
     /// The first form that is not written is the one reported.
@@ -540,9 +406,9 @@ impl<'a> Writer<'a> {
             });
         let selected = policy.map_or(Policy::None, |(_, _, selected)| selected);
         let result = signature.result.as_ref().map(Type::to_string);
-        let Some(native) = candidates
-            .find(|native| native.policy == selected && Some(native.result) == result.as_deref())
-        else {
+        let Some((row, native)) = candidates.find(|(_, native)| {
+            native.policy == selected && Some(native.result) == result.as_deref()
+        }) else {
             if let Some((option, member, _)) = policy {
                 let option = match member {
                     Some(member) => format!("`{option}: .{member}`"),
@@ -633,7 +499,7 @@ impl<'a> Writer<'a> {
         // ERR-17.3, ERR-17.5: the native node fails at the lifted operation.
         let place = place(self.lowered, self.module, lifted.at);
         self.nodes.push_str(&node.text(native, result, &ty, &place));
-        node.wired(&ty)
+        node.wired(&ty, row)
     }
 
     /// A connection by its name, or an ordinary value. `at` is the step's.

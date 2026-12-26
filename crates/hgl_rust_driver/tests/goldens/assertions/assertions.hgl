@@ -1,0 +1,13 @@
+module checks
+# eval-run: compiler, 3 tests: compare both targets' records and mismatch locations
+fn pass(x: i64) -> i64 => x
+fn divides(x: i64) -> i64 => 12 // x
+
+test matches { assert eval pass(x: [1, _, 3]) == [1, _, 3] }
+test differs {
+    assert eval pass(x: [1, _, 3]) == [1, _, 4]
+    eval pass([99])
+}
+test raised {
+    assert raises("numeric.division_by_zero") { eval divides(x: [1, 0]) }
+}

@@ -207,7 +207,7 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
         // field of an atomic struct is.
         ExprKind::Index { base, index }
             if matches!(&base.ty, Type::Tuple(_))
-                || matches!(&base.ty, Type::Atomic(payload) if matches!(**payload, Type::Tuple(_))) =>
+                || matches!(base.ty.omission_removed(), Type::Atomic(payload) if matches!(**payload, Type::Tuple(_))) =>
         {
             let ExprKind::Literal(Value::Int(position)) = index.kind else {
                 return None;
@@ -299,7 +299,7 @@ impl Builder<'_, '_> {
             if !base.is_connection() {
                 return None;
             }
-            let follow = match &base.ty {
+            let follow = match base.ty.omission_removed() {
                 Type::Dict { .. } => Some(Follow::Key),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
                 Type::List { size, .. }
@@ -339,7 +339,9 @@ impl Builder<'_, '_> {
         Some(self.push(
             value.at,
             Wired::Child {
-                parent: base.ty.clone(),
+                // TYPE-14: select from the published type. Omission only
+                // determines whether the input or field must be supplied.
+                parent: base.ty.omission_removed().clone(),
                 of,
                 by: Box::new(by),
             },
@@ -492,6 +494,7 @@ impl Builder<'_, '_> {
     pub(super) fn rebound_place(
         &mut self,
         place: &Expr,
+        root_ty: &Type,
         compound: bool,
         value: &Expr,
         at: Location,
@@ -504,7 +507,7 @@ impl Builder<'_, '_> {
                 parents.push(parent.ty.clone());
                 base = parent;
             }
-            if !matches!(base.kind, ExprKind::Local(_) | ExprKind::Narrowed(_)) {
+            if base.local_read().is_none() {
                 // Writes through a live index, an unsized list or a
                 // dictionary are unsupported.
                 self.save_parents.clear();
@@ -541,14 +544,13 @@ impl Builder<'_, '_> {
         let mut part = self.connection(value, &place.ty);
         if !parents.is_empty() && self.save_parents.is_empty() {
             parents.reverse();
-            let ty = &place.place_root().ty;
             return self.push(
                 at,
                 Wired::Made {
-                    ty: ty.clone(),
+                    ty: root_ty.clone(),
                     parts: Box::new(Parts::Compound { parents, part }),
                 },
-                ty,
+                root_ty,
                 false,
             );
         }
@@ -563,7 +565,7 @@ impl Builder<'_, '_> {
                 member: leaf,
             });
             let updated = self.replace(at, &parent.ty, replacement, part);
-            if matches!(parent.kind, ExprKind::Local(_) | ExprKind::Narrowed(_)) {
+            if parent.local_read().is_some() {
                 return updated;
             }
             // A selected parent such as items[i] can itself be refused.
@@ -572,7 +574,7 @@ impl Builder<'_, '_> {
         }
         self.replace(
             at,
-            &place.place_root().ty,
+            root_ty,
             Err(Unwritten::new(at, &reasons::WIRE_PLACE)),
             part,
         )

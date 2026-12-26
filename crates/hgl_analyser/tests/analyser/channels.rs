@@ -847,6 +847,650 @@ adaptor within{fast: bool} serves heard {
     );
 }
 
+/// SVC-13 item 2, CTRL-6 and CTRL-15: only incomplete coverage leaves
+/// room for a default or an unmatched selector.
+#[test]
+fn ordinary_switch_coverage_decides_which_calls_are_guaranteed() {
+    channels(
+        r#"adaptor both{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case true: sink(1)
+        case false: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor fallback{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case true: sink(1)
+        default: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor once{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case true: sink(1)
+        case false: sink(2)
+    }
+}
+adaptor partial{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast { case true: sink(1) }
+    sink(3)
+}
+enum Side { buy, sell }
+adaptor covered{side: Side} serves heard {
+    heard = quiet<i64>(1)
+    switch side {
+        case .buy: sink(1)
+        case .sell: sink(2)
+        default: wire(wire(1))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// SVC-13 item 2, CTRL-1 and CTRL-13: an ordinary condition composes
+/// just the chosen arm. A temporal condition composes both (SVC-40).
+#[test]
+fn ordinary_if_counts_only_the_selected_arm() {
+    channels(
+        r#"adaptor dead serves heard {
+    heard = if false { wire(wire(1)) } else { wire(2) }
+}
+adaptor live serves heard {
+    heard = if true { wire(wire(1)) } else { wire(2) } #! local:type/channel.call SVC-13
+}
+adaptor selected serves heard {
+    heard = if false { 1 } else { wire(2) }
+    let more = wire(3) #! local:type/channel.call SVC-13
+}
+adaptor temporal serves heard {
+    heard = if open() { wire(wire(1)) } else { 2 } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// SVC-13 item 2, CTRL-6 and CTRL-15: a known selector chooses by
+/// resolved label value, falling back to the default only on a miss.
+#[test]
+fn ordinary_switch_counts_only_the_selected_case() {
+    channels(
+        r#"adaptor skipped serves heard {
+    heard = quiet<i64>(1)
+    switch false {
+        case true: wire(wire(1))
+        case false: wire(2)
+    }
+}
+adaptor matched serves heard {
+    heard = quiet<i64>(1)
+    switch 2 {
+        case 1: wire(wire(1))
+        case 1 + 1: sink(2)
+        default: wire(wire(3))
+    }
+    sink(4) #! local:type/channel.call SVC-13
+}
+adaptor missed serves heard {
+    heard = quiet<i64>(1)
+    switch "b" {
+        case "a": wire(wire(1))
+        default: wire(wire(2)) #! local:type/channel.call SVC-13
+    }
+}
+"#,
+    );
+}
+
+/// EXPR-6, SVC-13 item 2: an ordinary short circuit can skip a site.
+/// A connection composes both operands (FN-3).
+#[test]
+fn ordinary_short_circuits_skip_only_the_unreached_operand() {
+    channels(
+        r#"adaptor shorted serves heard {
+    heard = quiet<i64>(1)
+    if (true || { sink(1)
+        false }) { sink(2) }
+}
+adaptor skipped serves heard {
+    heard = quiet<i64>(1)
+    if (false && { sink(1)
+        true }) { sink(2) }
+    sink(3)
+}
+adaptor reached serves heard {
+    heard = quiet<i64>(1)
+    if (true && { sink(1)
+        true }) { }
+    sink(2) #! local:type/channel.call SVC-13
+}
+adaptor maybe{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if (fast || { sink(1)
+        false }) { }
+    sink(2)
+}
+adaptor live serves heard {
+    heard = quiet<i64>(1)
+    if (true || { sink(1)
+        open() }) { }
+    sink(2) #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// CTRL-6, GEN-7 I8, SVC-13 item 2: every valid instance covers both
+/// values. A single label of a two-member enum still leaves a choice.
+#[test]
+fn ordinary_switch_excludes_a_default_unreachable_in_every_instance() {
+    channels(
+        r#"feed keyed<const Key: bool>() -> i64
+adaptor choice<const Key: bool>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case Key: sink(1)
+        case !Key: sink(2)
+        default: wire(wire(1))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor single<const Key: bool>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case Key: sink(1)
+        case !Key: sink(2)
+        default: wire(wire(1))
+    }
+}
+enum Side { buy, sell }
+adaptor partial{side: Side} serves heard {
+    heard = quiet<i64>(1)
+    switch side {
+        case .buy: sink(1)
+        default: wire(wire(1)) #! local:type/channel.call SVC-13
+    }
+    sink(3)
+}
+"#,
+    );
+}
+
+/// EXPR-3, CTRL-1, CTRL-15, SVC-13 item 2: a known ordinary let can
+/// select an arm. A configuration input stays unknown and a connection
+/// still composes both arms (SVC-40).
+#[test]
+fn ordinary_choices_follow_known_immutable_bindings() {
+    channels(
+        r#"adaptor dead serves heard {
+    let off = false
+    heard = if off { wire(wire(1)) } else { wire(2) }
+}
+adaptor selected serves heard {
+    heard = quiet<i64>(1)
+    let on = true
+    switch on { case true: sink(1) }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor unknown{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    let on = fast
+    switch on { case true: sink(1) }
+    sink(3)
+}
+adaptor changed serves heard {
+    var on = true
+    on = false
+    heard = if on { wire(1) } else { 2 }
+    let more = wire(3)
+}
+adaptor temporal serves heard {
+    let on = open()
+    heard = if on { wire(1) } else { wire(2) } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// UNIT-13, CTRL-6, GEN-7 I8: a declaration leaves a generic label
+/// unresolved. Placement follows each shared constant only once.
+#[test]
+fn ordinary_switch_with_shared_constants_waits_for_placement() {
+    let mut text = String::from("const C0: i64 = 1\n");
+    for n in 0..40 {
+        text.push_str(&format!("const C{}: i64 = C{n} + C{n}\n", n + 1));
+    }
+    text.push_str(
+        r#"feed keyed<const Key: i64>() -> i64
+adaptor deep<const Key: i64> serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch 0 { case C40 + Key: sink(1) }
+}
+adaptor coverage<const Key: i64>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case C40 + Key == 0: sink(1)
+        default: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+const fn placed<const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case C40 + Key: return 1
+        case 1099511627777: return 2
+        default: return 0
+    }
+}
+test repeated { assert placed<1>(0) == 0 } #! type/switch.duplicate_label CTRL-6
+"#,
+    );
+    channels(&text);
+}
+
+/// EXPR-6, EXPR-20, SVC-13 item 2: either value of the unknown prefix
+/// stops before the last operand when the next operand is decisive.
+#[test]
+fn ordinary_chains_stop_after_a_decisive_operand() {
+    channels(
+        r#"adaptor stopped{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if (fast || true || { wire(wire(1))
+        false }) { }
+    if (fast && false && { wire(wire(2))
+        true }) { }
+}
+adaptor possible{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if (fast || false || { wire(wire(1)) #! local:type/channel.call SVC-13
+        false }) { }
+    if (fast && true && { wire(wire(2)) #! local:type/channel.call SVC-13
+        true }) { }
+}
+adaptor temporal serves heard {
+    heard = quiet<i64>(1)
+    if (open() || true || { wire(wire(1)) #! local:type/channel.call SVC-13
+        false }) { }
+}
+"#,
+    );
+}
+
+/// CTRL-10, CTRL-15, SVC-13 item 2: the tail sees its block's lets
+/// in a condition, an initializer and a selector.
+#[test]
+fn ordinary_choices_read_block_results_in_scope() {
+    channels(
+        r#"adaptor direct serves heard {
+    heard = if ({ let off = false
+        off }) { wire(wire(1)) } else { wire(2) }
+}
+adaptor saved serves heard {
+    let flag = { let off = false
+        off }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+adaptor chosen serves heard {
+    heard = quiet<i64>(1)
+    switch ({ let on = true
+        on }) {
+        case true: sink(1)
+        default: wire(wire(2))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// CTRL-6, EXPR-13, SVC-13 item 2: the selected candidate's configuration
+/// contributes to the label. Only the zero offset matches.
+#[test]
+fn ordinary_switch_respects_a_configured_label() {
+    channels(
+        r#"impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset
+adaptor shifted serves heard {
+    heard = quiet<i64>(1)
+    switch 0 {
+        case 0 +{offset: 1} 0: sink(1)
+        default: wire(2)
+    }
+    sink(2)
+}
+adaptor matched serves heard {
+    heard = quiet<i64>(1)
+    switch 0 {
+        case 0 +{offset: 0} 0: sink(1)
+        default: wire(2)
+    }
+    sink(2) #! local:type/channel.call SVC-13
+}
+const fn placed<const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case Key +{offset: 1} 0: return 1
+        case 0: return 2
+        default: return 0
+    }
+}
+test distinct { assert placed<0>(0) == 2 }
+"#,
+    );
+    // An opaque call inside a candidate must not be replaced by arithmetic.
+    channels(
+        r#"const fn shift(offset: i64) -> i64 => offset + 1
+impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + shift(offset)
+adaptor opaque serves heard {
+    heard = quiet<i64>(1)
+    switch 0 {
+        case 0 +{offset: 0} 0: sink(1)
+        default: wire(2)
+    }
+    sink(2)
+}
+"#,
+    );
+}
+
+/// CTRL-6, GEN-7 I8: placement compares a configured label by the
+/// implementation's result, including when it repeats another label.
+#[test]
+fn configured_labels_are_checked_for_duplicates_after_placement() {
+    channels(
+        r#"impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset
+const fn placed<const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case Key +{offset: 0} 0: return 1
+        case 0: return 2
+        default: return 0
+    }
+}
+test repeated { assert placed<0>(0) == 2 } #! type/switch.duplicate_label CTRL-6
+test distinct { assert placed<1>(0) == 2 }
+"#,
+    );
+}
+
+/// CTRL-6, SVC-13 item 2: the same configured label counts towards
+/// coverage with or without a default.
+#[test]
+fn configured_labels_count_towards_switch_coverage() {
+    channels(
+        r#"impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+adaptor both{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case 0 =={forced: true} 0: sink(1)
+        case false: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor covered{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case 0 =={forced: true} 0: sink(1)
+        case false: sink(2)
+        default: wire(wire(1))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor partial{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case 0 =={forced: true} 0: sink(1)
+        default: wire(wire(1)) #! local:type/channel.call SVC-13
+    }
+    sink(3)
+}
+"#,
+    );
+}
+
+/// CTRL-10, EXPR-6/20, SVC-13 item 2: selected arms and block tails
+/// give their results to the enclosing expression.
+#[test]
+fn ordinary_choices_use_nested_results() {
+    channels(
+        r#"adaptor skipped{fast: bool} serves heard {
+    let flag = if true { let off = false
+        off } else { true }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+    if !({ let on = true
+        on }) { sink(1)
+        sink(2) }
+    if ({ fast || true } || { sink(1)
+        sink(2)
+        false }) { }
+}
+adaptor reached{fast: bool} serves heard {
+    let flag = if true { let on = true
+        on } else { false }
+    heard = if flag { wire(wire(1)) } else { wire(2) } #! local:type/channel.call SVC-13
+    if ({ fast || false } || { sink(1)
+        sink(2) #! local:type/channel.call SVC-13
+        false }) { }
+}
+"#,
+    );
+}
+
+/// UNIT-12, CTRL-11, SVC-13 item 2: a case binds in the surrounding
+/// block. A definite binding can select a subsequent ordinary branch.
+#[test]
+fn ordinary_switch_keeps_definite_bindings() {
+    channels(
+        r#"adaptor skipped serves heard {
+    switch 0 { default: let flag = false }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+adaptor reached serves heard {
+    switch 0 { default: let flag = true }
+    heard = if flag { wire(wire(1)) } else { wire(2) } #! local:type/channel.call SVC-13
+}
+enum Only { one }
+adaptor selected serves heard {
+    switch Only.one { case .one: let flag = false }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+adaptor definite{fast: bool} serves heard {
+    switch fast { default: let flag = false }
+    heard = if flag { wire(wire(1)) } else { wire(2) }
+}
+"#,
+    );
+}
+
+/// CTRL-6, GEN-7 I8, SVC-13: a resolved case mentioning Key covers
+/// just one value. The default is reachable and sink is optional.
+#[test]
+fn configured_labels_count_once_when_a_generic_operand_is_skipped() {
+    channels(
+        r#"impl const fn eq_(lhs: bool, rhs: bool, forced: bool) -> bool => forced
+feed keyed<const Key: bool>() -> i64
+adaptor partial<const Key: bool>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case (true || Key) =={forced: true} false: sink(1)
+        default: wire(wire(1)) #! local:type/channel.call SVC-13
+    }
+    sink(3)
+}
+adaptor optional<const Key: bool>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case (true || Key) =={forced: true} false: sink(1)
+        default: wire(2)
+    }
+    sink(3)
+}
+"#,
+    );
+}
+
+/// CTRL-6, GEN-7 I8: a reread adaptor checks configured labels at bind.
+#[test]
+fn configured_labels_are_checked_when_an_adaptor_is_reread() {
+    channels(
+        r#"impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+feed keyed<const Key: i64>() -> i64
+adaptor choice<const Key: i64>{fast: bool} serves keyed<Key> {
+    keyed = quiet<i64>(1)
+    switch fast {
+        case Key =={forced: true} 0: sink(1)
+        case true: sink(2)
+    }
+}
+test repeated {
+    bind choice<0>{fast: true} #! type/switch.duplicate_label CTRL-6
+}
+"#,
+    );
+}
+
+/// CTRL-6, CTRL-11, GEN-7 I8: the same values decide coverage and
+/// duplicates when the instance rereads a function's return paths.
+#[test]
+fn configured_labels_decide_return_coverage_on_reread() {
+    channels(
+        r#"impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+const fn placed<const Key: i64, const Force: bool>(fast: bool) -> i64 {
+    switch fast {
+        case Key =={forced: Force} 0: return 1
+        case true: return 2
+    }
+}
+test covered { assert placed<0, false>(true) == 2 }
+test repeated { assert placed<0, true>(true) == 2 } #! type/switch.duplicate_label CTRL-6
+"#,
+    );
+}
+
+/// EXPR-6/20, CTRL-10, UNIT-12, SVC-13: builtin operators consume
+/// ordinary results while preserving each operand's composed sites.
+#[test]
+fn ordinary_operators_use_nested_results() {
+    channels(
+        r#"adaptor wrapped{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if !(fast || true) { wire(wire(1)) }
+    if !(if true { let off = false
+        off } else { true }) { sink(1) } else { wire(wire(1)) }
+    if !({ switch 0 { default: let on = true }
+        on }) { wire(wire(1)) }
+    if (fast && false) == true { wire(wire(1)) }
+    if (if true { let one = 1
+        one } else { 2 }) + 1 == 3 { wire(wire(1)) }
+    sink(2) #! local:type/channel.call SVC-13
+}
+adaptor reached{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if !(fast || false) { wire(wire(1)) } #! local:type/channel.call SVC-13
+    if !(if true { let on = true
+        on } else { false }) { } else { wire(wire(1)) } #! local:type/channel.call SVC-13
+    if !(fast || true) { } else { sink(1) }
+    sink(2) #! local:type/channel.call SVC-13
+}
+adaptor evaluated{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if !({ switch 0 { default: let off = false }
+        off }) { wire(wire(1)) } #! local:type/channel.call SVC-13
+    if (fast && true) == true { wire(wire(1)) } #! local:type/channel.call SVC-13
+    if (fast == ({ sink(1)
+        true })) { }
+    sink(2) #! local:type/channel.call SVC-13
+}
+adaptor temporal serves heard {
+    heard = quiet<i64>(1)
+    if !(open() || true) { wire(wire(1)) } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// CTRL-6, FN-7: declaration checks see a same-module implementation
+/// even before its written definition and without any call to the function.
+#[test]
+fn configured_labels_decide_coverage_and_duplicates_at_declaration() {
+    channels(
+        r#"const fn covered(fast: bool) -> i64 {
+    switch fast {
+        case 0 =={forced: false} 0: return 1
+        case true: return 2
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+const fn repeated(fast: bool) -> i64 {
+    switch fast {
+        case 0 =={forced: true} 0: return 1
+        case true: return 2 #! type/switch.duplicate_label CTRL-6
+        default: return 3
+    }
+}
+"#,
+    );
+}
+
+/// CTRL-6, GEN-7 I8: a builtin consumes a configured result on reread
+/// (coverage) and when placing a body that has a returning default.
+#[test]
+fn configured_labels_inside_builtin_operators() {
+    channels(
+        r#"impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+const fn reread<const Key: i64, const Force: bool>(fast: bool) -> i64 {
+    switch fast {
+        case !(Key =={forced: Force} 0): return 1
+        case false: return 2
+    }
+}
+const fn placed<const Key: i64, const Force: bool>(fast: bool) -> i64 {
+    switch fast {
+        case (Key =={forced: Force} 0) == false: return 1
+        case false: return 2
+        default: return 3
+    }
+}
+test distinct {
+    assert reread<0, false>(true) == 1
+    assert placed<0, false>(true) == 1
+}
+test repeated {
+    assert reread<0, true>(true) == 1 #! type/switch.duplicate_label CTRL-6
+    assert placed<0, true>(true) == 1 #! type/switch.duplicate_label CTRL-6
+}
+"#,
+    );
+}
+
+/// EXPR-6, EXPR-7, SVC-13: projecting a known entry keeps the result
+/// of the ordinary expression that computed it.
+#[test]
+fn ordinary_projections_use_nested_results() {
+    channels(
+        r#"struct Flag { on: bool }
+adaptor skipped{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if [fast || true][0] { } else { wire(wire(1)) }
+    if Flag(on: fast && false).on { wire(wire(1)) }
+    let settings: dict<str, bool> = ["set": fast || true]
+    if settings["set"] { } else { wire(wire(1)) }
+    let flags = [fast || true]
+    if flags[0] { } else { wire(wire(1)) }
+    if ([{ sink(1)
+        fast || true }][0]) { sink(2) } #! local:type/channel.call SVC-13
+}
+adaptor possible{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    if [fast || false][0] { } else { wire(wire(1)) } #! local:type/channel.call SVC-13
+    if Flag(on: fast && true).on { wire(wire(1)) } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
 // ---- The receiving forms (SVC-16) ----
 
 /// The table of SVC-16: `atomic<list<delta<R>>>` for `burst`, and R for

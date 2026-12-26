@@ -345,6 +345,10 @@ export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
     audit_names<...Ts>(row.cells)
 ```
 
+The last cell holds the amount in minor units. Writing the tuple,
+index and result types on `getitem_` checks that the cell at position
+two is an `i64` ([GEN-8][generics], [GEN-19][generics]).
+
 ```hgl
 test an_audit_row_is_held_in_a_struct {
     let before = Money(currency: "GBP", minor: 150)
@@ -353,7 +357,7 @@ test an_audit_row_is_held_in_a_struct {
         cells: (changed_fields(before, after), after.currency, after.minor),
     )
     assert audit_names(row.cells) == "minor;"
-    assert row.cells[2] == 250
+    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
 }
 ```
@@ -404,6 +408,15 @@ const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
 /** Measure the change from a chosen reading to the latest one. */
 const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
+```
+
+The `reading` helper uses one module constant for the conversion policy
+in both the requirement and the call ([GEN-16][generics]).
+
+```hgl
+const STRICT: InvalidPolicy = .fail
+const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
+    convert<f64>{invalid: STRICT}(value)
 ```
 
 An amount can carry its currency in its type, as a `const` argument that
@@ -599,7 +612,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:205 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:211 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money

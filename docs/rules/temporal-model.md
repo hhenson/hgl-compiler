@@ -21,6 +21,7 @@ analyser: partial
 
 lowering: partial
 
+- Hook values read whole locals by index, including their contextual failure checks (#3556).
 - Says which values are read whole only where all valid: a struct with a field, a tuple, a fixed list (`hgl_lower::types::read_whole_all_valid`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -83,6 +84,7 @@ analyser: partial
 lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
+- Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
 - Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
@@ -259,6 +261,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+- A window exposes the latest arrival during the cycle, including a null.
+  Emitted publications and pass-through remain open.
 
 ## TIME-8
 
@@ -314,7 +318,11 @@ analyser: partial
 
 lowering: partial
 
+- `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
+  distinguish endpoints from payloads, and identifies optional reads under admission
+  and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -333,6 +341,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
+- The window ring reports validity and readiness by count or span.
+  Emitted endpoint queries remain open.
 
 ## TIME-10
 

@@ -213,44 +213,36 @@ impl Family for Scheduling {
         value: &Expr,
     ) -> Option<String> {
         match &value.kind {
-            // TIME-9, TIME-11: read the cause saved on entry, even
-            // after a handler changes an input's activity.
-            ExprKind::Endpoint {
-                operation: EndpointOperation::Scheduled,
-                ..
-            } => {
-                let context = emitter.temporal.as_ref()?;
-                (context.kind == Kind::Hook(Hook::When) && context.timer.is_some())
-                    .then(|| TIMER_WOKE.to_string())
-            }
-            // TIME-3: "In that handler's body `modified([])`, as a bool, is
-            // true ... Elsewhere ... it is true in a cycle where no temporal
-            // input was modified".
-            ExprKind::Endpoint {
-                operation: EndpointOperation::Modified,
-                inputs: Some(inputs),
-            } if inputs.is_empty() => {
+            ExprKind::Endpoint { operation, inputs } => {
                 let context = emitter.temporal.as_ref()?;
                 if context.kind != Kind::Hook(Hook::When) {
                     return None;
                 }
-                if context.selected_empty {
-                    return Some("true".to_string());
+                match operation {
+                    // TIME-9, TIME-11. Use the wake saved on entry.
+                    EndpointOperation::Scheduled if context.timer.is_some() => {
+                        Some(TIMER_WOKE.to_string())
+                    }
+                    // TIME-3. Lowering already replaced the question with
+                    // true inside the handler selected by modified([]).
+                    EndpointOperation::Modified if inputs.as_ref().is_some_and(Vec::is_empty) => {
+                        let modified: Vec<String> = (0..scope.body.locals.len())
+                            .filter(|&local| emitter.role(local) == Role::Input)
+                            .map(|local| {
+                                format!(
+                                    "::{}::fn_modified({})",
+                                    runtime::NAMESPACE,
+                                    scope.local(local)
+                                )
+                            })
+                            .collect();
+                        Some(match modified.as_slice() {
+                            [] => "true".to_string(),
+                            _ => format!("!({})", modified.join(" || ")),
+                        })
+                    }
+                    _ => None,
                 }
-                let modified: Vec<String> = (0..scope.body.locals.len())
-                    .filter(|&local| emitter.role(local) == Role::Input)
-                    .map(|local| {
-                        format!(
-                            "::{}::fn_modified({})",
-                            runtime::NAMESPACE,
-                            scope.local(local)
-                        )
-                    })
-                    .collect();
-                Some(match modified.as_slice() {
-                    [] => "true".to_string(),
-                    _ => format!("!({})", modified.join(" || ")),
-                })
             }
             // SOURCE-1, TIME-8: a capability a source's body injects, lent
             // to it for the resumption it is read in.

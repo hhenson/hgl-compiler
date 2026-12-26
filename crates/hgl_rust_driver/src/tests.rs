@@ -88,6 +88,20 @@ impl Checked {
         (sources, prepared)
     }
 
+    /// Check and transpile a single module in the test's scratch directory.
+    fn from_source(directory: &Path, source: &str) -> Self {
+        let file = directory.join("m.hgl");
+        fs::write(&file, source).unwrap();
+        let arguments = arguments(&file, &directory.join("w"));
+        let (sources, prepared) = Self::prepare(&arguments);
+        Self {
+            output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
+            report: prepared.report,
+            sources,
+            arguments,
+        }
+    }
+
     /// The hand-made program, to be built in `keep`.
     fn new(keep: &Path) -> Self {
         let arguments = arguments(&golden().join("hgl"), keep);
@@ -263,7 +277,7 @@ fn the_manifests_name_every_package_and_its_place() {
             "# Written by the hgl compiler. Do not edit.\n\n\
              [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0+{digest}\"\nedition = \"2024\"\n\
              rust-version = \"{}\"\npublish = false\n\n\
-             [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\n",
+             [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\nhgl_value_rules = {{ path = \"../../runtime/value_rules\" }}\n",
             hgl_rust::runtime::OLDEST_RUST
         )
     );

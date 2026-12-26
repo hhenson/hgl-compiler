@@ -203,6 +203,11 @@ test concrete {
         "::std::optional<::hglrt::tuple_delta_t<::std::tuple<::hgraph::Str, ::hglrt::held_t<Ts_p_>...>, ::hgraph::Str, ::hglrt::delta_t<Ts_p_>...>>"
     ), "{types}");
     let module = text_of("modules/mod-demo-pack_struct.cpp");
+    // EXPR-7, GEN-10: the two expanded cells follow Row's fixed cell.
+    assert!(
+        module.contains("::hglrt::tuple_position<2>((row_hgl).cells_hgl)"),
+        "{module}"
+    );
     assert!(
         module.contains("Row_hgl<::hgraph::Str, ::hgraph::Int>"),
         "{module}"
