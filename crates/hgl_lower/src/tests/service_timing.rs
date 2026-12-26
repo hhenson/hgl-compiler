@@ -519,12 +519,13 @@ fn down(x: i64, y: i64, const left: i64, const keep: bool, const turn: bool) -> 
 /// Both calls use tag 2. Only the direct path has tag 0 active when
 /// tag 2 calls it. The optional return to tag 3 joins the whole group.
 #[track_caller]
-fn recursive_orders(unused: &str, back: &str, base: &str) {
+fn recursive_orders(warm: &str, unused: &str, back: &str, base: &str) {
     let down = "const fn clear(var n: i64) { n = 0 }
 fn down(x: i64, y: i64, const left: i64, const tag: i64) -> i64 {
     if tag == 3 {
         let e = x
         let n = left
+        WARM
         FIRST
         SECOND
         return z
@@ -537,7 +538,10 @@ fn down(x: i64, y: i64, const left: i64, const tag: i64) -> i64 {
     BASE
 }
 ";
-    let helpers = down.replace("BACK", back).replace("BASE", base);
+    let helpers = down
+        .replace("WARM", warm)
+        .replace("BACK", back)
+        .replace("BASE", base);
     let direct = "let z = down(e, y, n, 0)";
     for (first, second) in [(unused, direct), (direct, unused)] {
         let helpers = helpers.replace("FIRST", first).replace("SECOND", second);
@@ -567,8 +571,16 @@ fn recursive_calls_keep_their_outer_loop_room() {
     return v";
     let unused = "for j in 0..<33 { let unused = down(e, y, n, 1) }";
     for back in ["", BACK] {
-        recursive_orders(unused, back, base);
+        recursive_orders("", unused, back, base);
     }
+    // A nested call reads tag 2, whose own answer depends on tag 0.
+    let nested = "if left == 1 {
+            var w = x
+            for i in 0..<2 { w = down(x, y, left - 1, 4) }
+            return w
+        }";
+    let base = format!("if tag == 4 {{ return down(x, y, left, 2) }}\n    {base}");
+    recursive_orders("", unused, nested, &base);
 }
 
 /// SVC-39, FN-15: at the same loop budget, only the direct path can
@@ -581,7 +593,16 @@ fn recursive_calls_keep_their_outer_depth() {
     }
     if tag < 17 { return down(x, y, left, tag + 1) }
     return if tag == 17 { x } else { y }";
-    recursive_orders("let unused = down(e, y, n, 1)", BACK, base);
+    let unused = "let unused = down(e, y, n, 1)";
+    recursive_orders("", unused, BACK, base);
+    // Tag 4 has already lost the known base case at depth 4 when
+    // the unused path first calls it from tag 0 at the same depth.
+    let primed = format!(
+        "if tag == 20 || tag == 21 {{ return down(x, y, left, tag + 1) }}
+    if tag == 22 {{ return down(x, y, left, 4) }}
+    {base}"
+    );
+    recursive_orders("let warm = down(x, y, left, 20)", unused, "", &primed);
 }
 
 /// One SVC-39 walk of `client`, counting body walks, edge visits and
@@ -662,6 +683,52 @@ fn unknown_recursion_shares_the_fixed_point() {
     check_client(&client, &fan(13), true);
 }
 
+/// SVC-39, FN-15: recursive calls with both 1024 and 512 passes
+/// agree on x, whichever tags are active.
+#[test]
+fn recursive_fans_share_answers_across_loop_budgets() {
+    let client = fan_client("n");
+    for tags in [4, 6] {
+        let source = fan(tags);
+        let (head, arms) = source.split_once("    switch").unwrap();
+        let switch = format!("    switch{}", arms.strip_suffix("}\n").unwrap());
+        let helpers =
+            format!("{head}    if n == 42 {{ for i in 0..<2 {{\n{switch}    }} }}\n{switch}}}\n");
+        let walks = work(&client, &helpers).0;
+        assert!(walks <= 4 * (1 + tags * tags), "{tags} tags, {walks} walks");
+        check_client(&client, &helpers, true);
+        // Even if the base can choose a different source, the choice
+        // itself is independent of the callbacks and their budgets.
+        let conditional = helpers.replace("return x }", "return if n == 1 { x } else { 0 } }");
+        let walks = work(&client, &conditional).0;
+        assert!(walks <= 6 * (1 + tags * tags), "{tags} tags, {walks} walks");
+    }
+}
+
+/// SVC-39, FN-15: reaching the depth limit while recording a node
+/// input does not make the order of the tags part of its answer.
+#[test]
+fn primed_fans_share_answers_across_depths() {
+    let client = "    var n = 0
+    clear(n)
+    let e = echo_sent()
+    let warm = fan(e, n, n, 100)
+    return ask(fan(e, n, n, 0)).request";
+    for tags in [4, 6] {
+        let helpers = fan(tags).replace(
+            "if left == 0 { return x }",
+            "if tag >= 100 && tag < 114 { return fan(x, left, n, tag + 1) }
+    if left == 0 { return x + 1 }",
+        );
+        let walks = work(client, &helpers).0;
+        assert!(
+            walks <= 2 * (17 + tags + tags * tags),
+            "{tags} tags, {walks} walks"
+        );
+        check_client(client, &helpers, true);
+    }
+}
+
 /// A shared graph with `count` distinct children.
 fn wrapper(count: usize) -> String {
     let mut helpers = String::new();
@@ -692,11 +759,11 @@ fn repeated_calls_share_reachability() {
             check_client(&client, &helpers, true);
             edges
         };
-        // Each graph records one edge to wrap, one per child and one
-        // extra per interleaved direct call. No edge needs a second visit.
+        // One edge to wrap, one per child and one extra per interleaved
+        // direct call. No edge needs a second visit.
         let per_child = if interleaved { 2 } else { 1 };
         for count in [8, 16] {
-            assert_eq!(visits(count), 2 * (1 + count * per_child));
+            assert_eq!(visits(count), 1 + count * per_child);
         }
     }
 }
@@ -714,12 +781,16 @@ fn tagged_callers_share_downstream_storage() {
             }
         }
         client += "    return ask(b0).request";
-        let (walks, _, entries) = work(&client, &helpers);
+        let (walks, visits, entries) = work(&client, &helpers);
+        assert_eq!(visits, 3 * count);
         assert_eq!(walks, 2 * count + 2);
         entries
     };
-    let (small, large) = (retained(8), retained(16));
-    assert!(large <= 2 * small, "{small} then {large}");
+    let (small, medium, large) = (retained(8), retained(16), retained(32));
+    assert!(
+        medium <= 2 * small && large <= 2 * medium,
+        "{small}, {medium}, {large}"
+    );
 }
 
 /// SVC-39, FN-15: the warm calls form a cycle of bodies. With warm
@@ -757,15 +828,63 @@ fn a_warm_chain_shares_its_acyclic_suffixes() {
     assert_eq!((walks(4), walks(8)), (11, 19));
 }
 
+/// SVC-39: the leaf tags can never call back to the outer tag,
+/// even though the same body has already run with fewer passes.
+#[test]
+fn repeated_hits_share_a_tagged_wrappers_search() {
+    let visits = |count: usize, limited: bool, interleaved: bool| {
+        let client = "    let e = echo_sent()
+    for j in 0..<2 { let unused = wrap(e, y, 0) }
+    return ask(wrap(e, y, 0)).request";
+        let mut helpers = String::from("fn wrap(x: i64, y: i64, const tag: i64) -> i64 {\n");
+        for tag in [0, 1] {
+            helpers.push_str(&format!("    if tag == {tag} {{\n"));
+            for i in 0..count {
+                let child = if tag == 0 { 1 } else { i + 2 };
+                helpers.push_str(&format!("        let a{i} = wrap(x, y, {child})\n"));
+                if tag == 0 && interleaved {
+                    helpers.push_str(&format!("        let b{i} = wrap(x, y, {})\n", i + 2));
+                }
+            }
+            helpers += "    }\n";
+        }
+        // Leave a conditional answer at 512 passes to force a search
+        // when the outer tag is entered with the whole budget.
+        if limited {
+            helpers += "    if tag == 0 {
+        var v = x
+        for i in 0..<513 { if i == 512 { v = y } }
+        return v
+    }\n";
+        }
+        helpers += "    return x\n}\n";
+        work(client, &helpers).1
+    };
+    for (limited, interleaved) in [(false, false), (true, false), (true, true)] {
+        let small = visits(8, limited, interleaved);
+        let large = visits(16, limited, interleaved);
+        assert!(large <= 2 * small, "{small} then {large}");
+    }
+}
+
 /// SVC-39: adding calls to previously visited children of a shared
 /// graph must not rescan every parent of that graph for each child.
 #[test]
 fn a_hub_adds_children_without_rescanning_all_parents() {
-    let visits = |count: usize| {
-        let mut helpers = String::from("fn leaf(x: i64) -> i64 => x\n");
+    let visits = |count: usize, shared: bool| {
+        let mut helpers = String::from("fn leaf(x: i64) -> i64 {\n");
+        if shared {
+            for i in 0..count {
+                helpers.push_str(&format!("    let a{i} = id{i}(x)\n"));
+            }
+        }
+        helpers += "    return x\n}\n";
         let mut hub = String::from("fn hub(x: i64, const visit: bool) -> i64 {\n    if visit {\n");
         let mut client = String::from("    let e = echo_sent()\n");
         for i in 0..count {
+            if shared {
+                helpers.push_str(&format!("fn id{i}(x: i64) -> i64 => x\n"));
+            }
             helpers.push_str(&format!("fn via{i}(x: i64) -> i64 => hub(x, false)\n"));
             helpers.push_str(&format!("fn child{i}(x: i64) -> i64 => leaf(x)\n"));
             hub.push_str(&format!("        let c{i} = child{i}(x)\n"));
@@ -778,8 +897,10 @@ fn a_hub_adds_children_without_rescanning_all_parents() {
         client += "    return ask(hub(e, true)).request";
         work(&client, &helpers).1
     };
-    let (small, large) = (visits(8), visits(16));
-    assert!(large <= 2 * small, "{small} then {large}");
+    for shared in [false, true] {
+        let (small, large) = (visits(8, shared), visits(16, shared));
+        assert!(large <= 2 * small, "{small} then {large}");
+    }
 }
 
 /// SVC-39: the first run leaves a finished walk of `two`. Neither call
