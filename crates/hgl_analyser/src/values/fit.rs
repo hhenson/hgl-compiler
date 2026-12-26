@@ -1693,31 +1693,32 @@ pub(super) fn possible_template(expected: &FunctionType, actual: &FunctionType) 
 }
 
 fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: bool) -> bool {
-    let depends_on_pack = |ty: &Type| {
-        ty.any_part(
-            &|part| matches!(part, Type::PackMember { .. } | Type::Expansion { .. }),
-            &|_| false,
-        )
-    };
     let fits = |left: &Type, right: &Type| {
         if possible {
-            depends_on_pack(left) || depends_on_pack(right) || same_type(left, right) != Some(false)
+            same_type(left, right) != Some(false)
         } else {
             agree(left, right)
         }
     };
-    // Before specialization only the fixed prefix has known positions.
-    let pack = possible
-        && actual
+    // FN-17b, FN-8: an open suffix can supply more inputs, but
+    // even an empty pack leaves every fixed input before it.
+    let fixed = || {
+        actual
             .ordinary_parameters()
-            .any(|p| p.declared().is_some_and(|p| p.pack.is_some()));
+            .take_while(|p| !possible || p.declared().is_none_or(|p| p.pack.is_none()))
+    };
+    let count = fixed().count();
+    let arity = if possible && count < actual.ordinary_parameters().count() {
+        expected.named_pack.is_some() || count <= expected.parameters.len()
+    } else {
+        takes_input_count(expected, count)
+    };
     (!expected.value || actual.value)
-        && (pack || takes_input_count(expected, actual.ordinary_parameters().count()))
+        && arity
         && (actual.named_pack.is_none() || expected.named_pack.is_some())
         && expected
             .ordinary_parameters()
-            .zip(actual.ordinary_parameters())
-            .take_while(|(_, p)| !pack || p.declared().is_none_or(|p| p.pack.is_none()))
+            .zip(fixed())
             .all(|(input, parameter)| {
                 parameter.declared().is_none_or(plain_parameter)
                     && input

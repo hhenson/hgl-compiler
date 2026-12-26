@@ -19,7 +19,7 @@ use super::call_terms::{
 };
 use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
-use super::inference::{ExplicitGenerics, mentions, settle_tuple_inputs, tuple_pack_bindings};
+use super::inference::{ReferenceBindings, mentions, settle_tuple_inputs, tuple_pack_bindings};
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::Asking;
@@ -30,8 +30,8 @@ use crate::declared::{same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
 use crate::program::{Declaration, OperatorRef, REQUEST_TIMEOUT, Role};
 use crate::types::{
-    Argument, CallArguments, Detail, FunctionParameter, FunctionType, GenericKind,
-    GenericParameter, Pack, Parameter, Signature, Type,
+    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack,
+    Parameter, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -890,26 +890,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// Read written generic arguments once, before any dependent readings.
-    fn reference_bindings(
-        &mut self,
-        node: &SourceUse,
-        name: &TokenSite,
-        signature: &Signature,
-    ) -> Option<ReferenceBindings<'a>> {
-        let written = self.call_arguments_at(node.owner, node.used);
-        // FN-17, ERR-9: a rejected specialization has no arguments
-        // to bind. Do not retry it as a bare function reference.
-        if !node.bare_function() && written.is_none() {
-            return None;
-        }
-        let explicit = self.explicit_generics(name, signature, node, written)?;
-        (!explicit.faulty).then_some(ReferenceBindings {
-            specified: written,
-            explicit,
-        })
-    }
-
     /// Resolve the generic arguments shared by function and operator
     /// references, with any written arguments taking precedence (FN-17).
     fn reference_arguments(
@@ -1417,12 +1397,6 @@ struct OperatorReference<'a> {
     generics: Vec<Argument>,
     defaulted: Vec<usize>,
     among: Option<Vec<Type>>,
-}
-
-/// The source and raw arguments shared across trials of a reference.
-struct ReferenceBindings<'a> {
-    specified: Option<&'a CallArguments>,
-    explicit: ExplicitGenerics<'a>,
 }
 
 /// Generic arguments from a function reference before candidate selection (FN-17).

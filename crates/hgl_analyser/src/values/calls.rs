@@ -28,8 +28,8 @@ use super::fit::{
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
-    infer_from_place, may_widen, mentions, pack_bounds, revisit_tuple_inputs, tuple_pack_bindings,
-    widenable_parameter, widening_input,
+    infer_from_place, known_arguments, may_widen, mentions, pack_bounds, revisit_tuple_inputs,
+    tuple_pack_bindings, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, settle_type};
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
@@ -1646,7 +1646,7 @@ impl<'a> Typer<'a> {
             call.kind = ExprKind::Unread;
             return true;
         }
-        self.infer_settled_callbacks(signature, &supplied, &mut found);
+        self.infer_settled_callbacks(signature, &supplied, &mut found, &packs);
         if pending || values.is_some() {
             let before = self.results.diagnostics.len();
             // GEN-10: only new captures, and those whose width was
@@ -1844,7 +1844,12 @@ impl<'a> Typer<'a> {
         signature: &Signature,
         supplied: &[Supplied<'_>],
         found: &mut [Option<Argument>],
+        packs: &[hir::TypePackArgument],
     ) {
+        if found.iter().all(Option::is_some) {
+            return;
+        }
+        let pack_types = PackTypes::new(&signature.generics, packs);
         // FN-17d, GEN-12: a later result can supply an earlier input.
         // Each further pass must have fewer undecided parameters.
         let missing = |values: &[Option<Argument>]| values.iter().filter(|v| v.is_none()).count();
@@ -1868,9 +1873,16 @@ impl<'a> Typer<'a> {
                 {
                     self.index_instance_locals();
                     let previous = self.replay_facts(source);
+                    // GEN-10: the scalar table holds only a placeholder
+                    // for each pack. Expand settled sequences before the
+                    // callback trial, keeping its result pattern for inference.
+                    let projected = (!packs.is_empty()).then(|| {
+                        let map = known_arguments(&signature.generics, found, None);
+                        pack_types.project_known(pattern, &map, &[]).0
+                    });
                     self.infer_function_argument(
                         &node,
-                        pattern,
+                        projected.as_ref().unwrap_or(pattern),
                         &signature.generics,
                         found,
                         false,
@@ -2324,12 +2336,7 @@ impl<'a> Typer<'a> {
             .filter(|(generic, argument)| is_pack(generic) && argument.is_none())
             .map(|(generic, _)| generic.at)
             .collect();
-        let known: Vec<_> = generics
-            .iter()
-            .zip(found)
-            .filter(|(generic, _)| !is_pack(generic))
-            .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
-            .collect();
+        let known = known_arguments(generics, found, None);
         let pack_types = PackTypes::new(generics, packs);
         self.index_instance_locals();
         // FN-17: these positions count only the written arguments.
@@ -2357,7 +2364,7 @@ impl<'a> Typer<'a> {
                 // FN-17d: settled inputs can select the callback while
                 // the result it would supply is still unknown.
                 let unknown = Argument::Type(Type::Unknown);
-                let map = super::inference::known_arguments(generics, found, &unknown);
+                let map = known_arguments(generics, found, Some(&unknown));
                 pack_types.project_known(&parameter.ty, &map, &open).0
             } else if type_pack(parameter, generics).is_some() {
                 Type::Unknown
@@ -2459,7 +2466,7 @@ impl<'a> Typer<'a> {
             return;
         };
         if self.infer_settled_inputs(signature, &supplied, listed, &mut found) {
-            self.infer_settled_callbacks(signature, &supplied, &mut found);
+            self.infer_settled_callbacks(signature, &supplied, &mut found, type_packs);
         }
         let own: Vec<_> = signature
             .generics

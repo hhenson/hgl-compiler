@@ -722,66 +722,115 @@ fn late_graph_uncalled_callback() {
     let named = "const fn ap<P, R>(f: const fn(item: P) -> R, x: P) -> R => f(item: x)";
     let use_gid = "let y = ap(gid, chosen)\nreturn 0";
     let mismatch = ["m.hgl:9:12 type/type.mismatch FN-17"];
-    for (extra, declaration, call, expected) in [
+    let written = "native const fn gid<V, U>(x: U) -> V\n";
+    let returned = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    for (extra, declaration, chosen, call, expected) in [
         (
             "",
             positional,
+            "1",
             "return ap(true, chosen)",
             &["m.hgl:8:11 type/function.argument FN-17"][..],
         ),
         (
             "const fn two<U>(a: U, b: U) -> U => a\n",
             positional,
+            "1",
             "return ap(two, chosen)",
-            &["m.hgl:9:11 type/type.mismatch FN-17"],
+            &returned,
         ),
         (
             "const fn gid<U>(other: U) -> U => other\n",
             named,
+            "1",
             use_gid,
             &mismatch,
         ),
         (
             "const fn gid<U>(item: U) -> U => item\n",
             named,
+            "1",
             use_gid,
             &NONE,
         ),
         (
             "fn gid<U>(x: U) -> U => x\n",
             positional,
+            "1",
             use_gid,
             &mismatch,
         ),
         (
             "const fn gid<U>{const n: i64}(x: U) -> U => x\n",
             positional,
+            "1",
             use_gid,
             &["m.hgl:9:12 type/type.mismatch FN-18"],
         ),
         (
             "const fn gid<U>(x: U) -> str => \"\"\n",
             positional,
+            "1",
             "return ap(gid, chosen)",
-            &["m.hgl:9:11 type/type.mismatch FN-17"],
+            &returned,
         ),
         (
             "const fn gid<U>(x: U) -> U => x\n",
             positional,
+            "1",
             use_gid,
             &NONE,
         ),
         (
             "const fn gid<U>{const n: i64 = 1}(x: U) -> U => x\n",
             positional,
+            "1",
             use_gid,
+            &NONE,
+        ),
+        // FN-17b: even an empty pack leaves the two fixed inputs.
+        (
+            "const fn two<U>(a: U, b: U, rest: ...i64) -> U => a\n",
+            positional,
+            "1",
+            "return ap(two, chosen)",
+            &returned,
+        ),
+        // GEN-8, FN-17d: the template supplies only the unwritten suffix.
+        (
+            written,
+            positional,
+            "1",
+            "return ap(gid<str>, chosen)",
+            &returned,
+        ),
+        (
+            written,
+            positional,
+            "1",
+            "return ap(gid<i64>, chosen)",
+            &NONE,
+        ),
+        // GEN-17b: only the element depends on the pack.
+        (
+            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
+            positional,
+            "(1,)",
+            "return ap(gid, chosen)",
+            &returned,
+        ),
+        (
+            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
+            positional,
+            "(1,)",
+            "return ap(gid, chosen)",
             &NONE,
         ),
     ] {
         let checked = late(&format!(
             "{extra}{declaration}\n\
              fn wrapper<T>(const input: T) -> i64 {{\n\
-                 let chosen = if predicate(input) {{ 1 }}\n\
+                 let chosen = if predicate(input) {{ {chosen} }}\n\
                  {call}\n\
              }}\n"
         ));
@@ -792,6 +841,32 @@ fn late_graph_uncalled_callback() {
             checked.report
         );
     }
+}
+
+/// GEN-2, GEN-10, FN-17d: a settled tuple pack supplies the operator's
+/// second input before the callback gives the call its result.
+#[test]
+fn late_graph_tuple_pack_callback() {
+    let check = |types: &str, tag: &str| {
+        late_graph(
+            &format!(
+                "operator pick_pair<A, B, C>(x: A, tag: B) -> C\n\
+                 impl const fn pick_pair(x: i64, tag: tuple<{types}>) -> i64 => x\n\
+                 const fn pair_call<P, R, ...Ts>(tag: tuple<...Ts>, cb: const fn(P, tuple<...Ts>) -> R, x: P) -> R => cb(x, tag)"
+            ),
+            "i64",
+            &format!("let y = pair_call({tag}, pick_pair, chosen)\nreturn y"),
+        )
+    };
+    settled_graph(&check("i64", "(1,)"));
+    settled_graph(&check("i64, bool", "(1, true)"));
+    let bad = check("i64", "(true,)");
+    assert_eq!(
+        bad.summary(),
+        ["m.hgl:13:23 type/type.mismatch FN-17"],
+        "{}",
+        bad.report
+    );
 }
 
 /// FN-17d, GEN-2, GEN-12: neg_ gives add_ its second input, so its

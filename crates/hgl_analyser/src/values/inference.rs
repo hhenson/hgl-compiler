@@ -1060,6 +1060,26 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Read written generic arguments once, before any dependent readings.
+    pub(super) fn reference_bindings(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        signature: &Signature,
+    ) -> Option<ReferenceBindings<'a>> {
+        let written = self.call_arguments_at(node.owner, node.used);
+        // FN-17, ERR-9: a rejected specialization has no arguments
+        // to bind. Do not retry it as a bare function reference.
+        if !node.bare_function() && written.is_none() {
+            return None;
+        }
+        let explicit = self.explicit_generics(name, signature, node, written)?;
+        (!explicit.faulty).then_some(ReferenceBindings {
+            specified: written,
+            explicit,
+        })
+    }
+
     /// Separate explicitly written generic arguments from the types of
     /// a positional pack (GEN-8, GEN-14, and the owner's ruling on #336).
     /// Named packs get their types from the named arguments they capture.
@@ -2490,7 +2510,7 @@ impl<'a> Typer<'a> {
         let mut packs = CallPacks::default();
         if let Some(callable) = places.callable {
             let unresolved = Argument::Type(Type::Unknown);
-            let map = known_arguments(generics, found, &unresolved);
+            let map = known_arguments(generics, found, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, given.dependent_pack),
@@ -2781,7 +2801,7 @@ impl<'a> Typer<'a> {
             own,
             type_packs,
             pack_types: PackTypes::new(generics, type_packs),
-            map: known_arguments(generics, &learned.found, &unresolved),
+            map: known_arguments(generics, &learned.found, Some(&unresolved)),
             unfound,
             awaited,
             open_packs,
@@ -3296,6 +3316,31 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// FN-17a: both the declaration check and the final reading
+    /// select the same operator or function before binding a prefix.
+    pub(super) fn named_callback(&self, node: &SourceUse, value: bool) -> Option<(usize, usize)> {
+        let (module, declarations) = self.named_declarations(node)?;
+        let kind = |index: usize| self.env.program.modules[module].declarations[index].kind;
+        let find = |role| {
+            declarations
+                .iter()
+                .copied()
+                .find(|&index| kind(index).role() == Some(role))
+        };
+        let index = declarations
+            .iter()
+            .copied()
+            .find(|&index| kind(index) == DeclarationKind::Operator)
+            .or_else(|| {
+                if value {
+                    find(Role::Value).or_else(|| find(Role::Temporal))
+                } else {
+                    find(Role::Temporal).or_else(|| find(Role::Value))
+                }
+            })?;
+        Some((module, index))
+    }
+
     /// FN-17b, FN-17d.5: the template can supply missing generic
     /// arguments, including those after a written operator prefix.
     /// Check the fixed parts of its signature now (GEN-7a D1).
@@ -3307,44 +3352,62 @@ impl<'a> Typer<'a> {
         if !node.is_name() && !node.reference() {
             return false;
         }
-        let Some((module, declarations)) = self.named_declarations(&node) else {
+        let Some((module, declaration)) = self.named_callback(&node, template.value) else {
             return false;
         };
         let unit = &self.env.program.modules[module];
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            return false;
+        };
+        let kind = unit.declarations[declaration].kind;
         let written = self
             .env
             .call_of(node.owner, node.used)
             .map_or(0, |call| call.arguments.len());
-        let targets = declarations.iter().filter_map(|&index| {
-            let Detail::Callable(signature) = &unit.details[index] else {
-                return None;
-            };
-            let kind = unit.declarations[index].kind;
-            (kind == DeclarationKind::Operator || signature.generics.len() > written)
-                .then_some((kind, signature))
-        });
-        let mut mismatch = None;
-        for (kind, signature) in targets {
-            // An operator takes its phase from the selected candidate.
-            let value = kind
-                .role()
-                .map_or(template.value, |role| role == Role::Value);
-            let actual = super::fit::function_type(signature, value);
-            let missing = super::fit::missing_callback_configuration(signature, None);
-            if missing.is_none() && super::fit::possible_template(template, &actual) {
-                return true;
-            }
-            mismatch = Some((actual, missing));
+        if kind != DeclarationKind::Operator && signature.generics.len() <= written {
+            return false;
         }
-        if let Some((actual, missing)) = mismatch {
-            if let Some(parameter) = missing {
-                self.callback_configuration(node.at(), parameter);
-            } else {
-                self.template_mismatch(node.at(), template, &actual);
-            }
+        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+            self.callback_configuration(node.at(), parameter);
             return true;
         }
-        false
+        let Some(name) = node.name() else {
+            return false;
+        };
+        let Some(bindings) = self.reference_bindings(&node, &name, signature) else {
+            return true;
+        };
+        // GEN-8, GEN-17b: substitute the written prefix. Project each
+        // input and result separately so a pack of unknown width in
+        // one does not erase the fixed structure of another.
+        let fixed = &bindings.explicit.fixed;
+        let packs = bindings.explicit.pack.as_slice();
+        let types = PackTypes::new(&signature.generics, packs);
+        let open: Vec<_> = signature
+            .generics
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| {
+                matches!(g.kind, GenericKind::Pack { .. })
+                    && !packs.iter().any(|p| p.parameter == *i)
+            })
+            .map(|(_, g)| g.at)
+            .collect();
+        let map = known_arguments(&signature.generics, fixed, None);
+        let project = |ty: &Type| types.project_known(ty, &map, &open).0;
+        // An operator takes its phase from the selected candidate.
+        let value = kind
+            .role()
+            .map_or(template.value, |role| role == Role::Value);
+        let mut actual = super::fit::function_type(signature, value);
+        for parameter in &mut actual.parameters {
+            *parameter.ty_mut() = project(parameter.ty());
+        }
+        actual.result = crate::declared::bind_result(signature.result.as_ref(), &map).map(project);
+        if !super::fit::possible_template(template, &actual) {
+            self.template_mismatch(node.at(), template, &actual);
+        }
+        true
     }
 
     /// FN-17, GEN-8: a function given bare takes its input types from the
@@ -3979,6 +4042,14 @@ fn field_needs_argument_place(node: &SourceUse) -> bool {
     written_null(&tail) || tail.implied() || tail.empty_collection()
 }
 
+/// The source and raw arguments shared across trials of a reference.
+pub(super) struct ReferenceBindings<'a> {
+    /// The arguments at the written reference, when present.
+    pub(super) specified: Option<&'a CallArguments>,
+    /// Each argument at the generic parameter it supplies.
+    pub(super) explicit: ExplicitGenerics<'a>,
+}
+
 /// Explicit arguments to ordinary generics and to the positional type
 /// pack, which has no single type (GEN-8, GEN-10).
 pub(super) struct ExplicitGenerics<'a> {
@@ -4454,18 +4525,18 @@ fn unfound(generics: &[GenericParameter], found: &[Option<Argument>]) -> Vec<Loc
         .collect()
 }
 
-/// What each generic parameter that is no pack stands for: `unresolved`
-/// for one nothing is `found` for.
+/// GEN-2: substitute known scalar arguments. An undecided parameter
+/// keeps its name for further inference unless given a placeholder.
 pub(super) fn known_arguments<'r>(
     generics: &[GenericParameter],
     found: &'r [Option<Argument>],
-    unresolved: &'r Argument,
+    unresolved: Option<&'r Argument>,
 ) -> Vec<(Location, &'r Argument)> {
     generics
         .iter()
         .zip(found)
         .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|(generic, argument)| (generic.at, argument.as_ref().unwrap_or(unresolved)))
+        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref().or(unresolved)?)))
         .collect()
 }
 
