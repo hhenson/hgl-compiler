@@ -12,6 +12,7 @@ use crate::emit::expressions::null_only;
 use crate::emit::names::{self, identifier};
 use crate::emit::reasons;
 use crate::emit::statements::Scope;
+use crate::emit::types::cpp_type;
 use crate::runtime;
 
 use super::collection_of;
@@ -100,8 +101,7 @@ impl Emitter<'_> {
             };
             let is_null = matches!(argument.value.kind, ExprKind::Literal(Value::Null));
             let Some((text, wrapped_ty)) = self.adapt_struct_field(
-                &value.ty,
-                one_field,
+                one_field && written.ty == ty,
                 &field_types[slot],
                 &argument.value.ty,
                 is_null,
@@ -143,7 +143,8 @@ impl Emitter<'_> {
                         return "0".to_string();
                     };
                     self.expanding.push(key);
-                    let made = self.field_default(&value.ty, one_field, &default, field_type);
+                    let made =
+                        self.field_default(one_field.then_some(ty.as_str()), &default, field_type);
                     self.expanding.pop();
                     let Some(made) = made else {
                         return "0".to_string();
@@ -200,8 +201,7 @@ impl Emitter<'_> {
     /// Empty collections and null also have the field type available here.
     fn field_default(
         &mut self,
-        struct_ty: &Type,
-        one_field: bool,
+        one_field_cpp: Option<&str>,
         value: &DefaultValue<'_>,
         field_type: &Type,
     ) -> Option<String> {
@@ -221,31 +221,31 @@ impl Emitter<'_> {
             return Some("::std::nullopt".to_string());
         }
         let written = self.write_default(value)?;
-        let (written, _) = self.adapt_struct_field(
-            struct_ty, one_field, field_type, &value.ty, false, value.at, written,
-        )?;
+        let same_cpp = one_field_cpp
+            .is_some_and(|outer| cpp_type(self.program, &value.ty).as_deref() == Some(outer));
+        let (written, _) =
+            self.adapt_struct_field(same_cpp, field_type, &value.ty, false, value.at, written)?;
         Some(written)
     }
 
-    /// Adapts a C++ expression `text` of HGL type `arg_ty` for a field of
-    /// `struct_ty` whose HGL type is `field_type`.
+    /// Adapts the expression `text` of HGL type `arg_ty` for `field_type`.
     ///
     /// - TYPE-6, TYPE-4, TYPE-3: delegates `::hglrt::recursive<P>` fields to
     ///   [`Emitter::adapt_recursive_field`].
     /// - TYPE-4, TYPE-5, TYPE-8 (#3172): for a non-recursive one-field
     ///   aggregate (such as `struct BoxAny { item: any }` or
     ///   `struct OptAny { item: any? = null }`), wraps an argument of the
-    ///   struct's own value type in the field's C++ type so C++
+    ///   same C++ type as the struct (`same_cpp`) in the field's type so C++
     ///   `[dcl.init.list]/3.2` aggregate-initialises the field instead of
     ///   invoking the struct's copy/move constructor.
+    ///   TYPE-9 can erase an atomic inside a generic argument when spelling
+    ///   the C++ type, even when the HGL types differ (#3293).
     ///
     /// Returns `(text, Some(cpp_ty))` when wrapped so [`Emitter::made_in_order`]
     /// holds the temporary by value as `cpp_ty`.
-    #[allow(clippy::too_many_arguments)]
     fn adapt_struct_field(
         &mut self,
-        struct_ty: &Type,
-        one_field: bool,
+        same_cpp: bool,
         field_type: &Type,
         arg_ty: &Type,
         is_null_literal: bool,
@@ -255,10 +255,7 @@ impl Emitter<'_> {
         if recursive_payload(self.program, field_type).is_some() {
             return self.adapt_recursive_field(field_type, arg_ty, is_null_literal, at, text);
         }
-        if !one_field || is_null_literal {
-            return Some((text, None));
-        }
-        if *value_type(arg_ty) == *value_type(struct_ty) {
+        if same_cpp && !is_null_literal {
             let field_cpp = self.written_type(field_type, at)?;
             return Some((format!("{field_cpp}{{{text}}}"), Some(field_cpp)));
         }

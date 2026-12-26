@@ -168,6 +168,8 @@ hgraph: partial
 
 - The capture emits the original failure event. The child stays live for later work, with its state.
   Start and stop failures escape; re-raising preserves the first provenance.
+- An input reader that missed an evaluation can still observe the loss of
+  a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
 - Left: The captured part does not end. Its nodes are to stop in the cycle of
   the failure, and the next tick of an input is to start a new part with fresh
   state (conditions 1 and 3); `capture{restart: false}` starts none
