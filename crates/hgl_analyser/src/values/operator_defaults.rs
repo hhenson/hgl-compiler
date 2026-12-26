@@ -25,6 +25,7 @@ use crate::hir::{
     self, Body, Callee, ConfigurationRead, DefaultExpr, Expr, ExprKind, Value, walk_statements_mut,
 };
 use crate::program::{Module, Program};
+use crate::program_tables::{Entry, Obligation};
 use crate::types::{Argument, Detail, FieldRef, GenericKind, Parameter, Signature, Type};
 use crate::{codes, error};
 
@@ -266,14 +267,14 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
         program: &Program,
         body: &Body,
         has_default: &dyn Fn((usize, usize)) -> bool,
+        deferred: &[Obligation],
     ) -> bool {
         let mut found = false;
         hir::walk_statements(&body.statements, &mut |value| {
             if found {
                 return;
             }
-            // Calls and FN-17 references select the same defaults. An
-            // unread callback first names its candidate in the instance.
+            // Calls and FN-17 references select the same defaults.
             found = match crate::instance_set::called_or_referenced(value) {
                 Some(Callee::Required {
                     configuration: Some(_),
@@ -285,8 +286,19 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
                     module,
                     declaration,
                     ..
-                }) => has_default(*operator) || has_default((*module, *declaration)),
-                Some(Callee::Anonymous(function)) => in_body(program, &function.body, has_default),
+                }) => {
+                    // GEN-7e, FN-18: the final candidate may introduce a
+                    // default even if the provisional candidate has none.
+                    has_default(*operator)
+                        || has_default((*module, *declaration))
+                        || matches!(value.kind, ExprKind::StaticCallable(_))
+                            && deferred.iter().any(|item| {
+                                item.entry == Entry::Select && contains_location(value.at, item.at)
+                            })
+                }
+                Some(Callee::Anonymous(function)) => {
+                    in_body(program, &function.body, has_default, deferred)
+                }
                 Some(Callee::Unread) => matches!(value.kind, ExprKind::StaticCallable(_)),
                 Some(callee) => callee.declaration().is_some_and(has_default),
                 None => {
@@ -298,7 +310,14 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
         });
         found
     }
-    in_body(program, body, &has_default)
+    let owner = unit.declarations[declaration].typing_owner();
+    let deferred = program.deferred_uses.borrow();
+    in_body(
+        program,
+        body,
+        &has_default,
+        deferred.of(owner).map_or(&[], Vec::as_slice),
+    )
 }
 
 /// UNIT-8: uses the specialized body's actual candidate and argument slots.

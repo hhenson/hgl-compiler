@@ -672,6 +672,7 @@ fn nullable_float_options_fit_integer_literals() {
             "impl const fn pick{fallback: f64?}(x: bool) -> i64 => 1",
             "const fn one<T>(x: T) -> i64 requires pick{fallback: f64?}(T) -> i64 => pick{fallback: 1}(x)",
             "const fn typed<T>(x: T, n: i64) -> i64 requires pick{fallback: f64?}(T) -> i64 => pick{fallback: n}(x)",
+            "impl const fn pick{fallback: list<i64>}(x: str) -> i64 => 2",
             "const OK: i64 = one(true)",
         ],
         &["m.hgl:5:83 warning/requires.incomplete GEN-16i"],
@@ -695,4 +696,98 @@ fn a_mixed_guard_checks_both_branches() {
         ],
         &["m.hgl:3:60 warning/requires.excluded GEN-16i"],
     );
+}
+
+/// FN-17, GEN-6g, UNIT-8, ERR-9: a bare reference uses the operator's
+/// generic value default. An explicit argument can avoid the failure.
+#[test]
+fn inherited_callback_default_uses_the_public_value_default() {
+    let mut lines = vec![
+        "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
+        "operator divide<T, const N: i64 = 0>{opt: i64 = 1 // N}(x: T) -> i64",
+        "impl const fn divide<const N: i64 = 0>{opt: i64}(x: bool) -> i64 => opt",
+        "const GOOD: i64 = apply(divide<bool, 1>, true)",
+    ];
+    assert_found(&lines, &[]);
+    lines.push("const BAD: i64 = apply(divide, true)");
+    assert_found(&lines, &["m.hgl:3:49 type/constant.failure UNIT-8"]);
+}
+
+/// GEN-7e, FN-18, UNIT-8: a more specific candidate can introduce a
+/// default that the declaration's provisional callback did not have.
+#[test]
+fn provisional_callback_checks_the_final_candidates_default() {
+    assert_found(
+        &[
+            "const fn need_add<T>() -> i64 requires add_(T, T) -> T => 1",
+            "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
+            "operator inner<V>(v: V) -> i64",
+            "impl const fn inner<X>(v: X) -> i64 => 0",
+            "impl const fn inner<U>{opt: i64 = need_add<U>()}(v: list<U>) -> i64 => opt",
+            "const fn through<T>(v: T) -> i64 => apply(inner, v)",
+            "const BAD: i64 = through([true])",
+            "const GOOD: i64 = through([1])",
+            "const PLAIN: i64 = through(true)",
+        ],
+        &[
+            "m.hgl:2:40 warning/requires.unused GEN-16i",
+            "m.hgl:8:18 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-8c, GEN-16h, ERR-9: an option can fail only once N is known.
+#[test]
+fn symbolic_constant_option_is_checked_when_given() {
+    assert_found(
+        &[
+            "operator paced(v: i64) -> i64",
+            "impl const fn paced<const step: i64>(v: i64) -> i64 => v",
+            "const fn take<const N: i64>(v: i64) -> i64 requires paced{step: 1 // N}(i64) -> i64 => v",
+            "const GOOD: i64 = take<1>(1)",
+            "const BAD: i64 = take<0>(1)",
+            // GEN-15: only the first of these two conditions skips the option.
+            "const fn skip<const N: i64>(v: i64) -> i64 requires N == 0 || paced{step: 1 // N}(i64) -> i64 => v",
+            "const fn read<const N: i64>(v: i64) -> i64 requires paced{step: 1 // N}(i64) -> i64 || N == 0 => v",
+            "const SAFE: i64 = skip<0>(1)",
+            "const FAIL: i64 = read<0>(1)",
+        ],
+        &[
+            "m.hgl:4:53 warning/requires.unused GEN-16i",
+            "m.hgl:6:18 type/constant.failure ERR-9",
+            "m.hgl:10:19 type/constant.failure ERR-9",
+        ],
+    );
+}
+
+/// GEN-1b, FN-17c: the receiver can infer no result from a void operator.
+#[test]
+fn deferred_void_operator_binds_the_receivers_open_result() {
+    use hgl_analyser::Argument;
+    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
+
+    let checked = assert_found(
+        &[
+            "operator act<T>(x: T)",
+            "impl const fn act(x: i64) {}",
+            "const fn invoke<V, R>(f: const fn(V) -> R, x: V) -> R => f(x)",
+            "const fn accept<T>(x: T) requires act(T) { invoke(act, x) }",
+            "const fn use_it() { accept(1) }",
+        ],
+        &[],
+    );
+    let mut results = Vec::new();
+    walk_statements(
+        &crate::common::body(&checked, "accept").statements,
+        &mut |value| {
+            if let ExprKind::Call {
+                callee: Callee::Function { generics, .. },
+                ..
+            } = &value.kind
+            {
+                results.push(generics[1].clone());
+            }
+        },
+    );
+    assert_eq!(results, [Argument::NoResult]);
 }

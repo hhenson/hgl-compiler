@@ -669,8 +669,10 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
-        if unvalued.is_some() && !passes_on(generics, &self.env.generic_locations()) {
-            return Some(untold(program, callee, at, condition));
+        if let Some(why) = unvalued
+            && !passes_on(generics, &self.env.generic_locations())
+        {
+            return Some(why.report(program, callee, at, condition));
         }
         (judgeable(program, callee, generics)
             && self.solver.misdeclared() == misdeclared
@@ -909,7 +911,7 @@ impl<'a> Typer<'a> {
             None if law_unknown(laws) => {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
-            None if unvalued.is_some() => untold(program, callee, at, &condition),
+            None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
             None => untold_with_reason(
                 program,
                 callee,
@@ -1927,7 +1929,7 @@ impl<'a> Typer<'a> {
             None => match self.past_requiring_since(past_requiring, at) {
                 Some(report) if !limit_reported(self.results.diagnostics, at) => report,
                 Some(_) => return,
-                None if unvalued.is_some() => untold(program, callee, at, &condition),
+                None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
                 None if judgeable(program, callee, generics)
                     && self.solver.misdeclared() == misdeclared
                     && !rejected_where_written(self.results.diagnostics, &condition) =>
@@ -2358,7 +2360,7 @@ impl<'a> Typer<'a> {
         };
         // GEN-16b, condition 5: which kind of candidate the body's own
         // requirement asks for says nothing of a use it states.
-        let asking = self.asking((false, operator), call, &type_at, &[])?;
+        let asking = self.asking((false, operator), call, &type_at, &[], &Cell::new(None))?;
         Some((operator, operands, result, asking))
     }
 
@@ -2551,7 +2553,7 @@ impl<'a> Typer<'a> {
                         (&supplied.given, &expected.given),
                         (Argument::Type(_), Argument::Type(_))
                     )
-                    && self.admits(&expected.ty, &supplied.ty)
+                    && (self.admits(&expected.ty, &supplied.ty) || expected.accepts_literal(given))
         };
         let named = |option: &&RequiredOption| {
             stating.iter().any(|said| {
@@ -3003,6 +3005,7 @@ pub(super) fn read_requirement(
     call: &SourceUse,
     written: &RequirementType<'_>,
     bound: &[(Location, &Argument)],
+    unvalued: &Cell<Option<Unvalued>>,
 ) -> Option<Read> {
     let operator = named_operator(typer.env.program, call)?;
     let mut operands = Vec::new();
@@ -3015,7 +3018,7 @@ pub(super) fn read_requirement(
     }
     let result = call.requirement_result(written)?;
     let temporal = asks_as_graph(typer.env.program, owner);
-    let asking = typer.asking((temporal, operator), call, written, bound)?;
+    let asking = typer.asking((temporal, operator), call, written, bound, unvalued)?;
     Some((operator, operands, result, asking))
 }
 
@@ -3730,6 +3733,32 @@ pub(super) enum Unvalued {
     Option,
     /// A constant this compiler does not work out.
     Constant,
+    /// ERR-9: a required option failed for the supplied generic arguments.
+    FailedOption,
+}
+
+impl Unvalued {
+    /// ERR-9, GEN-8c: a known failure precedes candidate admission.
+    fn report(
+        self,
+        program: &Program,
+        callee: (usize, usize),
+        at: Location,
+        condition: &SourceUse,
+    ) -> Diagnostic {
+        if self == Self::FailedOption {
+            error(
+                Category::Type,
+                codes::CONSTANT_FAILURE,
+                at,
+                "evaluating an option in the requirement fails for these arguments".to_string(),
+                "ERR-9",
+            )
+            .with_related(condition.at(), "the requirement that gives the option")
+        } else {
+            untold(program, callee, at, condition)
+        }
+    }
 }
 
 impl Condition<'_> {

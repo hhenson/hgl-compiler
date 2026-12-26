@@ -269,13 +269,13 @@ impl<'a> Typer<'a> {
     /// identity the reflected bounds have established (GEN-3, GEN-7).
     pub(super) fn requires_for_trial(
         &mut self,
-        (module, declaration): (usize, usize),
+        owner @ (module, declaration): (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
         trial: TrialFacts<'_>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
-        let (parameters, condition) = required(program, (module, declaration))?;
+        let (parameters, condition) = required(program, owner)?;
         let condition = trial.part.cloned().unwrap_or(condition);
         let declared = &program.modules[module].declarations[declaration];
         let file = declared.at.file;
@@ -299,6 +299,7 @@ impl<'a> Typer<'a> {
         // the condition comes to it, so a side the Boolean connectives
         // never reach, or an option's relation that settles the
         // condition first, tests nothing (GEN-15, GEN-6).
+        let unvalued = Cell::new(None);
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = trial.laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
@@ -323,7 +324,7 @@ impl<'a> Typer<'a> {
                     let ty = placed(ty, &own);
                     whole(&ty).then_some(ty)
                 };
-                read_requirement(&typer, (module, declaration), node, &written, &map)
+                read_requirement(&typer, owner, node, &written, &map, &unvalued)
             }?;
             let (operator, operands, result, asking) = read;
             typer.borrow_mut().callable(
@@ -354,7 +355,7 @@ impl<'a> Typer<'a> {
             let file = declared.at.file;
             let read = {
                 let typer = typer.borrow();
-                read_requirement(&typer, (module, declaration), call, written, &map)
+                read_requirement(&typer, owner, call, written, &map, &unvalued)
             }?;
             let (operator, operands, result, asking) = read;
             // GEN-10: a read at a site required of every member is kept,
@@ -386,10 +387,9 @@ impl<'a> Typer<'a> {
             held
         };
         let caller_pack = |pack: Location| typer.borrow().stated_pack(pack);
-        let unvalued = std::cell::Cell::new(None);
         let held = requires_holds(
             program,
-            (module, declaration),
+            owner,
             generics,
             &condition,
             &Told {
@@ -408,6 +408,9 @@ impl<'a> Typer<'a> {
                 member_fault,
             },
         );
+        // ERR-9: a later alternative cannot undo a failure in an option
+        // that this reading actually evaluated.
+        let held = held.filter(|_| unvalued.get() != Some(Unvalued::FailedOption));
         typer.borrow_mut().condition_read(before, held);
         Some((condition, held, unvalued.get()))
     }
@@ -472,7 +475,7 @@ impl<'a> Typer<'a> {
         };
         calls
             .iter()
-            .map(|call| read_requirement(self, owner, call, &written, &map))
+            .map(|call| read_requirement(self, owner, call, &written, &map, &Cell::new(None)))
             .collect()
     }
 

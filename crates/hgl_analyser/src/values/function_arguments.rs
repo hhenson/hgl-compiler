@@ -35,47 +35,6 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-/// GEN-6g, FN-17: an inherited default belongs to the public signature.
-/// The fitted callback fixes its public parameters even for a bare name.
-fn callback_generics(
-    public: &Signature,
-    explicit: Option<OperatorReference<'_>>,
-    actual: &FunctionType,
-) -> Vec<Argument> {
-    let mut found: Vec<_> = if let Some(reference) = explicit {
-        reference
-            .generics
-            .into_iter()
-            .map(|argument| {
-                (!matches!(argument, Argument::Type(Type::Unknown))).then_some(argument)
-            })
-            .collect()
-    } else if public
-        .parameters
-        .iter()
-        .any(|p| p.configuration && p.has_default)
-    {
-        vec![None; public.generics.len()]
-    } else {
-        return Vec::new();
-    };
-    for (pattern, input) in public
-        .parameters
-        .iter()
-        .filter(|p| !p.configuration)
-        .zip(actual.ordinary_parameters())
-    {
-        infer(&pattern.ty, input.ty(), &public.generics, &mut found);
-    }
-    if let (Some(pattern), Some(result)) = (&public.result, &actual.result) {
-        infer(pattern, result, &public.generics, &mut found);
-    }
-    found
-        .into_iter()
-        .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
-        .collect()
-}
-
 impl<'a> Typer<'a> {
     pub(super) fn declared_target(
         &mut self,
@@ -268,14 +227,26 @@ impl<'a> Typer<'a> {
         if template.named_pack.is_some() || !template.types().any(|ty| mentions(ty, &own)) {
             return read;
         }
-        let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
-        if read.is_none() {
+        let selected = if let Some(read) = read {
+            read
+        } else {
+            let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
             if !matches!(&refused[..], [report] if report.code.as_str() == codes::TYPE_MISMATCH) {
-                return read;
+                return None;
             }
             self.results.drop_diagnostics(reported);
-            if !self.states_callback(node, name, operator, (template, inputs))
-                && !self.listed_types_select(node, name, operator, (template, inputs))
+            let mut actual = template.clone();
+            // GEN-1b, FN-17c: where the receiving result is open, a
+            // deferred void operator already binds it to none.
+            if open_result(template, inputs.requested_result(node, template, &[]))
+                && matches!(&self.env.program.modules[operator.module].details[operator.declaration],
+                    Detail::Callable(public) if public.result.is_none())
+            {
+                actual.result = None;
+                actual.result_admits_none = false;
+            }
+            if !self.states_callback(node, name, operator, (&actual, inputs))
+                && !self.listed_types_select(node, name, operator, (&actual, inputs))
             {
                 self.results.drop_diagnostics(reported);
                 for report in refused {
@@ -283,9 +254,10 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-        }
+            (Callee::Unread, actual)
+        };
         self.defer_use(node, crate::program_tables::Entry::Select, node.at());
-        read.or_else(|| Some((Callee::Unread, template.clone())))
+        Some(selected)
     }
 
     /// GEN-16: whether the body's `requires` states the call that a
@@ -630,11 +602,29 @@ impl<'a> Typer<'a> {
                     at,
                 );
             }
-            let operator_generics = callback_generics(public, explicit, &actual);
+            // GEN-6g, UNIT-8: an inherited default sees the public
+            // bindings of the fitted call, including omitted value arguments.
+            let (operator_generics, operator_type_packs) = if explicit.is_some()
+                || public
+                    .parameters
+                    .iter()
+                    .any(|p| p.configuration && p.has_default)
+            {
+                let written = explicit.as_ref().map(OperatorReference::known_arguments);
+                self.public_bindings(
+                    operator,
+                    public,
+                    (taken, (&chosen.type_packs, &chosen.bound)),
+                    (actual.result.as_ref(), written.as_deref()),
+                    &given,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
             let callee = Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_generics,
-                operator_type_packs: Vec::new(),
+                operator_type_packs,
                 module,
                 declaration,
                 generics: chosen.generics,
@@ -757,13 +747,7 @@ impl<'a> Typer<'a> {
         }
         // What the reference settles, for the operator's own requirement
         // (GEN-3).
-        let said_public: Option<Vec<_>> = explicit.map(|operator| {
-            let known = |argument: &Argument| !matches!(argument, Argument::Type(ty) if !whole(ty));
-            let generics = operator.generics.iter();
-            generics
-                .map(|argument| known(argument).then(|| argument.clone()))
-                .collect()
-        });
+        let said_public = explicit.map(OperatorReference::known_arguments);
         // FN-17c, condition 2: a result nothing has resolved, and that
         // admits none, asks for none of a candidate.
         let place = inputs.requested_result(node, request, result_shapes);
@@ -1470,6 +1454,18 @@ struct OperatorReference<'a> {
     generics: Vec<Argument>,
     defaulted: Vec<usize>,
     among: Option<Vec<Type>>,
+}
+
+impl OperatorReference<'_> {
+    /// GEN-2: keep bindings fixed by the reference and infer the rest.
+    fn known_arguments(&self) -> Vec<Option<Argument>> {
+        self.generics
+            .iter()
+            .map(|argument| {
+                (!matches!(argument, Argument::Type(ty) if !whole(ty))).then(|| argument.clone())
+            })
+            .collect()
+    }
 }
 
 /// The source and raw arguments shared across trials of a reference.

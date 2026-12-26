@@ -21,6 +21,16 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
 impl RequiredOption {
+    /// EXPR-5, GEN-16i: fit the literal to this stated type, independently
+    /// of what candidates for unrelated operands accept.
+    pub(super) fn accepts_literal(&self, given: &[Given]) -> bool {
+        not_null(Some(&self.ty)) == Some(&Type::Scalar(Scalar::F64))
+            && given.iter().any(|argument| {
+                argument.key.name() == Some(self.name.as_str())
+                    && is_integer_literal(&argument.value)
+            })
+    }
+
     /// The argument a call that gives this option has for it. `public` and
     /// the candidates say which of their parameters the name is.
     fn argument(&self, key: Key, value: crate::hir::Expr) -> Given {
@@ -274,14 +284,16 @@ pub(in crate::values) fn asks_as_graph(
 impl Typer<'_> {
     /// What the constraint call `call` asks of `operator` beside its types,
     /// `temporal` where a graph states it. `written` reads a type and
-    /// `bound` gives the declaration's generic parameters. `None` where an
-    /// option is not one to read: it is reported where it is written.
+    /// `bound` gives the declaration's generic arguments. Return `None`
+    /// for an unreadable option. Record a failure exposed by `bound` in
+    /// `unvalued` for the use that supplied those arguments.
     pub(super) fn asking(
         &self,
         (temporal, operator): (bool, OperatorRef),
         call: &SourceUse,
         written: &RequirementType<'_>,
         bound: &[(Location, &Argument)],
+        unvalued: &std::cell::Cell<Option<super::Unvalued>>,
     ) -> Option<Asking> {
         let program = self.env.program;
         let mut options = Vec::new();
@@ -293,14 +305,21 @@ impl Typer<'_> {
                             let value = self.source_constant(&node, Some(&ty)).ok()?;
                             Some((value, ty))
                         })?;
-                        let value = value.substituted(&|at| {
+                        let supplied = |at| {
                             bound.iter().find(|(declared, _)| *declared == at).and_then(
                                 |(_, given)| match given {
                                     Argument::Constant(given) => Some(given.value.clone()),
                                     Argument::Type(_) | Argument::NoResult => None,
                                 },
                             )
-                        });
+                        };
+                        // GEN-16h, GEN-8c: a symbolic option may fail only
+                        // in this instance. Substitution alone loses why.
+                        if crate::constant::fails_when_given(&value, &supplied) {
+                            unvalued.set(Some(super::Unvalued::FailedOption));
+                            return None;
+                        }
+                        let value = value.substituted(&supplied);
                         let text = constant_text(&node);
                         (Argument::Constant(Constant { text, value }), ty)
                     }
