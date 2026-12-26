@@ -1,7 +1,7 @@
 //! The lock `hgl.lock` (LIB-10): its types, its text, and whether it is in
 //! step with the manifest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -362,7 +362,7 @@ pub enum OutOfStep {
         /// The library's name.
         name: String,
     },
-    /// A library's `[[library]]` is not what the project's entry for it
+    /// A library has multiple rows, or its `[[library]]` is not what the project's entry
     /// resolves to: another kind, release, `rev`, address or `path`, or a
     /// wrong `test` mark.
     Library {
@@ -420,7 +420,7 @@ impl fmt::Display for OutOfStep {
 /// Whether the lock is in step with the manifests as they are now (LIB-10).
 ///
 /// It is when its `[project]` tables have the same entries as `project` has,
-/// compared as values; each library the project names has a `[[library]]`
+/// compared as values; each library the project names has exactly one `[[library]]`
 /// that its entry resolves to, and the lock has no other (until libraries may
 /// use libraries); and each `path` library's `dependencies` are
 /// the same as that library's manifest has. `paths` holds the manifest of each
@@ -468,6 +468,18 @@ pub fn check_in_step(
         return Err(OutOfStep::Orphan {
             name: row.name.clone(),
         });
+    }
+    // LIB-10: with missing and orphan rows ruled out, only a duplicate
+    // can leave extra rows. A lock built in memory can bypass the reader.
+    if lock.libraries.len() > wanted.len() {
+        let mut seen = BTreeSet::new();
+        for row in &lock.libraries {
+            if !seen.insert(&row.name) {
+                return Err(OutOfStep::Library {
+                    name: row.name.clone(),
+                });
+            }
+        }
     }
     for library in &lock.libraries {
         let Source::Path { dependencies, .. } = &library.source else {

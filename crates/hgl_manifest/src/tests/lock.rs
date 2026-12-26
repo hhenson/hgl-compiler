@@ -384,6 +384,21 @@ fn a_truncated_lock_is_out_of_step() {
 }
 
 #[test]
+fn an_in_memory_lock_must_have_only_one_row_per_library() {
+    // LIB-10: even identical rows count twice, in either order.
+    let project = manifest("[dependencies]\nstd = \"2026.12.1\"\n");
+    let mut lock = lock_of(&project);
+    assert_eq!(step(&lock, &project), Ok(()));
+    let duplicate = Err(OutOfStep::Library { name: "std".into() });
+    lock.libraries.push(lock.libraries[0].clone());
+    assert_eq!(step(&lock, &project), duplicate);
+    lock.libraries[1].test = true;
+    assert_eq!(step(&lock, &project), duplicate);
+    lock.libraries.reverse();
+    assert_eq!(step(&lock, &project), duplicate);
+}
+
+#[test]
 fn a_row_that_is_not_what_its_entry_resolves_to_is_out_of_step() {
     // LIB-10
     let (project, lock) = project_lock();
