@@ -22,6 +22,8 @@ serde.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+# Compare the lowered program for fresh and shared core.
+hgl_lower.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -46,7 +46,7 @@ Rules for every stage:
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md) |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`. See [CLI](architecture/cli.md) |
-| `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | see [Target commands](architecture/cli.md#target-commands) |
+| `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | [Bundled core](architecture/analyser.md#body-tree) also serves analyser tests. Driver tests use `hgl_lower` to compare both input paths. See [Target commands](architecture/cli.md#target-commands) |
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-6 to LIB-10, LIB-12, FND-12). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |

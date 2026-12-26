@@ -152,6 +152,39 @@ fn more(wiring: &mut Wiring, x: Wire<i64>, y: Wire<i64>) -> Wire<i64> {
     assert!(text.contains(FAILED) && golden("crates/bench_scalar/src/lib.rs").contains(FAILED));
 }
 
+/// ERR-17.3, ERR-17.5, RUN-5: a lifted arithmetic fault uses the symbol's
+/// line or the called name's line, including when the operands span lines.
+#[test]
+fn lifted_faults_use_the_operator_or_called_name() {
+    let (text, said) = module(
+        "module m
+
+fn sum(a: i64, b: i64) -> i64 {
+    return a * 1
+        + b
+}
+fn negate(x: i64) -> i64 => -
+    x
+fn named(x: i64) -> i64 => add_(
+    x, 1)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let places = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("at: crate::at("));
+    assert_eq!(
+        places.collect::<Vec<_>>(),
+        [
+            "at: crate::at(4),",
+            "at: crate::at(5),",
+            "at: crate::at(7),",
+            "at: crate::at(9),"
+        ]
+    );
+}
+
 /// Two calls in the source are two types, also where they are equal and on one line.
 /// A loop wires one type in each pass. An operand stands at its parameter, whichever
 /// of the two is the connection and in whatever order they are written (EXPR-2).

@@ -4,6 +4,8 @@
 // module's particular subset determine this module's warnings.
 #![allow(dead_code)]
 
+pub mod groups;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -46,15 +48,39 @@ pub fn with_core(
     text: &str,
     diagnostics: &mut Diagnostics,
 ) -> Vec<ParsedFile> {
-    [("m.hgl", text)]
+    let mut parsed = inputs(sources, &[("m.hgl", text)], diagnostics);
+    parsed.extend(supplied_core(sources, diagnostics));
+    parsed
+}
+
+fn inputs(
+    sources: &mut SourceMap,
+    files: &[(&str, &str)],
+    diagnostics: &mut Diagnostics,
+) -> Vec<ParsedFile> {
+    files
         .iter()
-        .chain(&hgl_analyser::CORE_FILES)
-        .map(|(name, text)| {
+        .map(|&(name, text)| {
             let input = parse_file(sources, name, text, diagnostics);
             let source = sources.file(input.file).clone();
             input.with_source(source)
         })
         .collect()
+}
+
+/// UNIT-11: only the compiler's own inputs qualify, never a caller's
+/// replacement, even one with exactly the same display names.
+fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<ParsedFile> {
+    if let Some(base) = hgl_driver::source::CoreBase::shared() {
+        let mut files = base.attach(sources);
+        // The test helper has always supplied core without driver omissions.
+        for file in &mut files {
+            file.omit.clear();
+        }
+        files
+    } else {
+        inputs(sources, &hgl_analyser::CORE_FILES, diagnostics)
+    }
 }
 
 /// Parse a complete source file with runnable examples (SDOC-9).
@@ -206,8 +232,6 @@ pub fn check_broken(files: &[(&str, &str)]) -> Checked {
 /// ends with any suffix in `isolated` against surviving source (TST-13)
 /// while checking the remaining files together.
 pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Checked {
-    use std::sync::Arc;
-
     let mut sources = SourceMap::new();
     let mut front_end = Diagnostics::new();
     let own_core = files.iter().any(|(_, text)| {
@@ -216,16 +240,9 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
             .find(|line| !line.is_empty() && !line.starts_with('#'))
             .is_some_and(|line| line == "module core" || line.starts_with("module core "))
     });
-    let supplied: &[(&str, &str)] = if own_core {
-        &[]
-    } else {
-        &hgl_analyser::CORE_FILES
-    };
-    let mut parsed_base = Vec::new();
-    for (name, text) in files.iter().chain(supplied) {
-        let input = parse_file(&mut sources, name, text, &mut front_end);
-        let source = Arc::new(sources.file(input.file).clone());
-        parsed_base.push(input.with_shared_source(source));
+    let mut parsed_base = inputs(&mut sources, files, &mut front_end);
+    if !own_core {
+        parsed_base.extend(supplied_core(&mut sources, &mut front_end));
     }
 
     // Collect every owner whose lines hold a `# expect-error` target.
@@ -414,7 +431,6 @@ fn check_configured(
 ) -> Checked {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
-    let mut parsed = Vec::new();
     // A file belongs to core when its `module` line names it.
     let own_core = files.iter().any(|(_, text)| {
         text.lines()
@@ -422,17 +438,16 @@ fn check_configured(
             .find(|line| !line.is_empty() && !line.starts_with('#'))
             .is_some_and(|line| line == "module core" || line.starts_with("module core "))
     });
-    let supplied: &[(&str, &str)] = if own_core {
-        &[]
-    } else {
-        &hgl_analyser::CORE_FILES
-    };
-    for (name, text) in files.iter().chain(supplied) {
-        let mut input = parse_file(&mut sources, name, text, &mut diagnostics);
+    let mut parsed = inputs(&mut sources, files, &mut diagnostics);
+    if !own_core {
+        parsed.extend(supplied_core(&mut sources, &mut diagnostics));
+    }
+    for (input, &(name, text)) in parsed
+        .iter_mut()
+        .zip(files.iter().chain(&hgl_analyser::CORE_FILES))
+    {
         input.omit = omit(name, text);
-        input.rejection_owner = rejection_owner == Some(*name);
-        let source = sources.file(input.file).clone();
-        parsed.push(input.with_source(source));
+        input.rejection_owner = rejection_owner == Some(name);
     }
     let front_end_errors = diagnostics.len();
 

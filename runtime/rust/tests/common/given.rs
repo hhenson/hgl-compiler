@@ -234,7 +234,7 @@ node! {
     |_own, out, cx| {
         if probe.modified() {
             let store = cx.global_state();
-            let there = store.has("sample");
+            let there = store.has("sample", Self::DESC.at)?;
             out.write(if there { store.get("sample", Self::DESC.at)? } else { -1 });
         }
     }
@@ -263,7 +263,7 @@ node! {
     const STOPS: bool = true;
 
     fn start(&mut self, (): &(), cx: &mut Cx<'_>) -> Result<(), Fault> {
-        self.first = !cx.global_state().has("started");
+        self.first = !cx.global_state().has("started", Self::DESC.at)?;
         cx.global_state().put("started", true, Self::DESC.at)
     }
 
@@ -319,7 +319,7 @@ node! {
 
     fn start(&mut self, (): &(), cx: &mut Cx<'_>) -> Result<(), Fault> {
         let (store, at) = (cx.global_state(), Self::DESC.at);
-        let before = if store.has("starts") { store.get("starts", at)? } else { 0 };
+        let before = if store.has("starts", at)? { store.get("starts", at)? } else { 0 };
         self.nth = before + 1;
         store.put("starts", self.nth, at)
     }
@@ -342,7 +342,7 @@ node! {
     |_own, out, cx| {
         if probe.modified() {
             let store = cx.global_state();
-            out.write(if store.has("left") { store.get("left", Self::DESC.at)? } else { -1 });
+            out.write(if store.has("left", Self::DESC.at)? { store.get("left", Self::DESC.at)? } else { -1 });
         }
     }
 }
@@ -612,7 +612,7 @@ node! {
     |_own, out, cx| {
         let (store, at) = (cx.global_state(), Self::DESC.at);
         let mut previous = 0;
-        if store.has("previous") {
+        if store.has("previous", at)? {
             previous = 1 + i64::from(store.get::<Option<i64>>("previous", at)?.is_some());
         }
         store.put("previous", nullable(value), at)?;
@@ -641,7 +641,7 @@ node! {
         let value = *value.value().expect("it ticks");
         let (store, at) = (cx.global_state(), Self::DESC.at);
         let prior = store.get::<i64>("first integer", at).ok();
-        if !store.has("first integer") {
+        if !store.has("first integer", at)? {
             store.put("first integer", value, at)?;
         }
         out.write(prior.unwrap_or(NULL));
@@ -674,7 +674,7 @@ node! {
     (divisor: i64) -> i64,
     |_own, out, cx| {
         let (store, at) = (cx.global_state(), Self::DESC.at);
-        let earlier = store.has("seen a tick");
+        let earlier = store.has("seen a tick", at)?;
         store.put("seen a tick", true, at)?;
         if divisor.value() == Some(&0) {
             return Err(Fault::new("numeric.division_by_zero", at));

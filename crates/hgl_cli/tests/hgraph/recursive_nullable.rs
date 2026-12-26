@@ -169,3 +169,172 @@ fn concrete_subtype_for_abstract_recursive_field_runs_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// TYPE-6, TYPE-3, TYPE-4, TYPE-8 (#3172): a one-field struct holding an
+/// optional zero-field abstract parent keeps its nested value instead of
+/// invoking C++'s copy/move constructor under `[dcl.init.list]/3.2`, while
+/// keeping `Wrap?` boxable into `any?`, usable in generic `Slot<Wrap>`, and
+/// aligned with `atomic<Base>?`.
+const ZERO_FIELD_ABSTRACT_ONE_FIELD_SOURCE: &str = concat!(
+    "module audit.abstract_one_field\n",
+    "abstract struct Base {}\n",
+    "struct Wrap: Base { inner: Base? = null }\n",
+    "struct AtomicWrap: Base { inner: atomic<Base>? = null }\n",
+    "struct Slot<T> { x: T? }\n",
+    "const fn direct() -> bool => Wrap(inner: Wrap()).inner != null\n",
+    "const fn via_let() -> bool {\n",
+    "    let inner = Wrap()\n",
+    "    return Wrap(inner: inner).inner != null\n",
+    "}\n",
+    "const fn box_it(w: Wrap?) -> any? => w\n",
+    "const fn read_atomic() -> Base? => AtomicWrap().inner\n",
+    "const fn direct_atomic() -> bool => AtomicWrap(inner: AtomicWrap()).inner != null\n",
+    "test lost_nesting {\n",
+    "    assert direct() && via_let()\n",
+    "    assert box_it(null) == null && box_it(Wrap()) != null\n",
+    "    assert Slot<Wrap>(x: null).x == null && Slot<Wrap>(x: Wrap()).x != null\n",
+    "    assert read_atomic() == null && direct_atomic()\n",
+    "}\n",
+);
+
+/// TYPE-6, TYPE-3, TYPE-4 (#3172): runs the zero-field abstract parent
+/// one-field aggregate case on the hgraph SDK.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn one_field_abstract_recursive_struct_keeps_its_nested_value_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("abstract-one-field-sdk");
+    let source = write(
+        &root,
+        "audit.abstract_one_field.hgl",
+        ZERO_FIELD_ABSTRACT_ONE_FIELD_SOURCE,
+    );
+    let output = hgl_in(&["test", &source, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-4, TYPE-5, TYPE-8 (#3172): one-field `any` / `any?` aggregates given a
+/// value of their own struct type box the inner struct instead of copying it.
+const ONE_FIELD_ANY_SOURCE: &str = concat!(
+    "module audit.one_field_any\n",
+    "struct BoxAny { item: any }\n",
+    "struct OptAny { item: any? = null }\n",
+    "struct Box<T> { item: T }\n",
+    "const fn via_let_box() -> bool {\n",
+    "    let inner = BoxAny(item: 1)\n",
+    "    return BoxAny(item: inner).item == BoxAny(item: 1)\n",
+    "}\n",
+    "const fn via_let_opt() -> bool {\n",
+    "    let inner = OptAny()\n",
+    "    return OptAny(item: inner).item != null\n",
+    "}\n",
+    "test any_nesting {\n",
+    "    assert BoxAny(item: BoxAny(item: 1)).item == BoxAny(item: 1)\n",
+    "    assert OptAny(item: OptAny()).item != null\n",
+    "    assert Box<any>(item: Box<any>(item: 2)).item == Box<any>(item: 2)\n",
+    "    assert via_let_box() && via_let_opt()\n",
+    "}\n",
+);
+
+/// TYPE-4, TYPE-5, TYPE-8 (#3172): runs the one-field `any` / `any?` aggregate
+/// nesting cases on the hgraph SDK.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn one_field_any_structs_keep_their_nested_values_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("one-field-any-sdk");
+    let source = write(&root, "audit.one_field_any.hgl", ONE_FIELD_ANY_SOURCE);
+    let output = hgl_in(&["test", &source, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TYPE-3, TYPE-6, TYPE-14, OPS-2 (#3172): non-field, non-call conversions of
+/// concrete structs, sub-abstract structs, and `recursive<S>` to a
+/// self-holding abstract parent `Chain?`.
+const RECURSIVE_PARENT_CONVERSIONS_SOURCE: &str = concat!(
+    "module audit.recursive_parent_conversions\n",
+    "abstract struct Chain { next: Chain? = null }\n",
+    "abstract struct Mid: Chain { mid: Mid? = null }\n",
+    "struct Ended: Chain { rest: Ended? = null }\n",
+    "struct Sub: Mid { sub: Sub? = null }\n",
+    "const GLOBAL_HEAD: Chain? = Ended()\n",
+    "const fn ret_val() -> Chain? => Ended()\n",
+    "const fn ret_mid(m: Mid) -> Chain? => m\n",
+    "const fn ret_rec_opt(e: Ended?) -> Chain? => e\n",
+    "const fn ret_mid_opt(m: Mid?) -> Chain? => m\n",
+    "const fn places_and_expressions(flag: bool, e: Ended?, m: Mid?) -> bool {\n",
+    "    let a: Chain? = Ended()\n",
+    "    let b: Chain? = e\n",
+    "    let c: Chain? = m\n",
+    "    var d: Chain? = null\n",
+    "    d = Ended()\n",
+    "    d = e\n",
+    "    var holder = Ended()\n",
+    "    holder.next = Ended()\n",
+    "    holder.next = e\n",
+    "    let xs: list<Chain?> = [Ended(), e, m]\n",
+    "    let kv: dict<str, Chain?> = [\"a\": Ended(), \"b\": e]\n",
+    "    let tup: tuple<Chain?, Chain?> = (e, m)\n",
+    "    let picked: Chain? = if flag { a } else { e }\n",
+    "    return a == e && a != m && b == e && c == m && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
+    "}\n",
+    "test conversions {\n",
+    "    assert GLOBAL_HEAD != null && ret_val() != null\n",
+    "    assert ret_mid(Sub()) != null && ret_mid_opt(Sub()) != null && ret_mid_opt(null) == null\n",
+    "    assert ret_rec_opt(Ended()) != null && ret_rec_opt(null) == null\n",
+    "    assert places_and_expressions(true, Ended(), Sub())\n",
+    "    assert places_and_expressions(false, Ended(), null)\n",
+    "}\n",
+);
+
+/// TYPE-3, TYPE-6, TYPE-14, OPS-2 (#3172): runs non-field/non-call conversions
+/// to self-holding abstract `Parent?` on the hgraph SDK.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn recursive_abstract_parent_conversions_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("recursive-parent-conversions-sdk");
+    let source = write(
+        &root,
+        "audit.recursive_parent_conversions.hgl",
+        RECURSIVE_PARENT_CONVERSIONS_SOURCE,
+    );
+    let output = hgl_in(&["test", &source, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
