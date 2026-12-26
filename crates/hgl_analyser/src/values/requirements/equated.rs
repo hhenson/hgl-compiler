@@ -3,6 +3,7 @@
 //! `requires` checks ([`super`]).
 
 use hgl_diagnostics::Location;
+use std::collections::{HashMap, HashSet};
 
 use super::super::dependent_packs::PackTypes;
 use super::super::fit::whole;
@@ -50,6 +51,45 @@ impl Typer<'_> {
             .position(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
     }
 
+    /// GEN-7c.2: parameters whose choices can affect the given ones.
+    /// A conjunct can relate all its inputs, including the two arms
+    /// of a disjunction. Independent conjuncts do not multiply trials.
+    pub(in crate::values) fn related_parameters(
+        &self,
+        condition: &SourceUse,
+        seeds: impl IntoIterator<Item = Location>,
+    ) -> HashSet<Location> {
+        let mut terms = Vec::new();
+        super::conjoined_terms(
+            condition,
+            &|term| term.predicate() != Some(Predicate::And),
+            &mut terms,
+        );
+        let mut links = HashMap::<Location, Vec<Location>>::new();
+        for term in terms {
+            let mut reads = term.generic_reads(self.env.program);
+            let Some(first) = reads.next() else {
+                continue;
+            };
+            // Linking each read to the first connects the whole conjunct
+            // without constructing a pair for every two reads.
+            for at in reads.filter(|at| *at != first) {
+                links.entry(first).or_default().push(at);
+                links.entry(at).or_default().push(first);
+            }
+        }
+        let mut pending: Vec<_> = seeds.into_iter().collect();
+        let mut related = HashSet::new();
+        while let Some(at) = pending.pop() {
+            if related.insert(at)
+                && let Some(next) = links.get(&at)
+            {
+                pending.extend(next);
+            }
+        }
+        related
+    }
+
     /// GEN-3c, GEN-10b: which parameters a positive equality or an
     /// `any` could bind, and the inputs each binding needs.
     pub(in crate::values) fn binding_sources(
@@ -64,8 +104,13 @@ impl Typer<'_> {
         if let Some(condition) = declaration.written_condition(self.env.program) {
             quantifiers::positive(&condition, &mut conjuncts);
         }
+        let slots: HashMap<_, _> = generics
+            .iter()
+            .enumerate()
+            .map(|(index, generic)| (generic.at, index))
+            .collect();
         let parameter = |operand: &SourceUse| match self.binding(operand)? {
-            Binding::Local { at, .. } => generics.iter().position(|generic| generic.at == *at),
+            Binding::Local { at, .. } => slots.get(at).copied(),
             Binding::Declarations { .. } => None,
         };
         let known: Vec<_> = generics
@@ -91,33 +136,54 @@ impl Typer<'_> {
                 (generic.at, blank)
             })
             .collect();
-        // GEN-10f.5: S == tuple<Box<k>, i64> fixes the shape of S
-        // before k arrives. A field view must respect such an equality
-        // whichever conjunct comes first.
-        let fields_of = |slot: usize| {
-            conjuncts.iter().find_map(|conjunct| {
-                if conjunct.predicate() != Some(Predicate::Equal) {
-                    return None;
+        // GEN-3c, GEN-10f.5: S == R and R == tuple<Box<k>, i64>
+        // fix the shape of S even before k arrives. Index the equations
+        // in both directions so order and cycles do not affect lookup.
+        let mut equations = vec![Vec::new(); generics.len()];
+        for conjunct in &conjuncts {
+            if conjunct.predicate() == Some(Predicate::Equal)
+                && let Some((left, right)) = conjunct.predicate_pair()
+            {
+                for (name, other) in [(&left, &right), (&right, &left)] {
+                    if let Some(slot) = parameter(name)
+                        && let Some(written) = self.env.program.written_of(other.owner, other.used)
+                    {
+                        equations[slot].push(&written.ty);
+                    }
                 }
-                let (left, right) = conjunct.predicate_pair()?;
-                let other = if parameter(&left) == Some(slot) {
-                    right
-                } else if parameter(&right) == Some(slot) {
-                    left
-                } else {
-                    return None;
-                };
-                let written = self.env.program.written_of(other.owner, other.used)?;
-                let ty = super::strip_null(types.project(&written.ty, &known).ok()?)?;
-                let fields = super::field_types(self.env.program, &ty)?;
-                Some(
-                    fields
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(Argument::Type)
-                        .collect::<Vec<_>>(),
-                )
-            })
+            }
+        }
+        let fields_of = |slot: usize| {
+            let mut seen = vec![false; generics.len()];
+            let mut pending = vec![slot];
+            while let Some(index) = pending.pop() {
+                if seen[index] {
+                    continue;
+                }
+                seen[index] = true;
+                for other in &equations[index] {
+                    let Ok(ty) = types.project(other, &known) else {
+                        continue;
+                    };
+                    let ty = strip_null_where_resolved(ty);
+                    if let Type::Parameter { at, .. } = ty {
+                        if let Some(&alias) = slots.get(&at) {
+                            pending.push(alias);
+                        }
+                    } else if !matches!(ty, Type::StripNull(_))
+                        && let Some(fields) = super::field_types(self.env.program, &ty)
+                    {
+                        return Some(
+                            fields
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(Argument::Type)
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                }
+            }
+            None
         };
         let mut sources = Vec::new();
         for conjunct in &conjuncts {
@@ -138,49 +204,70 @@ impl Typer<'_> {
                     .collect::<Vec<_>>()
             });
             let mut consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
-                let start = sources.len();
-                let mut record = |follows: &SourceUse, other: &SourceUse, offer: bool| {
-                    // GEN-10b.1-2: equality can bind a value parameter,
-                    // whereas a membership can only offer type patterns.
-                    if let Some(index) = self.value_parameter_slot(generics, follows) {
-                        if relation.predicate() == Some(Predicate::Equal) {
-                            let mut inputs: Vec<_> = view.into_iter().collect();
-                            other.visit(|part| {
-                                inputs.extend(parameter(part));
-                                true
-                            });
-                            sources.push((index, inputs));
-                        }
-                        return true;
-                    }
-                    let written =
-                        |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
-                    let (Some(pattern), Some(actual)) = (written(follows), written(other)) else {
-                        return true;
+                let equal = relation.predicate() == Some(Predicate::Equal);
+                if !equal && !membership {
+                    return;
+                }
+                let mut value_equality = false;
+                for (name, other) in [(&left, &right), (&right, &left)] {
+                    let Some(index) = self.value_parameter_slot(generics, name) else {
+                        continue;
                     };
-                    pattern_sources(
-                        (&pattern.ty, &actual.ty),
-                        view,
-                        (generics, fixed),
-                        (&types, bindings),
-                        &blanks,
-                        |slot| offer && offered.as_ref().is_none_or(|slots| slots[slot]),
-                        &mut sources,
-                    )
-                };
-                if relation.predicate() == Some(Predicate::Equal) {
-                    // GEN-1: a contradiction in either direction
-                    // rules out every binding from this equality.
-                    if !record(&left, &right, true) || !record(&right, &left, true) {
-                        sources.truncate(start);
+                    value_equality = true;
+                    if !equal {
+                        continue;
                     }
-                } else if membership {
-                    // GEN-10b.2: check the subject for contradictions
-                    // too, but only alternatives can offer a binding.
-                    for alternative in right.parts() {
-                        if record(&left, &alternative, false) {
-                            record(&alternative, &left, true);
+                    // GEN-17a, GEN-10b.1: a pack entry may still be open
+                    // while its key already has a definite type. Check the
+                    // key in the same scope used by concrete inference.
+                    let keys = &bindings[known.len()..];
+                    if let [(key, Argument::Constant(_))] = keys
+                        && matches!(self.binding(&other.ungrouped()), Some(Binding::Local { at, .. }) if at == key)
+                        && let GenericKind::Value(ty) = &generics[index].kind
+                    {
+                        let expected = substitute_within(ty, &known);
+                        if !mentions_any(&expected)
+                            && self
+                                .instance_value_with_keys(
+                                    other.view(),
+                                    &expected,
+                                    (generics, &[]),
+                                    keys,
+                                )
+                                .is_err()
+                        {
+                            continue;
                         }
+                    }
+                    let mut inputs: Vec<_> = view.into_iter().collect();
+                    other.visit(|part| {
+                        inputs.extend(parameter(part));
+                        true
+                    });
+                    sources.push((index, inputs));
+                }
+                if value_equality {
+                    return;
+                }
+                let written = |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
+                let mut compare = |pattern: &SourceUse, actual: &SourceUse| {
+                    if let (Some(pattern), Some(actual)) = (written(pattern), written(actual)) {
+                        pattern_sources(
+                            (&pattern.ty, &actual.ty),
+                            view,
+                            (generics, fixed),
+                            (&types, bindings),
+                            &blanks,
+                            offered.as_deref(),
+                            &mut sources,
+                        );
+                    }
+                };
+                if equal {
+                    compare(&left, &right);
+                } else {
+                    for alternative in right.parts() {
+                        compare(&alternative, &left);
                     }
                 }
             };
@@ -350,80 +437,88 @@ impl Typer<'_> {
     }
 }
 
-/// GEN-3c: record the slots inference can reach in one direction.
-/// Return false if known parts rule out the whole equality.
+/// GEN-3c, GEN-10b: check both sides with one trial before recording
+/// any bindings. In a membership only the alternative offers a binding.
 fn pattern_sources(
     (pattern, actual): (&Type, &Type),
     view: Option<usize>,
     (generics, fixed): (&[GenericParameter], &[bool]),
     (packs, known): (&PackTypes<'_>, &[(Location, &Argument)]),
     blanks: &[(Location, &Argument)],
-    offers: impl Fn(usize) -> bool,
+    offered: Option<&[bool]>,
     sources: &mut Vec<(usize, Vec<usize>)>,
-) -> bool {
-    // GEN-8d: record dependencies before substituting a caller's type
-    // for a slot. A forwarded tuple may still have open elements, but
-    // it can never become a struct. Scan each side once per parameter.
+) {
+    // GEN-8d: collect dependencies before substituting forwarded types.
     let slots = |ty: &Type| {
         (0..generics.len())
             .filter(|&i| !fixed[i] && mentions(ty, &[generics[i].at]))
             .collect::<Vec<_>>()
     };
-    let needed = slots(pattern);
-    if needed.is_empty() {
-        return true;
+    let left = slots(pattern);
+    let right = slots(actual);
+    if left.is_empty() && right.is_empty() {
+        return;
     }
-    let inputs = slots(actual);
-    // GEN-17b, GEN-3d: project each keyed member with this witness
-    // in place before reading strips and comparing the two sides.
+    // GEN-17b, GEN-3d: project keyed members with this witness in place.
     let project = |ty| packs.project(ty, known).map(strip_null_where_resolved);
     let (Ok(pattern), Ok(actual)) = (project(pattern), project(actual)) else {
-        return false;
+        return;
     };
+    // GEN-1, GEN-7c: infer from the fixed evidence in both directions.
+    // A symbolic occurrence cannot hide a later fixed value. A binding
+    // from one side must also hold everywhere it occurs on the other.
     let mut inferred = vec![None; generics.len()];
-    // GEN-7c: inference keeps the first binding. An earlier symbolic
-    // occurrence cannot hide two contradictory fixed values.
-    if mentions_any(&actual) {
-        let evidence = substitute_within(&actual, blanks);
-        infer(&pattern, &evidence, generics, &mut inferred);
-    } else {
-        infer(&pattern, &actual, generics, &mut inferred);
+    for (from, to) in [(&actual, &pattern), (&pattern, &actual)] {
+        if mentions_any(from) {
+            infer(
+                to,
+                &substitute_within(from, blanks),
+                generics,
+                &mut inferred,
+            );
+        } else {
+            infer(to, from, generics, &mut inferred);
+        }
     }
     let trial: Vec<_> = generics
         .iter()
         .zip(&inferred)
         .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
         .collect();
-    // GEN-1: a slot has the same binding on both sides.
-    let checked = strip_null_where_resolved(substitute_within(&pattern, &trial));
-    let actual = strip_null_where_resolved(substitute_within(&actual, &trial));
-    // GEN-7c: an open part may still meet its opposite, but cannot
-    // repair a mismatch elsewhere. Closed types must agree exactly.
-    let compatible =
-        if !whole(&checked) || !whole(&actual) || mentions_any(&checked) || mentions_any(&actual) {
-            types_may_meet(&checked, &actual, &|at| {
-                generics.iter().any(|generic| {
-                    generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-                })
-            })
-        } else {
-            same_type(&checked, &actual) == Some(true)
-        };
+    let checked = |ty| strip_null_where_resolved(substitute_within(ty, &trial));
+    let (a, b) = (checked(&pattern), checked(&actual));
+    let compatible = if !whole(&a) || !whole(&b) || mentions_any(&a) || mentions_any(&b) {
+        types_may_meet(&a, &b, &|at| {
+            generics
+                .iter()
+                .any(|generic| generic.at == at && matches!(generic.kind, GenericKind::Pack { .. }))
+        })
+    } else {
+        same_type(&a, &b) == Some(true)
+    };
     if !compatible {
-        return false;
+        return;
     }
-    if view.is_some() || !inputs.is_empty() {
-        // A pending type may expose further slots. A self-match only
-        // identifies reachable slots after the consistency check.
-        infer(&pattern, &pattern, generics, &mut inferred);
-    }
-    for &index in &needed {
-        if offers(index) && inferred[index].is_some() {
-            let mut from = inputs.clone();
-            from.extend(view);
-            from.extend(needed.iter().copied().filter(|&i| i != index));
-            sources.push((index, from));
+    let mut record = |ty: &Type, needed: &[usize], inputs: &[usize]| {
+        if needed.is_empty() {
+            return;
         }
+        // A pending input may expose further slots. A self-match only
+        // identifies reachable slots after the joint consistency check.
+        if view.is_some() || !inputs.is_empty() {
+            infer(ty, ty, generics, &mut inferred);
+        }
+        for &index in needed {
+            if offered.is_none_or(|slots| slots[index]) && inferred[index].is_some() {
+                let mut from = inputs.to_vec();
+                from.extend(view);
+                from.extend(needed.iter().copied().filter(|&i| i != index));
+                sources.push((index, from));
+            }
+        }
+    };
+    record(&pattern, &left, &right);
+    if offered.is_none() {
+        record(&actual, &right, &left);
     }
-    true
 }

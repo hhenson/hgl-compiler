@@ -545,6 +545,22 @@ fn a_pack_entry_can_wait_for_a_deferred_operator() {
     ));
 }
 
+/// GEN-17a, GEN-10b.1: the positional key is already an integer
+/// while the entry's type still waits for wrap.
+#[test]
+fn a_deferred_pack_entry_still_has_a_known_key_type() {
+    let source = format!(
+        "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const n: str, ...Ts>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, xs: ...Ts) -> bool \
+            requires law == (n == \"x\") && any p in arg_keys(Ts) {{ n == p }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+    );
+    check_unresolved_law(&source);
+    check_unresolved_law(&source.replace("n == p", "p == (n)"));
+    check_instances(&source.replace("n: str", "n: i64").replace("\"x\"", "0"));
+}
+
 /// GEN-10f.5: the shape of S is known even while k is pending.
 #[test]
 fn a_field_witness_depends_on_the_equated_shape() {
@@ -558,6 +574,18 @@ fn a_field_witness_depends_on_the_equated_shape() {
     check_unresolved_law(&source);
     check_unresolved_law(&source.replace("S == tuple<Box<k>, i64>", "tuple<Box<k>, i64> == S"));
     check_instances(&source.replace("tuple<Box<k>, i64>", "Box<k>"));
+    // GEN-3c: the order of aliases in a chain does not change its shape.
+    let chain = source
+        .replace("g<S,", "g<S, R,")
+        .replace("S == tuple", "S == R && R == tuple");
+    check_unresolved_law(&chain);
+    check_instances(&chain.replace("tuple<Box<k>, i64>", "Box<k>"));
+    let reversed = chain.replace(
+        "S == R && R == tuple<Box<k>, i64>",
+        "tuple<Box<k>, i64> == R && R == S",
+    );
+    check_unresolved_law(&reversed);
+    check_instances(&reversed.replace("tuple<Box<k>, i64>", "Box<k>"));
 }
 
 /// GEN-10b.2: every alternative has to name the offered generic.
@@ -604,6 +632,8 @@ fn a_membership_cannot_bind_through_a_contradictory_subject() {
 #[test]
 fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
     for condition in [
+        "tuple<Box<law>, Box<k>, Box<m>, Box<false>> == tuple<Box<m>, Box<true>, Box<k>, Box<m>>",
+        "tuple<Box<m>, Box<true>, Box<k>, Box<m>> == tuple<Box<law>, Box<k>, Box<m>, Box<false>>",
         "tuple<Box<law>, Box<k>, Box<false>> == tuple<Box<m>, Box<true>, Box<k>>",
         "tuple<Box<law>, Box<true>, Box<false>> == tuple<Box<m>, Box<k>, Box<k>>",
         "tuple<Box<m>, Box<k>, Box<k>> == tuple<Box<law>, Box<true>, Box<false>>",
@@ -671,12 +701,33 @@ fn unrelated_choices_cannot_hide_an_impossible_law() {
         .map(|name| format!("{name} in {{i64, str}}"))
         .collect::<Vec<_>>()
         .join(" && ");
-    check_unresolved_law(&format!(
+    let source = format!(
         "{WAITING}const fn g<S, V, const law: bool = associative(op), const k: bool>(\
             op: const fn(i64, i64) -> i64, b: Box<k>, y: S, z: V) -> bool requires S == Box<law> => law\n\
          const fn outer<T, {types}>(op: const fn(i64, i64) -> i64, x: T, z: tuple<{types}>) -> bool \
             requires T in {{i64, str}} && {choices} => g(op, wrap(x), x, z)\n"
-    ));
+    );
+    check_unresolved_law(&source);
+    check_unresolved_law(&source.replace("Box<law> =>", "Box<law> && V == V =>"));
+
+    // GEN-7c.2: report exhaustion if the law itself needs the full product.
+    let required = source.replace(
+        "S == Box<law>",
+        &format!(
+            "tuple<S, V> == tuple<Box<law>, tuple<{}>>",
+            vec!["i64"; names.len()].join(", ")
+        ),
+    );
+    let checked = module(&required);
+    assert_eq!(checked.findings.len(), 1, "{required}: {}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked
+            .report
+            .contains("limit on combinations of stated requirements"),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-3c/d, GEN-8d, GEN-10b: when wrap waits for an instance, the
@@ -741,6 +792,33 @@ fn a_deferred_law_can_wait_for_a_forwarded_type() {
         "{excluded}: {}",
         checked.report
     );
+
+    // GEN-7c.2: an input read only by the caller's condition can
+    // still exclude a trial. Both choices of W rule out T == i64.
+    let dependent = excluded
+        .replace("outer<T>", "outer<T, W>")
+        .replace("x: T) -> bool", "x: T, w: W) -> bool")
+        .replace(
+            "!(T == i64)",
+            "W in {str, bool} && (!(T == i64) || W == i64)",
+        )
+        .replace(
+            "outer<Box<true>>(sub, Box<true>(x: 1))",
+            "outer<Box<true>, str>(sub, Box<true>(x: 1), \"a\")",
+        )
+        .replace(
+            "outer<Box<false>>(sub, Box<false>(x: 2))",
+            "outer<Box<false>, bool>(sub, Box<false>(x: 2), true)",
+        );
+    let checked = module(&dependent);
+    assert!(
+        checked.findings.is_empty(),
+        "{dependent}: {}",
+        checked.report
+    );
+    // When W can be i64, the previously excluded trial must be checked.
+    let uncalled = dependent.split_once("const fn sub").unwrap().0;
+    check_unresolved_law(&uncalled.replace("W in {str, bool}", "W in {str, bool, i64}"));
 }
 
 /// GEN-8d, GEN-10b: a fixed length does not settle the type of the

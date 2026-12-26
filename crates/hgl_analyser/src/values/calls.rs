@@ -1065,7 +1065,7 @@ impl<'a> Typer<'a> {
     /// do. One that the place alone may settle has no value until it does.
     /// What follows such a law does as the law does.
     fn settle_unstated(
-        &self,
+        &mut self,
         call: FunctionCall<'_, 'a>,
         read: &mut ReadCall<'_>,
         packs: &[hir::TypePackArgument],
@@ -2656,7 +2656,7 @@ impl<'a> Typer<'a> {
     /// later binding can settle. A computed spread or a place still open
     /// may supply an argument before any default is taken (GEN-8d).
     fn unstated_left(
-        &self,
+        &mut self,
         call: FunctionCall<'_, 'a>,
         read: &ReadCall<'_>,
         packs: &[hir::TypePackArgument],
@@ -2736,19 +2736,19 @@ impl<'a> Typer<'a> {
             return check(&read.read.found, packs);
         }
 
-        // GEN-7c.2: check each admitted assignment separately. Only
-        // slots read by the condition contribute to its witnesses, so
-        // unrelated forwarded tuples need no combinations here.
+        // GEN-7c.2: first restrict the callee to the conjuncts that
+        // can affect the law. Then include caller parameters needed to
+        // decide which of the forwarded choices are admitted.
         let Some(condition) = declaration.written_condition(self.env.program) else {
             return check(&read.read.found, packs);
         };
-        let reads: HashSet<_> = condition.generic_reads(self.env.program).collect();
+        let laws = read.unstated.iter().map(|&index| generics[index].at);
+        let reads = self.related_parameters(&condition, laws);
         let relevant = |slot: usize| reads.contains(&generics[slot].at);
-        let domains = self.finite_domains();
-        let choices: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(at, _)| {
+        let mut inputs: HashSet<_> = caller
+            .iter()
+            .copied()
+            .filter(|at| {
                 let own = [*at];
                 read.read.found.iter().enumerate().any(|(slot, arg)| {
                     read.bound[slot]
@@ -2759,8 +2759,39 @@ impl<'a> Typer<'a> {
                 })
             })
             .collect();
+        if inputs.is_empty() {
+            return check(&read.read.found, packs);
+        }
+        if let Some(own) = self.env.declaration.written_condition(self.env.program) {
+            inputs = self.related_parameters(&own, inputs);
+        }
+        let domains = self.finite_domains();
+        let choices: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| inputs.contains(at))
+            .collect();
         let trials = self.admitted_trials(&domains, &choices);
-        if trials.is_empty() || trials.len() > crate::INSTANCES {
+        if trials.len() > crate::INSTANCES {
+            // An incomplete set of trials cannot justify deferring the
+            // law. ERR-9: the first check may already have reported it.
+            if !read.faulty && self.results.diagnostics.len() == read.reported {
+                let at = Location::new(
+                    self.env.file,
+                    Span::new(call.name.span.start, call.list.span().end),
+                );
+                self.results
+                    .diagnostics
+                    .emit(super::requirements::trial_limit(
+                        self.env.program,
+                        callee,
+                        at,
+                        &condition,
+                    ));
+            }
+            return Unstated::default();
+        }
+        if trials.is_empty() {
             return check(&read.read.found, packs);
         }
         let mut left = vec![false; generics.len()];
