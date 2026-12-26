@@ -135,15 +135,17 @@ TEST_CASE("a second frame that the stack cannot hold is not entered") {
 }
 
 TEST_CASE("a nested body checks the stack again before what it calls (#2538)") {
-    // Two frames fit the stack and a third, of a helper that makes no check,
-    // does not. The thread's own stack is larger, so that a check that is
-    // missing fails the test and not the process.
+    // FN-3, RUN-4: Two frames fit the stack and a third, of a helper that makes
+    // no check, does not. The thread's own stack is larger, so that a check
+    // that is missing fails the test and not the process.
     static constexpr std::size_t held_bytes = 1024 * 1024;
     static constexpr std::size_t frame_bytes = 384 * 1024;
     static std::optional<hglrt::error> failed;
     static bool helped;
+    static bool worker_wiring_empty;
     failed.reset();
     helped = false;
+    worker_wiring_empty = false;
     on_a_stack_of(4 * held_bytes, [] {
         const auto here = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
         const hglrt::detail::WithinStack held{hglrt::detail::Stack{here - held_bytes, here}};
@@ -153,10 +155,11 @@ TEST_CASE("a nested body checks the stack again before what it calls (#2538)") {
             asm volatile("" : : "r"(frame.data()) : "memory");
             helped = true;
         });
+        worker_wiring_empty = hglrt::detail::graphs_being_wired().empty();
     });
     check_half_used(failed, "1 deep, at the call of `m::f` in `m::f`");
     CHECK_FALSE(helped);
-    CHECK(hglrt::detail::graphs_being_wired().empty());
+    CHECK(worker_wiring_empty);
 }
 
 TEST_CASE("the outermost graph is held to the stack too") {
