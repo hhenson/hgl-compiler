@@ -4,7 +4,8 @@
 
 use hgl_diagnostics::Location;
 
-use super::conjoined_relations;
+use super::super::unification::infer;
+use super::{conjoined_relations, mentions, same_type, substitute_within};
 use crate::body::terms::Predicate;
 use crate::program::{Binding, Declaration};
 use crate::types::{
@@ -30,13 +31,14 @@ impl Typer<'_> {
             .find(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
     }
 
-    /// GEN-3: what each positive equality of the `requires` of `declaration`,
-    /// whose parameters are `generics`, lets settle: a lone value parameter
-    /// or one inferred inside a type pattern, with all the inputs it needs.
-    pub(in crate::values) fn equated_parameters(
+    /// GEN-3c, GEN-10b: which parameters a positive equality or an
+    /// `any` over a deferred view could bind, and the inputs each needs.
+    pub(in crate::values) fn binding_sources(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
+        bound: &[bool],
+        found: &[Option<Argument>],
     ) -> Vec<(usize, Vec<usize>)> {
         let mut conjuncts = Vec::new();
         if let Some(condition) = declaration.written_condition(self.env.program) {
@@ -46,49 +48,73 @@ impl Typer<'_> {
             Binding::Local { at, .. } => generics.iter().position(|generic| generic.at == *at),
             Binding::Declarations { .. } => None,
         };
-        let mut equated = Vec::new();
-        for relation in conjuncts {
-            if relation.predicate() != Some(Predicate::Equal) {
-                continue;
-            }
+        let known: Vec<_> = generics
+            .iter()
+            .zip(found)
+            .zip(bound)
+            .filter(|(_, bound)| **bound)
+            .filter_map(|((generic, value), _)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let mut sources = Vec::new();
+        for conjunct in conjuncts {
+            // GEN-10b/f: the instance supplies the view, then its first
+            // matching element can supply a parameter in the body.
+            let (relation, view) = if let Some(domain) = conjunct.iteration_domain() {
+                let Some((callee, subject)) =
+                    super::field_view(domain.clone()).or_else(|| super::pack_view(domain))
+                else {
+                    continue;
+                };
+                let (Some(slot), Some(body)) = (parameter(&subject), conjunct.iteration_body())
+                else {
+                    continue;
+                };
+                if bound[slot] || self.binding(&callee).is_some() {
+                    continue;
+                }
+                (body.condition_term(), Some(slot))
+            } else {
+                (conjunct.condition_term(), None)
+            };
             let Some((left, right)) = relation.predicate_pair() else {
                 continue;
             };
-            for (follows, other) in [(&left, &right), (&right, &left)] {
+            let mut record = |follows: &SourceUse, other: &SourceUse| {
                 if let Some(index) = follows.named_type().then(|| parameter(follows)).flatten() {
-                    let mut sources = Vec::new();
+                    let mut inputs: Vec<_> = view.into_iter().collect();
                     other.visit(|part| {
-                        sources.extend(parameter(part));
+                        inputs.extend(parameter(part));
                         true
                     });
-                    equated.push((index, sources));
-                    continue;
+                    sources.push((index, inputs));
+                    return;
                 }
-                // GEN-3c: S == Box<flag> can give flag once S is known.
-                // Match the pattern with itself to identify just the slots
-                // unification can infer, excluding computed expressions.
                 let written = |term: &SourceUse| self.env.program.written_of(term.owner, term.used);
-                let (Some(pattern), Some(actual)) = (written(follows), written(other)) else {
-                    continue;
-                };
-                let mut inferred = vec![None; generics.len()];
-                super::super::unification::infer(&pattern.ty, &pattern.ty, generics, &mut inferred);
-                let mentions = super::super::inference::mentions;
-                for (index, value) in inferred.into_iter().enumerate() {
-                    if value.is_none() {
-                        continue;
-                    }
-                    // The opposite side must be known, and the pattern may
-                    // have just one missing slot (quantifiers::equality).
-                    let inputs = (0..generics.len()).filter(|&i| {
-                        let at = [generics[i].at];
-                        mentions(&actual.ty, &at) || i != index && mentions(&pattern.ty, &at)
-                    });
-                    equated.push((index, inputs.collect()));
+                if let (Some(pattern), Some(actual)) = (written(follows), written(other)) {
+                    pattern_sources(
+                        &pattern.ty,
+                        &actual.ty,
+                        view,
+                        generics,
+                        &known,
+                        &mut sources,
+                    );
                 }
+            };
+            match relation.predicate() {
+                Some(Predicate::Equal) => {
+                    record(&left, &right);
+                    record(&right, &left);
+                }
+                Some(Predicate::Membership) if view.is_some() && right.constraint_set() => {
+                    for alternative in right.parts() {
+                        record(&alternative, &left);
+                    }
+                }
+                _ => {}
             }
         }
-        equated
+        sources
     }
 
     /// Gives the parameters of the declaration being read what its
@@ -193,5 +219,54 @@ impl Typer<'_> {
             }
         }
         stated
+    }
+}
+
+/// GEN-3c: a type pattern can bind one unresolved slot. Check a known
+/// opposite type by the same inference and equality as `quantifiers::equality`.
+/// For an input still to come, only identify the slots inference can reach.
+fn pattern_sources(
+    pattern: &Type,
+    actual: &Type,
+    view: Option<usize>,
+    generics: &[GenericParameter],
+    known: &[(Location, &Argument)],
+    sources: &mut Vec<(usize, Vec<usize>)>,
+) {
+    let pattern = substitute_within(pattern, known);
+    let actual = substitute_within(actual, known);
+    // Visit each side once per parameter, independently of the number
+    // of slots the pattern can bind (#3187).
+    let slots = |ty: &Type| {
+        (0..generics.len())
+            .filter(|&i| mentions(ty, &[generics[i].at]))
+            .collect::<Vec<_>>()
+    };
+    let needed = slots(&pattern);
+    if needed.is_empty() {
+        return;
+    }
+    let inputs = slots(&actual);
+    let mut inferred = vec![None; generics.len()];
+    if view.is_none() && inputs.is_empty() {
+        infer(&pattern, &actual, generics, &mut inferred);
+        let trial: Vec<_> = generics
+            .iter()
+            .zip(&inferred)
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        if same_type(&substitute_within(&pattern, &trial), &actual) != Some(true) {
+            return;
+        }
+    } else {
+        infer(&pattern, &pattern, generics, &mut inferred);
+    }
+    for &index in &needed {
+        if inferred[index].is_some() {
+            let mut from = inputs.clone();
+            from.extend(view);
+            from.extend(needed.iter().copied().filter(|&i| i != index));
+            sources.push((index, from));
+        }
     }
 }

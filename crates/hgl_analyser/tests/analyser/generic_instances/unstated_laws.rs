@@ -386,6 +386,58 @@ fn a_law_can_wait_for_a_binding_inside_a_type_pattern() {
     }
 }
 
+/// GEN-3c, GEN-10b/f, GEN-8d: the positive any gets a witness only
+/// when the instance supplies S. Both field types can then bind other.
+#[test]
+fn a_law_can_wait_for_a_witness_from_a_deferred_field_view() {
+    let declared = "struct Flag<const b: bool> { x: i64 }\n\
+        struct Box<const b: bool> { tag: Flag<b> }\n\
+        operator wrap<T, R>(x: T) -> R\n\
+        impl const fn wrap(x: i64) -> Box<true> => Box<true>(tag: Flag<true>(x: x))\n\
+        impl const fn wrap(x: str) -> Box<false> => Box<false>(tag: Flag<false>(x: 0))\n";
+    for witness in ["U == Flag<other>", "Flag<other> == U", "U in {Flag<other>}"] {
+        let source = format!(
+            "{declared}const fn g<S, const law: bool = associative(op), const k: bool, const other: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool \
+                requires law == (k && other) && any U in field_types(S) {{ {witness} }} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n\
+             const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+             const fn from_int() -> bool => outer(sub, 1)\n\
+             const fn from_text() -> bool => outer(sub, \"a\")\n"
+        );
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    }
+}
+
+/// GEN-3c, GEN-7c, GEN-18b.5: an unrelated wait for k cannot change
+/// the known i64 into a Box, or give it a field that supplies the law.
+#[test]
+fn a_fixed_incompatible_type_cannot_supply_an_unstated_law() {
+    for condition in [
+        "S == Box<law>",
+        "Box<law> == S",
+        "S == tuple<Box<law>, Box<k>>",
+        "any U in field_types(S) { U == Box<law> }",
+    ] {
+        let source = format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => k\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), 1)\n"
+        );
+        let checked = module(&source);
+        assert_eq!(checked.findings.len(), 1, "{source}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+        assert!(
+            checked.report.contains("leaves `law` unresolved"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-7a, GEN-8, GEN-18b condition 5: what a later argument cannot
 /// settle in an uncalled generic body is reported there (#3187).
 fn waiting_default(default: &str, requires: &str, argument: &str) -> String {

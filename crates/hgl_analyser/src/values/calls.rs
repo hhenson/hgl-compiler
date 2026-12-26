@@ -2689,11 +2689,12 @@ impl<'a> Typer<'a> {
                 || parameters.any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot));
         }
 
-        // GEN-3c: an equality needs every operand. A cycle cannot supply
-        // its own first binding. Equalities with no inputs have already
-        // been judged when the arguments were read.
-        let mut sources = self.equated_parameters(declaration, generics);
-        sources.retain(|(_, inputs)| !inputs.is_empty());
+        // GEN-3c, GEN-10b: an equality or witness needs every input.
+        // A source whose inputs are already bound has had its chance
+        // before defaults. Only a later binding can change the answer.
+        let mut sources =
+            self.binding_sources(declaration, generics, &read.bound, &read.read.found);
+        sources.retain(|(_, inputs)| inputs.iter().any(|&i| !read.bound[i]));
         loop {
             let mut changed = false;
             for (slot, inputs) in &sources {
