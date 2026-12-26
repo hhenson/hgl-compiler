@@ -231,7 +231,7 @@ needs = ["tool:tar", "tool:python3", "tool:git"]
 
 [[step]]
 name = "core-cases"
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests run target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests pool target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 cargo_group = "core"
@@ -327,7 +327,7 @@ needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
 
 [[step]]
 name = "macos-core-cases"
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests run target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests pool target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-core" }
 cargo_group = "core"
@@ -395,7 +395,7 @@ paths = [
     "crates/hgl_build_tool/src/main.rs", "crates/hgl_build_tool/src/core_gate*",
     "crates/hgl_build_tool/src/core_gate/**",
 ]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests run target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests pool target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
 platforms = ["macos"]
 address_limit = false
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-core-sanitize" }

@@ -140,15 +140,20 @@ hgraph: partial
   payload is `hglrt::recursive<T>`, an indirect value that names the struct
   without needing it complete and copies, compares, hashes and writes as the
   optional it stands for. Its name in a generic application is `T?`.
-  A struct that holds itself has no delta or temporal
-  bundle of its own, which its uses report; it is still named
-  (`hglrt::type_named`), and its nullable form is (`hglrt::nullable_of`,
-  which a result read as its nullable form, ERR-15, goes through).
-- Left: Reports the other recursive struct layouts: an `atomic<Node?>`,
-  `atomic<Node>?` or collection field of one, and a temporal value of one.
-  A struct that holds a recursive struct is reported at the field as the
-  type `delta<Link>`: the field's delta property would need the recursive
-  struct's delta, which does not exist. A generic struct whose field is
+  The library still names the struct (`hglrt::type_named`) and its
+  nullable form (`hglrt::nullable_of`, used by result reads under ERR-15).
+- Writes ordinary values even when a cycle prevents writing a delta
+  (TYPE-16). For example, `struct Link { tail: Link? = null }` would need
+  its own delta as a property. Neither `Link` nor a struct that requires
+  its delta, such as `struct Holder { link: Link }`, gets a delta or
+  temporal bundle. This also applies through a generic field such as
+  `Box<Link>` when `Box<T>` stores a `T`. An ordinary field declared
+  as `delta<Link>?` itself requires the missing delta and is reported.
+  A result publishes whole, and set elements and dictionary keys need
+  only values, so these uses of `Link` preserve the holder's delta.
+- Left: Reports uses of the missing delta or bundle and unsupported
+  recursive layouts such as `atomic<Node?>`, `atomic<Node>?` and
+  `atomic<list<Node>>` fields of `Node`. A generic struct whose field is
   written `T?`, applied to a recursive struct, is reported as that
   application: its template writes the field as an optional of it, where
   the application's is the indirect value.

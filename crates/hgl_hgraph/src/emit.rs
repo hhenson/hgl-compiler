@@ -193,6 +193,7 @@ pub(crate) fn module(
     let mut emitter = Emitter {
         program,
         module: index,
+        abstract_structs: composites::abstract_structs(program),
         provides,
         natives,
         position: positions.source,
@@ -262,6 +263,8 @@ struct Emitter<'a> {
     program: &'a Program,
     /// The position of the module being written in `program.modules`.
     module: usize,
+    /// Structs represented by an abstract class with indirect storage.
+    abstract_structs: std::collections::HashSet<(usize, usize)>,
     /// Whether the runtime library defines a native, by its name.
     provides: &'a dyn Fn(&str) -> bool,
     /// The program's own native functions and their providers.
