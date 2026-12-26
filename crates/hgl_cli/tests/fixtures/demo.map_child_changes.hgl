@@ -255,15 +255,36 @@ test valued_row_keeps_step {
 # that had a value lost it, whether or not the new dictionary has the key.
 fn switched_loss(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> i64 => lost(pick(flag, mapped(a), mapped(b)))
 
+# TIME-10, CTRL-13, END-5, MAP-10: read the whole switched dictionary so
+# the row inherits the switch. Key 2 keeps the row in updated.
+fn lost_in_row(rows: dict<str, dict<i64, i64>>) -> i64 {
+    when modified(rows) {
+        for name, row in delta_value(rows).updated {
+            if name == "r" {
+                for key in row.removed { return key }
+                return 0
+            }
+        }
+    }
+}
+
+fn switched_row_loss(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> i64 =>
+    lost_in_row(pick_rows(flag, nested(a), nested(b)))
+
 test silent_common_key_loses_its_value {
     assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 1]
     assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}], b: [{2: 9}]) == [0, 1]
     assert eval switched_loss(flag: [false, true, false], a: [{1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 1, 0]
+    assert eval switched_row_loss(flag: [false, true], a: [{"r": {1: 7, 2: 8}}], b: [{"r": {1: 0, 2: 9}}]) == [0, 1]
+    # The previous row is found by name even among other rows.
+    assert eval switched_row_loss(flag: [false, true], a: [{"a": {2: 3}, "r": {1: 7, 2: 8}}],
+        b: [{"r": {1: 0, 2: 9}}]) == [0, 1]
 }
 
 test silent_key_loses_nothing_by_a_switch {
     assert eval switched_loss(flag: [false, true], a: [{1: 0, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 0]
     assert eval switched_loss(flag: [false, true], a: [{1: 0, 2: 8}], b: [{2: 9}]) == [0, 0]
+    assert eval switched_row_loss(flag: [false, true], a: [{"r": {1: 0, 2: 8}}], b: [{"r": {2: 9}}]) == [0, 0]
 }
 
 # The reader last saw the old dictionary before the cycle of the switch.
@@ -271,5 +292,9 @@ test old_changes_in_the_cycle_of_a_switch {
     assert eval switched_loss(flag: [false, true], a: [{2: 8}, {1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 0]
     assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{1: 0, 2: 9}]) == [0, 1]
     assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{2: 9}]) == [0, 1]
+    assert eval switched_row_loss(flag: [false, true], a: [{"r": {2: 8}}, {"r": {1: 7, 2: 8}}],
+        b: [{"r": {2: 9}}]) == [0, 0]
+    assert eval switched_row_loss(flag: [false, true], a: [{"r": {1: 7, 2: 8}}, {"r": {2: 8}}],
+        b: [{"r": {1: 0, 2: 9}}]) == [0, 1]
 }
-# eval-run: compiler, 20 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508
+# eval-run: compiler, 20 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508 #3353
