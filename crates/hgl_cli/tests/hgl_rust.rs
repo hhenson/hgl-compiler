@@ -71,8 +71,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:6:5: the hgl-rust target does not write a statement of a test that is \
-             no bare `eval` yet\n\
+             {source}:6:5: the hgl-rust target does not write an `assert` statement in a test yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
@@ -113,7 +112,7 @@ fn a_test_that_binds_is_not_run() {
     for (name, line) in [("runs", 6), ("only", 10)] {
         let report = format!(
             "not run  executable  demo.binds::{name}\n    \
-             {source}:{line}:5: the hgl-rust target does not write a statement"
+             {source}:{line}:5: the hgl-rust target does not write a `bind` statement in a test yet"
         );
         assert!(said.contains(&report), "{said}");
     }
@@ -144,6 +143,40 @@ fn a_program_is_not_emitted() {
     let report = "error[build/target.unsupported]: the hgl-rust target does not write";
     assert_eq!(said.matches(report).count(), 2, "{said}");
     assert!(said.contains("the value function `yes` yet"), "{said}");
+    assert!(!out.exists());
+}
+
+/// RUN-2: lowering rejects a run whose service has no binding.
+#[test]
+fn emit_attributes_an_unbound_service_to_program_rejection() {
+    let demo = Demo::new("admission");
+    let source = write(
+        &demo.directory,
+        "admission.hgl",
+        "module admission\nfeed prices() -> i64\n\
+         fn client(const n: i64) -> i64 => prices()\n\
+         test unbound { eval client(1) }\n",
+    );
+    let out = demo.directory.join("out");
+    let output = demo.hgl(&[
+        "emit",
+        &source,
+        "--target",
+        "hgl-rust",
+        "--out",
+        &argument(&out),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "nothing written: the program is rejected\n"
+    );
+    let said = text(&output.stderr);
+    assert!(
+        said.contains("error[phase/admission.not_bound]") && said.contains("`prices`"),
+        "{said}"
+    );
+    assert!(!said.contains("target.unsupported"), "{said}");
     assert!(!out.exists());
 }
 

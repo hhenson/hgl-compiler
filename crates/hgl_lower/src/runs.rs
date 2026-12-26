@@ -39,6 +39,15 @@ use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
 /// The plan of one eval, by the place of its `eval` expression.
 pub type Planned = (Location, Result<RunPlan, Unwritten>);
 
+/// Why a test cannot be lowered as a sequence of bare `eval`s.
+#[derive(Debug)]
+pub struct NotBare {
+    /// Where the test or its first other statement is written.
+    pub at: Location,
+    /// The statement or unavailable plan, for a diagnostic.
+    pub what: &'static str,
+}
+
 /// The runs of a program: each eval of each test, by where it is
 /// written, and each application's run statement.
 #[derive(Default)]
@@ -153,8 +162,8 @@ impl Runs {
 
     /// The plans of test `test` of module `module` of `program`, in the
     /// order the test runs them, where each of its statements is an `eval`
-    /// and nothing else (TST-3, TST-8). The error is where its first other
-    /// statement is. A `bind` is one: it is in no body, comes before the
+    /// and nothing else (TST-3, TST-8). The error identifies its first other
+    /// statement. A `bind` is one: it is in no body, comes before the
     /// rest, and has each run build and start an adaptor (SVC-11).
     ///
     /// It is for the hgl-rust target, which reads no statement of the typed
@@ -165,12 +174,17 @@ impl Runs {
         program: &Program,
         module: usize,
         test: usize,
-    ) -> Result<Vec<&Planned>, Location> {
+    ) -> Result<Vec<&Planned>, NotBare> {
         let unit = &program.modules[module];
-        let body = unit.test_bodies[test].as_ref();
-        let body = body.ok_or(unit.tests[test].at)?;
+        let body = unit.test_bodies[test].as_ref().ok_or(NotBare {
+            at: unit.tests[test].at,
+            what: "a test without a lowered body",
+        })?;
         if let Some(bind) = unit.binds.iter().find(|bind| bind.test == Some(test)) {
-            return Err(bind.at);
+            return Err(NotBare {
+                at: bind.at,
+                what: "a `bind` statement in a test",
+            });
         }
         let planned = self
             .evals
@@ -179,13 +193,37 @@ impl Runs {
         body.statements
             .iter()
             .map(|statement| {
-                let alone = match statement {
+                let what = match statement {
                     Stmt::Expr(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
-                        planned.iter().find(|(at, _)| *at == value.at)
+                        if let Some(plan) = planned.iter().find(|(at, _)| *at == value.at) {
+                            return Ok(plan);
+                        }
+                        "an `eval` without a run plan"
                     }
-                    _ => None,
+                    Stmt::Bind(_) => "a `bind` statement in a test",
+                    Stmt::Assert { .. } => "an `assert` statement in a test",
+                    Stmt::AssertRaises { .. } => "an `assert raises` statement in a test",
+                    Stmt::Declare { local, .. } if body.locals[*local].kind == LocalKind::Var => {
+                        "a `var` statement in a test"
+                    }
+                    Stmt::Declare { .. } => "a `let` statement in a test",
+                    Stmt::Assign { .. } | Stmt::AssignPlace { .. } => "an assignment in a test",
+                    Stmt::Output { .. } => "an output assignment in a test",
+                    Stmt::ChannelStatus { .. } => "a channel status assignment in a test",
+                    Stmt::Inject { .. } => "an `inject` statement in a test",
+                    Stmt::Hook { .. } => "a node hook in a test",
+                    Stmt::Return { .. } => "a `return` statement in a test",
+                    Stmt::Yield { .. } => "a `yield` statement in a test",
+                    Stmt::For { .. } => "a `for` loop in a test",
+                    Stmt::While { .. } => "a `while` loop in a test",
+                    Stmt::Switch { .. } => "a `switch` statement in a test",
+                    Stmt::Expr(_) => "an expression statement in a test",
+                    Stmt::Unread { .. } => "an unread statement in a test",
                 };
-                alone.ok_or_else(|| statement_at(statement, &body.locals))
+                Err(NotBare {
+                    at: statement_at(statement, &body.locals),
+                    what,
+                })
             })
             .collect()
     }

@@ -351,7 +351,10 @@ test only {
     let lines = |name: &str| {
         let (module, test) = test_of(&program, name);
         let line = |at| program.line_of(at).unwrap();
-        let plans = lowered.runs.bare(&program, module, test).map_err(line)?;
+        let plans = lowered
+            .runs
+            .bare(&program, module, test)
+            .map_err(|refused| line(refused.at))?;
         assert!(plans.iter().all(|(_, plan)| plan.is_ok()));
         Ok(plans.iter().map(|(at, _)| line(*at)).collect())
     };

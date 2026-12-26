@@ -175,12 +175,15 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
     }
 }
 
-/// What `cargo build` of the workspace in `directory` says, with no option but
-/// `--offline` and the one that keeps a build directory of the user's out of
-/// the test: its warnings and errors. It succeeds.
+/// What a standalone `cargo build` in the workspace says on standard error.
 fn built_by_hand(directory: &Path) -> String {
+    cargo_by_hand(directory, "build")
+}
+
+/// What Cargo says on standard error when run offline in an emitted workspace.
+fn cargo_by_hand(directory: &Path, command: &str) -> String {
     let output = std::process::Command::new("cargo")
-        .args(["build", "--offline", "--quiet"])
+        .args([command, "--offline", "--quiet"])
         .args(cargo::OWN_BUILD_DIRECTORY)
         .env_remove("CARGO_TARGET_DIR")
         // The gate builds the test harness with debug = 0. Use the emitted
@@ -336,6 +339,7 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
         &checked.report,
         &checked.sources,
         &checked.arguments,
+        &checked.arguments.roots,
         &Selection::default(),
         Some(RecordFile::create(&record, TARGET).unwrap()),
     );
@@ -427,7 +431,7 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
         .write(&checked.output)
         .unwrap();
     // Nor does Cargo or the compiler warn of anything.
-    assert_eq!(built_by_hand(directory.path()), "");
+    assert_eq!(cargo_by_hand(directory.path(), "test"), "");
     assert!(directory.path().join("target/debug").is_dir());
 
     let broken = checked.with(SCALAR, "const FILE: &str", "const FILE: i64");

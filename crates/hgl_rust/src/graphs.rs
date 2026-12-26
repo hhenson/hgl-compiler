@@ -29,6 +29,7 @@ use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
 use hgl_lower::each::{Each, Over};
 use hgl_lower::pieces::Reach;
+use hgl_lower::reasons::Reason;
 use hgl_lower::runs::{Given, Mode, Replayed, RunPlan, Trace};
 use hgl_lower::selection::{Form, Output, Step};
 use hgl_lower::simple::{self, Simple};
@@ -85,9 +86,8 @@ pub(crate) fn unsupported(at: Location, what: impl Display) -> Diagnostic {
 }
 
 /// What lowering does not express, for a message.
-pub(crate) fn refusal(unwritten: &Unwritten) -> String {
-    let detail = unwritten.parameter.as_deref().unwrap_or_default();
-    unwritten.reason.text.replacen("{}", detail, 1)
+pub(crate) fn refusal(reason: &Reason, detail: Option<&str>) -> String {
+    reason.text.replacen("{}", detail.unwrap_or("unknown"), 1)
 }
 
 /// Writes one piece of module `module`.
@@ -145,10 +145,6 @@ impl<'a> Writer<'a> {
         self.piece.engine.insert("Wiring");
         let mut parameters = String::from("wiring: &mut Wiring");
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            if parameter.pack.is_some() {
-                self.decline(parameter.at, "a parameter that is a pack");
-                continue;
-            }
             let ty = if parameter.constant {
                 self.scalar(&parameter.ty, parameter.at).to_string()
             } else {
@@ -230,7 +226,7 @@ impl<'a> Writer<'a> {
             // it stands where it is used.
             Given::Held { value, .. } => self.operand(value, at),
             _ => {
-                self.decline(at, "this input of an `eval`");
+                self.decline(at, "an unrecognized `eval` argument form");
                 String::new()
             }
         }
@@ -307,7 +303,10 @@ impl<'a> Writer<'a> {
 
     /// Declines what lowering does not express.
     fn refuse(&mut self, unwritten: &Unwritten) {
-        self.decline(unwritten.at, refusal(unwritten));
+        self.decline(
+            unwritten.at,
+            refusal(unwritten.reason, unwritten.parameter.as_deref()),
+        );
     }
 
     /// The Rust of a value's type.
@@ -559,13 +558,24 @@ impl<'a> Writer<'a> {
             let admits = input.written.and_then(|written| lifted.admits.get(written));
             match admits {
                 Some(Some(admits)) => {
-                    // FN-11. None of these has a parameter that can be left out, or
-                    // that is made of parts.
-                    if admits.fallback.is_some()
-                        || admits.holds_back
-                        || admits.input != parameter.ty
-                    {
-                        self.decline(at, format!("this input of the lifted call of `{name}`"));
+                    // FN-11: these nodes take required scalar inputs directly.
+                    let reason = if admits.fallback.is_some() {
+                        Some("with a fallback value".to_string())
+                    } else if admits.holds_back {
+                        Some("that can hold back the call".to_string())
+                    } else if admits.input != parameter.ty {
+                        Some(format!("with connection type `{}`", admits.input))
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        self.decline(
+                            at,
+                            format!(
+                                "the input `{}` of the lifted call of `{name}` {reason}",
+                                parameter.name
+                            ),
+                        );
                     }
                     node.inputs.push(natives::Given {
                         name: &parameter.name,
@@ -581,7 +591,20 @@ impl<'a> Writer<'a> {
                         from,
                     });
                 }
-                _ => self.decline(at, format!("this configuration of `{name}`")),
+                Some(None) => self.decline(
+                    at,
+                    format!(
+                        "the additional constant argument `{}` of the lifted call of `{name}`",
+                        parameter.name
+                    ),
+                ),
+                None => self.decline(
+                    at,
+                    format!(
+                        "the implicit argument `{}` of the lifted call of `{name}`",
+                        parameter.name
+                    ),
+                ),
             }
         }
         let ty = format!("{}{}", names::type_name(name), self.node_count);
@@ -605,7 +628,15 @@ impl<'a> Writer<'a> {
             Operand::Input { index, .. } if *index < self.inputs.len() => {
                 self.inputs[*index].clone()
             }
-            Operand::Null { .. } | Operand::Input { .. } => self.value(None, at),
+            Operand::Null { .. } => {
+                // UNIT-8: lowering supplies null for an omitted nullable argument.
+                self.decline(at, "an omitted nullable argument supplied as `null`");
+                String::new()
+            }
+            Operand::Input { .. } => {
+                self.decline(at, "a run input without a supplied argument");
+                String::new()
+            }
         }
     }
 
@@ -618,6 +649,10 @@ impl<'a> Writer<'a> {
             Some(Simple::Float(value)) => format!("{value:?}"),
             Some(Simple::Bool(value)) => value.to_string(),
             Some(Simple::Local(local)) => self.locals[local].clone(),
+            Some(Simple::Null) => {
+                self.decline(at, "a `null` value");
+                String::new()
+            }
             None => {
                 self.decline(at, "an ordinary value that is no literal and no local");
                 String::new()
@@ -628,12 +663,32 @@ impl<'a> Writer<'a> {
     /// `for k in a..<b` over an ordinary range (CTRL-15, EXPR-16): each pass
     /// wires in this graph, as the graph is built.
     fn each(&mut self, each: &Each, depth: usize) -> String {
-        let (Over::Range { lower, upper }, [name], None) =
-            (&each.over, each.names.as_slice(), &each.entry)
-        else {
-            self.decline(each.at, "a loop in a graph that is not over a range");
-            return String::new();
+        let what = match (&each.over, each.names.as_slice(), &each.entry) {
+            // EXPR-17: a comprehension collects connections even over a range.
+            (_, _, Some(_)) => "a list comprehension in a graph",
+            (Over::While(_), _, _) => "a `while` loop in a graph",
+            (Over::Positions { .. } | Over::Children { .. }, _, _) => {
+                "a `for` loop over a list connection in a graph"
+            }
+            (Over::Values(_), _, _) => "a `for` loop over an ordinary collection in a graph",
+            (Over::Range { lower, upper }, [name], _) => {
+                return self.range(lower, upper, *name, &each.pass, depth);
+            }
+            (Over::Range { .. }, _, _) => "a range `for` loop without a single binding",
         };
+        self.decline(each.at, what);
+        String::new()
+    }
+
+    /// The single binding and body of a half-open range loop (CTRL-15).
+    fn range(
+        &mut self,
+        lower: &Ordinary,
+        upper: &Ordinary,
+        name: usize,
+        pass: &[Statement],
+        depth: usize,
+    ) -> String {
         let mut bound = |bound: &Ordinary| {
             let simple = bound.simple();
             let written = self.value(simple, bound.value.at);
@@ -645,8 +700,8 @@ impl<'a> Writer<'a> {
         if let Some(Simple::Int(_)) = first {
             lower.push_str("_i64");
         }
-        let name = self.locals[*name].clone();
-        let pass = self.statements(&each.pass, depth + 1, false);
+        let name = self.locals[name].clone();
+        let pass = self.statements(pass, depth + 1, false);
         let indent = indent(depth);
         format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}\n")
     }
