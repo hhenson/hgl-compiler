@@ -512,25 +512,27 @@ impl<'a> Typer<'a> {
                     self.active_field_condition(&condition)
                 });
             if selected.is_none()
-                && !self.flow.field_passes().is_empty()
+                && (!self.flow.field_passes().is_empty() || !self.flow.field_names().is_empty())
                 && Self::holds_pack_membership(&guard)
-                && self.condition_needs_instance(&guard)
             {
-                // CTRL-16, GEN-7j: a concrete field layout can still
-                // leave the condition waiting for the call's pack keys.
-                self.env.program.defer_to_instances(
-                    self.env.declaration.typing_owner(),
-                    (guard.owner, guard.used),
-                    crate::obligations::Entry::Pass,
-                    guard.at(),
-                );
-                let branches = (&then, otherwise.as_ref());
-                return self.instance_branches(
-                    ExprKind::DeferredPackCondition,
-                    branches,
-                    (expected, value_use, fit),
-                    node,
-                );
+                checked_condition.get_or_insert_with(|| self.condition(&condition));
+                if self.condition_needs_instance(&guard) {
+                    // CTRL-16, GEN-7j: a field loop's guard can wait for
+                    // the call's pack keys without reading a field name.
+                    self.env.program.defer_to_instances(
+                        self.env.declaration.typing_owner(),
+                        (guard.owner, guard.used),
+                        crate::obligations::Entry::Pass,
+                        guard.at(),
+                    );
+                    let branches = (&then, otherwise.as_ref());
+                    return self.instance_branches(
+                        ExprKind::DeferredPackCondition,
+                        branches,
+                        (expected, value_use, fit),
+                        node,
+                    );
+                }
             }
             selected
         };

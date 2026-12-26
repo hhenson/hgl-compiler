@@ -448,6 +448,8 @@ analyser: partial
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested
   passes reads both fields only in the pass where they match (GEN-7).
+  A constant guard over a generic pack can wait for its keys without
+  reading the loop's field name (GEN-7j, GEN-17c, #3458).
 - An `if` in any body on a constant condition that holds a test of a type,
   `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
   selects (#2779). Where the condition names a generic parameter each
