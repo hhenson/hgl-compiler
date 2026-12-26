@@ -13,11 +13,11 @@ use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use super::fit::{nullable, whole, window_value};
+use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
-use crate::type_facts::mentions_any;
+use crate::type_facts::stays_atomic;
 
 /// The type of the value a connection of type `ty` holds, read whole.
 /// TYPE-9, TYPE-11: an `atomic<V>` inside it is its V, and a window the
@@ -99,21 +99,6 @@ fn outside_a_delta(
     ty.any_part_within(&found, &|_| false, &|part| {
         !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
     })
-}
-
-/// True where `atomic<payload>` is an `atomic` whatever the generic
-/// parameters in it stand for ([`Type::atomic`]).
-fn stays_atomic(payload: &Type) -> bool {
-    match payload {
-        Type::Nullable(inner) => stays_atomic(inner),
-        Type::Tuple(_)
-        | Type::List { .. }
-        | Type::Set(_)
-        | Type::Dict { .. }
-        | Type::Named { .. } => true,
-        Type::Delta(of) => !mentions_any(of) && whole(of),
-        _ => false,
-    }
 }
 
 /// The first struct inside `ty` with a window in a field, at any depth but

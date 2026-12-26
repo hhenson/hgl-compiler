@@ -220,6 +220,30 @@ fn a_signals_argument_is_judged_as_written() {
     ]);
 }
 
+/// GEN-17b, UNIT-8, TST-5: a reflected window's input type decides
+/// omission before the trace takes its arrival type. An ordinary
+/// nullable input still needs a trace.
+#[test]
+fn reflected_eval_inputs_decide_omission_before_taking_trace_cells() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "fn probe<...Ts>(w: rolling_window<Ts[FIRST], 2>?, xs: ...Ts) -> bool {\n",
+        "    when valid(xs[0]) { return valid(w) }\n",
+        "}\n",
+        "fn nullable<...Ts>(w: Ts[FIRST]?, xs: ...Ts) -> bool {\n",
+        "    when valid(xs[0]) { return valid(w) }\n",
+        "}\n",
+        "test omitted { assert eval probe<i64>(null, [1]) == [false] }\n",
+        "test ordinary_null { assert eval nullable<i64>(null, [1]) == [false] }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:48 type/type.mismatch TYPE-14"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TST-5: a `signal` parameter, "and each entry of a pack of `signal`,
 /// whether the type is written or a generic argument binds it (GEN-2) ...
 /// takes a trace of ticks, written out where it is given: each cell is the

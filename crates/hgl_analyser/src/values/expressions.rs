@@ -1184,7 +1184,7 @@ impl<'a> Typer<'a> {
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
                 hook_payload_type(&ty)
             } else {
-                held_type(self.env.program, ty.omission_removed())
+                held_type(self.env.program, self.omission_removed(&ty))
             }
         } else {
             ty

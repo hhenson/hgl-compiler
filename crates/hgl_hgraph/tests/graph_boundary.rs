@@ -15,7 +15,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("graphs.rs", 16, 1),
     ("graphs/children.rs", 0, 0),
     ("lifting.rs", 53, 1),
-    ("references.rs", 9, 8),
+    ("references.rs", 9, 2),
     ("mapping.rs", 4, 0),
     ("reduction.rs", 4, 0),
     ("lists.rs", 20, 10),
@@ -37,6 +37,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("windows.rs", 25, 17),
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),
+    // TYPE-16 starts at 9105421ef (#3585).
+    ("composites/construction.rs", 11, 9),
     ("store.rs", 32, 2),
 ];
 
@@ -52,6 +54,8 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("composites.rs", 60, 48),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     ("composites/layouts.rs", 113, 63),
+    // TYPE-16 starts at 9105421ef (#3585).
+    ("composites/construction.rs", 70, 28),
 ];
 
 #[derive(Clone, Copy)]
