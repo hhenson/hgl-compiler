@@ -101,7 +101,7 @@ pub(super) fn bind_except(
 /// or the keys of a pack, or the types of a struct's fields, a parent's
 /// first (CTRL-15). `None` where that is not known: the pack is not settled,
 /// or nothing has resolved the struct yet, which another conjunct may do.
-fn view_elements(
+pub(super) fn view_elements(
     program: &Program,
     view: SourceUse,
     name: &str,

@@ -432,6 +432,166 @@ fn a_fixed_field_view_can_wait_for_a_body_input() {
     }
 }
 
+/// GEN-10b/f, GEN-8d: a tuple capture and an argument pack both
+/// have fixed witnesses before the instance supplies k.
+#[test]
+fn a_fixed_pack_can_wait_for_a_body_input() {
+    let entries = "(wrap(1), wrap(1)), (wrap(\"\"), wrap(\"\"))";
+    for (parameter, arguments) in [
+        ("tuple<...Ts>", format!("({entries})")),
+        ("...Ts", entries.to_string()),
+    ] {
+        check_instances(&format!(
+            "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const other: bool, ...Ts>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, xs: {parameter}) -> bool \
+                requires law == (k && other) && any U in types(Ts) {{ U == tuple<Box<k>, Box<other>> }} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), {arguments})\n"
+        ));
+    }
+}
+
+/// GEN-3c, GEN-18b.5: only the unstated law is unresolved at declaration.
+fn check_unresolved_law(source: &str) {
+    let checked = module(source);
+    assert_eq!(checked.findings.len(), 1, "{source}: {}", checked.report);
+    assert_eq!(
+        checked.findings[0].code, "type/generic.unresolved",
+        "{source}: {}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("leaves `law` unresolved"),
+        "{source}: {}",
+        checked.report
+    );
+}
+
+/// GEN-3c, GEN-10b: a value equality binds at top level. A value
+/// test inside any cannot supply law, even if its view is pending.
+#[test]
+fn a_value_test_inside_any_cannot_bind_a_law() {
+    for condition in [
+        "any U in field_types(Row) { law == k }",
+        "any U in field_types(S) { law == k }",
+        "any U in field_types(Row) { k in {law} }",
+    ] {
+        check_unresolved_law(&format!(
+            "{WAITING}struct Row {{ a: i64 }}\n\
+             const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => k\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+        ));
+    }
+}
+
+/// GEN-7c, GEN-18b.5: two pending arguments keep the equality
+/// from giving either wrap call a result type before inference.
+#[test]
+fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
+    let source = |condition: &str| {
+        format!(
+            "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const m: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, c: Box<m>) -> bool requires {condition} => k\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+        )
+    };
+    for condition in [
+        "tuple<Box<law>, Box<law>, Box<true>, Box<true>> == tuple<Box<true>, Box<false>, Box<k>, Box<m>>",
+        "tuple<Box<true>, Box<false>, Box<k>, Box<m>> == tuple<Box<law>, Box<law>, Box<true>, Box<true>>",
+        "tuple<Box<law>, Box<law>, Box<k>, Box<m>> == tuple<Box<true>, Box<false>, Box<true>, Box<true>>",
+        "tuple<Box<law>, Box<law>, Box<law>, Box<true>> == tuple<Box<k>, Box<true>, Box<false>, Box<m>>",
+    ] {
+        check_unresolved_law(&source(condition));
+    }
+    check_instances(&source(
+        "tuple<Box<law>, Box<law>> == tuple<Box<k>, Box<m>>",
+    ));
+}
+
+/// GEN-7a, GEN-8d: forwarding T alone does not defer the call.
+#[test]
+fn a_forwarded_type_alone_cannot_defer_an_unstated_law() {
+    check_unresolved_law(&format!(
+        "{WAITING}const fn g<S, const law: bool = associative(op)>(\
+            op: const fn(i64, i64) -> i64, y: S) -> bool requires S == Box<law> => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{Box<true>, Box<false>}} => g(op, x)\n"
+    ));
+}
+
+/// GEN-7c, GEN-8d: a forwarded type inside a tuple cannot turn
+/// the tuple into a Box or give it fields.
+#[test]
+fn a_deferred_law_still_checks_the_shape_of_a_forwarded_type() {
+    for condition in ["S == Box<law>", "any U in field_types(S) { U == Box<law> }"] {
+        check_unresolved_law(&format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), (x, 1))\n"
+        ));
+    }
+}
+
+/// GEN-3c/d, GEN-8d, GEN-10b: when wrap waits for an instance, the
+/// argument passed straight through as T also becomes concrete there.
+fn check_forwarded_law(condition: &str, cases: [(&str, &str); 2]) {
+    let [(first, a), (second, b)] = cases;
+    let source = format!(
+        "struct Box<const b: bool> {{ x: i64 }}\n\
+         struct RowA {{ tag: Box<true> }}\n\
+         struct RowB {{ tag: Box<false> }}\n\
+         operator wrap<T, R>(x: T) -> R\n\
+         impl const fn wrap(x: {first}) -> Box<true> => Box<true>(x: 1)\n\
+         impl const fn wrap(x: {second}) -> Box<false> => Box<false>(x: 2)\n\
+         const fn g<S, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{{first}, {second}}} => g(op, wrap(x), x)\n\
+         const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         const fn one() -> bool => outer<{first}>(sub, {a})\n\
+         const fn two() -> bool => outer<{second}>(sub, {b})\n"
+    );
+    let checked = module(&source);
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+}
+
+/// GEN-3d: strip_null reads the forwarded type in each instance.
+#[test]
+fn a_deferred_law_can_wait_for_a_forwarded_strip() {
+    check_forwarded_law(
+        "tuple<Box<law>, strip_null(S)> == tuple<Box<true>, i64>",
+        [("i64", "1"), ("i64?", "null")],
+    );
+}
+
+/// GEN-3c: match the forwarded type after the instance resolves it.
+#[test]
+fn a_deferred_law_can_wait_for_a_forwarded_type() {
+    check_forwarded_law(
+        "S == Box<law>",
+        [
+            ("Box<true>", "Box<true>(x: 1)"),
+            ("Box<false>", "Box<false>(x: 2)"),
+        ],
+    );
+}
+
+/// GEN-10b: the forwarded type supplies the view in each instance.
+#[test]
+fn a_deferred_law_can_wait_for_forwarded_fields() {
+    check_forwarded_law(
+        "any U in field_types(S) { U == Box<law> }",
+        [
+            ("RowA", "RowA(tag: Box<true>(x: 1))"),
+            ("RowB", "RowB(tag: Box<false>(x: 2))"),
+        ],
+    );
+}
+
 /// GEN-3c/d, GEN-8d: strip_null cannot bind S. Once the instance
 /// supplies S, both wrap results strip to i64 and law binds to true.
 #[test]
@@ -470,14 +630,7 @@ fn a_fixed_incompatible_type_cannot_supply_an_unstated_law() {
              const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
                 requires T in {{i64, str}} => g(op, wrap(x), 1)\n"
         );
-        let checked = module(&source);
-        assert_eq!(checked.findings.len(), 1, "{source}: {}", checked.report);
-        assert_eq!(checked.findings[0].code, "type/generic.unresolved");
-        assert!(
-            checked.report.contains("leaves `law` unresolved"),
-            "{}",
-            checked.report
-        );
+        check_unresolved_law(&source);
     }
 }
 

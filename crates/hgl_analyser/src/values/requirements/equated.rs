@@ -4,6 +4,7 @@
 
 use hgl_diagnostics::Location;
 
+use super::super::inference::unsaid;
 use super::super::quantifiers;
 use super::super::unification::infer;
 use super::{
@@ -11,6 +12,7 @@ use super::{
     types_may_meet,
 };
 use crate::body::terms::Predicate;
+use crate::hir::TypePackArgument;
 use crate::program::{Binding, Declaration};
 use crate::type_facts::mentions_any;
 use crate::types::{
@@ -42,8 +44,9 @@ impl Typer<'_> {
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
-        bound: &[bool],
+        (bound, fixed): (&[bool], &[bool]),
         found: &[Option<Argument>],
+        packs: &[TypePackArgument],
     ) -> Vec<(usize, Vec<usize>)> {
         let mut conjuncts = Vec::new();
         if let Some(condition) = declaration.written_condition(self.env.program) {
@@ -69,9 +72,16 @@ impl Typer<'_> {
             };
             let mut consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
                 let mut record = |follows: &SourceUse, other: &SourceUse| {
-                    if let Some(index) = follows.named_type().then(|| parameter(follows)).flatten()
+                    // GEN-3c: only top-level equalities bind a bare
+                    // value parameter. Inside any, only type patterns bind.
+                    if follows.named_type()
+                        && let Some(index) = parameter(follows)
+                        && matches!(generics[index].kind, GenericKind::Value(_))
                     {
-                        let mut inputs: Vec<_> = view.into_iter().collect();
+                        if body.is_some() {
+                            return;
+                        }
+                        let mut inputs = Vec::new();
                         other.visit(|part| {
                             inputs.extend(parameter(part));
                             true
@@ -87,6 +97,7 @@ impl Typer<'_> {
                             &actual.ty,
                             view,
                             generics,
+                            fixed,
                             bindings,
                             &mut sources,
                         );
@@ -109,40 +120,52 @@ impl Typer<'_> {
                 consider(None, &known);
                 continue;
             };
-            let field = super::field_view(domain.clone());
-            let is_field = field.is_some();
-            let Some((callee, subject)) = field.or_else(|| super::pack_view(domain)) else {
+            let Some((callee, subject)) =
+                super::field_view(domain.clone()).or_else(|| super::pack_view(domain.clone()))
+            else {
                 continue;
             };
             if self.binding(&callee).is_some() {
                 continue;
             }
-            let slot = parameter(&subject);
-            if let Some(pending) = slot.filter(|&slot| !bound[slot]) {
-                consider(Some(pending), &known);
+            // GEN-10b/f: a variadic argument pack can be known without
+            // a scalar binding. A fixed view may still await a body input.
+            let pending = parameter(&subject).filter(|&slot| {
+                !fixed[slot]
+                    && !packs
+                        .iter()
+                        .any(|pack| pack.parameter == slot && !pack.infer_from_arguments)
+            });
+            if let Some(slot) = pending
+                && (!bound[slot]
+                    || matches!(
+                        found[slot],
+                        Some(Argument::Type(
+                            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                        ))
+                    ))
+            {
+                consider(pending, &known);
                 continue;
             }
-            // GEN-10b/f: even a fixed field view can wait for a body
-            // input. Try each field with the witness in place.
-            if !is_field {
-                continue;
-            }
-            let program = self.env.program;
             let Some(name) = conjunct.quantifier_name() else {
                 continue;
             };
-            let Some(ty) = quantifiers::field_subject(program, &subject, slot, found) else {
-                continue;
-            };
-            let Some(Some(fields)) = super::field_types(program, &ty) else {
+            let Some(elements) = quantifiers::view_elements(
+                self.env.program,
+                domain,
+                &name.text,
+                generics,
+                packs,
+                found,
+            ) else {
                 continue;
             };
             let at = Location::new(declaration.at.file, name.span);
             let mut bindings = known.clone();
-            let elements: Vec<_> = fields.into_iter().map(Argument::Type).collect();
             for element in &elements {
                 bindings.push((at, element));
-                consider(None, &bindings);
+                consider(pending, &bindings);
                 bindings.pop();
             }
         }
@@ -262,39 +285,56 @@ fn pattern_sources(
     actual: &Type,
     view: Option<usize>,
     generics: &[GenericParameter],
+    fixed: &[bool],
     known: &[(Location, &Argument)],
     sources: &mut Vec<(usize, Vec<usize>)>,
 ) {
-    // GEN-3d: read resolved strips, leaving the others as dependencies.
-    let pattern = strip_null_where_resolved(substitute_within(pattern, known));
-    let actual = strip_null_where_resolved(substitute_within(actual, known));
-    // Visit each side once per parameter, independently of the number
-    // of slots the pattern can bind (#3187).
+    // GEN-8d: record dependencies before substituting a caller's type
+    // for a slot. A forwarded tuple may still have open elements, but
+    // it can never become a struct. Scan each side once per parameter.
     let slots = |ty: &Type| {
         (0..generics.len())
-            .filter(|&i| mentions(ty, &[generics[i].at]))
+            .filter(|&i| !fixed[i] && mentions(ty, &[generics[i].at]))
             .collect::<Vec<_>>()
     };
-    let needed = slots(&pattern);
+    let needed = slots(pattern);
     if needed.is_empty() {
         return;
     }
-    let inputs = slots(&actual);
+    let inputs = slots(actual);
+    // GEN-3d: read resolved strips, leaving the others as dependencies.
+    let pattern = strip_null_where_resolved(substitute_within(pattern, known));
+    let actual = strip_null_where_resolved(substitute_within(actual, known));
     let mut inferred = vec![None; generics.len()];
-    let checked = if view.is_none() && inputs.is_empty() {
+    // GEN-7c: even a partially known opposite side can constrain
+    // repeated occurrences of one slot to incompatible values.
+    if inputs.is_empty() {
         infer(&pattern, &actual, generics, &mut inferred);
-        let trial: Vec<_> = generics
-            .iter()
-            .zip(&inferred)
-            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-            .collect();
-        strip_null_where_resolved(substitute_within(&pattern, &trial))
     } else {
-        // A later argument decides the actual type. A self-match tells
-        // us only which slots inference can reach in the pattern.
-        infer(&pattern, &pattern, generics, &mut inferred);
-        pattern
-    };
+        // Inference keeps the first binding. Leave pending inputs blank
+        // so an earlier one cannot hide two contradictory fixed values.
+        let ty = Argument::Type(Type::Unknown);
+        let value = Argument::Constant(unsaid());
+        let pending: Vec<_> = inputs
+            .iter()
+            .map(|&index| {
+                let generic = &generics[index];
+                let blank = match generic.kind {
+                    GenericKind::Value(_) => &value,
+                    _ => &ty,
+                };
+                (generic.at, blank)
+            })
+            .collect();
+        let evidence = substitute_within(&actual, &pending);
+        infer(&pattern, &evidence, generics, &mut inferred);
+    }
+    let trial: Vec<_> = generics
+        .iter()
+        .zip(&inferred)
+        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+        .collect();
+    let checked = strip_null_where_resolved(substitute_within(&pattern, &trial));
     // GEN-7c: an open part may still meet its opposite, but cannot
     // repair a mismatch elsewhere. Closed types must agree exactly.
     let compatible = if mentions_any(&checked) || mentions_any(&actual) {
@@ -308,6 +348,11 @@ fn pattern_sources(
     };
     if !compatible {
         return;
+    }
+    if view.is_some() || !inputs.is_empty() {
+        // A pending type may expose further slots. A self-match only
+        // identifies reachable slots after the consistency check.
+        infer(&pattern, &pattern, generics, &mut inferred);
     }
     for &index in &needed {
         if inferred[index].is_some() {

@@ -687,7 +687,9 @@ impl<'a> Typer<'a> {
             );
         }
         if computed && !read.faulty && self.results.diagnostics.len() == read.reported {
-            let left = self.unstated_left(call, &read, read.late, true).left;
+            let left = self
+                .unstated_left(call, &read, &read.read.type_packs, read.late, true)
+                .left;
             self.report_unstated_defaults(name, callee, signature, &read.read.arguments, &left);
         }
         (unread_call_kind(read.read.arguments), Type::Unknown)
@@ -704,7 +706,7 @@ impl<'a> Typer<'a> {
         let packs = self.call_type_packs(call, &mut read);
         let waits = self.settle_generic_values(call, &mut read, &packs);
         self.check_inferred_inputs(call, &read);
-        let unstated = self.settle_unstated(call, &mut read, waits);
+        let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
         self.finish_function_call(call, read, packs, judgement)
     }
@@ -1066,16 +1068,17 @@ impl<'a> Typer<'a> {
         &self,
         call: FunctionCall<'_, 'a>,
         read: &mut ReadCall<'_>,
+        packs: &[hir::TypePackArgument],
         waits: Waits,
     ) -> Unstated {
         if !read.unstated.is_empty() && !(waits.pack || waits.values) {
-            for index in self.unstated_left(call, read, false, false).waiting {
+            for index in self.unstated_left(call, read, packs, false, false).waiting {
                 if read.read.found[index].is_none() {
                     read.read.found[index] = read.inferred[index].clone();
                 }
             }
         }
-        let unstated = self.unstated_left(call, read, read.late, false);
+        let unstated = self.unstated_left(call, read, packs, read.late, false);
         // GEN-8: what follows such a law is as unresolved as the law is.
         for &index in &unstated.left {
             read.read.found[index] = None;
@@ -2656,6 +2659,7 @@ impl<'a> Typer<'a> {
         &self,
         call: FunctionCall<'_, 'a>,
         read: &ReadCall<'_>,
+        packs: &[hir::TypePackArgument],
         place_unknown: bool,
         computed: bool,
     ) -> Unstated {
@@ -2689,12 +2693,31 @@ impl<'a> Typer<'a> {
                 || parameters.any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot));
         }
 
+        // GEN-8d: only a call already deferred to an instance gets
+        // another chance to match a forwarded parameter. It is supplied
+        // before defaults, but its concrete value is still to come.
+        let mut fixed = read.bound.clone();
+        if read.read.unknown && in_instance {
+            let caller: Vec<_> = self.env.signature.generics.iter().map(|g| g.at).collect();
+            for (fixed, value) in fixed.iter_mut().zip(&read.read.found) {
+                let forwarded = match value {
+                    Some(Argument::Type(ty)) => mentions(ty, &caller),
+                    Some(Argument::Constant(c)) => c.value.names_one_of(&caller),
+                    _ => false,
+                };
+                *fixed &= !forwarded;
+            }
+        }
         // GEN-3c, GEN-10b: an equality or witness needs every input.
-        // A source whose inputs are already bound has had its chance
-        // before defaults. Only a later binding can change the answer.
-        let mut sources =
-            self.binding_sources(declaration, generics, &read.bound, &read.read.found);
-        sources.retain(|(_, inputs)| inputs.iter().any(|&i| !read.bound[i]));
+        // A source whose inputs are fixed has already had its chance.
+        let mut sources = self.binding_sources(
+            declaration,
+            generics,
+            (&read.bound, &fixed),
+            &read.read.found,
+            packs,
+        );
+        sources.retain(|(_, inputs)| inputs.iter().any(|&i| !fixed[i]));
         loop {
             let mut changed = false;
             for (slot, inputs) in &sources {
