@@ -1,28 +1,16 @@
 // Read the scalar counts used by the shared formatting and value-pair fixtures.
 #pragma once
 
+#include "case_numbers.h"
+
 #include <hglrt/values.h>
 
-#include <charconv>
 #include <chrono>
-#include <stdexcept>
-#include <string>
 #include <string_view>
-#include <system_error>
 
 namespace value_cases {
 
-/// The number that is the whole of `text`, in `base`.
-template <class Number>
-Number number_in(std::string_view text, int base) {
-    Number value{};
-    const char* const end = text.data() + text.size();
-    const auto [stopped, problem] = std::from_chars(text.data(), end, value, base);
-    if (problem != std::errc{} || stopped != end) {
-        throw std::invalid_argument("no number: " + std::string{text});
-    }
-    return value;
-}
+using hglrt_test::number_in;
 
 // TYPE-2. Dates count epoch days. The other fixtures count microseconds.
 inline hglrt::date date_of(std::string_view days) {

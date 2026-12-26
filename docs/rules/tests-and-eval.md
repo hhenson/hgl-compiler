@@ -234,6 +234,8 @@ runner: done
 
 - When a run succeeds; identity, kind and outcome of each case
 - A test is run by the executor the run is given, and is not run with none
+- The driver preserves complete case outcomes from an interrupted host and
+  explains each failure or skipped case in a mixed report.
 
 hgraph: done
 

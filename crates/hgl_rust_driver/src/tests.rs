@@ -131,6 +131,11 @@ impl Checked {
         output
     }
 
+    /// NUM-3, NUM-12: fail both cases without changing the source length.
+    fn divides_by_zero(&self) -> Output {
+        self.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0      )")
+    }
+
     /// Builds `output` and runs its tests: how many crates were compiled, and
     /// the outcome and record of each test. The error is that of the build.
     fn run(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, String)>), String> {
@@ -248,11 +253,15 @@ fn the_manifests_name_every_package_and_its_place() {
          [profile.dev.package.hgl_test_host]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_value_rules]\nopt-level = 3\n"
     );
+    let host = read("runtime/test_host/Cargo.toml");
+    let parsed: toml::Table = host.parse().unwrap();
+    let version = parsed["package"]["version"].as_str().unwrap();
+    let digest = blake3::Hash::from_hex(version.strip_prefix("0.0.0+").unwrap()).unwrap();
     assert_eq!(
-        read("runtime/test_host/Cargo.toml"),
+        host,
         format!(
             "# Written by the hgl compiler. Do not edit.\n\n\
-             [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+             [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0+{digest}\"\nedition = \"2024\"\n\
              rust-version = \"{}\"\npublish = false\n\n\
              [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\n",
             hgl_rust::runtime::OLDEST_RUST
@@ -315,6 +324,112 @@ fn an_unchanged_file_is_not_written_again() {
     assert_ne!(time(&path), old);
 }
 
+/// #3442: a manifest left by a failed write says nothing about the sources
+/// that were already in the package.
+#[test]
+fn retrying_a_partial_workspace_write_preserves_handwritten_sources() {
+    let directory = scratch();
+    let root = directory.path();
+    let hand = root.join("crates/bench_common/src/hand.rs");
+    let original = b"fn hand_written() {}\n";
+    fs::create_dir_all(hand.parent().unwrap()).unwrap();
+    fs::write(&hand, original).unwrap();
+    fs::write(root.join("runtime"), "blocked").unwrap();
+
+    let output = written_by_hand();
+    for _ in 0..2 {
+        let workspace = Workspace::open(Some(root), &[]).unwrap();
+        let error = workspace.write(&output).unwrap_err();
+        assert!(error.starts_with("runtime/engine/Cargo.toml"), "{error}");
+        assert!(root.join("crates/bench_common/Cargo.toml").is_file());
+        assert!(!root.join(COMMON).exists());
+        assert_eq!(fs::read(&hand).unwrap(), original);
+    }
+
+    fs::remove_file(root.join("runtime")).unwrap();
+    let workspace = Workspace::open(Some(root), &[]).unwrap();
+    workspace.write(&output).unwrap();
+    workspace.write(&output).unwrap();
+    assert_eq!(fs::read(hand).unwrap(), original);
+}
+
+/// #3442, #3173: after a source fails, prune one written before it but
+/// preserve a pre-existing file that the writer never reached.
+#[test]
+fn a_partial_write_records_only_the_sources_it_wrote() {
+    let directory = scratch();
+    let root = directory.path();
+    let mut output = written_by_hand();
+    let main = root.join(MAIN);
+    let original = fs::read(golden().join(MAIN)).unwrap();
+    fs::create_dir_all(root.join(SCALAR)).unwrap();
+    fs::create_dir_all(main.parent().unwrap()).unwrap();
+    fs::write(&main, &original).unwrap();
+    {
+        let workspace = Workspace::open(Some(root), &[]).unwrap();
+        let error = workspace.write(&output).unwrap_err();
+        assert!(error.starts_with(SCALAR), "{error}");
+        assert!(root.join(COMMON).is_file());
+    }
+
+    output.crates.clear();
+    output.files.clear();
+    let workspace = Workspace::open(Some(root), &[]).unwrap();
+    workspace.write(&output).unwrap();
+    assert!(!root.join(COMMON).exists());
+    assert_eq!(fs::read(main).unwrap(), original);
+}
+
+/// #3442: a missing record in an older workspace cannot prove ownership,
+/// even if the current output happens to match.
+#[test]
+fn a_workspace_does_not_adopt_unrecorded_sources() {
+    let directory = scratch();
+    let root = directory.path();
+    let workspace = Workspace::open(Some(root), &[]).unwrap();
+    let mut output = written_by_hand();
+    workspace.write(&output).unwrap();
+    let record = root.join(".hgl-rust-sources.json");
+    fs::remove_file(&record).unwrap();
+    workspace.write(&output).unwrap();
+    output.crates.truncate(1);
+    output.files.truncate(1);
+    workspace.write(&output).unwrap();
+    assert_eq!(
+        fs::read(root.join(MAIN)).unwrap(),
+        fs::read(golden().join(MAIN)).unwrap()
+    );
+}
+
+/// #3442: a foreign object or array must survive a retry. Restoring the
+/// driver's versioned object lets cleanup resume on the next open.
+#[test]
+fn retrying_preserves_foreign_source_records() {
+    let directory = scratch();
+    let root = directory.path();
+    let record = root.join(".hgl-rust-sources.json");
+    let mut output = written_by_hand();
+    let open = || Workspace::open(Some(root), &[]).unwrap();
+    open().write(&output).unwrap();
+    let valid = fs::read_to_string(&record).unwrap();
+    output.crates.truncate(1);
+    output.files.truncate(1);
+
+    for foreign in [r#"{"notes":"keep"}"#, r#"[{"notes":"keep"}]"#] {
+        fs::write(&record, foreign).unwrap();
+        for _ in 0..2 {
+            let result = open().write(&output);
+            assert_eq!(fs::read_to_string(&record).unwrap(), foreign);
+            assert!(result.is_err());
+            assert!(root.join(MAIN).is_file());
+        }
+    }
+
+    fs::write(&record, format!(" \n{valid}")).unwrap();
+    open().write(&output).unwrap();
+    assert!(!root.join(MAIN).exists());
+}
+
 /// Reusing an output directory removes generated sources and packages that
 /// the new output no longer has, including the test runner.
 #[test]
@@ -322,9 +437,18 @@ fn rewriting_a_workspace_prunes_stale_generated_files() {
     let directory = scratch();
     let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
     let mut output = written_by_hand();
+    let old = "runtime/engine/src/old.rs";
+    let edited = "runtime/engine/src/edited.rs";
+    output.files.extend([old, edited].map(|path| File {
+        path: path.to_string(),
+        text: String::new(),
+    }));
     workspace.write(&output).unwrap();
-    let stale = workspace.directory.join("runtime/engine/src/old.rs");
-    fs::write(&stale, "").unwrap();
+    let stale = workspace.directory.join(old);
+    assert!(stale.is_file());
+    workspace.write(&output).unwrap();
+    let edited = workspace.directory.join(edited);
+    fs::write(&edited, "saved edits").unwrap();
     let unrelated = workspace.directory.join("crates/other/src/lib.rs");
     fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
     fs::write(&unrelated, "").unwrap();
@@ -336,6 +460,7 @@ fn rewriting_a_workspace_prunes_stale_generated_files() {
     assert!(!workspace.directory.join("crates/bench_scalar").exists());
     assert!(!workspace.directory.join("program").exists());
     assert!(!stale.exists());
+    assert_eq!(fs::read_to_string(edited).unwrap(), "saved edits");
     assert!(unrelated.is_file());
 }
 
@@ -368,6 +493,52 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
     assert_eq!(checked.run(&changed).unwrap().0, 2);
 }
 
+/// #3439: a prior write (for example, by `hgl emit`) can leave different
+/// bytes with the old timestamp. The next run need not write anything.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_changed_source_with_the_same_time_rebuilds_the_executable() {
+    let directory = scratch();
+    let checked = Checked::new(directory.path());
+    let path = directory.path().join(SCALAR);
+    let (_, passed) = checked.run(&checked.output).unwrap();
+    assert_eq!(passed.len(), 2);
+    assert!(
+        passed
+            .iter()
+            .all(|(case, _)| matches!(case, CaseOutcome::Passed))
+    );
+    let old = fs::metadata(&path).unwrap().modified().unwrap();
+
+    let write = |output| {
+        let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+        workspace.write(output).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    };
+    let divides = checked.divides_by_zero();
+    write(&divides);
+
+    // NUM-3, NUM-12: both cases must now fail. Only the changed crate and its
+    // executable need compiling, and a repeat should reuse both.
+    for expected in [2, 0] {
+        let (compiled, ran) = checked.run(&divides).unwrap();
+        assert_eq!(ran.len(), 2);
+        for (case, _) in ran {
+            assert!(matches!(case, CaseOutcome::Failed(_)), "{case:?}");
+            assert!(said(&case).contains("numeric.division_by_zero"));
+        }
+        assert_eq!(compiled, expected);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+    }
+    write(&checked.output);
+    assert_eq!(checked.run(&checked.output).unwrap().1, passed);
+}
+
 /// A run that breaks fails its test at the file, line and column of its
 /// statement. One that ends the process stops its own test, and those after
 /// it in the process are not run.
@@ -376,7 +547,7 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    let divides = checked.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0)");
+    let divides = checked.divides_by_zero();
     let (_, ran) = checked.run(&divides).unwrap();
     for (index, (outcome, ending)) in ran.iter().enumerate() {
         assert!(matches!(outcome, CaseOutcome::Failed(_)));

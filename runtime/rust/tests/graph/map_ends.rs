@@ -558,3 +558,60 @@ node! {
         }
     }
 }
+
+node! {
+    /// Zero fails the outer member. The sign elsewhere adds or removes a key.
+    SplitOrFail, 57, {},
+    (v: i64) -> Dict<i64>,
+    |_own, out, _cx| {
+        match v.value() {
+            Some(0) => return Err(Fault::new("test.zero", Self::DESC.at)),
+            Some(1) => out.set(7, 1),
+            _ => out.remove(7),
+        }
+    }
+}
+
+/// ERR-8, CRUN-6. Only the evaluation fault can be captured. The lifecycle
+/// failure must escape with its path even when the other member ran first.
+fn nested_failure(hook: &'static str, phase: Phase) {
+    let mut wiring = Wiring::new();
+    let acts = if phase == Phase::Stop {
+        vec![
+            (1, vec![Set(1, -1), Set(2, 1)]),
+            (2, vec![Set(1, 0), Set(2, -1)]),
+        ]
+    } else {
+        vec![(1, vec![Set(1, 0), Set(2, 1)])]
+    };
+    let d = dict(&mut wiring, acts);
+    let result = wiring.map(OUTER, Join::Inner, (d,), |outer, (v,)| {
+        let row = outer.node::<SplitOrFail>((), (v,));
+        outer.map(INNER, Join::Inner, (row,), |inner, (v,)| {
+            let key = inner.key();
+            inner.node::<Weak>((), (key, v))
+        })
+    });
+    wiring.result(result);
+    LEFT.set((hook, 0));
+    let (_, ended) = cells(wiring, Dict::<Dict<i64>>::change);
+    LEFT.set(("", 0));
+    let first = ended.unwrap_err().first;
+    assert_eq!((first.code, first.phase), ("test.weak", phase));
+    assert_eq!(steps(&first), [("outer", 2), ("inner", 7)]);
+}
+
+#[test]
+fn nested_init_escapes() {
+    nested_failure("init", Phase::Init);
+}
+
+#[test]
+fn nested_start_escapes() {
+    nested_failure("start", Phase::Start);
+}
+
+#[test]
+fn nested_stop_escapes() {
+    nested_failure("stop", Phase::Stop);
+}

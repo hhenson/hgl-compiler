@@ -78,6 +78,13 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
+The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
+graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
+bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
+entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
+at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
+(ERR-8). Full capture and references to collections remain open.
+
 ## Grammar
 
 Productions carry no rule ID. `crates/hgl_parser/tests/grammar.rs` compares
@@ -106,7 +113,8 @@ line `- ...` for each fact of what the stage does. Two changes to one
 rule, made apart, then merge as long as they change different lines.
 
 The units and names chapter records nearest lexical binding and callable
-shadowing (UNIT-10, UNIT-12).
+shadowing (UNIT-10, UNIT-12), including switch bindings read by a later
+anonymous capture (CTRL-6, FN-14).
 
 - [Source text](rules/source-text.md)
 - [Units and names](rules/units-and-names.md)

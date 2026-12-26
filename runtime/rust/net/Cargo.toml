@@ -1,0 +1,17 @@
+[package]
+name = "hgl_net"
+description = "The protocol of networked HGL services: what each side does with a message, a time or a loss. No sockets, no clock, no threads."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dev-dependencies]
+hgl_alloc_count = { path = "../alloc_count" }
+# `tests/layers.rs` reads the sources with these.
+proc-macro2.workspace = true
+syn.workspace = true
+
+[lints]
+workspace = true
