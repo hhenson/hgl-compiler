@@ -418,6 +418,11 @@ hgraph: partial
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
 - Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
 
+hgl-rust: partial
+
+- The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
+- Generated calls, abstract structs, sets and dictionaries remain to be implemented.
+
 ## OPS-15
 
 hgraph: planned
@@ -1564,6 +1569,11 @@ hgraph: partial
 - The runtime's value text for a duration (`hglrt::text_of`) uses the shared default formatter, so a compound value writes every unit it needs, largest first (`1m30s`, `1s500ms`), zero is `0s`, and a negative value has one leading minus (`-1h30m5s`) (#1725).
 - Collection and tuple delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
+
+hgl-rust: partial
+
+- The Rust engine writes scalar, nullable, list and tuple text, quoting nested strings and preserving the singleton comma. Its civil datetime literal and concrete struct text are engine output only.
+- Generated composite conversions, sets, dictionaries and deltas remain to be implemented.
 
 ## FMT-6
 

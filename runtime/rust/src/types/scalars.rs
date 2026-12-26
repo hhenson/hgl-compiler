@@ -14,11 +14,17 @@ use crate::stored::registered;
 /// Implement [`Value`] for a copyable scalar with `PartialEq`. Give its name
 /// and version, conversion to a word and checked conversion back, text
 /// appender, and optional key hash, comparison and text reader.
+/// The module and Rust type identify this provider independently of the
+/// display name. Invoke this macro in the declaring module.
 #[macro_export]
 macro_rules! scalar {
-    ($ty:ty, $name:expr, $version:expr, $pack:expr, $unpack:expr, $print:expr,
+    ($ty:ty, $($args:tt)*) => {
+        $crate::scalar!(@define concat!(module_path!(), "::", stringify!($ty)), $ty, $($args)*);
+    };
+    (@define $identity:expr, $ty:ty, $name:expr, $version:expr, $pack:expr, $unpack:expr, $print:expr,
      $hash:expr, $order:expr, $parse:expr $(,)?) => {
         impl $crate::types::Value for $ty {
+            const IDENTITY: &'static str = $identity;
             const NAME: &'static str = $name;
             const VERSION: u32 = $version;
             const FIXED: usize = 8;
@@ -46,6 +52,13 @@ macro_rules! scalar {
     };
 }
 
+// Built-in types have canonical HGL identities independent of this module.
+macro_rules! builtin {
+    ($ty:ty, $name:literal, $($args:tt)*) => {
+        scalar!(@define $name, $ty, $name, $($args)*);
+    };
+}
+
 fn key<T: Hash>(value: &T) -> u64 {
     let mut state = DefaultHasher::new();
     value.hash(&mut state);
@@ -54,7 +67,7 @@ fn key<T: Hash>(value: &T) -> u64 {
 
 // TYPE-1, NUM-5, NUM-6. An f64 is never a key, even when finite. The
 // layout preserves its bits, including the sign of zero and NaN payloads.
-scalar!(
+builtin!(
     i64,
     "i64",
     1,
@@ -65,7 +78,7 @@ scalar!(
     Some(i64::partial_cmp),
     Some(|s| s.parse().ok())
 );
-scalar!(
+builtin!(
     f64,
     "f64",
     1,
@@ -76,7 +89,7 @@ scalar!(
     Some(f64::partial_cmp),
     Some(|s| s.parse().ok())
 );
-scalar!(
+builtin!(
     bool,
     "bool",
     1,
@@ -93,7 +106,7 @@ scalar!(
 );
 
 // TYPE-2, OPS-2, FMT-5. Constructors check years and time of day.
-scalar!(
+builtin!(
     Date,
     "date",
     1,
@@ -104,7 +117,7 @@ scalar!(
     Some(Date::partial_cmp),
     None
 );
-scalar!(
+builtin!(
     Time,
     "time",
     1,
@@ -115,7 +128,7 @@ scalar!(
     Some(Time::partial_cmp),
     None
 );
-scalar!(
+builtin!(
     DateTime,
     "datetime",
     1,
@@ -126,7 +139,7 @@ scalar!(
     Some(DateTime::partial_cmp),
     None
 );
-scalar!(
+builtin!(
     Duration,
     "duration",
     1,
@@ -140,7 +153,7 @@ scalar!(
 
 // OPS-2 admits comparison. Its direction is proposed. Match hgraph's
 // order and use the literal as engine text, outside FMT-5 conversions.
-scalar!(
+builtin!(
     CivilDateTime,
     "civil_datetime",
     1,

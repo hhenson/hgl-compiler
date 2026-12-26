@@ -96,6 +96,10 @@ impl<T: Value> Value for Vec<T> {
     type View<'a> = ListView<'a, T>;
 
     fn equal(&self, other: &Self) -> bool {
+        // OPS-12, OPS-14. Only fall back to OPS-2 when comparison is absent.
+        if let Some(order) = Self::ORDER {
+            return order(self, other) == Some(Ordering::Equal);
+        }
         self.len() == other.len() && self.iter().zip(other).all(|(x, y)| x.equal(y))
     }
     fn write_text(&self, out: &mut String, _: bool) {
@@ -186,7 +190,10 @@ macro_rules! value_struct {
         type View<'a> = ($(<$ty as $crate::types::Value>::View<'a>,)*);
 
         fn equal(&self, other: &Self) -> bool {
-            let _ = other;
+            // OPS-12, OPS-14. An unordered pair is not equivalent.
+            if let Some(order) = Self::ORDER {
+                return order(self, other) == Some(::std::cmp::Ordering::Equal);
+            }
             true $(&& <$ty as $crate::types::Value>::equal(&self.$field, &other.$field))*
         }
         fn write_text(&self, out: &mut String, _: bool) {

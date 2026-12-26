@@ -6,6 +6,8 @@
 mod composites;
 mod layout;
 mod scalars;
+#[cfg(test)]
+mod tests;
 
 use std::any::{Any, TypeId};
 use std::cmp::Ordering;
@@ -15,12 +17,21 @@ pub use scalars::Str;
 
 /// A component of a definition. The function keeps even a generic type's
 /// description static, without a registry or a heap allocation.
+///
+/// The child definition and its cached layout fingerprint must agree.
+/// Replacing the callback alone would let a bool reader accept the i64
+/// word 1 from an older layout (TYPE-1, DESIGN §12).
+///
+/// ```compile_fail,E0616
+/// use hgl_engine::types::{Part, TypeDef};
+/// let mut part = Part::of::<i64>("n");
+/// part.definition = TypeDef::of::<bool>;
+/// ```
 #[derive(Clone, Copy)]
 pub struct Part {
     /// Field name, or the empty string for a positional component.
     pub name: &'static str,
-    /// Definition of the component.
-    pub definition: fn() -> TypeDef,
+    definition: fn() -> TypeDef,
     // A parent needs just this word to include the child's whole definition.
     fingerprint: u64,
 }
@@ -30,9 +41,18 @@ impl Part {
     pub const fn of<T: Value>(name: &'static str) -> Self {
         Self {
             name,
-            definition: TypeDef::of::<T>,
+            definition: || {
+                #[cfg(test)]
+                tests::record_visit();
+                TypeDef::of::<T>()
+            },
             fingerprint: fingerprint_of::<T>(),
         }
+    }
+
+    /// Inspect the child whose fingerprint was stored by [`Part::of`].
+    pub fn definition(&self) -> TypeDef {
+        (self.definition)()
     }
 }
 
@@ -56,6 +76,8 @@ pub trait Value: Clone + 'static {
     /// Bytes before the variable tail. A positive multiple of eight.
     const FIXED: usize;
     /// TYPE-1. Can this value participate in the hash of a composite?
+    /// Equal values must hash alike. So must values that compare as
+    /// equivalent, since ordered composites use that test (OPS-12, OPS-14).
     const HASH: Option<fn(&Self) -> u64>;
     /// TYPE-14. A nullable part can be hashed inside a key, but a nullable
     /// cannot itself be a dictionary key or set element.

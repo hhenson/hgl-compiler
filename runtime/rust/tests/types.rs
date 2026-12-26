@@ -5,7 +5,7 @@
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 
 use hgl_engine::memory::{Stamped, Stored};
-use hgl_engine::types::{Part, Reader, Str, TypeDef, Value, Writer, put, view};
+use hgl_engine::types::{Str, TypeDef, Value, put, view};
 use hgl_engine::{scalar, value_struct};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 use hgl_value_rules::text;
@@ -278,6 +278,143 @@ fn keys_order_and_text_follow_the_parts() {
     assert_eq!(vec![Some(5_i64), None].text(), "[5, null]");
 }
 
+/// TYPE-1 and DESIGN §12. Equal display names and versions do not make
+/// two providers of different nominal types interchangeable.
+#[test]
+fn nominal_scalars_keep_their_origin_across_the_layout() {
+    macro_rules! price {
+        ($mask:expr) => {
+            #[derive(Clone, Copy, PartialEq, PartialOrd)]
+            pub(super) struct Price(pub(super) u64);
+            hgl_engine::scalar!(
+                Price,
+                "price",
+                1,
+                |p: Price| p.0 ^ $mask,
+                |word| Some(Price(word ^ $mask)),
+                |out: &mut String, p: Price| out.push_str(&p.0.to_string()),
+                Some(|p| p.0),
+                Some(Price::partial_cmp),
+                None
+            );
+        };
+    }
+    mod a {
+        price!(0_u64);
+    }
+    mod b {
+        price!(1_u64);
+    }
+    let first = TypeDef::of::<a::Price>();
+    let second = TypeDef::of::<b::Price>();
+    assert_eq!(first.name, second.name);
+    assert_eq!(first.version, second.version);
+    assert_eq!(a::Price(5).text(), b::Price(5).text());
+    let bytes = layout(&a::Price(5));
+    assert!(view::<b::Price>(&bytes).is_none());
+    assert!((second.view)(&bytes).is_none());
+    assert_ne!(first.identity, second.identity);
+    let nested = layout(&vec![b::Price(4)]);
+    assert!(view::<Vec<a::Price>>(&nested).is_none());
+    assert!((TypeDef::of::<Vec<a::Price>>().view)(&nested).is_none());
+}
+
+/// OPS-12/14 use the comparison outcome for an ordered composite. OPS-2
+/// uses each part's own equality when the composite has no comparison.
+#[test]
+fn ordered_composites_use_equivalence_even_with_a_more_specific_part_equality() {
+    // The low bit is a tag. Equality sees it, comparison sees only rank.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Tagged(u64);
+    scalar!(
+        Tagged,
+        "tagged",
+        1,
+        |t: Tagged| t.0,
+        |word| Some(Tagged(word)),
+        |out: &mut String, t: Tagged| out.push_str(&t.0.to_string()),
+        Some(|t| t.0 >> 1),
+        Some(|a, b| Some((a.0 >> 1).cmp(&(b.0 >> 1)))),
+        None
+    );
+    value_struct! { struct Ranked, 1 { item: Tagged } }
+    value_struct! { struct Unordered, 1 { item: Tagged, extra: Option<i64> } }
+
+    fn equivalent<T: Value>(a: T, b: T) {
+        assert_eq!(T::ORDER.unwrap()(&a, &b), Some(Equal));
+        assert!(a.equal(&b));
+        laws(a, b, 12);
+    }
+    let (a, b) = (Tagged(6), Tagged(7));
+    assert!(!a.equal(&b));
+    equivalent(vec![a], vec![b]);
+    equivalent((a,), (b,));
+    equivalent(Ranked { item: a }, Ranked { item: b });
+    assert!(!vec![Some(a)].equal(&vec![Some(b)]));
+    assert!(!(a, None::<i64>).equal(&(b, None)));
+    assert!(
+        !Unordered {
+            item: a,
+            extra: None
+        }
+        .equal(&Unordered {
+            item: b,
+            extra: None
+        })
+    );
+}
+
+/// V5. Every nondecreasing chain of two comparisons implies a third,
+/// strict if either step was strict. An unordered step implies nothing.
+fn transitive<T>(order: hgl_engine::types::Compare<T>, values: [T; 3]) -> bool {
+    for a in &values {
+        for b in &values {
+            for c in &values {
+                let expected = match (order(a, b), order(b, c)) {
+                    (Some(Equal), Some(Equal)) => Equal,
+                    (Some(Less | Equal), Some(Less | Equal)) => Less,
+                    _ => continue,
+                };
+                if order(a, c) != Some(expected) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[test]
+fn order_law_detects_a_cycle_and_checks_ordered_composites() {
+    let cyclic = |a: &i64, b: &i64| {
+        Some(match (a - b).rem_euclid(3) {
+            0 => Equal,
+            1 => Greater,
+            _ => Less,
+        })
+    };
+    assert!(!transitive(cyclic, [0, 1, 2]));
+
+    fn check<T: Value>(values: [T; 3]) {
+        assert!(transitive(T::ORDER.unwrap(), values), "{}", T::NAME);
+    }
+    // OPS-2, OPS-14, NUM-6. Include ties, unequal lengths and unordered pairs.
+    let mut rng = Random(0x12345678);
+    for _ in 0..if cfg!(miri) { 1 } else { 128 } {
+        let xs = [(); 3].map(|_| (rng.next() % 8) as i64);
+        check(xs);
+        check(xs.map(Price));
+        check(xs.map(|n| (n % 2, n)));
+        check(xs.map(|n| vec![n; 1 + n as usize % 2]));
+        check(xs.map(|n| Quote {
+            bid: Price(n % 2),
+            ask: vec![(Str::from("x"), n as f64)],
+        }));
+    }
+    check([0.0, -0.0, f64::NAN]);
+    check([vec![f64::NAN], vec![1.0], vec![0.0, 2.0]]);
+}
+
 /// TYPE-3. The spelling used for FMT-5 does not identify the declaration.
 #[test]
 fn equal_shape_and_display_name_do_not_make_one_type() {
@@ -328,72 +465,30 @@ fn position_twelve_participates_in_the_layout_text_and_order() {
     laws(a, b, 12);
 }
 
-/// A small value with a wide, shared definition must not expand every path
-/// to the leaf. Fail early if the old recursive walk returns.
+/// TYPE-1, TYPE-3 and DESIGN §12. The same word can represent an i64 or
+/// a bool. Only the child's definition distinguishes these two layouts.
 #[test]
-fn fingerprint_reuses_repeated_children() {
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-    static VISITS: AtomicUsize = AtomicUsize::new(0);
-    fn counted() -> TypeDef {
-        assert!(VISITS.fetch_add(1, Relaxed) < 64, "repeated leaf walk");
-        TypeDef::of::<i64>()
+fn changing_a_child_of_the_same_width_invalidates_the_header() {
+    mod old {
+        hgl_engine::value_struct! { pub(super) struct Row, 1, "sample::Row" { pub(super) n: i64 } }
     }
-    #[derive(Clone)]
-    struct Leaf(i64);
-    impl Value for Leaf {
-        const NAME: &'static str = "Leaf";
-        const PARTS: &'static [Part] = &[{
-            let mut part = Part::of::<i64>("n");
-            part.definition = counted;
-            part
-        }];
-        const FIXED: usize = i64::FIXED;
-        const HASH: Option<fn(&Self) -> u64> = None;
-        const ORDER: Option<hgl_engine::types::Compare<Self>> = None;
-        type View<'a> = i64;
+    mod new {
+        hgl_engine::value_struct! { pub(super) struct Row, 1, "sample::Row" { pub(super) n: bool } }
+    }
+    let integer = layout(&old::Row { n: 1 });
+    let flag = layout(&new::Row { n: true });
+    assert_eq!(integer[8..], flag[8..]);
+    assert_ne!(integer[..8], flag[..8]);
 
-        fn equal(&self, other: &Self) -> bool {
-            self.0 == other.0
-        }
-        fn write_text(&self, out: &mut String, _: bool) {
-            text::i64_text(out, self.0);
-        }
-        fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
-            self.0.write(writer)
-        }
-        fn read<'a>(reader: &mut Reader<'a>) -> Option<i64> {
-            i64::read(reader)
-        }
-        fn own(view: i64) -> Self {
-            Self(view)
-        }
-    }
-    macro_rules! level {
-        ($name:ident, $child:ty) => {
-            value_struct! {
-                #[derive(Default)]
-                struct $name, 1 {
-                    a: Vec<$child>, b: Vec<$child>, c: Vec<$child>, d: Vec<$child>,
-                    e: Vec<$child>, f: Vec<$child>, g: Vec<$child>, h: Vec<$child>,
-                }
-            }
-        };
-    }
-    level!(A, Leaf);
-    level!(B, A);
-    level!(C, B);
-    level!(D, C);
-    level!(E, D);
-    level!(F, E);
-    level!(G, F);
-    level!(H, G);
-    level!(I, H);
-    level!(Root, I);
-    let bytes = layout(&Root::default());
-    assert_eq!(bytes.len(), 72);
-    assert!(view::<Root>(&bytes).is_some());
-    assert!((TypeDef::of::<Root>().view)(&bytes).is_some());
-    assert_eq!(VISITS.load(Relaxed), 0);
+    let before = TypeDef::of::<old::Row>();
+    let after = TypeDef::of::<new::Row>();
+    assert_eq!(before.identity, after.identity);
+    assert_eq!(before.parts[0].definition().name, "i64");
+    assert_eq!(after.parts[0].definition().name, "bool");
+    assert!(view::<new::Row>(&integer).is_none());
+    assert!((after.view)(&integer).is_none());
+    assert!(view::<old::Row>(&flag).is_none());
+    assert!((before.view)(&flag).is_none());
 }
 
 #[test]
@@ -401,7 +496,7 @@ fn definition_and_layout_are_checked_before_lending_bytes() {
     let def = TypeDef::of::<Instrument>();
     assert_eq!(def.fixed, 48);
     assert_eq!(def.parts[2].name, "price");
-    assert_eq!((def.parts[2].definition)().version, 2);
+    assert_eq!(def.parts[2].definition().version, 2);
     // A field renamed or a version raised leaves the byte count alone.
     // Even when nested it must invalidate an old header.
     mod first {

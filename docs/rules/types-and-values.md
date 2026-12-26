@@ -30,6 +30,11 @@ hgraph: partial
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
+hgl-rust: partial
+
+- The Rust engine distinguishes `bool`, `i64`, `f64` and UTF-8 `str`. Its key metadata excludes `f64` even through nested parts.
+- Engine support for `bytes` and dynamic key checks remains open.
+
 ## TYPE-2
 
 lexer: done
@@ -53,6 +58,10 @@ hgraph: partial
   whole-minute offsets as `±HH:MM` (#2563).
 - Left: Unsupported
   literal forms and types are reported.
+
+hgl-rust: partial
+
+- The Rust engine checks date, time, datetime, civil datetime and duration layouts against their scalar domains. Zoned values remain open.
 
 ## TYPE-3
 
@@ -88,6 +97,10 @@ hgraph: partial
   itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
   second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
+
+hgl-rust: partial
+
+- The Rust engine identifies concrete struct layouts by qualified declaration, version and ordered fields. Emission of generic instances and inheritance remain open.
 
 ## TYPE-4
 
@@ -592,6 +605,11 @@ hgraph: partial
   nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
   positions, optional or not, are declined. Lifting T to `T?` is for a scalar
   and an enum. See TYPE-3 for generic applications that would nest nullability.
+
+hgl-rust: partial
+
+- The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
+- Generated nullable values, temporal widening and collection key checks remain open.
 
 ## TYPE-15
 

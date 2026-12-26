@@ -1,5 +1,7 @@
 // Same pairs as the Rust engine's tests/types.rs. TYPE-1, OPS-2, OPS-3,
 // OPS-6, NUM-5, NUM-6 and FMT-5. A hash is local to its target.
+#include "value_case_readers.h"
+
 #include <hglrt/conversions.h>
 #include <hglrt/formatting.h>
 #include <hglrt/scalar.h>
@@ -9,8 +11,8 @@
 
 #include <array>
 #include <bit>
-#include <chrono>
 #include <cstdint>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -42,7 +44,7 @@ void check_pair(const Row& row, Read read, Print print) {
     }
 }
 
-i64 whole(const str& s) { return std::stoll(s); }
+i64 whole(const str& s) { return value_cases::number_in<i64>(s, 10); }
 
 } // namespace
 
@@ -66,28 +68,28 @@ TEST_CASE("Value pairs shared with hgl-rust (OPS-2, NUM-6, FMT-5)") {
             check_pair(row, whole, [](i64 n) { return hglrt::convert_i64<str>(n); });
         } else if (type == "f64") {
             check_pair(row, [](const str& s) {
-                return std::bit_cast<f64>(static_cast<std::uint64_t>(std::stoull(s, nullptr, 16)));
+                return std::bit_cast<f64>(value_cases::number_in<std::uint64_t>(s, 16));
             }, [](f64 n) { return hglrt::convert_f64<str>(n); });
         } else if (type == "bool") {
             check_pair(row, [](const str& s) { return s == "true"; },
                        [](bool b) { return hglrt::convert_bool<str>(b); });
         } else if (type == "str") {
-            const auto identity = [](const str& s) { return s; };
-            check_pair(row, identity, identity);
+            check_pair(row, [](const str& s) { return s; }, [](const str& s) {
+                str out;
+                hglrt::format_text(out, s, {" ", 0, '<'}, std::nullopt);
+                return out;
+            });
         } else if (type == "date") {
-            check_pair(row, [](const str& s) {
-                return hglrt::date{std::chrono::sys_days{std::chrono::days{whole(s)}}};
-            }, temporal);
+            check_pair(row, value_cases::date_of, temporal);
         } else if (type == "time") {
-            check_pair(row, [](const str& s) { return hglrt::time{whole(s)}; }, temporal);
+            check_pair(row, value_cases::time_of, temporal);
         } else if (type == "datetime") {
-            check_pair(row, [](const str& s) { return hglrt::datetime{hglrt::duration{whole(s)}}; }, temporal);
+            check_pair(row, value_cases::datetime_of, temporal);
         } else if (type == "civil_datetime") {
-            check_pair(row, [](const str& s) {
-                return hglrt::civil_datetime::from_epoch_microseconds(whole(s));
-            }, [](const hglrt::civil_datetime& t) { return hglrt::text_of(t); });
+            check_pair(row, value_cases::civil_datetime_of,
+                       [](const hglrt::civil_datetime& t) { return hglrt::text_of(t); });
         } else if (type == "duration") {
-            check_pair(row, [](const str& s) { return hglrt::duration{whole(s)}; }, temporal);
+            check_pair(row, value_cases::micros_of, temporal);
         } else {
             FAIL("unknown value type");
         }
