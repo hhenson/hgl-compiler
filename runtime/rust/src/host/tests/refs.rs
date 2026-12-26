@@ -69,12 +69,11 @@ fn waits_do_not_change_what_is_told_of_an_entry_that_leaves() {
 fn a_slot_has_so_many_entries_and_no_more() {
     let (seeds, steps) = if cfg!(miri) { (1, 12) } else { (5, 500) };
     for last in [1, 3] {
-        trial::allow_generations(last);
+        let _generations = trial::allow_generations(last);
         for seed in 0..seeds {
             random_refs(seed, steps);
         }
     }
-    trial::allow_generations(u32::MAX);
 }
 
 /// `map(fn(k) => item(d[k]), who)`
@@ -293,9 +292,8 @@ fn wants_live_with_their_members() {
             })
         });
         wiring.result(made);
-        trial::wait_one_in(waits, 5);
+        let _waits = trial::wait_one_in(waits, 5);
         let wanted = wanted::<Dict<Dict<i64>>>(wiring);
-        trial::wait_one_in(None, 0);
         assert_eq!(wanted, steps.map(|(_, count)| count));
     }
 }

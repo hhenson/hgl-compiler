@@ -146,14 +146,15 @@ impl Wakes {
     pub(crate) fn time_after(
         &self,
         delay: Time,
-        from: Time,
+        from: impl FnOnce() -> Time,
         now: Time,
         place: Place,
     ) -> Result<Time, Fault> {
         if delay < self.earliest - now {
             return Err(Fault::new("schedule.non_positive_duration", place));
         }
-        let time = from.checked_add(delay).filter(|time| *time <= LAST);
+        // CAP-4. Only a valid request can read the wall clock.
+        let time = from().checked_add(delay).filter(|time| *time <= LAST);
         time.ok_or(Fault::new("numeric.out_of_range", place))
     }
 
