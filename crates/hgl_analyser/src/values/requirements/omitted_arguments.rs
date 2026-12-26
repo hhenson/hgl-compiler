@@ -65,12 +65,25 @@ impl Typer<'_> {
         (defaults, late): (&[Option<Constant>], &HashSet<Location>),
         found: &mut [Option<Argument>],
     ) -> Omitted {
-        let held: Vec<Location> = generics
+        let mut held: Vec<Location> = generics
             .iter()
             .filter(|generic| !matches!(generic.kind, GenericKind::Value(_)))
             .map(|generic| generic.at)
             .filter(|at| late.contains(at))
             .collect();
+        if self.modes.graph() && !self.env.signature.generics.is_empty() {
+            for at in quantifiers::pending_pack_generics(
+                self.env.program,
+                declaration,
+                generics,
+                packs,
+                found,
+            ) {
+                if !held.contains(&at) {
+                    held.push(at);
+                }
+            }
+        }
         let bind = |found: &mut [Option<Argument>]| {
             self.bind_unheld(declaration, generics, (packs, &held), found);
         };
@@ -87,6 +100,7 @@ impl Typer<'_> {
                 let mut changed = false;
                 for (index, default) in defaults.iter().enumerate() {
                     if found[index].is_none()
+                        && !held.contains(&generics[index].at)
                         && let Some(default) = default
                         && let Some(argument) = defaulted_argument(
                             self.env.program,
@@ -137,29 +151,123 @@ impl Typer<'_> {
         self.bind_unheld(declaration, generics, (packs, &[]), found);
     }
 
-    /// [`Typer::bind_by_requirement`], but for the types at `held`.
-    fn bind_unheld(
+    /// A type equality may supply a value and vice versa. Close both before
+    /// choosing a witness and after each offer (GEN-3c).
+    fn close_equalities(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        held: &[Location],
+        state: &mut [Option<Argument>],
+    ) {
+        loop {
+            let before = state.iter().filter(|argument| argument.is_some()).count();
+            quantifiers::bind_type_equalities(
+                self.env.program,
+                declaration,
+                generics,
+                packs,
+                held,
+                state,
+            );
+            self.generic_value_equalities_except(declaration, generics, held, state);
+            if state.iter().filter(|argument| argument.is_some()).count() == before {
+                break;
+            }
+        }
+    }
+
+    /// [`Typer::bind_by_requirement`], leaving any parameter at `held`
+    /// untouched (GEN-3c, GEN-10b, GEN-12).
+    pub(in crate::values) fn bind_unheld(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
         (packs, held): (&[hir::TypePackArgument], &[Location]),
         found: &mut [Option<Argument>],
     ) {
-        let unresolved = |found: &[Option<Argument>]| {
-            let missing = found.iter().filter(|argument| argument.is_none());
-            missing.count()
+        let program = self.env.program;
+        let Some(condition) = declaration.written_condition(program) else {
+            return;
         };
-        loop {
-            let before = unresolved(found);
-            if before == 0 {
-                break;
-            }
-            quantifiers::bind_except(self.env.program, declaration, generics, packs, held, found);
-            self.generic_value_equalities(declaration, generics, found);
-            if unresolved(found) == before {
-                break;
-            }
+        let mut close_equalities = |state: &mut [Option<Argument>]| {
+            self.close_equalities(declaration, generics, packs, held, state);
+        };
+        close_equalities(found);
+        let has_open = generics.iter().zip(&*found).any(|(generic, value)| {
+            !matches!(generic.kind, GenericKind::Pack { .. }) && value.is_none()
+        });
+        if !has_open {
+            return;
         }
+        let anys = quantifiers::positive_anys(program, declaration);
+        if anys.is_empty() {
+            return;
+        }
+        let (candidates, _) = quantifiers::explore_any_witnesses(
+            program,
+            declaration,
+            &anys,
+            generics,
+            (packs, held),
+            found,
+            &mut close_equalities,
+        );
+        // Find the declaration once for the entire set of trials.
+        let target = super::declaration_index(program, declaration);
+        let surviving: Vec<_> = candidates
+            .into_iter()
+            .filter(|state| {
+                target.is_none_or(|target| {
+                    self.condition_holds_for_binding(target, &condition, generics, packs, state)
+                        != Some(false)
+                })
+            })
+            .collect();
+        if let Some(chosen) = quantifiers::select_agreed_binding(
+            program,
+            declaration,
+            &anys,
+            generics,
+            packs,
+            found,
+            &surviving,
+        ) {
+            found.clone_from_slice(&chosen);
+            close_equalities(found);
+        }
+    }
+
+    /// Candidate full bindings offered by the positive `any` conjuncts of
+    /// `declaration`, paired with whether those `any`s exhaustively constrain
+    /// at least one open generic over completely known domains (GEN-3c).
+    pub(super) fn offered_requirement_bindings(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        found: &[Option<Argument>],
+        packs: &[hir::TypePackArgument],
+    ) -> (Vec<Vec<Option<Argument>>>, bool) {
+        let program = self.env.program;
+        let mut base = found.to_vec();
+        let mut close_equalities = |state: &mut [Option<Argument>]| {
+            self.close_equalities(declaration, generics, packs, &[], state);
+        };
+        close_equalities(&mut base);
+        let anys = quantifiers::positive_anys(program, declaration);
+        if anys.is_empty() {
+            return (Vec::new(), false);
+        }
+        quantifiers::explore_any_witnesses(
+            program,
+            declaration,
+            &anys,
+            generics,
+            (packs, &[]),
+            &base,
+            &mut close_equalities,
+        )
     }
 
     /// Binds generic value parameters from the positive conjunctive
@@ -169,6 +277,16 @@ impl Typer<'_> {
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+    ) {
+        self.generic_value_equalities_except(declaration, generics, &[], found);
+    }
+
+    fn generic_value_equalities_except(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        held: &[Location],
         found: &mut [Option<Argument>],
     ) {
         let Some(condition) = declaration.written_condition(self.env.program) else {
@@ -189,6 +307,11 @@ impl Typer<'_> {
                 generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
             })
         };
+        let is_candidate = declaration.kind.candidate().is_some()
+            || matches!(
+                declaration.kind,
+                crate::program::DeclarationKind::NativeCandidateImplementation(..)
+            );
         loop {
             let mut changed = false;
             for relation in &conjuncts {
@@ -205,6 +328,22 @@ impl Typer<'_> {
                         (None, Some(index)) => (index, left),
                         _ => continue,
                     };
+                if held.contains(&generics[index].at) {
+                    continue;
+                }
+                // GEN-6e, GEN-6f: on an operator candidate, comparing an option
+                // with a standalone constant (`requires zero == .error`) states
+                // which option value selects the candidate rather than binding
+                // an omitted option; an equality derived from another generic
+                // parameter of the candidate (`requires M == N + 1`, `b == a`)
+                // binds per GEN-2d and GEN-3c.
+                if is_candidate
+                    && !constant
+                        .generic_reads(self.env.program)
+                        .any(|at| own.contains(&at))
+                {
+                    continue;
+                }
                 let GenericKind::Value(ty) = &generics[index].kind else {
                     continue;
                 };

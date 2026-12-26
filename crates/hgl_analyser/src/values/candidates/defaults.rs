@@ -6,6 +6,10 @@ use crate::body::terms::{Operand, Predicate};
 use crate::values::inference::{failing_default, generic_value_place};
 use crate::values::requirements::tests_its_body;
 
+/// Reads a candidate's default and whether it fails under the current bindings.
+pub(super) type CandidateDefault<'a> =
+    dyn Fn(&GenericParameter, &[Option<Argument>]) -> Option<(Constant, bool)> + 'a;
+
 /// What is known of the defaults a call takes with one candidate.
 #[derive(Default)]
 pub(in crate::values) struct TakenDefault {
@@ -189,25 +193,66 @@ impl Typer<'_> {
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
 
-    /// GEN-2d: what an equality of the `requires` of `declaration` gives its
-    /// parameter at `index`, from what is `found` for the others but those
-    /// `defaulted` already. It comes before any default, so one that fails
-    /// is not taken where there is such a value. An option's default that
-    /// does not fail still decides whether the candidate is for the call
-    /// (GEN-6).
-    pub(in crate::values) fn bound_for_default(
+    /// GEN-2d, GEN-3c: settles omitted generic parameters of an operator
+    /// candidate after `candidate_bindings` has run `bind_by_requirement`.
+    /// Non-failing defaults are taken together to a fixed point (in any
+    /// declaration order), re-running `bind_by_requirement` after each round,
+    /// and any remaining parameter whose default fails receives `unsaid()` so
+    /// admission and ranking judge it per GEN-2d condition 7.
+    pub(in crate::values) fn settle_candidate_omitted(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
-        index: usize,
-        (found, defaulted): (&[Option<Argument>], &[usize]),
-    ) -> Option<Argument> {
-        let mut bound = found.to_vec();
-        for &index in defaulted {
-            bound[index] = None;
+        type_packs: &[hir::TypePackArgument],
+        own: &[Location],
+        defaults: &CandidateDefault<'_>,
+        found: &mut [Option<Argument>],
+    ) -> Vec<usize> {
+        let mut defaulted = Vec::new();
+        loop {
+            let mut took_default = false;
+            loop {
+                let mut changed = false;
+                for (index, generic) in generics.iter().enumerate() {
+                    if found[index].is_some() || !matches!(generic.kind, GenericKind::Value(_)) {
+                        continue;
+                    }
+                    if let Some((default, false)) = defaults(generic, found)
+                        && let Some(argument) =
+                            defaulted_argument(self.env.program, default, index, own, found)
+                    {
+                        found[index] = Some(argument);
+                        defaulted.push(index);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+                took_default = true;
+            }
+            if !took_default {
+                break;
+            }
+            self.bind_by_requirement(declaration, generics, type_packs, found);
         }
-        self.generic_value_equalities(declaration, generics, &mut bound);
-        bound.swap_remove(index)
+        loop {
+            let mut changed = false;
+            for (index, generic) in generics.iter().enumerate() {
+                if found[index].is_some() || !matches!(generic.kind, GenericKind::Value(_)) {
+                    continue;
+                }
+                if let Some((_, true)) = defaults(generic, found) {
+                    found[index] = Some(Argument::Constant(unsaid()));
+                    defaulted.push(index);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        defaulted
     }
 
     /// GEN-2d, GEN-8c: each default of a call that admits the candidate

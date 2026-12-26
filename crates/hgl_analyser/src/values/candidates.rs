@@ -1931,18 +1931,20 @@ impl<'a> Typer<'a> {
                 value,
             }));
         }
-        // An omitted public value parameter takes its default, read at
-        // the operator declaration (GEN-2, GEN-6).
-        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
-        for (index, generic) in public.generics.iter().enumerate() {
-            if found[index].is_none()
-                && let Some(constant) = self.default_constant(declaration, generic)
-                && let Some(argument) =
-                    defaulted_argument(self.env.program, constant, index, &own, &found)
-            {
-                found[index] = Some(argument);
-            }
-        }
+        // An omitted public parameter is settled by `requires` and then
+        // takes its default, read at the operator declaration (GEN-2d, GEN-6).
+        let defaults: Vec<_> = public
+            .generics
+            .iter()
+            .map(|generic| self.default_constant(declaration, generic))
+            .collect();
+        self.settle_omitted(
+            declaration,
+            &public.generics,
+            &[],
+            (&defaults, &HashSet::new()),
+            &mut found,
+        );
         public
             .generics
             .iter()
@@ -4578,7 +4580,7 @@ fn instance<'s>(
     wanted: &Wanted,
     (widens, defaults, converting): (
         &dyn Fn(&Type, &Type) -> bool,
-        &dyn Fn(&GenericParameter, &[Option<Argument>]) -> Option<(Constant, bool)>,
+        &defaults::CandidateDefault<'_>,
         Option<(
             &Typer<'_>,
             ArgumentForms,
@@ -4614,29 +4616,14 @@ fn instance<'s>(
         choose,
     )?;
     let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-    let mut defaulted = Vec::new();
-    for (index, generic) in generics.iter().enumerate() {
-        if found[index].is_some() || !matches!(generic.kind, GenericKind::Value(_)) {
-            continue;
-        }
-        if let Some((default, fails)) = defaults(generic, &found) {
-            if fails
-                && let Some(bound) =
-                    typer.bound_for_default(declaration, generics, index, (&found, &defaulted))
-            {
-                found[index] = Some(bound);
-                continue;
-            }
-            // GEN-2d: a type fitted against one that fails has no size to
-            // miss, so the candidate is not passed over for it.
-            found[index] = Some(if fails {
-                Argument::Constant(unsaid())
-            } else {
-                defaulted_argument(typer.env.program, default, index, &own, &found)?
-            });
-            defaulted.push(index);
-        }
-    }
+    let defaulted = typer.settle_candidate_omitted(
+        declaration,
+        generics,
+        &type_packs,
+        &own,
+        defaults,
+        &mut found,
+    );
     let mut resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     if let Some(callback) = &wanted.callback {
         fit_callback_values(typer, generics, &own, callback, &mut resolved)?;
@@ -5135,7 +5122,7 @@ fn candidate_bindings(
         type_packs.sort_by_key(|pack| pack.parameter);
     }
     let bind = |found: &mut [Option<Argument>]| {
-        super::quantifiers::bind(typer.env.program, declaration, generics, &type_packs, found);
+        typer.bind_by_requirement(declaration, generics, &type_packs, found);
     };
     // GEN-3: a positive equality can solve the result without the
     // nullable place's guess. Keep the original admission bindings

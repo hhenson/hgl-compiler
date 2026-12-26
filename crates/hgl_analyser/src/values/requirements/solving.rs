@@ -42,7 +42,7 @@ pub(super) fn resolved_argument(argument: Argument) -> Argument {
 
 /// The same for each of `arguments`, copied only where one names a
 /// `strip_null`.
-fn resolved_arguments(arguments: &[Argument]) -> Cow<'_, [Argument]> {
+pub(super) fn resolved_arguments(arguments: &[Argument]) -> Cow<'_, [Argument]> {
     let named = |argument: &Argument| {
         matches!(argument, Argument::Type(ty)
             if ty.any_part(&|part| matches!(part, Type::StripNull(_)), &|_| false))

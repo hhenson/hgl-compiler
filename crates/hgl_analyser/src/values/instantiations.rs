@@ -554,12 +554,8 @@ impl<'r> Requested<'r> {
         let retained: Vec<_> = (public.generics.iter().zip(&found).take(arguments.len()))
             .filter_map(|(generic, found)| found.is_none().then_some(generic))
             .collect();
-        typer.bind_by_requirement(operator, &public.generics, &[], &mut found);
-        for (generic, found) in public.generics.iter().zip(&mut found) {
-            if retained.iter().any(|open| open.at == generic.at) {
-                *found = None;
-            }
-        }
+        let retained_at: Vec<_> = retained.iter().map(|open| open.at).collect();
+        typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut found);
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         let open = (own.iter().zip(&found))
             .filter_map(|(at, found)| found.is_none().then_some(*at))
@@ -570,36 +566,61 @@ impl<'r> Requested<'r> {
         let parameters = (public.parameters.iter())
             .map(|parameter| substitute_within(&parameter.ty, &map))
             .collect();
-        // GEN-8d: the operator's defaults take part in the output, so what
-        // its result names is not left to the candidate's own.
+        // GEN-8d, GEN-2d: the operator's defaults take part in the output,
+        // settled together in any order, and `requires` may then bind another.
         let mut asked = found.clone();
-        for (index, generic) in public.generics.iter().enumerate() {
-            let GenericKind::Value(declared) = &generic.kind else {
-                continue;
-            };
-            if asked[index].is_some() || retained.iter().any(|open| open.at == generic.at) {
-                continue;
+        loop {
+            let mut took_default = false;
+            loop {
+                let mut changed = false;
+                for (index, generic) in public.generics.iter().enumerate() {
+                    let GenericKind::Value(declared) = &generic.kind else {
+                        continue;
+                    };
+                    if asked[index].is_some() || retained_at.contains(&generic.at) {
+                        continue;
+                    }
+                    let Some(default) = generic_default(typer.env.program, operator, generic)
+                    else {
+                        continue;
+                    };
+                    let resolved = generic_value_place(declared, &own, &asked);
+                    if let Some(Err(described)) = typer.unfit_default(&default, &resolved, declared)
+                    {
+                        let unfit = Unfit::Mismatch {
+                            generic: index,
+                            described,
+                            resolved: Box::new(resolved),
+                        };
+                        return Err(Box::new(unfit.diagnostic(public, at)));
+                    }
+                    let read = typer.read_default(&default, declared, (&own, &asked));
+                    if !read.fails(&own, &asked) {
+                        if let Some(argument) = defaulted_argument(
+                            typer.env.program,
+                            read.constant,
+                            index,
+                            &own,
+                            &asked,
+                        ) {
+                            asked[index] = Some(argument);
+                            changed = true;
+                        }
+                    } else if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at]))
+                    {
+                        let text = read.constant.text;
+                        return Err(Box::new(failing_default(&generic.name, &text, at)));
+                    }
+                }
+                if !changed {
+                    break;
+                }
+                took_default = true;
             }
-            let Some(default) = generic_default(typer.env.program, operator, generic) else {
-                continue;
-            };
-            let resolved = generic_value_place(declared, &own, &asked);
-            if let Some(Err(described)) = typer.unfit_default(&default, &resolved, declared) {
-                let unfit = Unfit::Mismatch {
-                    generic: index,
-                    described,
-                    resolved: Box::new(resolved),
-                };
-                return Err(Box::new(unfit.diagnostic(public, at)));
+            if !took_default {
+                break;
             }
-            let read = typer.read_default(&default, declared, (&own, &asked));
-            if !read.fails(&own, &asked) {
-                asked[index] =
-                    defaulted_argument(typer.env.program, read.constant, index, &own, &asked);
-            } else if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at])) {
-                let text = read.constant.text;
-                return Err(Box::new(failing_default(&generic.name, &text, at)));
-            }
+            typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut asked);
         }
         let map: Vec<_> = (own.iter().copied().zip(&asked))
             .filter_map(|(at, taken)| Some((at, taken.as_ref()?)))
@@ -651,28 +672,62 @@ impl<'r> Requested<'r> {
             infer(pattern, &taken(result), &public.generics, &mut all);
         }
         let theirs: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        let retained_at: Vec<_> = self.retained.iter().map(|open| open.at).collect();
         for (index, generic) in public.generics.iter().enumerate() {
-            let GenericKind::Value(declared) = &generic.kind else {
-                continue;
-            };
-            if all[index].is_some() {
-                continue;
-            }
-            if let Some(own) = (signature.generics.iter()).position(|own| own.name == generic.name)
+            if all[index].is_none()
+                && matches!(generic.kind, GenericKind::Value(_))
+                && let Some(own) =
+                    (signature.generics.iter()).position(|own| own.name == generic.name)
             {
                 all[index].clone_from(&found[own]);
-            } else if !self.retains(&generic.name)
-                && let Some(default) = generic_default(typer.env.program, operator, generic)
-            {
-                let read = typer.read_default(&default, declared, (&theirs, &all));
-                if !read.fails(&theirs, &all) {
-                    let program = typer.env.program;
-                    all[index] = defaulted_argument(program, read.constant, index, &theirs, &all);
-                }
             }
         }
-        // GEN-2d: `requires` may then bind another from the defaults.
-        typer.bind_by_requirement(operator, &public.generics, &[], &mut all);
+        typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut all);
+        loop {
+            let mut took_default = false;
+            loop {
+                let mut changed = false;
+                for (index, generic) in public.generics.iter().enumerate() {
+                    let GenericKind::Value(declared) = &generic.kind else {
+                        continue;
+                    };
+                    if all[index].is_some()
+                        || self.retains(&generic.name)
+                        || signature
+                            .generics
+                            .iter()
+                            .any(|own| own.name == generic.name)
+                    {
+                        continue;
+                    }
+                    let Some(default) = generic_default(typer.env.program, operator, generic)
+                    else {
+                        continue;
+                    };
+                    let read = typer.read_default(&default, declared, (&theirs, &all));
+                    if !read.fails(&theirs, &all)
+                        && let Some(argument) = defaulted_argument(
+                            typer.env.program,
+                            read.constant,
+                            index,
+                            &theirs,
+                            &all,
+                        )
+                    {
+                        all[index] = Some(argument);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+                took_default = true;
+            }
+            if !took_default {
+                break;
+            }
+            typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut all);
+        }
         (all.into_iter().zip(&public.generics))
             .map(|(found, generic)| {
                 found.unwrap_or_else(|| match generic.kind {
@@ -790,18 +845,29 @@ fn bind_candidate_generics(
             slot.take_if(|argument| mentions_any(argument, open));
         }
     }
-    let defaulted = fill_defaults(typer, implementation, request, &mut found);
-    let completed = request.public_arguments(typer, implementation, &found);
+    let mut defaulted = fill_defaults(typer, implementation, request, &mut found);
+    let mut completed = request.public_arguments(typer, implementation, &found);
+    let mut copied_public = false;
     for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
         if slot.is_none()
             && matches!(generic.kind, GenericKind::Value(_))
             && !request.retains(&generic.name)
         {
             // GEN-2d: the operator's `requires` may bind it from a default.
-            *slot = (public.generics.iter().zip(&completed))
+            if let Some(given) = (public.generics.iter().zip(&completed))
                 .find(|(theirs, given)| theirs.name == generic.name && is_concrete_argument(given))
-                .map(|(_, given)| given.clone());
+                .map(|(_, given)| given.clone())
+            {
+                *slot = Some(given);
+                copied_public = true;
+            }
         }
+    }
+    if copied_public {
+        defaulted.extend(fill_defaults(typer, implementation, request, &mut found));
+        defaulted.sort_unstable();
+        defaulted.dedup();
+        completed = request.public_arguments(typer, implementation, &found);
     }
 
     // Every generic parameter of the candidate must now be concretely bound
@@ -864,50 +930,78 @@ fn fill_defaults(
     found: &mut [Option<Argument>],
 ) -> Vec<usize> {
     let ((candidate, cand_sig), _) = implementation;
+    let retained_cand: Vec<Location> = cand_sig
+        .generics
+        .iter()
+        .filter(|generic| request.retains(&generic.name))
+        .map(|generic| generic.at)
+        .collect();
+    typer.bind_unheld(candidate, &cand_sig.generics, (&[], &retained_cand), found);
     let mut defaulted = Vec::new();
     let own: Vec<Location> = cand_sig.generics.iter().map(|generic| generic.at).collect();
-    for (index, generic) in cand_sig.generics.iter().enumerate() {
+    let read_candidate_default = |index: usize, found: &[Option<Argument>]| {
+        let generic = &cand_sig.generics[index];
         let GenericKind::Value(declared) = &generic.kind else {
-            continue;
+            return None;
         };
         if found[index].is_some() || request.retains(&generic.name) {
-            continue;
+            return None;
         }
-        let Some(default) = typer.candidate_default(implementation, generic) else {
-            continue;
-        };
+        let default = typer.candidate_default(implementation, generic)?;
         if crate::laws::predicate(default.body(), default.used).is_some() {
-            continue;
+            return None;
         }
         let expected = generic_value_place(declared, &own, found);
         if !matches!(
             typer.unfit_default(&default, &expected, declared),
             Some(Ok(_))
         ) {
-            continue;
+            return None;
         }
         let asked = || request.public_arguments(typer, implementation, found);
-        let Some(read) = typer.candidate_default_constant(implementation, generic, found, &asked)
-        else {
-            continue;
-        };
+        let read = typer.candidate_default_constant(implementation, generic, found, &asked)?;
         let fails = read.fails(&own, found);
-        if fails
-            && let Some(bound) =
-                typer.bound_for_default(candidate, &cand_sig.generics, index, (found, &defaulted))
-        {
-            found[index] = Some(bound);
-            continue;
+        Some((read.constant, fails))
+    };
+    loop {
+        let mut took_default = false;
+        loop {
+            let mut changed = false;
+            for index in 0..cand_sig.generics.len() {
+                if let Some((constant, false)) = read_candidate_default(index, found)
+                    && let Some(argument) =
+                        defaulted_argument(typer.env.program, constant, index, &own, found)
+                {
+                    found[index] = Some(argument);
+                    defaulted.push(index);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+            took_default = true;
         }
-        defaulted.push(index);
-        found[index] = if fails {
-            Some(Argument::Constant(Constant {
-                value: ConstantValue::Unknown,
-                ..read.constant
-            }))
-        } else {
-            defaulted_argument(typer.env.program, read.constant, index, &own, found)
-        };
+        if !took_default {
+            break;
+        }
+        typer.bind_unheld(candidate, &cand_sig.generics, (&[], &retained_cand), found);
+    }
+    loop {
+        let mut changed = false;
+        for index in 0..cand_sig.generics.len() {
+            if let Some((constant, true)) = read_candidate_default(index, found) {
+                defaulted.push(index);
+                found[index] = Some(Argument::Constant(Constant {
+                    value: ConstantValue::Unknown,
+                    ..constant
+                }));
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
     }
     defaulted
 }
