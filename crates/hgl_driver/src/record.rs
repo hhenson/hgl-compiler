@@ -106,6 +106,11 @@ impl RecordFile {
         }
     }
 
+    /// The requested path, which must be kept apart from a launch's results.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Writes `tests`, each with its full name, in their order.
     pub fn write(mut self, tests: &[(&str, TestRecord)]) -> Result<(), String> {
         self.file

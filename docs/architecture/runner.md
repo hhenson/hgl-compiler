@@ -161,6 +161,10 @@ emptied, before anything is read, and written once the outcomes are known: a
 command that ends before then leaves it empty, which is no record. A record
 that cannot be written makes the status 1.
 
+The driver keeps complete lines from the host's results file after an
+interrupted run. If a host's results would use the requested record path,
+the driver reports that host's cases as `not run` and writes the record.
+
 The first line is `target NAME`, the word `--target` takes. Each executable
 case follows, in the order `hgl test` prints them. Each line ends with a line
 feed:
