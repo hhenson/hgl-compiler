@@ -530,15 +530,22 @@ impl Program {
     }
 }
 
+/// What a direct call or type query leaves for warnings after its locals
+/// and checked expressions go out of scope (UNIT-12, FN-7, TYPE-18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WarningRead {
+    /// Whether a binding of known type has a function type.
+    Binding { at: Location, function: bool },
+    /// Whether a checked anonymous function has no result.
+    Callback { at: Location, void: bool },
+}
+
 /// The checked body of a directly invoked anonymous function, `(fn() => 1)()`,
 /// kept because the typed call has no callee to hold it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DirectAnonymous {
     /// Where the call is written.
     pub(crate) at: Location,
-    /// UNIT-12: where each known local is bound and whether it is a function.
-    /// The full local table goes out of scope after the direct call.
-    pub(crate) typed_bindings: Vec<(Location, bool)>,
     /// The function's statements, with its own calls still selected.
     pub(crate) statements: Vec<crate::hir::Stmt>,
 }
@@ -765,6 +772,9 @@ pub struct Module {
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).
     pub(crate) direct_anonymous: Vec<DirectAnonymous>,
+    /// Readings for the warning passes, including those made only in an
+    /// instance. A tentative reading takes back its own entries (GEN-7).
+    pub(crate) warning_reads: std::cell::RefCell<Vec<WarningRead>>,
     /// For each declaration, whether source flow can reach the end of a
     /// graph and no known temporal return already required a result on
     /// that path (FN-7, CTRL-14).

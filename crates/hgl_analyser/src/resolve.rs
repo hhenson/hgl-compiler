@@ -44,7 +44,7 @@ use crate::body::{
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
     Binding, Decision, DeclarationKind, HiddenDeclaration, ImportKind, Injectable, InterfaceKind,
-    LocalKind, Module, NameUse, PreludeName, Program,
+    LocalKind, Module, NameUse, PreludeName, Program, WarningRead,
 };
 use crate::struct_lines::{StructId, StructLines, Written};
 use crate::{
@@ -203,48 +203,16 @@ pub(crate) fn function_binding(ty: &Type) -> Option<bool> {
     }
 }
 
-/// UNIT-12: some direct calls keep their statements outside the enclosing
-/// body. Include their own locals and those of callbacks in the statements.
-fn direct_bindings(module: &Module) -> HashMap<Location, bool> {
-    let mut typed = HashMap::new();
-    for direct in &module.direct_anonymous {
-        for &(at, function) in &direct.typed_bindings {
-            *typed.entry(at).or_default() |= function;
-        }
-        hir::walk_statements(&direct.statements, &mut |expr| {
-            visit_anonymous_bindings(expr, &mut |bound| {
-                if let Some(function) = function_binding(&bound.ty) {
-                    *typed.entry(bound.at).or_default() |= function;
-                }
-            });
-        });
-    }
-    typed
-}
-
 /// Warn once at each function-typed binding that hides a callable, and at
 /// each other local that hides a name from outside its body (UNIT-12).
 pub(crate) fn warn_hidden_callables(
     program: &Program,
     store: &BodyStore,
+    errors: &[Location],
     diagnostics: &mut Diagnostics,
 ) {
     let code = codes::NAME_HIDES_FUNCTION;
-    // GEN-7: the public diagnostic can point at the call. Keep the original
-    // error site in the instance for the binding check (ERR-9).
     let instances = program.instances();
-    let errors: Vec<_> = diagnostics
-        .as_slice()
-        .iter()
-        .chain(
-            instances
-                .instances()
-                .iter()
-                .flat_map(|instance| instance.reports()),
-        )
-        .filter(|report| report.severity == hgl_diagnostics::Severity::Error)
-        .map(|report| report.primary)
-        .collect();
     for (module_index, module) in program.modules.iter().enumerate() {
         let mut remaining = program.hidden_callables_for(module_index);
         if remaining.is_none() && module.hidden_declarations.is_empty() {
@@ -252,7 +220,12 @@ pub(crate) fn warn_hidden_callables(
         }
         // Whether each local read is of a function type, by where it is
         // bound. One body can read a local more than once.
-        let mut typed = direct_bindings(module);
+        let mut typed = HashMap::new();
+        for &read in module.warning_reads.borrow().iter() {
+            if let WarningRead::Binding { at, function } = read {
+                *typed.entry(at).or_default() |= function;
+            }
+        }
         let mut report =
             |owner: Option<OwnerId>, name: &str, at: Location, ty: &Type, suppressed: bool| {
                 let Some(function) = function_binding(ty) else {
@@ -361,7 +334,7 @@ pub(crate) fn warn_hidden_callables(
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
         }
-        hidden_declarations(program, store, module, &typed, &errors, diagnostics);
+        hidden_declarations(program, store, module, &typed, errors, diagnostics);
     }
 }
 
@@ -510,13 +483,24 @@ fn visit_body_bindings(body: &hir::Body, visit: &mut dyn FnMut(&hir::Local)) {
 }
 
 fn visit_anonymous_bindings(expr: &hir::Expr, visit: &mut dyn FnMut(&hir::Local)) {
+    visit_anonymous(expr, &mut |function| {
+        function.body.locals.iter().for_each(&mut *visit);
+    });
+}
+
+/// FN-17: an expression walk leaves out callees' bodies. Visit the
+/// anonymous function called or given here and any nested in its body.
+pub(crate) fn visit_anonymous(expr: &hir::Expr, visit: &mut dyn FnMut(&hir::AnonymousFunction)) {
     let callee = match &expr.kind {
         ExprKind::Call { callee, .. } => callee,
         ExprKind::StaticCallable(callee) => callee.as_ref(),
         _ => return,
     };
     if let Callee::Anonymous(anonymous) = callee {
-        visit_body_bindings(&anonymous.body, visit);
+        visit(anonymous);
+        hir::walk_statements(&anonymous.body.statements, &mut |inner| {
+            visit_anonymous(inner, visit);
+        });
     }
 }
 

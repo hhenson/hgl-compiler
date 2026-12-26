@@ -15,14 +15,16 @@ use hgl_source::FileId;
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
 use crate::body::walk::Edge;
 use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
-use crate::hir::{self, Callee, ExprKind};
-use crate::program::{Module, Program};
-use crate::resolve::{suppresses_warning, warning_strings};
+use crate::hir;
+use crate::program::{Module, Program, WarningRead};
+use crate::resolve::{suppresses_warning, visit_anonymous, warn_hidden_callables, warning_strings};
 use crate::{codes, error, warning};
 
 /// Checks each function, adaptor and test of the program, and each statement
 /// of an application (UNIT-14).
 pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+    let errors = Rejections::collect(program, diagnostics);
+    warn_hidden_callables(program, store, &errors.sites, diagnostics);
     for module in &program.modules {
         let functions = module
             .declarations
@@ -47,9 +49,54 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let body = store.owner(owner);
             unknown_strings(body, file, diagnostics);
             if !suppresses_warning(body, codes::STATEMENT_NO_EFFECT) {
-                no_effect(body, file, &void, diagnostics);
+                no_effect(body, file, &void, &errors, diagnostics);
             }
         }
+    }
+}
+
+/// ERR-9, GEN-7: a rejection reported at the call also has an error
+/// site in the instance body. Another instance may check the same expression.
+#[derive(Default)]
+struct Rejections {
+    sites: Vec<Location>,
+    /// The first sites are original instance reports, the rest public errors.
+    instance_sites: usize,
+    checked: HashSet<Location>,
+}
+
+impl Rejections {
+    fn collect(program: &Program, diagnostics: &Diagnostics) -> Self {
+        let mut errors = Self::default();
+        let mut rejected = HashSet::new();
+        let instances = program.instances();
+        for instance in instances.instances() {
+            for report in instance.reports() {
+                if report.severity == Severity::Error {
+                    errors.sites.push(report.primary);
+                    rejected.insert(instance.key().declaration);
+                }
+            }
+        }
+        // ERR-10: a successful instance can drop a value where another
+        // rejects, e.g. indexing a pack of values or one of signals.
+        for declaration in rejected {
+            for &id in instances.of_declaration(declaration) {
+                let instance = instances.get(id);
+                if instance.state() == crate::InstanceState::Checked {
+                    hir::walk_statements(&instance.body().statements, &mut |expr| {
+                        errors.checked.insert(expr.at);
+                    });
+                }
+            }
+        }
+        errors.instance_sites = errors.sites.len();
+        for report in diagnostics.as_slice() {
+            if report.severity == Severity::Error {
+                errors.sites.push(report.primary);
+            }
+        }
+        errors
     }
 }
 
@@ -82,7 +129,17 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
 /// once gives none only where no reading has a result.
 fn void_functions(module: &Module) -> HashMap<Location, bool> {
     let mut void = HashMap::new();
-    let mut read = |expr: &hir::Expr| note_anonymous(expr, &mut void);
+    // TYPE-18: only the query's type remains in the surrounding expression.
+    for read in module.warning_reads.take() {
+        if let WarningRead::Callback { at, void: dropped } = read {
+            *void.entry(at).or_insert(true) &= dropped;
+        }
+    }
+    let mut read = |expr: &hir::Expr| {
+        visit_anonymous(expr, &mut |function| {
+            *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
+        });
+    };
     for body in module
         .bodies
         .iter()
@@ -100,30 +157,10 @@ fn void_functions(module: &Module) -> HashMap<Location, bool> {
     for written in defaults.chain(module.constants.iter().flatten()) {
         written.value.walk(&mut read);
     }
-    for direct in &module.direct_anonymous {
-        hir::walk_statements(&direct.statements, &mut read);
-    }
     if let Some(run) = &module.run_body {
         run.call.walk(&mut read);
     }
     void
-}
-
-/// Adds the anonymous function `expr` calls or gives, and those its body
-/// holds, to [`void_functions`]: a walk of an expression leaves a callee's
-/// body out.
-fn note_anonymous(expr: &hir::Expr, void: &mut HashMap<Location, bool>) {
-    let callee = match &expr.kind {
-        ExprKind::Call { callee, .. } => callee,
-        ExprKind::StaticCallable(callee) => callee.as_ref(),
-        _ => return,
-    };
-    if let Callee::Anonymous(function) = callee {
-        *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
-        hir::walk_statements(&function.body.statements, &mut |inner| {
-            note_anonymous(inner, void);
-        });
-    }
 }
 
 /// ERR-10: "An expression statement that holds no call, assignment, or
@@ -136,6 +173,7 @@ fn no_effect(
     body: &OwnerBody,
     file: FileId,
     void: &HashMap<Location, bool>,
+    errors: &Rejections,
     diagnostics: &mut Diagnostics,
 ) {
     // ERR-9: in a body the parser could not read whole, `let half = sum //`
@@ -214,11 +252,13 @@ fn no_effect(
     found.sort_by_key(|at| at.span.start);
     for at in found {
         // What is reported of the expression says more than this (ERR-9).
-        let rejected = diagnostics.as_slice().iter().any(|report| {
-            report.severity == Severity::Error
-                && report.primary.file == file
-                && report.primary.span.start < at.span.end
-                && at.span.start < report.primary.span.end
+        let sites = if errors.checked.contains(&at) {
+            &errors.sites[errors.instance_sites..]
+        } else {
+            &errors.sites
+        };
+        let rejected = sites.iter().any(|error| {
+            error.file == file && error.span.start < at.span.end && at.span.start < error.span.end
         });
         if rejected {
             continue;

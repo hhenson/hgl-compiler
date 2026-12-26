@@ -9,8 +9,9 @@ use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
 use super::{Selecting, candidates::InstanceResultRead};
 use crate::TestCandidateScope;
 use crate::body::TermKey;
+use crate::hir;
 use crate::instance_set::Decision;
-use crate::program::DirectAnonymous;
+use crate::program::{DirectAnonymous, WarningRead};
 use crate::selections::{Call, Identity, Read, Selected};
 use crate::types::Type;
 
@@ -99,6 +100,8 @@ pub(super) struct Results<'a> {
     inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
     /// Directly invoked anonymous bodies for cycle checking (UNIT-8).
     direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
+    /// UNIT-12, ERR-10: facts from expressions absent from the final body.
+    warning_reads: Option<&'a RefCell<Vec<WarningRead>>>,
     /// Names seen during the lexical default audit (UNIT-7).
     default_name_visits: Option<Vec<TermKey>>,
     /// Observed classifications of keys during a capability capture check.
@@ -122,7 +125,7 @@ pub(super) struct Results<'a> {
 /// reading sets ([`Results::sinks`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sinks {
-    collecting: [bool; 8],
+    collecting: [bool; 9],
     unsettled_list_size: bool,
     nested_query_selects: bool,
 }
@@ -161,7 +164,7 @@ impl Change {
     }
 }
 
-/// The shared journal position and the two diagnostic sink offsets for a read.
+/// The shared journal position and the diagnostic and warning offsets for a read.
 /// Two equal marks taken around one reading say it recorded nothing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ResultsMark {
@@ -171,6 +174,7 @@ pub(super) struct ResultsMark {
     /// Number of ordered diagnostic reports before the read.
     pub(super) diagnostics: usize,
     warnings: usize,
+    warning_reads: usize,
 }
 
 impl<'a> Results<'a> {
@@ -188,6 +192,7 @@ impl<'a> Results<'a> {
             resolved_written: None,
             inferred_keys: None,
             direct_anonymous: None,
+            warning_reads: None,
             default_name_visits: None,
             capture_key_reads: None,
             unsettled_list_size: false,
@@ -236,6 +241,12 @@ impl<'a> Results<'a> {
     /// Collects the directly invoked anonymous bodies (UNIT-8).
     pub(super) fn collect_direct_bodies(&mut self, target: &'a RefCell<Vec<DirectAnonymous>>) {
         self.direct_anonymous = Some(target);
+    }
+
+    /// Keep warning facts even in an instance, which has no cycle-check sink.
+    pub(super) fn with_warning_reads(mut self, target: &'a RefCell<Vec<WarningRead>>) -> Self {
+        self.warning_reads = Some(target);
+        self
     }
 
     /// Starts the lexical audit of the names a default reaches (UNIT-7).
@@ -321,6 +332,7 @@ impl<'a> Results<'a> {
             changes: self.changes.borrow().len(),
             diagnostics: self.diagnostics.len(),
             warnings: self.diagnostics.warning_mark(),
+            warning_reads: self.warning_reads.map_or(0, |reads| reads.borrow().len()),
         }
     }
 
@@ -343,6 +355,7 @@ impl<'a> Results<'a> {
                 self.resolved_written.is_some(),
                 self.inferred_keys.is_some(),
                 self.direct_anonymous.is_some(),
+                self.warning_reads.is_some(),
                 self.default_name_visits.is_some(),
                 self.capture_key_reads.is_some(),
             ],
@@ -353,6 +366,9 @@ impl<'a> Results<'a> {
 
     /// Discards a tentative reading, keeping spent reading-limit reports (EXPR-5).
     pub(super) fn take_back(&mut self, mark: &ResultsMark) -> bool {
+        if let Some(reads) = self.warning_reads {
+            reads.borrow_mut().truncate(mark.warning_reads);
+        }
         if let Some(reports) = self.reports {
             reports.truncate(mark.reports);
         }
@@ -564,6 +580,35 @@ impl<'a> Results<'a> {
         }
     }
 
+    /// Save known binding types and callback results before restoring the
+    /// enclosing flow. TYPE-18 keeps none of the operand in runtime HIR.
+    pub(super) fn record_warning_reads(
+        &self,
+        locals: &[hir::Local],
+        walk: impl FnOnce(&mut dyn FnMut(&hir::Expr)),
+    ) {
+        let Some(target) = self.warning_reads else {
+            return;
+        };
+        let mut reads = target.borrow_mut();
+        let binding = |local: &hir::Local| {
+            Some(WarningRead::Binding {
+                at: local.at,
+                function: crate::resolve::function_binding(&local.ty)?,
+            })
+        };
+        reads.extend(locals.iter().filter_map(binding));
+        walk(&mut |expr| {
+            crate::resolve::visit_anonymous(expr, &mut |function| {
+                reads.push(WarningRead::Callback {
+                    at: function.at,
+                    void: function.template.result.is_none(),
+                });
+                reads.extend(function.body.locals.iter().filter_map(binding));
+            });
+        });
+    }
+
     /// Keeps a directly called body for cycle and hiding checks (UNIT-8, UNIT-12).
     pub(super) fn record_direct_body(
         &mut self,
@@ -571,15 +616,10 @@ impl<'a> Results<'a> {
         statements: &[crate::hir::Stmt],
         locals: &[crate::hir::Local],
     ) {
+        self.record_warning_reads(locals, |visit| hir::walk_statements(statements, visit));
         if let Some(target) = self.direct_anonymous {
             let body = DirectAnonymous {
                 at,
-                typed_bindings: locals
-                    .iter()
-                    .filter_map(|local| {
-                        Some((local.at, crate::resolve::function_binding(&local.ty)?))
-                    })
-                    .collect(),
                 statements: statements.to_vec(),
             };
             let mut kept = target.borrow_mut();
@@ -736,8 +776,9 @@ mod tests {
         let selecting = RefCell::new(Vec::new());
         let written = RefCell::new(Vec::new());
         let bodies = RefCell::new(Vec::new());
+        let reads = RefCell::new(Vec::new());
         let mut reports = Diagnostics::new();
-        let mut results = Results::new(&selecting, &mut reports);
+        let mut results = Results::new(&selecting, &mut reports).with_warning_reads(&reads);
         results.resolved_written = Some(&written);
         results.direct_anonymous = Some(&bodies);
 
@@ -750,7 +791,14 @@ mod tests {
             crate::body::TermKey::new(crate::body::OwnerId(0), crate::body::TermId(0)),
             &Type::Unknown,
         );
-        results.record_direct_body(later, &[], &[]);
+        let local = hir::Local {
+            name: "n".into(),
+            at: later,
+            kind: crate::program::LocalKind::Let,
+            ty: Type::TypeValue,
+            category: hir::ValueCategory::Value,
+        };
+        results.record_direct_body(later, &[], &[local]);
         results.defer_list_size();
         results.set_nested_query_selects(true);
 
@@ -760,7 +808,10 @@ mod tests {
         assert!(!results.unsettled_list_size);
         assert!(results.nested_query_selects);
         assert_eq!(bodies.borrow().len(), 2);
+        // UNIT-12: the tentative binding survives the size check alone.
+        assert_eq!(reads.borrow().len(), 1);
         assert!(results.take_back(&outer));
+        assert!(reads.borrow().is_empty());
         assert!(!results.nested_query_selects);
         assert_eq!(bodies.borrow().len(), 1);
         assert_eq!(bodies.borrow()[0].at, earlier);

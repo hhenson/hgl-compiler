@@ -128,6 +128,36 @@ const fn given() {
     );
 }
 
+/// ERR-9, ERR-10, GEN-7: the call reports the rejection of the arrow,
+/// but the original error site still belongs to the dropped expression.
+#[test]
+fn a_rejected_instance_arrow_does_not_also_warn() {
+    lines(
+        r#"const fn drop_if<T>(x: T) => if T is i64 { missing } else { 0 }
+const fn use_it() { drop_if(1) } #! name/name.unknown UNIT-10
+const fn drop_ok<T>(x: T) => if T is i64 { 1 } else { 0 } #! warning/statement.no_effect ERR-10
+"#,
+    );
+}
+
+/// TYPE-18, FN-7, FN-17, ERR-10: the type query uses the call's result,
+/// but its callback's own tail can still be a dropped statement.
+#[test]
+fn a_void_callback_in_a_query_drops_its_tail() {
+    lines(
+        r#"const fn invoke(f: const fn(i64)) -> i64 {
+    f(1)
+    return 0
+}
+const fn keep(f: const fn(i64) -> i64) -> i64 => f(1)
+const fn q() -> Type => type(invoke(fn(x) => x + 1)) #! warning/statement.no_effect ERR-10
+const fn used() -> Type => type(keep(fn(x) => x + 1))
+@suppress_warning("statement.no_effect")
+const fn quiet() -> Type => type(invoke(fn(x) => x + 1))
+"#,
+    );
+}
+
 /// ERR-10: "A call is not reported, nor is a block or an `if` that
 /// assigns." A block's result is no dropped value (FN-7), and an
 /// expression evaluated for the error it raises (TST-10) is not either.
@@ -516,6 +546,50 @@ const fn rejected<T>(x: T) -> i64 {
     return 0
 }
 const ALSO_USED: i64 = rejected(1) #! name/name.unknown UNIT-10
+"#,
+    );
+}
+
+/// GEN-7, CTRL-16, TYPE-18, UNIT-12: the instance alone reads the direct
+/// call inside the query. Its local has a type despite the other error.
+#[test]
+fn a_direct_call_in_an_instance_query_keeps_its_binding_type() {
+    lines(
+        r#"const fn helper(x: i64) -> i64 => x
+const fn direct<T>(n: T) -> Type {
+    if T is i64 {
+        return type((fn(x: i64) -> i64 {
+            let helper = { #! warning/name.hides_declaration UNIT-12
+                let bad = missing
+                x
+            }
+            return helper
+        })(1))
+    }
+    return type(n)
+}
+const fn use_it() -> Type => direct(1) #! name/name.unknown UNIT-10
+"#,
+    );
+}
+
+/// ERR-9, UNIT-12, TYPE-18: keep a query's known binding type without
+/// treating the rejected binding alongside it as a value.
+#[test]
+fn a_query_keeps_known_local_types_for_hiding_warnings() {
+    lines(
+        r#"const LIMIT: i64 = 1
+const OTHER: i64 = 2
+const fn q() -> Type {
+    return type({
+        let LIMIT = { #! warning/name.hides_declaration UNIT-12
+            let bad = missing #! name/name.unknown UNIT-10
+            1
+        }
+        let OTHER = absent #! name/name.unknown UNIT-10
+        LIMIT
+    })
+}
 "#,
     );
 }
