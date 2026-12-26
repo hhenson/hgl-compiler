@@ -25,6 +25,7 @@ use hgl_source::Span;
 use super::*;
 
 mod generated;
+mod packs;
 
 const COMMON: &str = "crates/bench_common/src/lib.rs";
 const SCALAR: &str = "crates/bench_scalar/src/lib.rs";

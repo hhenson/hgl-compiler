@@ -1,0 +1,166 @@
+//! Core's executable cases through the Rust driver. The builder runs this
+//! with the other tests that need Cargo, in hgl-rust-cargo.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+use super::*;
+
+const CORE: &str = "core_conformance";
+const PACKS: [&str; 3] = [CORE, "conformance/runtime", "conformance/language/accepted"];
+const LIST: &str = include_str!("../../../../runtime/rust/ci/passing_cases.toml");
+
+/// TST-14, SDOC-9: supply core's source just once, alongside its own pack,
+/// so the documentation examples run there. TST-17 leaves integration out.
+fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core");
+    let mut args = arguments(&core.join("tests").join(pack), keep);
+    if pack == CORE {
+        args.roots.push(SourcePath::given(core.join("hgl")));
+    }
+    let (sources, prepared) = Checked::prepare(&args);
+    let Some(program) = prepared.program else {
+        let _ = print_report(&sources, &prepared.report);
+        panic!("could not check {pack}");
+    };
+    let output = transpiled(&program, &mut Diagnostics::new());
+    let cases: Vec<_> = prepared
+        .report
+        .cases
+        .iter()
+        .filter(|case| case.kind == CaseKind::Executable)
+        .map(|case| test_case(case, &output, &sources))
+        .collect();
+    let chosen = select_tests(&cases, &Selection::default()).unwrap();
+    assert!(!chosen.is_empty(), "no executable cases in {pack}");
+
+    // As in run_tests, there is no executable to build if every case is blocked.
+    let outcomes = if chosen
+        .iter()
+        .any(|case| matches!(case.action, Action::Run(_)))
+    {
+        let workspace = Workspace::open(args.keep.as_deref(), &args.roots).unwrap();
+        let built = workspace.build(&output, args.jobs).unwrap();
+        let host = Host {
+            directory: &workspace.directory,
+            executable: &|_| built.executable.clone(),
+            libraries: None,
+            jobs: None,
+            written: &|_| {},
+        };
+        run_cases(&chosen, Ok(&host), false)
+    } else {
+        run_cases(&chosen, Err("no runnable tests"), false)
+    };
+    chosen
+        .into_iter()
+        .zip(outcomes)
+        .map(|(case, (outcome, _))| (case.identity.clone(), outcome))
+        .collect()
+}
+
+/// Drop the source location and group backtick-quoted names and types.
+fn reason(message: &str) -> String {
+    let message = message
+        .split_once(": ")
+        .filter(|(place, _)| place.contains(".hgl:"))
+        .map_or(message, |(_, text)| text);
+    message
+        .split('`')
+        .enumerate()
+        .map(|(i, part)| match (i % 2, part) {
+            (0, _) => part,
+            (_, "eval") => "`eval`",
+            _ => "…",
+        })
+        .collect()
+}
+
+#[test]
+fn reasons_group_names_and_types_across_files() {
+    assert_eq!(
+        reason("a.hgl:1:2: the node `one` of type `list<i64>`"),
+        reason("b.hgl:3:4: the node `two` of type `list<f64>`")
+    );
+    assert_ne!(reason("the node `one`"), reason("the type `one`"));
+}
+
+/// TST-15: a failed case always fails the check. For cases not run, only
+/// the loss of a previous pass fails it. Reasons can change with a core pin.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn core_cases_that_pass() {
+    // The CLI gives the parser and analyser more stack than a test thread has.
+    let limits = Limits::default();
+    let worker = std::thread::Builder::new()
+        .stack_size(limits.stack_size().max(hgl_analyser::stack_size(limits)))
+        .spawn(check_packs)
+        .unwrap();
+    // Keep the original failure and the names it reported.
+    if let Err(failure) = worker.join() {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+fn check_packs() {
+    let directory = scratch();
+    let mut passed = BTreeSet::new();
+    let mut problems = Vec::new();
+    let mut reasons = BTreeMap::<String, usize>::new();
+    let mut table = format!(
+        "{:32} {:>6} {:>6} {:>7} {:>5}\n",
+        "hgl-rust", "passed", "failed", "not run", "total"
+    );
+    for pack in PACKS {
+        let cases = run_pack(pack, directory.path());
+        let total = cases.len();
+        let (mut passes, mut failed, mut skipped) = (0, 0, 0);
+        for (name, outcome) in cases {
+            match outcome {
+                CaseOutcome::Passed => {
+                    passes += 1;
+                    assert!(passed.insert(name.clone()), "duplicate pass: {name}");
+                }
+                CaseOutcome::Failed(detail) => {
+                    failed += 1;
+                    problems.push(format!("failed {name}: {detail}"));
+                }
+                CaseOutcome::NotRun(detail) => {
+                    skipped += 1;
+                    *reasons.entry(reason(&detail)).or_default() += 1;
+                }
+            }
+        }
+        writeln!(
+            table,
+            "{pack:32} {passes:6} {failed:6} {skipped:7} {total:5}"
+        )
+        .unwrap();
+    }
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    reasons.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    writeln!(table, "\nNot run").unwrap();
+    for (reason, count) in reasons {
+        writeln!(table, "{count:5}  {reason}").unwrap();
+    }
+    // The builder captures println! for passing tests. Write directly to stdout.
+    write!(std::io::stdout().lock(), "\n{table}").unwrap();
+    if let Some(path) = std::env::var_os("HGL_COUNT_FILE") {
+        fs::write(path, &table).unwrap();
+    }
+
+    let list: toml::Table = LIST.parse().unwrap();
+    let mut expected = BTreeSet::new();
+    for case in list["passing"].as_array().unwrap() {
+        let name = case.as_str().unwrap();
+        assert!(expected.insert(name.to_owned()), "duplicate entry: {name}");
+    }
+    for name in expected.difference(&passed) {
+        problems.push(format!("no longer passes: {name}"));
+    }
+    for name in passed.difference(&expected) {
+        problems.push(format!("new pass, add to passing_cases.toml: {name}"));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
