@@ -84,10 +84,14 @@ fn rejected_source_prints_a_tree_and_exits_one() {
     // The code is the specification's.
     assert!(!stderr.contains("compiler-local"), "{stderr}");
 
-    // The parser does not stop at an error: the whole file is in the
-    // tree, the second block included.
+    // The parser does not stop at an error: CTRL-9 wraps the misread header
+    // and the trailing block in `Error` nodes with no `WhenStmt`, while the
+    // whole file stays losslessly in the tree.
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("WhenStmt@"), "{stdout}");
+    assert!(!stdout.contains("WhenStmt@"), "{stdout}");
+    assert!(stdout.contains("Error@45..59"), "{stdout}");
+    assert!(stdout.contains("KwWhen@45..49 \"when\""), "{stdout}");
+    assert!(stdout.contains("Error@60..70"), "{stdout}");
     assert!(stdout.contains("Ident@62..66 \"step\""), "{stdout}");
     assert!(
         stdout.trim_end().ends_with("Newline@72..73 \"\\n\""),

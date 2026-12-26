@@ -175,6 +175,10 @@ fn two_modules_are_two_crates() {
         "self",
         "hgl.engine",
         "hgl.program",
+        "hgl.test_host",
+        "hgl.value_rules",
+        "hgl.test.host",
+        "hgl.value.rules",
         "a_",
         "a._b",
         "Case",
@@ -194,6 +198,10 @@ fn two_modules_are_two_crates() {
             "self_",
             "hgl_engine_",
             "hgl_program_",
+            "hgl_test_1host",
+            "hgl_value_1rules",
+            "hgl_test_host_",
+            "hgl_value_rules_",
             "a_1",
             "a__1b",
             "Case",
@@ -458,10 +466,10 @@ fn a_loop_over_a_range_is_rusts() {
 }
 
 /// CTRL-15, FN-3, CTRL-5: a trailing `for` loop after `return` in a
-/// value-returning graph is followed by `unreachable!()` so Rust does not take
-/// its `()` as the function's result. A void graph's trailing loop needs none.
+/// value-returning graph ends in `;` so Rust does not take its `()` as the
+/// function's result. A void graph's trailing loop needs none.
 #[test]
-fn a_trailing_loop_after_return_is_followed_by_unreachable() {
+fn a_trailing_loop_after_return_ends_with_a_semicolon() {
     let (text, said) = module(
         "module m\n\
          fn after_return(x: i64, const n: i64) -> i64 {\n    \
@@ -476,8 +484,7 @@ fn a_trailing_loop_after_return_is_followed_by_unreachable() {
     let returning = "fn after_return(\
                      wiring: &mut Wiring, x: Wire<i64>, n: i64) -> Wire<i64> {\n    \
                      return x;\n    \
-                     for k in 0_i64..n {\n    }\n    \
-                     unreachable!()\n}\n";
+                     for k in 0_i64..n {\n    };\n}\n";
     assert!(text.contains(returning), "{text}");
     let void = "fn quiet(wiring: &mut Wiring, n: i64) {\n    \
                 for k in 0_i64..n {\n    }\n}\n";

@@ -12,9 +12,8 @@
 //! differs from what is there, and so is `build.ninja`: a file
 //! unchanged keeps its time, and `ninja` compiles nothing for it. The
 //! build has one object for each module's unit and each entry unit,
-//! compiled with the precompiled header, one executable for each
-//! module with tests, `bin/<module>`, and one for each application,
-//! `run/<application-stem>` (UNIT-14), each linked from its entry and the
+//! one executable for each module with tests, `bin/<module>`, and one for
+//! each application, `run/<application-stem>` (UNIT-14), each linked from its entry and the
 //! units `hgl_hgraph` says it needs.
 //!
 //! The caller publishes a content stamp after Ninja succeeds. The stamp
@@ -769,20 +768,22 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
         "cflags = {}\n",
         escaped(&description.compile.join(" "))
     ));
-    text.push_str(&format!(
-        "pch = {}\n",
-        escaped(&quoted(&description.header))
-    ));
+    let include = if let Some(header) = &description.header {
+        text.push_str(&format!("pch = {}\n", escaped(&quoted(header))));
+        " -Winvalid-pch -include $pch"
+    } else {
+        ""
+    };
     text.push_str(&format!(
         "ldflags = {}\n\n",
         escaped(&description.link.join(" "))
     ));
+    text.push_str(&format!(
+        "rule unit\n  command = $cxx $cflags{include} -MD -MF $out.d -c $in -o $out\n  \
+         depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n"
+    ));
     text.push_str(
-        "# A module's unit, with the precompiled header of the\n\
-         # fixed include set.\n\
-         rule unit\n  command = $cxx $cflags -Winvalid-pch -include $pch -MD -MF $out.d -c $in -o $out\n  \
-         depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
-         # An entry unit, which includes the test host's light header alone, or\n\
+        "# An entry unit, which includes the test host's light header alone, or\n\
          # an application's host's, and is compiled with no precompiled header.\n\
          rule entry\n  command = $cxx $cflags -MD -MF $out.d -c $in -o $out\n  \
          depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
@@ -997,6 +998,45 @@ mod tests {
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+
+    #[test]
+    fn only_module_units_use_the_optional_precompiled_header() {
+        let output = super::Output {
+            units: vec![hgl_hgraph::Unit {
+                module: "demo".into(),
+                test_only: false,
+                source: "modules/mod-demo.cpp".into(),
+                header: "modules/mod-demo.h".into(),
+            }],
+            files: vec![],
+            executables: vec![],
+            tests: vec![],
+            applications: vec![],
+            providers: vec![],
+        };
+        let mut description = super::Description {
+            family: crate::hgraph::sdk::Family::Gcc,
+            compiler: "g++".into(),
+            compile: vec!["-std=c++23".into()],
+            link: vec![],
+            header: Some("with space/hgl_pch.h".into()),
+            libraries: vec![],
+        };
+        let default = super::ninja_file(&output, &description, true);
+        let variable = "pch = 'with space/hgl_pch.h'\n";
+        let flags = " -Winvalid-pch -include $pch";
+        assert!(default.contains(variable));
+        assert!(default.contains(&format!("rule unit\n  command = $cxx $cflags{flags} -MD")));
+        assert_eq!(default.matches("$pch").count(), 1);
+        description.header = None;
+        let plain = super::ninja_file(&output, &description, true);
+        assert!(!plain.contains("pch"));
+        assert!(
+            plain.contains("rule unit\n  command = $cxx $cflags -MD -MF $out.d -c $in -o $out")
+        );
+        assert!(plain.contains("build obj/modules/mod-demo.o: unit modules/mod-demo.cpp"));
+        assert_eq!(plain, default.replace(variable, "").replace(flags, ""));
+    }
 
     #[test]
     fn a_word_is_quoted_only_where_it_needs_to_be() {

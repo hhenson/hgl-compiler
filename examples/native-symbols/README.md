@@ -78,7 +78,9 @@ the generated code, and links both. After a change to the declaration, run
 ## Run it
 
 Run these from the example directory, with no source directory given: a
-provider is found beside `hgl.toml`.
+provider is found beside `hgl.toml`. If your compiler cache skips units
+that use a precompiled header, add `--no-pch` to the test command. The
+provider still compiles with its own header first.
 
 ```console
 $ hgl test --target hgraph

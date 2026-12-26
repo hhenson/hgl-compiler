@@ -68,7 +68,7 @@ impl TargetDriver for HglRust {
         if diagnostics.has_errors() {
             println!("nothing written: the {TARGET} target does not write all of the program yet");
         } else {
-            match workspace::write(&output, out) {
+            match Workspace::open(Some(out), &[]).and_then(|workspace| workspace.write(&output)) {
                 Ok(files) => println!(
                     "wrote {} for {TARGET} to {}",
                     count(files, "file"),

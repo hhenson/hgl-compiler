@@ -344,7 +344,7 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
     const auto select = [&](datetime now, const hgraph::ValueView& key) {
         hgraph::TSDInputView dictionary{input.view(&wakes, now)};
         hgraph::Out<hgraph::REF<Price>> out{result.view(now), now};
-        hglrt::detail::select_entry(dictionary, key, pending, out);
+        hglrt::detail::select_entry<i64>(dictionary, key, pending, out);
         REQUIRE(out.valid());
         return out.value().checked_as<hgraph::TimeSeriesReference>().is_empty();
     };
@@ -352,10 +352,11 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
     const auto slot = add(start, first);
     input.view(&wakes, start).bind_output(entries.view(start));
     REQUIRE(select(start, first.view()));
-    REQUIRE(pending.slot == slot);
+    REQUIRE(pending.key.has_value());
+    CHECK(pending.key->view().checked_as<i64>() == 1);
     const auto disconnect = [&] {
         REQUIRE(select(start + 1us, {}));
-        CHECK_FALSE(pending.child);
+        CHECK_FALSE(pending.key.has_value());
         wakes.count = 0;
     };
     SUBCASE("the former child binds while disconnected") {
@@ -373,6 +374,21 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
         CHECK(wakes.count == 0);
         CHECK_FALSE(select(start + 4us, first.view()));
     }
+    SUBCASE("a different key reuses the watched slot before the next selection") {
+        remove(start + 1us, first);
+        REQUIRE(add(start + 2us, other) == slot);
+        REQUIRE(select(start + 2us, other.view()));
+        REQUIRE(pending.key.has_value());
+        CHECK(pending.key->view().checked_as<i64>() == 2);
+
+        const hgraph::Value absent{i64{3}};
+        REQUIRE(select(start + 3us, absent.view()));
+        CHECK_FALSE(pending.key.has_value());
+        wakes.count = 0;
+        bind(start + 4us, other);
+        CHECK(wakes.count == 0);
+        CHECK_FALSE(select(start + 5us, other.view()));
+    }
     SUBCASE("a different key reuses the slot while disconnected") {
         disconnect();
         remove(start + 2us, first);
@@ -387,12 +403,13 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
     SUBCASE("recovering before the child binds restores the watch") {
         disconnect();
         CHECK(select(start + 2us, first.view()));
-        CHECK(pending.slot == slot);
+        REQUIRE(pending.key.has_value());
+        CHECK(pending.key->view().checked_as<i64>() == 1);
         wakes.count = 0;
         bind(start + 3us, first);
         CHECK(wakes.count == 1);
         CHECK_FALSE(select(start + 4us, first.view()));
-        CHECK_FALSE(pending.child);
+        CHECK_FALSE(pending.key.has_value());
     }
 }
 

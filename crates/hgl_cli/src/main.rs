@@ -300,7 +300,7 @@ struct TestArgs {
     debug_build: Option<PathBuf>,
 
     #[command(flatten)]
-    jobs: JobsArgs,
+    native: NativeArgs,
 
     /// Build the program in this directory, which keeps what the target
     /// wrote. With none, it is built in a directory under the cache
@@ -372,7 +372,7 @@ struct BuildArgs {
     tests: bool,
 
     #[command(flatten)]
-    jobs: JobsArgs,
+    native: NativeArgs,
 
     /// Write compile_commands.json for the generated C++ in the workspace.
     /// Includes test entry units with --tests.
@@ -449,7 +449,7 @@ struct RunArgs {
     config: Vec<Replacement>,
 
     #[command(flatten)]
-    jobs: JobsArgs,
+    native: NativeArgs,
 
     /// Build with native debug symbols and print a JSON launch description.
     /// A fresh session directory under DIR holds the executable and generated C++.
@@ -468,15 +468,19 @@ struct RunArgs {
     limits: LimitArgs,
 }
 
-/// The option of every command that can build C++: `build`, `run` and
+/// The options of every command that can build C++: `build`, `run` and
 /// `test`. A command that writes C++ and compiles none has no use for it.
 #[derive(Args, Clone, Copy)]
-struct JobsArgs {
+struct NativeArgs {
     /// Run at most N C++ compiles at once, in all that this command builds;
     /// `test` also runs at most N test executables at once. Without it the
     /// environment or the build tool gives the number.
     #[arg(short, long, value_name = "N", value_parser = jobs)]
     jobs: Option<NonZeroUsize>,
+
+    /// Skip building and using the precompiled C++ header for module units.
+    #[arg(long, env = "HGL_NO_PCH")]
+    no_pch: bool,
 }
 
 /// Reads the value of `--jobs`, saying what is allowed where it is not one.
@@ -602,7 +606,8 @@ fn main() -> ExitCode {
                     arguments: arguments.arguments,
                     config: arguments.config,
                     limits: arguments.limits.into(),
-                    jobs: arguments.jobs.jobs,
+                    jobs: arguments.native.jobs,
+                    no_pch: arguments.native.no_pch,
                 };
                 if arguments.clean {
                     driver.clean(&request)
@@ -622,7 +627,8 @@ fn main() -> ExitCode {
                     debug_build: arguments.debug_build,
                     keep: arguments.keep,
                     limits: arguments.limits.into(),
-                    jobs: arguments.jobs.jobs,
+                    jobs: arguments.native.jobs,
+                    no_pch: arguments.native.no_pch,
                 };
                 arguments.target.driver().run(&request)
             })
@@ -1186,7 +1192,8 @@ fn test(arguments: TestArgs) -> ExitCode {
             keep: arguments.keep,
             record: arguments.record,
             limits: arguments.limits.into(),
-            jobs: arguments.jobs.jobs,
+            jobs: arguments.native.jobs,
+            no_pch: arguments.native.no_pch,
         };
         return target.driver().test(&request, &selection, paths.as_deref());
     }
@@ -1350,6 +1357,35 @@ mod tests {
         Cli::try_parse_from(arguments)
             .err()
             .map(|error| error.to_string())
+    }
+
+    #[test]
+    fn skipping_the_precompiled_header_is_opt_in() {
+        use clap::{CommandFactory, FromArgMatches};
+
+        for name in ["build", "test", "run"] {
+            for no_pch in [false, true] {
+                // Ignore an inherited gate setting without changing the process environment.
+                let cli = Cli::command().mut_subcommand(name, |command| {
+                    command.mut_arg("no_pch", |arg| {
+                        assert_eq!(arg.get_env(), Some(std::ffi::OsStr::new("HGL_NO_PCH")));
+                        arg.env(None::<&str>)
+                    })
+                });
+                let args = ["hgl", name]
+                    .into_iter()
+                    .chain(no_pch.then_some("--no-pch"));
+                let matches = cli.try_get_matches_from(args).unwrap();
+                let native = match Cli::from_arg_matches(&matches).unwrap().command {
+                    Command::Build(args) => args.native,
+                    Command::Test(args) => args.native,
+                    Command::Run(args) => args.native,
+                    _ => unreachable!(),
+                };
+                assert_eq!(native.no_pch, no_pch);
+            }
+        }
+        assert!(refusal(&["hgl", "emit", "--out", ".", "--no-pch"]).is_some());
     }
 
     #[test]
