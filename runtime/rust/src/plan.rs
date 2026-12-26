@@ -42,8 +42,8 @@ pub struct Plan {
     /// The nodes whose value owns memory, by their place in memory. A frame
     /// that is a copy of another has these alone made anew.
     pub(crate) owners: Box<[u32]>,
-    /// The nodes with a `start`, and those that are called as the graph ends: they have a
-    /// `stop`, or may tell of wakes that were dropped. By `seq`, rising.
+    /// The nodes with a `start`, and those called as the graph ends for a
+    /// `stop`, its designation stamp or dropped wakes. By `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
     /// The nodes that are due when an instance starts, by `seq`, rising.
@@ -137,7 +137,7 @@ impl<P: Piece> Record<P> {
 pub(crate) struct Followed<P: Piece> {
     /// The piece that requests an endpoint.
     pub(crate) record: Record<P>,
-    /// The designation and the request stamp the resolver saw.
+    /// The designation and the stamp prepared for the stop hook.
     pub(crate) resolution: (Link<P::Out>, Link<()>),
 }
 
@@ -236,13 +236,8 @@ impl<P: Piece> Record<P> {
             }
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
-                // ERR-5, TIME-7, END-6. If failure interrupted resolution, stop
-                // sees the completed write, including a loss or a first name.
-                let resolved = resolution.and_then(|(name, seen)| {
-                    let frame = frame.read();
-                    (frame.output(seen).stamp() == frame.output(at.link()).stamp())
-                        .then(|| frame.output(name).stamp())
-                });
+                // ERR-5, END-6. The resolver prepared this stamp before the hook.
+                let resolved = resolution.map(|(_, stop)| frame.read().output(stop).stamp());
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 if let Some(timer) = own.timer() {
@@ -356,6 +351,13 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         }
         if hooks.stops {
             stops.push(seq);
+            // ERR-5, TIME-10. Stops run in reverse rank order, so a live
+            // resolver can prepare the producer's final designation first.
+            if let Some(resolver) = graph.resolver(node)
+                && used[resolver as usize]
+            {
+                stops.push(seqs[resolver as usize]);
+            }
         }
     }
 

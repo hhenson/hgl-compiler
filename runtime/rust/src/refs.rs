@@ -253,19 +253,10 @@ pub(crate) enum Source<T> {
 impl<T: Stored> Source<T> {
     /// What to follow, or `None` for no reference, and whether that was said in
     /// this walk.
-    fn read(
-        &self,
-        lower: &Lower<'_>,
-        now: Time,
-        report: Option<Report<'_>>,
-        seen: &mut Stamped<()>,
-    ) -> (Option<To>, bool) {
+    fn read(&self, lower: &Lower<'_>, now: Time, report: Option<Report<'_>>) -> (Option<To>, bool) {
         match self {
             Source::Named(link) => {
                 let named = lower.input(*link, now);
-                // ERR-5, TIME-7. Even a request that leaves the designation
-                // unchanged has been processed. Stop checks this stamp.
-                seen.replace_stamp(named.place().map_or(crate::NEVER, Stamped::stamp));
                 let said = report.map_or_else(
                     || named.modified(),
                     |report| lower.publication(*link, report) == News::Value,
@@ -283,8 +274,8 @@ impl<T: Stored> Source<T> {
     }
 }
 
-/// A resolver keeps the designation, the stamp of the request it processed
-/// (ERR-5) and the key it wants. The unit value needs only its stamp.
+/// A resolver keeps the designation, a separate stamp for the producer's
+/// stop hook (ERR-5, END-6) and the key it wants.
 pub(crate) type Follower<T> = Node<Ref<T>, Node<(), Want>>;
 
 /// The record of the resolver of one reference.
@@ -302,6 +293,13 @@ pub(crate) struct Resolver<T: Stored> {
 struct Changed {
     value: bool,
     name: bool,
+}
+
+/// The result of comparing the current request with the retained designation.
+struct Selection<'c, T> {
+    found: Option<To>,
+    target: Option<&'c Stamped<T>>,
+    moved: bool,
 }
 
 impl<T: Stored + Copy> Resolver<T> {
@@ -417,27 +415,21 @@ impl<T: Stored + Copy> Resolver<T> {
         Some((by_key, key))
     }
 
-    fn run(&self, lower: &Lower<'_>, node: &mut Node<T, Follower<T>>, cx: &mut Cx<'_>) -> Changed {
-        #[cfg(test)]
-        crate::trial::count(|counts| counts.resolved += 1);
-        let now = cx.now();
-        let Node {
-            out: cell,
-            own: Node {
-                out: seen,
-                own: want,
-            },
-        } = &mut node.own;
-        let mut name = Out::new(cell, now);
-        let mut value = Out::new(&mut node.out, now);
-
-        let (asked, said) = self.source.read(lower, now, cx.report(), seen);
-        let had = name.value().map(|had| had.to);
+    /// TIME-10, END-10. Compare the endpoints without publishing a value.
+    fn select<'c>(
+        &self,
+        lower: &Lower<'c>,
+        now: Time,
+        asked: Option<To>,
+        said: bool,
+        had: Option<To>,
+    ) -> Selection<'c, T> {
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
         let target = found.and_then(|found| self.target(lower, now, found));
         // Aliases such as `pick(flag, x, x)` are quiet (TIME-10). A split port
         // and an entry can share a place but only the entry expires (END-10).
         let moved = found != had
+            && found != Some(To::Expired)
             && match (had, found) {
                 (Some(before @ To::At(_)), Some(To::At(_)))
                 | (Some(before @ To::Entry { .. }), Some(To::Entry { .. })) => {
@@ -446,11 +438,49 @@ impl<T: Stored + Copy> Resolver<T> {
                 }
                 _ => true,
             };
+        Selection {
+            found,
+            target,
+            moved,
+        }
+    }
+
+    /// ERR-5, TIME-7, END-6. A failure may interrupt a walk before resolution.
+    /// Only the producer's hook sees this comparison. No reader is woken.
+    fn stop_stamp(&self, lower: &Lower<'_>, now: Time, cell: &Stamped<Ref<T>>) -> Time {
+        let Source::Named(link) = self.source else {
+            unreachable!("only a reference producer has a stop hook");
+        };
+        let request = lower.output(link);
+        let Some(asked) = In::new(request, now).value() else {
+            return request.stamp();
+        };
+        let had = In::new(cell, now).value().map(|name| name.to);
+        // END-10. Losing a held entry is silent. A later forwarding of an
+        // expired input asks for Nothing explicitly (see To::forwarded).
+        let said = had != Some(asked.to) && had != Some(To::Expired);
+        let selection = self.select(lower, now, Some(asked.to), said, had);
+        if selection.moved { now } else { cell.stamp() }
+    }
+
+    fn run(&self, lower: &Lower<'_>, node: &mut Node<T, Follower<T>>, cx: &mut Cx<'_>) -> Changed {
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.resolved += 1);
+        let now = cx.now();
+        let Node { out: cell, own } = &mut node.own;
+        let mut name = Out::new(cell, now);
+        let want = &mut own.own;
+        let mut value = Out::new(&mut node.out, now);
+        let (asked, said) = self.source.read(lower, now, cx.report());
+        let had = name.value().map(|had| had.to);
+        let Selection {
+            found,
+            target,
+            moved,
+        } = self.select(lower, now, asked, said, had);
         match found {
-            // No write: the followers hear nothing.
-            Some(To::Expired) => name.inside().to = To::Expired,
             Some(found) if moved => name.write(Ref::new(found)),
-            // A passive ref parameter samples the current path (FN-16).
+            // Keep the current path, including silent expiry (FN-16, END-10).
             Some(found) => name.inside().to = found,
             None => name.invalidate(),
         }
@@ -518,8 +548,13 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
                     (false, false) => Flow::Idle,
                 };
             }
+            Job::Stop(frame, cx) => {
+                let (lower, node) = frame.split(self.at);
+                let stamp = self.stop_stamp(&lower, cx.now(), &node.own.out);
+                node.own.own.out.replace_stamp(stamp);
+            }
             Job::Describe(node) => *node = Some(DESC),
-            Job::Start(..) | Job::Stop(..) | Job::Find(..) => {}
+            Job::Start(..) | Job::Find(..) => {}
         }
         Flow::Idle
     }

@@ -80,12 +80,12 @@ impl<T: Stored, S: Stored> Off<Node<T, S>> {
 
 type ResolverNode<T, U, S> = Node<T, Node<U, Node<(), S>>>;
 impl<T: Stored, U: Stored, S: Stored> Off<ResolverNode<T, U, S>> {
-    /// The resolver's designation and the stamp of the request it processed.
+    /// The resolver's designation and the producer's stop stamp.
     pub(crate) fn resolution(self) -> (Link<U>, Link<()>) {
         let name = self.at + offset_of!(ResolverNode<T, U, S>, own.out) as u32;
-        let seen = self.at + offset_of!(ResolverNode<T, U, S>, own.own.out) as u32;
+        let stop = self.at + offset_of!(ResolverNode<T, U, S>, own.own.out) as u32;
         let name = Link::new(Some(self.layout), name, 0, None);
-        let seen = Link::new(Some(self.layout), seen, 0, None);
-        (name, seen)
+        let stop = Link::new(Some(self.layout), stop, 0, None);
+        (name, stop)
     }
 }

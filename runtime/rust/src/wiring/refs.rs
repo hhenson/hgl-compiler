@@ -57,6 +57,13 @@ pub(super) struct References {
     pub(super) by_key: Vec<u32>,
 }
 
+impl super::Graph {
+    /// The resolver wired to follow this reference, if any.
+    pub(crate) fn resolver(&self, node: u32) -> Option<u32> {
+        self.refs.follows.get(&node).copied()
+    }
+}
+
 impl References {
     /// TIME-10, FN-16. Give each candidate one number, however many
     /// forwarding paths reach it. A port has its own node in this wiring.
