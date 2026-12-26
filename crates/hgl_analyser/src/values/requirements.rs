@@ -2365,9 +2365,8 @@ impl<'a> Typer<'a> {
             (false, operator),
             call,
             &type_at,
-            Some(&operands),
+            Some((&operands, result.as_ref())),
             (&self.env.signature.generics, &[]),
-            &Cell::new(None),
         )?;
         Some((operator, operands, result, asking))
     }
@@ -2914,10 +2913,19 @@ fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
 ///   `listed<V>(value: V) -> list<V>` may have a candidate that takes a
 ///   `T?`, or a struct that `T` inherits from, and gives a list of those.
 fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
-    let result = public.result.as_ref()?;
-    if matches!(result, Type::Nullable(_) | Type::Result { .. }) {
+    if matches!(public.result, Some(Type::Nullable(_) | Type::Result { .. })) {
         return None;
     }
+    result_for_inputs(public, operands)
+}
+
+/// GEN-6d, FN-17b: substitute generics fixed by exact input patterns.
+/// A callback can take this declared type or a permitted plain payload.
+pub(super) fn result_for_inputs<'a>(
+    public: &Signature,
+    operands: impl IntoIterator<Item = &'a Type>,
+) -> Option<Type> {
+    let result = public.result.as_ref()?;
     if let Some(result) = determined_public_result(public) {
         return Some(result);
     }
@@ -3013,7 +3021,6 @@ pub(super) fn read_requirement(
     call: &SourceUse,
     written: &RequirementType<'_>,
     scope: (&[GenericParameter], &[(Location, &Argument)]),
-    unvalued: &Cell<Option<Unvalued>>,
 ) -> Option<Read> {
     let operator = named_operator(typer.env.program, call)?;
     let mut operands = Vec::new();
@@ -3026,7 +3033,7 @@ pub(super) fn read_requirement(
     }
     let result = call.requirement_result(written)?;
     let temporal = asks_as_graph(typer.env.program, owner);
-    let asking = typer.asking((temporal, operator), call, written, None, scope, unvalued)?;
+    let asking = typer.asking((temporal, operator), call, written, None, scope)?;
     Some((operator, operands, result, asking))
 }
 

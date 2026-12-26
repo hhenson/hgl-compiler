@@ -52,7 +52,7 @@ pub(super) fn declared(
     scope: Option<TestCandidateScope>,
     operator: OperatorRef,
     name: &str,
-    stated: Option<(&Typer<'_>, &[Type])>,
+    stated: Option<(&Typer<'_>, &[Type], Option<&Type>)>,
 ) -> Declared {
     let Some(Detail::Callable(public)) = program.modules[operator.module]
         .details
@@ -70,8 +70,8 @@ pub(super) fn declared(
                     && let GenericKind::Value(ty) = &signature.generics[index].kind
                 {
                     let ty = stated
-                        .and_then(|(typer, operands)| {
-                            typer.stated_option_type(signature, ty, operands)
+                        .and_then(|(typer, operands, arrow)| {
+                            typer.stated_option_type(signature, ty, operands, arrow)
                         })
                         .unwrap_or_else(|| ty.clone());
                     if !types.contains(&ty) {
@@ -205,23 +205,18 @@ pub(super) fn check_options(
                 constants: &crate::constant::Constants::default(),
             };
             let mut fault = None;
+            let mut failed = false;
             for ty in &types {
                 let read = crate::constant::typed((given.owner, given.used), Some(ty), &context);
                 // EXPR-5, ERR-9: an open slot may still select float
                 // arithmetic. Report failure only in a settled context.
                 if !names_parameter(ty) && read.as_ref().is_ok_and(Typed::evaluation_failed) {
-                    diagnostics.emit(error(
-                        Category::Type,
-                        codes::CONSTANT_FAILURE,
-                        given.at(),
-                        format!("evaluating the option `{text}` fails"),
-                        "ERR-9",
-                    ));
-                    fault = None;
-                    break;
+                    failed = true;
+                    continue;
                 }
                 match read.and_then(|read| crate::constant::fit(read, Some(ty), program)) {
                     Ok(_) => {
+                        failed = false;
                         fault = None;
                         break;
                     }
@@ -230,7 +225,17 @@ pub(super) fn check_options(
                     }
                 }
             }
-            if let Some((why, ty)) = fault {
+            // GEN-16h.3: one successful context leaves the choice and
+            // any faults in other contexts to candidate admission.
+            if failed {
+                diagnostics.emit(error(
+                    Category::Type,
+                    codes::CONSTANT_FAILURE,
+                    given.at(),
+                    format!("evaluating the option `{text}` fails"),
+                    "ERR-9",
+                ));
+            } else if let Some((why, ty)) = fault {
                 // GEN-8: only this context knows why a constant is required.
                 if why == Fault::NotConstant {
                     diagnostics.emit(error(
@@ -286,11 +291,14 @@ impl Typer<'_> {
         signature: &Signature,
         pattern: &Type,
         operands: &[Type],
+        arrow: Option<&Type>,
     ) -> Option<Type> {
         if !names_parameter(pattern) {
             return None;
         }
         let mut found = vec![None; signature.generics.len()];
+        // GEN-2b: the requested output binds before the inputs.
+        crate::values::requests::from_place(signature, arrow, &mut found);
         let inputs = requirement_inputs(signature, operands, &[]);
         self.infer_operator_inputs(signature, &mut found, &inputs);
         let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
@@ -338,7 +346,7 @@ impl Typer<'_> {
         types: Vec<Type>,
         parameters: &[GenericParameter],
         bound: &[(Location, &Argument)],
-    ) -> Result<OptionReadings, super::Unvalued> {
+    ) -> OptionReadings {
         let program = self.env.program;
         let parameter = |at| {
             let generic = parameters.iter().find(|p| p.at == at)?;
@@ -367,10 +375,12 @@ impl Typer<'_> {
                 ))
             });
         let mut fits = Vec::with_capacity(types.len());
+        let mut failed = Vec::new();
         for ty in types {
             let Ok(value) = read(Some(&ty)) else { continue };
             if value.evaluation_failed() && !names_parameter(&ty) {
-                return Err(super::Unvalued::FailedOption);
+                failed.push(ty);
+                continue;
             }
             if let Ok(value) = crate::constant::fit(value, Some(&ty), program) {
                 fits.push((
@@ -398,26 +408,26 @@ impl Typer<'_> {
                     })
                     .collect()
             });
-        Ok(OptionReadings {
+        OptionReadings {
             fits,
+            failed,
             original,
             scope,
-        })
+        }
     }
 
     /// What the constraint call `call` asks of `operator` beside its types,
     /// `temporal` where a graph states it. `written` reads a type and
     /// `bound` gives the declaration's generic arguments. Return `None`
-    /// for an unreadable option. Record a failure exposed by `bound` in
-    /// `unvalued` for the use that supplied those arguments.
+    /// for an unreadable option. Keep evaluation faults for admission
+    /// so only a candidate that fits the operands can report one.
     pub(super) fn asking(
         &self,
         (temporal, operator): (bool, OperatorRef),
         call: &SourceUse,
         written: &RequirementType<'_>,
-        stated: Option<&[Type]>,
+        stated: Option<(&[Type], Option<&Type>)>,
         (parameters, bound): (&[GenericParameter], &[(Location, &Argument)]),
-        unvalued: &std::cell::Cell<Option<super::Unvalued>>,
     ) -> Option<Asking> {
         let program = self.env.program;
         let mut options = Vec::new();
@@ -428,16 +438,26 @@ impl Typer<'_> {
                 self.env.test_candidates,
                 operator,
                 &name.text,
-                stated.map(|types| (self, types)),
+                stated.map(|(types, arrow)| (self, types, arrow)),
             ) {
                 Declared::Constant(types) => {
-                    let read = self
-                        .required_option_readings(&node, types, parameters, bound)
-                        .inspect_err(|why| unvalued.set(Some(*why)))
-                        .ok()?;
-                    // GEN-15: even an empty fit set is evidence when the
-                    // expression is known. Every candidate will reject it.
-                    let (ty, constant) = read.fits.first().or(read.original.as_ref())?.clone();
+                    let read = self.required_option_readings(&node, types, parameters, bound);
+                    // GEN-15, ERR-9: incompatibility and evaluation failure
+                    // are both readable, even without a successful trial.
+                    let (ty, constant) = read
+                        .fits
+                        .first()
+                        .or(read.original.as_ref())
+                        .cloned()
+                        .or_else(|| {
+                            Some((
+                                read.failed.first()?.clone(),
+                                Constant {
+                                    text: constant_text(&node),
+                                    value: ConstantValue::Unevaluated,
+                                },
+                            ))
+                        })?;
                     readings = Some(std::sync::Arc::new(read));
                     (Argument::Constant(constant), ty)
                 }
@@ -526,6 +546,7 @@ impl Typer<'_> {
             .collect();
         std::sync::Arc::new(OptionReadings {
             fits,
+            failed: Vec::new(),
             original,
             scope: None,
         })
@@ -655,6 +676,9 @@ impl Typer<'_> {
         expected: Option<&Type>,
     ) -> Option<Result<ConstantValue, Fault>> {
         if let Some(readings) = &given.constant {
+            if expected.is_some_and(|ty| readings.failed.contains(ty)) {
+                return Some(Err(Fault::Failed));
+            }
             if let Some((_, constant)) = readings.fits.iter().find(|(ty, _)| Some(ty) == expected) {
                 return Some(Ok(constant.value.clone()));
             }

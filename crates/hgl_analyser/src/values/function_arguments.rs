@@ -281,7 +281,10 @@ impl<'a> Typer<'a> {
         // FN-17b, GEN-6d.4: a fixed result must agree with the template.
         // A candidate can also give the plain value of a nullable or result.
         if let Some(expected) = &template.result
-            && let Some(fixed) = super::requirements::determined_public_result(public)
+            && let Some(fixed) = super::requirements::result_for_inputs(
+                public,
+                template.ordinary_parameters().map(|input| input.ty()),
+            )
             && !agree(expected, &fixed)
             && !matches!(&fixed, Type::Nullable(value) | Type::Result { value, .. }
                 if agree(expected, value))

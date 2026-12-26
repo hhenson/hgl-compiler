@@ -1404,3 +1404,209 @@ fn a_dependent_float_option_repeats_despite_unplaced_overflow() {
         &["m.hgl:4:43 constraint/requires.cycle GEN-16"],
     );
 }
+
+/// GEN-2d.3,5: a default can name a later option, including through another default.
+#[test]
+fn a_forward_default_copies_the_fitted_option() {
+    for parameters in [
+        "const other: U = fallback, const fallback: U",
+        "const other: U = middle, const middle: U = fallback, const fallback: U",
+    ] {
+        check_fitted_guard(
+            "operator pick<T>(v: T) -> T",
+            &format!(
+                "impl const fn pick<U, {parameters}>(v: U) -> U requires other == 9007199254740992.0 => v"
+            ),
+        );
+    }
+}
+
+/// GEN-6f, GEN-16h.3, EXPR-5: the written call and its requirement fit alike.
+#[test]
+fn a_body_call_fits_the_dependent_option_before_its_guard() {
+    assert_found(
+        &[
+            "operator pick<T>(v: T) -> T",
+            "impl const fn pick<U, const fallback: U>(v: U) -> U requires fallback == 9007199254740992.0 => v",
+            "const fn take<T>(v: T) -> T requires pick{fallback: 9007199254740993}(T) -> T => pick{fallback: 9007199254740993}(v)",
+            "const GOOD: f64 = take(1.0)",
+            "const BAD: i64 = take(1)",
+        ],
+        &["m.hgl:6:18 constraint/requires.unmet GEN-3"],
+    );
+}
+
+/// GEN-5 A5, GEN-16h.3, ERR-9: only an applicable context can report overflow.
+#[test]
+fn a_rejected_operand_cannot_report_its_option_failure() {
+    for (one, two) in [(INTEGER_STEP, FLOAT_STEP), (FLOAT_STEP, INTEGER_STEP)] {
+        assert_found(
+            &[
+                "operator paced<T>(v: T) -> T",
+                one,
+                two,
+                "const fn take<T>(v: T) -> T requires paced{step: 9223372036854775807 + 1}(T) -> T => v",
+                "const GOOD: str = take(\"x\")",
+                "const BAD: bool = take(true)",
+            ],
+            &[
+                "m.hgl:5:38 warning/requires.unused GEN-16i",
+                "m.hgl:7:19 type/constant.failure ERR-9",
+            ],
+        );
+    }
+}
+
+/// FN-17b.1, GEN-6d, GEN-7b.4: list inputs fix the unarrowed result.
+#[test]
+fn a_list_input_fixes_the_callback_result() {
+    for result in ["U", "U?", "result<U, error>"] {
+        assert_found(
+            &[
+                &format!("operator measure<T, U>(x: T, y: list<U>) -> {result}"),
+                "impl const fn measure(x: i64, y: list<i64>) -> i64 => x",
+                "const fn run_val<T>(f: const fn(T, list<i64>) -> str, x: T) -> str => f(x, [1])",
+                "const fn bad<T>(x: T) -> str requires measure(T, list<i64>) => run_val(measure, x)",
+                "const fn exact<T>(f: const fn(T, list<i64>) -> i64, x: T) -> i64 => f(x, [1])",
+                "const fn good<T>(x: T) -> i64 requires measure(T, list<i64>) => exact(measure, x)",
+                "const GOOD: i64 = good(1)",
+            ],
+            &["m.hgl:5:72 type/type.mismatch FN-17"],
+        );
+    }
+}
+
+/// Check the last option of the candidate recorded for the named call (GEN-16).
+fn selected_option_type(checked: &Checked, function: &str) -> String {
+    use hgl_analyser::hir::{Answer, Callee, ExprKind, walk_statements};
+    use hgl_analyser::{Detail, GenericKind};
+    let mut selected = Vec::new();
+    walk_statements(
+        &crate::common::body(checked, function).statements,
+        &mut |expr| {
+            if let ExprKind::Call {
+                callee: Callee::Function { requirements, .. },
+                ..
+            } = &expr.kind
+                && let [
+                    Answer::Candidate {
+                        module,
+                        declaration,
+                        ..
+                    },
+                ] = requirements.as_slice()
+                && let Detail::Callable(signature) =
+                    &checked.program.modules[*module].details[*declaration]
+                && let GenericKind::Value(ty) = &signature.generics.last().unwrap().kind
+            {
+                selected.push(ty.to_string());
+            }
+        },
+    );
+    assert_eq!(selected.len(), 1);
+    selected.pop().unwrap()
+}
+
+/// GEN-5e.1, GEN-5l.6: the exact generic place outranks a nullable one.
+#[test]
+fn an_exact_generic_option_wins_in_either_order() {
+    for ty in ["i64", "f64"] {
+        let exact = format!("impl const fn paced<const step: {ty}>(v: i64) -> i64 => 1");
+        let wider = format!("impl const fn paced<const step: {ty}?>(v: i64) -> i64 => 2");
+        for (one, two) in [(&exact, &wider), (&wider, &exact)] {
+            let checked = assert_found(
+                &[
+                    PACED,
+                    one,
+                    two,
+                    "const fn take<T>(v: T) -> T requires paced{step: 1}(T) -> T => v",
+                    "const fn picked() -> i64 => take(1)",
+                ],
+                &["m.hgl:5:38 warning/requires.unused GEN-16i"],
+            );
+            assert_eq!(selected_option_type(&checked, "picked"), ty);
+        }
+    }
+}
+
+/// GEN-5h.2,4: R7 compares literal entries inside generic list options.
+#[test]
+fn aggregate_generic_options_break_literal_ties() {
+    let mixed = "impl const fn both<const first: f64, const second: list<i64>>(v: i64) -> i64 => v";
+    let floats =
+        "impl const fn both<const first: f64, const second: list<f64>>(v: i64) -> i64 => v";
+    for (one, two) in [(mixed, floats), (floats, mixed)] {
+        let checked = assert_found(
+            &[
+                "const STEP: i64 = 2",
+                "operator both(v: i64) -> i64",
+                one,
+                two,
+                "const fn lit<T>(v: T) -> T requires both{first: 1, second: [2]}(T) -> T => v",
+                "const fn typed<T>(v: T) -> T requires both{first: 1, second: [STEP]}(T) -> T => v",
+                "const fn picked() -> i64 => lit(1)",
+                "const fn fixed() -> i64 => typed(1)",
+            ],
+            &[
+                "m.hgl:6:37 warning/requires.unused GEN-16i",
+                "m.hgl:7:39 warning/requires.unused GEN-16i",
+            ],
+        );
+        assert_eq!(selected_option_type(&checked, "picked"), "list<f64>");
+        assert_eq!(selected_option_type(&checked, "fixed"), "list<i64>");
+    }
+}
+
+/// GEN-2b, GEN-16i.2: an arrow can decide the type of the option.
+#[test]
+fn the_arrow_can_supply_the_stated_option_type() {
+    assert_found(
+        &[
+            "const STEP: i64 = 1",
+            "operator paced<T, R>(v: T) -> R",
+            "impl const fn paced<U, const step: U>(v: str) -> U => step",
+            "const fn lit<T>(v: T) -> f64 requires paced{step: 1.0}(T) -> f64 => paced{step: 1}(v)",
+            "const fn typed<T>(v: T) -> f64 requires paced{step: 1.0}(T) -> f64 => paced{step: STEP}(v)",
+        ],
+        &["m.hgl:6:71 warning/requires.incomplete GEN-16i"],
+    );
+}
+
+/// GEN-15, GEN-16h, ERR-9: even a sole failing option needs a matching operand.
+#[test]
+fn an_inapplicable_candidate_does_not_evaluate_the_only_option() {
+    assert_found(
+        &[
+            "operator paced<T>(v: T) -> T",
+            INTEGER_STEP,
+            "const fn skip<T, const N: i64>() -> bool requires !(paced{step: 1 // N}(T) -> T) => true",
+            "const GOOD: bool = skip<str, 0>()",
+            "const BAD: bool = skip<bool, 0>()",
+        ],
+        &["m.hgl:6:19 type/constant.failure ERR-9"],
+    );
+}
+
+/// GEN-5e, GEN-5h.4: crossed entry preferences tie until one candidate
+/// takes both differing entries as float.
+#[test]
+fn crossed_generic_tuple_options_need_a_single_widest_candidate() {
+    let left = "impl const fn both<const a: f64, const b: tuple<i64, f64>>(x: i64) -> i64 => x";
+    let right = "impl const fn both<const a: f64, const b: tuple<f64, i64>>(x: i64) -> i64 => x";
+    let all = "impl const fn both<const a: f64, const b: tuple<f64, f64>>(x: i64) -> i64 => x";
+    let use_it = "const fn take<T>(v: T) -> T requires both{a: 1, b: (2, 3)}(T) -> T => v";
+    let picked = "const fn picked() -> i64 => take(1)";
+    let operator = "operator both(v: i64) -> i64";
+    assert_found(
+        &[operator, left, right, use_it, picked],
+        &[
+            "m.hgl:5:38 warning/requires.unused GEN-16i",
+            "m.hgl:6:29 constraint/requires.unmet GEN-3",
+        ],
+    );
+    let checked = assert_found(
+        &[operator, left, right, all, use_it, picked],
+        &["m.hgl:6:38 warning/requires.unused GEN-16i"],
+    );
+    assert_eq!(selected_option_type(&checked, "picked"), "tuple<f64, f64>");
+}

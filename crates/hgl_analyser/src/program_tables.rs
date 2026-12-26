@@ -717,6 +717,8 @@ pub(crate) struct InstanceResultRead {
 pub(crate) struct OptionReadings {
     /// The contexts that accepted the expression, before candidate guards.
     pub(crate) fits: Vec<(Type, crate::types::Constant)>,
+    /// ERR-9: a failed evaluation belongs only to a candidate taking this type.
+    pub(crate) failed: Vec<Type>,
     /// The unplaced type for inference (GEN-2b) and value for precision (GEN-5h).
     pub(crate) original: Option<(Type, crate::types::Constant)>,
     /// GEN-13: bindings to reread the source when a dependent slot resolves.

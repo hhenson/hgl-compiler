@@ -18,8 +18,8 @@ impl<'a> Typer<'a> {
         given.iter().zip(&left.bound).zip(&right.bound).fold(
             Specific::Same,
             |order, ((argument, &left_place), &right_place)| {
-                let left_type = parameter_type(&left.taken, &left.type_packs, left_place);
-                let right_type = parameter_type(&right.taken, &right.type_packs, right_place);
+                let left_type = argument_place_type(&left.taken, &left.type_packs, left_place);
+                let right_type = argument_place_type(&right.taken, &right.type_packs, right_place);
                 let preference = if argument.by_function {
                     let left = (left, left_place, left_type);
                     let right = (right, right_place, right_type);
@@ -105,8 +105,13 @@ impl<'a> Typer<'a> {
             }
             _ => argument.ty(),
         };
-        let literal =
-            widening && argument.explicit.is_none() && is_integer_literal(&argument.value);
+        // GEN-5l.3,6: a requirement witness has no literal expression.
+        // Admission already verified that the integer fits this float slot.
+        let literal = widening && argument.explicit.is_none()
+            && (is_integer_literal(&argument.value)
+                || argument.constant.as_ref().is_some_and(|read| {
+                    matches!(&read.original, Some((_, value)) if matches!(value.value, ConstantValue::Int(_)))
+                }));
         self.type_widening(actual, expected, literal)
     }
 

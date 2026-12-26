@@ -346,7 +346,7 @@ impl<'a> Typer<'a> {
                     let ty = placed(ty, &own);
                     whole(&ty).then_some(ty)
                 };
-                read_requirement(&typer, owner, node, &written, (parameters, &map), &unvalued)
+                read_requirement(&typer, owner, node, &written, (parameters, &map))
             }?;
             typer.borrow_mut().test_required_call(read, node, &unvalued)
         };
@@ -370,7 +370,7 @@ impl<'a> Typer<'a> {
          -> Option<bool> {
             let read = {
                 let typer = typer.borrow();
-                read_requirement(&typer, owner, call, written, (parameters, &map), &unvalued)
+                read_requirement(&typer, owner, call, written, (parameters, &map))
             }?;
             let (_, operands, result, _) = &read;
             // GEN-10: a read at a site required of every member is kept,
@@ -490,16 +490,7 @@ impl<'a> Typer<'a> {
         };
         calls
             .iter()
-            .map(|call| {
-                read_requirement(
-                    self,
-                    owner,
-                    call,
-                    &written,
-                    (parameters, &map),
-                    &Cell::new(None),
-                )
-            })
+            .map(|call| read_requirement(self, owner, call, &written, (parameters, &map)))
             .collect()
     }
 

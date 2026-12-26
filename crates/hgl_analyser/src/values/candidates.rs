@@ -1936,15 +1936,10 @@ impl<'a> Typer<'a> {
         }
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        for (index, generic) in public.generics.iter().enumerate() {
-            if found[index].is_none()
-                && let Some(constant) = self.default_constant(declaration, generic)
-                && let Some(argument) =
-                    defaulted_argument(self.env.program, constant, index, &own, &found)
-            {
-                found[index] = Some(argument);
-            }
-        }
+        resolve_option_defaults(&public.generics, &mut found, |index, generic, found| {
+            let constant = self.default_constant(declaration, generic)?;
+            defaulted_argument(self.env.program, constant, index, &own, found)
+        });
         public
             .generics
             .iter()
@@ -2522,15 +2517,27 @@ impl<'a> Typer<'a> {
             if types.iter().all(|ty| *ty == types[0]) {
                 continue;
             }
-            if let Some(readings) = &argument.constant
-                && let Some((_, raw)) = &readings.original
-                && matches!(raw.value, ConstantValue::Int(_))
-            {
+            if argument.constant.is_some() {
+                // GEN-5h.2,4: a winning reading must take every differing
+                // entry as float. Comparing the fitted trees also handles
+                // crossed tuples, where no candidate widens every entry.
+                let values: Option<Vec<_>> = selected
+                    .iter()
+                    .map(|chosen| {
+                        let Place::Generic(slot) = chosen.bound[position] else {
+                            return None;
+                        };
+                        let Argument::Constant(value) = &chosen.generics[slot] else {
+                            return None;
+                        };
+                        Some(&value.value)
+                    })
+                    .collect();
+                let Some(values) = values else { return };
                 widest.retain(|&index| {
-                    let chosen = &selected[index];
-                    matches!(chosen.bound[position], Place::Generic(slot)
-                        if matches!(&chosen.generics[slot], Argument::Constant(value)
-                            if matches!(value.value, ConstantValue::Float(_))))
+                    values
+                        .iter()
+                        .all(|value| widens_default_literals(value, values[index]))
                 });
             } else if !argument.by_place
                 && argument.explicit.is_none()
@@ -4720,7 +4727,31 @@ fn instance<'s>(
     Some(trial)
 }
 
-/// GEN-2d, GEN-6f, GEN-16h: fit written values and fill defaults together.
+/// GEN-2d.3,5: a default can name a later parameter. Resolve each
+/// available default once. A cycle leaves its slots unresolved.
+fn resolve_option_defaults(
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    mut resolve: impl FnMut(usize, &GenericParameter, &[Option<Argument>]) -> Option<Argument>,
+) {
+    loop {
+        let mut changed = false;
+        for (index, generic) in generics.iter().enumerate() {
+            if found[index].is_none()
+                && matches!(generic.kind, GenericKind::Value(_))
+                && let Some(value) = resolve(index, generic, found)
+            {
+                found[index] = Some(value);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// GEN-2d, GEN-6f, GEN-16h: fit written options before resolving defaults.
 /// Return the defaulted slots and whether a written option failed (ERR-9).
 fn fit_option_values(
     typer: &Typer<'_>,
@@ -4737,58 +4768,66 @@ fn fit_option_values(
         let GenericKind::Value(ty) = &generic.kind else {
             continue;
         };
-        if found[index].is_some() {
-            // GEN-2d.3, GEN-16h: fit in declaration order so a later
-            // default sees this value and this type sees earlier defaults.
-            let expected = || super::inference::generic_value_place(ty, own, found);
-            let value = if let Some(option) = callback.and_then(|request| {
-                request
-                    .values
-                    .iter()
-                    .find(|option| option.name == generic.name)
-            }) {
-                option.fit(typer, &expected()).ok()?
-            } else if names_parameter(ty)
-                && let Some(position) = bound
-                    .iter()
-                    .position(|place| *place == Place::Generic(index))
-                && given[position].constant.is_some()
-            {
-                match typer.option_constant(&given[position], Some(&expected()))? {
-                    Ok(value) => value,
-                    Err(Fault::Failed) => {
-                        failed_option = true;
-                        continue;
-                    }
-                    Err(_) => return None,
-                }
-            } else {
-                continue;
-            };
-            let Some(Argument::Constant(option)) = &mut found[index] else {
-                return None;
-            };
-            option.value = value;
+        if found[index].is_none() {
             continue;
         }
-        if let Some((default, fails)) = defaults(generic, found) {
-            if fails
-                && let Some(bound) =
-                    typer.bound_for_default(declaration, generics, index, (found, &defaulted))
-            {
-                found[index] = Some(bound);
-                continue;
+        let expected = || super::inference::generic_value_place(ty, own, found);
+        let value = if let Some(option) = callback.and_then(|request| {
+            request
+                .values
+                .iter()
+                .find(|option| option.name == generic.name)
+        }) {
+            option.fit(typer, &expected()).ok()?
+        } else if let Some(position) = bound
+            .iter()
+            .position(|place| *place == Place::Generic(index))
+            && given[position].node.is_some()
+            && (names_parameter(ty)
+                || given[position]
+                    .constant
+                    .as_ref()
+                    .is_some_and(|read| read.failed.contains(ty)))
+        {
+            let argument = &given[position];
+            // EXPR-5: both written calls and requirement witnesses take
+            // the type found by the candidate's output and operands.
+            match typer.option_constant(argument, Some(&expected()))? {
+                Ok(value) => value,
+                Err(Fault::Failed) => {
+                    failed_option = true;
+                    continue;
+                }
+                Err(_) if argument.constant.is_none() => continue,
+                Err(_) => return None,
             }
-            // GEN-2d: a type fitted against one that fails has no size to
-            // miss, so the candidate is not passed over for it.
-            found[index] = Some(if fails {
-                Argument::Constant(unsaid())
-            } else {
-                defaulted_argument(typer.env.program, default, index, own, found)?
-            });
-            defaulted.push(index);
-        }
+        } else {
+            continue;
+        };
+        let Some(Argument::Constant(option)) = &mut found[index] else {
+            return None;
+        };
+        option.value = value;
     }
+    resolve_option_defaults(generics, found, |index, generic, found| {
+        let (default, fails) = defaults(generic, found)?;
+        if fails
+            && let Some(bound) =
+                typer.bound_for_default(declaration, generics, index, (found, &defaulted))
+        {
+            return Some(bound);
+        }
+        // GEN-2d: a type fitted against one that fails has no size to
+        // miss, so the candidate is not passed over for it.
+        let argument = if fails {
+            Argument::Constant(unsaid())
+        } else {
+            defaulted_argument(typer.env.program, default, index, own, found)?
+        };
+        defaulted.push(index);
+        Some(argument)
+    });
+    defaulted.sort_unstable();
     Some((defaulted, failed_option))
 }
 
