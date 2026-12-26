@@ -30,6 +30,7 @@ use crate::selection::{Branch, Form, Key, Output, Selection, Step};
 use crate::statement::{Evaluate, Ordinary, Statement};
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
+pub mod follow;
 pub(crate) mod passes;
 use passes::PassCount;
 

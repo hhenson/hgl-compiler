@@ -31,10 +31,11 @@
 //! source.
 
 use hgl_analyser::hir::{Body, EndpointOperation, Expr, ExprKind, Hook, Stmt};
-use hgl_analyser::{ConstantValue, Program, Signature, Type};
+use hgl_analyser::{Signature, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::nodes::{Designated, designated, designates, designations, is_out, is_reference};
+use hgl_lower::nodes::{designates, is_out};
 use hgl_lower::references::SwitchReferences;
+use hgl_lower::references::follow::{self, Designation, Path};
 use hgl_lower::selection::Selection;
 
 use super::Emitter;
@@ -120,7 +121,7 @@ impl Family for References {
                     ..
                 },
             ) if matches!(inputs.as_slice(), [only] if is_out(&body.locals, *only))
-                && !followed(&signature, body).is_empty() =>
+                && !followed(follow::candidates(emitter.program, &signature, body)).is_empty() =>
             {
                 let written = emitter.expression(scope, value);
                 text.push_str(&format!("{indent}{DESIGNATES} = -1;\n{indent}{written};\n"));
@@ -131,10 +132,7 @@ impl Family for References {
     }
 }
 
-/// What a node follows of an input that is no `ref` parameter, which its
-/// `ref` result designates (FN-16): the input whole, a fixed list position,
-/// the entry of a dictionary selected by a key held in node state, or a
-/// struct field path.
+/// One physical follower input. A fixed list has one per position (FN-16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Place {
     /// The input, by its place among the body's locals.
@@ -151,7 +149,7 @@ enum Projection {
     /// A position of a growing list, chosen when the `return` runs.
     Element,
     Key,
-    Field(Vec<usize>),
+    Field(Vec<usize>, Option<Box<Type>>),
 }
 
 impl Place {
@@ -166,7 +164,7 @@ impl Place {
             Projection::Position(position) => format!("{input}{position}_"),
             Projection::Key => format!("{input}key_"),
             Projection::Element => format!("{input}elem_"),
-            Projection::Field(path) => {
+            Projection::Field(path, _) => {
                 let fields: Vec<String> = path.iter().map(usize::to_string).collect();
                 format!("{input}f{}_", fields.join("_"))
             }
@@ -174,89 +172,43 @@ impl Place {
     }
 }
 
-/// The field's HGL type along a struct field path `path` starting from `root`.
-fn field_path_type(program: &Program, root: &Type, path: &[usize]) -> Option<Type> {
-    let mut ty = root.clone();
-    for &member in path {
-        ty = match &ty {
-            Type::Tuple(positions) => positions.get(member)?.clone(),
-            _ => hgl_lower::types::fields_of(program, &ty)?
-                .get(member)?
-                .1
-                .clone(),
-        };
-    }
-    Some(ty)
-}
-
-/// The size of `ty`, where it is a fixed list of a positive size.
-fn fixed_size(ty: &Type) -> Option<i64> {
-    match ty {
-        Type::List {
-            size: Some(size), ..
-        } => match size.value {
-            ConstantValue::Int(count) if count > 0 => Some(count),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// What the `ref` result of the node of `signature`, whose body is `body`,
-/// designates of its inputs that are no `ref` parameter, each once, in
-/// the order first designated: an input designated whole, and each
-/// position of a fixed list one of whose positions is designated
-/// (`items[idx]`), and each dictionary with a selected key. The node follows each
-/// (FN-16: "Readers follow a later rebinding of that endpoint without
-/// waking the node for it"). None for a node whose result is not `ref`.
-fn followed(signature: &Signature, body: &Body) -> Vec<Place> {
-    if !signature.reference {
-        return Vec::new();
-    }
-    let mut found: Vec<Place> = Vec::new();
-    for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
-        // A whole `ref` parameter is sampled, not followed; a child of one is
-        // followed through its connection, given again as an input's is.
-        if how == Designated::Whole && is_reference(&body.locals, Some(signature), local) {
-            continue;
-        }
-        let places: Vec<Place> = match how {
-            Designated::Element => vec![Place {
-                local,
-                projection: Projection::Element,
-            }],
-            Designated::Whole => vec![Place {
-                local,
-                projection: Projection::Whole,
-            }],
-            Designated::Position => (0..fixed_size(&body.locals[local].ty).unwrap_or(0))
-                .map(|position| Place {
+/// FN-16: hgraph gives each fixed position its own REF input. A sample
+/// needs no extra port. Preserve lowering's order for the state indices.
+fn followed(found: Vec<Designation>) -> Vec<Place> {
+    let mut ports = Vec::new();
+    for Designation { local, path, .. } in found {
+        let projection = match path {
+            Path::Sample => continue,
+            Path::Whole => Projection::Whole,
+            Path::Position { extent, .. } => {
+                ports.extend((0..extent.unwrap_or(0)).map(|position| Place {
                     local,
                     projection: Projection::Position(position),
-                })
-                .collect(),
-            Designated::Key => vec![Place {
-                local,
-                projection: Projection::Key,
-            }],
-            Designated::Field(path) => vec![Place {
-                local,
-                projection: Projection::Field(path),
-            }],
-        };
-        for place in places {
-            if !found.contains(&place) {
-                found.push(place);
+                }));
+                continue;
             }
-        }
+            Path::Element(()) => Projection::Element,
+            Path::Key(()) => Projection::Key,
+            Path::Field { members, ty } => Projection::Field(members, ty),
+        };
+        ports.push(Place { local, projection });
     }
-    found
+    ports
 }
 
-/// What a node adds for the inputs that are no `ref` parameter which its
-/// `ref` result designates (FN-16): each is given to it a second time, as
-/// a `REF` input or a structural dictionary input it is active on. Its
-/// state keeps which one the result follows and the selected dictionary key.
+/// hgraph cannot follow the same input whole and by position (FN-16).
+/// A sample of a whole reference parameter has no follower to conflict with.
+fn mixed(item: &Designation, found: &[Designation]) -> bool {
+    found.iter().any(|other| {
+        other.local == item.local
+            && matches!(
+                (&item.path, &other.path),
+                (Path::Whole, Path::Position { .. }) | (Path::Position { .. }, Path::Whole)
+            )
+    })
+}
+
+/// The extra inputs and state a node uses to follow designations (FN-16).
 #[derive(Default)]
 pub(super) struct Designations {
     /// Follower inputs in the order [`followed`] supplies them.
@@ -337,45 +289,29 @@ impl Emitter<'_> {
         })
     }
 
-    /// The inputs that are no `ref` parameter which the `ref` result of
-    /// the node of `signature`, whose body is `body`, designates (FN-16),
-    /// as [`Designations`]. `None` where
-    /// one is not written yet, which is reported.
+    /// The follower inputs of a node's reference result (FN-16).
+    /// Report unsupported forms in the order first designated.
     pub(super) fn designated_inputs(
         &mut self,
         signature: &Signature,
         body: &Body,
     ) -> Option<Designations> {
-        if !signature.reference {
-            return Some(Designations::default());
-        }
-        let found = designations(&body.locals, Some(signature), &body.statements);
-        for (local, how, at) in &found {
-            // The container's own form first, so that one not written yet is
-            // reported as that.
-            if *how != Designated::Whole {
-                self.temporal_schema(&body.locals[*local].ty, *at)?;
+        let found = follow::candidates(self.program, signature, body);
+        for item in &found {
+            // Report an unsupported container before its projection.
+            if !matches!(item.path, Path::Whole | Path::Sample) {
+                self.temporal_schema(&body.locals[item.local].ty, item.at)?;
             }
-            if !is_reference(&body.locals, Some(signature), *local)
-                && found.iter().any(|(other, again, _)| {
-                    other == local
-                        && matches!(
-                            (how, again),
-                            (Designated::Whole, Designated::Position)
-                                | (Designated::Position, Designated::Whole)
-                        )
-                })
-            {
+            if mixed(item, &found) {
                 self.unsupported(
-                    *at,
+                    item.at,
                     "an input designated whole and by a position in one node",
                 );
                 return None;
             }
         }
-        let followed = followed(signature, body);
         let mut following = Vec::new();
-        for place in followed {
+        for place in followed(found) {
             let declared = &body.locals[place.local];
             let (schema, label) = match (&place.projection, &declared.ty) {
                 (Projection::Whole, ty) => (
@@ -394,14 +330,14 @@ impl Emitter<'_> {
                     self.temporal_schema(&declared.ty, declared.at)?,
                     format!("designated:{}[key]", declared.name),
                 ),
-                (Projection::Field(path), ty) => {
-                    let Some(field) = field_path_type(self.program, ty, path) else {
+                (Projection::Field(path, ty), _) => {
+                    let Some(field) = ty else {
                         self.unsupported(declared.at, "a designation of this child");
                         return None;
                     };
                     let suffix: Vec<String> = path.iter().map(usize::to_string).collect();
                     (
-                        self.endpoint_schema(&field, true, declared.at)?,
+                        self.endpoint_schema(field, true, declared.at)?,
                         format!("designated:{}.{}", declared.name, suffix.join(".")),
                     )
                 }
@@ -561,7 +497,7 @@ impl Emitter<'_> {
         body: &Body,
         local_names: &names::LocalNames,
     ) -> Vec<String> {
-        followed(signature, body)
+        followed(follow::candidates(self.program, signature, body))
             .into_iter()
             .map(|place| {
                 let port = local_names.local(&body.locals, place.local);
@@ -571,11 +507,11 @@ impl Emitter<'_> {
                         format!("::{}::element_port({port}, {position})", runtime::NAMESPACE),
                         Some((**element).clone()),
                     ),
-                    (Projection::Field(path), _) => (
+                    (Projection::Field(path, field), _) => (
                         path.iter().fold(port, |acc, &member| {
                             format!("::{}::field_port<{member}>({acc})", runtime::NAMESPACE)
                         }),
-                        field_path_type(self.program, ty, path),
+                        field.as_deref().cloned(),
                     ),
                     (Projection::Whole, _) => (port, Some(ty.clone())),
                     // The node follows a key or a live index through the
@@ -669,55 +605,50 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let body = scope.body;
         let indent = INDENT.repeat(depth);
-        let following = followed(signature, body);
+        let following = followed(follow::candidates(self.program, signature, body));
         let namespace = runtime::NAMESPACE;
         let admitted = self.admitted_designation(&indent);
         let follow =
             |view: &str| format!("{indent}::{namespace}::follow_designation({view}, {OUT});\n");
-        match designated(&body.locals, Some(signature), value) {
-            Some((local, Designated::Whole)) => {
-                if is_reference(&body.locals, Some(signature), local) {
-                    // FN-16: "Returning a whole `ref` parameter samples its
-                    // current designation when the `return` executes ...
-                    // the result keeps the sampled designation until the
-                    // node writes its result again": nothing is followed.
-                    let mut text = admitted;
-                    if !following.is_empty() {
-                        text.push_str(&format!("{indent}{DESIGNATES} = -1;\n"));
-                    }
-                    let view = scope.local(local);
-                    text.push_str(&format!(
-                        "{indent}{OUT}.set(::{namespace}::designation({view}));\n"
-                    ));
-                    return Some(text);
+        let Some(Designation { local, path, .. }) =
+            follow::write(self.program, signature, body, value)
+        else {
+            self.unsupported(value.at, "a designation of this child");
+            return None;
+        };
+        match path {
+            Path::Sample => {
+                let mut text = admitted;
+                if !following.is_empty() {
+                    text.push_str(&format!("{indent}{DESIGNATES} = -1;\n"));
                 }
-                // FN-16: "Returning an ordinary input ... designates the
-                // logical endpoint named by the path", which the node
-                // follows.
-                let whole = Place {
-                    local,
-                    projection: Projection::Whole,
-                };
-                let Some(place) = following.iter().position(|followed| followed == &whole) else {
+                let view = scope.local(local);
+                text.push_str(&format!(
+                    "{indent}{OUT}.set(::{namespace}::designation({view}));\n"
+                ));
+                Some(text)
+            }
+            Path::Whole | Path::Field { .. } => {
+                let Some((place, endpoint)) = following.iter().enumerate().find(|(_, item)| {
+                    item.local == local
+                        && match (&path, &item.projection) {
+                            (Path::Whole, Projection::Whole) => true,
+                            (Path::Field { members, .. }, Projection::Field(other, _)) => {
+                                members == other
+                            }
+                            _ => false,
+                        }
+                }) else {
                     self.unsupported(value.at, "this designation");
                     return None;
                 };
                 Some(format!(
                     "{admitted}{indent}{DESIGNATES} = {place};\n{}",
-                    follow(&whole.follower())
+                    follow(&endpoint.follower())
                 ))
             }
-            // FN-16: "Returning ... a child path such as `items[idx]`
-            // designates that logical endpoint": the position is known
-            // when the `return` runs, and the node follows each.
-            Some((local, Designated::Position)) => {
-                let (ExprKind::ChildEndpointOf(child), Some(size)) =
-                    (&value.kind, fixed_size(&body.locals[local].ty))
-                else {
-                    self.unsupported(value.at, "a designation of a position of a list");
-                    return None;
-                };
-                let ExprKind::Index { index, .. } = &child.kind else {
+            Path::Position { extent, index } => {
+                let Some(size) = extent else {
                     self.unsupported(value.at, "a designation of a position of a list");
                     return None;
                 };
@@ -751,13 +682,7 @@ impl Emitter<'_> {
             }
             // FN-16: a position of a growing list is read when the `return`
             // runs, and followed as the list grows or is bound again.
-            Some((local, Designated::Element)) => {
-                let ExprKind::ChildEndpointOf(child) = &value.kind else {
-                    unreachable!("an element designates a list child");
-                };
-                let ExprKind::Index { index, .. } = &child.kind else {
-                    unreachable!("a list child has an index");
-                };
+            Path::Element(index) => {
                 let endpoint = Place {
                     local,
                     projection: Projection::Element,
@@ -771,13 +696,7 @@ impl Emitter<'_> {
                      {indent}{DESIGNATES} = {place};\n"
                 ))
             }
-            Some((local, Designated::Key)) => {
-                let ExprKind::ChildEndpointOf(child) = &value.kind else {
-                    unreachable!("a key designates a dictionary child");
-                };
-                let ExprKind::Index { index, .. } = &child.kind else {
-                    unreachable!("a dictionary child has an index");
-                };
+            Path::Key(index) => {
                 let endpoint = Place {
                     local,
                     projection: Projection::Key,
@@ -790,24 +709,6 @@ impl Emitter<'_> {
                     "{held}{indent}::{namespace}::designate_key({view}, {key}, {STATE}.modify().{view}, {OUT});\n\
                      {indent}{DESIGNATES} = {place};\n"
                 ))
-            }
-            Some((local, Designated::Field(path))) => {
-                let field = Place {
-                    local,
-                    projection: Projection::Field(path),
-                };
-                let Some(place) = following.iter().position(|followed| followed == &field) else {
-                    self.unsupported(value.at, "this designation");
-                    return None;
-                };
-                Some(format!(
-                    "{admitted}{indent}{DESIGNATES} = {place};\n{}",
-                    follow(&field.follower())
-                ))
-            }
-            None => {
-                self.unsupported(value.at, "a designation of this child");
-                None
             }
         }
     }
@@ -842,5 +743,55 @@ impl Emitter<'_> {
         selection: &Selection,
     ) -> SwitchReferences {
         hgl_lower::references::preserved_inputs(self.program, self.instances, body, selection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_source::{SourceMap, Span};
+
+    use super::*;
+
+    /// FN-16: exercise the hgraph refusal directly. A list and its element
+    /// normally have different types, so a source test would fail analysis.
+    #[test]
+    fn refuses_a_whole_follower_and_a_position_of_the_same_input() {
+        let file = SourceMap::new().add("m.hgl", "xs xs[i]").unwrap();
+        let whole = Designation {
+            local: 0,
+            path: Path::Whole,
+            at: Location::new(file, Span::new(0, 2)),
+        };
+        let position = Designation {
+            local: 0,
+            path: Path::Position {
+                extent: Some(2),
+                index: (),
+            },
+            at: Location::new(file, Span::new(3, 8)),
+        };
+        for first in [
+            [whole.clone(), position.clone()],
+            [position.clone(), whole.clone()],
+        ] {
+            assert!(mixed(&first[0], &first));
+        }
+        let separate = [
+            Designation {
+                local: 1,
+                ..whole.clone()
+            },
+            position.clone(),
+        ];
+        assert!(!mixed(&separate[0], &separate));
+        let sampled = [
+            Designation {
+                path: Path::Sample,
+                ..whole
+            },
+            position,
+        ];
+        assert!(!mixed(&sampled[1], &sampled));
+        assert_eq!(followed(sampled.into()).len(), 2);
     }
 }

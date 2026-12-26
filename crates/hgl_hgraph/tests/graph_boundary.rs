@@ -15,7 +15,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("graphs.rs", 16, 1),
     ("graphs/children.rs", 0, 0),
     ("lifting.rs", 53, 1),
-    ("references.rs", 9, 8),
+    ("references.rs", 9, 2),
     ("mapping.rs", 4, 0),
     ("reduction.rs", 4, 0),
     ("lists.rs", 20, 10),
