@@ -84,7 +84,10 @@ def sdk(selection):
 # No `match`: Apple's Python is 3.9.
 command, *arguments = sys.argv[1:] or [None]
 if command == "all" and not arguments:
-    chosen = pack["programs"]
+    # The tracked sources include the same scheduler as the builder and CI use.
+    os.chdir(tree)
+    os.execv(sys.executable, [sys.executable, "scripts/run-test-programs",
+                              "--packed", "target/debug/programs.json"])
 elif command == "crate" and len(arguments) == 1:
     chosen = [p for p in pack["programs"] if p["crate"] == f"crates/{arguments[0]}"]
 elif command == "sdk" and arguments in (["gate"], ["full"]):

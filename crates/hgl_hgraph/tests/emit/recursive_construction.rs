@@ -178,3 +178,246 @@ fn non_recursive_structs_emit_no_recursive_wrapper() {
     ));
     assert!(!cpp.contains("::hglrt::recursive<"), "{cpp}");
 }
+
+/// TYPE-3, TYPE-4, TYPE-6, TYPE-8 (#3172): a zero-field abstract parent whose
+/// inheriting struct holds an optional parent keeps `::std::optional<Base>`
+/// (preserving `delta_of<Base>`, `any?` boxing, generic `Slot<Wrap>`, and
+/// `atomic<Base>?` field/result representation alignment), while one-field
+/// construction wraps self-typed arguments explicitly in
+/// `::std::optional<Base>{...}` so C++ `[dcl.init.list]/3.2` does not hijack
+/// to `Wrap`'s copy/move constructor.
+#[test]
+fn zero_field_abstract_parent_keeps_optional_and_wraps_one_field_construction() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Base {}\n",
+            "struct Wrap: Base { inner: Base? = null }\n",
+            "struct AtomicWrap: Base { inner: atomic<Base>? = null }\n",
+            "struct Slot<T> { x: T? }\n",
+            "struct Holder { b: Base }\n",
+            "abstract struct GenBase<T> { value: T }\n",
+            "struct Other: GenBase<i64> { other: GenBase<str> }\n",
+            "struct OtherHolder { x: Other }\n",
+            "const fn direct() -> bool => Wrap(inner: Wrap()).inner != null\n",
+            "const fn via_let() -> bool {\n",
+            "    let inner = Wrap()\n",
+            "    return Wrap(inner: inner).inner != null\n",
+            "}\n",
+            "const fn box_it(w: Wrap?) -> any? => w\n",
+            "const fn slot_it(w: Wrap?) -> Slot<Wrap> => Slot<Wrap>(x: w)\n",
+            "const fn read_atomic() -> Base? => AtomicWrap().inner\n",
+            "const fn direct_atomic() -> bool => AtomicWrap(inner: AtomicWrap()).inner != null\n",
+            "const fn holder_delta() -> delta<Holder> => delta<Holder>()\n",
+            "const fn other_delta() -> delta<OtherHolder> => delta<OtherHolder>()\n",
+            "test t {\n",
+            "    assert direct() && via_let()\n",
+            "    assert box_it(null) == null && box_it(Wrap()) != null\n",
+            "    assert slot_it(null).x == null && slot_it(Wrap()).x != null\n",
+            "    assert read_atomic() == null && direct_atomic()\n",
+            "    assert holder_delta().b == null && other_delta().x == null\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let types = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("types header");
+    let base = "::hgl::m_hgl::m_::Base_hgl";
+    let wrap = "::hgl::m_hgl::m_::Wrap_hgl";
+    let atomic_wrap = "::hgl::m_hgl::m_::AtomicWrap_hgl";
+    let other = "::hgl::m_hgl::m_::Other_hgl";
+    assert!(
+        types
+            .text
+            .contains(&format!("::std::optional<{base}> inner_hgl;")),
+        "expected std::optional<Base> field in:\n{}",
+        types.text
+    );
+    assert!(
+        types
+            .text
+            .contains(&format!("struct hglrt::delta_of<{base}>")),
+        "expected delta_of<Base> in:\n{}",
+        types.text
+    );
+    assert!(
+        types
+            .text
+            .contains(&format!("struct hglrt::delta_of<{other}>")),
+        "expected delta_of<Other> in:\n{}",
+        types.text
+    );
+    assert!(
+        !types.text.contains("::hglrt::recursive<"),
+        "non-member-cyclic abstract hierarchy must stay std::optional:\n{}",
+        types.text
+    );
+    let cpp: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(".cpp"))
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let direct = format!("{wrap}{{::std::optional<{base}>{{{wrap}{{::std::nullopt}}}}}}");
+    assert!(cpp.contains(&direct), "missing {direct} in:\n{cpp}");
+    let via_let = format!("{wrap}{{::std::optional<{base}>{{inner_hgl}}}}");
+    assert!(cpp.contains(&via_let), "missing {via_let} in:\n{cpp}");
+    let direct_atomic =
+        format!("{atomic_wrap}{{::std::optional<{base}>{{{atomic_wrap}{{::std::nullopt}}}}}}");
+    assert!(
+        cpp.contains(&direct_atomic),
+        "missing {direct_atomic} in:\n{cpp}"
+    );
+}
+
+/// TYPE-4, TYPE-5, TYPE-8 (#3172): non-recursive one-field `any` and `any?`
+/// structs (including generic `Box<any>` / `Box<any?>`, omitted self-typed
+/// defaults, and hoisted `made_in_order` arguments) wrap arguments of their
+/// own struct type in the field's C++ type so C++ `[dcl.init.list]/3.2` does
+/// not hijack to copy/move construction, while non-self arguments stay
+/// unwrapped.
+#[test]
+fn one_field_any_structs_wrap_self_typed_arguments_explicitly() {
+    let cpp = sources(concat!(
+        "module m\n",
+        "struct BoxAny { item: any }\n",
+        "struct OptAny { item: any? = null }\n",
+        "struct Box<T> { item: T }\n",
+        "struct DefaultAny { item: any = DefaultAny(item: 1) }\n",
+        "const fn nested_box() -> BoxAny => BoxAny(item: BoxAny(item: 1))\n",
+        "const fn via_let_box() -> BoxAny {\n",
+        "    let b = BoxAny(item: 1)\n",
+        "    return BoxAny(item: b)\n",
+        "}\n",
+        "const fn hoisted_box() -> BoxAny => BoxAny(item: {\n",
+        "    var b = BoxAny(item: 1)\n",
+        "    b = BoxAny(item: 2)\n",
+        "    b\n",
+        "})\n",
+        "const fn nested_opt() -> OptAny => OptAny(item: OptAny())\n",
+        "const fn via_let_opt() -> OptAny {\n",
+        "    let o = OptAny()\n",
+        "    return OptAny(item: o)\n",
+        "}\n",
+        "const fn explicit_null_opt() -> OptAny => OptAny(item: null)\n",
+        "const fn nested_generic() -> Box<any> => Box<any>(item: Box<any>(item: 1))\n",
+        "const fn nested_generic_opt() -> Box<any?> => Box<any?>(item: Box<any?>(item: null))\n",
+        "const fn default_self_any() -> DefaultAny => DefaultAny()\n",
+        "test t {\n",
+        "    assert nested_box().item == BoxAny(item: 1)\n",
+        "    assert via_let_box().item == BoxAny(item: 1)\n",
+        "    assert hoisted_box().item == BoxAny(item: 2)\n",
+        "    assert nested_opt().item != null\n",
+        "    assert via_let_opt().item != null\n",
+        "    assert explicit_null_opt().item == null\n",
+        "    assert nested_generic().item == Box<any>(item: 1)\n",
+        "    assert nested_generic_opt().item != null\n",
+        "    assert default_self_any().item == DefaultAny(item: 1)\n",
+        "}\n",
+    ));
+    let box_any = "::hgl::m_hgl::m_::BoxAny_hgl";
+    let opt_any = "::hgl::m_hgl::m_::OptAny_hgl";
+    let gen_box = "::hgl::m_hgl::m_::Box_hgl<::hglrt::any>";
+    let gen_opt_box = "::hgl::m_hgl::m_::Box_hgl<::std::optional<::hglrt::any>>";
+    let default_any = "::hgl::m_hgl::m_::DefaultAny_hgl";
+    let nested_box = format!("{box_any}{{::hglrt::any{{{box_any}{{1}}}}}}");
+    assert!(cpp.contains(&nested_box), "missing {nested_box} in:\n{cpp}");
+    let via_let_box = format!("{box_any}{{::hglrt::any{{b_hgl}}}}");
+    assert!(
+        cpp.contains(&via_let_box),
+        "missing {via_let_box} in:\n{cpp}"
+    );
+    let hoisted = "const ::hglrt::any field_";
+    assert!(cpp.contains(hoisted), "missing {hoisted} in:\n{cpp}");
+    let nested_opt =
+        format!("{opt_any}{{::std::optional<::hglrt::any>{{{opt_any}{{::std::nullopt}}}}}}");
+    assert!(cpp.contains(&nested_opt), "missing {nested_opt} in:\n{cpp}");
+    let via_let_opt = format!("{opt_any}{{::std::optional<::hglrt::any>{{o_hgl}}}}");
+    assert!(
+        cpp.contains(&via_let_opt),
+        "missing {via_let_opt} in:\n{cpp}"
+    );
+    let null_opt = format!("{opt_any}{{::std::nullopt}}");
+    assert!(cpp.contains(&null_opt), "missing {null_opt} in:\n{cpp}");
+    let nested_gen = format!("{gen_box}{{::hglrt::any{{{gen_box}{{1}}}}}}");
+    assert!(cpp.contains(&nested_gen), "missing {nested_gen} in:\n{cpp}");
+    let nested_gen_opt = format!(
+        "{gen_opt_box}{{::std::optional<::hglrt::any>{{{gen_opt_box}{{::std::nullopt}}}}}}"
+    );
+    assert!(
+        cpp.contains(&nested_gen_opt),
+        "missing {nested_gen_opt} in:\n{cpp}"
+    );
+    let default_self = format!("{default_any}{{::hglrt::any{{{default_any}{{1}}}}}}");
+    assert!(
+        cpp.contains(&default_self),
+        "missing {default_self} in:\n{cpp}"
+    );
+}
+
+/// TYPE-3, TYPE-6, TYPE-14, OPS-2 (#3172): non-field, non-call conversions of
+/// concrete structs, sub-abstract structs, and `recursive<S>` to a
+/// self-holding abstract parent `Chain?` emit cleanly.
+#[test]
+fn recursive_abstract_parent_conversions_emit_cleanly() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Chain { next: Chain? = null }\n",
+            "abstract struct Mid: Chain { mid: Mid? = null }\n",
+            "struct Ended: Chain { rest: Ended? = null }\n",
+            "struct Sub: Mid { sub: Sub? = null }\n",
+            "const GLOBAL_HEAD: Chain? = Ended()\n",
+            "const fn ret_val() -> Chain? => Ended()\n",
+            "const fn ret_mid(m: Mid) -> Chain? => m\n",
+            "const fn ret_rec_opt(e: Ended?) -> Chain? => e\n",
+            "const fn ret_mid_opt(m: Mid?) -> Chain? => m\n",
+            "const fn places(flag: bool, e: Ended?, m: Mid?) -> bool {\n",
+            "    let a: Chain? = Ended()\n",
+            "    let b: Chain? = e\n",
+            "    let c: Chain? = m\n",
+            "    var d: Chain? = null\n",
+            "    d = Ended()\n",
+            "    d = e\n",
+            "    var holder = Ended()\n",
+            "    holder.next = Ended()\n",
+            "    holder.next = e\n",
+            "    let xs: list<Chain?> = [Ended(), e, m]\n",
+            "    let kv: dict<str, Chain?> = [\"a\": Ended(), \"b\": e]\n",
+            "    let tup: tuple<Chain?, Chain?> = (e, m)\n",
+            "    let picked: Chain? = if flag { a } else { e }\n",
+            "    return a == e && a != m && b == e && c == m && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
+            "}\n",
+            "test t { assert GLOBAL_HEAD != null && ret_val() != null && ret_mid(Sub()) != null && ret_rec_opt(Ended()) != null && ret_mid_opt(null) == null && places(true, Ended(), Sub()) }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let cpp: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(".cpp"))
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let chain = "::hgl::m_hgl::m_::Chain_hgl";
+    let ended = "::hgl::m_hgl::m_::Ended_hgl";
+    let mid = "::hgl::m_hgl::m_::Mid_hgl";
+    assert!(
+        cpp.contains(&format!("::hglrt::recursive<{chain}>")),
+        "{cpp}"
+    );
+    assert!(
+        cpp.contains(&format!("::hglrt::recursive<{ended}>")),
+        "{cpp}"
+    );
+    assert!(cpp.contains(&format!("::hglrt::recursive<{mid}>")), "{cpp}");
+}

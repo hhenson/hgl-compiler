@@ -17,7 +17,8 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
 };
-use hgl_analyser::{Detail, LocalKind, Parameter, Type};
+use hgl_analyser::{Detail, LocalKind, Parameter, Program, Type};
+use hgl_diagnostics::Location;
 use std::collections::HashSet;
 
 /// FN-11: how a lifted connection supplies its argument.
@@ -37,6 +38,9 @@ pub struct Admits {
 /// FN-6: one lifted helper, including the ordinary code evaluated per tick.
 #[derive(Debug, Clone)]
 pub struct Lifted {
+    /// ERR-17.3, ERR-17.5: where the operation fails, distinct from the
+    /// whole expression on the wire.
+    pub at: Location,
     /// Runtime parameters and their inputs.
     pub call: Call,
     /// FN-11: one entry per evaluation local, absent for configuration.
@@ -398,6 +402,7 @@ impl Builder<'_, '_> {
             graph: None,
         };
         let lifted = Box::new(Lifted {
+            at: binary_symbol(program, value).unwrap_or(value.at),
             call,
             admits,
             body: Body {
@@ -410,6 +415,39 @@ impl Builder<'_, '_> {
         Ok(self.push(value.at, Wired::Lifted { lifted }, ty, order.sequenced()))
     }
 }
+
+/// ERR-17.3, RUN-5: a named or prefix call already starts at its operation.
+/// For an infix call the typed tree gives the symbol and the two operand
+/// spans. Locate that symbol between them, before any configuration (EXPR-10).
+fn binary_symbol(program: &Program, value: &Expr) -> Option<Location> {
+    let (operator, left, right) = value.kind.binary()?;
+    let mut at = value.at;
+    if left.at.file != at.file || right.at.file != at.file {
+        return None;
+    }
+    let start = left.at.span.end;
+    let end = right.at.span.start;
+    let source = program.source_text(at.file)?;
+    let mut gap = source.get(start as usize..end as usize)?;
+    // EXPR-1 drops grouping parentheses. LEX-3, LEX-21, LEX-26: a
+    // symbol in a comment is not the operation.
+    loop {
+        gap = gap.trim_start_matches([' ', '\t', '\r', '\n', '\\', ')']);
+        if let Some(comment) = gap.strip_prefix("/*") {
+            gap = comment.split_once("*/")?.1;
+        } else if let Some(comment) = gap.strip_prefix('#') {
+            gap = comment.split_once(['\r', '\n'])?.1;
+        } else {
+            break;
+        }
+    }
+    let symbol = operator.symbol();
+    gap.strip_prefix(symbol)?;
+    at.span.start = end - gap.len() as u32;
+    at.span.end = at.span.start + symbol.len() as u32;
+    Some(at)
+}
+
 /// Apply a read recorded by the analyser to the value the node
 /// evaluates or receives from an input (ERR-12 and ERR-15).
 fn form_on(form: &Expr, operand: Expr) -> Expr {
