@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -74,9 +75,6 @@ using CaptureKey = hgraph::TS<i64>;
 /// ERR-8: the selector owns the current attempt, separately for each activation.
 hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks);
 
-/// CRUN-1, ERR-8: the first Live graph starts with its parent.
-hgraph::WiringPortRef initial_capture(hgraph::Wiring& wiring, const ShapedChild& live);
-
 /// ERR-8 item 5: store both results outside the switch.
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
@@ -108,6 +106,7 @@ struct CaptureWiring {
     inline static thread_local CaptureWiring* current = nullptr;
     CaptureWiring* outer = std::exchange(current, this);
     std::vector<Watch> watches;
+    std::optional<hgraph::CompiledSubGraph> part;
 
     CaptureWiring() = default;
     CaptureWiring(const CaptureWiring&) = delete;
@@ -205,9 +204,20 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
 
     struct Live : named<G> {
         static auto compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
-            ShapedChild child = compile_shaped_child<Part>(wiring, parameters...);
+            // RUN-4: both wrappers bind their own ports to a single
+            // compilation of the call, including service composition.
+            auto& part = CaptureWiring::current->part;
+            if (!part) {
+                part.emplace(compile_shaped_child<Part>(wiring, parameters...).graph);
+            }
+            std::vector<hgraph::WiringPortRef> inputs;
+            ([&] {
+                if constexpr (is_port<std::remove_cvref_t<decltype(parameters)>>) {
+                    inputs.push_back(parameters.erased());
+                }
+            }(), ...);
             const hgraph::Port<void> boundary{
-                wiring, hgraph::compiled::try_except_(wiring, child.inputs, std::move(child.graph), capture_options)};
+                wiring, hgraph::compiled::try_except_(wiring, inputs, hgraph::CompiledSubGraph{*part}, capture_options)};
             if constexpr (std::is_void_v<R>) {
                 auto failure = boundary.template as<hgraph::TS<error>>();
                 hgraph::wire<EndCapture>(wiring, failure);
@@ -263,7 +273,7 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     // when a stop or an upstream failure prevents any selector evaluation.
     auto ticks = Branches::ticks(wiring, restart, args...);
     const auto inputs = Branches::inputs(wiring, args...);
-    auto live = std::apply([&](const auto&... ports) {
+    auto [live, initial] = std::apply([&](const auto&... ports) {
         detail::CaptureWiring scope;
         auto child = compile_shaped_child<typename Branches::Live>(wiring, ports...);
         if (restart) {
@@ -271,10 +281,13 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
                 ticks = watch(wiring, ticks);
             }
         }
-        return child;
+        // TIME-2, ERR-8: EndCapture runs inside the fixed host. Find
+        // hgraph::nested_ by argument-dependent lookup at instantiation.
+        // Only units wiring captures include <hgraph/types/subgraph_wiring.h>.
+        auto first = nested_<typename Branches::Live>(wiring, ports...);
+        return std::pair{std::move(child), first.erased()};
     }, inputs);
     const auto key = detail::capture_key(wiring, ticks);
-    auto initial = detail::initial_capture(wiring, live);
     wiring.add_rank_dependency(initial.peered_node(), key.node());
     auto ended = std::apply([&](const auto&... ports) {
         return compile_shaped_child<typename Branches::Ended>(wiring, ports...);

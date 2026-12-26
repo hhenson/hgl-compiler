@@ -952,6 +952,11 @@ fails where a public header brings it in. It fails as well where one brings in
 Abseil, or where the library exports a name of Abseil's: an adaptor that has an
 Abseil of its own shares nothing with the library's.
 
+Only implementation units that instantiate `capture` include
+`<hgraph/types/subgraph_wiring.h>` for the typed `nested_<G>` call.
+It starts the initial child with the parent and lets teardown failures
+escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
+
 | Header (`include/hglrt/`) | Holds | Rules |
 | --- | --- | --- |
 | `hglrt.h` | The common header generated code includes | |

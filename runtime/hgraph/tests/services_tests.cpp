@@ -5,6 +5,8 @@
 // This file has the `request`; services_streams_tests.cpp has the rest.
 #include "service_children.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <map>
 #include <stdexcept>
 #include <string>

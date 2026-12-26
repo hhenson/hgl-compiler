@@ -4,6 +4,8 @@
 // keeps what it saw in a list of the test's, which the test then reads.
 #include "core_nodes.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <hglrt/capabilities.h>
 #include <hglrt/capture.h>
 #include <hglrt/endpoints.h>

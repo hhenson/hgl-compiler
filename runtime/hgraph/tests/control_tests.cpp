@@ -3,6 +3,8 @@
 // `compiled::switch_`, as the compiler writes them.
 #include "core_nodes.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <doctest/doctest.h>
 
 #include <array>

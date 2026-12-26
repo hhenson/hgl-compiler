@@ -644,6 +644,7 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
+        self.piece.capture = true;
         let boundary = if capture.restart.is_some() {
             "capture_with_restart"
         } else {

@@ -155,6 +155,8 @@ fn capture_passes_the_restart_policy_to_the_runtime() {
          \x20   capture{restart: again}(price, x).value\n",
     );
     assert!(emitted.output.files.iter().any(|file| {
-        file.text.contains("::hglrt::capture_with_restart<") && file.text.contains("again_hgl")
+        file.text.contains("::hglrt::capture_with_restart<")
+            && file.text.contains("again_hgl")
+            && file.text.contains("#include <hgraph/types/subgraph_wiring.h>")
     }));
 }

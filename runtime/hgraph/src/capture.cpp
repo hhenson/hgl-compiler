@@ -11,7 +11,6 @@
 #include <hgraph/runtime/nested_bindings.h>
 #include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/metadata/type_registry.h>
-#include <hgraph/types/subgraph_wiring.h>
 
 #include <array>
 #include <map>
@@ -288,13 +287,6 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
         builder.type().schema()->input_schema, inputs));
     return hgraph::Port<CaptureKey>{wiring, wiring.add_unique_node(
         typeid(Attempt), std::move(builder), inputs, hgraph::Value{})};
-}
-
-// Keep the full subgraph wiring front end private to the runtime.
-// Both hosts instantiate the same compiled Live graph (RUN-4). Its
-// EndCapture node finishes before the next parent evaluation (TIME-2).
-hgraph::WiringPortRef initial_capture(hgraph::Wiring& wiring, const ShapedChild& live) {
-    return hgraph::nested_(wiring, live.inputs, hgraph::CompiledSubGraph{live.graph});
 }
 
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,

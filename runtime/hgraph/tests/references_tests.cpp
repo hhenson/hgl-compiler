@@ -6,6 +6,8 @@
 // probe counts notifications from a pending dictionary entry.
 #include "core_nodes.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <hglrt/capture.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/references.h>

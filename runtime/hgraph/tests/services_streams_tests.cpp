@@ -3,6 +3,8 @@
 // in use, and the streams that cross into a child, whichever clients it composes.
 #include "service_children.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <algorithm>
 #include <array>
 #include <set>
