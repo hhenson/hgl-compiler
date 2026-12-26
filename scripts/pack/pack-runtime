@@ -1,0 +1,38 @@
+#!/bin/sh
+# pack-runtime NAME: writes NAME.tar.gz, the tests that CMake built in NAME, as `runtime`.
+# CTest's files name the build's directories: `with-sdk` gives the tester's.
+set -eu
+build="$HGL_AI_BUILD_DIR/$1"
+pack="$build.pack"
+rm -rf "$pack"
+mkdir -p "$pack/runtime"
+cp -R runtime/hgraph "$pack/runtime/source"
+# What the tests need of the build: every file or directory that CTest names, the shared
+# libraries, which CTest need not name, and CTest's own files. No list of names is kept
+# here: v3 gates a change with main's recipe, so the change could not extend one.
+ctest --test-dir "$build" --show-only=json-v1 > "$pack/tests.json"
+grep -o "$build/[^\"\\;:, ]*" "$pack/tests.json" > "$pack/named" || {
+  echo "pack-runtime: CTest names no file of $build" >&2
+  exit 1
+}
+(
+  cd "$build"
+  while IFS= read -r path; do
+    # A test may also name a file that it writes.
+    if [ -e "$path" ]; then printf './%s\n' "${path#"$build/"}"; fi
+  done < "$pack/named"
+  find . \( -name '*.cmake' -o -name '*.so' -o -name '*.so.*' -o -name '*.dylib' \) ! -type d -print
+) | sort -u > "$pack/files"
+tar -cf - -C "$build" -T "$pack/files" | tar -xf - -C "$pack/runtime"
+sdk=$(cd "$HGL_HGRAPH_SDK" && pwd -P)
+deps=$(cd "$HGL_HGRAPH_DEPS" && pwd -P)
+find "$pack/runtime" -name '*.cmake' ! -path "$pack/runtime/source/*" | while IFS= read -r file; do
+  sed -e "s|$build|\$ENV{HGL_RUNTIME_TESTS}|g" \
+    -e "s|$PWD/runtime/hgraph|\$ENV{HGL_RUNTIME_TESTS}/source|g" \
+    -e "s|$HGL_HGRAPH_SDK|\$ENV{HGL_HGRAPH_SDK}|g" -e "s|$sdk|\$ENV{HGL_HGRAPH_SDK}|g" \
+    -e "s|$HGL_HGRAPH_DEPS|\$ENV{HGL_HGRAPH_DEPS}|g" -e "s|$deps|\$ENV{HGL_HGRAPH_DEPS}|g" \
+    "$file" > "$file.new"
+  mv "$file.new" "$file"
+done
+tar -czf "$build.tar.gz" -C "$pack" runtime
+rm -rf "$pack"
