@@ -847,6 +847,107 @@ adaptor within{fast: bool} serves heard {
     );
 }
 
+/// SVC-13 item 2, CTRL-6 and CTRL-15: only incomplete coverage leaves
+/// room for a default or an unmatched selector.
+#[test]
+fn ordinary_switch_coverage_decides_which_calls_are_guaranteed() {
+    channels(
+        r#"adaptor both{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case true: sink(1)
+        case false: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor fallback{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case true: sink(1)
+        default: sink(2)
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+adaptor once{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast {
+        case true: sink(1)
+        case false: sink(2)
+    }
+}
+adaptor partial{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    switch fast { case true: sink(1) }
+    sink(3)
+}
+enum Side { buy, sell }
+adaptor covered{side: Side} serves heard {
+    heard = quiet<i64>(1)
+    switch side {
+        case .buy: sink(1)
+        case .sell: sink(2)
+        default: wire(wire(1))
+    }
+    sink(3) #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// SVC-13 item 2, CTRL-1 and CTRL-13: an ordinary condition composes
+/// just the chosen arm. A temporal condition composes both (SVC-40).
+#[test]
+fn ordinary_if_counts_only_the_selected_arm() {
+    channels(
+        r#"adaptor dead serves heard {
+    heard = if false { wire(wire(1)) } else { wire(2) }
+}
+adaptor live serves heard {
+    heard = if true { wire(wire(1)) } else { wire(2) } #! local:type/channel.call SVC-13
+}
+adaptor selected serves heard {
+    heard = if false { 1 } else { wire(2) }
+    let more = wire(3) #! local:type/channel.call SVC-13
+}
+adaptor temporal serves heard {
+    heard = if open() { wire(wire(1)) } else { 2 } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// SVC-13 item 2, CTRL-6 and CTRL-15: a known selector chooses by
+/// resolved label value, falling back to the default only on a miss.
+#[test]
+fn ordinary_switch_counts_only_the_selected_case() {
+    channels(
+        r#"adaptor skipped serves heard {
+    heard = quiet<i64>(1)
+    switch false {
+        case true: wire(wire(1))
+        case false: wire(2)
+    }
+}
+adaptor matched serves heard {
+    heard = quiet<i64>(1)
+    switch 2 {
+        case 1: wire(wire(1))
+        case 1 + 1: sink(2)
+        default: wire(wire(3))
+    }
+    sink(4) #! local:type/channel.call SVC-13
+}
+adaptor missed serves heard {
+    heard = quiet<i64>(1)
+    switch "b" {
+        case "a": wire(wire(1))
+        default: wire(wire(2)) #! local:type/channel.call SVC-13
+    }
+}
+"#,
+    );
+}
+
 // ---- The receiving forms (SVC-16) ----
 
 /// The table of SVC-16: `atomic<list<delta<R>>>` for `burst`, and R for

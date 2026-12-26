@@ -14,16 +14,18 @@
 //! written. What only the building of the graph shows fails its
 //! construction (hgl-compiler#1997).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::hir::{
-    Body, Callee, Expr, ExprKind, Node, Stmt, Value, ValueCategory, walk_block_nodes_if,
+    Body, Callee, Case, Expr, ExprKind, LabelValue, Node, Stmt, Value, ValueCategory,
+    walk_block_nodes_if,
 };
+use crate::known_constants::immediate_value;
 use crate::program::{DeclarationKind, InterfaceKind, Program};
 use crate::services::kind_of;
-use crate::types::{ConstantValue, Type};
+use crate::types::{ConstantValue, Detail, Scalar, Type};
 use crate::{codes, local_error};
 
 /// A channel: its module and its declaration there.
@@ -103,6 +105,15 @@ impl Count<'_> {
                     ..
                 } if condition.category != ValueCategory::Connection => {
                     self.expression(condition, sites);
+                    // CTRL-1, CTRL-13: a known choice composes just that arm.
+                    if let Some(LabelValue::Bool(taken)) = self.known(condition) {
+                        if taken {
+                            self.expression(then, sites);
+                        } else if let Some(otherwise) = otherwise {
+                            self.expression(otherwise, sites);
+                        }
+                        return false;
+                    }
                     let then = self.apart(&[], Some(then));
                     let otherwise = otherwise
                         .as_deref()
@@ -125,15 +136,7 @@ impl Count<'_> {
                 default,
                 ..
             }) if selector.category != ValueCategory::Connection => {
-                self.expression(selector, sites);
-                let default = default
-                    .as_deref()
-                    .map_or_else(Sites::new, |body| self.apart(body, None));
-                let mut branches = vec![default];
-                for case in cases {
-                    branches.push(self.apart(&case.body, None));
-                }
-                self.selected(branches, sites);
+                self.switch(selector, cases, default.as_deref(), sites);
                 false
             }
             Node::Statement(Stmt::For { sequence, body, .. }) => {
@@ -143,6 +146,80 @@ impl Count<'_> {
             }
             Node::Statement(_) => true,
         }
+    }
+
+    /// CTRL-6: compare a known ordinary value with the resolved labels.
+    fn known(&self, selector: &Expr) -> Option<LabelValue> {
+        match immediate_value(self.program, selector, &[], &[]).ok()?.kind {
+            ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(value)),
+            ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(value)),
+            ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value)),
+            ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(member)),
+            _ => None,
+        }
+    }
+
+    /// CTRL-15, SVC-13 item 2: exclude impossible cases before counting
+    /// even within a branch, since that count can itself report a duplicate.
+    fn switch(
+        &mut self,
+        selector: &Expr,
+        cases: &[Case],
+        default: Option<&[Stmt]>,
+        sites: &mut Sites,
+    ) {
+        self.expression(selector, sites);
+        let known = self.known(selector);
+        if let Some(value) = &known
+            && let Some(case) = cases.iter().find(|case| case.value.as_ref() == Some(value))
+        {
+            self.block(&case.body, None, sites);
+            return;
+        }
+
+        // CTRL-6: only uncovered values can reach the default or go unmatched.
+        let mut branches = Vec::new();
+        if !self.covered(&selector.ty, cases) {
+            branches.push(self.apart(default.unwrap_or_default(), None));
+        }
+        for case in cases {
+            // An unresolved label may still match in an instance (GEN-7).
+            if known.is_none() || case.value.is_none() {
+                branches.push(self.apart(&case.body, None));
+            }
+        }
+        self.selected(branches, sites);
+    }
+
+    /// CTRL-6: the labels alone cover both booleans or every enum member.
+    fn covered(&self, ty: &Type, cases: &[Case]) -> bool {
+        if *ty == Type::Scalar(Scalar::Bool) {
+            return [true, false].into_iter().all(|side| {
+                cases
+                    .iter()
+                    .any(|case| case.value == Some(LabelValue::Bool(side)))
+            });
+        }
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let Some(Detail::Enum(read)) = self.program.modules[*module].details.get(*declaration)
+        else {
+            return false;
+        };
+        let covered: BTreeSet<_> = cases
+            .iter()
+            .filter_map(|case| match case.value {
+                Some(LabelValue::Member(member)) if case.label.ty == *ty => Some(member),
+                _ => None,
+            })
+            .collect();
+        covered.len() == read.members.len()
     }
 
     /// The sites of what is composed or not by itself.
