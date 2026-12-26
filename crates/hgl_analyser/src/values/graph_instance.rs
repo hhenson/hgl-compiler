@@ -162,6 +162,7 @@ impl GraphDestinations {
             // even when its container already has a known shape.
             if let ExprKind::DeferredMember { base, .. }
             | ExprKind::Field { base, .. }
+            | ExprKind::ErrorPart { base, .. }
             | ExprKind::Index { base, .. }
             | ExprKind::Payload { result: base, .. } = &value.kind
                 && (!whole(&value.ty)

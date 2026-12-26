@@ -6357,6 +6357,34 @@ fn graph_instances_propagate_settled_result_sides() {
     assert_eq!(value.ty, instance.locals[3].ty);
 }
 
+/// ERR-4/15, GEN-7/8/19e: a deferred result can project an error
+/// part on success. Both written types must still match in the instance.
+#[test]
+fn graph_instances_check_settled_error_parts() {
+    for (types, finding) in [
+        ("error, str", ""),
+        ("result<error, error>, str", ""),
+        ("error, bool", "#! type/type.mismatch EXPR-5"),
+        ("result<error, str>, str", "#! type/type.mismatch EXPR-5"),
+    ] {
+        let source = format!(
+            r#"module m
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+const fn boxed<E>(failure: E) -> result<error, E> => ok(error(message: "ok"))
+fn wrapper<T>(const input: T) -> str {{
+    let failure = if predicate(input) {{ error(message: "bad") }}
+    let outcome = boxed(failure)
+    return getattr_<{types}>(outcome, "message")
+}}
+fn admitted() -> str => wrapper(1) {finding}
+"#
+        );
+        common::marked(&[("m.hgl", &source)]);
+    }
+}
+
 /// GEN-13: a default that depends on the inferred type is read once a
 /// graph instance supplies that type.
 #[test]

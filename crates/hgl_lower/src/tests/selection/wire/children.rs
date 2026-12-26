@@ -2,6 +2,7 @@
 
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
 use crate::wire::{Follow, Parts, Position, Selector};
+use hgl_analyser::hir::{ExprKind, Value};
 
 const CHILDREN: &str = include_str!("../../fixtures/children/m.hgl");
 const MADE: &str = include_str!("../../fixtures/made/m.hgl");
@@ -262,10 +263,17 @@ fn positions_and_keys_have_distinct_selection_rules() {
 /// including checked negation, selects one child in either argument order.
 #[test]
 fn written_constant_indices_select_direct_children() {
-    for key in ["ZERO", "-ZERO", "-NEGATIVE"] {
+    for (zero, key, expected) in [
+        ("0", "ZERO", 0),
+        ("0", "-ZERO", 0),
+        ("0", "-NEGATIVE", 1),
+        ("1 - 1", "ZERO", 0),
+        ("1 - 1", "-ZERO", 0),
+        ("0", "1 - 1", 0),
+    ] {
         let source = format!(
             "module m
-const ZERO: i64 = 0
+const ZERO: i64 = {zero}
 const NEGATIVE: i64 = -1
 fn brackets(xs: list<i64>) -> i64 => xs[{key}]
 fn first(xs: list<i64>) -> i64 => getitem_<list<i64>>(container: xs, key: {key})
@@ -275,13 +283,15 @@ fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: {key}, container: 
         let program = program(&[("m.hgl", &source)]);
         for name in ["brackets", "first", "reversed"] {
             let run = steps(&program, name);
+            let [step] = run.as_slice() else {
+                panic!("{name} with {key} and ZERO = {zero}: {run:?}");
+            };
+            let Selector::At { index, .. } = child(step).1 else {
+                panic!("expected direct selection for {name} with {key}: {step:?}");
+            };
             assert!(
-                matches!(
-                    run.as_slice(),
-                    [Step::Wire(Wire { what: Wired::Child { by, .. }, .. })]
-                        if matches!(**by, Selector::At { .. })
-                ),
-                "{name} with {key}: {run:?}"
+                matches!(index.value.kind, ExprKind::Literal(Value::Int(n)) if n == expected),
+                "{name} with {key}: {index:?}"
             );
         }
     }

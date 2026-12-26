@@ -865,7 +865,7 @@ impl<'a> Typer<'a> {
         let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
-            self.check_list_index(&base.ty, &value, Some(index));
+            self.check_list_index(&base.ty, &mut value, Some(index));
             index_result(&base.ty, None)
                 .cloned()
                 .unwrap_or(Type::Unknown)
@@ -1224,15 +1224,29 @@ impl<'a> Typer<'a> {
     pub(super) fn check_list_index(
         &mut self,
         base: &Type,
-        index: &Expr,
+        index: &mut Expr,
         written: Option<Written<'_>>,
     ) {
-        if let Type::List {
-            size: Some(size), ..
-        } = index_base_shape(base)
+        let Type::List { size, .. } = index_base_shape(base) else {
+            return;
+        };
+        // GEN-19d, GEN-21a, IDX-6: carry the proven position through
+        // either spelling so lowering can select a child directly. The
+        // constant reader leaves overflowing arithmetic to NUM-2.
+        let fold =
+            self.in_composition() && matches!(base, Type::List { .. }) && index.ty == *INTEGER;
+        if size.is_none() && !fold {
+            return;
+        }
+        let Ok(ConstantValue::Int(position)) = self.constant_index(index, written) else {
+            return;
+        };
+        if fold {
+            index.kind = ExprKind::Literal(Value::Int(position));
+        }
+        if let Some(size) = size
             && let ConstantValue::Int(length) = size.value
             && length >= 0
-            && let Ok(ConstantValue::Int(position)) = self.constant_index(index, written)
             && !(-length..length).contains(&position)
         {
             self.results.diagnostics.emit(error(
