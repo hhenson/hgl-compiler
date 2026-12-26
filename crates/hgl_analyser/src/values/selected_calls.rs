@@ -19,7 +19,7 @@ use super::selection::Settled;
 use super::slots::Takes;
 use super::unification::{infer, type_pack};
 use crate::constant::Fault;
-use crate::declared::{substitute_with_members, substitute_within, weight};
+use crate::declared::{same_type, substitute_with_members, substitute_within, weight};
 use crate::hir::{Callee, Expr, ExprKind, Form};
 use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
@@ -1181,10 +1181,14 @@ impl<'a> Typer<'a> {
                 let mut member_trials = domains.member_trials(&member_choices);
                 if member_choices.is_empty() {
                     if memberships.is_empty() {
-                        // GEN-17, ERR-9: a deferred arm with no type for its
-                        // pack member leaves the lookup and the operation
-                        // that uses it to the selected instance.
-                        if uses_member && typer.modes.admitting_branch() {
+                        // GEN-17, ERR-9: wait for a lookup written in an
+                        // operand. A reflected parameter still needs D2.
+                        if uses_member
+                            && typer.modes.admitting_branch()
+                            && given
+                                .iter()
+                                .any(|given| typer.operand_looks_up_member(given, &own))
+                        {
                             return true;
                         }
                         failed = Some((Vec::new(), Vec::new(), unsettled(typer)));
@@ -1383,6 +1387,27 @@ impl<'a> Typer<'a> {
         record.result = Some(gives.clone());
         self.results.record_selection(record);
         Settled::Deferred(gives)
+    }
+
+    /// GEN-17: a pack member written in the operand also occurs in its type.
+    fn operand_looks_up_member(&self, given: &Given, own: &[Location]) -> bool {
+        let Some(node) = &given.node else {
+            return false;
+        };
+        given.ty().any_part(
+            &|member| {
+                matches!(member, Type::PackMember { pack, .. } if own.contains(pack))
+                    && self
+                        .env
+                        .program
+                        .types_in(node.owner, node.used)
+                        .any(|(_, written)| {
+                            written
+                                .any_part(&|part| same_type(part, member) == Some(true), &|_| false)
+                        })
+            },
+            &|_| false,
+        )
     }
 
     /// Apply the same place check where an instance is judged and
