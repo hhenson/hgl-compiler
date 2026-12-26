@@ -257,7 +257,7 @@ impl<'a> Typer<'a> {
     }
 
     /// The field names that an instance's struct layout will supply (CTRL-16).
-    fn pending_field_names(&self) -> impl Iterator<Item = Location> + '_ {
+    pub(super) fn pending_field_names(&self) -> impl Iterator<Item = Location> + '_ {
         self.flow
             .field_names()
             .iter()

@@ -862,6 +862,18 @@ impl<'a> Typer<'a> {
             .any(|given| mentions(given.ty(), own) || reflects_own(given.ty()))
     }
 
+    /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
+    /// also makes candidate selection depend on the instance's layout.
+    pub(super) fn uses_generic_field(&self, given: &[Given], place: Option<&Type>) -> bool {
+        self.flow.field_items().iter().any(|(at, _, _)| {
+            given
+                .iter()
+                .map(Given::ty)
+                .chain(place)
+                .any(|ty| mentions(ty, &[*at]))
+        })
+    }
+
     /// What a call of `operator` with the arguments `given`, which asks
     /// `wanted` of its result, comes to in the body of the generic
     /// declaration being read, where which candidates admit it is not

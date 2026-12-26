@@ -228,6 +228,7 @@ impl<'a> Typer<'a> {
         // TYPE-9: an ordinary value is held to the V of each atomic in the
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
+        let written_place = expected;
         let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
@@ -291,7 +292,9 @@ impl<'a> Typer<'a> {
         }
         let mut value = as_tuple_delta(value, expected);
         mark_widened(&mut value, expected);
-        self.conforms(&value.ty, expected, value.at, what);
+        if let Some(report) = self.conformance_fault(&value.ty, expected, value.at, what) {
+            self.report_conversion_failure(report, [&value.ty, written_place]);
+        }
         value
     }
 
@@ -506,17 +509,33 @@ impl<'a> Typer<'a> {
         self.report_conversion_failure(report, [ty, expected]);
     }
 
-    /// GEN-7d: a conversion must fit each type a membership admits.
+    /// GEN-7d: preserve conformance checks that depend on a type bound,
+    /// including finite alternatives and stated struct bounds.
     fn report_conversion_failure<'t>(
         &mut self,
         report: Diagnostic,
         types: impl IntoIterator<Item = &'t Type>,
     ) {
         if self.modes.admitting_branch() && {
+            let condition = self.env.declaration.written_condition(self.env.program);
+            let own = self.env.generic_locations();
             let memberships = self.finite_domains().memberships();
-            types
-                .into_iter()
-                .any(|ty| memberships.iter().any(|(at, _)| names_one_of(ty, &[*at])))
+            let has_bound = |part: &Type| {
+                let stated_struct = self.flow.stated_structs().iter().any(
+                    |(of, _)| matches!(of, StatedOf::Type(of) if same_type(of, part) == Some(true)),
+                );
+                let finite = match part {
+                    Type::Parameter { at, .. } if own.contains(at) => condition
+                        .as_ref()
+                        .is_some_and(|condition| self.type_bound(condition, *at, &own).is_some()),
+                    _ => false,
+                };
+                stated_struct || finite
+            };
+            types.into_iter().any(|ty| {
+                memberships.iter().any(|(at, _)| names_one_of(ty, &[*at]))
+                    || ty.any_part(&has_bound, &|_| false)
+            })
         } {
             self.report_branch_admission(report);
         } else {

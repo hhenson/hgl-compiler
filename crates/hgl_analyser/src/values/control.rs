@@ -439,6 +439,7 @@ impl<'a> Typer<'a> {
         let guard = ungrouped(condition.clone());
         let loop_pack_guard =
             super::tables::loop_pack_guard(self.env.program, guard.owner, guard.used);
+        let admit = !self.modes.naming_tests() || self.modes.admitting_branch();
         let mut checked_condition = None;
         // CTRL-16: "an `if` in any body whose condition is a constant
         // expression that holds a test of a type" (EXPR-34). The condition
@@ -464,7 +465,7 @@ impl<'a> Typer<'a> {
                         branches,
                         (expected, value_use, fit),
                         node,
-                        self.modes.admitting_branch(),
+                        admit,
                     );
                 }
             }
@@ -485,12 +486,24 @@ impl<'a> Typer<'a> {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             let branches = (&then, otherwise.as_ref());
+            // GEN-7j: start a declaration read where this field guard
+            // encloses a pack guard, or continue one already in progress.
+            let admit = admit
+                && (self.modes.admitting_branch()
+                    || [Some(&then), otherwise.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(SourceUse::operations)
+                        .any(|part| {
+                            part.guard()
+                                .is_some_and(|guard| Self::holds_pack_membership(&guard))
+                        }));
             return self.instance_branches(
                 ExprKind::Unread,
                 branches,
                 (expected, value_use, fit),
                 node,
-                self.modes.admitting_branch(),
+                admit,
             );
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -532,7 +545,6 @@ impl<'a> Typer<'a> {
                     if self.condition_needs_instance(&guard) {
                         let branches = (&then, otherwise.as_ref());
                         let place = (expected, value_use, fit);
-                        let admit = !self.modes.naming_tests() || self.modes.admitting_branch();
                         return self.instance_branches(
                             ExprKind::DeferredPackCondition,
                             branches,
@@ -599,7 +611,10 @@ impl<'a> Typer<'a> {
         }
         // CTRL-16: "A condition that is no constant expression checks both
         // branches, as any `if` does", with the types written in them.
-        if by_type.is_some() || loop_pack_guard {
+        if by_type.is_some()
+            || loop_pack_guard
+            || super::tables::loop_name_guard(self.env.program, guard.owner, guard.used)
+        {
             for branch in [Some(&then), otherwise.as_ref()].into_iter().flatten() {
                 self.report_pack_branch(branch);
                 if by_type.is_some() {
@@ -1225,13 +1240,10 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.field_names().is_empty()
-            || !self.flow.field_passes().is_empty()
-            || Self::holds_pack_membership(condition)
-        {
+        if self.flow.field_names().is_empty() || Self::holds_pack_membership(condition) {
             return false;
         }
-        let mut names = false;
+        let mut pending = false;
         for part in condition.operations() {
             match part.term() {
                 _ if part.callee().is_some() || part.projection() => return false,
@@ -1239,20 +1251,26 @@ impl<'a> Typer<'a> {
                     let Some(local) = self.source_local(&part) else {
                         continue;
                     };
-                    if !self
+                    if self
                         .flow
                         .field_names()
                         .iter()
                         .any(|(name, ..)| *name == local)
                     {
+                        pending = true;
+                    } else if !self
+                        .flow
+                        .field_passes()
+                        .iter()
+                        .any(|(at, _)| *at == self.flow.locals()[local].at)
+                    {
                         return false;
                     }
-                    names = true;
                 }
                 _ => {}
             }
         }
-        names
+        pending
     }
 
     /// CTRL-16, GEN-7j: a field pass checks only the selected arm of a

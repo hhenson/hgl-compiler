@@ -1228,20 +1228,11 @@ impl<'a> Typer<'a> {
         (wanted, report): (&Wanted, &Wanted),
         (selected, excluded): (&[Chosen<'a>], usize),
     ) -> bool {
-        let program = self.env.program;
-        let formal_law = given.iter().any(|argument| {
-            matches!(&argument.value.kind, ExprKind::StaticCallable(callback)
-                if matches!(callback.as_ref(), Callee::Parameter { .. }))
-        }) && candidates.iter().any(|(module, declaration, _)| {
-            crate::laws::writes_predicate(
-                program,
-                &program.modules[*module].declarations[*declaration],
-            )
-        });
+        let formal_law = self.selection_asks_formal_law(candidates, given);
         if formal_law {
             let at = Location::new(self.env.file, call.name.span);
             self.report_decision(at, call.operator, report, given, selected, excluded);
-            self.results.diagnostics.emit(self.no_one_candidate(
+            self.report_branch_admission(self.no_one_candidate(
                 (call.name.text.as_ref(), at),
                 call.public,
                 (given, wanted),
@@ -1249,6 +1240,21 @@ impl<'a> Typer<'a> {
             ));
         }
         formal_law
+    }
+
+    /// GEN-7b.1, GEN-18b: a candidate may need a law of a formal
+    /// function even where the call's argument types are concrete.
+    fn selection_asks_formal_law(&self, candidates: &[Candidate<'a>], given: &[Given]) -> bool {
+        let program = self.env.program;
+        given
+            .iter()
+            .any(|argument| argument.function_parameter().is_some())
+            && candidates.iter().any(|(module, declaration, _)| {
+                crate::laws::writes_predicate(
+                    program,
+                    &program.modules[*module].declarations[*declaration],
+                )
+            })
     }
 
     /// The one candidate of those `selected` that the call takes. None
@@ -1309,7 +1315,13 @@ impl<'a> Typer<'a> {
             } else {
                 diagnostic
             };
-            self.results.diagnostics.emit(diagnostic);
+            if self.uses_generic_field(given, wanted.place)
+                || selected.is_empty() && self.selection_asks_formal_law(candidates, given)
+            {
+                self.report_branch_admission(diagnostic);
+            } else {
+                self.results.diagnostics.emit(diagnostic);
+            }
             return None;
         }
         let chosen = selected.pop()?;

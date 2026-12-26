@@ -452,8 +452,9 @@ analyser: partial
   reading the loop's field name (GEN-7j, GEN-17c, #3458).
 - A pending field name is a symbolic string key, including inside a
   concrete outer field pass. Pack membership guards validate their key
-  before selection. A selected arm reports its source name and pack
-  member faults. A runtime guard checks both arms (#3458).
+  before selection. A selected arm reports its own source name and pack
+  member faults. A nested field-name guard selects its arm before reporting
+  those faults. A runtime guard checks both arms (#3458).
 - An `if` in any body on a constant condition that holds a test of a type,
   `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
   selects (#2779). Where the condition names a generic parameter each

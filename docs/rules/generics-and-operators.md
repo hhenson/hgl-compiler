@@ -186,10 +186,12 @@ analyser: partial
 
 - Where field-pass pack membership leaves arm selection to an instance,
   one declaration read per arm records value-test names and checks
-  generic-dependent operator admission, callee requirements, and
-  membership conversions, including within nested deferred field guards.
-  A type-test guard retains its declaration exemption (GEN-7b.3,
-  GEN-7c.4–5, GEN-7d, GEN-7j.2, #3458).
+  operator admission for generic operands, field types and formal laws,
+  callee requirements, and conversions under finite alternatives or
+  stated struct bounds. Nested field-name and pack guards retain these
+  checks. Each callee conjunct that depends on a pending field name waits
+  for the pass. A type-test guard retains its declaration exemption
+  (GEN-7b.1–3, GEN-7c.4–5, GEN-7d, GEN-7j.2, #3458).
 - A generic declaration records what it leaves to its instances: GEN-7's instance entries I1 to I6 and I8 to I11, each with its place and the instance input that makes it need a reading (`obligations`). An instance reads its body again only where a recorded obligation needs a reading with its inputs (hgl-compiler#1040).
 - A use of a result each instance's selected candidate gives is judged in the instance (I3): a struct's `requires` that the generic candidate's provisional result fails is recorded at the construction and not rejected where the declaration is written; each instance reads it with the selected type and rejects at the call that makes it (hgl-compiler#681). An `expect` line's use of such a result is left to the instances too, which read their lines again (FN-20, `values/expectations.rs`, hgl-compiler#1882). A membership trial types an operator call's result given to another call or operator as the member's instance selects it, a literal in it read as that candidate's parameter (EXPR-5, hgl-compiler#734); a use no member admits still rejects where it is declared, with no call (D2).
 - An instance that binds a type parameter to `signal` reads its body again: `delta<T>` or the delta of a T is `delta.unsupported_shape` (I9, TYPE-16, #1276), and a tuple's or list's entry, a field's type, a written type naming T or a local of it is `signal.position` (I11, TYPE-12, #1329). So does one that binds an entry of a type pack to `signal`, in the body and in the signature (#3113).

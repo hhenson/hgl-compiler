@@ -676,7 +676,39 @@ pub(super) fn selects_branch(program: &Program, owner: OwnerId, guard: Use) -> b
 /// CTRL-16: whether source diagnostics and written pack lookups wait for
 /// an arm to be read, including compound membership in a loop body.
 pub(super) fn defers_branch_reports(program: &Program, owner: OwnerId, guard: Use) -> bool {
-    selects_branch(program, owner, guard) || loop_pack_guard(program, owner, guard)
+    selects_branch(program, owner, guard)
+        || loop_pack_guard(program, owner, guard)
+        || loop_name_guard(program, owner, guard)
+}
+
+/// CTRL-16: a guard that reads an enclosing loop's first name may select
+/// an arm in a field pass. Keep each arm's reports at that arm until the
+/// body reader knows whether the loop supplies a field name or a value.
+pub(super) fn loop_name_guard(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    let names: Vec<_> = enclosing_loops(program, owner, guard)
+        .filter_map(|term| match term {
+            Term::Iterate { binders, .. } => binders.first()?.name.as_ref().map(|name| name.span),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let mut uses_name = false;
+    for part in program.operand_use(owner, guard).retain().operations() {
+        if part.callee().is_some() || part.projection() {
+            return false;
+        }
+        if part.is_name()
+            && let Some(Binding::Local { at, kind, .. }) = program.binding_of(owner, part.used)
+        {
+            if *kind != LocalKind::Iteration || !names.contains(&at.span) {
+                return false;
+            }
+            uses_name = true;
+        }
+    }
+    uses_name
 }
 
 /// GEN-17c: whether a condition asks for a type pack's key.
@@ -691,24 +723,29 @@ pub(super) fn holds_pack_membership(store: &BodyStore, owner: OwnerId, guard: Us
 /// once the field layout is known. The body reader admits both arms when
 /// the loop or the guard calls for runtime checks.
 pub(super) fn loop_pack_guard(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    enclosing_loops(program, owner, guard).next().is_some()
+        && holds_pack_membership(&program.body_tree, owner, guard)
+}
+
+/// The statement loops whose bodies contain this condition.
+fn enclosing_loops(program: &Program, owner: OwnerId, guard: Use) -> impl Iterator<Item = &Term> {
     let body = program.body_tree.owner(owner);
-    let mut child = guard.term;
-    while let Some((parent, edge)) = body.parents.parent(child) {
-        if edge == walk::Edge::Body
-            && matches!(
-                body.term(parent.term),
-                Term::Iterate {
-                    kind: IterationKind::Each,
-                    collect: CollectionMode::Nothing,
-                    ..
-                }
-            )
-        {
-            return holds_pack_membership(&program.body_tree, owner, guard);
-        }
-        child = parent.term;
-    }
-    false
+    let parent = |child: Use| body.parents.parent(child.term);
+    std::iter::successors(parent(guard), move |(child, _)| parent(*child)).filter_map(
+        move |(parent, edge)| {
+            let term = body.term(parent.term);
+            (edge == walk::Edge::Body
+                && matches!(
+                    term,
+                    Term::Iterate {
+                        kind: IterationKind::Each,
+                        collect: CollectionMode::Nothing,
+                        ..
+                    }
+                ))
+            .then_some(term)
+        },
+    )
 }
 
 /// EXPR-34, CTRL-16: whether `condition` holds a test of a type. Where it is a

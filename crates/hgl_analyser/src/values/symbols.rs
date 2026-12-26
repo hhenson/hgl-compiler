@@ -2370,9 +2370,8 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
-        if declaration_rejection {
-            // GEN-7b: select_per_instance found a generic dependency and
-            // rejected the operator under the declaration's requirements.
+        if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
+            // GEN-7b: a generic argument or field type decides selection.
             self.report_branch_admission(diagnostic);
         } else {
             self.results.diagnostics.emit(diagnostic);

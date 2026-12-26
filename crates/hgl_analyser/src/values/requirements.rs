@@ -1075,7 +1075,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         self.take_back(mark, false);
-        self.results.diagnostics.emit(original);
+        self.report_branch_admission(original);
         ordinary
     }
 
@@ -1134,8 +1134,13 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(SourceUse::site),
         );
+        stated.extend(
+            self.conjuncts_of_field_names(callee, (generics, type_packs))
+                .iter()
+                .map(SourceUse::site),
+        );
         if !memberships.is_empty() && combinations.is_empty() {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1152,7 +1157,7 @@ impl<'a> Typer<'a> {
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
         if combinations.len() > remaining {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1204,7 +1209,7 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.results.diagnostics.emit(untold_with_reason(
+                self.report_branch_admission(untold_with_reason(
                     program,
                     callee,
                     at,
@@ -1353,6 +1358,7 @@ impl<'a> Typer<'a> {
         let left: Vec<crate::body::Site> = self
             .conjuncts_of_operators(callee, (generics, packs))
             .iter()
+            .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
             .map(SourceUse::site)
             .collect();
         trials.iter().all(|types| {
