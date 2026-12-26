@@ -102,7 +102,7 @@ struct CaptureResult {
 /// accessing its private cache, including when switches are nested.
 hgraph::NodeView selector_of(const hgraph::GraphView& branch, hgraph::DateTime now) {
     const auto host = branch.as_nested().parent_node();
-    const auto selector = host.input(now).indexed_child_at(0).bound_output().owner_node();
+    auto selector = host.input(now).indexed_child_at(0).bound_output().owner_node();
     if (!selector.valid() || !selector.schema() || !selector.schema()->display_name ||
         std::string_view{selector.schema()->display_name} != selector_name) {
         throw std::logic_error("capture branch has no lifetime selector");
